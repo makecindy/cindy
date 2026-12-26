@@ -67,7 +67,7 @@ vi.mock('@react-native-menu/menu', async () => {
 });
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
-vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, CircleAlert: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pause: () => null, Pencil: () => null, Play: () => null,
   RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
@@ -83,6 +83,13 @@ vi.mock('@/session/SentInlineAtomBody', async () => {
         token.kind === 'text' && token.text
           ? createElement('span', { key: index }, renderText(token.text, index)) : null)) : null),
   };
+});
+vi.mock('@/session/CompanionTaskLinks', async () => {
+  const { createElement } = await import('react');
+  return { CompanionTaskLetterPill: ({ senderTitle, preview, expanded, onToggle }: {
+    senderTitle?: string | null; preview?: string; expanded?: boolean; onToggle?: () => void;
+  }) => createElement('button', { 'data-testid': 'companion.taskLetterPill', onClick: onToggle },
+    `${senderTitle ?? ''} ${preview ?? ''} expanded=${String(expanded ?? false)}`) };
 });
 vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null,
   useSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null }));
@@ -136,12 +143,13 @@ function show(
   viewerDeviceId: string | null = null,
   busy = false,
   onSaveMaintenanceDraft?: PendingSendBubbleActions['onSaveMaintenanceDraft'],
+  taskLetter?: MobilePendingSendItem['taskLetter'],
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
     onBeginEdit: edit, onSteer: steer, onMove: move, onSetHold: setHold, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox,
     busy, onSaveMaintenanceDraft };
-  act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId}
+  act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId} taskLetter={taskLetter}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
     renderText={() => <MessageBodyText testID="link" onPress={openLink}>link</MessageBodyText>} />));
@@ -150,6 +158,53 @@ function touch(type: 'Start' | 'Move' | 'End' | 'Cancel', x = 0, y = 0, count = 
   const handler = handlers.get('pendingSend.body.a')?.[`onTouch${type}`] as ((e: GestureResponderEvent) => void) | undefined;
   act(() => handler?.({ nativeEvent: { pageX: x, pageY: y, touches: Array(count).fill({}) } } as unknown as GestureResponderEvent));
 }
+
+function styleOf(testID: string): Record<string, unknown> {
+  const style = handlers.get(testID)?.style;
+  const parts = Array.isArray(style) ? style : [style];
+  return Object.assign({}, ...parts.filter((part): part is Record<string, unknown> => !!part && typeof part === 'object'));
+}
+
+const LETTER = { senderSessionId: 'dev-1::task-1', senderTitle: '豆包' };
+
+it('renders a queued teammate handoff as a task letter pill instead of a user bubble', () => {
+  show({ text: '胶囊复现测试1/6\n第二行', source: { kind: 'teammate', label: '由伙伴「豆包」发送' } }, null, null, false, undefined,
+    { senderSessionId: 'dev-1::task-1', senderTitle: '豆包' });
+  const pill = host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+  expect(pill?.textContent).toContain('豆包');
+  expect(pill?.textContent).toContain('胶囊复现测试1/6');
+  expect(host.querySelector('[data-testid="pendingSend.body.a"]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.source.a"]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).toBeNull();
+  act(() => pill!.click());
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.queueStatus.a"]')).not.toBeNull();
+});
+
+it('keeps a visible sending indicator on a queued teammate letter while it is sent', () => {
+  for (const phase of ['sending', 'settling'] as const) {
+    show({ phase }, null, null, false, undefined, LETTER);
+    expect(host.querySelector('[data-testid="pendingSend.letterSending.a"]')?.textContent)
+      .toBe('message.queue.letterSending');
+    expect(host.querySelector('[data-testid="pendingSend.badge.sending"]')).toBeNull();
+  }
+  show({ phase: 'queued' }, null, null, false, undefined, LETTER);
+  expect(host.querySelector('[data-testid="pendingSend.letterSending.a"]')).toBeNull();
+  show({ phase: 'sending' });
+  expect(host.querySelector('[data-testid="pendingSend.letterSending.a"]')).toBeNull();
+  expect(host.querySelector('[data-testid="pendingSend.badge.sending"]')).not.toBeNull();
+});
+
+it('aligns queued teammate attachments with the task letter pill', () => {
+  const thumb = { key: 'a-slot-0', uri: 'file:///photo.jpg', ossRef: null, uploading: false };
+  show({ thumbs: [thumb], attachmentCount: 1, fileNames: ['notes.pdf'], fileCount: 1 });
+  expect(styleOf('pendingSend.attachments.a').alignItems).toBe('flex-end');
+  expect(styleOf('pendingSend.thumbStrip').alignSelf).toBe('flex-end');
+  show({ thumbs: [thumb], attachmentCount: 1, fileNames: ['notes.pdf'], fileCount: 1 }, null, null, false, undefined, LETTER);
+  expect(host.querySelector('[data-testid="companion.taskLetterPill"]')).not.toBeNull();
+  expect(styleOf('pendingSend.attachments.a').alignItems).toBe('flex-start');
+  expect(styleOf('pendingSend.thumbStrip').alignSelf).toBe('flex-start');
+});
 
 it('edits the original maintenance-refused message without sending it', async () => {
   const record: DurableOutboxRecord = { version: 1, accountId: 'alice', deviceId: 'mac', createdAt: 1,
@@ -704,6 +759,40 @@ it('keeps cancellation available when a queued message has a stranded edit lock'
   expect(steer).not.toHaveBeenCalled();
 });
 
+it('labels a workdir-blocked queue head as not sent instead of queued', () => {
+  const queued = {
+    clientId: 'a', text: 'hello', persistedContent: 'hello', model: 'm', effort: '', permissionMode: 'ask',
+    workingDir: '/tmp', createOpts: { agentKind: 'codex', workingDir: '/tmp' },
+    chatMessage: {
+      clientId: 'a', role: 'user' as const, content: 'hello', isStreaming: false,
+      createdAt: '2026-07-30T00:00:00.000Z',
+    },
+  } as unknown as QueuedRemoteMessage;
+  const projection = {
+    ...EMPTY_INPUT_PROJECTION,
+    sessionId: 's-a',
+    pendingQueue: [queued],
+    error: 'WORKDIR_MISSING: working directory is missing for session s-a',
+    errorRetryText: 'hello',
+    recovery: { kind: 'queue-head', clientId: 'a', workdirFailureId: 'f1' },
+  };
+  const presentation = buildQueueRowPresentation({
+    item: queued, originalIndex: 0, queueLength: 1, projection,
+  });
+  const [pending] = buildPendingSendItems({
+    queue: [queued], settling: [], outbox: [], editingClientId: null,
+    hiddenClientIds: new Set(), sendingClientIds: new Set(), steeringClientIds: new Set(),
+    presentationByClientId: new Map([['a', { actions: presentation.actions, hint: presentation.hint }]]),
+    projection,
+  });
+  expect(pending.workdirMissing).toBe(true);
+  show(pending);
+  const trigger = handlers.get('pendingSend.queueStatus.a');
+  expect(trigger?.accessibilityLabel).toContain('message.queue.workdirMissingStatus');
+  expect(host.textContent).toContain('message.queue.workdirMissingStatus');
+  expect(host.textContent).not.toContain('message.queue.queued');
+});
+
 it('keeps queue actions inside the native tap menu and routes each choice to its message', () => {
   show();
   expect(host.textContent).toContain('message.queue.queued');
@@ -836,6 +925,21 @@ it('forwards a short body as non-long text through the real bubble plain path', 
     onOpenImage={openImage} renderImage={() => null} renderFile={() => null} renderText={renderText} />));
   expect(renderText).toHaveBeenCalledExactlyOnceWith('hello', 0, false);
   expect(host.querySelector('[data-long-message="true"]')).toBeNull();
+});
+
+it('forwards a long queued task letter body as long text when expanded', async () => {
+  const text = '排队长正文'.repeat(700);
+  const renderText = vi.fn((body: string, _index: number, longMessage: boolean) =>
+    <span data-long-message={String(longMessage)}>{body}</span>);
+  const actions: PendingSendBubbleActions = { selectedClientId: null, onSelect: select, onRemove: remove,
+    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox };
+  await act(async () => root.render(<PendingSendBubble item={{ ...item, text }} actions={actions} taskLetter={LETTER}
+    onOpenImage={openImage} renderImage={() => null} renderFile={() => null} renderText={renderText} />));
+  expect(renderText).not.toHaveBeenCalled();
+  const pill = host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+  await act(async () => pill!.click());
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).not.toBeNull();
+  expect(renderText).toHaveBeenCalledWith(text, 0, true);
 });
 
 it('keeps the row action object across callback rebuilds and calls the latest callbacks', () => {

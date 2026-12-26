@@ -264,6 +264,24 @@ describe('durable remote read recovery', () => {
     ]);
   });
 
+  it('strips NUL from recovered tool_result and tool_result_full text before persisting', async () => {
+    const checkpoint: RemoteRunReadCheckpoint = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'original-native', target: 'remote-host', deviceId: 'remote-host',
+    };
+    await persistRemoteReadMessages({
+      sessionId: 's1', startedAt: 1, clearedAt: null, agentKind: 'codex', checkpoint, isCurrent: () => true,
+      events: [
+        { offset: 0, event: { type: 'tool_result_full', data: { toolUseId: 'tu_full', fullText: 'foo\u0000\u0000bar\n\t\x1b[31mred\x1b[0m' } } },
+        { offset: 10, event: { type: 'tool_result', data: { toolUseIds: ['tu_summary'], summary: 'sum\u0000mary' } } },
+      ],
+    });
+    expect(h.sqlite!.prepare('SELECT role, tool_use_id, content FROM messages ORDER BY rowid').all()).toEqual([
+      { role: 'tool_result', tool_use_id: 'tu_full', content: 'foobar\n\t\x1b[31mred\x1b[0m' },
+      { role: 'tool_result', tool_use_id: 'tu_summary', content: 'summary' },
+    ]);
+  });
+
   it.each(['acp', 'pi'] as const)('preserves successive %s text blocks across checkpoint restore and replay', async kind => {
     const checkpoint: RemoteRunReadCheckpoint = {
       runId: '12345678-1234-4234-8234-123456789012', cursor: 42,

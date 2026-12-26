@@ -510,6 +510,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
       y1: z.number(),
       x2: z.number(),
       y2: z.number(),
+      session: z.string().optional(),
     },
   },
   {

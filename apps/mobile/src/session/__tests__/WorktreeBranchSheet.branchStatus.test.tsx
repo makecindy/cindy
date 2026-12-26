@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { act, useRef, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import zhSession from '@/i18n/locales/zh-CN/session.json';
+import { useNewSessionWorktreeBranchList, type WorktreeBranchListSnapshot } from '@/session/useNewSessionWorktreeBranchList';
+import { clearWorktreeRepoCache } from '@/session/worktreeRepoCache';
 
 const native = vi.hoisted(() => ({ changeText: null as null | ((text: string) => void) }));
 
@@ -225,5 +228,172 @@ describe.each([['default', DefaultSheet], ['ios', IosSheet]] as const)('%s branc
     expect(host.textContent).toContain('main');
     expect(retry()).toBeNull();
     expect(onRetryBranches).not.toHaveBeenCalled();
+  });
+});
+
+const ELIGIBILITY = { status: 'eligible' as const, baseRepo: '/repo', sourceBranch: 'main' };
+const openLink = async () => {};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks() {
+  await act(async () => {
+    for (let index = 0; index < 8; index += 1) await Promise.resolve();
+  });
+}
+
+async function renderPage(
+  Sheet: typeof DefaultSheet,
+  listBranches: (baseRepo: string) => Promise<{ branches: string[]; current: string }>,
+) {
+  const controls = { open: () => {}, close: () => {} };
+  function Page() {
+    const [worktreeBranchList, setWorktreeBranchList] = useState<WorktreeBranchListSnapshot | null>(null);
+    const [visible, setVisible] = useState(false);
+    const worktreeBranchListSeqRef = useRef(0);
+    const worktreeBranchTargetRef = useRef({ deviceId: 'dev-1', workingDir: '/repo' });
+    const loadWorktreeBranches = useNewSessionWorktreeBranchList({
+      selectedDeviceId: 'dev-1',
+      workingDir: '/repo',
+      worktreeEligibility: ELIGIBILITY,
+      maker: { worktree: { listBranches } },
+      openLink,
+      worktreeBranchList,
+      setWorktreeBranchList,
+      worktreeBranchListSeqRef,
+      worktreeBranchTargetRef,
+    });
+    controls.open = () => {
+      setVisible(true);
+      loadWorktreeBranches(false);
+    };
+    controls.close = () => setVisible(false);
+    return (
+      <Sheet
+        visible={visible}
+        onClose={() => setVisible(false)}
+        heights={{ half: 400, full: 800 }}
+        snap="half"
+        onSnapChange={() => {}}
+        bottomInset={0}
+        worktreeEnabled
+        activeBranch="main"
+        remoteDefaultBranch={worktreeBranchList?.remoteDefaultBranch}
+        remoteBranches={worktreeBranchList?.remoteBranches}
+        branches={worktreeBranchList?.branches ?? []}
+        loading={Boolean(worktreeBranchList?.loading)}
+        failed={Boolean(worktreeBranchList?.failed)}
+        sync={{ busy: false, unsupported: false, disabled: false, details: '', hint: '', refresh: noop, sync: noop }}
+        checkout={{
+          busy: false,
+          refresh: async () => undefined,
+          pick: noop,
+          confirmSwitch: noop,
+          closeDialog: () => {},
+          undo: noop,
+          restoreStash: noop,
+          dismissNotice: () => {},
+          usedWorktree: () => {},
+        }}
+        onRetryBranches={() => loadWorktreeBranches(true)}
+        onSelectBranch={() => {}}
+      />
+    );
+  }
+  root = createRoot(host);
+  await act(async () => root.render(<Page />));
+  return controls;
+}
+
+describe.each([['default', DefaultSheet], ['ios', IosSheet]] as const)('%s new session branch list cache', (_name, Sheet) => {
+  beforeEach(() => {
+    setMobileAuthOwner('branch-list-test');
+    clearWorktreeRepoCache();
+  });
+
+  const retry = () => host.querySelector<HTMLElement>(`[data-testid="${RETRY}"]`);
+
+  async function seedCachedBranches() {
+    await act(async () => root.unmount());
+    const firstLoad = deferred<{ branches: string[]; current: string }>();
+    const first = await renderPage(Sheet, () => firstLoad.promise);
+    act(() => first.open());
+    expect(host.textContent).toContain(LOADING);
+    await act(async () => {
+      firstLoad.resolve({ branches: ['feature', 'main'], current: 'main' });
+      await firstLoad.promise;
+    });
+    await flushMicrotasks();
+    expect(host.textContent).toContain('feature');
+    expect(retry()).toBeNull();
+    await act(async () => root.unmount());
+  }
+
+  it('shows the retry entry instead of cached branches when refresh fails', async () => {
+    await seedCachedBranches();
+    const failedRefresh = deferred<{ branches: string[]; current: string }>();
+    const page = await renderPage(Sheet, () => failedRefresh.promise);
+    act(() => page.open());
+    expect(host.textContent).toContain(LOADING);
+    await act(async () => {
+      failedRefresh.reject(new Error('[INTERNAL] branch-sync:git'));
+      await failedRefresh.promise.catch(() => undefined);
+    });
+    await flushMicrotasks();
+    expect(retry()?.textContent).toBe(FAILED);
+    expect(host.textContent).not.toContain('feature');
+  });
+
+  it('requests branches again on reopen after failure and loads on retry', async () => {
+    await seedCachedBranches();
+    const firstFailure = deferred<{ branches: string[]; current: string }>();
+    const secondFailure = deferred<{ branches: string[]; current: string }>();
+    const retryLoad = deferred<{ branches: string[]; current: string }>();
+    const listBranches = vi.fn()
+      .mockImplementationOnce(() => firstFailure.promise)
+      .mockImplementationOnce(() => secondFailure.promise)
+      .mockImplementationOnce(() => retryLoad.promise);
+    const page = await renderPage(Sheet, listBranches);
+    act(() => page.open());
+    expect(host.textContent).toContain(LOADING);
+    await act(async () => {
+      firstFailure.reject(new Error('[INTERNAL] branch-sync:git'));
+      await firstFailure.promise.catch(() => undefined);
+    });
+    await flushMicrotasks();
+    expect(retry()?.textContent).toBe(FAILED);
+    expect(listBranches).toHaveBeenCalledTimes(1);
+
+    act(() => page.close());
+    act(() => page.open());
+    await flushMicrotasks();
+    expect(listBranches).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain(LOADING);
+    await act(async () => {
+      secondFailure.reject(new Error('[INTERNAL] branch-sync:git'));
+      await secondFailure.promise.catch(() => undefined);
+    });
+    await flushMicrotasks();
+    expect(retry()?.textContent).toBe(FAILED);
+
+    await act(async () => retry()?.click());
+    await flushMicrotasks();
+    expect(listBranches).toHaveBeenCalledTimes(3);
+    expect(host.textContent).toContain(LOADING);
+    await act(async () => {
+      retryLoad.resolve({ branches: ['feature', 'main', 'release'], current: 'main' });
+      await retryLoad.promise;
+    });
+    await flushMicrotasks();
+    expect(host.textContent).toContain('release');
+    expect(retry()).toBeNull();
   });
 });

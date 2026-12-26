@@ -445,7 +445,7 @@ export function AutomationFormSheet({
   };
 
   const handleSave = async () => {
-    if (saving) return;
+    if (saving || !visible) return;
     if (!selectedDeviceId || selectedMissing) {
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
@@ -457,6 +457,7 @@ export function AutomationFormSheet({
       cadenceTouched,
       localizer: automationsPresentationLocalizer,
       invalidClockMessage: t('automations.form.invalidTime'),
+      initialSchedule: mode === 'edit' ? initialScheduleRef.current : null,
     });
     if (!built.ok) {
       setErrorText(built.message);

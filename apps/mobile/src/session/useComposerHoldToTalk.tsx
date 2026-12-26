@@ -52,11 +52,16 @@ export interface OpenTapOverlayOptions {
   startsMinimized?: boolean;
 }
 
+export interface VoiceKeyboardTrace {
+  round: string;
+  mark(stage: 'edit' | 'refocusRequested' | 'refocusSkipped'): void;
+}
+
 export interface ComposerHoldToTalkOptions {
   enabled: boolean;
   tapEnabled?: boolean;
   inputFocused?: boolean;
-  onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>): void;
+  onAction(action: Exclude<HoldToTalkAction, { type: 'notice' } | { type: 'none' }>, trace?: VoiceKeyboardTrace): void;
   onHoldStart?(input?: { tapMode: boolean }): void;
   onHoldActiveChange?(active: boolean): void;
   onShortPress?(): void;

@@ -686,7 +686,7 @@ function GhostCardCanvas({
     const click = beginLocalClick(el, actionId);
     const mailCard = !!readMailCard(htmlRef.current);
     const owner = getDataOwnerGeneration();
-    const result = await dispatchGhostCardAction(targetCallId, actionId, { prompt, recoverPending: !mailCard });
+    const result = await dispatchGhostCardAction(targetCallId, actionId, { prompt, recoverPending: true });
     if (result.ok) deliveredLocalClick(click);
     else {
       endLocalClick(click);
@@ -815,7 +815,7 @@ function GhostCardCanvas({
             const values = latest && entry?.status === 'ready' && readGhostCardFormChange(entry.html) === formState.current.key
               ? mergeGhostCardFormValues(formState.current.values, formState.current.base, Object.fromEntries(latest.map(f => [f.name, f.value])))
               : formState.current.values;
-            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values, recoverPending: !mailSubmit });
+            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values, recoverPending: true });
             if (ignoreFailedEdit && result.ok && !ok && formDelivery.current === delivery) {
               formDelivery.current = Promise.resolve(true);
               if (sessionId) releaseGhostCardFormDelivery(sessionId, deliveryKey);
@@ -998,7 +998,7 @@ function GhostCardCanvas({
   useLayoutEffect(() => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.body) return;
-    if (appliedBusyActionRef.current && appliedBusyActionRef.current !== busyRef.current?.actionId) {
+    if (appliedBusyActionRef.current && (appliedBusyActionRef.current !== busyRef.current?.actionId || !busyRef.current?.label)) {
       syncCardDocument(false, true);
       measureHeight();
     } else if (busyRef.current) {
@@ -1087,8 +1087,9 @@ function GhostCardCanvas({
             if (!remoteSource) return dispatchGhostCardAction(callId,
               `mail:${inline ? 'image' : 'attach'}:${mail.key}`, { formValues: formState.current.values }).then(r => r.ok);
             const picked = await window.electronAPI.ghosts.uploadRemoteMailAttachment(remoteSource.deviceId);
-            if (!picked.ok || !isFormOwnerCurrent(owner)) return false;
+            if (!picked.ok) return false;
             if (!picked.attachment) return true;
+            if (!isFormOwnerCurrent(owner)) return false;
             return dispatchGhostCardAction(callId, `mail:attach:${mail.key}`,
               { formValues: formState.current.values, mailAttachment: picked.attachment }).then(r => r.ok);
           });

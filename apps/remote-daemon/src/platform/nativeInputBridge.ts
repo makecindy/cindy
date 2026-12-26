@@ -119,7 +119,7 @@ export class NativeInputBridge {
     this.editableClick = new NativeEditableClick(
       async () => this.getBinaryPath(),
       this.platform === 'darwin' ? async (bin, args) => {
-        const { stdout } = await execFileAsync(bin, args, { env: this.env, timeout: 1200, maxBuffer: 128 });
+        const { stdout } = await execFileAsync(bin, args, { env: this.env, timeout: 1200, maxBuffer: 128, windowsHide: true });
         return stdout.trim();
       } : undefined,
       undefined,
@@ -158,6 +158,7 @@ export class NativeInputBridge {
         env: this.env,
         timeout: 5000,
         maxBuffer: 1024,
+        windowsHide: true,
       });
       return stdout.trim() === 'ready';
     } catch {
@@ -172,6 +173,7 @@ export class NativeInputBridge {
       const { stdout } = await execFileAsync(bin, ['--lock-state'], {
         timeout: timeoutMs,
         maxBuffer: 1024,
+        windowsHide: true,
       });
       const val = stdout.trim();
       return val === 'locked' || val === 'unlocked' ? val : 'unavailable';
@@ -190,6 +192,7 @@ export class NativeInputBridge {
         timeout: 7000,
         maxBuffer: 1024,
         signal,
+        windowsHide: true,
       }));
     } catch (err) {
       if (this.platform !== 'win32') stdout = String((err as { stdout?: unknown }).stdout ?? '');

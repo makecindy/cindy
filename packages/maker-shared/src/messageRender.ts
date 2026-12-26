@@ -1489,7 +1489,7 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
   );
 }
 
-function isRunningAgentTaskItem<
+export function isRunningAgentTaskItem<
   TMessage extends MessageRenderNormalizedMessage,
 >(item: MessageRenderItem<TMessage>): boolean {
   if (item.type !== 'agent_task') return false;

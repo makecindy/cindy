@@ -204,6 +204,7 @@ export async function materializeAnnotatedAttachmentsForSend(
           annotated: undefined,
           annotationSourceUrl: undefined,
           annotationStrokes: undefined,
+          annotationImageSize: undefined,
           annotationRegions: undefined,
           annotationCrop: undefined,
         };
@@ -279,7 +280,7 @@ async function persistBurnedAttachment(
       remoteMaterializedSourcePath: undefined,
       ...annotationRegions,
       ...(opts?.stripAnnotationMeta
-        ? { annotationSourceUrl: undefined, annotationStrokes: undefined }
+        ? { annotationSourceUrl: undefined, annotationStrokes: undefined, annotationImageSize: undefined }
         : { annotationSourceUrl: f.url }),
     };
   }
@@ -370,11 +371,12 @@ async function privatizeSharedAttachment(
       url: f.url,
       sessionId,
     });
+    const preservedName = f.originalName || f.name || meta.name;
     return {
       ...f,
       url: meta.url,
-      name: meta.name,
-      originalName: meta.name,
+      name: preservedName,
+      originalName: preservedName,
       ext: meta.ext,
       mimeType: meta.mimeType,
       size: meta.size,

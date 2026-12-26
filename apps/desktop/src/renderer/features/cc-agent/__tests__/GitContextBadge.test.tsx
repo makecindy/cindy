@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { prCheckRerunFixture } from '@cindy/maker-shared/fixtures';
 
 import { Tooltip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
@@ -294,6 +295,45 @@ describe('GitContextBadge', () => {
     }
   });
 
+  it('Linux 同样按徽标区余宽收起溢出 PR，避免与窗口按钮重叠', () => {
+    const observers = new Set<() => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      readonly measure: () => void;
+      constructor(measure: () => void) { this.measure = measure; }
+      observe(element: Element) {
+        if (element.querySelector('[data-pr-chip]')) observers.add(this.measure);
+      }
+      unobserve() {}
+      disconnect() { observers.delete(this.measure); }
+    });
+    let end = 300;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.hasAttribute('data-pr-chip')) {
+          return this.textContent?.includes('#7')
+            ? new DOMRect(100, 0, 80, 28)
+            : new DOMRect(184, 0, 98, 28);
+        }
+        return new DOMRect(100, 0, end - 100, 28);
+      },
+    );
+    try {
+      const { triggers } = renderHeader(2, 'linux');
+      const visible = () => screen.getAllByRole('button', { name: /pr.summaryAria/ });
+      const resize = () => act(() => observers.forEach((measure) => measure()));
+      expect(visible()).toEqual(triggers);
+      end = 281.5;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      end = 282;
+      resize();
+      expect(visible()).toEqual(triggers);
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   function renderHeader(unresolvedCount = 2, platform = 'darwin') {
     vi.useFakeTimers();
     const openExternal = vi.fn();
@@ -373,10 +413,71 @@ describe('GitContextBadge', () => {
     ]);
     const dialog = screen.getByRole('dialog');
     expect([...dialog.querySelectorAll('[data-check-state]')].map(el => el.getAttribute('data-check-state'))).toEqual(['failed', 'passed']);
+    expect(dialog.textContent).toContain('ccAgent.gitContext.pr.checksTotal {"count":7}');
+    expect(dialog.textContent).toContain('2 ccAgent.gitContext.pr.notPassed');
     expect(dialog.querySelector('[data-pr-comments]')?.textContent).toContain('13 · ');
     expect(dialog.querySelector('[data-reviewer-verdict]')?.textContent).toBe('alex');
     fireEvent.click(screen.getByRole('link', { name: /lint/ }));
     expect(openExternal).toHaveBeenCalledWith('https://github.com/octo/repo/actions/runs/4');
+  });
+
+  it('shows distinct GitHub check outcomes and preserves the original run links', async () => {
+    const { context, triggers, openExternal } = renderHeader();
+    const status = context.prStatuses.get('github:github.com/octo/repo#7');
+    if (!status?.ok) throw new Error('missing fixture');
+    Object.assign(status, { checks: { total: 3, failed: 3, passed: 0, pending: 0, skipped: 0 } });
+    const url = 'https://github.com/octo/repo/actions/runs/50810711148/job/156808813160';
+    Object.assign(window.electronAPI.gitContext, {
+      readGithub: async (_method: string, args: { kind: string }) => ({
+        ok: true, has_more: false,
+        items: args.kind === 'checks' ? [
+          { name: 'Host', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: url },
+          { name: 'verify', status: 'COMPLETED', conclusion: 'FAILURE' },
+          { name: 'unit', status: 'COMPLETED', conclusion: 'TIMED_OUT' },
+        ] : [],
+      }),
+    });
+    pointer(triggers[0], 'over');
+    advance(300);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('3 ccAgent.gitContext.pr.notPassed');
+    for (const state of ['cancelled', 'timedOut', 'failed']) {
+      expect(dialog.querySelector('[data-check-state="' + state + '"]')?.textContent).toContain('ccAgent.gitContext.pr.' + state);
+    }
+    fireEvent.click(screen.getByRole('link', { name: /Host/ }));
+    expect(openExternal).toHaveBeenCalledWith(url);
+  });
+
+  it.each([[101, 100], [1, 1]] as const)('counts effective checks after a same-head rerun with %i raw rows', async (total, effective) => {
+    const { context, triggers } = renderHeader();
+    const status = context.prStatuses.get('github:github.com/octo/repo#7');
+    if (!status?.ok) throw new Error('missing fixture');
+    const { headSha, page } = prCheckRerunFixture(total);
+    Object.assign(status, { headSha, checks: { total, failed: 1, passed: total - 1, pending: 0, skipped: 0 } });
+    Object.assign(window.electronAPI.gitContext, {
+      readGithub: async (_method: string, args: Parameters<typeof page>[0]) => page(args),
+    });
+    pointer(triggers[0], 'over');
+    advance(300);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.querySelectorAll('[data-check-state="passed"]')).toHaveLength(effective);
+    expect(dialog.textContent).toContain('ccAgent.gitContext.pr.checksTotal {"count":' + effective + '}');
+    expect(dialog.textContent).not.toContain('ccAgent.gitContext.pr.notPassed');
+  });
+
+  it('keeps the aggregate count without inventing failures when checks are inaccessible', async () => {
+    const { triggers } = renderHeader();
+    const readGithub = vi.fn().mockRejectedValue(new Error('GITHUB_READ_FORBIDDEN'));
+    Object.assign(window.electronAPI.gitContext, { readGithub });
+    pointer(triggers[0], 'over');
+    advance(300);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const dialog = screen.getByRole('dialog');
+    expect(readGithub).toHaveBeenCalledWith('get_pr_details', expect.objectContaining({ kind: 'checks' }));
+    expect(dialog.textContent).toContain('2ccAgent.gitContext.pr.notPassed');
+    expect(dialog.querySelector('[data-check-state]')).toBeNull();
   });
 
   function pointer(element: Element, type: 'over' | 'out' | 'down', pointerType = 'mouse') {

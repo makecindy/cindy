@@ -10,8 +10,11 @@ import { expect, it, vi } from 'vitest';
 import { getRemoteSessionPreviewCollapse, toRemoteSessionListItem } from '@cindy/maker-shared/session-list';
 import {
   configureReorderDragPan,
+  createDragOrHoldOptionsController,
   REORDER_DRAG_HOLD_MS,
 } from '@/session/dragOrHoldOptions';
+import { projectDropIndexFromY, resolveVirtualizedDropIndex } from '@/session/homeProjectOrder';
+import { reorderPinnedItemByDropIndex } from '@/session/homeSections';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
 import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
 import { i18n } from '@/i18n';
@@ -57,7 +60,7 @@ function evaluatePanMoveBeforeLongPress(
 }
 
 function createRecordedPan() {
-  const callbacks: Record<string, ((event?: unknown) => void) & { __closure?: object }> = {};
+  const callbacks: Record<string, ((event?: unknown, success?: boolean) => void) & { __closure?: object }> = {};
   const config: RecordedPanConfig = {};
   const pan: Record<string, (...args: any[]) => unknown> = {};
   for (const method of [
@@ -160,10 +163,60 @@ it('keeps task data out of the project drag worklet and requires long press befo
 
   pinnedPan.callbacks.onStart({ absoluteY: 220 });
   pinnedPan.callbacks.onUpdate({ absoluteY: 260 });
-  pinnedPan.callbacks.onFinalize();
+  pinnedPan.callbacks.onFinalize({}, false);
   expect(pinnedStart).toHaveBeenCalledWith(220);
   expect(pinnedMove).toHaveBeenCalledWith(260);
   expect(pinnedFinish).toHaveBeenCalledOnce();
+  expect(pinnedFinish).toHaveBeenCalledWith(false);
+});
+
+it('discards a cancelled pinned drag and saves only the next successful drop', () => {
+  const { callbacks, pan } = createRecordedPan();
+  const row = (y: number) => ({
+    measureInWindow: (measure: (x: number, y: number, width: number, height: number) => void) => measure(0, y, 320, 50),
+  });
+  const setPinnedOrder = vi.fn(), saveHomeViewPreferences = vi.fn(), setPinnedDrag = vi.fn();
+  const pinnedDragRef = { current: null };
+  const identity = (value: unknown) => value;
+  const dependencies = {
+    useStableCallback: identity, useCallback: identity, useMemo: (factory: () => unknown) => factory(),
+    Gesture: { Pan: () => pan }, runOnJS: identity, configureReorderDragPan,
+    swipeRegistry: { closeOpenRow: vi.fn() }, playHaptic: vi.fn(),
+    pinnedSessionId: 'a', visiblePins: ['a', 'b'].map(id => ({ session: { id, pinnedAt: 't' } })),
+    pinnedRowRefs: { current: new Map([['a', row(0)], ['b', row(50)]]) }, homeRootRef: { current: row(0) },
+    pinnedDragHoldControllerRef: { current: createDragOrHoldOptionsController() },
+    pinnedDragEpochRef: { current: 0 }, pinnedDragRef, pinnedDragY: { value: 0 }, setPinnedDrag,
+    accountGeneration: 1, homeAccountGenerationRef: { current: 1 }, preferenceOwner: 'owner',
+    projectDropIndexFromY, resolveVirtualizedDropIndex, reorderPinnedItemByDropIndex,
+    viewPrefsTouchedRef: { current: false }, pinnedOrder: [], setPinnedOrder, saveHomeViewPreferences,
+  };
+  const code = ts.transpileModule(`
+    const onPinnedDragStart = ${extractGestureInitializer('HomeScreenContent', 'beginPinnedDrag')};
+    const onPinnedDragMove = ${extractGestureInitializer('HomeScreenContent', 'movePinnedDrag')};
+    const onPinnedDragEnd = ${extractGestureInitializer('HomeScreenContent', 'endPinnedDrag')};
+    const handlePinnedDragStart = absoluteY => onPinnedDragStart({ absoluteY, key: pinnedSessionId, title: 'A' });
+    ${extractGestureInitializer('HomeListRowInner', 'pinnedDragGesture')};
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  new Function(...Object.keys(dependencies), code)(...Object.values(dependencies));
+
+  const dragAcrossRow = () => {
+    callbacks.onStart({ absoluteY: 22 });
+    callbacks.onUpdate({ absoluteY: 102 });
+    expect(setPinnedDrag).toHaveBeenLastCalledWith(expect.objectContaining({ hoverIndex: 1 }));
+  };
+  dragAcrossRow();
+  callbacks.onFinalize({}, false);
+  expect(pinnedDragRef.current).toBeNull();
+  expect(setPinnedDrag).toHaveBeenLastCalledWith(null);
+  expect(dependencies.viewPrefsTouchedRef.current).toBe(false);
+  expect(setPinnedOrder).not.toHaveBeenCalled();
+  expect(saveHomeViewPreferences).not.toHaveBeenCalled();
+
+  dragAcrossRow();
+  callbacks.onFinalize({}, true);
+  const keys = ['b\0t', 'a\0t'];
+  expect(setPinnedOrder).toHaveBeenCalledExactlyOnceWith(keys);
+  expect(saveHomeViewPreferences).toHaveBeenCalledExactlyOnceWith({ pinnedOrder: { owner: 'owner', keys } });
 });
 
 function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}, entry: {

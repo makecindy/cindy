@@ -496,10 +496,14 @@ function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) =
   return (body) => {
     const decoded = encoding === 'identity' ? body : decompressBufferSync(encoding, body);
     const response = decoded && parseJsonObject(decoded.toString('utf8'));
-    if (!isPlainObject(response?.error) || !isExplicitGatewayBudgetError(response.error)) return null;
+    if (!isPlainObject(response)) return null;
+    const nested = isPlainObject(response.error) ? response.error : null;
+    const error = nested ?? response;
+    if (!isExplicitGatewayBudgetError(error)) return null;
     const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
     if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
-    return Buffer.from(JSON.stringify({ ...response, error: { ...response.error, code: 'insufficient_quota' } }));
+    const rewritten = { ...error, code: 'insufficient_quota' };
+    return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
   };
 }
 
@@ -569,6 +573,7 @@ function subscribeCodexUpstreamCapacity(
 }
 
 const CODEX_USAGE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
+const CODEX_FAILURE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
 
 function observeInboundWebSocketUsage(
   headers: Readonly<Record<string, string>>,
@@ -591,7 +596,8 @@ function observeInboundWebSocketUsage(
 }
 
 function observeInboundWebSocketFailure(threadId: string, message: Buffer, recoverChild: boolean): void {
-  if (!threadId || message.length === 0 || message.length > CODEX_CAPACITY_WS_INSPECT_MAX_BYTES) return;
+  if (!threadId || message.length === 0) return;
+  if (message.length > (recoverChild ? CODEX_FAILURE_WS_INSPECT_MAX_BYTES : CODEX_CAPACITY_WS_INSPECT_MAX_BYTES)) return;
   if (
     !message.includes('"error"')
     && !message.includes('"response.failed"')
@@ -916,6 +922,7 @@ const responsesReasoningContentRecoveryRule = createResponsesReasoningContentRec
 const responsesToolAudioRecoveryRule = createResponsesToolAudioRecoveryRule({
   onRetry: (threadId, model, upstreamBase) => responsesToolAudioStripController.markActive(threadId, model, upstreamBase),
 });
+const responsesCumulativeAudioRecoveryRule = createResponsesCumulativeAudioRecoveryRule();
 const emptyResponsesAssistantRecoveryRule = createEmptyResponsesAssistantMessageRecoveryRule({
   onRetry: (threadId, model, upstreamBase) => emptyResponsesAssistantStripController.markActive(threadId, model, upstreamBase),
 });
@@ -950,6 +957,7 @@ const CODEX_BODY_RECOVERY_RULES = [
   },
   responsesReasoningContentRecoveryRule,
   responsesToolAudioRecoveryRule,
+  responsesCumulativeAudioRecoveryRule,
   emptyResponsesAssistantRecoveryRule,
   duplicateResponsesToolCallRecoveryRule,
   xaiModelInputRecoveryRule,
@@ -3882,7 +3890,7 @@ function resolveCodexCustomProviderRoutingDecision(
       && (path === '/images/generations' || path === '/images/edits')) {
       const refusal = () => codexRouteFailure(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
       if (wasHostedSessionModelAccessRevoked(sessionId)) return refusal();
-      if (explicitProviderId === 'openai' && hasHostedSessionModelAccess(sessionId)) {
+      if (explicitProviderId && hasHostedSessionModelAccess(sessionId) && isOpenAiSubscriptionProviderId(explicitProviderId)) {
         const imageModel = subscriptionImageModelId(explicitProviderId);
         const wireModel = 'gpt-image-2';
         const access = captureHostedSessionModelAccess(sessionId);
@@ -3900,7 +3908,10 @@ function resolveCodexCustomProviderRoutingDecision(
           try {
             getSessionSubscriptionAccount(sessionId);
             const provider = getActiveCatalog().providers.find(candidate => candidate.id === explicitProviderId);
-            return provider?.source === 'builtin' && provider.auth.method === 'oauth'
+            return provider?.auth.method === 'oauth'
+              && (provider.id === 'openai'
+                ? provider.source === 'builtin'
+                : provider.source === 'user' && provider.auth.native === 'codex' && !provider.subscriptionPool)
               && provider.routing.codex?.authStrategy === 'oauth-passthrough'
               && provider.routing.codex.upstream === routing?.upstream && !provider.routing.codex.disabled
               && provider.imageModels?.some(candidate => candidate.id === imageModel && !candidate.disabled) === true
@@ -5135,7 +5146,7 @@ async function createCodexProxyHandle(
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
     debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
-    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, emptyResponsesAssistantOpaque500RecoveryRule, createResponsesCumulativeAudioRecoveryRule(), createCodexWebSearchDialectRecoveryRule()],
+    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, emptyResponsesAssistantOpaque500RecoveryRule, createCodexWebSearchDialectRecoveryRule()],
     logger: log,
     resolveOutboundProxy: resolveDesktopOutboundProxy,
     retryProvenWebSocketUpgrades: true,

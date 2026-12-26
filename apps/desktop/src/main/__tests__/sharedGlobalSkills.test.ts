@@ -120,6 +120,58 @@ describe('shared Skill projection mutations', () => {
     }
   });
 
+  it('caches repeated preparation past an unchanged same-version built-in Skill conflict', async () => {
+    const root = await makeTmpDir();
+    const appDataDir = path.join(root, 'app-data');
+    const userDataDir = path.join(root, 'user-data');
+    const homeDir = path.join(root, 'home');
+    const bundledRoot = path.join(root, 'bundled');
+    await fs.mkdir(homeDir, { recursive: true });
+    for (const [name, title] of [
+      ['cindy-skill-creator', '# Creator'],
+      ['learn', '# Learn'],
+      ['cindy-plugin-creator', '# Plugin Creator'],
+      ['cindy-theme-creator', '# Theme Creator'],
+    ] as const) {
+      await fs.mkdir(path.join(bundledRoot, name), { recursive: true });
+      await fs.writeFile(
+        path.join(bundledRoot, name, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: fixture\n---\n\n${title}\n`,
+        'utf8',
+      );
+    }
+    const records = path.join(bundledRoot, builtInSkills.BUILT_IN_SKILLS_VERSION_RECORDS_DIRECTORY);
+    await fs.mkdir(records, { recursive: true });
+    await fs.writeFile(path.join(records, 'fixture.md'), 'fixture bundle\n', 'utf8');
+    await builtInSkills.prepareBuiltInSkills({ bundledRoot, userDataDir, appDataDir, homeDir });
+    await fs.appendFile(
+      path.join(bundledRoot, 'cindy-skill-creator', 'SKILL.md'),
+      '\nchanged bytes under the same bundle version\n',
+    );
+    const fingerprint = globalSkills.sharedGlobalSkillLinksFingerprint;
+    vi.spyOn(globalSkills, 'sharedGlobalSkillLinksFingerprint').mockImplementation(() =>
+      fingerprint({ homeDir: root, isCrossAgentSyncEnabled: () => true }));
+    const project = globalSkills.prepareSharedGlobalSkillLinks;
+    vi.spyOn(globalSkills, 'prepareSharedGlobalSkillLinks').mockImplementation(opts =>
+      project({ ...opts, homeDir: root, isCrossAgentSyncEnabled: () => true }));
+    vi.spyOn(builtInSkills, 'migrateBuiltInGlobalSkillLinks').mockResolvedValue([]);
+    vi.spyOn(projectionBoundary, 'withSharedGlobalSkillProjectionMutation').mockImplementation((_owner, run) => run());
+    vi.spyOn(projectionBoundary, 'assertGhostSkillProjectionBoundaryStableForOwner').mockImplementation(() => {});
+    const realPrepare = builtInSkills.prepareBuiltInSkills;
+    const prepare = vi.spyOn(builtInSkills, 'prepareBuiltInSkills').mockImplementation(realPrepare);
+    const preparation = createSharedGlobalSkillsPreparation({
+      preparationScope: () => ({ key: 'conflict-generation', ownerId: 'fixture-owner', current: () => true }),
+      bundledSystemSkillsRoot: () => bundledRoot,
+      userDataDir: () => userDataDir,
+      appDataDir: () => appDataDir,
+    });
+
+    await preparation.ensureSharedGlobalSkills();
+    await preparation.ensureSharedGlobalSkills();
+
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['lease', 'unlink-error'] as const)('reports blocked %s cleanup as transient and repairs after recovery', async (blocked) => {
     const root = await makeTmpDir();
     const paths = sharedGlobalSkillsPaths(root);

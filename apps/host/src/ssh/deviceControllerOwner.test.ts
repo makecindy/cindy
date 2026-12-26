@@ -575,6 +575,27 @@ test('saved tunnel queues peer presence while the directory writer is busy', asy
   assert.deepEqual(f.effects.requests, ['status', 'enroll']);
 });
 
+function captureSavedTunnelRetry(t: TestContext) {
+  const realSetTimeout = globalThis.setTimeout;
+  let fireRetry: (() => void) | undefined;
+  const timer = t.mock.method(globalThis, 'setTimeout', ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    const handle = realSetTimeout(callback, delay, ...args);
+    if (delay !== undefined && delay >= 27_000 && delay <= 33_000) {
+      assert.equal(fireRetry, undefined, 'expected one scheduled SSH retry');
+      fireRetry = () => {
+        clearTimeout(handle);
+        callback(...args);
+      };
+    }
+    return handle;
+  }) as typeof setTimeout);
+  return () => {
+    assert.ok(fireRetry, 'expected the SSH retry to be scheduled');
+    timer.mock.restore();
+    fireRetry();
+  };
+}
+
 test('saved tunnel delayed retry acquires a new writer after the original lease expires', async t => {
   const f = await savedTunnel(t);
   const invoke = f.instance.invoke;
@@ -586,12 +607,11 @@ test('saved tunnel delayed retry acquires a new writer after the original lease 
     }
     return invoke(...args);
   };
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fireRetry = captureSavedTunnelRetry(t);
   assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
   assert.equal(failed, true);
   assert.equal(f.effects.writes.length, 0);
-  t.mock.timers.tick(34_000);
-  t.mock.timers.reset();
+  fireRetry();
   await t.waitFor(async () => {
     assert.equal(f.effects.writes.length, 1);
     assert.equal((await f.two.call(read)).result?.[0].state, 'ready');
@@ -609,11 +629,10 @@ test('saved tunnel retains a fired retry across temporary write refusal', async 
   };
   const refused = Promise.withResolvers<void>();
   f.instance.log.warn = () => refused.resolve();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fireRetry = captureSavedTunnelRetry(t);
   assert.equal((await f.one.call(read)).result?.[0].state, 'pending');
   f.state.writable = false;
-  t.mock.timers.tick(34_000);
-  t.mock.timers.reset();
+  fireRetry();
   await refused.promise;
   assert.equal(attempts, 1);
   assert.equal(f.effects.writes.length, 0);
@@ -790,15 +809,14 @@ test('saved tunnel preserves the previous key pair on refusal and rotates on ret
       f.state.writable = false;
     }
   });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fireRetry = captureSavedTunnelRetry(t);
   await f.one.call(read);
   assert.equal(refused, true);
   assert.equal((await loadDedicatedKey(dirname(f.key)))?.fingerprint === old.fingerprint, true);
   assert.equal(fs.readFileSync(f.key, 'utf8') === 'previous fixture', true);
   assert.deepEqual(f.effects.requests, []);
   f.state.writable = true;
-  t.mock.timers.tick(34_000);
-  t.mock.timers.reset();
+  fireRetry();
   await t.waitFor(() => assert.equal(f.effects.writes.length, 1), { timeout: 10_000 });
   assert.equal(f.effects.keys, 2);
   assert.equal(fs.readFileSync(f.key, 'utf8') === 'invalid fixture', true);

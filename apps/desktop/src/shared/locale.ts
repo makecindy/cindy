@@ -102,6 +102,10 @@ function matchSystemLocale(raw: string | undefined | null): SupportedLocale | nu
   return matchSupportedLocale(raw);
 }
 
+export function matchSystemLocaleTag(raw: string | undefined | null): SupportedLocale | null {
+  return matchSystemLocale(raw);
+}
+
 export function resolveSystemLocale(raw: string | undefined | null): SupportedLocale {
   return matchSystemLocale(raw) ?? DEFAULT_LOCALE;
 }

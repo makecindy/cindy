@@ -233,6 +233,45 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(window.eventNames()).toEqual([]);
   });
 
+  it('only passes a projected reply to an approved local message action', async () => {
+    const item = { id: 'notes', title: 'Notes', position: 'message.actions', tool: 'apply' };
+    state.plugin = { host: { contributions: [item] },
+      config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] } };
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const message = { clientId: 'reply-3', role: 'assistant', version: 'f'.repeat(64),
+      blocks: [{ id: '0.0', kind: 'paragraph', text: 'Read this' }] };
+    const request = { op: 'plugin-action', instanceId: 'local__demo', id: 'notes', input: message };
+    await expect(state.handle!(event, 'task', request)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    state.plugin.host.contributions = [{ ...item, messageAccess: 'read' }];
+    await expect(state.handle!(event, null, request)).rejects.toThrow();
+    for (const input of [undefined, { ...message, role: 'user' }, { ...message, clientId: '' }, { ...message, blocks: [{}] },
+      { ...message, blocks: [message.blocks[0], message.blocks[0]] }])
+      await expect(state.handle!(event, 'task', { ...request, input })).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    expect(state.action).not.toHaveBeenCalled();
+    await state.handle!(event, 'task', { ...request, input: { ...message, internal: true,
+      blocks: [{ ...message.blocks[0], href: 'hidden', toolInput: 'private' }] } });
+    expect(state.action.mock.calls[0][4]).toEqual({ cindy_ui: { sessionId: 'task', message } });
+  });
+
+  it('preserves the restricted reply binding through the open-resource schema and IPC path', async () => {
+    const { webContents, BrowserWindow } = await import('electron');
+    vi.mocked(webContents.fromId).mockReturnValue({ isDestroyed: () => false, id: 1 } as never);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false, webContents: { id: 1 } } as never);
+    state.plugin = { host: {
+      views: [{ id: 'notes', title: 'Notes', resourceUri: 'ui://notes', scope: 'task' }],
+      contributions: [{ id: 'note', title: 'Note', position: 'message.actions', tool: 'apply', messageAccess: 'append' }],
+      capabilities: ['context', 'draft'],
+    }, config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] } };
+    state.openResource.mockResolvedValue({ viewId: 'v-note', resourceUri: 'ui://notes', prefersBorder: false });
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const input = { op: 'open-resource', openId: 'open-note', source: { instanceId: 'local__demo', viewId: 'notes', messageActionId: 'note' } };
+    await state.handle!(event, 'task', input);
+    expect(state.openResource.mock.calls[0][2]).toMatchObject({ messageDisplay: true, hostTools: [] });
+    await expect(state.handle!(event, 'task', { ...input, source: { ...input.source, messageActionId: 'missing' } }))
+      .rejects.toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+    expect(state.openResource).toHaveBeenCalledOnce();
+  });
+
   it('dispatches only visible enabled items from a declared dynamic action', async () => {
     state.plugin = { host: { contributions: [{ id: 'actions', title: 'Actions', position: 'composer.header',
       dynamicItems: true, visible: true, tool: 'apply', arguments: { scope: 'fixed' } }] },

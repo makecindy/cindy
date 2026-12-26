@@ -133,7 +133,9 @@
     "retry": "部分内容未能读取，点此重试。",
     "noMatches": "没有匹配的去向",
     "clearSearch": "清除搜索",
-    "loadingDevices": "正在加载电脑列表…"
+    "loadingDevices": "正在加载电脑列表…",
+    "openFailedTitle": "未能接收分享",
+    "openFailedMessage": "请从原应用重新分享。"
   },
   "holdToTalk": {
     "releaseToSend": "松手 发送",

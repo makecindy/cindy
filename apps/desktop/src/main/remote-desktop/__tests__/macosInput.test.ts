@@ -57,6 +57,7 @@ it.skipIf(process.platform !== 'darwin')(
         ['--check'],
         ['--editable-check'],
         ['--editable-at', '42', '100'],
+        ['--editable-in-window', '42', '100', '0.5', '0.5'],
         ['--handoff-qr'],
         ['--privacy-input'],
         ['--away-guard'],
@@ -199,6 +200,8 @@ FileHandle.standardOutput.write(bitmap.representation(using: .png, properties: [
     expect(await invoke(['--handoff'], '{"op":"windows"}\n')).toEqual({ error: 'locked' });
     expect((await exec(binary, ['--editable-check'], { timeout: 5000 })).stdout.trim()).toBe('editable-v1');
     await expect(exec(binary, ['--editable-at', '42', '100'], { timeout: 5000 }))
+      .rejects.toMatchObject({ code: 2, stdout: '' });
+    await expect(exec(binary, ['--editable-in-window', '42', '100', '0.5', '0.5'], { timeout: 5000 }))
       .rejects.toMatchObject({ code: 2, stdout: '' });
     await expect(invoke(['--file-drop-at', '100', '100'], '')).rejects.toThrow('native helper exited 2');
     expect(await invoke(['--handoff-qr'], '0\n')).toEqual({ error: 'invalid' });

@@ -379,6 +379,51 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(more.textContent).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
   });
 
+  it.each(['list', 'icons'] as const)('labels group-dispatched partner tasks with their source group in %s mode', async mode => {
+    const north = makeSession({
+      id: 'north-task',
+      title: 'Review launch plan',
+      updatedAt: '2026-12-06T09:50:00Z',
+      createdBySession: { kind: 'session', sessionId: 'north-group', botId: 'cindy-default', groupName: '  North Team  ' },
+    });
+    const south = makeSession({
+      id: 'south-task',
+      title: 'Review launch plan',
+      updatedAt: '2026-12-06T09:40:00Z',
+      createdBySession: { kind: 'session', sessionId: 'south-group', botId: 'cindy-default', groupName: 'South Team' },
+    });
+    const plain = makeSession({
+      id: 'plain-task',
+      title: 'Review launch plan',
+      updatedAt: '2026-12-06T09:30:00Z',
+    });
+    const summary = classifyMobileTeammateTasks(
+      [north, south, plain],
+      { runningSessionIds: new Set<string>(), getLiveActivity: () => null },
+      Date.parse('2026-12-06T10:00:00Z'),
+    );
+    const onOpenTask = vi.fn();
+    await act(async () => root.render(mode === 'list'
+      ? el(HomeTeammateNestedTasks, {
+          teammateKey: 'cindy', summary, expanded: true, lastPartner: true, onOpenTask,
+        })
+      : el(HomeTeammatesStripActiveTasks, {
+          entries: summary.sidebarTasks.map(item => ({
+            teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1',
+            avatar: undefined, online: true, item,
+          })),
+          expanded: true, onToggleExpand: vi.fn(), onOpenTask,
+        })));
+    const rowPrefix = mode === 'list' ? 'home.teammateTask.' : 'home.teammatesStripTask.';
+    const row = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${rowPrefix}${id}"]`)!;
+    expect(row('north-task').textContent).toContain('North Team');
+    expect(row('south-task').textContent).toContain('South Team');
+    expect(row('plain-task').textContent).not.toContain('North Team');
+    expect(row('plain-task').textContent).not.toContain('South Team');
+    expect(row('north-task').getAttribute('aria-label')).toContain('North Team');
+    expect(row('south-task').getAttribute('aria-label')).toContain('South Team');
+  });
+
   it.each([
     ['zh-CN', 0, 0, null],
     ['zh-CN', 1, 0, '1 个任务'],
@@ -738,6 +783,127 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     const rows = [...container.querySelectorAll('[data-testid^="home.teammateTask."]')];
     expect(rows).toHaveLength(3);
     expect(rows[0]?.getAttribute('data-testid')).toBe('home.teammateTask.m-working-1');
+  });
+
+  it('announces each partner task status on mobile nested rows and icon-strip rows', async () => {
+    const tErr = makeSession({ id: 't-err', title: 'Fix CI timeout', updatedAt: '2026-12-06T09:50:00Z' });
+    const tWait = makeSession({ id: 't-wait', title: 'Confirm deploy', updatedAt: '2026-12-06T09:45:00Z' });
+    const tRun = makeSession({ id: 't-run', title: 'Run tests', updatedAt: '2026-12-06T09:40:00Z' });
+    const tUnread = makeSession({ id: 't-unread', title: 'Fresh summary', updatedAt: '2026-12-06T09:35:00Z' });
+    const tIdle = makeSession({ id: 't-idle', title: 'Read follow-up', updatedAt: '2026-12-06T09:30:00Z' });
+    const activities = new Map<string, any>([
+      ['t-err', { phase: 'error', attention: true }],
+      ['t-wait', { phase: 'needs-interaction', attention: true }],
+      ['t-unread', { phase: 'completed', attention: true }],
+    ]);
+    const summary = classifyMobileTeammateTasks(
+      [tErr, tWait, tRun, tUnread, tIdle],
+      {
+        runningSessionIds: new Set(['t-run']),
+        getLiveActivity: (id) => activities.get(id) ?? null,
+      },
+      Date.parse('2026-12-06T10:00:00Z'),
+    );
+    const expectedLabels = new Map([
+      ['t-err', i18n.t('devices.companions.status.failed')],
+      ['t-wait', i18n.t('devices.companions.avatarStatus.awaiting')],
+      ['t-run', i18n.t('devices.list.a11y.running')],
+      ['t-unread', i18n.t('devices.glance.unread')],
+      ['t-idle', i18n.t('devices.glance.canContinue')],
+    ]);
+
+    await act(async () => {
+      root.render(el(HomeTeammateNestedTasks, {
+        teammateKey: 'cindy', summary, expanded: true, lastPartner: true, onOpenTask: vi.fn(),
+      }));
+    });
+    const more = container.querySelector<HTMLButtonElement>('[data-testid="home.teammateTasksMore.cindy"]')!;
+    await act(async () => more.click());
+    for (const item of summary.sidebarTasks) {
+      const row = container.querySelector<HTMLButtonElement>(`[data-testid="home.teammateTask.${item.session.id}"]`)!;
+      expect(row.getAttribute('aria-label')).toBe(`${item.session.title}, ${expectedLabels.get(item.session.id)}`);
+    }
+
+    const entries = summary.sidebarTasks.map(item => ({
+      teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1',
+      avatar: undefined, online: true, item,
+    }));
+    await act(async () => {
+      root.render(el(HomeTeammatesStripActiveTasks, {
+        entries, expanded: true, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
+      }));
+    });
+    const stripMore = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTasksMore"]')!;
+    await act(async () => stripMore.click());
+    for (const item of summary.sidebarTasks) {
+      const row = container.querySelector<HTMLButtonElement>(`[data-testid="home.teammatesStripTask.${item.session.id}"]`)!;
+      expect(row.getAttribute('aria-label')).toBe(`Cindy, ${item.session.title}, ${expectedLabels.get(item.session.id)}`);
+    }
+  });
+
+  it('announces collapsed icon-strip status indicators that the summary text does not mention', async () => {
+    const tErr = makeSession({ id: 't-err', title: 'Fix CI timeout', updatedAt: '2026-12-06T09:50:00Z' });
+    const tWait = makeSession({ id: 't-wait', title: 'Confirm deploy', updatedAt: '2026-12-06T09:45:00Z' });
+    const tRun = makeSession({ id: 't-run', title: 'Run tests', updatedAt: '2026-12-06T09:40:00Z' });
+    const tUnread = makeSession({ id: 't-unread', title: 'Fresh summary', updatedAt: '2026-12-06T09:35:00Z' });
+    const activities = new Map<string, any>([
+      ['t-err', { phase: 'error', attention: true }],
+      ['t-wait', { phase: 'needs-interaction', attention: true }],
+      ['t-unread', { phase: 'completed', attention: true }],
+    ]);
+    const summary = classifyMobileTeammateTasks(
+      [tErr, tWait, tRun, tUnread],
+      { runningSessionIds: new Set(['t-run']), getLiveActivity: (id) => activities.get(id) ?? null },
+      Date.parse('2026-12-06T10:00:00Z'),
+    );
+    await act(async () => {
+      root.render(el(HomeTeammatesStripActiveTasks, {
+        entries: summary.sidebarTasks.map(item => ({
+          teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1',
+          avatar: undefined, online: true, item,
+        })),
+        expanded: false, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
+      }));
+    });
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTasksToggle"]')!;
+    const label = toggle.getAttribute('aria-label') ?? '';
+    expect(label).toContain(i18n.t('devices.companions.status.failed'));
+    expect(label).toContain(i18n.t('devices.companions.avatarStatus.awaiting'));
+    expect(label).toContain(i18n.t('devices.glance.unread'));
+  });
+
+  it('announces both the source group and status for group-dispatched partner tasks', async () => {
+    const grouped = makeSession({
+      id: 'grouped-task',
+      title: 'Fix CI timeout',
+      updatedAt: '2026-12-06T09:50:00Z',
+      createdBySession: { kind: 'session', sessionId: 'north-group', botId: 'cindy-default', groupName: 'North Team' },
+    });
+    const summary = classifyMobileTeammateTasks(
+      [grouped],
+      { runningSessionIds: new Set<string>(), getLiveActivity: () => null },
+      Date.parse('2026-12-06T10:00:00Z'),
+    );
+    const status = i18n.t('devices.glance.canContinue');
+    await act(async () => {
+      root.render(el(HomeTeammateNestedTasks, {
+        teammateKey: 'cindy', summary, expanded: true, lastPartner: true, onOpenTask: vi.fn(),
+      }));
+    });
+    const row = container.querySelector<HTMLButtonElement>('[data-testid="home.teammateTask.grouped-task"]')!;
+    expect(row.getAttribute('aria-label')).toBe(`Fix CI timeout, North Team, ${status}`);
+
+    await act(async () => {
+      root.render(el(HomeTeammatesStripActiveTasks, {
+        entries: summary.sidebarTasks.map(item => ({
+          teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1',
+          avatar: undefined, online: true, item,
+        })),
+        expanded: true, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
+      }));
+    });
+    const stripRow = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTask.grouped-task"]')!;
+    expect(stripRow.getAttribute('aria-label')).toBe(`Cindy, Fix CI timeout, North Team, ${status}`);
   });
 });
 

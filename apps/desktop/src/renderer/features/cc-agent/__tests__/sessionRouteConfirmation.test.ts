@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { modelGroupCandidateKey, type ModelGroupBindSessionRequest } from '../../../../shared/modelGroups';
 import * as owner from '@/contexts/dataOwnerGeneration';
 import * as coordinator from '@/lib/agentSwitchCoordinator';
@@ -82,7 +83,7 @@ function setupPluginRoute(device: string | null, mode: string) {
     switchSessionAgent: vi.fn(async () => ({ sameEngineSuperseded: mode === 'cancel' })),
   };
   const deps = {
-    ...ctx, mapIpcErrorToI18nKey, resolveModelGroup: resolve, resolveDeviceModelGroup: resolve,
+    ...ctx, mapIpcErrorToI18nKey, modelSwitchErrorText, resolveModelGroup: resolve, resolveDeviceModelGroup: resolve,
     session: { ...session, status: mode === 'archived' ? 'archived' : 'active' },
     pluginEngineDeviceId: device, pluginEngineAgentDeviceId: null, pluginEngineTask: true,
     pluginEngineOnTaskComputer: true, pluginEngineSwitchEligible: mode !== 'archived' && mode !== 'readOnly',

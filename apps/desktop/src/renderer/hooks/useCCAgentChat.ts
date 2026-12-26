@@ -13,6 +13,7 @@ import {
 } from 'react';
 
 import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
+import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
@@ -121,6 +122,7 @@ interface UseCCAgentChatReturn {
       beforeEnqueue?: () => Promise<boolean>;
       onInputCreated?: (clientId: string) => void;
       onRemoteAccepted?: () => void;
+      onRemoteCleared?: (delivered: boolean) => void;
       onLocalInputRejected?: () => void;
       onRemoteInputRejected?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -227,6 +229,7 @@ interface UseCCAgentChatReturn {
     optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
   ) => void;
   pendingPlanReview: PendingPlanReview | null;
+  setPlanReviewAnnotations: (requestId: string, annotations: PlanAnnotation[]) => void;
   respondToPlanReview: (requestId: string, approved: boolean, feedback?: string) => void;
   cancelPlanReview: (requestId: string) => void;
   pendingIssueConfirm: PendingIssueConfirm | null;
@@ -470,6 +473,7 @@ export function useCCAgentChat(
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
         onRemoteAccepted?: () => void;
+        onRemoteCleared?: (delivered: boolean) => void;
         onLocalInputRejected?: () => void;
         onRemoteInputRejected?: () => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -628,12 +632,13 @@ export function useCCAgentChat(
     return makerChatStore.loadOlderMessages(sessionId, automatic);
   }, [sessionId]);
 
+  const permissionRequestId = lightState.pendingPermission?.requestId;
   const respondToPermission = useCallback(
     (result: CCAgentPermissionResult) => {
-      if (!sessionId) return;
-      makerChatStore.respondToPermission(sessionId, result);
+      if (!sessionId || !permissionRequestId) return;
+      makerChatStore.respondToPermission(sessionId, result, { requestId: permissionRequestId });
     },
-    [sessionId],
+    [sessionId, permissionRequestId],
   );
 
   const respondToIssueConfirm = useCallback(
@@ -712,6 +717,13 @@ export function useCCAgentChat(
     (requestId: string, approved: boolean, feedback?: string) => {
       if (!sessionId) return;
       makerChatStore.respondToPlanReview(sessionId, requestId, approved, feedback);
+    },
+    [sessionId],
+  );
+
+  const setPlanReviewAnnotations = useCallback(
+    (requestId: string, annotations: PlanAnnotation[]) => {
+      if (sessionId) makerChatStore.setPlanReviewAnnotations(sessionId, requestId, annotations);
     },
     [sessionId],
   );
@@ -823,7 +835,8 @@ export function useCCAgentChat(
     hasPendingSteer ||
     (lightState.pendingTaskWake > 0 && sessionId && !isRemoteSessionSticky(sessionId) && !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
     (sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
-    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState));
+    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState)
+      && lightState.blockedQueueHeadClientId === null);
 
   const setQueueExpanded = useCallback(
     (expanded: boolean) => {
@@ -984,6 +997,7 @@ export function useCCAgentChat(
     setAskUserDraft,
     answerUserQuestion,
     pendingPlanReview: lightState.pendingPlanReview,
+    setPlanReviewAnnotations,
     respondToPlanReview,
     cancelPlanReview,
     pendingIssueConfirm: lightState.pendingIssueConfirm,

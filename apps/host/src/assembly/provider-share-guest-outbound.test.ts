@@ -55,7 +55,7 @@ test('guest outbound stays dormant without production imports or registration', 
     /provider-share-guest-outbound|providerShareGuestOutboundCore|createProviderShareGuestOutboundCore|createHostShareGuestOutbound/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareExecutorLinkContract.ts', 'agent/wave4/providerShareGuestOutboundCore.ts',
-    'assembly/provider-share-guest-outbound.ts']
+    'assembly/provider-share-executor-outbound.ts', 'assembly/provider-share-guest-outbound.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|registerHost|hostIpcEntries|hostIpcDomains|REMOTE_AGENT_CHANNEL|device-link\.js'/);

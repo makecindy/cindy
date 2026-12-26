@@ -10,7 +10,7 @@ vi.mock('@/lib/composerDraftStore', () => ({ getDraft: vi.fn(), saveDraft: vi.fn
 import { GHOST_MEDIA_HANDOVER_MIME } from '../../../shared/ghost';
 import { getGhostMediaHandoverFromDataTransfer } from '../ghostMediaHandover';
 
-function loadDropBranch(filename: string, attach: ReturnType<typeof vi.fn>, pauseMentionReading: ReturnType<typeof vi.fn>) {
+function loadDropBranch(filename: string, attach: ReturnType<typeof vi.fn>) {
   const source = fs.readFileSync(new URL(filename, import.meta.url), 'utf8');
   const ast = ts.createSourceFile(filename, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let statements = '';
@@ -31,7 +31,7 @@ function loadDropBranch(filename: string, attach: ReturnType<typeof vi.fn>, paus
   const compiled = ts.transpileModule(statements, {}).outputText;
   return (dataTransfer: DataTransfer) => new Function(
     'e', 'event', 'storageKey', 'sessionId', 'attachmentScope', 'NEW_MAKER_DRAFT_KEY', 't',
-    'getGhostMediaHandoverFromDataTransfer', 'attachGhostMediaToSession', 'pauseMentionReading', 'onBeforeAttachRef', 'isCurrent',
+    'getGhostMediaHandoverFromDataTransfer', 'attachGhostMediaToSession', 'isCurrent',
     'setDropRejections', 'getAttachmentsCountRef', 'attachmentsCountRef', 'getPendingDropSlots', 'pendingScopeKey',
     'BOT_GROUP_ATTACHMENTS_MAX', 'runWithReservedDropSlots', compiled,
   )(
@@ -44,8 +44,6 @@ function loadDropBranch(filename: string, attach: ReturnType<typeof vi.fn>, paus
     vi.fn(),
     getGhostMediaHandoverFromDataTransfer,
     attach,
-    pauseMentionReading,
-    { current: pauseMentionReading },
     () => true,
     vi.fn(),
     { current: undefined },
@@ -70,8 +68,7 @@ describe.each([
       [GHOST_MEDIA_HANDOVER_MIME]: JSON.stringify({ uri, sourceToken: 'opaque-source' }),
     };
     const attach = vi.fn();
-    const pauseMentionReading = vi.fn();
-    loadDropBranch(filename, attach, pauseMentionReading)({
+    loadDropBranch(filename, attach)({
       types: Object.keys(values), getData: (type: string) => values[type] ?? '',
     } as unknown as DataTransfer);
     if (session === 'group') {
@@ -81,11 +78,8 @@ describe.each([
         expect.any(Function),
         { isCurrent: expect.any(Function), onBeforeCommit: expect.any(Function) },
       );
-      expect(pauseMentionReading).toHaveBeenCalledOnce();
-      expect(pauseMentionReading.mock.invocationCallOrder[0]).toBeLessThan(attach.mock.invocationCallOrder[0]!);
     } else {
       expect(attach).toHaveBeenCalledExactlyOnceWith({ uri, sourceToken: 'opaque-source' }, session, expect.any(Function));
-      expect(pauseMentionReading).not.toHaveBeenCalled();
     }
   });
 });

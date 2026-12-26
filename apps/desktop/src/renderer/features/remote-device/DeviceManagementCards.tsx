@@ -10,9 +10,8 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import appI18n from 'i18next';
 import * as Dialog from '@radix-ui/react-dialog';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   Activity,
   ArrowUpCircle,
@@ -76,7 +75,14 @@ import {
   controlToggleState,
   inboundToggleState,
 } from '@/components/settings/myDevicesModel';
-import { appLabel, deviceLabel, platformLabel, relativeTime } from '@/components/settings/deviceLabels';
+import {
+  appLabel,
+  deviceLabel,
+  hardwareLabel,
+  memoryLabel,
+  platformLabel,
+  relativeTime,
+} from '@/components/settings/deviceLabels';
 import { SshDeviceHostRow } from '@/components/settings/SshDeviceHostRow';
 import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
 import {
@@ -115,17 +121,6 @@ import { DeviceActionsMenu, DeviceMenuRow } from './DeviceActionsMenu';
 import type { SshDeviceHostView } from '../../../shared/sshAccess';
 
 const OFFLINE_INITIAL_LIMIT = 9;
-
-function hardwareLabel(deviceInfo: DeviceLinkDeviceInfo | null | undefined): string | null {
-  const label = deviceInfo?.modelLabel?.trim() || deviceInfo?.cpuLabel?.trim();
-  return label || null;
-}
-
-function memoryLabel(memoryGb: number | null | undefined): string | null {
-  if (typeof memoryGb !== 'number' || !Number.isFinite(memoryGb) || memoryGb <= 0) return null;
-  const formatted = new Intl.NumberFormat(appI18n.language, { maximumFractionDigits: 1 }).format(memoryGb);
-  return `${formatted} GB`;
-}
 
 function SignalMeter({ rttMs, online }: { rttMs: number | null; online: boolean }) {
   if (!online) return null;
@@ -314,7 +309,6 @@ export interface DeviceManagementCardsProps {
   s: DeviceLinkSettings;
   peerLinks: PeerLinksState;
   relayName: string;
-  presentation: 'modal' | 'settings';
   cloud?: MyDevicesCloudSlot;
   sshHosts?: {
     hosts: ReadonlyMap<string, SshDeviceHostView>;
@@ -322,11 +316,8 @@ export interface DeviceManagementCardsProps {
   };
   excludeManagedCloud?: boolean;
   devicesOpen?: boolean;
-  onBeforeNavigate?: () => void;
   focusDeviceId?: string | null;
   focusRequestKey?: string | null;
-  newlyArrivedIds?: ReadonlySet<string>;
-  onOpenPair?: () => void;
   onDeviceRemoved?: (deviceId: string) => void;
 }
 
@@ -334,21 +325,16 @@ export function DeviceManagementCards({
   s,
   peerLinks,
   relayName,
-  presentation,
   cloud,
   sshHosts,
   excludeManagedCloud = false,
   devicesOpen = true,
-  onBeforeNavigate,
   focusDeviceId,
   focusRequestKey,
-  newlyArrivedIds,
-  onOpenPair,
   onDeviceRemoved,
 }: DeviceManagementCardsProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -421,14 +407,11 @@ export function DeviceManagementCards({
 
   const openDeviceSettings = useCallback(
     (deviceId: string, tab?: 'about') => {
-      const returnTo =
-        presentation === 'modal'
-          ? `${location.pathname}${location.search}`
-          : remoteControlReturnPath(devicesOpen);
-      onBeforeNavigate?.();
-      navigate(deviceSettingsPath(deviceId, tab), { state: { returnTo } });
+      navigate(deviceSettingsPath(deviceId, tab), {
+        state: { returnTo: remoteControlReturnPath(devicesOpen) },
+      });
     },
-    [devicesOpen, location.pathname, location.search, navigate, onBeforeNavigate, presentation],
+    [devicesOpen, navigate],
   );
 
   const revokedControllers = useMemo(() => new Set(s.revokedControllers), [s.revokedControllers]);
@@ -492,19 +475,13 @@ export function DeviceManagementCards({
         }
       }
     }
-    if (newlyArrivedIds && newlyArrivedIds.size > 0) {
-      online.sort(
-        (a, b) =>
-          Number(newlyArrivedIds.has(b.deviceId)) - Number(newlyArrivedIds.has(a.deviceId)),
-      );
-    }
     return {
       onlineItems: online,
       offlineItems: offline,
       nodeById: map,
       standaloneById: standaloneMap,
     };
-  }, [allOthers, cloud, controllingIds, excludeManagedCloud, linkById, newlyArrivedIds, routeById, unresponsive, untrustedTransport]);
+  }, [allOthers, cloud, controllingIds, excludeManagedCloud, linkById, routeById, unresponsive, untrustedTransport]);
 
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const bindCard = (deviceId: string) => (node: HTMLElement | null) => {
@@ -593,16 +570,8 @@ export function DeviceManagementCards({
     [t],
   );
 
-  const activateCard = (deviceId: string) => {
-    if (presentation === 'settings') {
-      setSelectedId(deviceId);
-      return;
-    }
-    setSelectedId((prev) => (prev === deviceId ? null : deviceId));
-  };
-
   const startRename = (d: DeviceLinkDeviceView) => {
-    if (presentation === 'settings' && selectedId !== null) {
+    if (selectedId !== null) {
       keepFocusOnDialogClose.current = true;
       setSelectedId(null);
     }
@@ -879,7 +848,6 @@ export function DeviceManagementCards({
 
   const selectedDevice = selectedId ? allOthers.find((d) => d.deviceId === selectedId) ?? null : null;
   const selectedStandalone = !selectedDevice && selectedId ? standaloneById.get(selectedId) ?? null : null;
-  const drawerOpen = selectedDevice !== null || selectedStandalone !== null;
   const visibleOffline = showAllOffline
     ? offlineItems
     : offlineItems.slice(0, OFFLINE_INITIAL_LIMIT);
@@ -891,7 +859,6 @@ export function DeviceManagementCards({
     const isExecuting = controlActivity === 'executing';
     const isViewing = controlActivity === 'viewing';
     const isRevoked = revokedControllers.has(d.deviceId);
-    const isNew = Boolean(newlyArrivedIds?.has(d.deviceId));
     const isSelected = selectedId === d.deviceId;
     const isEditing = editingId === d.deviceId;
     const isMobile = isMobilePlatform(d.platform);
@@ -917,8 +884,6 @@ export function DeviceManagementCards({
     let borderColor: string | undefined;
     if (isSelected) {
       borderColor = 'var(--focus-ring)';
-    } else if (isNew) {
-      borderColor = 'color-mix(in srgb, var(--status-success) 48%, var(--border-default))';
     } else if (effectiveOnline) {
       if (isRevoked || node?.attention === 'identity-untrusted' || node?.attention === 'unresponsive') {
         borderColor = 'color-mix(in srgb, var(--error-fg) 38%, var(--border-default))';
@@ -1019,17 +984,16 @@ export function DeviceManagementCards({
         data-device-id={d.deviceId}
         role="button"
         tabIndex={0}
-        aria-pressed={presentation === 'modal' ? isSelected : undefined}
-        aria-haspopup={presentation === 'settings' ? 'dialog' : undefined}
+        aria-haspopup="dialog"
         onClick={() => {
           if (isEditing) return;
-          activateCard(d.deviceId);
+          setSelectedId(d.deviceId);
         }}
         onKeyDown={(e) => {
           if (isEditing || e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            activateCard(d.deviceId);
+            setSelectedId(d.deviceId);
           }
         }}
         onContextMenu={(e) => {
@@ -1110,14 +1074,7 @@ export function DeviceManagementCards({
                 </span>
               </Tip>
             ) : null}
-            {isNew ? (
-              <span
-                className="rounded-full px-1.5 py-0.5 text-10 font-medium text-[var(--status-success)]"
-                style={{ backgroundColor: 'color-mix(in srgb, var(--status-success) 14%, transparent)' }}
-              >
-                {t('remoteDevice.statusModal.card.newBadge')}
-              </span>
-            ) : effectiveOnline && isExecuting && d.busy ? (
+            {effectiveOnline && isExecuting && d.busy ? (
               <span className="rounded-full bg-[var(--warning-bg-soft)] px-1.5 py-0.5 text-10 font-medium text-[var(--warning-accent)]">
                 {t('remoteDevice.statusModal.card.executingBadge')}
               </span>
@@ -1296,14 +1253,13 @@ export function DeviceManagementCards({
         data-device-id={card.deviceId}
         role="button"
         tabIndex={0}
-        aria-pressed={presentation === 'modal' ? isSelected : undefined}
-        aria-haspopup={presentation === 'settings' ? 'dialog' : undefined}
-        onClick={() => activateCard(card.deviceId)}
+        aria-haspopup="dialog"
+        onClick={() => setSelectedId(card.deviceId)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            activateCard(card.deviceId);
+            setSelectedId(card.deviceId);
           }
         }}
         onContextMenu={(e) => {
@@ -1506,25 +1462,14 @@ export function DeviceManagementCards({
     const hasDrawerPowerMenu = canDrawerRemoteLock || drawerPowerActions.length > 0;
     const drawerPowerMenuDisabled = powerBusy || controlBusy;
     const drawerPowerMenuSpinning = powerBusy || controlBusy;
-    const drawerPadX = presentation === 'modal' ? 'px-4' : 'px-5';
     const hasDrawerFooter = canRemoteDesktop || canTerminal || (!d.online && canDrawerWake);
 
     return (
       <aside
         aria-label={t('remoteDevice.statusModal.drawer.ariaLabel', { name: actionName })}
-        className={cn(
-          'flex flex-col overflow-hidden bg-[var(--surface-elevated)]',
-          presentation === 'modal'
-            ? 'w-[316px] shrink-0 border-l border-[var(--border-default)]'
-            : 'min-h-0 flex-1',
-        )}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-elevated)]"
       >
-        <div
-          className={cn(
-            'flex shrink-0 items-start justify-between gap-2 pb-2.5',
-            presentation === 'modal' ? 'px-4 pt-3.5' : 'px-5 pt-4',
-          )}
-        >
+        <div className="flex shrink-0 items-start justify-between gap-2 px-5 pb-2.5 pt-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <Tip text={t('remoteDevice.iconEditor.edit')} side="bottom">
               <button
@@ -1603,10 +1548,7 @@ export function DeviceManagementCards({
         </div>
 
         <div
-          className={cn(
-            'flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pb-3',
-            drawerPadX,
-          )}
+          className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain px-5 pb-3"
         >
           {showDrawerControlBanner && (
             <div
@@ -1970,12 +1912,7 @@ export function DeviceManagementCards({
         </div>
 
         {hasDrawerFooter && (
-          <div
-            className={cn(
-              'flex shrink-0 items-center gap-2 border-t border-[var(--border-default)] bg-[var(--surface-elevated)] py-3',
-              drawerPadX,
-            )}
-          >
+          <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-default)] bg-[var(--surface-elevated)] px-5 py-3">
             {canRemoteDesktop && (
               <Button
                 data-testid={
@@ -2042,19 +1979,9 @@ export function DeviceManagementCards({
   const renderStandaloneDetailPanel = (card: MyDevicesStandaloneCloudCard) => (
     <aside
       aria-label={t('remoteDevice.statusModal.drawer.ariaLabel', { name: card.name })}
-      className={cn(
-        'flex flex-col overflow-hidden bg-[var(--surface-elevated)]',
-        presentation === 'modal'
-          ? 'w-[316px] shrink-0 border-l border-[var(--border-default)]'
-          : 'min-h-0 flex-1',
-      )}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-elevated)]"
     >
-      <div
-        className={cn(
-          'flex shrink-0 items-start justify-between gap-2 pb-3',
-          presentation === 'modal' ? 'px-4 pt-4' : 'px-5 pt-5',
-        )}
-      >
+      <div className="flex shrink-0 items-start justify-between gap-2 px-5 pb-3 pt-5">
         <div className="flex min-w-0 items-center gap-2.5">
           <Tip text={t('remoteDevice.iconEditor.edit')} side="bottom">
             <button
@@ -2119,12 +2046,7 @@ export function DeviceManagementCards({
         </div>
       </div>
 
-      <div
-        className={cn(
-          'flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto overscroll-contain pb-4',
-          presentation === 'modal' ? 'px-4' : 'px-5',
-        )}
-      >
+      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto overscroll-contain px-5 pb-4">
         <div className="flex flex-col gap-2 border-y border-[var(--border-default)] py-3">
           <DetailRow label={t('remoteDevice.statusModal.drawer.status')} value={card.statusLabel} />
           {card.systemLabel ? (
@@ -2141,14 +2063,7 @@ export function DeviceManagementCards({
     </aside>
   );
 
-  const gridClass = cn(
-    'grid gap-2.5',
-    presentation === 'modal'
-      ? drawerOpen
-        ? 'grid-cols-1 sm:grid-cols-2'
-        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-      : 'grid-cols-1 sm:grid-cols-2',
-  );
+  const gridClass = 'grid grid-cols-1 gap-2.5 sm:grid-cols-2';
 
   const refreshButton = (
     <Button
@@ -2242,11 +2157,6 @@ export function DeviceManagementCards({
       {!hasAnyItems && !s.listError && s.devices !== null ? (
         <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-[var(--border-default)] px-5 py-8 text-center">
           <p className="text-12 text-[var(--text-tertiary)]">{t('settings.devices.empty')}</p>
-          {onOpenPair && (
-            <Button variant="secondary" size="sm" compact type="button" onClick={onOpenPair}>
-              {t('remoteDevice.statusModal.connectNewDevice')}
-            </Button>
-          )}
         </div>
       ) : null}
       {hasAnyItems ? (
@@ -2449,22 +2359,6 @@ export function DeviceManagementCards({
       }}
     />
   );
-
-  if (presentation === 'modal') {
-    return (
-      <>
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="flex min-w-0 flex-1 flex-col overflow-y-auto px-5 py-4">{listBody}</div>
-          {detailDrawer}
-        </div>
-        {dialog}
-        {updateDialog}
-        {iconEditorDialog}
-        {powerConfirmDialog}
-        {disconnectConfirmDialog}
-      </>
-    );
-  }
 
   const detailTitle = selectedDevice
     ? instanceOf(selectedDevice).actionName

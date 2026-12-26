@@ -592,6 +592,7 @@ export function createComputerMcpServer(
     | 'validate'
     | 'windowId'
     | 'isSecureElement'
+    | 'isSecureFocusUnknown'
     | 'isCarried'
     | 'elementFrame'
     | 'registerAlias'
@@ -608,6 +609,7 @@ export function createComputerMcpServer(
     validate: (...args) => cachedSnapshotTracker ? cachedSnapshotTracker.validate(...args) : { ok: false, reason: 'unknown_snapshot' },
     windowId: (...args) => cachedSnapshotTracker?.windowId(...args),
     isSecureElement: (...args) => cachedSnapshotTracker?.isSecureElement(...args) ?? false,
+    isSecureFocusUnknown: (...args) => cachedSnapshotTracker?.isSecureFocusUnknown(...args) ?? false,
     isCarried: (...args) => cachedSnapshotTracker?.isCarried(...args) ?? false,
     elementFrame: (...args) => cachedSnapshotTracker?.elementFrame(...args),
     registerAlias: (...args) => getSnapshotTracker().registerAlias(...args),
@@ -2396,7 +2398,9 @@ export function createComputerMcpServer(
       },
       true,
     );
-    if (snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
+    if (snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)
+      || (!deps.isSecureTarget && index === undefined
+        && snapshotTracker.isSecureFocusUnknown(sessionId, pid, windowId, snapshotId))) {
       return secureRefusal();
     }
     if (index !== undefined && (batchStep === 'after_window_step' || (windowId === undefined && snapshotId === undefined)

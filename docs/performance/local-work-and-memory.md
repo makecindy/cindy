@@ -8,6 +8,13 @@
 - 完整检出成功后，符合条件的仓库可以在后台刷新已有的 Git 多包索引。同一进程对同一仓库最多每 15 分钟检查一次。仅当索引文件数量比索引头中记录的包数至少多 128 时才考虑重建。遇到维护锁、位图、增量索引或显式禁用时跳过。操作不回收对象，也不改仓库配置。
 - 在桌面包目录运行 `pnpm db:validate` 验证历史迁移。每份基线用 `git ls-tree -rz` 列出对象，再用 `git cat-file --batch` 批量读取。核对输出中的冻结文件数量和摘要校验结果。
 
+## 工作树大小统计的开销
+
+- 列表只做 Git 检查，不测大小。每批最多检查 6 个新条目，结果缓存 20 分钟。
+- 大小在空间面板打开时逐个补测，与 Git 检查共用一条串行队列，任何时刻最多一个统计进程。关闭面板、重新列表或开始清理时立即中止。单次打开累计最多 5 分钟，结果缓存 6 小时。
+- 面板关闭时，只有当前可见任务自己的工作树会测一次。Windows 上最多 15 秒，超时或被打断后重试间隔逐次加倍。
+- Windows 用 `robocopy /L` 只列不拷，不要改回逐个文件读取。以 31 万个文件的目录为例，文件信息已在系统缓存时为 3–8 秒，冷启动并且磁盘争用时可能超过 1 分钟。
+
 ## 多个任务同时测试和编译
 
 同一用户、同一临时目录下，接入调度的本机 Vitest、TS7、桌面打包、Host 构建和重型 Git 操作共享并发额度。上限取可用逻辑核数减一、每 2 GiB 内存一个额度和 14 三者的最小值，至少为一。高负载或低可用内存时，新申请按减半后的上限分配。额度大于一时为前台 Git 保留一个。已有任务继续执行，等待中的任务可在获得部分额度后启动。
@@ -38,6 +45,8 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
 ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
+
+需要判断机器码空间里主要是哪些正则时，在日志目录的 `log-config.json` 中设置 `"mainRegexpDiagnostics": true`，重启后每 30 分钟在 `regexp-diagnostics` 日志类别输出一次来源汇总；该开关默认关闭，未开启时不启动堆快照解析。每条记录包含 `regexpTotalObjects`、`regexpTotalGroups`、`regexpTotalBytes`、`codeSpaceUsedBytes`、`codeSpaceCommittedBytes`、`heapUsedBytes`、`heapTotalBytes`、`heapSizeLimitBytes`、`mcpBridgeSessions`，以及按数量排序的前 20 组 `regexpGroups`。每组只包含 `hash` 前缀、`flags`、数量、脱敏截断并转义的 `summary` 和对象总字节数 `totalBytes`：`summary` 最多取原文长度减一的前缀并追加省略号，反斜杠和控制字符转义，其余字符逐个用 `*` 遮蔽，不输出完整正则原文、文件路径、会话正文或原始堆快照，也不把堆快照写入磁盘。输出组数、摘要长度和总字节数都有上限；读取或解析失败时只记录警告并省略对应字段，不按 0 记录。
 
 ## 远程工作区恢复后机器码持续增长
 

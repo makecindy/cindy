@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { providerShareGuestPeer, providerShareHostPeer } from '@cindy/device-link';
@@ -395,4 +395,75 @@ test('a link that breaks the write contract and then rejects still ends the conv
       assert.equal(h.outbound.running('guest-session'), false);
     });
   }
+});
+
+test('an open and a continue above 64 KiB upload in chunks on the owner path and succeed', async t => {
+  const h = harness(t);
+  const input = h.input();
+  const big = { path: 'notes/big.bin', data: randomBytes(160 * 1024).toString('base64') };
+  const run = await h.outbound.start({ ...input, payload: { ...(input.payload as object), projectFiles: [big] } });
+  const openChunks = h.count('upload');
+  assert.ok(openChunks > 1, String(openChunks));
+  await h.outbound.send('guest-session', [{ type: 'user', content: randomBytes(160 * 1024).toString('base64') }], { runId: run.runId });
+  await until(() => h.state.sends.length === 1, 'large owner send');
+  assert.ok(h.count('upload') > openChunks + 1);
+});
+
+test('acquireTransport is mutually exclusive with start, locks old invoke/poller on release, and cleans up on dispose', async t => {
+  const h = harness(t);
+  const transport = h.outbound.acquireTransport({ shareId: SHARE, sessionId: 'guest-session' });
+  assert.equal(h.outbound.active('guest-session'), true);
+  assert.equal(transport.alive(), true);
+  await assert.rejects(h.outbound.start(h.input()), /already running/);
+  assert.throws(() => h.outbound.acquireTransport({ shareId: SHARE, sessionId: 'guest-session' }), /already running/);
+
+  const caps = await transport.invoke([{ op: 'caps' }]);
+  assert.ok(caps && typeof caps === 'object');
+
+  const blocked = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  h.state.beforeWrite = async request => {
+    if (request.op !== 'call') return;
+    reached.resolve();
+    await blocked.promise;
+  };
+  const pendingSend = transport.invoke([{ op: 'call', runId: 'r1', callId: 'c1', method: 'send', payload: { json: [] } }]);
+  await reached.promise;
+  transport.release();
+  assert.equal(h.outbound.active('guest-session'), false);
+  assert.equal(transport.alive(), false);
+  assert.equal(transport.signal.aborted, true);
+  blocked.resolve();
+  await assert.rejects(pendingSend);
+  assert.equal(h.count('call', 'send'), 0);
+
+  await assert.rejects(transport.invoke([{ op: 'caps' }]), /PROVIDER_SHARE_OUTBOUND_UNAVAILABLE|released/);
+  assert.throws(() => transport.poller.register({
+    runId: 'stale-run',
+    onData() {},
+    onLost() {},
+  }), /PROVIDER_SHARE_OUTBOUND_UNAVAILABLE|released/);
+
+  h.state.beforeWrite = async () => {};
+  const next = h.outbound.acquireTransport({ shareId: SHARE, sessionId: 'guest-session' });
+  assert.equal(next.generation, transport.generation);
+  assert.equal(next.alive(), true);
+  const reasons: Error[] = [];
+  next.onInvalid(reason => reasons.push(reason));
+  h.outbound.dispose('shutdown');
+  assert.equal(h.outbound.disposed(), true);
+  assert.equal(next.alive(), false);
+  assert.equal(next.signal.aborted, true);
+  assert.equal(reasons.length, 1);
+  assert.throws(() => h.outbound.acquireTransport({ shareId: SHARE, sessionId: 'guest-session' }), /disposed/);
+});
+
+test('start blocks acquireTransport for the same session until closed', async t => {
+  const h = harness(t);
+  await h.outbound.start(h.input());
+  assert.throws(() => h.outbound.acquireTransport({ shareId: SHARE, sessionId: 'guest-session' }), /already running/);
+  await h.outbound.close('guest-session');
+  const transport = h.outbound.acquireTransport({ shareId: SHARE, sessionId: 'guest-session' });
+  assert.equal(transport.alive(), true);
+  transport.release();
 });

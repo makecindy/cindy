@@ -270,6 +270,62 @@ enum IncomingShareOpenFileTest {
     let afterFailCount = (try FileManager.default.contentsOfDirectory(atPath: appGroup.path)).count
     precondition(afterFailCount == beforePrivateCount, "Failed imports must roll back created share directories")
 
+    let reusedInbox = inbox.appendingPathComponent("A file.txt")
+    try Data("first document".utf8).write(to: reusedInbox)
+    let reusedFailOutcome = IncomingShareOpenFileIntake.importFile(
+      from: reusedInbox,
+      containerDir: appGroup,
+      privateRoots: privateRoots,
+      allowedInboxDir: inbox
+    ) { _ in throw POSIXError(.EIO) }
+    precondition(reusedFailOutcome == .failed("slot_write_failed"))
+    try FileManager.default.removeItem(at: reusedInbox)
+    try Data("a different second document".utf8).write(to: reusedInbox)
+    let reusedSuccessOutcome = IncomingShareOpenFileIntake.importFile(
+      from: reusedInbox,
+      containerDir: appGroup,
+      privateRoots: privateRoots,
+      allowedInboxDir: inbox
+    ) { _ in }
+    guard case .success = reusedSuccessOutcome else {
+      fatalError("Expected the replacement file at the reused Inbox path to import, got \(reusedSuccessOutcome)")
+    }
+
+    let failures = IncomingShareOpenFileFailureNotice()
+    var updates = 0
+    IncomingShareOpenFileIntake.report(inboxOutcome, to: failures) { updates += 1 }
+    precondition(updates == 1, "A successful import must still notify the app")
+    precondition(!failures.consume(), "A successful import must not raise the failure notice")
+    IncomingShareOpenFileIntake.report(inboxOutcome, backgroundTimeExpired: true, to: failures) { updates += 1 }
+    precondition(!failures.consume(), "A successful import stays silent even if background time ends afterwards")
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, to: failures) { updates += 1 }
+    precondition(!failures.consume(), "An explicitly cancelled import stays silent, like Android")
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, backgroundTimeExpired: true, to: failures) { updates += 1 }
+    precondition(failures.consume(), "An import stopped because iOS ended background time must be reported")
+
+    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotFailOutcome, to: failures) { updates += 1 }
+    precondition(updates == 6, "A failed import must wake the app so it can show the notice")
+    precondition(failures.consume(), "Two failures in a row must be reported to the app")
+    precondition(!failures.consume(), "Two failures in a row are shown only once")
+
+    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(inboxOutcome, to: failures) { updates += 1 }
+    precondition(failures.consume(), "A file at another path opening successfully must not hide an unshown failure")
+    precondition(!failures.consume(), "A consumed failure must not be shown again")
+
+    IncomingShareOpenFileIntake.report(reusedFailOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(reusedSuccessOutcome, to: failures) { updates += 1 }
+    precondition(failures.consume(), "A different file imported at the same Inbox path must not hide an unshown failure")
+
+    IncomingShareOpenFileIntake.report(privateOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, to: failures) { updates += 1 }
+    precondition(failures.consume(), "A later explicit cancel keeps an unshown earlier failure")
+
+    IncomingShareOpenFileIntake.report(inboxOutcome, to: failures) { updates += 1 }
+    IncomingShareOpenFileIntake.report(slotCancelOutcome, to: failures) { updates += 1 }
+    precondition(!failures.consume(), "Only successes and explicit cancels never raise the failure notice")
+
     precondition(IncomingShareOpenFileIntake.sanitizeFileName("../a/b\u{0007}c.txt") == "b_c.txt")
     precondition(IncomingShareOpenFileIntake.sanitizeFileName("..").count == 36)
 

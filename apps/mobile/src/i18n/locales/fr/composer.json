@@ -133,7 +133,9 @@
     "retry": "Impossible de tout charger. Touchez pour réessayer.",
     "noMatches": "Aucune destination correspondante",
     "clearSearch": "Effacer la recherche",
-    "loadingDevices": "Chargement des ordinateurs…"
+    "loadingDevices": "Chargement des ordinateurs…",
+    "openFailedTitle": "Impossible de recevoir ce partage",
+    "openFailedMessage": "Réessayez de partager depuis l’application d’origine."
   },
   "holdToTalk": {
     "releaseToSend": "Relâchez pour envoyer",

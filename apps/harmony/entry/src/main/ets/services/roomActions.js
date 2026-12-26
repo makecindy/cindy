@@ -51,14 +51,10 @@ export class RoomActions {
       const host = room.host, peer = this.app.home.peers.get(host);
       const check = () => {
         this.current(room);
-        if (this.app.home.peers.get(host) !== peer) throw feedbackError('room_switched');
+        if (peer && this.app.home.peers.get(host) !== peer) throw feedbackError('room_switched');
       };
-      const fetchMedia = args => this.app.requestHost(peer?.client, host, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [args], () => {
-        check();
-        if (!peer?.client || peer.client !== this.app.client || !this.app.available(host)) throw feedbackError('room_offline');
-      });
       const resolved = await this.app.resolveMediaReference(path, thumbnail, check, () => this.app.available(host),
-        fetchMedia, !thumbnail && prefersInline(file), refresh);
+        args => this.roster.hostCall(host, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [args], check), !thumbnail && prefersInline(file), refresh);
       check();
       return { ...file, mimeType: resolved.mimeType || file.mimeType, size: resolved.size ?? file.size, url: resolved.uri, until: resolved.until };
     }
@@ -157,7 +153,7 @@ export class RoomActions {
     }
     this.writable(room);
     try {
-      if (room.host) await this.app.home.peers.get(room.host).groupSend(room.id, pending.body);
+      if (room.host) await this.roster.sendHostGroup(room, pending.body);
       else await this.roster.api('/conversations/' + room.id + '/messages', pending.body);
     } catch (error) {
       if (this.app.companions !== this.roster) throw error;

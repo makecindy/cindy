@@ -300,6 +300,40 @@ test('task tags and conversation search reach the Host business service', async 
   assert.deepEqual(requests, [tagRequest, searchRequest]);
 });
 
+async function receiveHostNotifications(frames) {
+  const b = browser(() => ({}), source, () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(frames.map((frame, index) => `data: ${JSON.stringify({ seq: index + 1, ...frame })}\n\n`).join('')));
+  } })));
+  const received = [];
+  const listen = (name, subscribe) => subscribe((...args) => received.push([name, ...args]));
+  listen('providers', b.api.maker.onProvidersChanged);
+  listen('buddies', b.api.maker.onBotProfileChanged);
+  listen('aliases', b.api.localDb.projectAliases.onChanged);
+  listen('recent', b.api.localDb.recentWorkdirs.onChanged);
+  for (let n = 0; n < 60; n++) await Promise.resolve();
+  b.close();
+  return JSON.parse(JSON.stringify(received));
+}
+
+test('Host changes to providers and buddies reach the page once each', async () => {
+  const push = (channel, payload) => ({ type: 'plugin_push', channel, payload });
+  assert.deepEqual(await receiveHostNotifications([
+    push('maker:provider:changed', { providerId: 'provider' }),
+    push('maker:bot-profile:changed', { botId: 'buddy', change: 'created' }),
+  ]), [
+    ['providers', { providerId: 'provider' }],
+    ['buddies', { botId: 'buddy', change: 'created' }],
+  ]);
+});
+
+test('project changes refresh the recent project list only when the project list itself changed', async () => {
+  assert.deepEqual(await receiveHostNotifications([
+    { type: 'project_aliases_changed' },
+    { type: 'project_aliases_changed', catalogChanged: false },
+    { type: 'project_aliases_changed', catalogChanged: true },
+  ]), [['aliases'], ['aliases'], ['aliases'], ['recent', {}]]);
+});
+
 test('unsupported web actions cannot report a successful save or execution', async () => {
   const b = browser();
   for (const action of [
@@ -605,6 +639,51 @@ test('sidebar changes reach the Host as single operations, never as the page mir
     ['/api/settings/sidebar/set', { op: 'mainViewHidden', ghostId: 'g', hidden: true, dataOwnerId: 'owner-1' }],
   ]);
   assert.deepEqual(Array.from(b.api.sidebarSettings.loadSnapshot().hiddenProjectKeys), saved.hiddenProjectKeys);
+});
+
+test('interaction_dismissed events forward string withdrawalReason to browser subscribers without decision', async () => {
+  const frames = [
+    {
+      seq: 1,
+      type: 'interaction_dismissed',
+      sessionId: 'task',
+      requestId: 'ask-1',
+      reason: 'question_withdrawn',
+      withdrawalReason: '已从日志确认',
+      decision: { kind: 'ask_user_question', answers: { q1: 'private-draft' } },
+    },
+    {
+      seq: 2,
+      type: 'interaction_dismissed',
+      sessionId: 'task',
+      requestId: 'ask-empty',
+      reason: 'question_withdrawn',
+      withdrawalReason: '',
+    },
+    {
+      seq: 3,
+      type: 'interaction_dismissed',
+      sessionId: 'task',
+      requestId: 'ask-nonstring',
+      reason: 'question_withdrawn',
+      withdrawalReason: 123,
+    },
+  ];
+  const b = browser(() => ({}), source, () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+  } })));
+  const dismissed = [];
+  const agentEvents = [];
+  b.api.maker.onEvent(event => agentEvents.push(event));
+  b.api.maker.onInteractionDismissed(payload => dismissed.push(payload));
+  for (let n = 0; n < 40; n++) await Promise.resolve();
+  b.close();
+  assert.deepEqual(agentEvents, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(dismissed)), [
+    { sessionId: 'task', requestId: 'ask-1', reason: 'question_withdrawn', withdrawalReason: '已从日志确认' },
+    { sessionId: 'task', requestId: 'ask-empty', reason: 'question_withdrawn', withdrawalReason: '' },
+    { sessionId: 'task', requestId: 'ask-nonstring', reason: 'question_withdrawn' },
+  ]);
 });
 
 test('synchronous preload reads stay synchronous when the Host has no value for them', () => {

@@ -483,6 +483,7 @@ vi.mock('../../computer-permission-guide/request', () => ({
 }));
 import {
   registerRemoteDesktopIpc,
+  remoteDesktop,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
   syncControlledOverlay,
@@ -645,8 +646,9 @@ it.each([
   [true, false, 1, 0],
   [true, true, 1, 1],
 ] as const)(
-  'covers added displays under privacy masks (active=%s, cannot cover=%s)',
+  'covers added X11 displays under privacy masks (active=%s, cannot cover=%s)',
   async (active, fails, extended, stops) => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' });
     vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
     const extend = vi.spyOn(PrivacyScreen.prototype, 'extend').mockImplementation(async () => {
       if (fails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
@@ -657,6 +659,58 @@ it.each([
     expect(h.stop).toHaveBeenCalledTimes(stops);
   },
 );
+
+it('rechecks Mac session masks on unlock and display changes, never on lock or after stop', async () => {
+  const active = vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+  const check = vi.spyOn(PrivacyScreen.prototype, 'recheckCoverage').mockResolvedValue();
+  h.powerHandlers.get('lock-screen')!();
+  expect(check).not.toHaveBeenCalled();
+  h.powerHandlers.get('unlock-screen')!();
+  expect(check).toHaveBeenCalledOnce();
+  h.screenHandlers.get('display-removed')({}, { id: 2 });
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  h.screenHandlers.get('display-metrics-changed')({}, { id: 2 }, ['bounds']);
+  expect(check).toHaveBeenCalledTimes(4);
+  active.mockReturnValue(false);
+  h.powerHandlers.get('unlock-screen')!();
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  await flush();
+  expect(check).toHaveBeenCalledTimes(4);
+  expect(h.stop).not.toHaveBeenCalled();
+});
+
+it('stops only the removed Mac display and rechecks privacy for the surviving control lease', () => {
+  const stopDisplay = vi.fn();
+  const check = vi.spyOn(PrivacyScreen.prototype, 'recheckCoverage').mockResolvedValue();
+  vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+  const ids = ['1', '2'];
+  Object.assign(remoteDesktop, { displayIds: ids, stopDisplay });
+  try {
+    h.screenHandlers.get('display-removed')({}, { id: 1 });
+    expect(stopDisplay).toHaveBeenCalledExactlyOnceWith('1', 'display-changed');
+    expect(check).toHaveBeenCalledOnce();
+    expect(h.stop).not.toHaveBeenCalled();
+    ids.shift();
+    h.screenHandlers.get('display-removed')({}, { id: 2 });
+    expect(check).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(remoteDesktop, 'displayIds');
+    Reflect.deleteProperty(remoteDesktop, 'stopDisplay');
+  }
+});
+
+it('routes failed Mac display recovery through privacy failure protection', async () => {
+  h.privacyFailed.mockClear();
+  vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+  vi.spyOn(PrivacyScreen.prototype, 'extend').mockRejectedValue(new Error('DESKTOP_DISPLAY_BUSY'));
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  await flush();
+  expect(h.privacyFailed).toHaveBeenCalledExactlyOnceWith(false);
+  expect(h.logWarn).toHaveBeenCalledExactlyOnceWith('Mac privacy mask recovery failed', {
+    code: 'DESKTOP_DISPLAY_BUSY',
+  });
+  expect(h.stop).not.toHaveBeenCalled();
+});
 
 it.each(['resolution', 'restoreResolution'])(
   'waits for native completion and projection on %s',

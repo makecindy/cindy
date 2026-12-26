@@ -56,6 +56,7 @@ function withoutSessionAttribution<T extends LiziMcpSessionContext>(fallback: T)
     remoteHostId: undefined,
     vendorOptions: undefined,
     hostCaller: undefined,
+    systemGhostRosterPrompt: undefined,
   };
 }
 

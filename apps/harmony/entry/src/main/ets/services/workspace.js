@@ -307,7 +307,7 @@ export class Workspace {
   }
   visibleHomePr(host,id,on) { this.home?.visiblePr(host,id,on); }
   async refreshHome() { await this.home?.sync(true); }
-  voiceDictionary() { return this.home.voiceDictionary(); }
+  voiceDictionary(updated) { return this.home.voiceDictionary(updated); }
   homeProject(host, id) { return this.home.projectEditor(host, id); }
   homeTaskLink(host, id) { return buildTaskDeepLink(id, host); }
   async homeTaskActions(host, id) {

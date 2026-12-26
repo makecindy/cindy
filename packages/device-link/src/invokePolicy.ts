@@ -1,4 +1,5 @@
 import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { COMPOSER_DRAFT_GET_CHANNEL } from './composerDraft.js';
 import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
 import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
@@ -71,8 +72,16 @@ export function isViewPackageBlockRequest(channel: string | undefined, args?: re
     'op' in operation && operation.op === 'package-read';
 }
 
+export function isSubscriptionAccountsRead(args?: readonly unknown[]): boolean {
+  if (!args || args.length !== 1) return false;
+  const request = args[0];
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+  return (request as { action?: unknown }).action === 'read';
+}
+
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (BACKGROUND_INVOKE_CHANNELS.has(channel) || isViewPackageBlockRequest(channel, args)) return true;
+  if (channel === 'maker:subscription-accounts') return isSubscriptionAccountsRead(args);
   if (channel === REMOTE_DESKTOP_CHANNEL) {
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -437,6 +446,9 @@ export const CONTROLLER_COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new 
   'maker:list-agent-skills',
   'maker:list-available-agents',
   'maker:list-plugin-engines',
+  'maker:subscription-accounts',
+  COMPOSER_DRAFT_GET_CHANNEL,
+  'maker:get-pending-interactions',
   'maker:remote-resources:manifest',
   REMOTE_RESOURCE_LIST_CHANNEL,
 ]);
@@ -487,6 +499,20 @@ export function normalizeRemoteListingArgsKey(
   if (channel === 'maker:provider:list') {
     if (isLiveProviderShareProbe(rawArgs[0])) return null;
     return serializeListingKey(channel, rawArgs);
+  }
+  if (channel === 'maker:subscription-accounts') {
+    if (rawArgs.length !== 1 || !isPlainRecord(rawArgs[0]) || rawArgs[0].action !== 'read') return null;
+    const entries: Array<[string, unknown]> = [];
+    for (const key of Object.keys(rawArgs[0]).sort()) {
+      const value = rawArgs[0][key];
+      if (value === undefined) continue;
+      entries.push([key, value]);
+    }
+    return serializeListingKey(channel, [Object.fromEntries(entries)]);
+  }
+  if (channel === COMPOSER_DRAFT_GET_CHANNEL || channel === 'maker:get-pending-interactions') {
+    if (rawArgs.length !== 1 || typeof rawArgs[0] !== 'string' || rawArgs[0].length === 0) return null;
+    return serializeListingKey(channel, [rawArgs[0]]);
   }
   if (channel === 'maker:model-catalog:read') {
     if (rawArgs.length !== 1 || !isPlainRecord(rawArgs[0])) return null;

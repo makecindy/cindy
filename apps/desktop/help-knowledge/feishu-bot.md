@@ -74,7 +74,7 @@ Member access is saved separately for **Start new sessions** and for each buddy.
 
 With the switch off, other members who @mention the bot may get a brief notice, and no session starts. With it on, their questions run at Auto review at most. By default, after 10 questions in a row while you're away, member questions pause until you @mention the bot there or click **Resume**. You can change the limit under **Questions in a row while you’re away**.
 
-If this app is connected to a separate Cindy Host that runs the bot, the Host manages these Feishu / Lark group settings and you can't change them from this app.
+If this app is connected to a separate Cindy Host that runs the bot, the Host manages these Feishu / Lark group settings.
 
 **If a group is missing from the list**
 

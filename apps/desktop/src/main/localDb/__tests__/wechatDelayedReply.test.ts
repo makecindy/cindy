@@ -547,7 +547,7 @@ it('caps outbox attempts across restarts and never revives terminal failures', a
   }
 });
 
-it('expires aged outbox rows and stops retrying timeout notices', async () => {
+it('tries an aged outbox row once and stops retrying rejected notices', async () => {
   vi.useFakeTimers();
   const { sql, db } = await openWechatTestDb();
   const { WechatTaskStore } = await import('../../im/wechat/taskStore');
@@ -598,10 +598,9 @@ it('expires aged outbox rows and stops retrying timeout notices', async () => {
     await im.init();
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => expect(sql.prepare("SELECT status, last_error_code FROM wechat_inbox WHERE id='aged'").get())
-      .toEqual({ status: 'failed_terminal', last_error_code: 'WECHAT_OUTBOX_EXPIRED' }));
+      .toEqual({ status: 'failed_terminal', last_error_code: 'SEND_REJECTED' }));
     expect(sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE id='aged-out'").get())
-      .toEqual({ status: 'failed_terminal', attempts: 0 });
-    expect(vi.mocked(transport.sendMessage).mock.calls.filter(([input]) => input.clientId === 'aged-client')).toEqual([]);
+      .toEqual({ status: 'failed_terminal', attempts: 1 });
     expect(sql.prepare("SELECT COUNT(*) FROM media_refs WHERE ref_id = 'aged'").pluck().get()).toBe(0);
 
     await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='queued'").pluck().get()).toBe('expired'));
@@ -787,3 +786,115 @@ it('keeps delivered text and attachments when another attachment fails permanent
     vi.useRealTimers();
   }
 });
+
+it.each([
+  ['three minutes', 3 * 60_000],
+  ['two hours', 2 * 60 * 60_000],
+] as const)('delivers a finished reply once after the link was down for %s', async (_label, outageMs) => {
+  vi.useFakeTimers();
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const key = Buffer.alloc(32, 3);
+  const store = new WechatTaskStore(db, key);
+  const bindingEpoch = 'epoch';
+  const startedAt = 1_000_000;
+  let now = startedAt;
+  const offline = () => now - startedAt < outageMs;
+  const linkError = () => new WechatIlinkError('NETWORK_ERROR', 'synthetic offline', true);
+  const credentials = { bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
+    baseUrl: 'https://example.invalid', boundAt: now };
+  const transport = blockingLiveTransport();
+  const waitForMessages = vi.mocked(transport.poll).getMockImplementation()!;
+  let reconnected = false;
+  vi.mocked(transport.poll).mockImplementation(async (cursor, signal) => {
+    if (offline()) throw linkError();
+    if (reconnected) return waitForMessages(cursor, signal);
+    reconnected = true;
+    return { cursor, messages: [] };
+  });
+  const delivered: string[] = [];
+  transport.sendMessage = vi.fn(async input => {
+    if (offline()) throw linkError();
+    delivered.push(input.clientId);
+    return { clientId: input.clientId };
+  });
+  const im = new WechatIM(deps({ getDbClient: () => db, createTransport: () => transport, now: () => now,
+    host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64')
+      : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }) }));
+  const reply = () => sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE id='reply'").get() as { status: string; attempts: number };
+  const advance = async (ms: number, step: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += step) {
+      now += step;
+      await vi.advanceTimersByTimeAsync(step);
+    }
+  };
+  try {
+    await store.activateBindingEpoch({ bindingEpoch, expectedActiveEpoch: null, now });
+    await store.commitPollBatch({ bindingEpoch, expectedCursor: '', nextCursor: '1', now, messages: [{
+      id: 'question', platformMessageId: 'question', platformSeq: 1, peerId: 'owner', sessionId: 'old-session',
+      receivedAt: now, platformCreatedAt: now, conversationEpoch: 0, contextToken: 'question-context',
+      payloadJson: JSON.stringify({ text: 'question', attachments: [], unsupportedMedia: [] }),
+    }] });
+    await store.leaseNextTask({ bindingEpoch, now });
+    await store.markAccepted(bindingEpoch, 'question');
+    await store.commitTerminal({ bindingEpoch, taskId: 'question', now, outbox: [
+      { id: 'reply', clientId: 'reply-client', kind: 'final', chunkIndex: 0, text: 'answer' },
+    ] });
+    await im.init();
+    await advance(outageMs - 1_000, 1_000);
+    expect(reply().status).toBe('pending');
+    expect(reply().attempts).toBeLessThanOrEqual(3);
+    await advance(3 * 60_000, 1_000);
+    expect(reply().status).toBe('delivered');
+    expect(delivered.filter(id => id === 'reply-client')).toEqual(['reply-client']);
+    expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='question'").pluck().get()).toBe('completed');
+  } finally {
+    await im.dispose();
+    store.destroy();
+    sql.close();
+    vi.useRealTimers();
+  }
+}, 60_000);
+
+it.each(['SEND_REJECTED', 'NETWORK_ERROR'] as const)('stops after eight %s failures while messages still arrive', async code => {
+  vi.useFakeTimers();
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const key = Buffer.alloc(32, 3);
+  const store = new WechatTaskStore(db, key);
+  const bindingEpoch = 'epoch';
+  let now = 1_000_000;
+  const credentials = { bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
+    baseUrl: 'https://example.invalid', boundAt: now };
+  const transport = blockingLiveTransport();
+  transport.sendMessage = vi.fn(async () => { throw new WechatIlinkError(code, 'synthetic failure', true); });
+  const im = new WechatIM(deps({ getDbClient: () => db, createTransport: () => transport, now: () => now,
+    host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64')
+      : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }) }));
+  try {
+    await store.activateBindingEpoch({ bindingEpoch, expectedActiveEpoch: null, now });
+    await store.commitPollBatch({ bindingEpoch, expectedCursor: '', nextCursor: '1', now, messages: [{
+      id: 'question', platformMessageId: 'question', platformSeq: 1, peerId: 'owner', sessionId: 'old-session',
+      receivedAt: now, platformCreatedAt: now, conversationEpoch: 0, contextToken: 'question-context',
+      payloadJson: JSON.stringify({ text: 'question', attachments: [], unsupportedMedia: [] }),
+    }] });
+    await store.leaseNextTask({ bindingEpoch, now });
+    await store.markAccepted(bindingEpoch, 'question');
+    await store.commitTerminal({ bindingEpoch, taskId: 'question', now, outbox: [
+      { id: 'reply', clientId: 'reply-client', kind: 'final', chunkIndex: 0, text: 'answer' },
+    ] });
+    await im.init();
+    for (let elapsed = 0; elapsed < 10 * 60; elapsed += 1) {
+      now += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE id='reply'").get())
+      .toEqual({ status: 'failed_terminal', attempts: WECHAT_OUTBOX_ATTEMPT_LIMIT });
+    expect(transport.sendMessage).toHaveBeenCalledTimes(WECHAT_OUTBOX_ATTEMPT_LIMIT);
+  } finally {
+    await im.dispose();
+    store.destroy();
+    sql.close();
+    vi.useRealTimers();
+  }
+}, 60_000);

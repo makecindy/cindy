@@ -100,6 +100,7 @@ export function cloudComputerIpcBindings({ cloudComputer: deps }: CloudComputerD
   return {
     'device-link:cloud-computer-entry': async (_args, ctx) => projectEntry(await api(ctx).entry()),
     'device-link:cloud-computer-list': (_args, ctx) => api(ctx).list(),
+    'device-link:cloud-computer-restored-model': ([former], ctx) => api(ctx).restoredModel(former),
     'device-link:cloud-computer-power': ([payload], ctx) => write(() => api(ctx, true).power(payload)),
     'device-link:cloud-computer-reconnect': ([payload], ctx) =>
       write(() => api(ctx, true).reconnect((payload as { computerId: string }).computerId)),
@@ -119,6 +120,9 @@ export const CLOUD_COMPUTER_RESULT_FIELDS = {
       canAdd: 'optional', computer: 'optional',
     } satisfies ResultFields<CloudComputerEntry>,
     'result.computer': { status: 'required' } satisfies ResultFields<NonNullable<CloudComputerEntry['computer']>>,
+  },
+  'device-link:cloud-computer-restored-model': {
+    result: { deviceId: 'required' } satisfies ResultFields<{ deviceId: string | null }>,
   },
   'device-link:cloud-computer-list': {
     result: {

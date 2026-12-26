@@ -76,6 +76,7 @@ import { checkpointWorktreeForReuse, recycleManagedWorktree, requestWorktreeRecy
 import { restoreRecordedWorktreeWith } from '../worktree/restoreRecoveryCore';
 import * as recoveryArchive from '../worktree/recoveryArchive';
 import { restoreRecordedWorktree, restoreRecordedWorktreeOutcome } from '../worktree/restoreRecovery';
+import { restoreWorktreeFromPlan } from '../worktree/restoreMutation';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
 import { auditRegisteredWorktrees, releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
 import { listWorktreeRecycleStatus } from '../worktree/recycleControls';
@@ -93,7 +94,7 @@ const exec = promisify(execFile);
 describe('worktree recovery with real Git', () => {
   let repo: string;
   const git = async (cwd: string, ...args: string[]) => (await exec('git', args, {
-    cwd, windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
+    cwd, windowsHide: true, env: { ...process.env, GIT_EDITOR: 'true', GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
   })).stdout.trim();
   beforeAll(async () => {
     state.root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-recovery-git-')));
@@ -897,6 +898,11 @@ process.stdin.on('end', () => process.exit(0));
     state.registry.set(next.sessionId, next);
     state.refs.push({ id: next.sessionId, status: 'archived', source: 'desktop', currentDatabase: true, workingDir: next.path, worktreePath: next.path });
     expect(await restoreRecordedWorktree(previous.sessionId, previous.path)).toBe(false);
+    expect(await restoreWorktreeFromPlan(previous.sessionId, {
+      status: { state: 'restorable', worktreePath: previous.path, hasSnapshot: true },
+      parsed: { baseRepo: repo, name: previous.name },
+      branch: previous.branch,
+    }, restoreRecordedWorktreeOutcome)).toMatchObject({ ok: false, reason: 'in-use' });
     expect(await fs.readFile(path.join(next.path, 'draft.txt'), 'utf8')).toBe('successor contents\n');
     expect(await recycleManagedWorktree(next, { canRemove: async () => true })).toBe(true);
     expect((await readRecycleRecord(previous.path, previous.sessionId))?.generation).toBe(previous.generation);

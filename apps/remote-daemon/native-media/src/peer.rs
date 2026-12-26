@@ -2841,9 +2841,19 @@ impl MediaHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::IceUrls;
+    use std::net::SocketAddr;
+    use tokio::net::UdpSocket;
     use webrtc::rtp_transceiver::rtp_codec::{RTCRtpCodecParameters, RTPCodecType};
     use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
     use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
+    use webrtc::turn::auth::{generate_auth_key, AuthHandler as TurnAuthHandler};
+    use webrtc::turn::relay::relay_static::RelayAddressGeneratorStatic;
+    use webrtc::turn::server::config::{ConnConfig, ServerConfig};
+    use webrtc::turn::server::Server as TurnServer;
+    use webrtc::turn::Error as TurnError;
+    use webrtc::util::vnet::net::Net;
+    use webrtc::util::Conn;
 
     const HOST: &str = "1 1 udp 2130706431 127.0.0.1 51000 typ host";
 
@@ -5007,5 +5017,281 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             elapsed < Duration::from_millis(80),
             "10x 2ms sleep took {elapsed:?} instead of ~20-30ms"
         );
+    }
+
+    struct RelayTurnAuth(String);
+
+    impl TurnAuthHandler for RelayTurnAuth {
+        fn auth_handle(
+            &self,
+            user: &str,
+            realm: &str,
+            src: SocketAddr,
+        ) -> std::result::Result<Vec<u8>, TurnError> {
+            if !src.ip().is_loopback() || user != "viewer" || realm != "local" {
+                return Err(TurnError::ErrFakeErr);
+            }
+            Ok(generate_auth_key(user, realm, &self.0))
+        }
+    }
+
+    struct DelayedTurnConn {
+        inner: Arc<dyn Conn + Send + Sync>,
+        delay: Duration,
+    }
+
+    #[async_trait]
+    impl Conn for DelayedTurnConn {
+        async fn connect(&self, addr: SocketAddr) -> webrtc::util::Result<()> {
+            self.inner.connect(addr).await
+        }
+
+        async fn recv(&self, buf: &mut [u8]) -> webrtc::util::Result<usize> {
+            self.inner.recv(buf).await
+        }
+
+        async fn recv_from(
+            &self,
+            buf: &mut [u8],
+        ) -> webrtc::util::Result<(usize, SocketAddr)> {
+            self.inner.recv_from(buf).await
+        }
+
+        async fn send(&self, buf: &[u8]) -> webrtc::util::Result<usize> {
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
+            self.inner.send(buf).await
+        }
+
+        async fn send_to(
+            &self,
+            buf: &[u8],
+            target: SocketAddr,
+        ) -> webrtc::util::Result<usize> {
+            if self.delay.is_zero() {
+                return self.inner.send_to(buf, target).await;
+            }
+            let inner = Arc::clone(&self.inner);
+            let data = buf.to_vec();
+            let len = data.len();
+            let delay = self.delay;
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let _ = inner.send_to(&data, target).await;
+            });
+            Ok(len)
+        }
+
+        fn local_addr(&self) -> webrtc::util::Result<SocketAddr> {
+            self.inner.local_addr()
+        }
+
+        fn remote_addr(&self) -> Option<SocketAddr> {
+            self.inner.remote_addr()
+        }
+
+        async fn close(&self) -> webrtc::util::Result<()> {
+            self.inner.close().await
+        }
+
+        fn as_any(&self) -> &(dyn std::any::Any + Send + Sync) {
+            self.inner.as_any()
+        }
+    }
+
+    async fn start_delayed_turn(delay: Duration) -> (TurnServer, String, String, String) {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let password = Uuid::new_v4().to_string();
+        let conn: Arc<dyn Conn + Send + Sync> = Arc::new(DelayedTurnConn {
+            inner: Arc::new(socket),
+            delay,
+        });
+        let server = TurnServer::new(ServerConfig {
+            conn_configs: vec![ConnConfig {
+                conn,
+                relay_addr_generator: Box::new(RelayAddressGeneratorStatic {
+                    relay_address: addr.ip(),
+                    address: addr.ip().to_string(),
+                    net: Arc::new(Net::new(None)),
+                }),
+            }],
+            realm: "local".to_string(),
+            auth_handler: Arc::new(RelayTurnAuth(password.clone())),
+            channel_bind_timeout: Default::default(),
+            alloc_close_notify: None,
+        })
+        .await
+        .unwrap();
+        (
+            server,
+            format!("turn:{addr}?transport=udp"),
+            "viewer".to_string(),
+            password,
+        )
+    }
+
+    #[tokio::test]
+    async fn relay_only_ice_connects_through_delayed_turn() {
+        let (viewer_turn, viewer_turn_url, viewer_turn_user, viewer_turn_pass) =
+            start_delayed_turn(Duration::ZERO).await;
+        let (host_turn, host_turn_url, host_turn_user, host_turn_pass) =
+            start_delayed_turn(Duration::from_millis(150)).await;
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let (failure_tx, _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost {
+            ice_mode: IceMode::Normal,
+            events_tx,
+            failure_tx,
+            sessions: HashMap::new(),
+        };
+
+        let mut viewer_me = MediaEngine::default();
+        viewer_me.register_default_codecs().unwrap();
+        let viewer_api = APIBuilder::new().with_media_engine(viewer_me).build();
+        let viewer_pc = Arc::new(
+            viewer_api
+                .new_peer_connection(RTCConfiguration {
+                    ice_servers: vec![RTCIceServer {
+                        urls: vec![viewer_turn_url.clone()],
+                        username: viewer_turn_user.clone(),
+                        credential: viewer_turn_pass.clone(),
+                        ..Default::default()
+                    }],
+                    ice_transport_policy: RTCIceTransportPolicy::Relay,
+                    bundle_policy: RTCBundlePolicy::MaxBundle,
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+        );
+        let viewer_dc = viewer_pc.create_data_channel("input-v1", None).await.unwrap();
+        let (open_tx, open_rx) = tokio::sync::oneshot::channel::<()>();
+        let open_tx = Arc::new(Mutex::new(Some(open_tx)));
+        viewer_dc.on_open(Box::new(move || {
+            let open_tx = Arc::clone(&open_tx);
+            Box::pin(async move {
+                if let Some(tx) = open_tx.lock().await.take() {
+                    let _ = tx.send(());
+                }
+            })
+        }));
+        viewer_pc
+            .add_transceiver_from_kind(
+                RTPCodecType::Video,
+                Some(RTCRtpTransceiverInit {
+                    direction: RTCRtpTransceiverDirection::Recvonly,
+                    send_encodings: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+        let (packet_tx, mut packet_rx) = mpsc::unbounded_channel::<usize>();
+        viewer_pc.on_track(Box::new(move |track, _, _| {
+            let packet_tx = packet_tx.clone();
+            Box::pin(async move {
+                let mut buf = vec![0u8; 4096];
+                while let Ok((packet, _)) = track.read(&mut buf).await {
+                    if packet_tx.send(packet.payload.len()).is_err() {
+                        break;
+                    }
+                }
+            })
+        }));
+
+        let offer = viewer_pc.create_offer(None).await.unwrap();
+        let mut viewer_gather = viewer_pc.gathering_complete_promise().await;
+        viewer_pc.set_local_description(offer).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), viewer_gather.recv())
+            .await
+            .expect("viewer relay gathering completes");
+        let offer_sdp = viewer_pc.local_description().await.unwrap().sdp;
+        assert!(offer_sdp.contains("typ relay"), "offer must carry a relay candidate");
+
+        let answer_sdp = host
+            .handle_offer(
+                "lease-relay".to_string(),
+                None,
+                offer_sdp,
+                vec![IceServerConfig {
+                    urls: IceUrls::Single(host_turn_url),
+                    username: Some(host_turn_user),
+                    credential: Some(host_turn_pass),
+                }],
+                true,
+                VideoSettings {
+                    fps: 15,
+                    quality: "saver".to_string(),
+                    audio: false,
+                },
+                false,
+                false,
+                Some(VideoSourceConfig::Synthetic {
+                    width: 320,
+                    height: 180,
+                    fps: 15,
+                    audio: false,
+                }),
+            )
+            .await
+            .expect("host creates relay-only answer");
+        assert!(answer_sdp.contains("typ relay"), "answer must carry a relay candidate");
+
+        viewer_pc
+            .set_remote_description(RTCSessionDescription::answer(answer_sdp).unwrap())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), open_rx)
+            .await
+            .expect("relay-only DataChannel opens")
+            .expect("open signal");
+        let packet = tokio::time::timeout(Duration::from_secs(5), packet_rx.recv())
+            .await
+            .expect("relay-only video packet arrives")
+            .expect("track packet");
+        assert!(packet > 0);
+
+        let session = host.sessions.get("lease-relay").unwrap();
+        assert_eq!(
+            session.pc.connection_state(),
+            RTCPeerConnectionState::Connected
+        );
+        let stats = session.pc.get_stats().await;
+        let mut local_types = HashMap::new();
+        let mut remote_types = HashMap::new();
+        for report in stats.reports.values() {
+            if let webrtc::stats::StatsReportType::LocalCandidate(candidate) = report {
+                local_types.insert(candidate.id.clone(), candidate.candidate_type);
+            } else if let webrtc::stats::StatsReportType::RemoteCandidate(candidate) = report {
+                remote_types.insert(candidate.id.clone(), candidate.candidate_type);
+            }
+        }
+        let selected = stats.reports.values().find_map(|report| {
+            if let webrtc::stats::StatsReportType::CandidatePair(pair) = report {
+                (pair.nominated && pair.state.to_string() == "succeeded").then_some(pair)
+            } else {
+                None
+            }
+        }).expect("nominated candidate pair");
+        assert_eq!(
+            local_types
+                .get(&selected.local_candidate_id)
+                .map(|kind| kind.to_string())
+                .as_deref(),
+            Some("relay")
+        );
+        assert_eq!(
+            remote_types
+                .get(&selected.remote_candidate_id)
+                .map(|kind| kind.to_string())
+                .as_deref(),
+            Some("relay")
+        );
+
+        host.stop(Some("lease-relay"), "test-done").await;
+        let _ = viewer_pc.close().await;
+        let _ = viewer_turn.close().await;
+        let _ = host_turn.close().await;
     }
 }

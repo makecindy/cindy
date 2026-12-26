@@ -2535,8 +2535,6 @@ dependencies = [
 [[package]]
 name = "webrtc-ice"
 version = "0.17.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be8a972067f264482ea6b025ddf967a24e0a47f0b43679cd3dec0d4ef27f3d3b"
 dependencies = [
  "arc-swap",
  "async-trait",

@@ -121,7 +121,7 @@ function parseImageOnlyCarousel(body: string): ImageSpec[] | null {
   if (slides.length === 0) return null;
   const images: ImageSpec[] = [];
   for (const slide of slides) {
-    const slideLines = slide.split('\n').map((l) => l.trim()).filter(Boolean);
+    const slideLines = slide.split('\n').filter((line) => line.trim() !== '');
     if (slideLines.length === 0) return null;
     if (slideLines.length === 1) {
       const matched = matchSingleLineImage(slideLines[0]);

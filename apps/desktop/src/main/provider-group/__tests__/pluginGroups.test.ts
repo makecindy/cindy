@@ -383,4 +383,26 @@ describe('plugin engine group task routes', () => {
     }];
     expect(pluginGroupUsageState(resolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
   });
+
+  it('matches legacy Antigravity group labels when window model lists are omitted', () => {
+    const now = 1_800_000_000_000;
+    const claudeResetsAt = now + 2 * 86_400_000;
+    const providerId = 'acp-plugin:_ns__local__cindy-antigravity-acp:agy';
+    const legacy: PluginGroupQuotaFacts = [{
+      eligible: true,
+      providerId,
+      usage: {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · 5h', remainingPercent: 93, resetsAt: now + 3_600_000, windowMinutes: 300 },
+          { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeResetsAt, windowMinutes: 10_080 },
+        ],
+      },
+    }];
+    expect(pluginGroupUsageState(legacy, 'gemini-4-hydrogen', now)).toMatchObject({ limited: false, resetAtMs: null });
+    expect(pluginGroupUsageState(legacy, 'gemini-4-neon', now)).toMatchObject({ limited: false, resetAtMs: null });
+    expect(pluginGroupUsageState(legacy, 'claude-sonnet-4-6', now)).toMatchObject({ limited: true, resetAtMs: claudeResetsAt });
+    expect(pluginGroupUsageState(legacy, undefined, now)).toMatchObject({ limited: true, resetAtMs: claudeResetsAt });
+  });
 });

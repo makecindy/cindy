@@ -72,11 +72,12 @@ export interface SessionStartFailureContext {
 }
 
 export interface SessionLifecycleHooks {
-  beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  beforeTurn?: (session: Session, signal?: AbortSignal, start?: Readonly<CreateSessionOptions>) => Promise<void>;
   assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
   onStartSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
+  beforeSessionPublish?: (session: Session, options: CreateSessionOptions) => Promise<void>;
   onStartFailed?: (context: SessionStartFailureContext) => void | Promise<void>;
   onStartCleanupSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   isTransientCloseRequest?: (sessionId: string) => boolean;
@@ -710,6 +711,7 @@ export class Maker {
         throw error;
       }
     }
+    const beforeTurn = this.lifecycleHooks.beforeTurn;
     const runBeforeStartHook = async (workingDir: string, remoteHostId: string | undefined, signal?: AbortSignal) => {
       if (!this.lifecycleHooks.onBeforeStart) return;
       try {
@@ -862,9 +864,9 @@ export class Maker {
               resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
               isNewMakerTask: undefined,
             });
-          }, this.lifecycleHooks.beforeTurn
+          }, beforeTurn
             ? async (continuationSignal) => {
-                if (sessionForCheckout) await this.lifecycleHooks.beforeTurn!(sessionForCheckout, continuationSignal);
+                if (sessionForCheckout) await beforeTurn(sessionForCheckout, continuationSignal, startOpts);
               }
             : undefined, startReadOnly);
         } else {
@@ -899,7 +901,7 @@ export class Maker {
       }
       throw runtimeStopped && preserveStartupStoppedError ? error : startupError;
     }
-    const rejectCancelledStartup = async (): Promise<never> => {
+    const rejectCancelledStartup = async (error = signal?.reason ?? new Error('Session startup cancelled')): Promise<never> => {
       let cleanupFailed = false;
       try {
         await handle.close({ reason: 'navigation' });
@@ -912,7 +914,6 @@ export class Maker {
         this.logger.warn('failed to close cancelled startup', { sessionId: id, error: String(closeError) });
       }
       if (!cleanupFailed) codexThreadClaim?.release();
-      const error = signal?.reason ?? new Error('Session startup cancelled');
       await notifyStartFailed('agent-start', error, cleanupFailed);
       throw error;
     };
@@ -1047,7 +1048,7 @@ export class Maker {
 
     if (signal?.aborted) return rejectCancelledStartup();
 
-    const rollbackStaleLocalPiMetadata = async (): Promise<void> => {
+    const rollbackUnpublishedMetadata = async (): Promise<void> => {
       const current = await this.storage.get(id);
       if (createdMetadata) {
         if (current?.createdAt === meta.createdAt && current.sdkSessionId === meta.sdkSessionId) {
@@ -1066,7 +1067,7 @@ export class Maker {
     };
     const rejectStaleLocalPiAfterPersistence = async (): Promise<never> => {
       try {
-        await rollbackStaleLocalPiMetadata();
+        await rollbackUnpublishedMetadata();
       } catch (error) {
         this.logger.error('failed to roll back stale local Pi task metadata', {
           sessionId: id,
@@ -1142,17 +1143,25 @@ export class Maker {
     }
 
     if (signal?.aborted) return rejectCancelledStartup();
+    let verifyRemoteWorkerOnFirstTurn = startOpts.vendorOptions?.orcaRemoteWorker === true;
     const session = new Session({
       id: meta.id,
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      vendorOptions: startOpts.vendorOptions,
       imProjectQuery: startOpts.imProjectQuery,
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,
       hostStartupPreferences: opts.hostStartupPreferences,
-      beforeTurn: this.lifecycleHooks.beforeTurn,
+      beforeTurn: verifyRemoteWorkerOnFirstTurn || beforeTurn ? async (current, turnSignal) => {
+        if (verifyRemoteWorkerOnFirstTurn && this.lifecycleHooks.beforeSessionPublish) {
+          if (current.isRemoteOrcaWorker()) await this.lifecycleHooks.beforeSessionPublish(current, startOpts);
+          verifyRemoteWorkerOnFirstTurn = false;
+        }
+        await beforeTurn?.(current, turnSignal, startOpts);
+      } : undefined,
       onMcpRequiresRecycle: (targetSession) => {
         if (!targetSession.canResumeAfterClose()) return;
         void this.closeSessionIfCurrent(targetSession, 'runtime-refresh', { afterCurrentTurn: true }).catch((error) => {
@@ -1177,6 +1186,20 @@ export class Maker {
       toolLoopReviewer: this.toolLoopReviewer,
       isHostShuttingDown: () => this.shutdownStarted,
     });
+    if (startOpts.vendorOptions?.orcaRemoteWorker === true && this.lifecycleHooks.beforeSessionPublish) {
+      try {
+        await this.lifecycleHooks.beforeSessionPublish(session, startOpts);
+        signal?.throwIfAborted();
+        observer?.assertStartCurrent();
+      } catch (error) {
+        try {
+          await rollbackUnpublishedMetadata();
+        } catch (rollbackError) {
+          this.logger.error('failed to roll back unpublished task metadata', { sessionId: id, error: String(rollbackError) });
+        }
+        return rejectCancelledStartup(error);
+      }
+    }
     registerSessionForCheckout?.(session);
 
     const deferredSdkSessionCommit: DeferredSdkSessionCommit | undefined =
@@ -1658,6 +1681,7 @@ export class Maker {
       }
       const session = new Session({
         id: opts.sessionId ?? generateSessionId(),
+        vendorOptions: opts.vendorOptions,
         agentKind: kind,
         workDir: opts.workingDir,
         handle,

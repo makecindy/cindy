@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { uploadPeerAttachment } from '@cindy/device-link';
+import { buildPeerAttachmentRef, uploadPeerAttachment } from '@cindy/device-link';
 import type { apiFetchRaw } from '@/api/client';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
@@ -122,6 +122,43 @@ describe('pending upload progress across routes', () => {
     cloudDone.resolve();
     expect(await view.controller.waitForIdle()).toEqual({ failedCount: 0 });
     expect(view.trail).toEqual(['preparing', '90%', 'preparing', 'processing', 'gone']);
+  });
+
+  it.each([0.6, 1])('withdraws the encrypted cloud percentage (%s) before falling back to the computer', async (ratio) => {
+    const size = 64 * 1024;
+    let cloudReport!: Report;
+    let peerReport!: Report;
+    const peerStarted = gate();
+    const finish = gate();
+    const failure = Object.assign(new Error('AGENT_NET_NETWORK_ERROR'), { status: 0, code: 'AGENT_NET_NETWORK_ERROR' });
+    cleanups.push(
+      installMobileAgentNetMedia({
+        available: () => true,
+        requiresEncryption: () => true,
+        upload: async (options) => {
+          cloudReport = options.onProgress!;
+          cloudReport(size * ratio, size);
+          throw failure;
+        },
+      }),
+      installPeerStreamTransport(() => true, () => 'relay'),
+      installPeerUpload(async (_device, _uri, metadata, _signal, progress) => {
+        peerReport = progress!;
+        peerStarted.resolve();
+        await finish.promise;
+        return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+      }),
+    );
+    const view = pipeline({}, size);
+    view.add('synthetic-host');
+    await peerStarted.promise;
+    expect(view.shown()).toBe('preparing');
+    peerReport(size * 0.2, size);
+    expect(view.shown()).toBe('20%');
+    cloudReport(size * 0.9, size);
+    expect(view.shown()).toBe('20%');
+    finish.resolve();
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: 0 });
   });
 
   it('withdraws the direct percentage before storage starts and ignores the old route afterwards', async () => {

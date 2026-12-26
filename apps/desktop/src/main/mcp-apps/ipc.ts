@@ -14,7 +14,8 @@ import { bindPluginUiResource, finishPluginUiAction, hasComposerAttachmentInWind
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
 import { manageAppSettings } from '../app-settings/sections.js';
-import { matchesGhostHostUiAttachment, isDynamicComposerContribution, type GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { matchesGhostHostUiAttachment, isDynamicComposerContribution, isMessageAction, type GhostHostUiContribution } from '@cindy/plugin-protocol';
+import { projectActionMessage } from './messageAction.js';
 import { preparePluginAttachmentResult } from './pluginAttachment.js';
 import { getActiveAppSession } from '../appSessionState.js';
 import { stageLocalFileToCache, cleanupOwnedUnpersistedStagedChatAttachments } from '../file-browser/remote-file-cache.js';
@@ -352,7 +353,10 @@ export function registerMcpAppsIpc(
               copyTo: target => target.writeFile(buffer) }) };
           };
           if (position === 'session.menu') args.cindy_ui = { sessionId };
-          if (position === 'composer.completion') {
+          if (action.kind !== 'command' && isMessageAction(declaration as GhostHostUiContribution)) {
+            if (!sessionId || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
+            args.cindy_ui = { sessionId, message: projectActionMessage(action.input) };
+          } else if (position === 'composer.completion') {
             const input = action.input as { trigger?: unknown; query?: unknown } | undefined;
             if (!input || input.trigger !== declaration.trigger || typeof input.query !== 'string' || input.query.length > 32768 ||
                 action.requestId === undefined) throw new Error('MCP_APP_INVALID_REQUEST');
@@ -413,7 +417,7 @@ export function registerMcpAppsIpc(
                         latest.session.remoteHostId)
                       throw new Error('MCP_APP_SESSION_UNAVAILABLE');
                   }, scope ? { title: scope.session.title, workingDir: scope.session.workingDir, model: scope.session.model } : undefined,
-                  source.composerAction && openId ? { ...source.composerAction, openId } : undefined);
+                  source.composerAction && openId ? { ...source.composerAction, openId } : undefined, source.messageActionId);
                 },
                 supply: (document, boundCaller, hostContext) =>
                   supplyMcpAppDocument(document, boundCaller, (input, assertDisplayCurrent) =>
