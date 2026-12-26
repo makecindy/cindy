@@ -37,8 +37,9 @@ export function useMobileVoiceRecordingTimer(
       return;
     }
     setSeconds(0);
+    const startedAt = performance.now();
     const timer = setInterval(() => {
-      setSeconds((current) => current + 1);
+      setSeconds(Math.floor((performance.now() - startedAt) / 1000));
     }, 1000);
     return () => clearInterval(timer);
   }, [counting, expanded]);
