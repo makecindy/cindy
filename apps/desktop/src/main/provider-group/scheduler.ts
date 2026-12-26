@@ -41,7 +41,24 @@ export interface RoutePick {
 
 export const PROVIDER_GROUP_SIMILAR_URGENCY = 0.9;
 
+export const PROVIDER_GROUP_ACTIVE_LOAD_DECAY = 0.5;
+
+export const PROVIDER_GROUP_LIMIT_SATURATION_DECAY = 1;
+
 export const ROUTE_FIVE_HOUR_SHARE_PERCENT = 15;
+
+export function effectiveRouteUrgency(
+  member: Pick<SchedulableMember, 'urgency' | 'running' | 'selectionRunning' | 'limit'>,
+): number | null {
+  if (typeof member.urgency !== 'number' || !Number.isFinite(member.urgency)) return null;
+  if (member.urgency <= 0) return member.urgency;
+  const active = Math.max(0, activeLoadOf(member));
+  if (!Number.isFinite(active)) return 0;
+  const saturation = Number.isFinite(member.limit) && member.limit > 0
+    ? Math.min(1, Math.max(0, member.running) / member.limit)
+    : 0;
+  return member.urgency / (1 + PROVIDER_GROUP_ACTIVE_LOAD_DECAY * active + PROVIDER_GROUP_LIMIT_SATURATION_DECAY * saturation);
+}
 
 export function fiveHourTightFor(member: Pick<SchedulableMember, 'fiveHourLeft' | 'fiveHourTight' | 'running'>): boolean {
   if (typeof member.fiveHourLeft === 'number' && Number.isFinite(member.fiveHourLeft)) {
@@ -120,11 +137,13 @@ export function routeSchedulingCandidates(
 function byQuota(open: readonly SchedulableMember[], keepUnknown: boolean): readonly SchedulableMember[] {
   const roomy = open.filter((member) => !fiveHourTightFor(member));
   const pool = roomy.length > 0 ? roomy : open;
-  const known = (member: SchedulableMember) => typeof member.urgency === 'number' && Number.isFinite(member.urgency);
-  const urgencies = pool.filter(known).map((member) => member.urgency!);
+  const scored = pool.map((member) => ({ member, urgency: effectiveRouteUrgency(member) }));
+  const urgencies = scored.filter((entry) => entry.urgency !== null).map((entry) => entry.urgency!);
   if (urgencies.length === 0) return pool;
   const top = Math.max(...urgencies);
-  return pool.filter((member) => known(member) ? member.urgency! >= top * PROVIDER_GROUP_SIMILAR_URGENCY : keepUnknown);
+  return scored
+    .filter((entry) => entry.urgency !== null ? entry.urgency >= top * PROVIDER_GROUP_SIMILAR_URGENCY : keepUnknown)
+    .map((entry) => entry.member);
 }
 
 function eligibleMembers(members: readonly SchedulableMember[], options: Pick<PickOptions, 'exclude'>) {
@@ -143,7 +162,7 @@ export function routeMembersFull(
   return eligible.length > 0 && eligible.every((m) => m.running >= m.limit);
 }
 
-function activeLoadOf(member: SchedulableMember): number {
+function activeLoadOf(member: Pick<SchedulableMember, 'running' | 'selectionRunning'>): number {
   const value = member.selectionRunning ?? member.running;
   return Number.isFinite(value) ? value : Number.POSITIVE_INFINITY;
 }
