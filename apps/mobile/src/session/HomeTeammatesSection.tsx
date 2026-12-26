@@ -317,7 +317,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       }, i18n.language) as { pinnedAt?: unknown } | undefined;
       if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
       succeeded = true;
-      // A roster update during the request may still predate the write, and refresh can keep that row on error.
       const confirmedRevision = itemsRef.current.find(row => row.key === rowKey)?.item.revision ?? baseRevision;
       const serverPinnedAt = typeof result?.pinnedAt === 'number' && Number.isFinite(result.pinnedAt) && result.pinnedAt > 0
         ? result.pinnedAt : nextPinnedAt;

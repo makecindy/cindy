@@ -1438,7 +1438,6 @@ it.each([
       await toggle();
       expect(displayed()).toBe(String(pinned));
     }
-    // A timed-out list read can resolve refresh without replacing the row.
     await act(async () => finishRefresh());
     if (retry) {
       await act(async () => failReversal());
