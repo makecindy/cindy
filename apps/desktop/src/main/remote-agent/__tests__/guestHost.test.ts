@@ -1045,7 +1045,12 @@ describe('workspace layout across updates', () => {
     expect(await run(controller, resume('task-2', 'native-child'))).toBe(expected(controller, 'task-2'));
   });
 
-  it.each([false, true])('forks from the expanded layout after continuing a conversation (restart: %s)', async (restart) => {
+  it.each([
+    { restart: false, locked: false },
+    { restart: true, locked: false },
+    { restart: false, locked: true },
+    { restart: true, locked: true },
+  ])('forks from the expanded layout after continuing a conversation (restart: $restart, locked: $locked)', async ({ restart, locked }) => {
     const started: Started[] = [];
     const directories: Array<string | undefined> = [];
     const options = {
@@ -1055,6 +1060,13 @@ describe('workspace layout across updates', () => {
         return { newSdkSessionId: 'native-child', uuidMap: new Map<string, string>() };
       },
     };
+    const remove = fsp.rm;
+    const removal = vi.spyOn(fsp, 'rm').mockImplementation(async (file, opts) => {
+      if (locked && String(file).endsWith('.json') && String(file).startsWith(path.join(runsRoot, 'workspace-layouts') + path.sep)) {
+        throw Object.assign(new Error('locked'), { code: 'EACCES' });
+      }
+      return remove(file, opts);
+    });
     let host = makeHost(started, options);
     try {
       await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: fresh('task-1') } });
@@ -1074,13 +1086,17 @@ describe('workspace layout across updates', () => {
       await vi.waitFor(() => expect(started[1].sends).toHaveLength(1));
       await host.handle(OWNER, { op: 'close', runId: RUN_2, mode: 'close', reason: 'navigation' });
       if (restart) {
+        locked = false;
         await host.dispose();
         host = makeHost([], options);
       }
       await host.handle(OWNER, { op: 'fork', sourceSessionId: 'task-1', newSessionId: 'task-2',
         agentKind: 'claude-code', sourceSdkSessionId: options.nativeId, model: 'claude-opus', upToMessageId: 'latest' });
       expect(directories).toEqual([started[1].input.shadowDir]);
-    } finally { await host.dispose(); }
+    } finally {
+      removal.mockRestore();
+      await host.dispose();
+    }
   });
 
   it('forgets the directory records of a removed user', async () => {
