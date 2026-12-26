@@ -136,20 +136,21 @@ describe('writeMigratedTranscript', () => {
       await writeMigratedTranscript(chunked(Buffer.from(`${codexMeta}\n`), 5), nested, null, () => {});
       expect(fs.readFileSync(path.join(physical, 'nested', 'created.jsonl'), 'utf8')).toBe(`${codexMeta}\n`);
 
-      if (process.platform !== 'win32') {
-        const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-transcript-symlink-'));
-        try {
-          fs.symlinkSync(outside, path.join(physical, 'link'));
-          await expect(
-            writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), path.join(pin.path, 'link', 'escaped.jsonl'), null, () => {}),
-          ).rejects.toThrow('Transcript directory changed');
-          await expect(
-            writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), path.join(pin.path, 'link', 'nested', 'escaped.jsonl'), null, () => {}),
-          ).rejects.toThrow('Transcript directory changed');
-          expect(fs.readdirSync(outside)).toEqual([]);
-        } finally {
-          fs.rmSync(outside, { recursive: true, force: true });
-        }
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-transcript-symlink-'));
+      try {
+        fs.symlinkSync(outside, path.join(physical, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+        await expect(
+          writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), path.join(pin.path, 'link', 'escaped.jsonl'), null, () => {}),
+        ).rejects.toThrow('Transcript directory changed');
+        await expect(
+          writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), path.join(physical, 'link', 'nested', 'escaped.jsonl'), null, () => {}, { pinned: true }),
+        ).rejects.toThrow('Transcript directory changed');
+        await expect(
+          writeMigratedTranscript(chunked(Buffer.from(ccRow), 5), path.join(pin.path, 'link', 'nested', 'escaped.jsonl'), null, () => {}, { pinned: process.platform === 'win32' }),
+        ).rejects.toThrow('Transcript directory changed');
+        expect(fs.readdirSync(outside)).toEqual([]);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
       }
     } finally {
       pin.close();

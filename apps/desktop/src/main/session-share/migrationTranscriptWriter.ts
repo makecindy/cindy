@@ -144,7 +144,9 @@ export async function writeMigratedTranscript(
   target: string,
   rewrite: TranscriptRewrite | null,
   assertStillValid?: () => void,
+  options?: { pinned: boolean },
 ): Promise<void> {
+  const guardDirectory = options?.pinned || !!assertStillValid;
   assertStillValid?.();
   const fs = process.getBuiltinModule('fs');
   const dir = path.resolve(path.dirname(target));
@@ -165,13 +167,14 @@ export async function writeMigratedTranscript(
     return expected.ino !== 0n && current?.dev === expected.dev && current.ino === expected.ino;
   };
   let ancestor = dir;
-  let original = assertStillValid && namedDir(dir);
-  while (assertStillValid && !original && path.dirname(ancestor) !== ancestor) {
+  let original = guardDirectory ? namedDir(dir) : undefined;
+  while (guardDirectory && !original && path.dirname(ancestor) !== ancestor) {
     ancestor = path.dirname(ancestor);
     original = namedDir(ancestor);
   }
+  // Windows pins retain ordinary paths, so their boundary cannot be inferred from the name.
   const allowSymlinkAncestor =
-    ancestor !== dir && !isInsidePinnedRoot(ancestor) && Boolean(original?.isSymbolicLink());
+    !options?.pinned && ancestor !== dir && !isInsidePinnedRoot(ancestor) && Boolean(original?.isSymbolicLink());
   const originalTarget = allowSymlinkAncestor
     ? fs.statSync(ancestor, { bigint: true, throwIfNoEntry: false })
     : undefined;
@@ -196,8 +199,8 @@ export async function writeMigratedTranscript(
       throw Error('Transcript directory changed');
     }
   }
-  const parent = assertStillValid && namedDir(dir);
-  if (assertStillValid && !parent?.isDirectory()) throw Error('Transcript directory changed');
+  const parent = guardDirectory ? namedDir(dir) : undefined;
+  if (guardDirectory && !parent?.isDirectory()) throw Error('Transcript directory changed');
   const check = () => {
     assertStillValid?.();
     if (parent && !matchesDir(dir, parent)) throw Error('Transcript directory changed');

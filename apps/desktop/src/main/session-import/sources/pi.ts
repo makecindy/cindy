@@ -201,7 +201,7 @@ function importedPiFile(sourceSessionId: string, ctx: ReadContext): { newId: str
 async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
   const { file } = JSON.parse(session.locator) as PiLocator;
   const { newId, target } = importedPiFile(session.sourceSessionId, ctx);
-  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent);
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent, { pinned: !!ctx.pathFor });
   return { sdkSessionId: target };
 }
 
