@@ -44,7 +44,7 @@ export async function resolveHfRepositoryCore(
       next = await ports.fetch(url, { signal: timeout, redirect: 'manual' });
       if (next.ok) return parseHfRepository(await next.json());
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted && signal.reason?.name !== 'TimeoutError') throw error;
       if (
         timeout.aborted ||
         (error instanceof Error && error.name === 'TimeoutError')

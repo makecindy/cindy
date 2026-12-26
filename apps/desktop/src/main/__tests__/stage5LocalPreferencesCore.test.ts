@@ -32,6 +32,30 @@ it.each(['ready','navigated','stopped'] as const)('only the original document re
   expect(read).toHaveBeenCalledOnce();
 });
 
+it.each(['headers', 'body'])('reports the lookup deadline while waiting for %s', async stage => {
+  const deadline = new AbortController();
+  const timer = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+  try {
+    const pending = listLlamaRepositoryFiles('owner/model', (repo, signal) => resolveHfRepository(repo, signal, {
+      fetch: async (_, init) => {
+        const request = init!.signal!;
+        if (stage === 'headers') return new Promise<Response>((_, reject) => {
+          request.addEventListener('abort', () => reject(request.reason));
+        });
+        return new Response(new ReadableStream({
+          start(controller) { request.addEventListener('abort', () => controller.error(request.reason)); },
+        }));
+      },
+      transfer: vi.fn(),
+    }), () => {});
+    await Promise.resolve();
+    deadline.abort(new DOMException('deadline expired', 'TimeoutError'));
+    await expect(pending).rejects.toThrow('DOWNLOAD_TIMEOUT');
+  } finally {
+    timer.mockRestore();
+  }
+});
+
 it.each([
   [new TypeError('terminated'), 'DOWNLOAD_NETWORK'],
   [new DOMException('timed out', 'TimeoutError'), 'DOWNLOAD_TIMEOUT'],
