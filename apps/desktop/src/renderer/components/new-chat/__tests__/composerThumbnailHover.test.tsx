@@ -87,20 +87,30 @@ it('does not leave the hover preview floating after the opened image is closed',
   expect(floatingPreview()).toBeNull();
 });
 
-it('shows a still placeholder for an attachment that points at a transfer address', () => {
+it('disables the preview of an attachment that points at a transfer address until its address is loadable', () => {
   const url = 'cindy-oss-attach://m/pending';
   const props = { onRemove: vi.fn(), onUpdate: vi.fn() };
-  const view = render(<ThumbnailStrip {...props} attachments={[{ ...FILE, url, path: url }]} />);
-  const thumbnail = screen.getByRole('button', { name: 'Preview hover.png' });
+  const view = render(
+    <ConfirmDialogProvider><ThumbnailStrip {...props} attachments={[{ ...FILE, url, path: url }]} /></ConfirmDialogProvider>,
+  );
+  const unavailable = i18n.t('chat.imageMissing.unavailable');
+  const thumbnail = screen.getByRole<HTMLButtonElement>('button', { name: `hover.png, ${unavailable}` });
+  expect(thumbnail.disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Preview hover.png' })).toBeNull();
   fireEvent.pointerOver(thumbnail, { relatedTarget: document.body });
   fireEvent.click(thumbnail);
   expect(document.querySelector('img')).toBeNull();
   expect(document.querySelector('[data-lightbox-layer]')).toBeNull();
   expect(thumbnail.querySelector('[aria-busy]')?.getAttribute('aria-busy')).toBe('false');
+  fireEvent.click(screen.getByRole('button', { name: 'Remove hover.png' }));
+  expect(props.onRemove).toHaveBeenCalledWith(FILE.id);
 
-  view.rerender(<ThumbnailStrip {...props} attachments={[FILE]} />);
-  expect(thumbnail.querySelector('img')?.getAttribute('src')).toContain(SRC);
-  expect(thumbnail.querySelector('[aria-busy="true"]')).not.toBeNull();
+  view.rerender(<ConfirmDialogProvider><ThumbnailStrip {...props} attachments={[FILE]} /></ConfirmDialogProvider>);
+  const loaded = screen.getByRole<HTMLButtonElement>('button', { name: 'Preview hover.png' });
+  expect(loaded.disabled).toBe(false);
+  expect(loaded.querySelector('img')?.getAttribute('src')).toContain(SRC);
+  fireEvent.click(loaded);
+  expect(document.querySelector('[data-lightbox-layer]')).not.toBeNull();
 });
 
 it('skips a transfer address when stepping between attachments', async () => {

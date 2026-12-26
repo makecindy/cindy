@@ -227,6 +227,8 @@ function ThumbnailItem({
   const annotationSize = file.annotationStrokes?.length ? file.annotationImageSize : undefined;
   const needsOriginalSize = file.annotationStrokes?.length && !annotationSize;
   const source = imageSource(file);
+  const imageUnavailable = isImageThumb && !source;
+  const previewDisabled = isDownloadOnly || imageUnavailable;
   const thumbSrc = source && !needsOriginalSize ? composerImagePreviewUrl(source) : source;
   const thumbSize =
     thumbNaturalSize && thumbNaturalSize.src === thumbSrc && thumbNaturalSize.width > 0 && thumbNaturalSize.height > 0
@@ -249,6 +251,7 @@ function ThumbnailItem({
         ref={thumbRef}
         className="group relative shrink-0"
         style={isImageThumb ? { width: 56, height: 56 } : { height: 56, maxWidth: 220 }}
+        title={imageUnavailable ? t('chat.imageMissing.unavailable') : undefined}
         onPointerEnter={() => setIsHovered(true)}
         onPointerLeave={() => setIsHovered(false)}
       >
@@ -256,12 +259,14 @@ function ThumbnailItem({
           type="button"
           className={cn(
             'h-full w-full border-0 bg-transparent p-0 text-left',
-            isDownloadOnly ? 'cursor-default' : 'cursor-pointer',
+            previewDisabled ? 'cursor-default' : 'cursor-pointer',
           )}
           onClick={handleOpenPreview}
-          disabled={isDownloadOnly}
+          disabled={previewDisabled}
           aria-label={
-            isDownloadOnly
+            imageUnavailable
+              ? `${file.name}, ${t('chat.imageMissing.unavailable')}`
+              : isDownloadOnly
               ? t('chat.userMessage.attachmentAttachedAria', { name: file.name })
               : `Preview ${file.name}`
           }
