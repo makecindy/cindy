@@ -800,6 +800,11 @@ export interface AgentDeps {
     modelId: string,
   ) => readonly Effort[] | null;
 
+  resolveClaudeSdkModelMetadata?: (
+    providerId: string | null | undefined,
+    modelId: string,
+  ) => { contextWindow: number; supportsOneMillionSuffix: boolean } | null;
+
   resolveCodexLocalAuthPolicy?: (
     providerId: string | null | undefined,
     modelId: string,
