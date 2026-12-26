@@ -130,6 +130,12 @@ export function noteLocalNetworkControlEnabled(): void {
   void readState(true).then(broadcastIfChanged, () => {});
 }
 
+export function noteLocalNetworkControlDisabled(): void {
+  if (process.platform !== 'darwin') return;
+  reminder.controlDisabled();
+  broadcastIfChanged();
+}
+
 export function noteLocalNetworkRelayOnlyPeers(deviceIds: readonly string[]): void {
   if (process.platform !== 'darwin') return;
   const shouldProbe = reminder.relayOnly(deviceIds);
