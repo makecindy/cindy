@@ -241,6 +241,7 @@ describe('history pagination across interrupted gestures', () => {
       nearBottomRef: { current: false }, userScrollForOlderRef: { current: true },
       tailFollowerRef: { current: { reset: vi.fn() } }, getTailFollower: () => ({ reconcile: vi.fn() }),
       captureCurrentHistoryAnchor: () => ({ key: 'reading', viewportOffset: 15 }), clearProgrammaticScroll: vi.fn(),
+      reopeningAnchorRef: { current: null }, reconcileReopeningAnchor: vi.fn(),
       regroupedHistoryContinuationRef: { current: false },
       androidPrependStageRef: {
         current: pageCommitted ? { generation: 1, phase: 'committing' as const } : null as { generation: number; phase: 'disabling-mvcp' | 'committing' } | null,
