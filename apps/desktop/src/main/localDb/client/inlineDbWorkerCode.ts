@@ -2644,13 +2644,17 @@ function forkSession(readyDb, args) {
   })();
 }
 
-function readCursorFromRecord(value) {
+function readRefusedTurnStartFromRecord(value) {
   if (!isRecord(value)) return undefined;
-  const createdAt = value.createdAt;
-  const rowid = value.rowid;
-  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)
-    || typeof rowid !== 'number' || !Number.isFinite(rowid)) return undefined;
-  return { createdAt, rowid };
+  const createdAt = typeof value.createdAt === 'number' && Number.isFinite(value.createdAt)
+    ? value.createdAt
+    : undefined;
+  const afterClientId = typeof value.afterClientId === 'string'
+    ? value.afterClientId.trim() || undefined
+    : undefined;
+  if (afterClientId) return createdAt === undefined ? { afterClientId } : { createdAt, afterClientId };
+  if (createdAt !== undefined && value.rowid === undefined) return { createdAt };
+  return undefined;
 }
 
 function remapDeletedRefusalSwitches(
@@ -2686,14 +2690,51 @@ function remapDeletedRefusalSwitches(
       originByClientId.set(row.client_id, { createdAt: row.created_at, rowid: row.rowid });
     }
   }
-  const selectChildCursor = readyDb.prepare('SELECT rowid, created_at FROM messages WHERE session_id = ? AND client_id = ?');
+  const fallbackAfterClientIds = [...new Set(
+    switches
+      .filter((entry) => !originByClientId.has(entry.refusedTurnClientId))
+      .map((entry) => readRefusedTurnStartFromRecord(entry.parsed.refusedTurnStart)?.afterClientId)
+      .filter(Boolean),
+  )];
+  const afterOriginByClientId = new Map();
+  for (let i = 0; i < fallbackAfterClientIds.length; i += 500) {
+    const chunk = fallbackAfterClientIds.slice(i, i + 500);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = readyDb.prepare(
+      "SELECT client_id, created_at, rowid FROM messages WHERE session_id = ? AND client_id IN (" + placeholders + ") AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))",
+    ).all(
+      sourceSessionId,
+      ...chunk,
+      sourceClearedAt,
+      sourceClearedAt,
+      targetCreatedAt,
+      targetRowid,
+      targetCreatedAt,
+      targetRowid,
+    );
+    for (const row of rows) {
+      afterOriginByClientId.set(row.client_id, { createdAt: row.created_at, rowid: row.rowid });
+    }
+  }
   const updateSwitch = readyDb.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?');
-  const childCursorCache = new Map();
   const localRefusedIds = new Map();
   for (const entry of switches) {
     const dbOrigin = originByClientId.get(entry.refusedTurnClientId);
-    const origin = dbOrigin ?? readCursorFromRecord(entry.parsed.refusedTurnStart);
-    const inclusive = !dbOrigin;
+    let origin;
+    let inclusive = false;
+    if (dbOrigin) {
+      origin = dbOrigin;
+    } else {
+      const embedded = readRefusedTurnStartFromRecord(entry.parsed.refusedTurnStart);
+      if (!embedded) continue;
+      inclusive = true;
+      if (embedded.afterClientId) {
+        origin = afterOriginByClientId.get(embedded.afterClientId)
+          ?? (embedded.createdAt !== undefined ? { createdAt: embedded.createdAt, rowid: Number.POSITIVE_INFINITY } : undefined);
+      } else if (embedded.createdAt !== undefined) {
+        origin = { createdAt: embedded.createdAt, rowid: 0 };
+      }
+    }
     if (!origin) continue;
     let lo = 0;
     let hi = sourceMessages.length - 1;
@@ -2710,20 +2751,12 @@ function remapDeletedRefusalSwitches(
         hi = mid - 1;
       }
     }
-    let localStart;
-    if (lastBefore >= 0) {
-      const cached = childCursorCache.get(lastBefore);
-      if (cached) {
-        localStart = cached;
-      } else {
-        const childRow = selectChildCursor.get(newSessionId, newMessageIds[lastBefore].clientId);
-        if (!childRow) continue;
-        localStart = { createdAt: childRow.created_at, rowid: childRow.rowid };
-        childCursorCache.set(lastBefore, localStart);
-      }
-    } else {
-      localStart = { createdAt: sourceMessages[0].created_at - historyTimeOffset - 1, rowid: 0 };
-    }
+    const localStart = lastBefore >= 0
+      ? {
+          createdAt: sourceMessages[lastBefore].created_at - historyTimeOffset,
+          afterClientId: newMessageIds[lastBefore].clientId,
+        }
+      : { createdAt: sourceMessages[0].created_at - historyTimeOffset - 1 };
     let localRefusedId = localRefusedIds.get(entry.refusedTurnClientId);
     if (!localRefusedId) {
       localRefusedId = 'forked-refusal:' + entry.newClientId;
