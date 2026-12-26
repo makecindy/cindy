@@ -223,7 +223,6 @@ export function createInputQueue(deps) {
     const compactWriters = new WeakMap();
     let editing;
     function applyEdit(id, assertAdmitted, assertWriteBoundary, action) {
-      // Stop can cancel pre-send work after acceptance. The queued snapshot still needs its writer checks.
       const check = () => assertLocalQueueEditAdmitted(id, () => assertWriteBoundary('commit'));
       const previous = editing;
       editing = { id, check };
