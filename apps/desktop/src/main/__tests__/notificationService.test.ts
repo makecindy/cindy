@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { Session } from '@cindy/maker-core';
+import { MAKER_EVENT_BATCH_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 import type { BrowserWindow } from 'electron';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -9,6 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DbClient } from '../localDb/client/DbClient';
+import { extractRemoteTurnStartedSessionIds } from '../device-link/remoteSessionTurnStart';
 import { botProfiles, botSessionLinks, messages, sessions } from '../localDb/schema';
 
 const chatWindow = vi.hoisted(() => ({ url: 'file:///app/index.html#/bots/groups/group-1' }));
@@ -91,9 +93,20 @@ vi.mock('../localDb/sessionFlagRegistry', () => ({
 
 const sendMobileSessionNotify = vi.fn(() => true);
 const getMobileNotifyGeneration = vi.fn(() => 7);
+const remoteTurnStartedListeners = new Set<(deviceId: string, sessionId: string) => void>();
+const onRemoteSessionTurnStarted = vi.fn((listener: (deviceId: string, sessionId: string) => void) => {
+  remoteTurnStartedListeners.add(listener);
+  return () => { remoteTurnStartedListeners.delete(listener); };
+});
+function emitRemotePush(deviceId: string, channel: string, payload: unknown): void {
+  for (const sessionId of extractRemoteTurnStartedSessionIds(channel, payload)) {
+    for (const listener of remoteTurnStartedListeners) listener(deviceId, sessionId);
+  }
+}
 vi.mock('../device-link', () => ({
   sendMobileSessionNotify,
   getMobileNotifyGeneration,
+  onRemoteSessionTurnStarted,
 }));
 
 const latestMessageText = vi.fn<
@@ -399,6 +412,8 @@ async function freshService() {
   isSessionNotificationsMutedSync.mockReset().mockReturnValue(false);
   sendMobileSessionNotify.mockReset().mockReturnValue(true);
   getMobileNotifyGeneration.mockClear();
+  remoteTurnStartedListeners.clear();
+  onRemoteSessionTurnStarted.mockClear();
   latestMessageText.mockReset().mockResolvedValue('');
   readSessionNotificationPreview.mockReset().mockImplementation(async (sessionId, includeReply = true) => {
     if (!includeReply) return {};
@@ -2578,5 +2593,172 @@ describe('teammate reply previews', () => {
       channels: { desktop: true, feishu: false, mobile: false },
     });
     expect(notificationCtor).toHaveBeenCalledTimes(3);
+  });
+
+  describe('remote session Feishu completion dedup across turns', () => {
+    const remotePayload = (sessionId = 'remote-s1', remoteDeviceId = 'execution-host') => ({
+      sessionId,
+      title: 'Remote task',
+      kind: 'done' as const,
+      markAttention: false,
+      remoteDeviceId,
+      channels: { desktop: false, feishu: true, mobile: false },
+    });
+
+    it.each([
+      ['activity running', SESSION_ACTIVITY_CHANNEL, { sessionId: 'remote-s1', phase: 'running', attention: false }],
+      ['maker status running', 'maker:event', { sessionId: 'remote-s1', event: { type: 'status', data: { isRunning: true } } }],
+      ['maker event batch running', MAKER_EVENT_BATCH_CHANNEL, {
+        sessionId: 'remote-s1',
+        events: [
+          { sessionId: 'remote-s1', event: { type: 'text', data: { text: 'hi' } } },
+          { sessionId: 'remote-s1', event: { type: 'status', data: { isRunning: true } } },
+        ],
+      }],
+    ] as const)('sends turn 2 Feishu completion after remote turn starts via %s', async (_label, channel, pushPayload) => {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      initNotificationService(baseDeps(feishuIm));
+      const payload = remotePayload();
+
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      emitRemotePush('execution-host', channel, pushPayload);
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+    });
+
+    it('dedupes repeated same-turn statuses, background/continuation events, and concurrent calls', async () => {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      const gate = Promise.withResolvers<void>();
+      feishuIm.sendMarkdownText.mockImplementationOnce(() => gate.promise);
+      initNotificationService(baseDeps(feishuIm));
+      const payload = remotePayload();
+
+      emitRemotePush('execution-host', 'local-db:sessions:activity', { sessionId: 'remote-s1', phase: 'running' });
+      emitRemotePush('execution-host', 'maker:event', { sessionId: 'remote-s1', event: { type: 'status', data: { isRunning: true } } });
+
+      const first = registeredHandlers.get('notification:show-session-event')!({}, payload);
+      const concurrent = registeredHandlers.get('notification:show-session-event')!({}, payload);
+      await flushAsync();
+      gate.resolve();
+      await Promise.all([first, concurrent]);
+      await flushAsync();
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      emitRemotePush('execution-host', 'local-db:sessions:activity', { sessionId: 'remote-s1', phase: 'completed', attention: true });
+      emitRemotePush('execution-host', 'maker:event', { sessionId: 'remote-s1', event: { type: 'status', data: { isRunning: false, status: 'Done' } } });
+      emitRemotePush('execution-host', 'maker:event', { sessionId: 'remote-s1', event: { type: 'done' } });
+      emitRemotePush('execution-host', 'maker:event', { sessionId: 'remote-s1', event: { type: 'status', turnScope: 'background', data: { isRunning: true } } });
+      emitRemotePush('execution-host', 'maker:event', { sessionId: 'remote-s1', event: { type: 'status', turnContinuationId: 1, data: { isRunning: true } } });
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not resend after disconnect/reconnect replays completed or non-running status', async () => {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      initNotificationService(baseDeps(feishuIm));
+      const payload = remotePayload();
+
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      emitRemotePush('execution-host', 'local-db:sessions:activity', {
+        sessionId: 'remote-s1', phase: 'completed', attention: true, completionToken: 'tok-1',
+      });
+      emitRemotePush('execution-host', 'local-db:sessions:activity', {
+        sessionId: 'remote-s1', phase: 'completed', attention: false,
+      });
+      emitRemotePush('execution-host', 'local-db:sessions:activity', {
+        sessionId: 'remote-s1', phase: 'needs-interaction', attention: true,
+      });
+      emitRemotePush('execution-host', 'local-db:sessions:activity', {
+        sessionId: 'remote-s1', phase: 'error', attention: true,
+      });
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not let an in-flight turn 1 Feishu send suppress turn 2 after turn 2 starts', async () => {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      const turn1Send = Promise.withResolvers<void>();
+      feishuIm.sendMarkdownText.mockImplementationOnce(() => turn1Send.promise);
+      initNotificationService(baseDeps(feishuIm));
+      const payload = remotePayload();
+
+      const pendingTurn1 = registeredHandlers.get('notification:show-session-event')!({}, payload);
+      await flushAsync();
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      emitRemotePush('execution-host', 'local-db:sessions:activity', { sessionId: 'remote-s1', phase: 'running' });
+      turn1Send.resolve();
+      await pendingTurn1;
+      await flushAsync();
+
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+    });
+
+    it('still delivers turn 1 and turn 2 Feishu notifications when turn 2 starts before turn 1 sends', async () => {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      initNotificationService(baseDeps(feishuIm));
+      const payload = remotePayload();
+
+      emitRemotePush('execution-host', 'local-db:sessions:activity', { sessionId: 'remote-s1', phase: 'running' });
+      const pendingTurn1 = registeredHandlers.get('notification:show-session-event')!({}, payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(0);
+
+      emitRemotePush('execution-host', 'local-db:sessions:activity', { sessionId: 'remote-s1', phase: 'running' });
+      await pendingTurn1;
+      await flushAsync();
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+      await invokeHandler(payload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps local session Feishu dedup unchanged and isolated from remote turn-start signals', async () => {
+      const { initNotificationService } = await freshService();
+      const feishuIm = makeFeishuIm('ou_owner');
+      initNotificationService(baseDeps(feishuIm));
+      const localPayload = {
+        sessionId: 'shared-id',
+        title: 'Local task',
+        kind: 'done' as const,
+        channels: { desktop: false, feishu: true, mobile: false },
+      };
+
+      await invokeHandler(localPayload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      emitRemotePush('execution-host', 'local-db:sessions:activity', { sessionId: 'shared-id', phase: 'running' });
+      await invokeHandler(localPayload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      readSessionNotificationPreview.mockResolvedValue({ eventId: 'reply-2' });
+      await invokeHandler(localPayload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+      await invokeHandler(localPayload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(2);
+
+      const hostAPayload = remotePayload('shared-id', 'host-a');
+      await invokeHandler(hostAPayload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(3);
+      emitRemotePush('host-b', 'local-db:sessions:activity', { sessionId: 'shared-id', phase: 'running' });
+      await invokeHandler(hostAPayload);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(3);
+    });
   });
 });

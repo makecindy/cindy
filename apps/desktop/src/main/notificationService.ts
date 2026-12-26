@@ -3,7 +3,7 @@ import type { FeishuIM } from '@cindy/im';
 import * as path from 'node:path';
 
 import { markSessionNeedsAttention } from './appBadgeService';
-import { getMobileNotifyGeneration, sendMobileSessionNotify } from './device-link';
+import { getMobileNotifyGeneration, onRemoteSessionTurnStarted, sendMobileSessionNotify } from './device-link';
 import type { PermissionAlert, QuestionAlert } from './device-link/mobileNotify';
 import { notificationPreview } from './notificationPreview';
 import { companionAvatarThumbnail } from './agent-island/companionIdentity';
@@ -182,10 +182,25 @@ const pendingAlertDeliveries = new Map<string, Map<string, PendingAlertDelivery[
 let nextAlertDeliveryOrder = 0;
 const pendingFeishuReplies = new Set<string>();
 const pendingFeishuFallbacks = new Map<string, number>();
+const remoteFeishuTurnEpochs = new Map<string, number>();
+let stopRemoteTurnStartSubscription: (() => void) | null = null;
 type ReplyNotificationChannel = 'desktop' | 'mobile' | 'feishu';
 
 function replyNotificationKey(scope: string | number, sessionId: string, channel: ReplyNotificationChannel): string {
   return `${scope}:${sessionId}:${channel}`;
+}
+
+function remoteFeishuNotificationKey(scope: string | number, deviceId: string, sessionId: string): string {
+  return `${scope}:remote:${JSON.stringify([deviceId, sessionId])}:feishu`;
+}
+
+function resetRemoteFeishuReplyNotification(deviceId: string, sessionId: string): void {
+  const ownerScope = captureDataOwnerBroadcastScope();
+  const ownerKey = ownerScope.ownerScopeKey ?? JSON.stringify(ownerScope.ownerStamp ?? null);
+  const feishuKey = remoteFeishuNotificationKey(ownerKey, deviceId, sessionId);
+  const existing = notifiedReplies.get(feishuKey);
+  if (existing && !('eventId' in existing)) notifiedReplies.delete(feishuKey);
+  rememberBoundedMapEntry(remoteFeishuTurnEpochs, feishuKey, (remoteFeishuTurnEpochs.get(feishuKey) ?? 0) + 1);
 }
 
 function alertOrder(alertEventId: string, deliveryOrder: number): NotifiedAlert['order'] {
@@ -446,6 +461,10 @@ export interface NotificationServiceDeps {
 export function initNotificationService(deps: NotificationServiceDeps): void {
   const { getWindow, feishuIm } = deps;
   shouldSilenceTaskNotification = deps.shouldSilenceTaskNotification ?? (() => false);
+  stopRemoteTurnStartSubscription?.();
+  stopRemoteTurnStartSubscription = onRemoteSessionTurnStarted((deviceId, sessionId) => {
+    resetRemoteFeishuReplyNotification(deviceId, sessionId);
+  });
 
   ipcMain.handle('notification:set-desktop-enabled', (_event, enabled: unknown) => {
     if (typeof enabled !== 'boolean') {
@@ -470,6 +489,13 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
       const signal = kind === 'done' ? getSessionNotificationTurnSignal(sessionId) : undefined;
       if (signal && !signal.ended) return;
       const ownerScope = captureDataOwnerBroadcastScope();
+      const ownerKey = ownerScope.ownerScopeKey ?? JSON.stringify(ownerScope.ownerStamp ?? null);
+      const remoteFeishuKey = payload.remoteDeviceId
+        ? remoteFeishuNotificationKey(ownerKey, payload.remoteDeviceId, sessionId)
+        : undefined;
+      const remoteFeishuTurnEpoch = remoteFeishuKey
+        ? (remoteFeishuTurnEpochs.get(remoteFeishuKey) ?? 0)
+        : undefined;
       const safeTitle = title.trim() || sessionId.slice(0, 8);
       const wantDesktop = (channels?.desktop ?? true) && deps.isTaskAlertShownElsewhere?.(kind) !== true;
       const wantFeishu = channels?.feishu === true;
@@ -601,10 +627,9 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
           ? alertOrder(usableAlertEventId, alertDeliveryOrder)
           : undefined;
         const mobileEventId = preview?.eventId ?? signal?.fallbackEventId;
-        const ownerKey = ownerScope.ownerScopeKey ?? JSON.stringify(ownerScope.ownerStamp ?? null);
         const desktopKey = replyNotificationKey(ownerKey, sessionId, 'desktop');
         const mobileKey = replyNotificationKey(generation, sessionId, 'mobile');
-        const feishuKey = replyNotificationKey(ownerKey, sessionId, 'feishu');
+        const feishuKey = remoteFeishuKey ?? replyNotificationKey(ownerKey, sessionId, 'feishu');
         if (markAttention && isSessionNotificationsMutedSync(sessionId)) {
           releasePending();
           return;
@@ -692,20 +717,22 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             log.warn('[notification] mobile reply notification failed (non-fatal)', err);
           }
         }
+        const isRemoteFeishuTurnCurrent = () => remoteFeishuKey === undefined
+          || (remoteFeishuTurnEpochs.get(remoteFeishuKey) ?? 0) === remoteFeishuTurnEpoch;
         if (wantFeishu && kind === 'done' && !wasReplyNotified(feishuKey, eventId)) {
-          const pendingKey = `${feishuKey}:${eventId ?? 'pending'}`;
-          if (!isFeishuReplyPending(feishuKey, eventId)) {
+          const pendingKey = `${feishuKey}:${eventId ?? (remoteFeishuTurnEpoch !== undefined ? `remote:${remoteFeishuTurnEpoch}` : 'pending')}`;
+          if (!pendingFeishuReplies.has(pendingKey) && !isFeishuReplyPending(feishuKey, eventId)) {
             pendingFeishuReplies.add(pendingKey);
-            if (!eventId) pendingFeishuFallbacks.set(feishuKey, Date.now());
+            if (!eventId && remoteFeishuKey === undefined) pendingFeishuFallbacks.set(feishuKey, Date.now());
             try {
               const body = teammate ? notificationPreview(detail ?? '', 240, getNotificationImageLabel()) || fallbackBody : undefined;
               const accepted = await sendFeishuMessage(feishuIm, notificationTitle, kind, body);
-              if (accepted) {
+              if (accepted && isRemoteFeishuTurnCurrent()) {
                 rememberBoundedMapEntry(notifiedReplies, feishuKey, eventId ? { eventId } : { fallbackSentAt: Date.now() });
               }
             } finally {
               pendingFeishuReplies.delete(pendingKey);
-              if (!eventId) pendingFeishuFallbacks.delete(feishuKey);
+              if (!eventId && remoteFeishuKey === undefined) pendingFeishuFallbacks.delete(feishuKey);
             }
           }
         }
