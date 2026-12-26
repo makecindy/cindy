@@ -114,6 +114,7 @@ import {
   ACP_SET_MCP_SERVERS_METHOD,
   ACP_STEERING_METHOD,
   JSONRPC_INVALID_PARAMS,
+  JSONRPC_INTERNAL_ERROR,
   JSONRPC_METHOD_NOT_FOUND,
   acpCindyErrorSignals,
   asNonEmptyString,
@@ -295,6 +296,7 @@ export interface OpenAcpSessionOptions {
   cwd: string;
   clientInfo: AcpClientInfo;
   mcpServers?: readonly AcpMcpServer[];
+  mcpServerDisplayNames?: ReadonlyMap<string, string>;
   initialMcpProviderFingerprints?: ReadonlyMap<string, string>;
   resolveMcpServers?: (previewOnly: boolean) => Promise<AcpMcpSyncResolution | null>;
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
@@ -526,6 +528,29 @@ function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | u
     return new AcpAuthRequiredError(init.authMethods);
   }
   return error;
+}
+
+function mcpSetupError(error: unknown, servers: readonly AcpMcpServer[], opts: OpenAcpSessionOptions): unknown {
+  if (!(error instanceof AcpRpcError) || error.code !== JSONRPC_INTERNAL_ERROR
+    || (error.peerMessage && isNetworkishErrorMessage(error.peerMessage))) return error;
+  const details = asRecord(error.data).details;
+  if (typeof details !== 'string' || details.length > 2000) return error;
+  const mentions = [...details.matchAll(/\bmcp(?:[\s_-]+(?:client|server))?\s*[:=]?\s*(?:\(([^()\r\n]+)\)|\[([^\[\]\r\n]+)\]|"([^"\r\n]+)"|'([^'\r\n]+)')/gi)]
+    .filter(match => /^\s*[:=-]?\s*(?:(?:initial\s+)?(?:connection|initialization|tool\s+(?:sync|synchronization))(?:\s+(?:or|and)\s+tool\s+(?:sync|synchronization))?\s+failed\b|(?:could not|failed to|unable to)\s+(?:connect|initialize|sync(?:hronize)?)\b)/i
+      .test(details.slice(match.index! + match[0].length, match.index! + match[0].length + 160)))
+    .map(match => match[1] ?? match[2] ?? match[3] ?? match[4]);
+  const failed = servers.filter(server => /^[a-zA-Z][a-zA-Z0-9_.-]{2,63}$/.test(server.name) && mentions.includes(server.name));
+  if (failed.length !== 1) return error;
+  const name = failed[0]!.name;
+  const displayName = opts.mcpServerDisplayNames?.get(name);
+  const label = displayName && displayName === displayName.trim()
+    && /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(displayName) ? displayName : name;
+  const guidance = name.startsWith('custom_')
+    ? 'Check this connection in Settings → Tools → External tools, then retry.'
+    : 'Retry after the tool connection is available, or choose another engine.';
+  opts.logger?.warn('acp: MCP session setup failed', { code: error.code, reason: 'mcp-setup-failed' });
+  return new AcpRpcError(error.method, error.code,
+    `MCP server "${label}" could not initialize or sync tools, so this task did not start. ${guidance}`);
 }
 
 class AcpRouter {
@@ -788,7 +813,8 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
           { onResult: onSessionOpened },
         );
       } catch (error) {
-        throw authAware(error, init, opts.logger);
+        const mapped = authAware(error, init, opts.logger);
+        throw mapped === error ? mcpSetupError(error, accepted, opts) : mapped;
       }
       const created = asNonEmptyString(result.sessionId);
       if (!created) throw new Error('ACP session/new returned no sessionId');
