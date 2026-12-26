@@ -681,8 +681,10 @@ export function batchOneSources(s: BatchSource, source: {
     deviceLink: () => {
       if (!source.current()) return null;
       const link = source.deviceLink?.();
-      if (link && typeof link.getSelfDeviceId === 'function') return link as { getSelfDeviceId(): string | null };
-      return getActiveAppSession().mode === 'local' ? localIdentity : null;
+      if (link && typeof link.getSelfDeviceId === 'function' && link.getSelfDeviceId()) {
+        return link as { getSelfDeviceId(): string | null };
+      }
+      return localIdentity;
     },
     inboundDispatch: () => (source.current() ? source.deviceLink?.()?.inboundDispatch?.() ?? null : null),
   };
