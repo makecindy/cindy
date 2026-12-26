@@ -336,6 +336,53 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 
+  it.each([
+    ['[Cost $3](pricing) **', 'Cost $3 ', '**'],
+    ['[$3](r)', '$3', ''],
+    ['[Cost $3.50](v(2)) — ', 'Cost $3.50 — ', ''],
+    ['[Cost $3](pricing) + ', 'Cost $3 + ', ''],
+    ['[Cost $3](pricing) =', 'Cost $3 =', ''],
+    ['[US$12](fee) *', 'US$12 ', '*'],
+    ['![Only $4](price.png) **', 'Only $4 ', '**'],
+    ['[**Cost** $3](pricing) **', 'Cost $3 ', '**'],
+    ['[Cost $3](price "USD") **', 'Cost $3 ', '**'],
+    ['[Cost $3](<price list>) **', 'Cost $3 ', '**'],
+    ['[Cost $3](' + 'fees/'.repeat(24) + ') **', 'Cost $3 ', '**'],
+    ['[Cost $3 [USD]](r) **', 'Cost $3 [USD] ', '**'],
+    ['[Cost $3](r)[docs](guide) **', 'Cost $3docs ', '**'],
+    ['[Cost $3](r) [formula](d) **', 'Cost $3 formula ', '**'],
+    ['[Cost $3](r) [', 'Cost $3 ', '](matrix)'],
+    ['[Cost $3](api/$key) **', 'Cost $3 ', '**'],
+    ['[Cost $3](https://a.test/price)', 'Cost $3', ''],
+    ['[docs](https://a.test/price)', 'docs', ''],
+    ['[Cost $3](r) **[', 'Cost $3 ', '](m)**'],
+    ['[Cost $3](r) and [$5](v) **', 'Cost $3 and $5 ', '**'],
+  ])('keeps a following dollar matrix outside a price label (case %#)', (prefix, expected, suffix) => {
+    const matrix = String.raw`$\begin{matrix}1\\2\end{matrix}$`;
+    expect(botGroupLiveTaskReplyLine(prefix + matrix + suffix)).toBe(expected + matrix);
+  });
+
+  it.each([
+    ['[Cost $3](r) **$a__b$**', 'Cost $3 $a__b$'],
+    ['[Cost $3](r) **$P[X](<0)$** [next](d)', 'Cost $3 $P[X](<0)$ next'],
+    ['[Cost $3](r) **$[i__j,n)$**', 'Cost $3 $[i__j,n)$'],
+    ['[Cost $3](r) **$$a__b$$**', 'Cost $3 $$a__b$$'],
+    ['[Price $3 + x__y$](r) **$a__b$**', 'Price $3 + x__y$ $a__b$'],
+    ['[Range $P[X](<0)$](guide) **$a__b$**', 'Range $P[X](<0)$ $a__b$'],
+    ['[Range $[i__j,n)$](guide) **$a__b$**', 'Range $[i__j,n)$ $a__b$'],
+    ['[$3](r) [$](s) **$a__b$**', '$3 $ $a__b$'],
+    ['[Cost $3 **$a__b$**](ref)', 'Cost $3 $a__b$'],
+    ['[Cost $3](r) **$x \\in [i__j,n)$**', 'Cost $3 $x \\in [i__j,n)$'],
+    ['[Cost $3](r) **$f [k](0,1] + x__y$**', 'Cost $3 $f [k](0,1] + x__y$'],
+    ['[Cost $3](r) [range $f(0,1](x__y)$](r)', 'Cost $3 range $f(0,1](x__y)$'],
+    [String.raw`[Cost $3](r) **$x\](y)=a\\b$**`, String.raw`Cost $3 $x\](y)=a\\b$`],
+    ['[Cost $3](https://a.test/price)$P[X](<0)$', 'Cost $3$P[X](<0)$'],
+    ['[Cost $3 \\[USD](r) **$x__y$**', 'Cost $3 \\[USD $x__y$'],
+    ['**$x__y$**', '$x__y$'],
+  ])('keeps complete dollar math within its own label or prose (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it.each(['$', '$$'])('keeps %s in URLs separate from math and links', (mark) => {
     const left = 'https://a.test/' + mark + 'x';
     const right = 'https://b.test/?v=' + mark + 'y';
