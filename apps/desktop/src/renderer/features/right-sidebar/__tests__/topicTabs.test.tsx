@@ -929,6 +929,19 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(formatGroupThreadTabTitle({ root: root({ deleted: true, content: '已删除' }), members, t: zhT })).toBeUndefined();
 
     expect(formatTopicTabTitle('# [发布清单](https://example.com) **最终版**')).toBe('发布清单 最终版');
+    expect(
+      formatGroupThreadTabTitle({
+        root: root({
+          authorKind: 'bot',
+          isSelf: false,
+          authorBotId: 'ask-cindy',
+          authorName: 'Ask Cindy (Kai)',
+          content: '已生成 [验收报告](cindy-attachment://60000000-0000-4000-8000-000000000001) 请查收',
+        }),
+        members,
+        t: zhT,
+      }),
+    ).toBe('Ask Cindy：已生成 验收报告 请查收');
   });
 
   it('opens a server-indexed group thread from the list tab with author + mention-stripped tab title', async () => {
