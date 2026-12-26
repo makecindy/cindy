@@ -116,6 +116,8 @@ export {
   USER_MEMORY_SCOPE_KEY,
   parseBotMemoryScopeKey,
   memoryScopeDirName,
+  memoryScopeDirNames,
+  localMemoryPathIdentity,
   buildFilename,
   parseFilename,
   findCoreHeading,

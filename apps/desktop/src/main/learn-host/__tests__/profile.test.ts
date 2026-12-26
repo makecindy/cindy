@@ -93,6 +93,7 @@ describe('collectUserProfile', () => {
     const projectRoot = path.join(owner, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(project)));
     const account = path.join(owner, 'user-memory');
     await fs.promises.mkdir(projectRoot, { recursive: true });
+    await fs.promises.writeFile(path.join(projectRoot, 'meta.json'), JSON.stringify({ absPath: await resolveMemoryScopeKey(project) }));
     await fs.promises.mkdir(account, { recursive: true });
     await fs.promises.writeFile(path.join(projectRoot, 'user_tone.md'), 'project-only preference');
     await fs.promises.writeFile(path.join(projectRoot, 'project_rule.md'), 'origin rule');
