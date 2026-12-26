@@ -122,9 +122,10 @@ describe('standalone remote viewer authority', () => {
     }
   });
   const pasteScenarios = ['echo', 'large', 'new local', 'new remote', 'failed'];
+  const firstPollScenarios = ['first poll', 'before both polls', 'late window'];
   it.each([
     ...pasteScenarios.map(scenario => ({ scenario, switchWindow: false })),
-    ...[...pasteScenarios, 'during commit', 'in-flight sync', 'other device']
+    ...[...pasteScenarios, 'during commit', 'in-flight sync', ...firstPollScenarios, 'other device']
       .map(scenario => ({ scenario, switchWindow: true })),
   ])(
     'keeps a manual Mac paste distinct from a real copy on the next sync: $scenario (switch: $switchWindow)',
@@ -161,18 +162,21 @@ describe('standalone remote viewer authority', () => {
         return original(target, message, check);
       });
       const generation = await control();
-      await connection.safety(generation);
+      if (scenario !== 'before both polls') await connection.safety(generation);
       if (switchWindow) {
         Object.assign(sibling.clipboard, clipboard);
         sibling.request.mockImplementation(request.getMockImplementation()!);
-        const siblingGeneration = await sibling.control(scenario === 'other device' ? 'other' : 'target');
-        await sibling.connection.safety(siblingGeneration);
+        if (scenario !== 'late window') {
+          const siblingGeneration = await sibling.control(scenario === 'other device' ? 'other' : 'target');
+          if (!firstPollScenarios.includes(scenario))
+            await sibling.connection.safety(siblingGeneration);
+        }
       }
       if (scenario === 'new remote') localVersion = '2';
       const paste = vi.fn(() => connection.clipboard(generation, 'paste'));
       if (scenario === 'in-flight sync') {
         vi.spyOn(sibling.clipboard, 'version').mockImplementationOnce(async () => {
-          await paste();
+          void paste();
           return localVersion;
         });
         await sibling.connection.focusChanged();
@@ -185,8 +189,16 @@ describe('standalone remote viewer authority', () => {
         local = JSON.stringify({ text: 'new on Windows' });
         localVersion = '2';
       }
+      if (scenario === 'late window') await sibling.control();
       if (switchWindow) await sibling.connection.focusChanged();
       else await connection.syncClipboard(generation);
+      if (firstPollScenarios.includes(scenario)) {
+        await connection.focusChanged();
+        remoteVersion = '4';
+        await sibling.connection.focusChanged();
+        expect(write).not.toHaveBeenCalled();
+        await connection.focusChanged();
+      }
       const pastes = [...request.mock.calls, ...sibling.request.mock.calls]
         .map(([, m]) => m).filter(m => m.action === 'paste');
       if (scenario === 'new local') expect(pastes).toMatchObject([{ sync: true, data: local }]);
@@ -194,8 +206,80 @@ describe('standalone remote viewer authority', () => {
       if (scenario === 'new remote' || scenario === 'failed' || scenario === 'other device')
         expect(write.mock.calls).toEqual([[remote, localVersion, expect.any(Function)]]);
       else expect(write).not.toHaveBeenCalled();
+      if (firstPollScenarios.includes(scenario)) {
+        remote = JSON.stringify({ text: 'new on Mac' });
+        remoteVersion = '5';
+        await sibling.connection.focusChanged();
+        expect(write.mock.calls).toEqual([[remote, localVersion, expect.any(Function)]]);
+      }
       sibling.connection.deactivate();
       connection.deactivate();
+    },
+  );
+  it.each(['enable', 'paste', 'failed write', 'revoked', 'handshake', 'chunked', 'same window', 'shortcut'])(
+    'orders Mac clipboard operations across monitors during %s',
+    async scenario => {
+      const viewers: RemoteViewerConnection[] = [];
+      const first = syncFixture(() => true, viewers);
+      const second = syncFixture(() => true, viewers);
+      const events: string[] = [];
+      let local = '1', remote = '1';
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      for (const viewer of [first, second]) {
+        const original = viewer.request.getMockImplementation()!;
+        viewer.clipboard.version = async () => local;
+        viewer.clipboard.read = async () => '{"text":"new"}';
+        viewer.request.mockImplementation(async (target, message, check) => {
+          check();
+          if (message.op === 'capabilities')
+            return { platform: 'darwin', clipboardSync: true, clipboardContent: true, clipboardInline: scenario !== 'chunked' };
+          if (message.op === 'clipboardVersion') return { version: remote };
+          if (message.op === 'clipboardSync' && viewer === second) events.push('enable');
+          if (viewer === first && (scenario === 'handshake' ? message.op === 'clipboardSync'
+            : message.sync && (message.action === 'paste' || message.action === 'write'))) {
+            events.push('busy');
+            await pending;
+            events.push('settled');
+            if (scenario === 'failed write') throw new Error('DESKTOP_CLIPBOARD_CHANGED');
+          }
+          if (message.op === 'clipboardContent') {
+            if (!message.sync) events.push(message.action);
+            if (message.action === 'begin') return { id: 'transfer' };
+            if (message.action === 'paste' || message.action === 'commit') {
+              if (message.sync) events.push('synced');
+              remote = '2';
+              return { version: remote };
+            }
+          }
+          return original(target, message, check);
+        });
+      }
+      const a = await first.control(), b = await second.control();
+      if (scenario !== 'handshake') {
+        await first.connection.safety(a);
+        local = '2';
+      }
+      const sync = first.connection.safety(a);
+      await vi.waitFor(() => expect(events).toEqual(['busy']));
+      const poll = ['enable', 'handshake', 'shortcut'].includes(scenario);
+      const paste = poll ? undefined : scenario === 'same window'
+        ? first.connection.clipboard(a, 'paste') : second.connection.clipboard(b, 'paste');
+      const shortcut = scenario === 'shortcut' ? second.connection.syncClipboard(b, 'copy') : undefined;
+      if (!shortcut) await second.connection.focusChanged();
+      if (scenario === 'revoked') await second.connection.deactivate();
+      release();
+      await sync;
+      if (paste) expect(await paste).toMatchObject({ ok: scenario !== 'revoked' });
+      if (shortcut) await shortcut;
+      else if (poll) await second.connection.focusChanged();
+      expect(events).toEqual([
+        'busy', 'settled',
+        ...(['failed write', 'handshake'].includes(scenario) ? [] : ['synced']),
+        ...(poll ? ['enable'] : scenario === 'revoked' ? [] : ['begin', 'write', 'commit', 'cancel']),
+      ]);
+      first.connection.deactivate();
+      second.connection.deactivate();
     },
   );
   it.each(['inline', 'chunked', 'large', 'during write', 'reverse', 'failed', 'other device'])(

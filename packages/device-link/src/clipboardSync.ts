@@ -306,9 +306,8 @@ export class ClipboardSync {
         Object.assign(this.baseline, {
           local,
           remote,
-          localDigest: cache?.version === local ? cache.digest : undefined,
-          remoteDigest: undefined,
-          initial: true,
+          localDigest: this.baseline.localDigest ?? (cache?.version === local ? cache.digest : undefined),
+          initial: !this.baseline.remoteDigest,
         });
         return;
       }
