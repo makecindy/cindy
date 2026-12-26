@@ -616,6 +616,7 @@
       "modelUnavailable": "模型不可用"
     },
     "memberTokenLimit": {
+      "repairOwner": "无法读取已保存的限额。请输入新限额，或取消勾选以清除限额，然后保存。",
       "menuItem": "用量上限",
       "title": "用量上限",
       "description": "设置 {{name}} 在近 30 个自然日内的最大 token 用量。默认不限制，仅计算输入＋输出 token（不含缓存），不影响你自己的使用。也适用于经此人转分享的调用。",
@@ -14720,7 +14721,7 @@
   },
   "update": {
     "banner": {
-      "title": "已更新到 {{version}}",
+      "title": "版本 {{version}} 已就绪",
       "subtitle": "重启以应用更新",
       "nativeBuildTitle": "Apple 芯片版已就绪",
       "nativeBuildSubtitle": "重启即可切换，任务和设置都会保留",
@@ -21443,6 +21444,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "运行模型的电脑无法恢复这个任务。请从任务列表新建任务，将需要继续的内容复制过去。原任务和排队消息会保留。",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "此供应商因近 30 天用量上限而暂停远程调用。请在「远程与分享」中查看用量，调高或关闭上限后重新发送。",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "此模型已达到分享者设置的模型占比上限。请选择其他可用模型继续。",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "此分享已达到分享者设置的近 30 天用量上限。可切换其他供应商继续，或联系分享者调整上限。",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "那台电脑未向你开放这个供应商或所选模型。是你自己的电脑时，在那台电脑上给这个供应商打开「允许被远程调用」；别人分享给你的，请对方在「远程与分享」中调整。也可以换一个模型。",
       "REMOTE_AGENT_FORK_FAILED": "运行 Agent 的电脑没能从这里开启新任务。请重试，或换一条消息再试。",
       "REMOTE_AGENT_SHARE_PAUSED": "对方已暂停对你的分享，恢复前不能使用这些模型。可以换成其他模型继续。",

@@ -22,6 +22,10 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ 
 vi.mock('../useSettingsPluginEngines', () => ({ useSettingsPluginEngines: () => ({ hasSources: false }) }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelector: (props: ModelSelectorProps) => <>
+    <button disabled={props.purpose !== 'remote-worker-default'} onClick={() => props.onUnifiedSelect?.({
+      engine: 'codex', modelId: 'gpt-5.7', providerId: 'worker-only', effort: 'high', fast: false, favoriteUid: null,
+      agentDevice: { deviceId: 'desk-2', name: 'Studio Mac' },
+    })}>choose from own computer</button>
     <button onClick={() => props.onUnifiedSelect?.({
       engine: 'codex', modelId: 'gpt-5.5', providerId: 'lead-only', effort: 'high', fast: false, favoriteUid: null,
     })}>choose</button>
@@ -77,6 +81,16 @@ describe('CollaborationSection', () => {
   });
   afterEach(() => {
     cleanup();
+  });
+
+  it('allows the remote Worker default to use an own computer catalog without saving a route', async () => {
+    const api = installElectronApi(DEFAULT_WIRE);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByText('choose from own computer'));
+    expect(api.setCollaborationSetting).toHaveBeenCalledWith('remoteWorkerModel', {
+      agent: 'codex', model: 'gpt-5.7', effort: 'high',
+    });
+    await screen.findByText('gpt-5.7/high');
   });
 
   it('keeps automatic selection until the user chooses a model and clears it separately from limits', async () => {

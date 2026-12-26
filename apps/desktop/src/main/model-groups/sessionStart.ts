@@ -17,6 +17,7 @@ import { createLogger } from '../logger.js';
 
 import type { ModelGroupResolveLimits } from './resolver.js';
 import type { AppliedModelGroupBinding, ModelGroupSessionTarget } from './sessionBindings.js';
+import { createModelGroupRetryFilter } from './startRetry.js';
 
 const log = createLogger('model-groups:session-start');
 
@@ -240,37 +241,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
           unavailableDeviceId: options.unavailableDeviceId,
         });
       }
-      const failedKey = failed
-        ? modelGroupCandidateKey({
-            agentKind: failed.agentKind,
-            model: failed.model,
-            providerId: failed.providerId,
-            agentDeviceId: failed.agentDeviceId ?? undefined,
-            accountId: failed.accountId,
-          })
-        : null;
-      const failedLoc = failed?.agentDeviceId ?? undefined;
-      const eligible = (candidate: ModelGroupCandidate): boolean => {
-        const key = modelGroupCandidateKey(candidate);
-        if (attempted.has(key)) return false;
-        if (failedKey && key === failedKey) return false;
-        if (options.unavailableDeviceId && candidate.agentDeviceId === options.unavailableDeviceId) return false;
-        if (failed) {
-          const candLoc = candidate.agentDeviceId ?? undefined;
-          if (options.connectionUnreachable && candLoc === failedLoc && candidate.providerId === failed.providerId) {
-            return false;
-          }
-          if (
-            options.accountUnavailable
-            && candLoc === failedLoc
-            && candidate.providerId === failed.providerId
-            && (!failed.accountId || !candidate.accountId || candidate.accountId === failed.accountId)
-          ) {
-            return false;
-          }
-        }
-        return true;
-      };
+      const eligible = createModelGroupRetryFilter(failed, attempted, options);
       const context = item.requestOptions.context || item.requestOptions.scheduled || options.hasImages !== undefined
         ? {
             ...item.requestOptions.context,

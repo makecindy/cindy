@@ -753,6 +753,52 @@ it.each(['done', 'rejected', 'unconfirmed', 'disabled-after-refusal'] as const)(
   expect(button('save').hasAttribute('aria-disabled')).toBe(false);
 });
 
+it.each(['send', 'now'] as const)('restores a pending mail %s when another view clicks it', async action => {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const error = vi.spyOn(toast, 'error').mockReturnValue('');
+  const callId = 'shared-mail-card';
+  const info = { ghostId: 'xd-sites', sessionId: 'shared-mail-task' };
+  const mail: MailCardData = {
+    accountId: 'account', draftId: 'draft', key: '70000000-0000-0000-0000-000000000000',
+    from: 'sender@example.test',
+    fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name === 'body' ? 'Hello' : '' })),
+    attachments: [], state: action === 'now' ? 'sending' : 'draft', status: 'Synced to Gmail', sendLabel: 'Send', sendingLabel: 'Sending…', deleteLabel: 'Delete draft', fromLabel: 'From',
+    ...(action === 'now' ? { pendingSend: { deadline: Date.now() + 60_000, label: '{seconds} 秒后发送', cancelLabel: '撤销', sendNowLabel: 'Send now' } } : {}),
+  };
+  const html = renderMailCard(mail);
+  const sendToGhost = vi.fn();
+  const pending = new CardActionPendingTracker({
+    now: Date.now, newClickId: () => 'mailclick1',
+    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    onChange: () => {},
+  });
+  const dispatcher = new GhostCardActionDispatcher({
+    resolveLiveInfo: () => info, resolvePersistedCard: async () => ({ ...info, html }),
+    reopenForAction: vi.fn(), getGhost: () => ({ enabled: true, manifest: { card: {}, mail: true } } as InstalledGhost),
+    isRunning: () => true, wake: async () => {}, sendToGhost, pending,
+  });
+  const dispatchCardAction = vi.fn(async (id: string, actionId: string, prompt?: string, fields?: Record<string, string>) =>
+    localCardActionReply(await dispatcher.dispatch(id, actionId, prompt, undefined, fields)));
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, dispatchCardAction, getCardPendingSnapshot: async () => pending.snapshot() } });
+  onTestFinished(() => { pending.clear(); error.mockRestore(); vi.useRealTimers(); });
+  const mailAction = action === 'send' ? `mail:send:${mail.key}` : `mail:now:${mail.key}`;
+  const fields = Object.fromEntries(mail.fields.map(f => [f.name, f.value]));
+  expect(await dispatcher.dispatch(callId, mailAction, undefined, undefined, fields)).toEqual({ ok: true });
+  render(<GhostToolCard {...info} callId={callId} toolName="demo" toolInput={{}} height={120} running={false} html={html} />);
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  fireEvent.load(frame);
+  const button = () => doc.querySelector<HTMLButtonElement>(`[data-ghost-action="${mailAction}"]`)!;
+  await act(async () => { fireEvent.click(button()); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(error).not.toHaveBeenCalled();
+  expect(button().textContent).toBe('Sending…');
+  expect(button().getAttribute('aria-disabled')).toBe('true');
+});
+
 it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate from a %s action in another window', async phase => {
   const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(false, true);
   const draft = '  details to keep  ';

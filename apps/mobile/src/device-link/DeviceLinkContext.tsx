@@ -1961,7 +1961,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const canRefreshCatalog = (deviceId: string) => client === clientRef.current
       && scopeCurrent()
       && canUsePeerData(client, deviceId)
-      && !client.needsLinkRecovery(deviceId)
+      && (!client.needsLinkRecovery(deviceId)
+        || (!sessionLinks?.ownsOutbound(deviceId)
+          && routed.isLinkReady(deviceId) && !routed.needsLinkRecovery(deviceId)))
       && (!routed.needsLinkRecovery(deviceId) || client.isLinkReady(deviceId))
       && !backgroundReleaseInFlightRef.current
       && !unresponsiveDevicesStore.has(deviceId)
