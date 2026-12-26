@@ -24,6 +24,7 @@ import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/re
 import { remoteProjectsStore, isRemoteDeviceMarkedDisconnected } from './remoteProjectsStore';
 import { OwnRelayCrossAccountNotice } from './OwnRelayCrossAccountNotice';
 import { SharedTaskGuestDelegationSetting } from './SharedTaskGuestDelegationSetting';
+import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { isSharedTaskVaultUnreadableError, SHARED_TASK_VAULT_UNREADABLE_RETRY_MS } from './sharedTaskVaultRetry';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
@@ -55,6 +56,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
   const navigate = useNavigate();
   const { dataOwnerId, isAuthenticated, user } = useAuth();
+  const sharingVaultUnreadable = useRemoteConnectionV2().localCredentialsUnreadable?.sharingVault === true;
+  const sharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
+  sharingVaultUnreadableRef.current = sharingVaultUnreadable;
   const devices = useDeviceLinkDeviceList();
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
@@ -124,7 +128,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       if (bypassRemoteDisabledCooldown) slot.pendingBypass = true;
       return;
     }
-    if (Date.now() < slot.retryAt) return;
+    // Route validation can report the same error without a credential failure.
+    if (sharingVaultUnreadableRef.current && Date.now() < slot.retryAt) return;
+    slot.retryAt = 0;
     slot.loading = true;
     slot.pendingBypass = false;
     const sequence = ++slot.sequence;
@@ -244,7 +250,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     const refresh = () => {
       if (pending.current) return;
       if (target) {
-        if (Date.now() >= detailRetryAt.current) void loadDetail(target);
+        if (!sharingVaultUnreadableRef.current || Date.now() >= detailRetryAt.current) void loadDetail(target);
       } else if (tab !== 'join') void loadList(tab);
     };
     const timer = setInterval(refresh, 5_000);

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { mockSharingVaultState } from './sharedTaskRelay';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -406,9 +407,11 @@ it('does not poll shared tasks from a prewarmed window until it is assigned', as
 
 
 it('stops polling shared-task:account while the sharing vault is unreadable and retries after the cooldown', async () => {
+  const emitVault = mockSharingVaultState();
   state.account.mockRejectedValue(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
   await render();
   await act(async () => {});
+  await act(async () => { emitVault(true); });
   const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
   expect(lists()).toBe(1);
   await act(async () => { notifySharedTaskMembershipChanged(); });
@@ -420,21 +423,7 @@ it('stops polling shared-task:account while the sharing vault is unreadable and 
 });
 
 it('resumes shared-task polling immediately when the sharing vault unreadable state clears', async () => {
-  let emitRelay: ((state: unknown) => void) | undefined;
-  const relayState = (sharingVault: boolean) => ({
-    agentNetEnabled: true,
-    agentNetOnlyEncrypted: false,
-    ...(sharingVault ? { agentNetLocalCredentialsUnreadable: { identity: false, sharingVault: true } } : {}),
-  });
-  Object.assign(window.electronAPI, {
-    selfHostedRelay: {
-      command: vi.fn(async () => ({ state: relayState(false) })),
-      onChanged: (callback: (state: unknown) => void) => {
-        emitRelay = callback;
-        return () => { emitRelay = undefined; };
-      },
-    },
-  });
+  const emitVault = mockSharingVaultState();
   state.account
     .mockRejectedValueOnce(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"))
     .mockResolvedValue([]);
@@ -442,8 +431,8 @@ it('resumes shared-task polling immediately when the sharing vault unreadable st
   await act(async () => {});
   const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
   expect(lists()).toBe(1);
-  await act(async () => { emitRelay?.(relayState(true)); });
-  await act(async () => { emitRelay?.(relayState(false)); });
+  await act(async () => { emitVault(true); });
+  await act(async () => { emitVault(false); });
   expect(lists()).toBe(2);
 });
 
@@ -470,6 +459,7 @@ it('ignores a stale account vault failure after switching accounts', async () =>
 });
 
 it('ignores a stale account success after the new account entered vault cooldown', async () => {
+  const emitVault = mockSharingVaultState();
   const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
   state.account.mockImplementation(command => command.action === 'list'
     ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
@@ -481,6 +471,7 @@ it('ignores a stale account success after the new account entered vault cooldown
   await act(async () => { root.render(createElement(Probe)); });
   await act(async () => { await Promise.resolve(); });
   expect(pending).toHaveLength(2);
+  await act(async () => { emitVault(true); });
   await act(async () => {
     pending[1].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
     await Promise.resolve();
@@ -489,4 +480,16 @@ it('ignores a stale account success after the new account entered vault cooldown
   await act(async () => { pending[0].resolve([]); await Promise.resolve(); await Promise.resolve(); });
   await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); });
   expect(pending).toHaveLength(2);
+});
+
+it('retries on reconnect and on schedule after an unflagged vault error', async () => {
+  state.account.mockRejectedValueOnce(new Error('AGENT_NET_SHARING_VAULT_UNREADABLE')).mockResolvedValue([]);
+  await render();
+  await act(async () => {});
+  const attempts = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  expect(attempts()).toBe(1);
+  await act(async () => { state.status?.({ status: 'online' }); });
+  expect(attempts()).toBe(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(attempts()).toBe(4);
 });

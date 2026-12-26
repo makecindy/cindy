@@ -131,7 +131,7 @@ export function useSharedTaskTasks(): void {
         return sharedTasks.length;
       } catch (error) {
         if (!currentOwner()) return null;
-        if (isSharedTaskVaultUnreadableError(error)) {
+        if (sharingVaultUnreadableRef.current && isSharedTaskVaultUnreadableError(error)) {
           vaultRetry.retryAt = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
         }
         return null;

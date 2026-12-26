@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { mockSharingVaultState } from './sharedTaskRelay';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '../JoinSharedTaskDialog';
@@ -52,7 +54,7 @@ beforeEach(() => {
   state.closeLink.mockResolvedValue(undefined); state.openLink.mockResolvedValue(undefined);
   Object.assign(window, { electronAPI: { logToMain: state.logToMain, sharedTask: { account: state.account, host: state.host }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke } } });
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); _resetRemoteConnectionV2ForTests(); vi.useRealTimers(); });
 it.each(['cindy-make', 'cindy-make-merge'])('filters %s from owned and joined account management without the host upgrading', async source => {
   state.rawSessions.mockReturnValue([]);
   state.invoke.mockImplementation(async (_peer, _channel, [sessionId]) => ({ id: sessionId, source }));
@@ -711,6 +713,7 @@ it('explains local standby when joining instead of suggesting retry', async () =
 
 it.each(['owned', 'joined', 'get'] as const)('backs off automatic %s refresh after an unreadable vault', async kind => {
   vi.useFakeTimers();
+  const emitVault = mockSharingVaultState();
   const action = kind === 'joined' ? 'list' : kind;
   const session = kind === 'get' ? {
     id: joinedTask.sessionId, title: joinedTask.title,
@@ -721,6 +724,7 @@ it.each(['owned', 'joined', 'get'] as const)('backs off automatic %s refresh aft
     return [];
   });
   render(<MemoryRouter><SharedTaskDialog open session={session} presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await act(async () => { emitVault(true); });
   if (kind === 'joined') tab('joined');
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const attempts = () => state.account.mock.calls.filter(([command]) => command.action === action).length;
@@ -732,4 +736,23 @@ it.each(['owned', 'joined', 'get'] as const)('backs off automatic %s refresh aft
   expect(attempts()).toBe(2);
   await act(async () => { click('retryAction'); });
   expect(attempts()).toBe(3);
+});
+
+it.each([true, false])('recovers both settings lists after vault errors (flagged: %s)', async flagged => {
+  vi.useFakeTimers();
+  const emitVault = mockSharingVaultState();
+  const error = new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  state.account.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await act(async () => { emitVault(flagged); });
+  expect(screen.getByText('sharedTask.ownedLoadFailed')).toBeTruthy();
+  if (flagged) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(state.account.mock.calls.map(([command]) => command.action)).toEqual(['owned', 'list', 'settings']);
+    await act(async () => { emitVault(false); });
+  }
+  await act(async () => { fireEvent(window, new Event('focus')); });
+  expect(screen.getByText(owned[0].title)).toBeTruthy();
+  await act(async () => { tab('joined'); });
+  expect(screen.getByText(joinedTask.title)).toBeTruthy();
 });

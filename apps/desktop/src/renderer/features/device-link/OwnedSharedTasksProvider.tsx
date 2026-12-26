@@ -87,7 +87,7 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
         return items.length;
       } catch (error) {
         if (!current()) return null;
-        if (isSharedTaskVaultUnreadableError(error)) {
+        if (sharingVaultUnreadableRef.current && isSharedTaskVaultUnreadableError(error)) {
           vaultRetry.retryAt = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
         }
         return null;
