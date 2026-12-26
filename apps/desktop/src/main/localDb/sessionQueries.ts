@@ -14,6 +14,7 @@ import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './s
 import { sessionToCamel, type SessionRowWithCount } from './mapper';
 import { withSyncReadBatch } from '../readBatchScope.js';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
+import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
 const OUTER_SESSION_CLEARED_AT_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('cleared_at')}`;
@@ -74,6 +75,7 @@ export interface SessionListRow {
   scheduledPreviewRun?: string | null;
   latestMessageExtract: string | null;
   latestMessageRole: string | null;
+  lastUserMessageOrigin?: string | null;
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
   imChannel?: string | null;
@@ -95,6 +97,7 @@ function sessionReadSelection(includePluginSession: boolean) {
     session: sessions,
     ...(includePluginSession ? { pluginSessionJson: PLUGIN_SESSION_SOURCE_SQL } : {}),
     imChannel: IM_SESSION_CHANNEL_SQL,
+    lastUserMessageOrigin: lastUserMessageOriginSql,
     companionJson: historyCompanionJson(OUTER_SESSION_ID_SQL).as('companion_json'),
     tagsJson:
       sql<string>`(SELECT coalesce(json_group_array(json_object('id',t.id,'name',t.name,'nameCustomized',json(CASE WHEN t.name_customized THEN 'true' ELSE 'false' END),'color',t.color,'favoriteOrder',t.favorite_order,'sortOrder',t.sort_order,'revision',t.revision)), '[]') FROM task_tags t JOIN session_task_tags st ON st.tag_id=t.id WHERE st.session_id=${OUTER_SESSION_ID_SQL})`.as(
@@ -119,6 +122,7 @@ function hideSilentGroupPreview(row: SessionListRow, isSilent: ReturnType<typeof
 
 export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount {
   return { ...row.session, ...(row.archivedSchedule !== undefined ? { archivedSchedule: row.archivedSchedule } : {}), pluginSessionJson: row.pluginSessionJson,
+    ...(typeof row.lastUserMessageOrigin === 'string' ? { lastUserMessageOrigin: row.lastUserMessageOrigin } : {}),
     ...(row.imChannel ? { imChannel: row.imChannel } : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
@@ -321,5 +325,6 @@ export async function touchUserSendRow(db: DbClient['drizzle'], id: string, ts: 
       remoteHostId: sessions.remoteHostId,
       source: sessions.source,
       orcaRole: sessions.orcaRole,
+      lastUserMessageOrigin: lastUserMessageOriginSql,
     }).all();
 }

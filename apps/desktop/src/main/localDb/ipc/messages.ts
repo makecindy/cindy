@@ -34,6 +34,8 @@ import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
 import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
+import { lastUserMessageOriginSql } from '../sessionLastUserMessageOrigin.js';
+import { isProvisionalSession } from '../provisionalSessions.js';
 import { latestVisiblePreviewRow } from '../latestMessageText';
 import { parseNavIndexPageOptions, readSessionNavIndex } from '../messageNavIndex';
 import { finishMessageEdit, publishMessagePreview } from './messageEditExecutionCore.js';
@@ -887,6 +889,34 @@ export function commitContextRebuild(
   }, sessionId, handoff, meta);
 }
 
+const originRefreshes = new Map<string, symbol>();
+
+export async function refreshLastUserMessageOriginInDb(
+  sessionId: string,
+  ownerScope = captureOwnerBroadcastScope(),
+): Promise<void> {
+  const refresh = Symbol();
+  originRefreshes.set(sessionId, refresh);
+  invalidateSessionGetFlight(sessionId);
+  try {
+    const dbClient = getDbClient();
+    const [row] = await dbClient.drizzle
+      .select({ lastUserMessageOrigin: lastUserMessageOriginSql })
+      .from(sessions)
+      .where(eq(sessions.id, sessionId))
+      .limit(1);
+    if (!row || originRefreshes.get(sessionId) !== refresh ||
+        !isOwnerBroadcastScopeCurrent(ownerScope) || getDbClient() !== dbClient) return;
+    broadcastOwnedPayload('local-db:sessions:patched', {
+      sessionId, patch: { lastUserMessageOrigin: row.lastUserMessageOrigin ?? null },
+    }, ownerScope, isProvisionalSession(sessionId));
+  } catch {
+    log.warn('Failed to refresh live user message origin', { sessionId });
+  } finally {
+    if (originRefreshes.get(sessionId) === refresh) originRefreshes.delete(sessionId);
+  }
+}
+
 export function broadcastMessageDeleted(
   payload: MessageDeletedPayload,
   ownerScope?: DataOwnerBroadcastScope | null,
@@ -894,6 +924,7 @@ export function broadcastMessageDeleted(
   scheduleBotRemoteResourceChangedForSession(payload.sessionId, ownerScope?.ownerScopeKey);
   const ownerStamp = ownerStampForBroadcast(ownerScope);
   if (ownerStamp === null) return;
+  void refreshLastUserMessageOriginInDb(payload.sessionId, ownerScope);
   scheduleNativeHistoryBackupCleanup(payload.sessionId);
   if (ownerScope !== undefined && ownerScope !== null) {
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
@@ -1231,6 +1262,7 @@ async function finishCreatedMessage(
     if (shouldAwaitMediaRefs) await mediaWrite;
   }
   if (opts?.shouldBroadcast?.() !== false && isOwnerBroadcastScopeCurrent(ownerScope)) {
+    if (body.role === 'user') void refreshLastUserMessageOriginInDb(sessionId, ownerScope);
     broadcastMessageRow(sessionId, msg, ownerScope);
     await publishMessagePreview(undefined, sessionId, restoredRow, messageEditEffects(ownerScope).preview, opts?.shouldBroadcast);
   }

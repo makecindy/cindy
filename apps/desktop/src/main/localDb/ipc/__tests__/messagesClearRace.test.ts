@@ -109,6 +109,12 @@ function createDb(): Database.Database {
 
 afterEach(() => { h.sqlite?.close(); });
 
+async function expectOriginPatch(lastUserMessageOrigin: string | null) {
+  await vi.waitFor(() => expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+    sessionId: 's1', patch: { lastUserMessageOrigin },
+  }));
+}
+
 describe('message persistence clear boundary', () => {
   let sqlite: Database.Database;
 
@@ -117,6 +123,18 @@ describe('message persistence clear boundary', () => {
     h.clearBoundariesOnInsert = [];
     h.userOnInsert = false;
     sqlite = createDb();
+  });
+
+  it('publishes the persisted origin for direct Orca delivery and restores the manual origin on rewind', async () => {
+    await createMessage('s1', { clientId: 'manual', role: 'user', content: 'continue' });
+    await createMessage('s1', {
+      clientId: 'report', role: 'user', content: 'report',
+      agentMeta: { origin: { kind: 'orca', senderLabel: 'worker', displayText: 'report' } },
+    });
+    await expectOriginPatch('orca');
+    h.broadcast.mockClear();
+    await rewindPersistedUserMessageAfterClear('s1', 'report');
+    await expectOriginPatch('');
   });
 
   it('uses an atomic clear-token guard for optimistic inserts', async () => {
@@ -237,6 +255,7 @@ describe('message persistence clear boundary', () => {
       clientId: 'client-1',
       clientIds: ['client-1'],
     });
+    await expectOriginPatch(null);
     h.broadcast.mockClear();
     await rewindPersistedUserMessageAfterClear('s1', 'client-1');
     expect(h.broadcast).not.toHaveBeenCalled();
@@ -247,12 +266,16 @@ describe('message persistence clear boundary', () => {
     const insert = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'user', ?, ?, NULL)");
     insert.run('row-owner', 'owner-1', 's1', 'owner message', 100);
     insert.run('row-scheduled', 'scheduled-1', 's1', 'check tasks', 200);
+    const setOrigin = sqlite.prepare('UPDATE messages SET agent_meta = ? WHERE client_id = ?');
+    setOrigin.run(JSON.stringify({ origin: { kind: 'desktop' } }), 'owner-1');
+    setOrigin.run(JSON.stringify({ origin: { kind: 'scheduler' } }), 'scheduled-1');
     sqlite.prepare("INSERT INTO embedding_jobs (source, source_id) VALUES ('chat', ?)").run('row-owner');
     sqlite.prepare("INSERT INTO embedding_jobs (source, source_id) VALUES ('chat', ?)").run('row-scheduled');
     sqlite.prepare("INSERT INTO chat_messages_vec_v1 (rowid, embedding) VALUES (?, X'00')").run(1);
     sqlite.prepare("INSERT INTO chat_messages_vec_v1 (rowid, embedding) VALUES (?, X'00')").run(2);
     sqlite.prepare('UPDATE sessions SET list_preview = ?, list_preview_role = ?, list_message_count = ? WHERE id = ?').run('check tasks', 'user', 2, 's1');
     await rewindPersistedUserMessageAfterClear('s1', 'scheduled-1', { discard: true });
+    await expectOriginPatch('desktop');
     expect(sqlite.prepare('SELECT client_id AS clientId FROM messages').all()).toEqual([{ clientId: 'owner-1' }]);
     expect(sqlite.prepare('SELECT source_id AS sourceId FROM embedding_jobs').all()).toEqual([{ sourceId: 'row-owner' }]);
     expect(sqlite.prepare('SELECT rowid FROM chat_messages_vec_v1').all()).toEqual([{ rowid: 1 }]);

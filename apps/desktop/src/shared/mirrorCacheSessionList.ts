@@ -47,6 +47,7 @@ const SESSION_FIELD_WHITELIST = [
   'archivedAt',
   'inboxHandledAt',
   'lastTurnInboxPolicy',
+  'lastUserMessageOrigin',
   'imInboxBound',
   'preview',
   'userSendAt',

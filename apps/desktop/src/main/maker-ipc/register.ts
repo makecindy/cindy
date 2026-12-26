@@ -3533,6 +3533,7 @@ async function resumeStartupScheduledContinuation(
     }
     const continuation = markManualSchedulerContinuation({
       ...queued,
+      autoResume: undefined,
       origin: request.origin,
       createOpts: {
         ...queued.createOpts,
@@ -27240,6 +27241,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       dispatchChildTaskUndispatchedFailure(sessionId, item.clientId, failureKind, db);
     },
     onAutoResumeDispatchFailed: (sessionId, item) => {
+      startupAutoContinuePending.release(sessionId);
       if (item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON ||
         item.autoResumeInfo?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON) {
         settleTerminalChildTaskFailure(sessionId);
@@ -28296,7 +28298,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const clientId = queued.clientId;
             const stored = req.inheritTargetPlanMode ? await getSessionFsSnapshot(sid) : null;
             const continuation = markManualSchedulerContinuation({
-              ...queued, origin: req.origin,
+              ...queued, autoResume: undefined, origin: req.origin,
               createOpts: {
                 ...queued.createOpts,
                 ...(stored ? { planMode: stored.planModeEnabled === true } : {}),

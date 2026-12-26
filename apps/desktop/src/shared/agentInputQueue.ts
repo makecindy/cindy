@@ -3,6 +3,8 @@ import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdi
 import { isWindowsPathLike } from './workingDir.js';
 import type { AgentRequestReceipt } from './forwardedRequest.js';
 import { coordinationModelPrefix, type BotTaskCoordination } from './botTaskCoordination.js';
+import { isAutomaticInputOriginKind } from '@cindy/maker-shared/live-task-priority';
+export { isAutomaticInputOriginKind } from '@cindy/maker-shared/live-task-priority';
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { isSharedTaskPeer, type InputDeliveryProjection, type UnsentInput } from '@cindy/device-link';
@@ -362,16 +364,11 @@ export type AgentInputRecovery =
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
   | null;
 
-export function isAutomaticInputOriginKind(kind: unknown): boolean {
-  return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
-}
-
 export function shouldTouchInputActivity(item: AgentInputQueuedMessage, recordsUserSend: boolean): boolean {
   if (item.autoResume || item.silent || item.origin?.kind === 'scheduler') return false;
   return !recordsUserSend || isAutomaticInputOriginKind(item.origin?.kind)
     || !!item.sourcePlugin || !!item.originalSyntheticTrigger || !!item.retrySourceClientId || !!item.supersedesUserClientId;
 }
-
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {
   if (value === null) return null;
   if (typeof value === 'number') {

@@ -260,6 +260,7 @@ import {
   touchUserSendInDb,
   touchSessionActivityInDb,
 } from '../sessions';
+import { refreshLastUserMessageOriginInDb } from '../messages';
 import {
   beginSessionTurnEndedSuppression,
   drainSessionActiveTurnWrites,
@@ -2016,6 +2017,34 @@ describe('local-db:sessions:update handler wiring', () => {
     h.tapWindowBroadcast.mockClear();
     await touchUserSendInDb('codex-local', 1_786_500_050_000);
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('publishes the latest user message origin with a live send patch', async () => {
+    h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('manual-origin', 'manual-origin', 'codex-local', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 10);
+    await touchUserSendInDb('codex-local', 1_786_500_050_000);
+    expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', expect.objectContaining({
+      patch: expect.objectContaining({ lastUserMessageOrigin: 'desktop' }),
+    }));
+  });
+
+  it('refreshes the live origin after a user message is persisted without touching activity timestamps', async () => {
+    const sentAt = 1_786_500_050_000;
+    await touchUserSendInDb('codex-local', sentAt);
+    h.tapWindowBroadcast.mockClear();
+    h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('persisted-origin', 'persisted-origin', 'codex-local', 'user', 'continue', JSON.stringify({ origin: { kind: 'orca' } }), sentAt + 1);
+
+    await refreshLastUserMessageOriginInDb('codex-local');
+
+    expect(h.sqlite!.prepare('SELECT user_send_at, last_activity_at FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ user_send_at: sentAt, last_activity_at: sentAt });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', expect.objectContaining({
+      sessionId: 'codex-local',
+      patch: { lastUserMessageOrigin: 'orca' },
+    }));
   });
 
   it('retains only the selected project on send and clears membership on an explicit move', async () => {
