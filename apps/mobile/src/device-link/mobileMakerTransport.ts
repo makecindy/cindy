@@ -980,6 +980,11 @@ export type SessionMetaPatch = Partial<
 const MOBILE_NAV_INDEX_CHANNEL = "local-db:messages:nav-index";
 const UNREACHABLE_RETRY_WINDOW_MS = 4000;
 export const MOBILE_MAKER_CHANNELS = MOBILE_REMOTE_INVOKE_CHANNELS;
+function isStaleMaxBytesError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /超出取件大小上限|REMOTE_FILE_TOO_LARGE|FILE_TOO_LARGE/i.test(message);
+}
+
 const fileReferences = new Map<string, string>();
 let fileReferencesOwner = '';
 
@@ -1917,18 +1922,37 @@ export function createMobileMakerTransport({
           ...(options?.stream === true ? { reusable: true } : {}),
           ...(options?.skipCache ? { skipCache: true } : {}),
         };
-        if (knownUrl && !isSharedTaskPeer(deviceId))
-          return fetchMedia(knownUrl, fetchOptions, fallback, options?.stream ?? false);
-        const caps = await retryOp<{ fileRead?: boolean }>({
-          op: "caps",
-          workdir,
-        });
-        assertFileReadActive(signal);
-        if (!caps.fileRead && !isSharedTaskPeer(deviceId)) {
-          mobileDebugLog("debug", "files", "file export without direct read", {
-            reason: "host-lacks-file-read",
+        let staleReferenceError: unknown;
+        if (knownUrl && !isSharedTaskPeer(deviceId)) {
+          try {
+            return await fetchMedia(knownUrl, fetchOptions, fallback, options?.stream ?? false);
+          } catch (error) {
+            if (
+              !signal?.aborted &&
+              /[?&]maxBytes=/.test(knownUrl) &&
+              isStaleMaxBytesError(error)
+            ) {
+              staleReferenceError = error;
+              if (fileReferences.get(referenceKey) === knownUrl) {
+                fileReferences.delete(referenceKey);
+              }
+            } else {
+              throw error;
+            }
+          }
+        }
+        if (!staleReferenceError) {
+          const caps = await retryOp<{ fileRead?: boolean }>({
+            op: "caps",
+            workdir,
           });
-          return fallback();
+          assertFileReadActive(signal);
+          if (!caps.fileRead && !isSharedTaskPeer(deviceId)) {
+            mobileDebugLog("debug", "files", "file export without direct read", {
+              reason: "host-lacks-file-read",
+            });
+            return fallback();
+          }
         }
         const reference = await retryOp<{
           ok: boolean;
@@ -1938,6 +1962,15 @@ export function createMobileMakerTransport({
         assertFileReadActive(signal);
         if (!reference.ok)
           throw new Error(reference.message ?? "FILE_READ_FAILED");
+        if (staleReferenceError && reference.url === knownUrl) {
+          throw staleReferenceError;
+        }
+        if (staleReferenceError && knownUrl) {
+          const staleCacheUrl = videoCompat ? `${knownUrl}\u0000videoCompat=${videoCompat}` : knownUrl;
+          void getFileCache()
+            .then((cache) => cache?.invalidate(deviceId, staleCacheUrl))
+            .catch(() => undefined);
+        }
         if (fileIsCurrent()) {
           fileReferences.delete(referenceKey);
           fileReferences.set(referenceKey, reference.url);
