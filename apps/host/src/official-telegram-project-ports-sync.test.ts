@@ -59,7 +59,8 @@ async function createProjectSyncFixture(
   };
   const ownerRoot = ownerScopedUserDataPath();
   const projectParent = options.parentDirName ? path.join(profile, options.parentDirName) : profile;
-  const projectDir = path.join(projectParent, options.projectDirName ?? 'project-alpha');
+  const projectDir = normalizeRecentWorkdirPath(path.join(projectParent, options.projectDirName ?? 'project-alpha'));
+  assert.ok(projectDir);
   fs.mkdirSync(projectDir, { recursive: true });
   fs.mkdirSync(ownerRoot, { recursive: true });
   const now = Date.now();
