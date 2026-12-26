@@ -104,6 +104,7 @@
   "computerAuthorization": "Se requiere devolución de llamada en la computadora",
   "oauthUpdateRequired": "Actualiza Cindy en este teléfono para completar la autorización en el navegador.",
   "computerAuthorizationHint": "Este método de inicio de sesión utiliza una devolución de llamada en la computadora. Complétalo desde la entrada de computadora de esta tarjeta y luego vuelve aquí para comprobar su estado.",
+  "authorizationDisconnected": "Se perdió la conexión con el ordenador y no se pudo confirmar la autorización. Vuelve a conectarte e inténtalo de nuevo.",
   "authorizationCheckHint": "Comprueba el estado de este paso de configuración. Las acciones no confirmadas no se reenvían automáticamente.",
   "connectionHost": "Host de conexión (dominio HTTPS)",
   "connectionToken": "Token de conexión",

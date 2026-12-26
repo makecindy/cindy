@@ -102,6 +102,7 @@
   "computerAuthorization": "パソコンのコールバックが必要です",
   "oauthUpdateRequired": "ブラウザで認証を完了するには、この端末の Cindy を更新してください。",
   "computerAuthorizationHint": "この接続方式はパソコン上のコールバックを使用します。このカードのパソコン入口で接続し、戻って状態を確認してください。",
+  "authorizationDisconnected": "パソコンとの接続が切れたため、認証結果を確認できません。再接続してからもう一度お試しください。",
   "authorizationCheckHint": "設定手順の状態を確認してください。未確認の操作は自動で再送しません。",
   "connectionHost": "接続先（HTTPSドメイン）",
   "connectionToken": "接続トークン",

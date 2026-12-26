@@ -104,6 +104,7 @@
   "computerAuthorization": "Rappel sur l'ordinateur requis",
   "oauthUpdateRequired": "Mettez à jour Cindy sur ce téléphone pour terminer l'autorisation dans le navigateur.",
   "computerAuthorizationHint": "Cette méthode de connexion utilise un rappel sur l'ordinateur. Terminez-la via l'accès ordinateur de cette carte, puis revenez vérifier son état.",
+  "authorizationDisconnected": "La connexion à l’ordinateur a été interrompue. Impossible de confirmer l’autorisation. Reconnectez-vous et réessayez.",
   "authorizationCheckHint": "Vérifiez l'état de cette étape de configuration. Les actions non confirmées ne sont pas rejouées automatiquement.",
   "connectionHost": "Hôte de connexion (domaine HTTPS)",
   "connectionToken": "Jeton de connexion",

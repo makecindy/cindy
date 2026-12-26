@@ -102,6 +102,7 @@
   "computerAuthorization": "Computer callback required",
   "oauthUpdateRequired": "Update Cindy on this phone to complete browser authorization.",
   "computerAuthorizationHint": "This sign-in method uses a callback on the computer. Complete it using this card’s computer entry, then return to check its status.",
+  "authorizationDisconnected": "The connection to your computer was lost. Reconnect and try again to confirm authorization.",
   "authorizationCheckHint": "Check this setup step’s status. Unconfirmed actions are not automatically replayed.",
   "connectionHost": "Connection host (HTTPS domain)",
   "connectionToken": "Connection token",

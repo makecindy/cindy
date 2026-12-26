@@ -102,6 +102,7 @@
   "computerAuthorization": "需要電腦上的回呼",
   "oauthUpdateRequired": "請更新此手機上的 Cindy，以完成瀏覽器授權。",
   "computerAuthorizationHint": "此帳號連接方式使用電腦本機回呼。請使用此卡片的電腦入口完成連接，再回到這裡查看狀態。",
+  "authorizationDisconnected": "與電腦的連線中斷，無法確認授權結果。請重新連線後再試。",
   "authorizationCheckHint": "請查看此設定步驟的狀態；未確認的操作不會自動重送。",
   "connectionHost": "連接地址（HTTPS 網域）",
   "connectionToken": "連接金鑰",
