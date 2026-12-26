@@ -316,19 +316,26 @@ export function parseAiVirtualDisplayStatus(raw: unknown): AiVirtualDisplayStatu
   };
 }
 
+function readErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  if (isRecord(error) && typeof error.message === "string") return error.message;
+  return "";
+}
+
 export function extractAiVirtualDisplayErrorCode(error: unknown): AiVirtualDisplayErrorCode | null {
-  if (isRecord(error) && isAiVirtualDisplayErrorCode(error.errorCode)) {
-    return error.errorCode;
+  if (isRecord(error)) {
+    if (isAiVirtualDisplayErrorCode(error.errorCode)) return error.errorCode;
+    if (isAiVirtualDisplayErrorCode(error.code)) return error.code;
   }
-  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const message = readErrorMessage(error);
   const match = message.match(/\b(?:VIRTUAL_DISPLAY_[A-Z_]+|UNSUPPORTED_BY_HOST)\b/);
   return match && isAiVirtualDisplayErrorCode(match[0]) ? match[0] : null;
 }
 
 export function isLegacyHostChannelNotAllowed(error: unknown): boolean {
   if (isRecord(error) && error.code === "CHANNEL_NOT_ALLOWED") return true;
-  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  return /\bCHANNEL_NOT_ALLOWED\b/.test(message);
+  return /\bCHANNEL_NOT_ALLOWED\b/.test(readErrorMessage(error));
 }
 
 export function degradeLegacyHostAiVirtualDisplayError(
@@ -342,8 +349,12 @@ export function degradeLegacyHostAiVirtualDisplayError(
         "The target computer is running an older version of Cindy that does not support AI virtual displays yet. Update Cindy on that computer to use this feature.",
     };
   }
-  const code = extractAiVirtualDisplayErrorCode(error) ?? "VIRTUAL_DISPLAY_UNAVAILABLE";
-  const rawMessage = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const code =
+    extractAiVirtualDisplayErrorCode(error) ??
+    (isRecord(error) && (error.code === "REMOTE_DISABLED" || error.code === "ACCESS_REVOKED")
+      ? "VIRTUAL_DISPLAY_PERMISSION_REQUIRED"
+      : "VIRTUAL_DISPLAY_UNAVAILABLE");
+  const rawMessage = readErrorMessage(error);
   const cleaned = rawMessage.replace(/^\[[A-Z0-9_]+\]\s*/, "").trim();
   return {
     ok: false,
