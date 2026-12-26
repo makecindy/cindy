@@ -98,6 +98,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
   const NoteIcon = view.note === 'error' ? CircleAlert : ShieldCheck;
 
   const [structuredNotice, setStructuredNotice] = useState<MobileReleaseNotes | null>(null);
+  const [footerHeight, setFooterHeight] = useState(0);
   const [noticeStatus, setNoticeStatus] = useState<NoticeLoadStatus>('idle');
 
   useEffect(() => {
@@ -143,14 +144,62 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
     void runAfterPersistingPreview(() => androidInstaller.browser());
   };
 
+  const maxHeight = nativeSheet ? nativeSheet.height : viewport.height - insets.top;
+  const paddingBottom = nativeSheet ? spacing.lg : Math.max(insets.bottom, spacing.md) + spacing.sm;
+  const bodyRoom = maxHeight - paddingBottom - styles.cardCompatible.paddingTop - 2 * StyleSheet.hairlineWidth - footerHeight;
+  const bodyLines = Math.floor(bodyRoom / lineHeight.body);
+  const scrollFooter = !nativeSheet && bodyLines < 4;
+  const footer = (
+    <View onLayout={nativeSheet ? undefined : event => setFooterHeight(Math.ceil(event.nativeEvent.layout.height))}>
+      <View style={[styles.actions, !nativeSheet && styles.actionsCompatible]} testID="update.android.actions">
+        <MainWindowActionButton
+          grow
+          numberOfLines={0}
+          action={{
+            label: view.dismiss === 'cancel' ? t('update.android.cancel') : t('update.later'),
+            onPress: androidInstaller.close,
+            testID: 'update.android.cancel',
+          }}
+          style={[styles.actionButton, styles.secondaryButton]}
+          textStyle={styles.actionLabel}
+        />
+        {view.primary ? (
+          <MainWindowActionButton
+            grow
+            numberOfLines={0}
+            action={{
+              busy: view.primary.busy,
+              label: t(PRIMARY_COPY[view.primary.label]),
+              onPress: handlePrimaryPress,
+              tone: 'primary',
+              testID: 'update.android.retry',
+            }}
+            style={styles.actionButton}
+            textStyle={styles.actionLabel}
+          />
+        ) : null}
+      </View>
+
+      {view.browser ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={handleBrowserPress}
+          style={({ pressed }) => [styles.browser, pressed && styles.pressed]}
+          testID="update.android.browser"
+        >
+          <Text style={styles.browserText}>{t('update.android.browser')}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+
   return (
     <View
       style={[
         styles.card,
         !nativeSheet && styles.cardCompatible,
         !nativeSheet && floating && styles.cardFloating,
-        { paddingBottom: nativeSheet ? spacing.lg : Math.max(insets.bottom, spacing.md) + spacing.sm },
-        { maxHeight: nativeSheet ? nativeSheet.height : viewport.height - insets.top },
+        { maxHeight, paddingBottom },
         { width: androidUpdateSheetFrameWidth(Boolean(nativeSheet), viewport.width) },
       ]}
       testID="update.android"
@@ -201,47 +250,9 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
             </View>
           ) : null}
         </View>
+        {scrollFooter ? footer : null}
       </ScrollView>
-
-      <View style={styles.actions} testID="update.android.actions">
-        <MainWindowActionButton
-          grow
-          numberOfLines={0}
-          action={{
-            label: view.dismiss === 'cancel' ? t('update.android.cancel') : t('update.later'),
-            onPress: androidInstaller.close,
-            testID: 'update.android.cancel',
-          }}
-          style={[styles.actionButton, styles.secondaryButton]}
-          textStyle={styles.actionLabel}
-        />
-        {view.primary ? (
-          <MainWindowActionButton
-            grow
-            numberOfLines={0}
-            action={{
-              busy: view.primary.busy,
-              label: t(PRIMARY_COPY[view.primary.label]),
-              onPress: handlePrimaryPress,
-              tone: 'primary',
-              testID: 'update.android.retry',
-            }}
-            style={styles.actionButton}
-            textStyle={styles.actionLabel}
-          />
-        ) : null}
-      </View>
-
-      {view.browser ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={handleBrowserPress}
-          style={({ pressed }) => [styles.browser, pressed && styles.pressed]}
-          testID="update.android.browser"
-        >
-          <Text style={styles.browserText}>{t('update.android.browser')}</Text>
-        </Pressable>
-      ) : null}
+      {scrollFooter ? null : footer}
     </View>
   );
 }
@@ -328,6 +339,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   ready: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg },
   readyText: { color: colors.textSecondary, flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xl, width: '100%' },
+  actionsCompatible: { flexWrap: 'wrap' },
   actionButton: { paddingVertical: spacing.sm },
   actionLabel: { textAlign: 'center' },
   secondaryButton: { backgroundColor: colors.surfaceChip, borderColor: colors.surfaceChip },
