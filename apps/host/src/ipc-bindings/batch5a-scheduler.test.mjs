@@ -1206,6 +1206,7 @@ test('maker-schedule: the Host saves plugin event triggers and still refuses oth
     prTrigger: { url: 'https://github.com/acme/app/pull/1', change: 'any' } }), /event triggers/);
   assert.equal(production.countSchedules(), 1);
   assert.equal(production.runtime.capabilities().supportsSchedulePluginEventTrigger, true);
+  assert.equal(production.runtime.capabilities().supportsScheduleWebhookMaxRuns, true);
   let started = 0;
   production.runtime.onStarted(() => { started += 1; });
   await production.restart();

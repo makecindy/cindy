@@ -1,5 +1,11 @@
 import identityRules from '../catalog/model-identity.json';
 import {
+  configuredExactModelIds,
+  exactModelCandidates,
+  matchConfiguredExactModel,
+  matchExactAllowedCandidate,
+} from './exactModelCandidates.js';
+import {
   buildNormalizedCandidates,
   collectCandidateVocabulary,
   createModelIdentityResolver,
@@ -16,6 +22,7 @@ const vocabulary = collectCandidateVocabulary(input);
 const vendors = new Set(vocabulary.vendors);
 const channels = new Set(vocabulary.hosts);
 const prefixes = { vendors, hosts: channels };
+const exactModelIds = configuredExactModelIds(identityRules as ModelIdentityConfig);
 
 export function modelFamily(model: { id: string; displayName?: string | null }): string {
   const family = identity.family(model.id);
@@ -29,12 +36,16 @@ export function recognizedModelFamily(id: string): string | undefined {
 }
 
 export function modelCandidates(raw: string): NormalizedCandidates {
+  const exact = matchConfiguredExactModel(raw, exactModelIds);
+  if (exact) return exactModelCandidates(exact);
   return buildNormalizedCandidates(raw, prefixes);
 }
 
 const HYPHEN_CLAUDE_VERSION = /^((?:[^/]*\/)?claude-(?:opus|sonnet|haiku|fable|mythos)-)(\d{1,3})-(\d{1,3})(?=$|[-/:\[])/i;
 
 export function matchAllowedModelId(raw: string, allowed: ReadonlySet<string>): string | undefined {
+  const exact = matchConfiguredExactModel(raw, exactModelIds);
+  if (exact) return matchExactAllowedCandidate(exact, allowed);
   const matched = matchAllowedModel(raw, allowed, prefixes);
   if (matched) return matched;
   for (const candidate of modelCandidates(raw).primary) {
@@ -64,12 +75,12 @@ export function stripModelVendor(id: string): string {
   return slash > 0 && vendors.has(id.slice(0, slash).toLowerCase()) ? id.slice(slash + 1) : id;
 }
 
-export function stripFlattenedVendor(id: string): string {
-  for (let dash = id.indexOf('-'); dash > 0; dash = id.indexOf('-', dash + 1)) {
+export function stripFlattenedVendor(id: string, acceptsModelId: (id: string, vendor: string) => boolean = () => true): string {
+  for (let dash = id.lastIndexOf('-'); dash > 0; dash = id.lastIndexOf('-', dash - 1)) {
     const vendor = id.slice(0, dash).toLowerCase();
     if (!vendors.has(vendor)) continue;
     const rest = id.slice(dash + 1);
-    return identity.family(rest) === identity.familyOf(vendor) ? rest : id;
+    if (identity.family(rest) === identity.familyOf(vendor) && acceptsModelId(rest, vendor)) return rest;
   }
   return id;
 }

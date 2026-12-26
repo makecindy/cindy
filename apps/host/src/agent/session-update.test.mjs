@@ -53,6 +53,7 @@ import { ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_GUARD_SQL, taskArchiveKeepReason
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
 import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
@@ -1506,6 +1507,22 @@ test('soft delete receipts settle through the Host and Device Link without repla
   await assertBlockedAfterBoundary(desktop, 'owner-delete', async () => {
     configureHostOwner({ userDataDir: f.profile, ownerId: 'other-owner-fixture' });
   });
+});
+
+test('Host reports a failed reset projection without exposing database details', async t => {
+  const f = await fixture(t);
+  const id = 'host-reset-projection';
+  await f.task(id);
+  assert.equal(bindModelGroupSession(id, { type: 'route', id: 'fixture-route' }, 'fixture-model'), true);
+  const warn = t.mock.method(quiet, 'warn');
+  t.mock.method(f.database.drizzle, 'select', () => {
+    throw new Error('private database details');
+  }, { times: 1 });
+  f.selection.publishPendingSwitchCleared(id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['IM lane reset runtime projection failed', { code: 'RUNTIME_PROJECTION_FAILED' }],
+  ]);
 });
 
 test('scheduled baseline clear on Host forwards publishRowRoute and publishes explicit local agentDeviceId', { timeout: 30_000 }, async t => {

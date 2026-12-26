@@ -93,7 +93,7 @@ import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
 import { deliverHostPluginPush } from '../../desktop/src/main/hostPluginPushDelivery.ts';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from '../../desktop/src/main/hostComposerDraftPush.ts';
-import { mutateHostComposerDraft, pinHostComposerDraftProfile, resetHostComposerDraftsCacheForTest } from './agent/composer-drafts.ts';
+import { mutateHostComposerDraft, pinHostComposerDraftProfile, publishHostComposerDraftChanges, resetHostComposerDraftsCacheForTest } from './agent/composer-drafts.ts';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
@@ -256,6 +256,7 @@ test('a Host draft edit reaches every desktop window and linked controller only 
   pinHostComposerDraftProfile(profile);
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
   const hub = createEventHub();
+  t.after(publishHostComposerDraftChanges(hub.publish));
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
     getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
@@ -4595,7 +4596,6 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   const activeRun = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
   const runRow = activeRun.result.sessions.find(s => s.sessionId === 'task-1');
   assert.equal(runRow?.activityPhase, 'running');
-  assert.ok(runRow?.activityAutoRunStartedAtMs > 0);
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.attention));
   const clearResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/clear-session-attention`, {

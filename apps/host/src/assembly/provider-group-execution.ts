@@ -1,7 +1,8 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readProviderGroupSessionRow } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
+import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { createProviderGroupSend, type ProviderGroupExecutor } from '../agent/wave4/providerGroup/groupSendCore.js';
-import type { GroupDeviceLink, GroupRouteRow } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
+import type { GroupDeviceAccess, GroupDeviceLink, GroupRouteRow } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { Dispatch, ExecutionStorage, ProviderExecutionCore, ProviderExecutionSources } from '../agent/wave4/providerGroup/executionCore.js';
 import type { ProviderGroupDispatchFastPolicy } from '../agent/wave4/providerGroup/commandCore.js';
 import type { HostNativeHistoryRelocation } from '../agent/wave4/nativeHistoryRelocateCore.js';
@@ -23,7 +24,8 @@ export const HOST_PROVIDER_GROUP_EXECUTION_WIRING_NOTES = {
   member: 'groupDeviceMember 给输入接收门用：会话由执行者认领、行上设备是该会话所属分组里同一设备成员（绑定成员优先）、providerId 一致、分组未释放、没有 SSH 主机且未归档时放行接收，是否真正发到这台设备仍由执行核心在分派时判断。',
   relocate: '跨电脑原生历史搬迁（#23717）：没有执行者时 nativeHistoryRelocation 返回 undefined，切换处理器看到的口与没接时完全一样；有执行者时也只对属于分组的会话交给 Host 搬迁器，其余返回 null，切换流程退回交接摘要。',
   drain: 'drained 等枢纽经手的在途执行和在途搬迁收尾；属主关闭先撤下 current（同时 abort 在途搬迁）再等排空，之后才关属主运行时。在途搬迁有上界（relocateSourceCore 的 settle）：超过上界时 drained 仍等完在途执行，再把「搬迁没有返回」抛给调用方，不当成排空成功，也不提前返回。',
-  fastPolicy: '派到别的电脑前绑定快速策略（对应桌面 register.ts 在 assignBeforeStart 后调 bindGroupFastPolicy）：首轮、启动恢复重试、换设备或换分组时绑定；分组在别的电脑上（会话带 groupDeviceId）时与桌面一样不绑定。绑定抛错按未开始返回、不发送；没有绑定口时同样不发送，免得执行端快速模式悄悄失效。',
+  fastPolicy: '派到同账号别的电脑前绑定快速策略（对应桌面 register.ts 在 assignBeforeStart 后调 bindGroupFastPolicy）：首轮、启动恢复重试、换设备或换分组时绑定；共享成员（share:<id>）和分组在别的电脑上（会话带 groupDeviceId）时绝不绑定。绑定抛错按未开始返回、不发送；没有绑定口时同样不发送，免得执行端快速模式悄悄失效。',
+  share: '共享成员交接（shareHandoff）与共享授权（shareAccess）只通过外部注入接入：未注入、枢纽未附着或任一缺失时严格 fail-closed，共享成员绝不走普通设备分派（captureRemoteAgentAccess），也不绑定快速策略；枢纽撤回时联动中止在途交接并立刻关闭共享预约。',
   confirmed: '同设备续轮：本进程已确认过同一 bundle、会话、分组、设备和会话绑定的组合就跳过，没有额外往返；没确认过（首轮发送失败或 send 回 false、Host 重启后）就先补绑。允许快速时补绑失败不挡消息，下一轮再试；关闭快速时补绑失败按未开始返回。记录在 bundle 换了时整体清掉，组合不同就作废重绑，最多留 1024 条。Host 没有会话删除事件，删掉的会话不会再派发，它的记录只占上限内的一格。',
 } as const;
 
@@ -31,16 +33,19 @@ export interface HostProviderGroupExecutionPrerequisites {
   acquireAccount(): ProviderExecutionSources['acquireAccount'] | null;
   deviceAuthorization(): ProviderExecutionSources['assertDeviceAuthorized'] | null;
   sessionSwitch?(): ProviderGroupSessionSwitch | null;
+  shareHandoff?(): ProviderExecutionSources['shareHandoff'] | null;
 }
 
 export const HOST_PROVIDER_GROUP_DORMANT_PREREQUISITES: HostProviderGroupExecutionPrerequisites = {
   acquireAccount: () => null,
   deviceAuthorization: () => null,
   sessionSwitch: () => null,
+  shareHandoff: () => null,
 };
 
 export interface HostProviderGroupExecutionSources {
   link(): GroupDeviceLink | null;
+  shareAccess?(shareId: string): GroupDeviceAccess | null;
   held(): boolean;
   holdGeneration(): number;
   current(): Pick<ProviderExecutionCore, 'execute'> | null;
@@ -54,10 +59,12 @@ export const CONFIRMED_FAST_POLICY_BINDINGS = 1024;
 export function createHostProviderGroupExecution(storage: ExecutionStorage, timers: ProviderGroupBoundTimers = PROVIDER_GROUP_REAL_TIMERS) {
   let sources: HostProviderGroupExecutionSources | null = null;
   let lifetime: AbortController | null = null;
+  let attachmentGeneration = 0;
   const running = new Set<Promise<void>>();
   const relocation = createProviderGroupRelocateSource({ lifetime: () => lifetime?.signal, timers });
   const dispatch = createHostProviderGroupDeviceDispatch({
     link: () => sources?.link() ?? null,
+    shareAccess: shareId => sources?.shareAccess?.(shareId) ?? null,
     held: () => !sources || sources.held(),
     holdGeneration: () => sources?.holdGeneration() ?? -1,
     storage,
@@ -77,7 +84,7 @@ export function createHostProviderGroupExecution(storage: ExecutionStorage, time
     return async (route, beforeSend) => {
       const deviceId = route.agentDeviceId;
       const binding = storage.bindings.readProviderGroupBinding(turn.sessionId);
-      if (deviceId && !binding?.groupDeviceId) {
+      if (deviceId && !isProviderShareAgentDeviceId(deviceId) && !binding?.groupDeviceId) {
         const group = binding?.providerId ?? turn.row.providerId;
         if (bind !== confirmedBy) {
           confirmedBindings.clear();
@@ -174,13 +181,62 @@ export function createHostProviderGroupExecution(storage: ExecutionStorage, time
         });
       };
       const sessionSwitch = prerequisites.sessionSwitch?.() ?? null;
+      const rawShareHandoff = prerequisites.shareHandoff?.() ?? null;
+      const expectedLifetime = lifetime;
+      const baseGeneration = attachmentGeneration;
+      let latchedLifetime = expectedLifetime;
+      const liveShareHandoff = () => {
+        if (!rawShareHandoff || !sources || !lifetime || lifetime.signal.aborted) return null;
+        if (expectedLifetime) {
+          if (lifetime !== expectedLifetime) return null;
+        } else if (latchedLifetime) {
+          if (lifetime !== latchedLifetime) return null;
+        } else {
+          if (attachmentGeneration !== baseGeneration + 1) return null;
+          latchedLifetime = lifetime;
+        }
+        if (typeof sources.shareAccess !== 'function' || prerequisites.shareHandoff?.() !== rawShareHandoff) return null;
+        return { handoff: rawShareHandoff, own: lifetime };
+      };
+      const shareUnavailable = () => new Error('[PRECONDITION_FAILED] Provider group share handoff is unavailable');
+      const shareHandoff: ProviderExecutionSources['shareHandoff'] | undefined = rawShareHandoff ? {
+        unreachable: (config, context) => {
+          const active = liveShareHandoff();
+          if (!active) return new Set(config.members.filter(member => member.kind === 'share').map(member => member.key));
+          return active.handoff.unreachable(config, context);
+        },
+        admit: (picked, context) => {
+          const active = liveShareHandoff();
+          if (!active) return { kind: 'refused', reason: 'unreachable' };
+          return active.handoff.admit(picked, context);
+        },
+        handoff: (sessionId, admission, check, signal) => {
+          const active = liveShareHandoff();
+          if (!active) return Promise.reject(shareUnavailable());
+          const combined = AbortSignal.any([signal, active.own.signal]);
+          return active.handoff.handoff(sessionId, admission, () => {
+            if (!liveShareHandoff()) throw shareUnavailable();
+            combined.throwIfAborted();
+            check();
+          }, combined);
+        },
+        authorized: (sessionId, admission) => {
+          const active = liveShareHandoff();
+          if (!active) throw shareUnavailable();
+          return active.handoff.authorized(sessionId, admission);
+        },
+        release: (sessionId, admission) => rawShareHandoff.release(sessionId, admission),
+        leave: sessionId => rawShareHandoff.leave(sessionId),
+      } : undefined;
       return { acquireAccount, assertDeviceAuthorized, reserveTarget, isMakerTurnRunning,
         ...(sessionSwitch ? { relocate: relocation.bind(sessionSwitch) } : {}),
+        ...(shareHandoff ? { shareHandoff } : {}),
         ...(readBoundSubscriptionBelowReserve ? { readBoundSubscriptionBelowReserve } : {}) };
     },
     attach(next: HostProviderGroupExecutionSources): () => void {
       lifetime?.abort(new Error('[PRECONDITION_FAILED] Provider group execution was replaced'));
       const own = new AbortController();
+      attachmentGeneration += 1;
       sources = next;
       lifetime = own;
       return () => {

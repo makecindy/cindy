@@ -288,6 +288,7 @@ export async function probeMultiboxVersion(
       timeoutMs: MULTIBOX_PROBE_TIMEOUT_MS,
       repairSafeDirectory: false,
       spawnEnoentDiagnosticLevel: 'silent',
+      avoidMacGitInstallPrompt: true,
     });
     const result: MultiboxProbeResult = {
       available: true,
