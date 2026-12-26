@@ -367,6 +367,12 @@ function aliasIndex(snapshot: HostProjectAliasesSnapshot): ReadonlyMap<string, s
   return next;
 }
 
+export function resolveProjectAlias(snapshot: HostProjectAliasesSnapshot | undefined, projectKey: string): string | null {
+  if (!snapshot?.aliases.length) return null;
+  const key = projectAliasComparisonKey(projectKey, snapshot.platform);
+  return key ? aliasIndex(snapshot).get(key) ?? null : null;
+}
+
 export function resolveProjectAliasForSessions(
   sessions: readonly ProjectAliasSessionLike[],
   snapshots: ProjectAliasDisplayIndex | undefined,

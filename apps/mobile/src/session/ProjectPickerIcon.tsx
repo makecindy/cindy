@@ -6,8 +6,8 @@ import {
   isProjectImageDraft,
   parseProjectLetters,
   parseProjectSymbol,
-  projectAliasComparisonKey,
   projectIconInk,
+  resolveProjectAlias,
   resolveProjectIcon,
   type ProjectIconColor,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -93,8 +93,7 @@ export function useProjectPickerIconSpecs(
         ) {
           return { kind: 'host' };
         }
-        const key = info && projectAliasComparisonKey(projectKey, info.platform);
-        const alias = info?.aliases.find((row) => projectAliasComparisonKey(row.projectKey, info.platform) === key)?.alias;
+        const alias = resolveProjectAlias(info, projectKey);
         const name = alias || workspace.title || workspace.workingDir.replace(/\\/g, '/').split('/').filter(Boolean).pop() || workspace.workingDir;
         const letters = parseProjectLetters(value) ?? (!value ? {
           text: defaultProjectLetters(name),
@@ -113,8 +112,7 @@ export function ProjectPickerIcon({ deviceId, workingDir, title, remoteHostId, s
 }) {
   const info = useRemoteDeviceProjectAliasSnapshot(deviceId);
   const projectKey = remoteHostId ? `remote:${encodeURIComponent(remoteHostId)}:${workingDir}` : `local:${workingDir}`;
-  const key = info && projectAliasComparisonKey(projectKey, info.platform);
-  const alias = info?.aliases.find(row => projectAliasComparisonKey(row.projectKey, info.platform) === key)?.alias;
+  const alias = resolveProjectAlias(info, projectKey);
   const name = alias || title || workingDir.replace(/\\/g, '/').split('/').filter(Boolean).pop() || workingDir;
   return <ProjectIcon value={resolveProjectIcon(info, projectKey)} projectKey={projectKey}
     projectName={name} deviceId={deviceId}
