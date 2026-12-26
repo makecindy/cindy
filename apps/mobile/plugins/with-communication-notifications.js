@@ -4,6 +4,8 @@ const plist = require('@expo/plist');
 const { withDangerousMod, withEntitlementsPlist, withInfoPlist, withXcodeProject } = require('@expo/config-plugins');
 
 const TARGET = 'CindyNotificationService';
+const APP_GROUPS = 'com.apple.security.application-groups';
+const appGroup = config => `group.${config.ios.bundleIdentifier}`;
 const ENTITLEMENT = 'com.apple.developer.usernotifications.communication';
 const portraits = {
   cindy: '../desktop/src/renderer/assets/bot-presets/cindy.png',
@@ -40,9 +42,10 @@ function configureProject(project, config, platformRoot, projectRoot) {
   fs.copyFileSync(path.join(__dirname, 'communication-notifications/NotificationService.swift'), path.join(directory, 'NotificationService.swift'));
   fs.copyFileSync(path.resolve(projectRoot, 'modules/cindy-agent-net/ios/AgentNetNotifications.swift'), path.join(directory, 'AgentNetNotifications.swift'));
   fs.copyFileSync(path.resolve(projectRoot, 'modules/cindy-notification-state/ios/NotificationRetirement.swift'), path.join(directory, 'NotificationRetirement.swift'));
+  fs.copyFileSync(path.resolve(projectRoot, 'modules/cindy-notification-state/ios/NotificationAvatarCache.swift'), path.join(directory, 'NotificationAvatarCache.swift'));
   const keychainGroup = `$(AppIdentifierPrefix)${config.ios.bundleIdentifier}.agent-net-notifications`;
-  fs.writeFileSync(path.join(directory, 'Info.plist'), plist.default.build({ ...extensionInfo(), CindyAgentNetKeychainGroup: keychainGroup }));
-  fs.writeFileSync(path.join(directory, `${TARGET}.entitlements`), plist.default.build({ 'keychain-access-groups': [keychainGroup] }));
+  fs.writeFileSync(path.join(directory, 'Info.plist'), plist.default.build({ ...extensionInfo(), CindyAgentNetKeychainGroup: keychainGroup, CindyAppGroupId: appGroup(config) }));
+  fs.writeFileSync(path.join(directory, `${TARGET}.entitlements`), plist.default.build({ 'keychain-access-groups': [keychainGroup], [APP_GROUPS]: [appGroup(config)] }));
   for (const [name, file] of Object.entries(portraits)) {
     fs.copyFileSync(path.resolve(projectRoot, file), path.join(directory, `teammate-${name}.png`));
   }
@@ -51,7 +54,7 @@ function configureProject(project, config, platformRoot, projectRoot) {
   if (!target) {
     const added = project.addTarget(TARGET, 'app_extension', TARGET, bundleId);
     target = [added.uuid, added.pbxNativeTarget];
-    project.addBuildPhase([`${TARGET}/NotificationService.swift`, `${TARGET}/AgentNetNotifications.swift`, `${TARGET}/NotificationRetirement.swift`], 'PBXSourcesBuildPhase', 'Sources', added.uuid);
+    project.addBuildPhase([`${TARGET}/NotificationService.swift`, `${TARGET}/AgentNetNotifications.swift`, `${TARGET}/NotificationRetirement.swift`, `${TARGET}/NotificationAvatarCache.swift`], 'PBXSourcesBuildPhase', 'Sources', added.uuid);
     project.addBuildPhase([], 'PBXFrameworksBuildPhase', 'Frameworks', added.uuid);
     project.addBuildPhase(Object.keys(portraits).map(name => `${TARGET}/teammate-${name}.png`), 'PBXResourcesBuildPhase', 'Resources', added.uuid);
   }
@@ -60,6 +63,8 @@ function configureProject(project, config, platformRoot, projectRoot) {
   if (!project.hasFile(swiftSource)) project.addSourceFile(swiftSource, { target: target[0] });
   const retirementSource = `${TARGET}/NotificationRetirement.swift`;
   if (!project.hasFile(retirementSource)) project.addSourceFile(retirementSource, { target: target[0] });
+  const avatarSource = `${TARGET}/NotificationAvatarCache.swift`;
+  if (!project.hasFile(avatarSource)) project.addSourceFile(avatarSource, { target: target[0] });
   const configurations = project.pbxXCConfigurationList()[nativeTarget.buildConfigurationList].buildConfigurations;
   for (const item of configurations) {
     const settings = project.pbxXCBuildConfigurationSection()[item.value].buildSettings;
@@ -96,12 +101,14 @@ module.exports = function withCommunicationNotifications(config) {
   }]);
   config = withEntitlementsPlist(config, mod => {
     mod.modResults[ENTITLEMENT] = true;
+    mod.modResults[APP_GROUPS] = [...new Set([...(mod.modResults[APP_GROUPS] ?? []), appGroup(config)])];
     mod.modResults['keychain-access-groups'] = [...new Set([...(mod.modResults['keychain-access-groups'] ?? []),
       `$(AppIdentifierPrefix)${config.ios.bundleIdentifier}.agent-net-notifications`])];
     return mod;
   });
   config = withInfoPlist(config, mod => {
     mod.modResults.UIBackgroundModes = [...new Set([...(mod.modResults.UIBackgroundModes ?? []), 'remote-notification'])];
+    mod.modResults.CindyAppGroupId = appGroup(config);
     mod.modResults.CindyAgentNetKeychainGroup = `$(AppIdentifierPrefix)${config.ios.bundleIdentifier}.agent-net-notifications`;
     mod.modResults.NSUserActivityTypes = [...new Set([...(mod.modResults.NSUserActivityTypes ?? []), 'INSendMessageIntent'])];
     return mod;
@@ -114,6 +121,7 @@ module.exports = function withCommunicationNotifications(config) {
       appExtensions: [
         ...(experimental.ios?.appExtensions ?? []).filter(item => item.targetName !== TARGET),
         { targetName: TARGET, bundleIdentifier: `${config.ios.bundleIdentifier}.${TARGET}`, entitlements: {
+          [APP_GROUPS]: [appGroup(config)],
           'keychain-access-groups': [`$(AppIdentifierPrefix)${config.ios.bundleIdentifier}.agent-net-notifications`] } },
       ],
     } },

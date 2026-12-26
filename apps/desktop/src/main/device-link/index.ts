@@ -1,3 +1,4 @@
+import type { NotificationAvatar } from '../notificationAvatar.js';
 import { observeSleepDecision } from '../sleepAware.js';
 import { trackMobileNotification, mobileNotificationDismissalBatch, acknowledgeMobileNotificationDismissals, onMobileNotificationDismissalsChanged } from './notificationDismissalHost.js';
 import { RemoteControlConsent, REMOTE_CONTROL_CONSENT_CHANNEL, consentDeviceName } from './remoteControlConsent.js';
@@ -103,7 +104,6 @@ import {
   type Envelope,
   type PushOwnerStamp,
   type PushPayload,
-  type NotifySender,
   PROTOCOL_VERSION,
   DeviceLinkError,
   resolveRemoteInvokeTimeoutMs,
@@ -4332,6 +4332,14 @@ const mobileNotifyDeduper = new MobileNotifyDeduper();
 let notificationActivity: ((sessionId: string) => AgentIslandSessionSnapshot | undefined) | undefined;
 let notificationRequestIds: ((sessionId: string) => string[]) | undefined;
 
+function notificationAvatarOptions() {
+  const user = authManager.getCurrentUserId();
+  return {
+    avatarOwner: user ? JSON.stringify([authManager.getActiveAuthRealm(), user]) : undefined,
+    compactAvatar: primaryUsesEncryptedTransport || isDelegatedToLiveDaemon(),
+  };
+}
+
 export function sendMobileSessionNotify(payload: {
   sessionId: string;
   title: string;
@@ -4340,7 +4348,7 @@ export function sendMobileSessionNotify(payload: {
   fallbackBody?: string;
   eventId?: string;
   teammateBotId?: string;
-  teammateAvatar?: NotifySender['avatar'];
+  teammateAvatar?: NotificationAvatar;
   linkToTeammate?: boolean;
   generation?: number;
   muteExempt?: boolean;
@@ -4383,7 +4391,7 @@ export function sendMobileSessionNotify(payload: {
     detail: payload.detail,
     imageFallback: getNotificationImageLabel(),
     ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
-    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
+    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar, ...notificationAvatarOptions() } : {}),
     linkToTeammate: payload.linkToTeammate,
     ...(payload.permission ? { permission: payload.permission } : {}),
     ...(payload.question ? { question: payload.question } : {}),
@@ -4420,7 +4428,7 @@ export function sendMobileBotGroupNotify(payload: {
   eventId: string;
   generation?: number;
   teammateBotId?: string;
-  teammateAvatar?: NotifySender['avatar'];
+  teammateAvatar?: NotificationAvatar;
 }): boolean {
   if (!isDelegatedToLiveDaemon() && !client) return false;
   if (payload.generation !== undefined && payload.generation !== mobileNotifyGeneration) return false;
@@ -4436,7 +4444,7 @@ export function sendMobileBotGroupNotify(payload: {
     selfDeviceId,
     eventId: payload.eventId,
     ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
-    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
+    ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar, ...notificationAvatarOptions() } : {}),
   });
   const sent = isDelegatedToLiveDaemon()
     ? sendNotifyViaRemoteDaemon(notifyPayload)

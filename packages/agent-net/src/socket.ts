@@ -87,13 +87,18 @@ export class AgentNetSocket extends PortableSocket {
         options.assertCurrent?.();
         let ciphertext = '';
         const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
-        const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
-          ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
-          : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
+        const sender = input.sender;
+        const attempts: { sender: typeof input.sender; lengths: number[] }[] = [];
+        if (sender?.avatar) {
+          attempts.push({ sender, lengths: [640, 240, 140, 80] });
+          if (sender.avatarKey) attempts.push({ sender: { id: sender.id, avatar: sender.avatar }, lengths: [80] });
+        }
+        if (sender?.avatarKey) {
+          attempts.push({ sender: { id: sender.id, avatarKey: sender.avatarKey }, lengths: [640, 320, 160] });
+        }
+        attempts.push({ sender: sender ? { id: sender.id } : undefined, lengths: [640, 320, 160, 0] });
         outer: for (const attempt of attempts) {
-          if (!attempt.keepAvatar && payload.sender?.avatar) {
-            payload.sender = { id: payload.sender.id };
-          }
+          payload.sender = attempt.sender;
           for (const length of attempt.lengths) {
             payload.body = Array.from(input.body ?? '').slice(0, length).join('');
             try {

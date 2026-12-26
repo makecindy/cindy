@@ -2,7 +2,7 @@ import { assert, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { notificationPayload } from '@cindy/agent-net-protocol';
 import { LIVE_BLACK_CAT_AVATAR } from '../../shared/botAvatarValue';
-import { buildSessionNotifyPayload } from '../device-link/mobileNotify';
+import { buildBotGroupNotifyPayload, buildSessionNotifyPayload } from '../device-link/mobileNotify';
 
 const readAvatarFile = vi.hoisted(() => vi.fn());
 vi.mock('node:fs/promises', () => ({ readFile: readAvatarFile }));
@@ -37,6 +37,40 @@ describe('notification avatars', () => {
     });
     const signatureBytes = 64;
     expect(Buffer.byteLength(text) + signatureBytes).toBeLessThanOrEqual(1_889);
+  });
+
+  it('pairs a versioned cache key with one bounded fallback for session and group notifications', async () => {
+    const value = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const pixels = Buffer.alloc(256 * 256 * 3);
+    for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 197 + (i >> 5) * 53) % 256;
+    readAvatarFile.mockResolvedValueOnce(await sharp(pixels, { raw: { width: 256, height: 256, channels: 3 } }).png().toBuffer());
+    const teammateAvatar = await notificationAvatar(value);
+    assert(teammateAvatar);
+    const uuid = '00000000-0000-4000-8000-000000000001';
+    const opts = { sessionId: uuid, selfDeviceId: 'host', title: '伙伴', kind: 'done' as const, reply: true,
+      teammateBotId: uuid, teammateAvatar, avatarOwner: JSON.stringify(['global', 'owner']), compactAvatar: true,
+      detail: '好'.repeat(80), fallbackBody: 'Done' };
+    const { sender } = buildSessionNotifyPayload(opts);
+    const key = '7c3bf7e4583ec8c947f25845269f2b4d';
+    expect(sender?.avatarKey).toBe(key);
+    expect(buildBotGroupNotifyPayload({ ...opts, groupId: uuid, eventId: uuid, body: 'Reply' }).sender).toEqual(sender);
+    expect(JSON.stringify(sender)).not.toContain('cindy-media');
+    expect(Object.keys(sender!.avatar!).sort()).toEqual(['kind', 'value']);
+    expect(buildSessionNotifyPayload({ ...opts, compactAvatar: false }).sender?.avatar?.value).toBe(teammateAvatar.value);
+    expect(buildSessionNotifyPayload({ ...opts, teammateAvatar: undefined }).sender).toEqual({ id: sender?.id });
+    expect(buildSessionNotifyPayload({ ...opts, avatarOwner: 'other' }).sender?.avatarKey).not.toBe(key);
+    const swapped = buildSessionNotifyPayload({ ...opts, teammateAvatar: { ...teammateAvatar, mediaVersion: value.replace('aaa', 'bbb') } });
+    expect(swapped.sender?.id).toBe(sender?.id);
+    expect(swapped.sender?.avatarKey).not.toBe(key);
+    const desktop = 'a'.repeat(64);
+    const reply = buildSessionNotifyPayload({ ...opts, selfDeviceId: desktop });
+    expect(reply.sender?.avatarKey).not.toBe(key);
+    const jpeg = reply.sender!.avatar!.value;
+    expect(jpeg.length).toBeLessThanOrEqual(640);
+    expect((await sharp(Buffer.from(jpeg, 'base64')).metadata()).format).toBe('jpeg');
+    const signed = notificationPayload(`private:${uuid}`, desktop, 'b'.repeat(64), uuid, 1_800_000_000_000,
+      { ...reply, notificationId: uuid, recipientId: uuid });
+    expect(Buffer.byteLength(signed) + 64).toBeLessThanOrEqual(1_889);
   });
 
   it('carries bundled identities and emoji without a network lookup', async () => {
