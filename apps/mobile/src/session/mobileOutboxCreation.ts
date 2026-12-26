@@ -54,6 +54,7 @@ import {
   registerPendingPrecreatedWorktree,
 } from './precreatedWorktreeRecovery';
 import { remoteSessionStore } from './remoteSessionStore';
+import { beginSessionStart, cancelSessionStart } from './sessionStarting';
 import { withIsoSessionTimes } from './sessionTimestamps';
 
 type UpdateOutboxRecord = (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>;
@@ -469,6 +470,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       && !await confirmBoundByokCreation(currentRecord, host)) return false;
     if (!currentRecord.creation?.hostCreateStarted) await persistCreation({ hostCreateStarted: true });
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+    beginSessionStart(currentRecord.item.sessionId, currentRecord.item.clientId);
     const result = normalizeCreateSessionResult(await host.createSession({
       ...buildRemoteCreateSessionOptions(effectiveDraft, projectDir),
       id: currentRecord.item.sessionId,
@@ -478,7 +480,10 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     const latestRecord = deps.getRecords().find(
       (entry) => entry.item.clientId === currentRecord.item.clientId,
     );
-    if (!deps.isCurrent() || (latestRecord && (deps.hidden(latestRecord) || latestRecord.cancelRequested))) return false;
+    if (!deps.isCurrent() || (latestRecord && (deps.hidden(latestRecord) || latestRecord.cancelRequested))) {
+      cancelSessionStart(currentRecord.item.sessionId, currentRecord.item.clientId);
+      return false;
+    }
     const epochAfterCreate = deps.connectionEpochFor(currentRecord.deviceId);
     if (result.session) {
       sessionStore.upsertDeviceSession(currentRecord.deviceId, currentRecord.creation?.deviceName ?? '', {
