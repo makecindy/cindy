@@ -63,6 +63,7 @@ const archive = 'maker:worker:archive';
 const generate = 'maker:schedule:generate-pre-run-hook';
 const generateV2 = 'maker:schedule:generate-pre-run-hook:v2';
 const testHook = 'maker:schedule:test-pre-run-hook';
+const testHookV2 = 'maker:schedule:test-pre-run-hook:v2';
 const workerPref = 'maker:worker-permission-preference';
 const rolesApply = 'maker:worker-roles:apply';
 const rolesGet = 'maker:worker-roles:get';
@@ -479,6 +480,7 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
     [generate, [{ description: 'forbidden', workingDir: f.workDir }]],
     [generateV2, [{ description: 'forbidden', workingDir: f.workDir, agentKind: 'pi' }]],
     [testHook, [{ targetSessionId: sessionId, command: 'echo forbidden' }]],
+    [testHookV2, [{ targetSessionId: sessionId, command: 'echo forbidden' }]],
     [disable, [sessionId]],
     [dirs, [sessionId, [f.root]]],
     [workerPref, []],
@@ -842,6 +844,8 @@ test('test-pre-run-hook proxy keeps recheckPending from a saved hook that asks f
     readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
   });
   const testEntry = findHostIpcEntry(testHook)!;
+  const testV2Entry = findHostIpcEntry(testHookV2)!;
+  assert.ok(testV2Entry, 'maker:schedule:test-pre-run-hook:v2 must be registered');
   const scheduleStorage = new DrizzleScheduleStorage(() => f.client.drizzle, () => {});
   const file = path.join(f.workDir, 'recheck-next-run.mjs');
   fs.writeFileSync(file, 'console.log("CINDY_RECHECK_PENDING=test");\nprocess.exit(0);\n');
@@ -873,5 +877,58 @@ test('test-pre-run-hook proxy keeps recheckPending from a saved hook that asks f
   assert.equal(result.status, 'passed');
   assert.equal(result.decision, 'run');
   assert.equal(result.recheckPending, true);
-  assert.equal(checkHostIpcValue(testEntry.result, result), null);
+  assert.equal(checkHostIpcValue(testV2Entry.result, result), null);
+  assert.notEqual(checkHostIpcValue(testEntry.result, result), null);
+
+  const legacyResult = await a.invoke(testHook, { targetSessionId: 'lead', command }) as Record<string, unknown>;
+  assert.equal(legacyResult.status, 'passed');
+  assert.equal(legacyResult.decision, 'run');
+  assert.equal('recheckPending' in legacyResult, false);
+  assert.equal(checkHostIpcValue(testEntry.result, legacyResult), null);
+});
+
+test('test-pre-run-hook negotiates v2 only when supported and preserves the legacy v1 fingerprint', async t => {
+  const testEntry = findHostIpcEntry(testHook)!;
+  const testV2Entry = findHostIpcEntry(testHookV2)!;
+  assert.ok(testV2Entry, 'maker:schedule:test-pre-run-hook:v2 must be registered');
+  const legacyOffer: readonly [string, string] = [testHook, 'c635d93607a71fdb'];
+  const currentOffer: readonly [string, string] = [testHookV2, hostIpcFingerprint(testV2Entry)];
+  const baseResult = {
+    status: 'passed', decision: 'run', exitCode: 0, durationMs: 1,
+    stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+    timedOut: false, aborted: false,
+  };
+  const v2Result = { ...baseResult, recheckPending: true as const };
+  const owner = { dataOwnerId: 'owner', ownerGeneration: 1, canEnterApp: true };
+  for (const scenario of [
+    { name: 'legacy', offered: [legacyOffer], expectedChannel: testHook, expectedResult: baseResult },
+    { name: 'current', offered: [legacyOffer, currentOffer], expectedChannel: testHookV2, expectedResult: v2Result },
+    { name: 'newer', offered: [legacyOffer, [testHookV2, 'unknown'] as const], expectedChannel: testHook, expectedResult: baseResult },
+  ]) {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const stream = { id: 'stream', instance: 'host', owner, signal: controller.signal };
+    const calls: string[] = [];
+    const proxy = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: stream.instance,
+      readOwner: () => owner, applyAuthState() { assert.fail(); }, modelConnection: () => stream,
+      fetch: async (url) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === '/control/ipc-manifest') {
+          return Response.json({
+            protocol: 1,
+            instanceId: stream.instance,
+            entries: scenario.offered.map(([channel, fingerprint]) => ({ channel, fingerprint })),
+          });
+        }
+        if (pathname === '/api/ipc/internal%3Adocument-lifetime') return Response.json({ ok: true, result: 'ticket' });
+        const channel = decodeURIComponent(pathname.slice('/api/ipc/'.length));
+        calls.push(channel);
+        return Response.json({ ok: true, result: channel === testHookV2 ? v2Result : baseResult });
+      },
+    });
+    const actual = await proxy.invoke(testEntry, [{ targetSessionId: 'lead', command: 'echo ok' }], { id: 'window', signal: controller.signal });
+    assert.deepEqual(actual, scenario.expectedResult, scenario.name);
+    assert.deepEqual(calls, [scenario.expectedChannel], scenario.name);
+  }
 });
