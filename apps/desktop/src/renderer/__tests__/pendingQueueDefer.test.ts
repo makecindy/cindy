@@ -391,6 +391,74 @@ describe('renderer input queue facade', () => {
     resetDesktopRemoteOutboxForTest();
   });
 
+  it.each([
+    ['queue', 'queue'],
+    ['steer', 'queue'],
+    ['queue', 'steer'],
+    ['steer', 'steer'],
+  ] as const)('after an earlier %s fails local outbox persistence, dispatches the waiting %s', async (firstMode, secondMode) => {
+    setDataOwnerGeneration(`outbox-fail-unblocks-next-${firstMode}-${secondMode}`);
+    resetDesktopRemoteOutboxForTest();
+    const sid = `outbox-fail-unblocks-next-${firstMode}-${secondMode}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let rejectFirst!: (error: Error) => void;
+    let resolveSecond!: () => void;
+    const bridge = (globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI;
+    const upsert = vi.fn((record: { kind?: string; state?: string; queued?: { content?: string } }) => {
+      if (record.kind === 'message' && record.state === 'queued' && record.queued?.content === 'first message') {
+        return new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      if (record.kind === 'message' && record.state === 'queued' && record.queued?.content === 'second message') {
+        return new Promise<void>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+    bridge.remoteOutbox = {
+      list: vi.fn(async () => []),
+      upsert,
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+    const sendFirst = firstMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const sendSecond = secondMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const firstSending = sendFirst(sid, 'first message', MODEL, EFFORT, PERM, WD);
+    const secondSending = sendSecond(sid, 'second message', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(upsert).toHaveBeenCalledTimes(2));
+
+    resolveSecond();
+    expect(await secondSending).toBe(true);
+    expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
+    if (secondMode === 'queue') {
+      expect(makerChatStore.getSnapshot(sid).pendingQueue).toMatchObject([
+        { text: 'second message', remoteDelivery: { state: 'waiting' } },
+      ]);
+    }
+
+    rejectFirst(new Error('ENOSPC'));
+    expect(await firstSending).toBe(false);
+
+    const expectedChannel = secondMode === 'steer' ? 'maker:input:steer' : 'maker:input:enqueue';
+    await vi.waitFor(() => {
+      expect(
+        remoteInvoke.mock.calls.some(
+          (call) =>
+            call[1] === expectedChannel &&
+            (call[2]?.[1] as { text?: string } | undefined)?.text === 'second message',
+        ),
+      ).toBe(true);
+    });
+    if (secondMode === 'queue') {
+      expect(makerChatStore.getSnapshot(sid).pendingQueue).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ remoteDelivery: { state: 'waiting' } })]),
+      );
+    }
+    resetDesktopRemoteOutboxForTest();
+  });
+
   it('shows the reclaimed image row after deletion and resumes it only once', async () => {
     const sid = 'reclaimed-steer-render-projection';
     makerChatStore.initGlobalListeners();

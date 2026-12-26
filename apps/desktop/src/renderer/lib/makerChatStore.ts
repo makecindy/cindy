@@ -16293,6 +16293,9 @@ async function sendMessageCore(
       if (isRemoteOptimisticSendRegistered(sessionId, remoteRecord)) {
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
+        if (remoteOptimisticSendRecords(sessionId)?.size) {
+          pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+        }
       }
       return false;
     }
@@ -16726,6 +16729,9 @@ async function steerMessageCore(
       if (isRemoteOptimisticSendRegistered(sessionId, remoteRecord)) {
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
+        if (remoteOptimisticSendRecords(sessionId)?.size) {
+          pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+        }
       }
       return false;
     }
