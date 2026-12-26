@@ -1333,7 +1333,13 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       lastUserIndex = -1;
     }
     if (!lastUser && (!forcedHandoff || (!sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0))) return false;
-    if (!lastUser && forcedHandoff && sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0 && deps.clearNativeSession) {
+    const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
+    const errorHistory = !lastUser && forcedHandoff && usedTokens === 0 &&
+      source.length > 0 && source.every(message => message.role === 'error')
+      ? await readReplay(sessionId, source) : undefined;
+    const emptyHistory = source.length === 0 ||
+      (errorHistory?.complete && errorHistory.messages.every(message => message.role === 'error'));
+    if (!lastUser && forcedHandoff && sessionRow.sdkSessionId && usedTokens === 0 && emptyHistory && deps.clearNativeSession) {
       signal.throwIfAborted();
       if (runtime) await deps.closeSession(sessionId);
       signal.throwIfAborted();
@@ -1352,8 +1358,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       !mediaFailureId && lastUserIndex >= 0 &&
       (!(piBodyRejected || claudeInvalidImage) || lastUser?.clientId === freshInputClientId) &&
       source.slice(lastUserIndex + 1).every((message) => message.role === 'error');
-    const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
-    const page = await readReplay(sessionId, source);
+    const page = errorHistory ?? await readReplay(sessionId, source);
     const replaySource = page.messages;
     if (lastUser && replaySource.some(message => message.historyOnly && message.clientId === lastUser?.clientId)) return false;
     if (mediaFailureId && acpMediaRecovery) {
