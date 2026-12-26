@@ -10,6 +10,16 @@ import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, recordClientDirectoryS
 import { authorizeRecentWritablePick, captureClientWritablePick, recordClientWritablePick } from '../clientWritableDirectoryPickCore.js';
 
 const owner = { dataOwnerId: 'account', ownerGeneration: 3, canEnterApp: true };
+const recentGrantWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'writable-directory:recent-grant'
+      ? { ...actual.createLogger(scope), warn: recentGrantWarn }
+      : actual.createLogger(scope),
+  };
+});
 const legacyLifetime = createHostIpcDocumentPolicy([]);
 const entry: HostIpcEntry = { channel: 'maker:set-writable-dirs', contractVersion: 1, access: 'write',
   audience: ['local'], sender: 'trusted-app-renderer', params: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], result: { type: 'boolean' } };
@@ -351,8 +361,8 @@ it('a connected native window forwards only the directory its own picker recorde
 });
 
 it('records a recent-project selection as the original window receipt for the connection', async () => {
-  const dir = await directory();
-  const other = await directory();
+  const dir = (await directory()).replace(/\\/g, '/');
+  const other = (await directory()).replace(/\\/g, '/');
   const registered = findHostIpcEntry('maker:set-writable-dirs');
   const calls: { writableSelections?: { sessionId: string; root: { path: string } }[] }[] = [];
   const stream = { id: 'stream', instance: 'host', owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
@@ -406,4 +416,34 @@ it('records a recent-project selection as the original window receipt for the co
   Object.assign(view, { owner: { ...owner } });
   await invoke(event, 'task', [dir]);
   expect(calls.at(-1)?.writableSelections).toEqual([]);
+});
+
+it('logs controlled diagnostics without full paths when recent project capture fails', async () => {
+  recentGrantWarn.mockClear();
+  const baseDir = await directory();
+  const missing = path.join(baseDir, 'missing-project').replace(/\\/g, '/');
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const current = () => ({
+    document: { id: 'doc', signal: controller.signal },
+    owner: { ...owner },
+    instance: 'host',
+    boundaryPending: false,
+  });
+  await expect(authorizeRecentWritablePick({
+    scopeId: 'task',
+    directory: missing,
+    senderId: 7,
+    isRecentProject: async () => true,
+    client: { current, listRecentProjects: async () => [missing] },
+  })).rejects.toMatchObject({ code: 'WRITABLE_DIRECTORY_UNAVAILABLE' });
+  expect(recentGrantWarn).toHaveBeenCalledTimes(1);
+  expect(recentGrantWarn).toHaveBeenCalledWith('recent writable directory capture failed', {
+    stage: 'capture_project_root',
+    code: 'ENOENT',
+    syscall: 'lstat',
+    errorName: 'Error',
+  });
+  expect(JSON.stringify(recentGrantWarn.mock.calls)).not.toContain(missing);
+  expect(JSON.stringify(recentGrantWarn.mock.calls)).not.toContain(baseDir);
 });

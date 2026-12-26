@@ -1,5 +1,6 @@
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirsCore.js';
 import {
@@ -8,6 +9,8 @@ import {
   takeClientDirectorySelections,
   WritableDirectoryPickerGrantError,
 } from './writableDirectoryPickerGrant.js';
+
+const recentWritableDirectoryLog = createLogger('writable-directory:recent-grant');
 
 export interface ClientPickerWindow {
   document: { id: string; signal: AbortSignal } | undefined;
@@ -101,8 +104,35 @@ export async function authorizeRecentWritablePick(input: RecentWritablePickInput
   } catch (error) {
     if (pick.signal.aborted && !(error instanceof WritableDirectoryPickerGrantError) && !isIpcError(error)) expired();
     if (error instanceof WritableDirectoryPickerGrantError || isIpcError(error)) throw error;
+    recentWritableDirectoryLog.warn('recent writable directory capture failed', safeCaptureDiagnostic(error));
     throw new WritableDirectoryPickerGrantError('WRITABLE_DIRECTORY_UNAVAILABLE', 'Writable directory is unavailable');
   }
+}
+
+function safeCaptureDiagnostic(error: unknown): {
+  stage: 'capture_project_root';
+  code: string;
+  syscall?: string;
+  errorName: string;
+} {
+  const record = error !== null && typeof error === 'object'
+    ? (error as { code?: unknown; errno?: unknown; syscall?: unknown })
+    : undefined;
+  const code = typeof record?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(record.code)
+    ? record.code
+    : typeof record?.errno === 'number' && Number.isFinite(record.errno) ? String(record.errno) : 'UNKNOWN';
+  const syscall = typeof record?.syscall === 'string' && /^[a-z_]{1,24}$/.test(record.syscall)
+    ? record.syscall
+    : undefined;
+  const errorName = error instanceof Error && /^[A-Za-z0-9_]{1,64}$/.test(error.name)
+    ? error.name
+    : error instanceof Error ? 'Error' : typeof error;
+  return {
+    stage: 'capture_project_root',
+    code,
+    ...(syscall ? { syscall } : {}),
+    errorName,
+  };
 }
 
 function sameRecentPath(left: string, right: string): boolean {
