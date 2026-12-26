@@ -481,6 +481,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
           const common = {
             id: current.id,
             name: current.name,
+            ...(current.note ? { note: current.note } : {}),
             strategy: current.strategy,
             ...(current.autoSwitch === false ? { autoSwitch: false as const } : {}),
             ...(current.reservePercent !== undefined ? { reservePercent: current.reservePercent } : {}),

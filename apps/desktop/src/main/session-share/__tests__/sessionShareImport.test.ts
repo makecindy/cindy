@@ -612,6 +612,33 @@ describe('sessionShareImport', () => {
     expect(fs.existsSync(path.join(sharedMediaRoot, result.sessionId, '2-doc.pdf'))).toBe(true);
   });
 
+  it('rewrites media urls inside a JSON-escaped tool result', async () => {
+    const toolResult = JSON.stringify(JSON.stringify({
+      ok: true,
+      xdt_image_url: IMAGE_URL,
+      detail: `文件 ${FILE_URL}`,
+    }));
+    const filePath = await writeBundleFile(await buildBundle({ toolResult }));
+    const inspect = await inspectShareFile(filePath);
+    if (inspect.encrypted) return;
+    const result = await commitShareImport({
+      draftId: inspect.draftId,
+      workingDir: newWorkdir,
+      projectsRootOverride: projectsRoot,
+      sharedMediaRootOverride: sharedMediaRoot,
+    });
+    const txArgs = dbMock.txCalls[0].args as { messages: Array<{ content: string }> };
+    const tool = txArgs.messages.find((message) => message.content.includes('xdt_image_url'));
+    expect(tool).toBeDefined();
+    const parsed = JSON.parse(JSON.parse(tool!.content)) as { xdt_image_url: string; detail: string };
+    expect(parsed.xdt_image_url).toBe(blobUrlOf(IMG1_BYTES));
+    expect(parsed.detail).toContain(`xdt-file://local/?path=${encodeURIComponent(
+      path.join(sharedMediaRoot, result.sessionId, '2-doc.pdf'),
+    )}`);
+    expect(tool!.content).not.toContain(OLD_SESSION_ID);
+    expect(tool!.content).not.toContain('%2Fold%2Fmachine%2Fdoc.pdf');
+  });
+
   it('checks inflated context against the host memory budget before import', async () => {
     const zip = await JSZip.loadAsync(await buildBundle());
     zip.file('large-extra.txt', 'a'.repeat(100_000));

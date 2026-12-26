@@ -215,6 +215,31 @@ export class MakerMemoryStore {
     }
   }
 
+  async deleteConsolidationSource(filename: string, expectedUpdatedAt?: string): Promise<void> {
+    this.assertScopeOk();
+    await this.init();
+    this.syncedFileStats = null;
+    await this.storage.deleteConsolidationSource(filename, expectedUpdatedAt);
+    this.assertScopeOk();
+    this.syncedFileStats = null;
+    if (filename === 'MEMORY.md') return;
+    try {
+      this.ftsDelete(filename);
+    } catch (e) {
+      this.ftsStale = true;
+      this.logger.warn('memory fts delete failed (file already removed, will rebuild on next sanity)', {
+        filename,
+        error: String(e),
+      });
+    }
+  }
+
+  async repairIndexIfDirty(): Promise<void> {
+    this.assertScopeOk();
+    await this.storage.repairIndexIfDirty();
+    this.assertScopeOk();
+  }
+
   async resetType(type: MemoryType): Promise<{ removedCount: number }> {
     this.assertScopeOk();
     await this.init();

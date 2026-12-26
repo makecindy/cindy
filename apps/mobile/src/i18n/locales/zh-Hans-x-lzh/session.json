@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "今所用 {{provider}} 账号无权用此型。请更他型，或核其权限",
     "claudeSessionLoginMismatch": "今所登录者不可续此 Claude Code 差事。请复用初建时之账号或 API 密钥，或另开差事。",
     "requestBudgetExceeded": "此请逾可用之资。宜简其请，或择资裕之模型再试。",
+    "providerRateLimited": "供方今限请求之频。请稍后再试。",
     "providerQuotaExhausted": "模型供方账中限额或余资不足，请察供方账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账中限额或余资不足，请察账户",
     "usageLimitReachedWithProvider": "{{provider}} 账号已届用量上限"
