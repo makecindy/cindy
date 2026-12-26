@@ -298,7 +298,11 @@ export class RemoteDaemonServer {
     }
   }
 
-  private clearUpstreamUpgrading(options?: { reconcileCapabilities?: boolean; emitState?: boolean }): void {
+  private clearUpstreamUpgrading(options?: {
+    reconcileCapabilities?: boolean;
+    emitState?: boolean;
+    excludePeer?: string;
+  }): void {
     const wasUpgrading = this.upstreamUpgrading;
     this.upstreamUpgrading = false;
     this.upstreamUpgradingSince = null;
@@ -306,20 +310,30 @@ export class RemoteDaemonServer {
     if (!wasUpgrading) return;
     if (options?.reconcileCapabilities) {
       const upstream = this.upstream;
-      this.edgeManager?.reconcileUpstreamCapabilities(
-        upstream && upstream.ws.readyState === upstream.ws.OPEN ? [...upstream.capabilities] : [],
-      );
+      const nextCapabilities =
+        upstream && upstream.ws.readyState === upstream.ws.OPEN ? [...upstream.capabilities] : [];
+      if (options.excludePeer) {
+        this.edgeManager?.reconcileUpstreamCapabilities(nextCapabilities, {
+          excludePeer: options.excludePeer,
+        });
+      } else {
+        this.edgeManager?.reconcileUpstreamCapabilities(nextCapabilities);
+      }
     }
     if (options?.emitState) {
       this.emitEdgeState();
     }
   }
 
-  private expireUpstreamUpgradingIfElapsed(): boolean {
+  private expireUpstreamUpgradingIfElapsed(excludePeer?: string): boolean {
     if (!this.upstreamUpgrading) return false;
     const anchor = this.upstreamDetachedAt ?? this.upstreamUpgradingSince;
     if (anchor === null || this.now() - anchor < this.upstreamUpgradeGraceMs) return false;
-    this.clearUpstreamUpgrading({ reconcileCapabilities: true, emitState: true });
+    this.clearUpstreamUpgrading({
+      reconcileCapabilities: true,
+      emitState: true,
+      ...(excludePeer ? { excludePeer } : {}),
+    });
     return true;
   }
 
@@ -338,8 +352,8 @@ export class RemoteDaemonServer {
     this.upstreamUpgradeTimer.unref?.();
   }
 
-  getUpstreamCapabilities(): string[] {
-    this.expireUpstreamUpgradingIfElapsed();
+  getUpstreamCapabilities(excludePeer?: string): string[] {
+    this.expireUpstreamUpgradingIfElapsed(excludePeer);
     if (!this.upstream || this.upstreamUpgrading || this.upstream.ws.readyState !== this.upstream.ws.OPEN) {
       return [];
     }

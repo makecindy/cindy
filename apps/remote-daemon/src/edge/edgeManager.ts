@@ -1015,7 +1015,7 @@ export class RemoteDaemonEdgeManager {
 
   reconcileUpstreamCapabilities(
     nextCapabilities: readonly string[],
-    options?: { resetNonDesktopInboundLinks?: boolean },
+    options?: { resetNonDesktopInboundLinks?: boolean; excludePeer?: string },
   ): void {
     this.activeEdge?.reconcileUpstreamCapabilities(nextCapabilities, options);
   }

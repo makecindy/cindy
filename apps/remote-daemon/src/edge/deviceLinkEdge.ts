@@ -78,6 +78,7 @@ export interface DeviceLinkEdgeOptions {
 interface InboundLinkEntry extends DaemonInboundLinkSnapshot {
   carrier: 'primary' | 'legacy';
   negotiatedUpstreamCapabilities: string[];
+  linkOpenId?: string;
 }
 
 export class DeviceLinkEdge {
@@ -423,13 +424,14 @@ export class DeviceLinkEdge {
 
   reconcileUpstreamCapabilities(
     nextCapabilities: readonly string[],
-    options?: { resetNonDesktopInboundLinks?: boolean },
+    options?: { resetNonDesktopInboundLinks?: boolean; excludePeer?: string },
   ): void {
     const nextSet = new Set(nextCapabilities);
     const activeDesktopPeer = this.daemon.remoteDesktop.getActiveSummary()?.peer ?? null;
     const resetNonDesktop = options?.resetNonDesktopInboundLinks === true;
+    const excludePeer = options?.excludePeer;
     for (const [peer, entry] of [...this.inboundLinks.entries()]) {
-      if (peer === activeDesktopPeer) continue;
+      if (peer === activeDesktopPeer || peer === excludePeer) continue;
       const stillSupported =
         entry.negotiatedUpstreamCapabilities.length === 0
           ? nextSet.size === 0
@@ -509,7 +511,14 @@ export class DeviceLinkEdge {
         this.client.closeLink(src, revoked ? 'revoked' : 'toggle-off', 'inbound');
         return;
       }
-      const negotiatedUpstreamCapabilities = this.daemon.getUpstreamCapabilities();
+      const existing = this.inboundLinks.get(src);
+      const isReplacementOpen = existing !== undefined && existing.linkOpenId !== env.id;
+      const negotiatedUpstreamCapabilities = this.daemon.getUpstreamCapabilities(
+        isReplacementOpen ? src : undefined,
+      );
+      if (existing && !isReplacementOpen && this.inboundLinks.get(src) !== existing) {
+        return;
+      }
       this.client.sendLinkAccept(src, env.id, {
         appVersion: this.daemon.version,
         allowlistHash: computeAllowlistHash(),
@@ -540,6 +549,7 @@ export class DeviceLinkEdge {
         ...snapshot,
         carrier,
         negotiatedUpstreamCapabilities,
+        linkOpenId: env.id,
       });
       this.daemon.emitInboundLinkAccepted(snapshot);
       return;
