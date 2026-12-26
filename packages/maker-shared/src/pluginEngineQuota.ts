@@ -317,6 +317,14 @@ export function selectPluginWindowsForModel(
   const filterExpired = (rows: readonly PluginQuotaWindow[]): PluginQuotaWindow[] =>
     options?.includeExpired === false ? rows.filter((row) => isLiveWindow(row, nowMs)) : [...rows];
 
+  const pickTightest = (rows: readonly PluginQuotaWindow[]) => {
+    const live = rows.filter((row) => isLiveWindow(row, nowMs));
+    return (live.length > 0 ? live : rows).reduce<PluginQuotaWindow | undefined>(
+      (lowest, row) => (!lowest || row.remainingPercent < lowest.remainingPercent ? row : lowest),
+      undefined,
+    );
+  };
+
   const modelId = model?.id?.trim() ?? '';
   const hasExplicitModelScopes = all.some((row) => Array.isArray(row.models) && row.models.length > 0);
   if (hasExplicitModelScopes) {
@@ -353,8 +361,7 @@ export function selectPluginWindowsForModel(
     && all.some((row) => Array.isArray(row.models) && row.models.length === 0);
   const byGroup = new Map<string, PluginQuotaWindow[]>();
   const ungrouped: PluginQuotaWindow[] = [];
-  const unnamedPools = new Map<string, PluginQuotaWindow[]>();
-  const scopeKey = (row: PluginQuotaWindow) => JSON.stringify([...new Set(row.models)].sort());
+  const unnamed: PluginQuotaWindow[] = [];
   for (const row of all) {
     if (hasExplicitModelScopes && Array.isArray(row.models) && row.models.length === 0) {
       continue;
@@ -369,26 +376,33 @@ export function selectPluginWindowsForModel(
       if (bucket) bucket.push(row);
       else byGroup.set(group, [row]);
     } else if (hasExplicitModelScopes) {
-      const key = scopeKey(row);
-      const bucket = unnamedPools.get(key);
-      if (bucket) bucket.push(row);
-      else unnamedPools.set(key, [row]);
+      unnamed.push(row);
     } else if (!Array.isArray(row.models)) {
       ungrouped.push(row);
     }
   }
 
-  for (const [key, rows] of unnamedPools) {
-    for (const group of byGroup.values()) {
-      if (rows[0]?.models?.some((id) => group.every((row) => row.models?.includes(id)))) {
-        group.push(...rows);
-        unnamedPools.delete(key);
-      }
-    }
+  const groupNames = [...byGroup.keys()];
+  if (hasExplicitModelScopes) {
+    const rows = all.filter((row) => row.models?.length);
+    const tightest = pickTightest(rows)!;
+    const matched = matchGroupNameForModel(groupNames, model);
+    const named = matched ?? parsePluginQuotaWindowLabel(tightest.label).groupName;
+    // Compare against the original scope so a shared limit cannot join disjoint pools.
+    const scope = new Set(named ? byGroup.get(named)?.flatMap((row) => row.models ?? []) : tightest.models);
+    const overlaps = (row: PluginQuotaWindow) => row.models?.some((id) => scope.has(id));
+    const names = named ? [named] : groupNames.filter((name) => byGroup.get(name)?.some(overlaps));
+    const selected = [...unnamed.filter(overlaps), ...names.flatMap((name) => byGroup.get(name) ?? [])];
+    const singleGroup = !options?.knownMultiPool && names.length <= 1 && selected.length === rows.length;
+    return {
+      windows: sortByDurationAscending(filterExpired(singleGroup ? rows : selected)),
+      matchedModel: !singleGroup && !!matched,
+      singleGroup,
+      groupName: names.length === 1 ? names[0]! : null,
+    };
   }
 
-  const groupNames = [...byGroup.keys()];
-  if (groupNames.length === 0 && unnamedPools.size === 0) {
+  if (groupNames.length === 0) {
     if (hasEmptyModelScopes && ungrouped.length === 0) {
       return { windows: [], matchedModel: false, singleGroup: false, groupName: null };
     }
@@ -399,10 +413,8 @@ export function selectPluginWindowsForModel(
       groupName: null,
     };
   }
-  const poolRows = hasExplicitModelScopes
-    ? all.filter((row) => row.models?.length)
-    : hasEmptyModelScopes ? [...ungrouped, ...[...byGroup.values()].flat()] : all;
-  if (groupNames.length + unnamedPools.size === 1 && !options?.knownMultiPool && !hasEmptyModelScopes) {
+  const poolRows = hasEmptyModelScopes ? [...ungrouped, ...[...byGroup.values()].flat()] : all;
+  if (groupNames.length === 1 && !options?.knownMultiPool && !hasEmptyModelScopes) {
     return {
       windows: sortByDurationAscending(filterExpired(poolRows)),
       matchedModel: false,
@@ -430,25 +442,8 @@ export function selectPluginWindowsForModel(
     };
   }
 
-  const pickTightest = (list: readonly PluginQuotaWindow[]) =>
-    list.reduce<PluginQuotaWindow | undefined>(
-      (lowest, row) => (!lowest || row.remainingPercent < lowest.remainingPercent ? row : lowest),
-      undefined,
-    );
-  const live = poolRows.filter((row) => isLiveWindow(row, nowMs));
-  const tightest = pickTightest(live.length > 0 ? live : poolRows);
-  const tightestGroup = tightest
-    ? parsePluginQuotaWindowLabel(tightest.label).groupName
-      ?? groupNames.find((name) => byGroup.get(name)?.includes(tightest))
-    : null;
-  if (tightest && !tightestGroup && unnamedPools.size > 0) {
-    return {
-      windows: sortByDurationAscending(filterExpired(unnamedPools.get(scopeKey(tightest)) ?? [])),
-      matchedModel: false,
-      singleGroup: unnamedPools.size === 1 && groupNames.length === 0,
-      groupName: null,
-    };
-  }
+  const tightest = pickTightest(poolRows);
+  const tightestGroup = tightest && parsePluginQuotaWindowLabel(tightest.label).groupName;
   if (tightestGroup && byGroup.has(tightestGroup)) {
     return {
       windows: sortByDurationAscending(filterExpired([...ungrouped, ...(byGroup.get(tightestGroup) ?? [])])),

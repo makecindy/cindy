@@ -544,6 +544,38 @@ describe('pluginEngineQuota', () => {
     }
   });
 
+  it('keeps both named limits when the tightest window covers both groups', () => {
+    const short = { label: '5h', remainingPercent: 0, models: ['opus', 'sonnet'] };
+    const opus = { label: 'Opus · weekly', remainingPercent: 80, models: ['opus'] };
+    const sonnet = { label: 'Sonnet · weekly', remainingPercent: 0, models: ['sonnet'] };
+    for (const rows of [
+      [short, opus, sonnet],
+      [{ ...short, remainingPercent: 10 }, opus, { ...sonnet, remainingPercent: 20 }],
+    ]) {
+      for (const knownMultiPool of [undefined, true]) {
+        expect(selectPluginWindowsForModel(rows, { id: 'default' }, NOW, { includeExpired: true, knownMultiPool }))
+          .toMatchObject({ windows: rows, groupName: null, singleGroup: false });
+      }
+    }
+  });
+
+  it('keeps the broad named limit for the tightest scope in either input order', () => {
+    const short = { label: '5h', remainingPercent: 30, models: ['a'] };
+    const weekly = { label: 'weekly', remainingPercent: 10, models: ['b'] };
+    const monthly = { label: 'All · monthly', remainingPercent: 20, models: ['a', 'b'], windowMinutes: 43200 };
+    for (const rows of [[short, weekly, monthly], [weekly, short, monthly]]) {
+      expect(selectPluginWindowsForModel(rows, { id: 'default' }, NOW, { knownMultiPool: true }).windows)
+        .toEqual([weekly, monthly]);
+    }
+  });
+
+  it('keeps overlapping unnamed limits together', () => {
+    const short = { label: '5h', remainingPercent: 40, models: ['a', 'b'] };
+    const weekly = { label: 'weekly', remainingPercent: 20, models: ['a'] };
+    expect(selectPluginWindowsForModel([short, weekly], { id: 'default' }, NOW).windows)
+      .toEqual([short, weekly]);
+  });
+
   it('isolates unnamed model pools when selecting the tightest default quota', () => {
     const gemini = [
       { label: '5h', remainingPercent: 80, resetsAt: FIVE_HOURS_LATER, models: ['pro', 'flash'] },
