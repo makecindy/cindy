@@ -1164,9 +1164,11 @@ export function WatchVoiceBridge({
       let written = false;
       const onRequestWritten = () => { written = true; };
       const unconfirmed = (error: unknown) => stable && (
-        previous?.receipt?.error === 'unconfirmed' || isInFlightDeviceLinkError(error) ||
-        (written && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error) ||
-          (error instanceof Error && 'code' in error && error.code === 'PEER_RESET'))));
+        previous?.receipt?.error === 'unconfirmed' || (
+          written && (isInFlightDeviceLinkError(error) || isTransientRemoteError(error) ||
+            isDeviceUnresponsiveRemoteError(error) ||
+            (error instanceof Error && 'code' in error && error.code === 'PEER_RESET'))
+        ));
       try {
         const create = async (): Promise<WatchSessionSummary> => {
           const readDefaults = (agentKind: HostTaskAgent) => latestLink.current.invoke<HostTaskDefaults>(

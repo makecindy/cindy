@@ -2631,11 +2631,26 @@ export class AgentIslandService {
   }
 
   listRestoredActiveSessions(): Array<{ sessionId: string } & Record<string, unknown>> {
-    return this.listRestoredUnreadRows().map((row) => ({
-      sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
-      activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt, activityLastActivityAtMs: row.lastActivityAt,
-      ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
-    }));
+    const restored = new Map<string, { sessionId: string } & Record<string, unknown>>();
+    for (const row of this.listRestoredUnreadRows()) {
+      restored.set(row.sessionId, {
+        sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
+        activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt, activityLastActivityAtMs: row.lastActivityAt,
+        ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
+      });
+    }
+    for (const task of this.restoredAwaitingQuestionTasks()) {
+      const existing = restored.get(task.sessionId);
+      restored.set(task.sessionId, {
+        sessionId: task.sessionId,
+        agentKind: existing?.agentKind ?? this.metadataCache.get(task.sessionId)?.agentKind,
+        workDir: '', capabilities: undefined, isTurnRunning: false,
+        activityPhase: 'needs-interaction', activityAttention: true,
+        ...(typeof existing?.activityStartedAtMs === 'number' ? { activityStartedAtMs: existing.activityStartedAtMs } : {}),
+        ...(typeof existing?.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: existing.activityLastActivityAtMs } : {}),
+      });
+    }
+    return [...restored.values()];
   }
 
   subscribeTaskOverview(listener: () => void): () => void {

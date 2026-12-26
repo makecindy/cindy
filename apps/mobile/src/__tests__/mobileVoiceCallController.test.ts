@@ -388,6 +388,77 @@ describe('MobileVoiceCallController', () => {
     expect(h.controller.getSnapshot().phase).toBe('listening');
   });
 
+  it('cancels a pending restart when its handle fails during background setup', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    h.controller.setAllowBackground(true);
+    const healthy = { ...h.audioHandle, stop: vi.fn(async () => undefined) };
+    h.startAudioImpl.mockResolvedValueOnce({
+      ...h.audioHandle,
+      setAllowBackground: () => new Promise(() => {}),
+    }).mockResolvedValueOnce(healthy);
+    h.getAudioCallbacks()!.onError(new Error('capture_stalled'));
+    await vi.advanceTimersByTimeAsync(50);
+    const first = h.startAudioImpl.mock.calls[1]![0];
+    first.onError(new Error('capture_stalled'));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(first.signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null });
+    expect(healthy.stop).not.toHaveBeenCalled();
+    await h.controller.end();
+    expect(healthy.stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['end', 'pauseForBackground'] as const)('aborts a pending restart on %s', async (leave) => {
+    const h = makeHarness();
+    await h.controller.start();
+    h.startAudioImpl.mockReturnValueOnce(new Promise(() => {}));
+    h.getAudioCallbacks()!.onError(new Error('capture_stalled'));
+    await vi.advanceTimersByTimeAsync(50);
+    await h.controller[leave]();
+    expect(h.startAudioImpl.mock.calls[1]![0].signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops a late handle after timeout and ignores its callbacks during a successful retry', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    let complete!: (handle: MobileVoiceCallAudioHandle) => void;
+    h.startAudioImpl.mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+    h.getAudioCallbacks()!.onError(new Error('capture_stalled'));
+    await vi.advanceTimersByTimeAsync(60_100);
+    const expired = h.startAudioImpl.mock.calls[1]![0];
+    expect(expired.signal?.aborted).toBe(true);
+    expect(expired.canStart?.()).toBe(false);
+    const late = { ...h.audioHandle, stop: vi.fn(async () => undefined) };
+    complete(late);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(late.stop).toHaveBeenCalledOnce();
+    expired.onError(new Error('interrupted'), { canRetry: false });
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null });
+    await h.controller.end();
+  });
+
+  it('fails after two hung microphone recovery starts instead of waiting forever', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    h.startAudioImpl.mockReturnValue(new Promise(() => {}));
+    h.getAudioCallbacks()!.onError(new Error('capture_stalled'));
+    await vi.advanceTimersByTimeAsync(60_099);
+    expect(h.startAudioImpl).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(h.startAudioImpl).toHaveBeenCalledTimes(3);
+    expect(h.controller.getSnapshot().phase).toBe('listening');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.startAudioImpl).toHaveBeenCalledTimes(3);
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'microphone' });
+    expect(h.invokes.filter(({ args }) => (args?.[0] as { op: string }).op === 'end')
+      .map(({ args }) => args?.[0])).toEqual([{ op: 'end', callId: 'call-1' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('respects a system interruption with no permission to resume capture', async () => {
     const h = makeHarness();
     await h.controller.start();
@@ -1004,6 +1075,17 @@ describe('MobileVoiceCallController', () => {
       expect(sink).toHaveBeenCalledOnce();
       return sink.mock.calls[0]?.[0].meta;
     };
+
+    it('reports the timeout and preserves the original interruption after two hung restarts', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.startAudioImpl.mockReturnValue(new Promise(() => {}));
+      h.getAudioCallbacks()!.onError(new Error('Realtime microphone capture was interrupted.'));
+      await vi.advanceTimersByTimeAsync(120_100);
+      expect(droppedMeta()).toMatchObject({
+        stage: 'recovery_exhausted', reason: 'timeout', source: 'capture_interrupted',
+      });
+    });
 
     it('names the first and last failure once microphone recovery runs out', async () => {
       const h = makeHarness();
