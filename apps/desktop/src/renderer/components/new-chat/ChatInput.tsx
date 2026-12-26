@@ -1567,10 +1567,7 @@ export function ChatInput({
     initialPermissionMode ?? localVendorDefaults.permissionMode;
 
   const currentSessionIdRef = useRef(sessionId);
-  const [makePreflight, setMakePreflight] = useState<
-    Omit<CindyMakePreflightProps, 'onOpenChange'> | null
-  >(null);
-  useEffect(() => setMakePreflight(null), [sessionId]);
+  const [makePreflight, setMakePreflight] = useState<CindyMakePreflightProps | null>(null);
   currentSessionIdRef.current = sessionId;
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
     initialProviderId ?? null,
@@ -4205,6 +4202,7 @@ export function ChatInput({
     subscribeDataOwnerGeneration,
     getDataOwnerGeneration,
   );
+  useEffect(() => setMakePreflight(null), [sessionId, storageKey, slashOwnerGeneration, deviceLinkDeviceId]);
   const slashCommandContextKey = JSON.stringify([
     slashOwnerGeneration.dataOwnerId,
     slashOwnerGeneration.generation,
@@ -5307,6 +5305,7 @@ export function ChatInput({
   const dispatchSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
       if (!editor) return;
+      if (makePreflight) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
           (!(await waitForFolders()) || editor.isDestroyed)) return;
@@ -5466,6 +5465,7 @@ export function ChatInput({
               editorStorageKey: storageKeyForDraftRef.current,
               sourceStorageKey,
             });
+          const submittedDoc = editor.state.doc;
           const makeResult = await tryStartCindyMakeCommand({
             text: editorText,
             commands: slashCommandsReady ? mergedCommands : null,
@@ -5499,16 +5499,27 @@ export function ChatInput({
             return;
           }
           if (makeResult.kind === 'started' || makeResult.kind === 'preflight') {
-            isRestoringRef.current = true;
-            try {
-              editor.commands.clearContent(true);
-            } finally {
-              isRestoringRef.current = false;
-            }
-            historyIndexRef.current = -1;
-            hydratedHistoryDocumentRef.current = null;
-            draftRef.current = null;
-            if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
+            const clearSubmittedDraft = () => {
+              if (
+                !isMakeSourceCurrent() ||
+                currentSessionIdRef.current !== sourceSessionId ||
+                editor.state.doc !== submittedDoc ||
+                latestAttachmentsRef.current.length ||
+                browserCommentsRef.current.length ||
+                (sourceStorageKey && getComposerDraft(sourceStorageKey)?.quotes?.length)
+              ) return;
+              isRestoringRef.current = true;
+              try {
+                editor.commands.clearContent(true);
+              } finally {
+                isRestoringRef.current = false;
+              }
+              historyIndexRef.current = -1;
+              hydratedHistoryDocumentRef.current = null;
+              draftRef.current = null;
+              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
+            };
+            if (makeResult.kind === 'started') clearSubmittedDraft();
             if (makeResult.kind === 'preflight') {
               const {
                 agentKind,
@@ -5520,6 +5531,11 @@ export function ChatInput({
                 planModeEnabled,
               } = makeResult.createOptions ?? {};
               setMakePreflight({
+                onOpenChange: (open, result) => {
+                  if (open) return;
+                  if (result === 'created') clearSubmittedDraft();
+                  setMakePreflight(null);
+                },
                 request: makeResult.request,
                 sessionId: sourceSessionId,
                 createOptions: {
@@ -6128,6 +6144,7 @@ export function ChatInput({
       disabled,
       sendBlocked,
       sessionModelLoading,
+      makePreflight,
       bindReviewAction,
       waitForFolders,
       folderTransfers.hasPending,
@@ -9173,10 +9190,7 @@ export function ChatInput({
           ? { key: pluginCompletionKey, trigger: trigger.kind === 'at' ? '@' : '/', query: trigger.query, from: trigger.from } satisfies PluginUiCompletionRequest
           : null} />}
       {makePreflight && makePreflight.sessionId === sessionId && (
-        <CindyMakePreflightDialog
-          {...makePreflight}
-          onOpenChange={(open) => !open && setMakePreflight(null)}
-        />
+        <CindyMakePreflightDialog {...makePreflight} />
       )}
       {planModeEntry && planModeEnabled && (
         <div className="-mb-2 w-full">
