@@ -508,9 +508,9 @@ function protectReplyUrls(line: string, keep: (text: string) => string): string 
       const after = String.fromCodePoint(line.codePointAt(textStart)!);
       const underscore = run[0] === '_';
       const joinsUrls = start > 0 && textStart === index && cjk.test(line.slice(start, at));
-      const boundary = underscore
-        ? joinsUrls || !/[\p{L}\p{N}]\p{M}*$/u.test(prefix)
-        : isMarkdownWrapOpenBoundary(before);
+      const boundary = run === '~~'
+        ? isMarkdownWrapOpenBoundary(before)
+        : joinsUrls || !/[\p{L}\p{N}]\p{M}*$/u.test(prefix);
       const canOpen = boundary
         ? /\S/.test(after)
         : run[0] === '*' && !/[\s\p{P}\p{S}]/u.test(after);
@@ -548,8 +548,10 @@ function protectReplyUrls(line: string, keep: (text: string) => string): string 
       }
     }
     const suffixStart = end;
-    for (const marker of open.keys()) {
-      while (token.endsWith(marker, end) && close(marker)) end -= marker.length;
+    while (open.size) {
+      if (close(token.slice(end - 2, end))) end -= 2;
+      else if (close(token.charAt(end - 1))) end--;
+      else break;
     }
     output.push(keep(token.slice(0, end)));
     textStart = index + suffixStart;

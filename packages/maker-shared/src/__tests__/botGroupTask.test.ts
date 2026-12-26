@@ -431,6 +431,49 @@ describe('live group task card (revision 2)', () => {
   });
 
   it.each([
+    'café*.log at https://a.test/*',
+    'cafe\u0301**/logs at https://a.test/**',
+    '文件*.ts 见 https://a.test/*后续',
+    'пакет*.txt at https://a.test/a__b*!',
+    'v٣*? at https://a.test/*',
+    '𐐀*.js at https://a.test/*',
+    '𝟙**/src at https://a.test/**',
+    'β***.log at https://a.test/***',
+    '項目２*（注） https://a.test/x*',
+    'α**🙂 at https://a.test/**',
+  ])('keeps wildcard stars after Unicode letters and numbers (case %#)', (reply) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(reply);
+  });
+
+  it.each([
+    ['café*PR https://a.test/42*', 'caféPR https://a.test/42'],
+    ['cafe\u0301**中文 https://a.test/x**', 'cafe\u0301中文 https://a.test/x'],
+    ['𝟙***https://a.test/x***!', '𝟙https://a.test/x!'],
+    ['[café*.log](files) at https://a.test/*', 'café*.log at https://a.test/*'],
+    ['café*.log at **https://a.test/***', 'café*.log at https://a.test/*'],
+    ['文件*.ts 见 *链接 https://a.test/**', '文件*.ts 见 链接 https://a.test/*'],
+  ])('distinguishes a wildcard from a later URL wrapper (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
+    ['**_See [**https://a.test/x**](r)_**', 'See https://a.test/x'],
+    ['**_See [**https://a.test/x***](r)_**!', 'See https://a.test/x*!'],
+    ['**_See [**https://a.test/x__**](r)_**.', 'See https://a.test/x__.'],
+    ['**_See [**https://a.test/x**](r)_**[ok](d)', 'See https://a.test/xok'],
+    ['**_See [**https://a.test/x**](r)_**后续', 'See https://a.test/x后续'],
+    ['*__See [*https://a.test/x*](r)__*', 'See https://a.test/x'],
+    ['_**Read [_https://a.test/x_](r)**_', 'Read https://a.test/x'],
+    ['__*Read [__https://a.test/x__](r)*__', 'Read https://a.test/x'],
+    ['~~**_See [**https://a.test/x**](r)_**~~', 'See https://a.test/x'],
+    ['**A _B **C https://a.test/x**_**!', 'A B C https://a.test/x!'],
+    ['**_See [**https://a.test/x**](r)_** and https://b.test/y**', 'See https://a.test/x and https://b.test/y**'],
+    ['**_See [**https://a.test/?q=*draft***](r)_**!', 'See https://a.test/?q=*draft*!'],
+  ])('removes each active layer of emphasis around a URL (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
     'araç_v2 at https://a.test/build_',
     'café__v2 at https://a.test/build__',
     'cafe\u0301_v2 at https://a.test/build_',
