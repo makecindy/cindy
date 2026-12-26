@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { createMediaPublicationLock } from './mediaPublicationLock.js';
 import { openMaintenanceDirectory } from '../utils/maintenanceDirectory.js';
@@ -34,6 +35,13 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     '.gif': 'image/gif',
     '.webp': 'image/webp',
   };
+  const IMAGE_MIMES = new Set(Object.values(IMAGE_MIME_BY_EXT));
+
+  async function recordedImageMime(buffer: Uint8Array, requestedMime: string, database: LedgerDb): Promise<string> {
+    if (!IMAGE_MIMES.has(requestedMime)) return requestedMime;
+    const recorded = await ledger.getBlobInfo(createHash('sha256').update(buffer).digest('hex'), database);
+    return recorded && IMAGE_MIMES.has(recorded.mimeType) ? recorded.mimeType : requestedMime;
+  }
 
   function captureWrite(db: LedgerDb | undefined, check?: () => void) {
     const snapshot = getCurrentDbClientSnapshot();
@@ -53,7 +61,9 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
     const profile = realpathSync.native(path.resolve(blobStore.getBlobsRoot(), '../..'));
     return createMediaPublicationLock(() => profile).withRootLock(async () => {
       assertCurrent();
-      const written = await blobStore.writeBlob({ buffer: params.buffer, mimeType: params.mimeType, assertStillValid: assertCurrent });
+      const storedMime = await recordedImageMime(params.buffer, params.mimeType, database);
+      assertCurrent();
+      const written = await blobStore.writeBlob({ buffer: params.buffer, mimeType: storedMime, assertStillValid: assertCurrent });
       assertCurrent();
       const { hash, ext, mimeType, bytes } = written;
       await ledger.recordBlob({ hash, ext, mimeType, bytes, isCache: false }, database);
