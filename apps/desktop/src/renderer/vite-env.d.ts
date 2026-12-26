@@ -5044,6 +5044,7 @@ interface ElectronAPI {
     unsubscribe: (deviceId: string, topics: string[]) => Promise<{ ok: true }>;
     /** 被控端:一键断开当前所有控制链路 */
     disconnectAll: () => Promise<{ ok: true }>;
+    disconnectController: (deviceId: string) => Promise<{ ok: true }>;
     /** 被控端:撤销某控制端的访问权限(逐设备黑名单) */
     revoke: (deviceId: string) => Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }>;
     /** 被控端:恢复某控制端的访问权限 */
