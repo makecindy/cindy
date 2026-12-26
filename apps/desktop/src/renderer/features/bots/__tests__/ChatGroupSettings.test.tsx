@@ -1141,6 +1141,35 @@ it('shows the tools disclosure before granting access from chat', async () => {
   expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: key('toolsHint') }));
 });
 
+it.each([
+  ['readOnly', 'read-only-project'],
+  ['auto', 'auto'],
+  ['sameAsOwner', 'same-as-owner'],
+] as const)('shows the guest messaging limit in %s controls and any confirmation', async (choice, permission) => {
+  renderAt(group(true), 'companion:bot');
+  const prefix = key('botControls.guestPerm');
+  const radio = await screen.findByRole('radio', { name: new RegExp(`${prefix}.${choice}Title`) });
+  expect(radio.textContent).toContain(`${prefix}.${choice}Hint:Partner`);
+  if (permission !== 'read-only-project') {
+    await waitFor(() => expect((radio as HTMLButtonElement).disabled).toBe(false));
+    mocks.confirm.mockResolvedValueOnce(false);
+    await act(async () => { fireEvent.click(radio); });
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: `${key(`botControls.permissionConfirm.${permission}.description`)}:Partner`,
+    }));
+  }
+  for (const [locale, restriction] of [
+    [zh, '其他成员提问时，伙伴不能向其他任务发消息'],
+    [en, 'When other members ask, the buddy cannot send messages to other sessions'],
+  ] as const) {
+    const controls = locale.bots.groupChat.server.settings.botControls;
+    expect(controls.guestPerm[`${choice}Hint` as const]).toContain(restriction);
+    if (permission !== 'read-only-project') {
+      expect(controls.permissionConfirm[permission].description).toContain(restriction);
+    }
+  }
+});
+
 it.each(['toolsHint', 'accessToolsHint', 'ownedMemberAccessToolsHint', 'memberAccessToolsHint'] as const)(
   'explains the guest task messaging restriction in %s',
   hint => {
