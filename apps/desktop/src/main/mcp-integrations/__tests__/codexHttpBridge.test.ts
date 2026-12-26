@@ -3056,24 +3056,27 @@ describe('codexHttpBridge', () => {
   });
 
   it('evicts the least-recently-active owned transports across owners above the global cap and reconnects with the same context', async () => {
+    const logger = noopLogger();
+    const info = vi.spyOn(logger, 'info');
+    const warn = vi.spyOn(logger, 'warn');
     bridge = await startCodexHttpBridge({
-      serverFactories: { cindy_orca: createTestServer },
+      serverFactories: { cindy_orca: createTestServer, cindy_test: createTestServer },
       maxTotalOwnedTransports: 3,
       maxTransportsPerOwner: 4,
       ownedTransportHandshakeGraceMs: 0,
       sweepIntervalMs: 60_000,
       memoryPressure: () => false,
-      logger: noopLogger(),
+      logger,
     });
     const openOwner = async (owner: string, at: number) => {
       const sessionId = `session-${owner}`;
-      const instanceId = `instance-${owner}`;
+      const instanceId = `${owner}-instance`;
       const token = `token-${owner}`;
       bridge!.registerSessionCtx(sessionId, {
         agentKind: 'pi', sessionId, sessionInstanceId: instanceId, workingDir: '/repo', vendorOptions: {},
       });
       bridge!.registerSessionToken(sessionId, token);
-      const url = withMcpRouteIdentity(bridge!.url('cindy_orca'), { sessionId, sessionInstanceId: instanceId });
+      const url = withMcpRouteIdentity(bridge!.url(owner === 'd' ? 'cindy_test' : 'cindy_orca'), { sessionId, sessionInstanceId: instanceId });
       const headers = {
         accept: 'application/json, text/event-stream',
         'content-type': 'application/json',
@@ -3121,10 +3124,20 @@ describe('codexHttpBridge', () => {
       clock.mockReturnValue(openedAt + 4_000);
       expect((await a.call(a.sid)).body).toMatchObject({ result: { content: [{ text: 'session-a' }] } });
 
+      expect(info.mock.calls.filter(([msg]) => msg === 'evicted owned MCP transport')).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
       clock.mockReturnValue(openedAt + 5_000);
       const d = await openOwner('d', openedAt + 5_000);
       expect(bridge.mcpSessionCount()).toBe(3);
-      expect((await b.call(b.sid)).status).toBe(404);
+      const fields = { serverName: 'cindy_orca', session: 'session-', instance: 'b-instan' };
+      expect(info.mock.calls.filter(([msg]) => msg === 'evicted owned MCP transport')).toStrictEqual([
+        ['evicted owned MCP transport', { ...fields, reason: 'global_cap', transportCount: 2, ts: openedAt + 5_000 }],
+      ]);
+      clock.mockReturnValue(openedAt + 5_000 + 1);
+      expect(await b.call(b.sid)).toEqual({ status: 404, body: 'Unknown session' });
+      expect(warn.mock.calls).toStrictEqual([
+        ['unknown MCP session', { ...fields, method: 'POST', transportCount: 3, ts: openedAt + 5_000 + 1 }],
+      ]);
       expect((await c.call(c.sid)).status).toBe(200);
       expect((await d.call(d.sid)).status).toBe(200);
 
@@ -3283,6 +3296,9 @@ describe('codexHttpBridge', () => {
 
   it('evicts the oldest idle owned transports under memory pressure, keeps the newest per owner, and leaves normal mode to the cap only', async () => {
     let pressure = false;
+    const logger = noopLogger();
+    const info = vi.spyOn(logger, 'info');
+    const warn = vi.spyOn(logger, 'warn');
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_orca: createTestServer },
       maxTotalOwnedTransports: 10,
@@ -3291,7 +3307,7 @@ describe('codexHttpBridge', () => {
       ownedTransportHandshakeGraceMs: 0,
       sweepIntervalMs: 20,
       memoryPressure: () => pressure,
-      logger: noopLogger(),
+      logger,
     });
     const owners = new Map<string, {
       url: string;
@@ -3302,7 +3318,7 @@ describe('codexHttpBridge', () => {
       let registered = owners.get(owner);
       if (!registered) {
         const sessionId = `pressure-${owner}`;
-        const instanceId = `pressure-instance-${owner}`;
+        const instanceId = `${owner}-pressure-instance`;
         const token = `pressure-token-${owner}`;
         bridge!.registerSessionCtx(sessionId, {
           agentKind: 'pi', sessionId, sessionInstanceId: instanceId, workingDir: '/repo', vendorOptions: {},
@@ -3350,11 +3366,21 @@ describe('codexHttpBridge', () => {
       // real-wait: confirm a periodic sweep leaves idle owned transports alone when memory pressure is off
       await new Promise((resolve) => setTimeout(resolve, 70));
       expect(bridge.mcpSessionCount()).toBe(3);
+      expect(info.mock.calls.filter(([msg]) => msg === 'evicted owned MCP transport')).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
       pressure = true;
       await vi.waitFor(() => expect(bridge!.mcpSessionCount()).toBe(2), { timeout: 2_000 });
+      const fields = { serverName: 'cindy_orca', session: 'pressure', instance: 'a-pressu' };
+      expect(info.mock.calls.filter(([msg]) => msg === 'evicted owned MCP transport')).toStrictEqual([
+        ['evicted owned MCP transport', { ...fields, reason: 'heap_pressure', transportCount: 2, ts: openedAt + 10_000 }],
+      ]);
+      clock.mockReturnValue(openedAt + 10_000 + 1);
       const evicted = await call(a1);
       expect(evicted.status).toBe(404);
-      await evicted.text();
+      expect(await evicted.text()).toBe('Unknown session');
+      expect(warn.mock.calls).toStrictEqual([
+        ['unknown MCP session', { ...fields, method: 'POST', transportCount: 2, ts: openedAt + 10_000 + 1 }],
+      ]);
       const keptA = await call(a2);
       expect(keptA.status).toBe(200);
       expect(await readRpcResponse(keptA)).toMatchObject({

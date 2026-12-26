@@ -84,6 +84,7 @@ interface DispatchOpts {
   serverName: string;
   serverNames: readonly string[];
   log: Logger;
+  getTransportCount: () => number;
   threadContextStore: ReturnType<typeof createCodexMcpThreadContextStore>;
   toolCancellation: AppToolCancellation;
   discoveryContexts: ReadonlyMap<string, LiziMcpSessionContext>;
@@ -345,15 +346,16 @@ async function startCodexHttpBridge(
     reserve = 0,
   ): boolean => {
     const entries: Array<{
+      serverName: string;
       transports: Map<string, SessionTransport>;
       sessionId: string;
       entry: SessionTransport;
       ownerKey: string;
     }> = [];
-    for (const transports of transportsByServer.values()) {
+    for (const [serverName, transports] of transportsByServer) {
       for (const [sessionId, entry] of transports) {
         const ownerKey = transportOwnerKey(entry);
-        if (ownerKey) entries.push({ transports, sessionId, entry, ownerKey });
+        if (ownerKey) entries.push({ serverName, transports, sessionId, entry, ownerKey });
       }
     }
     if (entries.length === 0) return true;
@@ -362,18 +364,25 @@ async function startCodexHttpBridge(
     for (const item of entries) newestByOwner.set(item.ownerKey, item.sessionId);
     let overflow = Math.max(0, entries.length - (maxTotalOwnedTransports - reserve));
     if (overflow <= 0 && !pressure) return true;
-    for (const { transports, sessionId, entry, ownerKey } of entries) {
+    for (const { serverName, transports, sessionId, entry, ownerKey } of entries) {
       if (entry.activeRequests > 0 || sessionId === protectedSessionId) continue;
       if (ownedTransportHandshakeGraceMs > 0 && now - entry.initializedAt < ownedTransportHandshakeGraceMs) continue;
+      const reason = overflow > 0 ? 'global_cap' : 'heap_pressure';
       if (overflow > 0) {
-        closeTransport(transports, sessionId);
         overflow -= 1;
-        continue;
+      } else {
+        if (!pressure) continue;
+        if (newestByOwner.get(ownerKey) === sessionId) continue;
+        if (now - entry.lastActivityAt < ownedTransportIdleTimeoutMs) continue;
       }
-      if (!pressure) continue;
-      if (newestByOwner.get(ownerKey) === sessionId) continue;
-      if (now - entry.lastActivityAt < ownedTransportIdleTimeoutMs) continue;
       closeTransport(transports, sessionId);
+      log.info('evicted owned MCP transport', {
+        serverName, reason,
+        session: prefixId(entry.ownerSessionId),
+        instance: prefixId(entry.ownerSessionInstanceId),
+        transportCount: countTransports(transportsByServer),
+        ts: now,
+      });
     }
     return overflow <= 0;
   };
@@ -646,6 +655,7 @@ async function startCodexHttpBridge(
           serverName,
           serverNames,
           log,
+          getTransportCount: () => countTransports(transportsByServer),
           threadContextStore,
           toolCancellation,
           discoveryContexts,
@@ -1062,6 +1072,13 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     if (!existing) {
       res.statusCode = 404;
       res.end('Unknown session');
+      log.warn('unknown MCP session', {
+        serverName, method: req.method,
+        session: prefixId(ownerSessionId),
+        instance: prefixId(ownerSessionInstanceId),
+        transportCount: opts.getTransportCount(),
+        ts: Date.now(),
+      });
       return;
     }
     existing.lastActivityAt = Date.now();
