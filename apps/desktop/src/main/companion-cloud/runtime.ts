@@ -52,7 +52,7 @@ import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
 import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreValue, readCompanionRowsWithVersions, readPreference, type CompanionCloudKeyVersion, type CompanionRow, type CompanionStoreTransfer } from './store.js';
-import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SESSION_CLEAR_KEY, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, parseCompanionSessionClear, type CompanionPreferenceValue } from './uploader.js';
+import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SESSION_CLEAR_KEY, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, parseCompanionSessionClear, valueHash, type CompanionPreferenceValue } from './uploader.js';
 
 export interface CompanionCloudHost {
   retireLocalCopy?: (botId: string, current: () => boolean) => Promise<void>;
@@ -258,6 +258,7 @@ const PROFILE_CACHE_MS = 5 * 60_000;
 export const COMPANION_BUSY_WAIT_MS = 4 * 60_000;
 const COMPANION_STOP_SETTLE_MS = 30_000;
 const BUSY_POLL_MS = 2_000;
+const HAND_OVER_FLUSHES = 3;
 
 export function hasProfileSnapshot(rows: unknown): boolean {
   const row = (Array.isArray(rows) ? rows : []).find((candidate: { key?: unknown }) => candidate?.key === COMPANION_PROFILE_KEY) as { value?: unknown } | undefined;
@@ -324,6 +325,7 @@ export function startCompanionCloud(input: {
       }
     })();
   }
+  const lastReadValues = new Map<string, string>();
   const uploader = createCompanionUploader({ api: input.api, state, log: input.log, store,
     ...(input.cloudSync?.settling ? { settle: waitCloudSyncSettled } : {}),
     canUpload: (botId, actorId) => {
@@ -333,6 +335,7 @@ export function startCompanionCloud(input: {
     },
     readValues: async (botId, actorId, assertCurrent) => {
       const localValues = await input.host.readValues(botId);
+      lastReadValues.set(botId, valueHash(localValues));
       const waiting = waitCloudSyncSettled();
       if (waiting) await waiting;
       assertCurrent();
@@ -1209,7 +1212,27 @@ export function startCompanionCloud(input: {
     return (await probe(deviceId).catch(() => false)) ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : 0;
   }
 
+  async function savedSinceFlush(actor: CompanionRuntimeActor): Promise<boolean> {
+    try {
+      return await mirror.hasUnsent(actor.externalId, actor.id)
+        || valueHash(await input.host.readValues(actor.externalId)) !== lastReadValues.get(actor.externalId);
+    } catch (error) {
+      if (errorCode(error) === 'COMPANION_STILL_CHANGING') return true;
+      throw error;
+    }
+  }
+
   async function handOver(actor: CompanionRuntimeActor, targetDeviceId: string, targetVersion: number): Promise<CompanionCloudActionResult> {
+    for (let attempt = 0; attempt < HAND_OVER_FLUSHES; attempt += 1) {
+      const result = await flushAndMoveHome(actor, targetDeviceId, targetVersion);
+      if (result !== 'changed') return result;
+    }
+    return { ok: false, code: 'BUSY' };
+  }
+
+  async function flushAndMoveHome(
+    actor: CompanionRuntimeActor, targetDeviceId: string, targetVersion: number,
+  ): Promise<CompanionCloudActionResult | 'changed'> {
     const host = input.host.materializer;
     const turnActive = async () => !!(await input.host.isBotBusy?.(actor.externalId));
     if (await turnActive()) return { ok: false, code: 'BUSY' };
@@ -1241,6 +1264,8 @@ export function startCompanionCloud(input: {
     try {
       if (await input.host.canonicalSession(actor.externalId) !== sessionId ||
         (sessionId && (!host?.sessionClearedAt || await host.sessionClearedAt(sessionId) !== clearedAt))) return { ok: false, code: 'BUSY' };
+      if (await savedSinceFlush(actor)) return 'changed';
+      if (await turnActive()) return { ok: false, code: 'BUSY' };
       fence.assertCurrent();
       await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {

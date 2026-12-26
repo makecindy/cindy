@@ -416,6 +416,54 @@ describe('companion conversation mirror', () => {
     expect(t.state.bot('bot')?.mirror?.id).toBe(last);
   });
 
+  it('reports unsent rows only while a full pass would still upload or wait for something', async () => {
+    const pendingMeta = JSON.stringify({ samplingAttemptPending: true });
+    const t = setup([user('first'), reply('answer')]);
+    const full = () => t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    const unsent = () => t.mirror.hasUnsent('bot', 'actor');
+    expect(await unsent()).toBe(true);
+    await full();
+    expect(await unsent()).toBe(false);
+
+    const cursor = t.state.bot('bot')!.mirror!;
+    const late = reply('late', { agentMeta: pendingMeta, createdAt: cursor.createdAt - 1 });
+    t.rows.splice(1, 0, late);
+    expect(await unsent()).toBe(false);
+    late.agentMeta = null;
+    expect(await unsent()).toBe(true);
+    await full();
+    expect(await unsent()).toBe(false);
+
+    t.rows.push(row('tool_use', { name: 'Bash' }), reply('old', { clientId: 'cloud-history:abc' }));
+    expect(await unsent()).toBe(false);
+    const running = reply('still writing', { agentMeta: pendingMeta });
+    t.rows.push(running);
+    expect(await unsent()).toBe(true);
+    await expect(full()).rejects.toThrow('COMPANION_STILL_CHANGING');
+    running.agentMeta = null;
+    await full();
+    expect(await unsent()).toBe(false);
+  });
+
+  it('settles within one more pass when new rows barely overflow the recent list, and still reports a late row', async () => {
+    const rows = [user('first')];
+    const t = setup(rows);
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    rows.push(...Array.from({ length: 401 }, (_, i) => user(`u${i}`)));
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    expect(await t.mirror.hasUnsent('bot', 'actor')).toBe(false);
+    rows.splice(2, 0, user('late', { createdAt: rows[1]!.createdAt }));
+    expect(await t.mirror.hasUnsent('bot', 'actor')).toBe(true);
+  });
+
+  it('settles after one more pass when a large first upload has pushed the newest rows out of the recent list', async () => {
+    const t = setup(Array.from({ length: 1_500 }, (_, i) => user(`u${i}`)));
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    expect(await t.mirror.hasUnsent('bot', 'actor')).toBe(false);
+  });
+
   it('splits a long reply into parts with stable source ids', async () => {
     const long = reply('y'.repeat(31_000));
     const t = setup([long]);

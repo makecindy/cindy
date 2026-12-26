@@ -246,6 +246,18 @@ export function createCompanionMirror(deps: {
     return typeof pending?.runtimeId === 'string' && pending.runtimeId === row.samplingRuntimeId;
   };
 
+  const uploadable = (row: CompanionMirrorRow, since: number | undefined, clearedAt: number | null) =>
+    !isRestoredCloudCopy(row) && !!mirrorMessageText(row) && (since === undefined || row.createdAt >= since)
+      && (clearedAt === null || row.createdAt > clearedAt);
+
+  function keepRecent(botId: string, actorId: string, sessionId: string, keep: Set<string>): void {
+    deps.state.update(botId, actorId, entry => {
+      if (entry.mirror?.sessionId !== sessionId || !entry.mirror.recent) return;
+      const ids = entry.mirror.recent;
+      entry.mirror = { ...entry.mirror, recent: [...ids.filter(id => !keep.has(id)), ...ids.filter(id => keep.has(id))] };
+    });
+  }
+
   async function importRows(botId: string, actorId: string, roomId: string, sessionId: string, rows: CompanionMirrorRow[], advance = true,
     guard: MirrorGuard = unguarded) {
     await guard();
@@ -257,8 +269,7 @@ export function createCompanionMirror(deps: {
     const clearedAt = deps.sessionClearedAt ? await deps.sessionClearedAt(sessionId) : null;
     await guard();
     for (const [index, row] of rows.entries()) {
-      if (recent.has(row.id) || isRestoredCloudCopy(row) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)
-        || (clearedAt !== null && row.createdAt <= clearedAt)) continue;
+      if (recent.has(row.id) || !uploadable(row, since, clearedAt)) continue;
       const sourceId = `cindy:${sessionId}:${row.id}`;
       const authorId = row.role === 'user' ? deps.humanActorId() : actorId;
       const media: Array<{ type: string; mediaId?: string; caption?: string }> = [];
@@ -380,9 +391,13 @@ export function createCompanionMirror(deps: {
     }
     const recent = new Set(cursor.recent ?? []);
     const behind = (row: CompanionMirrorRow) => row.createdAt < cursor.createdAt || (row.createdAt === cursor.createdAt && row.id <= cursor.id);
-    const missed = (await deps.rowsAfter(sessionId, { createdAt: cursor.createdAt - RESCAN_WINDOW_MS, id: '' }, RESCAN_LIMIT))
-      .filter(row => behind(row) && !recent.has(row.id) && mirrorMessageText(row));
-    if (missed.length) await importRows(botId, actorId, roomId, sessionId, missed, false, guard);
+    const late = (await deps.rowsAfter(sessionId, { createdAt: cursor.createdAt - RESCAN_WINDOW_MS, id: '' }, RESCAN_LIMIT))
+      .filter(row => behind(row) && mirrorMessageText(row));
+    const missed = late.filter(row => !recent.has(row.id));
+    if (missed.length) {
+      keepRecent(botId, actorId, sessionId, new Set(late.map(row => row.id)));
+      await importRows(botId, actorId, roomId, sessionId, missed, false, guard);
+    }
     let after: CompanionMirrorCursor = { createdAt: cursor.createdAt, id: cursor.id };
     for (let page = 0; drain || page < MAX_PAGES; page += 1) {
       const rows = await deps.rowsAfter(sessionId, after, PAGE);
@@ -425,5 +440,26 @@ export function createCompanionMirror(deps: {
     }
   }
 
-  return { ensureRoom, syncBot };
+  async function hasUnsent(botId: string, actorId: string): Promise<boolean> {
+    const sessionId = await deps.canonicalSession(botId);
+    if (!sessionId) return false;
+    const known = deps.state.bot(botId);
+    const mirrored = known?.actorId === actorId && known.mirror?.sessionId === sessionId ? known.mirror : undefined;
+    const cursor: CompanionMirrorCursor = mirrored ?? { createdAt: 0, id: '' };
+    const recent = new Set(mirrored?.recent);
+    const since = deps.syncSince?.(botId);
+    const clearedAt = deps.sessionClearedAt ? await deps.sessionClearedAt(sessionId) : null;
+    const unsent = (row: CompanionMirrorRow) => !recent.has(row.id) && uploadable(row, since, clearedAt);
+    const late = await deps.rowsAfter(sessionId, { createdAt: cursor.createdAt - RESCAN_WINDOW_MS, id: '' }, RESCAN_LIMIT);
+    if (late.some(unsent)) return true;
+    let after = cursor;
+    for (;;) {
+      const rows = await deps.rowsAfter(sessionId, after, PAGE);
+      if (rows.some(row => blocksCursor(row) || unsent(row))) return true;
+      if (rows.length < PAGE) return false;
+      after = rows[rows.length - 1]!;
+    }
+  }
+
+  return { ensureRoom, syncBot, hasUnsent };
 }

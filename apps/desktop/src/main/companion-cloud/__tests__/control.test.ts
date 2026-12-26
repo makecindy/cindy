@@ -1304,6 +1304,93 @@ describe('transfer', () => {
     expect(late).toBeLessThan(patch);
   });
 
+  describe('when something new is saved after the upload read it', () => {
+    const turn = (n: number) => [
+      { id: `ask-${n}`, clientId: `c-ask-${n}`, role: 'user', content: `question ${n}`, agentMeta: null, createdAt: 1_000 + n * 10 },
+      { id: `reply-${n}`, clientId: `c-reply-${n}`, role: 'assistant', content: `answer ${n}`, agentMeta: null, createdAt: 1_001 + n * 10 },
+    ];
+    const conversation = () => {
+      const rows = turn(0);
+      return {
+        rows,
+        rowsAfter: async (_sessionId: string, cursor: { createdAt: number; id: string }, limit: number) => rows
+          .filter(row => row.createdAt > cursor.createdAt || (row.createdAt === cursor.createdAt && row.id > cursor.id)).slice(0, limit),
+        latestRows: async (_sessionId: string, limit: number) => [...rows].reverse().slice(0, limit),
+      };
+    };
+    const imported = (calls: Array<{ route: string; data: unknown }>) => calls.filter(call => call.route.endsWith('/import'))
+      .flatMap(call => (call.data as { messages: Array<{ sourceId: string }> }).messages.map(message => message.sourceId.split(':').at(-1)));
+
+    it('uploads a short turn that both busy checks missed before moving the home', async () => {
+      const { rows, ...reads } = conversation();
+      let published = 0;
+      const t = setup({ home: 'desk', devices: [device('laptop')], turnActive: () => false, ...reads,
+        syncProfile: async () => { if (++published === 1) rows.push(...turn(1)); } });
+      expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+      const patch = t.calls.findIndex(call => call.method === 'PATCH');
+      expect(patch).toBeGreaterThan(-1);
+      expect(imported(t.calls.slice(0, patch))).toEqual(['ask-0', 'reply-0', 'ask-1', 'reply-1']);
+      expect(t.state.isDemoted('bot_mia')).toBe(true);
+    });
+
+    it('uploads memory saved after the last upload pass before moving the home', async () => {
+      const key = 'companion.memory.v1:late.md';
+      const values: Array<{ key: string; value: unknown }> = [{ key: 'companion.profile.v1', value: MIA }];
+      const uploaded: string[] = [];
+      const t = setup({ home: 'desk', devices: [device('laptop')], values, handler: (route, method, data) => {
+        if (route === '/preferences' && method === 'GET') {
+          if (uploaded.length && values.length === 1) values.push({ key, value: { filename: 'late.md', content: 'saved meanwhile' } });
+          return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }];
+        }
+        if (route === '/preferences') { uploaded.push((data as { key: string }).key); return { revision: 2 }; }
+        if (route === '/conversations') return { id: ROOM };
+        if (method === 'PATCH') { uploaded.push('home'); return {}; }
+        throw new Error(`unexpected ${method} ${route}`);
+      } });
+      t.state.update('bot_mia', 'actor-1', entry => { entry.prefsSeeded = true; });
+      expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: true });
+      expect(uploaded).toEqual(['companion.profile.v1', key, 'home']);
+    });
+
+    it('stays put when a turn starts during the last check', async () => {
+      const { rows, rowsAfter, latestRows } = conversation();
+      let active = false;
+      const t = setup({ home: 'desk', devices: [device('laptop')], turnActive: () => active, latestRows,
+        rowsAfter: async (...args: Parameters<typeof rowsAfter>) => {
+          const clear = tryBeginSessionWrite('session-1', 'clear');
+          if (!clear) active = true;
+          clear?.();
+          return rowsAfter(...args);
+        } });
+      expect(rows).toHaveLength(2);
+      expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'BUSY' });
+      expect(active).toBe(true);
+      expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+    });
+
+    it('stays put as busy after a few uploads when new turns keep arriving, never holding the clear lock meanwhile', async () => {
+      const { rows, ...reads } = conversation();
+      let published = 0;
+      const t = setup({ home: 'desk', devices: [device('laptop')], turnActive: () => false, ...reads,
+        syncProfile: async () => {
+          const clear = tryBeginSessionWrite('session-1', 'clear');
+          expect(clear).toBeTypeOf('function');
+          clear?.();
+          rows.push(...turn(++published));
+        } });
+      expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'BUSY' });
+      expect(published).toBe(3);
+      expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+      expect(t.state.isDemoted('bot_mia')).toBe(false);
+      const clear = tryBeginSessionWrite('session-1', 'clear');
+      expect(clear).toBeTypeOf('function');
+      clear?.();
+      await t.runtime.syncNow();
+      expect(imported(t.calls)).toEqual([0, 1, 2, 3].flatMap(n => [`ask-${n}`, `reply-${n}`]));
+    });
+  });
+
   it('does not move the home while a turn is still running, checked before and after the flush', async () => {
     const busy = setup({ home: 'desk', devices: [device('laptop')], turnActive: () => true });
     expect(await busy.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'BUSY' });
