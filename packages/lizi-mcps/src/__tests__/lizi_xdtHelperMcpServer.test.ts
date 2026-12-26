@@ -737,6 +737,13 @@ describe("cindy_helper MCP server", () => {
       expect(listed.tools).toEqual(expect.arrayContaining([
         expect.objectContaining({ name: 'create_shared_task_invitation' }), expect.objectContaining({ name: 'get_shared_task_state' }),
       ]));
+      const invitation = (listed.tools as Array<{ name: string; description: string }>)
+        .find(tool => tool.name === 'create_shared_task_invitation');
+      expect.soft(invitation?.description).toContain('Guest messages cannot trigger Worker assignments');
+      const product = await call('get_capabilities', { key: 'self-management' });
+      expect.soft(product).toMatchObject({
+        capability: { detail: expect.stringContaining('访客消息不能触发 Worker 派活') },
+      });
       expect(await call('create_shared_task_invitation')).toMatchObject({ ok: true, sessionId: 'current-task', sharedTaskId: 'share', invitationLink });
       expect(sharedTask).toHaveBeenLastCalledWith(context, 'invite');
       expect(await call('get_shared_task_state')).toMatchObject({ ok: true, sharedTaskId: 'share' });

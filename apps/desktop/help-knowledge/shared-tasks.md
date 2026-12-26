@@ -43,5 +43,5 @@ summary: Share a session with other Cindy accounts through an invitation link (S
 
 **Notes:**
 
-- Only invite people you trust: guests can ask the Agent to read and change files in the session's working folder. Some tools require additional approval for guest messages.
+- Only invite people you trust. Guests use the permission mode you selected for the task, including **Full access**. They can ask the Agent to read and change files in the session's working folder. Some tools require additional approval for guest messages.
 - Ending sharing doesn't take back anything guests already saw or downloaded.
