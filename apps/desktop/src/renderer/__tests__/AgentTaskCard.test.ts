@@ -626,6 +626,73 @@ describe('AgentTaskCard', () => {
     },
   );
 
+  it('keeps the ACP subagent name as the history card title when its delayed description was persisted', () => {
+    const { container } = render(
+      withPanelHost(
+        'lead-session',
+        React.createElement(AgentTaskCard, {
+          sessionId: 'worker-session',
+          toolCall: {
+            clientId: 'acp-card',
+            role: 'tool_use',
+            content: '',
+            toolName: 'acp:subagent',
+            toolUseId: 'acp-subagent-1',
+            toolInput: {
+              name: 'Counter',
+              description: 'Count the rows',
+            },
+          },
+          result: 'Verified 42 by the child',
+        }),
+      ),
+    );
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    expect(toggle).not.toBeNull();
+    expect(toggle!.textContent).toContain('Counter');
+    expect(toggle!.textContent).not.toContain('Count the rows');
+    act(() => {
+      toggle!.click();
+    });
+    expect(container.textContent).toContain('Count the rows');
+    expect(container.textContent).toContain('Verified 42 by the child');
+  });
+
+  it.each([
+    ['history', undefined],
+    ['live', {
+      provider: 'acp' as const,
+      taskId: 'acp-subagent-1',
+      parentToolUseId: 'acp-subagent-1',
+      status: 'completed' as const,
+      description: 'Count the rows',
+    }],
+  ])(
+    'falls back to the ACP subagent description when the title is missing on %s',
+    (_mode, update) => {
+      const { container } = render(
+        withPanelHost(
+          'lead-session',
+          React.createElement(AgentTaskCard, {
+            sessionId: 'worker-session',
+            toolCall: {
+              clientId: 'acp-card',
+              role: 'tool_use',
+              content: '',
+              toolName: 'acp:subagent',
+              toolUseId: 'acp-subagent-1',
+              toolInput: { description: 'Count the rows' },
+            },
+            ...(update ? { update } : {}),
+          }),
+        ),
+      );
+      const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+      expect(toggle).not.toBeNull();
+      expect(toggle!.textContent).toContain('Count the rows');
+    },
+  );
+
   const headerButton = (container: HTMLElement) =>
     container.querySelector<HTMLButtonElement>('button[aria-label="chat.agentTask.openInPanel"]');
 

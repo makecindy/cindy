@@ -55,14 +55,13 @@ export const JS_ERROR_NAMES = [
   "Invariant Violation",
   "other",
 ] as const;
-export const JS_ERROR_FRAME_KEYS = [
-  "line1",
-  "column1",
-  "line2",
-  "column2",
-  "line3",
-  "column3",
-] as const;
+export const MAX_JS_ERROR_FRAMES = 16;
+export type JsErrorFrameKey = `line${number}` | `column${number}`;
+export type JsErrorFrames = { [Key in JsErrorFrameKey]?: number };
+export const JS_ERROR_FRAME_KEYS: readonly JsErrorFrameKey[] = Array.from(
+  { length: MAX_JS_ERROR_FRAMES },
+  (_, index): JsErrorFrameKey[] => [`line${index + 1}`, `column${index + 1}`],
+).flat();
 export const JS_ERROR_COMPONENTS = [
   "session-root",
   "session-header",
@@ -74,6 +73,8 @@ export const JS_ERROR_COMPONENTS = [
   "session-share",
   "session-drawer",
   "session-overlay",
+  "group-latest",
+  "group-reading",
 ] as const;
 export type JsErrorComponent = (typeof JS_ERROR_COMPONENTS)[number];
 export const JS_ERROR_REASONS = [

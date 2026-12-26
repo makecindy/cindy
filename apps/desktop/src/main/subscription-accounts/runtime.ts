@@ -2963,7 +2963,7 @@ const ACCOUNT_SWITCH_PROBE_BUDGET_MS = 2_000;
 
 export async function readSubscriptionSessionAccount(
   provider: SubscriptionProvider,
-  keys: { sessionId?: string; nativeSessionId?: string; model?: string; legacyProviderId?: string; routeProviderId?: string },
+  keys: { sessionId?: string; nativeSessionId?: string; model?: string; legacyProviderId?: string; routeProviderId?: string; bindingOnly?: true },
   options: { remote?: boolean; ownComputer?: boolean } = {},
 ): Promise<SubscriptionSessionAccountView> {
   const switchDeadline = performance.now() + ACCOUNT_SWITCH_PROBE_BUDGET_MS;
@@ -3024,7 +3024,8 @@ export async function readSubscriptionSessionAccount(
   ]
     .filter(Boolean)
     .map((key) => readAccountBinding(key, provider))
-    .find(Boolean) ?? (legacyAccountId ? { accountId: legacyAccountId } : undefined)
+    .find(Boolean) ?? (keys.bindingOnly ? undefined : inferredBinding());
+  const inferredBinding = () => (legacyAccountId ? { accountId: legacyAccountId } : undefined)
     ?? ((requestedRef.providerId !== provider || keys.nativeSessionId) && pinnedOwnAccount(requestedRef)
       ? { accountId: pinnedOwnAccount(requestedRef)! } : undefined);
   const binding = resolveBinding();
@@ -3036,13 +3037,14 @@ export async function readSubscriptionSessionAccount(
     return { providerId: provider, state: 'unavailable', ...routeEcho,
       ...(await canReplace(binding.accountId, requestedRoute) ? { replacementProviderId: requestedRoute } : {}) };
   const members = providerAccounts(provider, pool.accounts, requestedRoute);
-  const onlyDefault =
-    !pool.disconnected && members.length === 1 && members[0].id === 'default' && !members[0].paused;
+  const isLoneDefault = (accounts: SubscriptionAccountConfig[]) =>
+    !pool.disconnected && accounts.length === 1 && accounts[0].id === 'default' && !accounts[0].paused;
+  const onlyDefault = isLoneDefault(members) || (!!keys.bindingOnly && isLoneDefault(pool.accounts));
   if (!binding)
     return {
       providerId: provider,
       ...routeEcho,
-      state: onlyDefault || keys.nativeSessionId ? 'legacy' : 'unassigned',
+      state: onlyDefault || (keys.nativeSessionId && !keys.bindingOnly) ? 'legacy' : 'unassigned',
     };
   const api = provider === 'openai' ? apiKeyPoolMember(binding.accountId) : undefined;
   if (api) {

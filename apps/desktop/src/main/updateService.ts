@@ -1218,6 +1218,15 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   }
 
   const manifest = manifestOverride ?? await fetchAppUpdateManifest();
+  if (
+    wasReady && (
+      currentStatus !== 'ready' || readyVersion !== previousReadyVersion
+      || readyFilePath !== previousReadyFilePath || readyChannelEpoch !== previousReadyChannelEpoch
+    )
+  ) {
+    log.info('staged patch changed while checking for updates — abandoning stale check result');
+    return 'idle';
+  }
   if (!manifest) {
     log.info('Manifest fetch failed');
     if (!wasReady) currentStatus = 'idle';
@@ -1471,12 +1480,14 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 }
 
 function keepsInterruptedMacRecord(reason: string): boolean {
-  if (process.platform !== 'darwin' || reason !== 'subagent_reclaim_unconfirmed' || inFlightCheck || !readyFilePath
-    || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+  if (process.platform !== 'darwin' || reason !== 'subagent_reclaim_unconfirmed'
+    || !readyFilePath || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+  const superseding = currentStatus === 'superseding';
+  if (inFlightCheck !== null && currentStatus !== 'ready' && !superseding) return false;
   const patchInfo = readInterruptedMacPatch();
   return patchInfo?.version === readyVersion
     && patchInfo?.fileName === path.basename(readyFilePath)
-    && setAsideMacArchive(readyFilePath);
+    && (superseding || setAsideMacArchive(readyFilePath));
 }
 
 function handleApplyFailure(reason: string): void {
