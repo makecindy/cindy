@@ -174,7 +174,6 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       const time = Date.parse(row.createdAt);
       const beforeWork = rows.findIndex((item, index) => {
         if (index >= current) return false;
-        // 收起后缓存的详情行可能已经替代占位行，两者都关联到同一工作段。
         const summary = references.get(item.clientId);
         return summary && !snapshot.expanded.has(summary.key) && time < summary.endedAtMs;
       });
