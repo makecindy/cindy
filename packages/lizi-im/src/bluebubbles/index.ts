@@ -749,7 +749,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
         this.retryAt.delete(guid);
         if (this.recovering) { this.deferredEvents.set(guid, event); return; }
         if (this.cancelledEvents.has(event)) continue;
-        const pending = this.pendingReplies.get(event.chatId);
+        const pending = event.imessageReaction ? undefined : this.pendingReplies.get(event.chatId);
         const command = event.text.trim().toLowerCase();
         const stop = event.attachments.length === 0 && event.unsupported.length === 0
           && ['/stop', '!stop', '！stop'].includes(command);

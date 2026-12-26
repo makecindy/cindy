@@ -1724,6 +1724,21 @@ describe('BlueBubbles local ingress', () => {
     expect(f.state().inbox['new-yes'].state).toBe('accepted');
   });
 
+  it.each([2001, 'like'])('keeps tapback %s in context while waiting for a text answer', async associatedMessageType => {
+    const f = await fixture();
+    const answer = f.im.requestTextReply(f.chat.guid, 'Which one?', text => text.trim() || null);
+    await vi.waitFor(() => expect(f.api.sendText).toHaveBeenCalled());
+    f.advance(100);
+    f.message('tapback', { associatedMessageType, associatedMessageGuid: 'outbound', text: 'Liked "Which one?"' });
+    await f.webhook('tapback');
+    await f.im.reconcile();
+    f.message('answer', { text: 'the blue one' });
+    await f.webhook('answer');
+    await f.im.reconcile();
+    await expect(answer).resolves.toBe('the blue one');
+    expect(f.received.map(event => event.messageId)).toEqual(['tapback']);
+  });
+
   it.each(['/stop', '!stop'])('passes owner %s to the handler and cancels its waiting question', async text => {
     const f = await fixture();
     const parse = vi.fn((value: string) => value.trim() || null);
