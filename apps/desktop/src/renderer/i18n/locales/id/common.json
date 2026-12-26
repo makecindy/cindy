@@ -2316,6 +2316,9 @@
     }
   },
   "settings": {
+    "newBotDefaults": {
+      "title": "Izin default untuk rekan baru"
+    },
     "newChatDefaults": {
       "followLast": "Gunakan pilihan terakhir",
       "title": "Izin bawaan untuk tugas baru"

@@ -23,7 +23,8 @@ export { canonicalBotSession } from './botSessionOwners';
 import type { BotGender } from '../../../shared/botGender';
 import { BOT_FAILURE_REASONS, type BotFailureReason } from '../../../shared/botFailureReason';
 import type { BotCapabilityBaseline } from '../../../shared/botCapabilitySelection';
-import { NEW_BOT_DEFAULT_PERMISSIONS, normalizeBotPermissions } from './botCapabilityDefaults';
+import { normalizeBotPermissions } from './botCapabilityDefaults';
+import { getNewBotDefaultPermissionPreference } from '@/state/newMakerDraft';
 import {
   BOT_MODEL_CHAIN_MAX,
   normalizeBotHarness,
@@ -433,7 +434,7 @@ function defaultCapabilities(
     mcpServers: [],
     memory: true,
     inputHandoff: true,
-    permissions: NEW_BOT_DEFAULT_PERMISSIONS,
+    permissions: getNewBotDefaultPermissionPreference() === 'bypassPermissions' ? 'trusted' : 'auto',
   };
 }
 

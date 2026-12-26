@@ -24,6 +24,7 @@ vi.mock('@/state/modelVisibilityPrefs', () => ({
   getModelVisibilityVersion: () => visibility.version,
 }));
 vi.mock('@/state/newMakerDraft', () => ({
+  getNewBotDefaultPermissionPreference: () => 'auto',
   getDraft: () => ({ lastByVendor: { pi: {}, cc: {}, codex: {} } }),
   getDraftForPreferenceSync: () => ({ vendor: selection.harness, lastByVendor: { [selection.harness]: selection }, fastModeByModel: {} }),
   getPersistedVendorModel: () => '',

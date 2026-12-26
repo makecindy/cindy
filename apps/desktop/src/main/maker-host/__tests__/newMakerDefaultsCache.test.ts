@@ -4,6 +4,7 @@ import {
   getGroupAssistantPluginSelection,
   getNewMakerRemoteModelTuning,
   getNewTaskDraftSelection,
+  getNewBotDefaultPermissionMode,
   getSelectedAppDefaultOverlay,
   getSelectedAppDefaultRoute,
   getSelectedNewMakerPermissionMode,
@@ -870,5 +871,43 @@ describe('resolveRemoteAgentDeviceDraftPref', () => {
     ]) {
       expect(resolveRemoteAgentDeviceDraftPref(invalid)).toBeNull();
     }
+  });
+});
+
+
+describe('getNewBotDefaultPermissionMode (new buddy default permission mirror)', () => {
+  it('defaults to auto and reflects the cached renderer preference', () => {
+    seed({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {} });
+    expect(getNewBotDefaultPermissionMode()).toBe('auto');
+    seed({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {}, newBotDefaultPermissionMode: 'bypassPermissions' });
+    expect(getNewBotDefaultPermissionMode()).toBe('bypassPermissions');
+  });
+
+  it('accepts the mirrored preference only when the owner stamp and value are valid', () => {
+    const owner = { dataOwnerId: 'B', ownerGeneration: 1 };
+    expect(syncNewMakerDraftCache({
+      ownerStamp: owner,
+      newBotDefaultPermissionMode: 'bypassPermissions',
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+    } as never, owner, 'B:1', false)).toBe(true);
+    expect(getNewBotDefaultPermissionMode()).toBe('bypassPermissions');
+    expect(syncNewMakerDraftCache({
+      ownerStamp: owner,
+      newBotDefaultPermissionMode: 'bogus' as never,
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+    } as never, owner, 'B:1', false)).toBe(true);
+    expect(getNewBotDefaultPermissionMode()).toBe('auto');
+    expect(syncNewMakerDraftCache({
+      ownerStamp: { dataOwnerId: 'other', ownerGeneration: 999 },
+      newBotDefaultPermissionMode: 'bypassPermissions',
+      lastByVendor: {},
+      fastModeByModel: {},
+      effortByModel: {},
+    } as never, owner, 'B:1', false)).toBe(false);
+    expect(getNewBotDefaultPermissionMode()).toBe('auto');
   });
 });

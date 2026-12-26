@@ -163,6 +163,7 @@ vi.mock('@/hooks/useAvailableAgents', async () => {
   };
 });
 vi.mock('@/state/newMakerDraft', () => ({
+  getNewBotDefaultPermissionPreference: () => 'auto',
   getDraft: () => ({
     lastByVendor: {
       cc: { model: 'claude-x', providerId: null, effort: 'medium' },

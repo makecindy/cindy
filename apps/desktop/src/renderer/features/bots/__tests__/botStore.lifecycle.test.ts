@@ -20,7 +20,7 @@ vi.mock('@/state/newMakerDraft', () => {
     },
     fastModeByModel: {},
   });
-  return { getDraft: snapshot, getDraftForPreferenceSync: snapshot, getPersistedVendorModel: () => '' };
+  return { getDraft: snapshot, getDraftForPreferenceSync: snapshot, getPersistedVendorModel: () => '', getNewBotDefaultPermissionPreference: () => 'auto' };
 });
 
 vi.mock('@/lib/modelDefinitions', () => ({
