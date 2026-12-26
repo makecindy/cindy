@@ -2325,6 +2325,28 @@ it('opens managed audio on tap and reflects the viewer states on the message car
   }
 });
 
+it('keeps the newest command images under the folded work until it is expanded', () => {
+  const urls = ['a', 'b', 'c', 'd', 'e'].map(char => `cindy-media://blobs/${char.repeat(64)}.png`);
+  const items = buildMobileMessageRenderItems([
+    { ...msg('chart-ask', 'Draw the charts', null), role: 'user' },
+    { ...msg('chart-step', { toolName: 'Bash', toolUseId: 'chart-step', input: { command: 'python draw.py' } }, null), role: 'tool_use', toolUseId: 'chart-step' },
+    { ...msg('chart-result', JSON.stringify({ text: 'saved', cindy_process_media: urls.map(url => ({ kind: 'image', url, source: 'command' })) }), null),
+      role: 'tool_result', toolUseId: 'chart-step' },
+    { ...msg('chart-reply', 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ]);
+  const mounted = mount([], { items });
+  try {
+    const inFold = () => mounted.host.querySelectorAll('[data-testid="message.workFoldImages"] [data-testid="message.mediaPreviewButton"]').length;
+    const all = () => mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]').length;
+    expect([inFold(), all()]).toEqual([4, 4]);
+    act(() => mounted.host.querySelector('[data-testid="message.workGroupToggle"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect([inFold(), all()]).toEqual([0, 5]);
+  } finally {
+    mounted.unmount();
+  }
+});
+
 it.each([
   ['generate_image', true],
   ['Read', false],

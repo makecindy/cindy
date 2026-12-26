@@ -119,7 +119,7 @@ export async function localMerge(
         await runLocalGit([
           '-c', 'branch.' + target + '.mergeOptions=', 'merge', '--ff-only', '--no-squash',
           '--no-autostash', '--no-overwrite-ignore', sourceOid,
-        ], { cwd: checkout });
+        ], { cwd: checkout, settleAfterExit: true });
         if (await oid(ref) !== sourceOid) return { kind: 'blocked' };
       } else {
         await runLocalGit(['update-ref', '--no-deref', ref, sourceOid, targetOid], { cwd: dir });

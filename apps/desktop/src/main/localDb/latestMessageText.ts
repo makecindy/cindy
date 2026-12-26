@@ -241,7 +241,7 @@ async function recentMessagesWithClearedAt(
   const db = getDbClient().drizzle;
   const conds = [
     eq(messages.sessionId, sessionId),
-    inArray(messages.role, ['user', 'assistant']),
+    sql`${messages.role} IN ('user', 'assistant')`,
     isNull(messages.rewindAt),
   ];
   if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
@@ -338,6 +338,7 @@ async function firstUserMessageWithClearedAt(
   const conds = [
     eq(messages.sessionId, sessionId),
     eq(messages.role, 'user'),
+    sql`${messages.role} IN ('user', 'assistant')`,
     isNull(messages.rewindAt),
     lte(messageRowid, snapshotUpperRowid),
   ];

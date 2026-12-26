@@ -338,6 +338,24 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     makerChatStore.purgeSession(sessionId);
   });
 
+  it.each(['error', 'needs-interaction'] as const)('recovers a background %s attention arriving during restore', (phase) => {
+    const sessionId = sid();
+    const active = { id: sessionId, status: 'active' } as Session;
+    const activity = phase === 'error'
+      ? { sessionId, phase, attention: true, errorOccurredAtMs: Date.now(), lastActivityAtMs: Date.now() }
+      : { sessionId, phase, attention: true, interactionKind: 'permission' };
+    const replay = vi.fn(() => host.push('local-db:sessions:activity', activity));
+    setRemoteSessionBootstrapRetryImpl(replay);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, [active]);
+    host.hostPatch(sessionId, { status: 'archived' });
+    host.hostPatch(sessionId, { status: 'active' });
+    host.push('local-db:sessions:activity', activity);
+    expect(getRemoteSessionActivity(sessionId, DEVICE_ID)).toBeUndefined();
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, [active]);
+    expect(replay).toHaveBeenCalledWith(DEVICE_ID, 'resubscribe');
+    expect(getRemoteSessionActivity(sessionId, DEVICE_ID)?.phase).toBe(phase);
+  });
+
   it('consumes identity-free list invalidation without overriding a verified home or deleting old companion history', async () => {
     const canonical = sid();
     const ordinary = sid();
@@ -1746,6 +1764,30 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     if (reset) { finishReset(); await flush(); }
     view.setActive(false);
   });
+  it('marks an incoming remote tool as newer than the history read it overtook', async () => {
+    const s = sid();
+    host.enableHistoryView(true);
+    host.seedSession(s, {}, [dbMessage(s, 'user', 'question', '2026-06-15T00:00:00Z', 'user')]);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+    makerChatStore.enterView(s);
+    try {
+      makerChatStore.ensureInitialMessages(s);
+      await flush();
+      const view = getRemoteHistoryView(s)!;
+      const read = view.refresh();
+      host.push('maker:event', { sessionId: s, persistId: 'current', event: {
+        type: 'tool_use', data: { toolName: 'exec', toolUseId: 'call', input: null },
+      } });
+      await read;
+      const tool = makerChatStore.getSnapshot(s).messages.at(-1);
+      expect(tool).toMatchObject({ role: 'tool_use', clientId: 'current', isStreaming: false });
+      expect(tool?.remoteToolReceipt?.order).toBeGreaterThan(view.getSnapshot().readReceipt!.order);
+    } finally {
+      makerChatStore.leaveView(s);
+      makerChatStore.purgeSession(s);
+    }
+  });
+
   it('reads visible history first and fetches a collapsed work range only after expansion', async () => {
     const s = sid();
     host.enableHistoryView();
