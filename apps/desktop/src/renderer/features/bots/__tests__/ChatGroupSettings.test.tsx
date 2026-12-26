@@ -6,6 +6,8 @@ import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
+import en from '@/i18n/locales/en/common.json';
+import zh from '@/i18n/locales/zh-CN/common.json';
 import { ChatGroupSettings } from '../ChatGroupSettings';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
 import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
@@ -1121,6 +1123,22 @@ it('renders full per-group companion controls and persists prompt, read-only pro
     patch: { guestPermission: 'read-only-project' },
   }));
 });
+
+it('shows the named tools hint in the companion access editor', () => {
+  const data = group(true);
+  data.members[1] = { ...data.members[1]!, botId: 'unlisted', guestAccess: 'tools' };
+  renderAt(data, 'companion:bot');
+  expect(screen.getByRole('radio', { name: new RegExp(key('accessToolsTitle')) }).textContent)
+    .toContain(`${key('accessToolsHint')}:Partner`);
+});
+
+it.each(['accessToolsHint', 'ownedMemberAccessToolsHint', 'memberAccessToolsHint'] as const)(
+  'explains the guest task messaging restriction in %s',
+  hint => {
+    expect(zh.bots.groupChat.server.settings[hint]).toContain('其他成员提问时，伙伴不能向其他任务发消息');
+    expect(en.bots.groupChat.server.settings[hint]).toContain('When other members ask, the buddy cannot send messages to other tasks');
+  },
+);
 
 it('shows inline access hints for active personal companions with owner vs member wording while leaving assistant, paused, and human rows unchanged', () => {
   const data: BotGroupSummary = {

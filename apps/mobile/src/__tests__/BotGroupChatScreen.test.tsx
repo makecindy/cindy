@@ -3661,6 +3661,25 @@ describe('group settings', () => {
     expect(h.chat.act).toHaveBeenCalledTimes(1);
   });
 
+  it('explains the guest task messaging restriction in the member list and tools editor', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
+    data.members[1] = { ...data.members[1], actorId: 'bot', actorKind: 'bot', isOwned: true, guestAccess: 'tools', accessRevision: 1 };
+    data.members[2] = { ...data.members[2], actorId: 'foreign', actorKind: 'bot', isOwned: false, guestAccess: 'tools' };
+    await openSettings(data);
+    const restriction = 'When other members ask, the buddy cannot send messages to other tasks';
+    await click('botGroup.settings.tab.members');
+    for (const id of ['abu', 'xiaoman']) {
+      const row = byId(`botGroup.settings.member.${id}`)!;
+      expect(row.textContent).toContain(restriction);
+      expect(row.getAttribute('aria-description')).toContain(restriction);
+    }
+    await click('botGroup.settings.tab.settings');
+    await click('botGroup.settings.teammate.abu');
+    expect(byId('botGroup.settings.access')?.textContent).toContain(restriction);
+  });
+
   it.each([true, false])('withdraws own companions from their settings page (direct=%s)', async direct => {
     const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });
     data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
