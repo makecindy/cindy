@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react';
 
 import {
-  clearUpdateBannerReveal,
   deferUpdateBannerBecauseBusy,
   getUpdateBannerDismissState,
   isUpdateBannerPinnedFor,
@@ -33,7 +32,7 @@ export function useDeferUpdateBannerWhileBusy(
   version: string | undefined,
   hydrated = true,
 ): boolean {
-  const dismissApi = useUpdateBannerDismiss();
+  const dismissApi = useUpdateBannerDismiss(status, version, hydrated);
   const apiRef = useRef(dismissApi);
   apiRef.current = dismissApi;
 
@@ -42,13 +41,6 @@ export function useDeferUpdateBannerWhileBusy(
     isActiveUpdateStatus(status)
     && !dismissApi.dismissed
     && !dismissApi.isDecidedFor(versionOrNull);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    if (status === 'idle' || status === 'error') {
-      clearUpdateBannerReveal();
-    }
-  }, [hydrated, status]);
 
   useEffect(() => {
     if (!isRevealableUpdateStatus(status)) return;

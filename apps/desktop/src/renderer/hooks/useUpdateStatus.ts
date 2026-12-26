@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { DownloadProgress } from '../../shared/downloadProgress';
+import { invalidateUpdateBanner } from './useUpdateBannerDismiss';
 import { subscribeUpdateStatusSync } from './updateStatusSync';
 
 const CHECKING_SYNC_INTERVAL_MS = 1000;
@@ -76,6 +77,8 @@ export function useUpdateStatus() {
       if (cancelled) return;
       if (payload && typeof payload.status === 'string') {
         liveEventSeq += 1;
+        // React may batch a terminal status with the next check.
+        invalidateUpdateBanner(payload.status, payload.downloadingVersion ?? payload.version);
         if (payload.status === 'checking') {
           ensureCheckingPoll();
         } else {
@@ -107,6 +110,7 @@ export function useUpdateStatus() {
         setDownload(payload.download);
       }
       if (failed) {
+        invalidateUpdateBanner('failed');
         progressEventSeq += 1;
         setDownload(undefined);
         syncStatus();

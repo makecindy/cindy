@@ -718,7 +718,7 @@ function formatBytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-function broadcastUpdateProgress(payload: {
+interface UpdateProgressPayload {
   progress: number;
   received: number;
   total: number;
@@ -726,19 +726,30 @@ function broadcastUpdateProgress(payload: {
   failed?: boolean;
   error?: string;
   download?: DownloadProgress;
-}): void {
-  log.info(
-    '[diag] broadcastUpdateProgress p=%d recv=%d total=%d failed=%s',
-    payload.progress,
-    payload.received,
-    payload.total,
-    payload.failed === true ? 'yes' : 'no',
-  );
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('app-update-progress', payload);
+}
+
+function createUpdateProgressBroadcaster() {
+  let lastProgress: number | undefined;
+  let lastPhase: DownloadProgress['phase'] | undefined;
+  return (payload: UpdateProgressPayload) => {
+    const phase = payload.failed ? 'failed' : payload.download?.phase;
+    if (payload.progress !== lastProgress || phase !== lastPhase) {
+      lastProgress = payload.progress;
+      lastPhase = phase;
+      log.info(
+        '[diag] broadcastUpdateProgress p=%d recv=%d total=%d failed=%s',
+        payload.progress,
+        payload.received,
+        payload.total,
+        payload.failed === true ? 'yes' : 'no',
+      );
     }
-  }
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('app-update-progress', payload);
+      }
+    }
+  };
 }
 
 const PATCH_INFO_FILE = 'patch-info.json';
@@ -1348,21 +1359,26 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   let lastTotal = typeof asset.size === 'number' ? asset.size : 0;
   let lastSpeed: string | undefined;
   let lastBar = 0;
-  let lastPushedPhase: DownloadProgress['phase'] = 'downloading';
+  const broadcastUpdateProgress = createUpdateProgressBroadcaster();
+  let pendingBytes = false;
+  const pushProgress = (download: DownloadProgress, speed?: string) => {
+    pendingBytes = false;
+    broadcastUpdateProgress({
+      progress: lastBar,
+      received: lastReceived,
+      total: lastTotal,
+      speed,
+      download,
+    });
+  };
   const reporter = createDownloadProgressReporter({
     initialPhase: 'downloading',
     total: lastTotal > 0 ? lastTotal : null,
     emit: (download) => {
       lastDownloadProgress = download;
-      if (download.phase === lastPushedPhase || download.phase === 'completed') return;
-      lastPushedPhase = download.phase;
-      broadcastUpdateProgress({
-        progress: lastBar,
-        received: lastReceived,
-        total: lastTotal,
-        speed: download.phase === 'downloading' ? lastSpeed : undefined,
-        download,
-      });
+      // Let the normalizer send the same tick with its updated integer percentage first.
+      if (download.phase === 'downloading') pendingBytes = true;
+      else if (download.phase !== 'completed') pushProgress(download);
     },
   });
   lastDownloadProgress = reporter.snapshot();
@@ -1387,15 +1403,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         });
       }
       lastBar = progress;
-      const snapshot = reporter.snapshot();
-      lastDownloadProgress = snapshot;
-      broadcastUpdateProgress({
-        progress,
-        received: lastReceived,
-        total: lastTotal,
-        speed: lastSpeed,
-        download: snapshot,
-      });
+      pushProgress(reporter.snapshot(), lastSpeed);
     },
   });
 
@@ -1413,6 +1421,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         reporter.callbacks.onProgress(e);
         lastDownloadProgress = reporter.snapshot();
         normalizer.handle(e);
+        if (pendingBytes) pushProgress(lastDownloadProgress, lastSpeed);
       },
       onRetry: (e) => {
         log.warn(

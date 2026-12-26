@@ -3,6 +3,13 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadProgress } from '../../../shared/downloadProgress';
+import {
+  dismissUpdateBanner,
+  getUpdateBannerDismissState,
+  requestUpdateBannerReveal,
+  resetUpdateBannerDismissStoreForTests,
+  revealRequestedUpdateBanner,
+} from '../useUpdateBannerDismiss';
 import { useUpdateStatus } from '../useUpdateStatus';
 
 type StatusPayload = {
@@ -33,6 +40,7 @@ const download = (overrides: Partial<DownloadProgress> = {}): DownloadProgress =
 
 afterEach(() => {
   cleanup();
+  resetUpdateBannerDismissStoreForTests();
   Reflect.deleteProperty(window, 'electronAPI');
 });
 
@@ -154,6 +162,39 @@ describe('useUpdateStatus', () => {
     expect(result.current.status).toBe('downloading');
     expect(result.current.downloadingVersion).toBe('1.2.4');
   });
+
+  it.each(['failed', 'immediate recheck', 'idle', 'error', 'version change'])(
+    'invalidates the old download banner on %s',
+    async (end) => {
+      const version = '1.2.4';
+      const getUpdateStatus = vi.fn().mockResolvedValue({ status: 'error' });
+      const { emitProgress, emitStatus } = installApi(getUpdateStatus);
+      renderHook(() => useUpdateStatus());
+      for (const dismissed of [false, true]) {
+        emitStatus({ status: 'downloading', version });
+        requestUpdateBannerReveal();
+        revealRequestedUpdateBanner('downloading', version, false);
+        if (dismissed) dismissUpdateBanner('downloading', version);
+        if (end === 'failed' || end === 'immediate recheck') {
+          emitProgress({ progress: 0, received: 0, total: 100, failed: true });
+          if (end === 'immediate recheck') {
+            emitStatus({ status: 'checking' });
+            emitStatus({ status: 'downloading', version });
+            await act(async () => { await Promise.resolve(); });
+          }
+        } else if (end === 'version change') {
+          emitStatus({ status: 'downloading', version: '1.2.5' });
+        } else {
+          emitStatus({ status: end });
+        }
+        expect(getUpdateBannerDismissState()).toMatchObject({
+          revealRequested: false, revealBoundKey: null, pinnedByUser: false,
+          decidedVersion: null, dismissed: false, dismissedVersion: null, dismissedStatus: null,
+        });
+      }
+      await act(async () => { await Promise.resolve(); });
+    },
+  );
 
   it('clears the download and resyncs status after a failed progress event', async () => {
     const getUpdateStatus = vi.fn().mockResolvedValue({

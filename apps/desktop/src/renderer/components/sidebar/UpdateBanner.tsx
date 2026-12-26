@@ -611,15 +611,9 @@ export function FloatingUpdateBanner({
   ownsPrerequisiteDialogs?: boolean;
 } & Pick<UpdateBannerProps, 'onOpenVersionNotice'>) {
   const { status, version, downloadingVersion, errorCode, hydrated } = useUpdateStatus();
-  const { revealRequested, dismissed, isPinnedFor, clearReveal } = useUpdateBannerDismiss();
-  useEffect(() => {
-    if (hydrated !== false && (status === 'idle' || status === 'error')) {
-      clearReveal?.();
-    }
-  }, [hydrated, status, clearReveal]);
-  const currentVersion =
-    status === 'downloading' ? (downloadingVersion ?? version ?? null) : (version ?? null);
-  const visible = revealRequested || (isPinnedFor(currentVersion) && !dismissed);
+  const currentVersion = status === 'downloading' ? (downloadingVersion ?? version) : version;
+  const { revealRequested, dismissed, isPinnedFor } = useUpdateBannerDismiss(status, currentVersion, hydrated);
+  const visible = revealRequested || (isPinnedFor(currentVersion ?? null) && !dismissed);
   const [wasReadyInSettings, setWasReadyInSettings] = useState(false);
   const settingsReady =
     enabled && ownsPrerequisiteDialogs && visible && (status === 'ready' || status === 'superseding');

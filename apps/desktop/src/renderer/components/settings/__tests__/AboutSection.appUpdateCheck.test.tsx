@@ -37,7 +37,10 @@ vi.mock('react-i18next', () => ({
 }));
 
 vi.mock('@/lib/toast', () => ({ toast }));
-vi.mock('@/hooks/useUpdateBannerDismiss', () => ({ requestUpdateBannerReveal }));
+vi.mock('@/hooks/useUpdateBannerDismiss', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useUpdateBannerDismiss')>(),
+  requestUpdateBannerReveal,
+}));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
 vi.mock('@/features/bots/chatInviteQueue', () => ({ requestPublicGroup: vi.fn() }));
 vi.mock('@/hooks/useAutoUpdateSettings', () => ({

@@ -4365,6 +4365,55 @@ describe('splash 启动下载 0% 显式广播', () => {
     expect(payloads[payloads.length - 1]).toMatchObject({ progress: 100 });
   });
 
+  it.each([false, true])('streams slow bytes and repeated retries without extra logs (wasReady=%s)', async (wasReady) => {
+    const { sends, progressSends } = makeProgressCollector();
+    const service = await freshUpdateService('darwin');
+    if (wasReady) {
+      mockDownloadSuccess();
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      sends.length = 0;
+    }
+    const progressLogs = () => logInfo.mock.calls.filter(([msg]) => String(msg).includes('broadcastUpdateProgress')).length;
+    const samples: Array<{ payload: SentIpc['payload'] | undefined; logs: number }> = [];
+    const sample = () => samples.push({ payload: progressSends().at(-1)?.payload, logs: progressLogs() });
+    download.mockImplementation(async (opts: {
+      targetPath: string;
+      onProgress: (e: object) => void;
+      onRetry: (e: object) => void;
+    }) => {
+      const total = 1024 ** 3;
+      const tick = (loaded: number, speedBps: number) => {
+        opts.onProgress({ loaded, total, percent: loaded / total * 100, speedBps });
+      };
+      tick(1024, 1024);
+      sample();
+      vi.advanceTimersByTime(200);
+      tick(4096, 2048);
+      sample();
+      for (const attempt of [2, 3]) {
+        opts.onRetry({ attempt, delayMs: 1000, cause: new Error('connection reset') });
+        sample();
+      }
+      fs.mkdirSync(path.join(TEST_USER_DATA, 'updates'), { recursive: true });
+      fs.writeFileSync(opts.targetPath, 'update');
+      return { path: opts.targetPath, size: 123 };
+    });
+    vi.useFakeTimers();
+    try {
+      expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('ready');
+      expect(samples[1].payload).toMatchObject({
+        progress: 0, received: 4096, total: 1024 ** 3, download: { loaded: 4096, speedBps: 2048 },
+      });
+      expect(samples[1].logs).toBe(samples[0].logs);
+      for (const attempt of [2, 3]) {
+        expect(samples[attempt].payload).toMatchObject({ download: { phase: 'retrying', attempt } });
+        expect(samples[attempt].logs).toBe(samples[0].logs + 1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('announces a retry and verification on the splash channel before the next byte', async () => {
     const { progressSends } = makeProgressCollector();
     download.mockImplementation(

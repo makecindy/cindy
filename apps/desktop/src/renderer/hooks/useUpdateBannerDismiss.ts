@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 
 export type UpdateBannerDismissReason = 'user' | 'busy';
 
@@ -117,6 +117,19 @@ export function clearUpdateBannerReveal() {
   emit();
 }
 
+export function invalidateUpdateBanner(status: string, version?: string | null) {
+  if (status === 'idle' || status === 'error' || status === 'failed') {
+    clearUpdateBannerReveal();
+    return;
+  }
+  if (status !== 'downloading' || !version) return;
+  // A fresh manual request has no target until the first download arrives.
+  if (state.revealRequested && state.revealBoundKey === null) return;
+  const previous = downloadingVersionFromBoundKey(state.revealBoundKey)
+    ?? (state.dismissedStatus === 'downloading' ? state.dismissedVersion : state.decidedVersion);
+  if (previous && previous !== UNVERSIONED && previous !== version) clearUpdateBannerReveal();
+}
+
 export function deferUpdateBannerBecauseBusy(currentStatus: string, currentVersion: string | null) {
   if (state.dismissed && state.reason === 'user') return;
   if (isUpdateBannerPinnedFor(currentVersion)) return;
@@ -185,20 +198,6 @@ export function revealRequestedUpdateBanner(
   if (!state.revealRequested) return;
   const key = `${state.revealSeq}:${status}:${updateBannerDecisionVersion(version)}`;
   if (state.revealBoundKey === key) return;
-  if (status === 'downloading' && version !== null) {
-    const boundDownloading = downloadingVersionFromBoundKey(state.revealBoundKey);
-    if (boundDownloading !== null && boundDownloading !== version) {
-      state = {
-        ...state,
-        revealRequested: false,
-        revealBoundKey: null,
-        pinnedByUser: false,
-        decidedVersion: null,
-      };
-      emit();
-      return;
-    }
-  }
   state = {
     ...INITIAL_STATE,
     revealSeq: state.revealSeq,
@@ -235,7 +234,10 @@ export function resetUpdateBannerDismissStoreForTests() {
   emit();
 }
 
-export function useUpdateBannerDismiss() {
+export function useUpdateBannerDismiss(status?: string, version?: string, hydrated = true) {
+  useEffect(() => {
+    if (hydrated && status) invalidateUpdateBanner(status, version);
+  }, [hydrated, status, version]);
   const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return {
     dismissed: snap.dismissed,
