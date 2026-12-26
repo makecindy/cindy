@@ -45,14 +45,14 @@ export interface PullRequestScope {
 }
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const normalizeHostScopeFailure = (error: unknown): unknown => error instanceof HostIpcOwnerScopeChangedError
+  ? Object.assign(new Error('GITHUB_AUTH_CHANGED'), { code: 'GITHUB_AUTH_CHANGED' })
+  : error;
 const normalizeHostScopeError = async <T>(work: Promise<T>): Promise<T> => {
   try {
     return await work;
   } catch (error) {
-    if (error instanceof HostIpcOwnerScopeChangedError) {
-      throw Object.assign(new Error('GITHUB_AUTH_CHANGED'), { code: 'GITHUB_AUTH_CHANGED' });
-    }
-    throw error;
+    throw normalizeHostScopeFailure(error);
   }
 };
 const noGithubToken = { ok: false, reason: 'gh-not-logged-in' } as const;
@@ -273,13 +273,16 @@ export function createHostPullRequestReader(deps: {
         fetchPr: (token, q, signal) => normalizeHostScopeError(
           fetchPrRemoteWithFallback(client(token, q, signal), q, { shouldPreferRest: () => preferRest(token) }),
         ),
-        fetchPrBatch: (token, queries, signal) => normalizeHostScopeError(fetchPrRemoteBatchWithFallback(queries, {
-          executeGraphql: (query, variables) => transport.read(transportScope(token), token, '/graphql', {
-            body: { query, variables }, refresh: active().refresh, signal,
-          }),
-          fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
-          shouldPreferRest: () => preferRest(token),
-        })),
+        fetchPrBatch: async (token, queries, signal) => {
+          const results = await normalizeHostScopeError(fetchPrRemoteBatchWithFallback(queries, {
+            executeGraphql: (query, variables) => transport.read(transportScope(token), token, '/graphql', {
+              body: { query, variables }, refresh: active().refresh, signal,
+            }),
+            fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
+            shouldPreferRest: () => preferRest(token),
+          }));
+          return results.map(item => item.ok ? item : { ...item, error: normalizeHostScopeFailure(item.error) });
+        },
         onInvalidated: () => broadcaster.reset(),
         onObserved: (query, result) => {
           const req = requests.getStore();
