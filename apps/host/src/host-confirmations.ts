@@ -6,6 +6,8 @@ import type {
   HostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { createRequestDocumentRegistry, type DocumentRegistration, type RequestDocumentScope } from './assembly/request-document.js';
+import { isServiceWindowChannel, type ServiceWindowAdmission } from './assembly/service-window.js';
+import { denyHostDocument } from './ipc/document-lifetime.js';
 import { WindowConfirmationBridge, WindowDecisionBridge } from '../../desktop/src/main/windowConfirmationBridge.js';
 import type { GhostConfirmPush } from '../../desktop/src/main/cindy-brain/ghostConfirmDialogBridge.js';
 import type { GhostInstallConsentOutcome } from '../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
@@ -54,6 +56,7 @@ export interface HostPromptDocumentTarget {
 
 export function createHostConfirmations(options: {
   current(): boolean;
+  serviceAdmission?: ServiceWindowAdmission | null;
   canDeliverRegional?(channel: string): boolean;
   onRegistered?(registration: DocumentRegistration, endorsement: HostWindowEndorsement): void;
   onCaptureTrafficRegistered?(registration: DocumentRegistration, endorsement: HostCaptureTrafficEndorsement): void;
@@ -71,6 +74,9 @@ export function createHostConfirmations(options: {
   const documents = createRequestDocumentRegistry();
   const targets = new Map<DocumentRegistration, { id: number; parentId: number; bound(): boolean; cancel(): void }>();
   const requests = new Map<string, Set<AbortController>>();
+  const serviceAdmission = options.serviceAdmission ?? null;
+  const serviceWindows = new Map<DocumentRegistration, { caller: string; cancel(): void }>();
+  const serviceRequests = new WeakSet<HostIpcHandlerContext>();
   let sequence = 0;
   let closed = false;
   const current = () => !closed && options.current();
@@ -175,6 +181,7 @@ export function createHostConfirmations(options: {
       if (connection.document) targets.get(connection.document)?.cancel();
       connections.delete(id); confirms.cancelRequester(id); installs.cancelRequester(id);
     }
+    for (const window of serviceWindows.values()) if (window.caller === caller) window.cancel();
   }
 
   function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal, parentId: number) {
@@ -185,32 +192,63 @@ export function createHostConfirmations(options: {
     const lifetime = new AbortController();
     const registration = Object.freeze({ connection: Symbol(), document, owner: Object.freeze({ ...owner }), signal: lifetime.signal });
     let state = (send.bindWindow || send.bindCaptureTrafficWindow) ? 'pending' : 'bound';
+    const service = send.bindWindow ? serviceAdmission : null;
+    let closedToOtherChannels = false;
     const cancel = () => {
       if (lifetime.signal.aborted) return;
       parent.removeEventListener('abort', cancel);
       targets.delete(registration);
       connections.delete(id);
+      serviceWindows.delete(registration);
       lifetime.abort();
       send.retireWindow?.();
       confirms.cancelRequester(id);
       installs.cancelRequester(id);
     };
-    connections.set(id, { caller, document: registration, isCaptureTraffic, send });
-    targets.set(registration, { id, parentId, bound: () => Boolean(send.bindWindow) && state === 'bound', cancel });
+    if (service) serviceWindows.set(registration, { caller, cancel });
+    else {
+      connections.set(id, { caller, document: registration, isCaptureTraffic, send });
+      targets.set(registration, { id, parentId, bound: () => Boolean(send.bindWindow) && state === 'bound', cancel });
+    }
     parent.addEventListener('abort', cancel, { once: true });
+    const assertWindowRequest = (context: HostIpcHandlerContext) => {
+      if (context.caller !== 'local' || !context.assertCallerAuthorized
+        || context.callerDocument !== document || context.owner.dataOwnerId !== registration.owner.dataOwnerId
+        || context.owner.ownerGeneration !== registration.owner.ownerGeneration) throw new Error('Invalid window binding');
+      context.signal.throwIfAborted();
+      context.assertCallerAuthorized();
+    };
+    const bindServiceRequest = (lock: ServiceWindowAdmission, context: HostIpcHandlerContext, listed: boolean) => {
+      if (!listed) {
+        if (closedToOtherChannels) return denyHostDocument();
+        closedToOtherChannels = true;
+        return false;
+      }
+      try {
+        assertWindowRequest(context);
+        lock.assertCurrent();
+      } catch {
+        cancel();
+        return false;
+      }
+      documents.bindAuthenticatedRequest(context, registration);
+      serviceRequests.add(context);
+      return true;
+    };
     return {
-      bindAuthenticatedRequest(context: HostIpcHandlerContext) {
+      bindAuthenticatedRequest(context: HostIpcHandlerContext, channel?: string) {
         if (!current() || lifetime.signal.aborted) return false;
+        if (serviceAdmission) {
+          const listed = isServiceWindowChannel(channel);
+          if (service) return bindServiceRequest(service, context, listed);
+          if (listed) return false;
+        }
         if (state === 'binding') return false;
         documents.bindAuthenticatedRequest(context, registration);
         if (state === 'pending') {
           state = 'binding';
           try {
-            if (context.caller !== 'local' || !context.assertCallerAuthorized
-              || context.callerDocument !== document || context.owner.dataOwnerId !== registration.owner.dataOwnerId
-              || context.owner.ownerGeneration !== registration.owner.ownerGeneration) throw new Error('Invalid window binding');
-            context.signal.throwIfAborted();
-            context.assertCallerAuthorized();
+            assertWindowRequest(context);
             const active = () => state === 'bound' && current()
               && targets.get(registration)?.id === id && connections.get(id)?.document === registration;
             if (send.bindCaptureTrafficWindow) {
@@ -232,8 +270,7 @@ export function createHostConfirmations(options: {
                 throw new Error('Expected synchronous window registration');
               }
             }
-            context.signal.throwIfAborted();
-            context.assertCallerAuthorized();
+            assertWindowRequest(context);
             if (!current() || lifetime.signal.aborted) throw new Error('Window retired');
             state = 'bound';
           } catch {
@@ -365,7 +402,10 @@ export function createHostConfirmations(options: {
     documentWindowRole,
     selectPromptDocument: () => selectPromptDocument(),
     selectMainPromptDocument: () => selectPromptDocument(true),
-    captureDocument: documents.capture,
+    serviceLease: (context: HostIpcHandlerContext) => serviceRequests.has(context) ? serviceAdmission : null,
+    captureDocument: ((context, readOwner, lease) => documents.capture(context, readOwner,
+      lease && serviceAdmission && serviceRequests.has(context)
+        ? { assertCurrent() { serviceAdmission.assertCurrent(); lease.assertCurrent(); } } : lease)) satisfies typeof documents.capture,
     confirmDocument: (
       scope: RequestDocumentScope,
       payload: Confirm,
@@ -423,7 +463,10 @@ export function createHostConfirmations(options: {
       check();
       return check;
     },
-    retireDocuments() { for (const target of targets.values()) target.cancel(); },
+    retireDocuments() {
+      for (const target of targets.values()) target.cancel();
+      for (const window of serviceWindows.values()) window.cancel();
+    },
     confirm: (payload: Confirm) => requestConfirm(payload.ghostId, payload),
     install: async (payload: Install) => (await requestInstall(payload.facts.ghostId, payload)) === true,
     resolve(caller: string, kind: 'confirm' | 'install', id: string, confirmed: unknown): boolean {
@@ -440,6 +483,6 @@ export function createHostConfirmations(options: {
     },
     cancelCaller,
     cancelPlugin(id: string): void { for (const abort of requests.get(id) ?? []) abort.abort(); },
-    close(): void { closed = true; deferAllowed.clear(); for (const target of targets.values()) target.cancel(); confirms.cancelAll(); installs.cancelAll(); connections.clear(); },
+    close(): void { closed = true; deferAllowed.clear(); for (const target of [...targets.values(), ...serviceWindows.values()]) target.cancel(); confirms.cancelAll(); installs.cancelAll(); connections.clear(); },
   };
 }

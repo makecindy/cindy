@@ -192,6 +192,7 @@ async function production(t: TestContext, options: { beforeWindows?(lock: string
   });
   const wiredConfirmations = createWave4ConfirmationsWiring({
     current, bindConfirmations: owners.bindConfirmations, registerSessionWindow: owners.registerSessionWindow,
+    serviceAdmission: null,
     groupRooms: { profile, realm: () => resolveHostRegion(), admission: () => lease, groupEntry: () => null },
     admission: authority, lease: () => lease, readOwnerStamp: getActiveDataOwnerPushStamp,
   });

@@ -259,7 +259,7 @@ export function createHostIpcRoute(deps) {
             handles.set(signal, handle);
             signal.addEventListener('abort', handle.retire, { once: true });
           }
-          if (!handle.bindAuthenticatedRequest(ctx))
+          if (!handle.bindAuthenticatedRequest(ctx, channel))
             return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Document retired');
           ctx.registerReplyCheck(() => settlement?.current(result) || !getHostDocumentLifetime(ctx).aborted);
         }

@@ -47,7 +47,8 @@ type Stream = {
   ): boolean;
 };
 type Scope = { stream?: Stream; document: string; instance: string; owner: HostIpcOwnerStamp };
-const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
+export const denyHostDocument = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
+const deny = denyHostDocument;
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
 const contexts = new WeakMap<object, {
   scope: Scope;

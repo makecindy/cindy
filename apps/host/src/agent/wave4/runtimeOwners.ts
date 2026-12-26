@@ -378,7 +378,8 @@ const confirmDeletion = 'auth:account-deletion:confirm';
 
 function confirmationDocuments(host: Confirmations, receipts: Receipts): Confirmations {
   const bound = new WeakMap<Request, Request>();
-  function bind(handle: { bindAuthenticatedRequest(req: Request): boolean }, req: Request, connection: AbortSignal) {
+  function bind(handle: { bindAuthenticatedRequest(req: Request, channel?: string): boolean }, req: Request, connection: AbortSignal,
+    channel?: string) {
     if (bound.has(req)) retired();
     const view: Request = { ...req, registerReplyCheck: req.registerReplyCheck && (check => {
       req.registerReplyCheck!(() => {
@@ -387,7 +388,7 @@ function confirmationDocuments(host: Confirmations, receipts: Receipts): Confirm
         try { receipt(); return true; } catch { return false; }
       });
     }) };
-    if (!handle.bindAuthenticatedRequest(view)) return false;
+    if (!handle.bindAuthenticatedRequest(view, channel)) return false;
     bound.set(req, view);
     receipts.connections.set(req, connection);
     return true;
@@ -404,13 +405,17 @@ function confirmationDocuments(host: Confirmations, receipts: Receipts): Confirm
           const window = new AbortController();
           const connection = AbortSignal.any([stream.signal, window.signal]);
           return { ...handle, retire() { window.abort(); handle.retire(); },
-            bindAuthenticatedRequest: (req: Request) => bind(handle, req, connection) };
+            bindAuthenticatedRequest: (req: Request, channel?: string) => bind(handle, req, connection, channel) };
         },
       });
     },
     captureDocument(ctx, read, lease) {
       const view = bound.get(ctx);
       return view ? host.captureDocument(view, read, lease) : null;
+    },
+    serviceLease(ctx) {
+      const view = bound.get(ctx);
+      return view ? host.serviceLease(view) : null;
     },
   };
 }

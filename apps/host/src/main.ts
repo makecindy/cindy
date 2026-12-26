@@ -258,6 +258,7 @@ import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstance
 import { createHostGroupExecutionBinder, startHostProductionOwnerWithLocalGroupRooms } from './assembly/wave4-group-rooms-local-startup.js';
 import { createWave4RuntimeOwners, createHostWindowKeyBinding, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
 import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from './assembly/wave4-plugin-confirmations-window.js';
+import { createWindowDocumentCapture } from './assembly/service-window.js';
 import { createHostPluginTaskControls } from './assembly/plugin-task-controls.js';
 import { imRegionalProductionFor } from './assembly/im-regional-production.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
@@ -1790,6 +1791,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     current: toolOwnerCurrent,
     bindConfirmations: wave4.bindConfirmations,
     registerSessionWindow: wave4.registerSessionWindow,
+    serviceAdmission: profileOccupancy.serviceAdmission,
     groupRooms: {
       profile: dataDir,
       realm: () => account.realm ?? resolveHostRegion(),
@@ -4179,10 +4181,10 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
     const captured = wiredMaintenance.capture();
     return captured ? readPluginSkillProjection(captured.assertCurrent) : undefined;
   },
-  captureDocument(context) {
-    const lease = sessionControlAdmission?.current();
-    return lease && !hostWriteRefusal() ? hostConfirmations?.captureDocument(context, readSessionOwnerStamp, lease) ?? null : null;
-  },
+  captureDocument: createWindowDocumentCapture({
+    sessionControl: () => sessionControlAdmission?.current(), confirmations: () => hostConfirmations,
+    heldReason: hostWriteRefusal, readOwnerStamp: readSessionOwnerStamp,
+  }),
   get targetedConfirmations() { return wiredMaintenance.capture() ? hostConfirmations : null; },
   get ownerConfirmations() { return hostConfirmations; },
   get modelAccessSync() { return modelServices.modelAccessSync(); },
