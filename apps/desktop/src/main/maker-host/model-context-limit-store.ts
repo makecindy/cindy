@@ -297,6 +297,10 @@ export function writeModelContextLimit(
   return writeModelContextLimits([{ agent, providerId, modelId, agentDeviceId }], limit);
 }
 
+export function exceedsModelContextLimitCapacity(limits: Record<string, number>): boolean {
+  return Object.keys(limits).length > MAX_ENTRIES;
+}
+
 export function writeModelContextLimits(
   targets: readonly { agent: AgentKind; providerId: string; modelId: string; agentDeviceId?: string | null }[],
   limit: number | null,
@@ -311,7 +315,7 @@ export function writeModelContextLimits(
     if (next === null) delete limits[key];
     else limits[key] = next;
   }
-  if (Object.keys(limits).length > MAX_ENTRIES) throw new Error('context limit capacity exceeded');
+  if (exceedsModelContextLimitCapacity(limits)) throw new Error('context limit capacity exceeded');
   store.writePatch({ limits });
   return next;
 }

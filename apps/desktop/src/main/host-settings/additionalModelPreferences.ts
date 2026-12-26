@@ -1,6 +1,6 @@
 import { additionalSettingsSchema, additionalSettingsSchemas, type ModelPreferenceDomain, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
 import type { HostSettingState } from '../../shared/hostSettings.js';
-import { getHostModelContextStore, inspectModelContextLimits, isRemoteModelContextLimitKey, modelContextLimitKey } from '../maker-host/model-context-limit-store.js';
+import { exceedsModelContextLimitCapacity, getHostModelContextStore, inspectModelContextLimits, isRemoteModelContextLimitKey, modelContextLimitKey } from '../maker-host/model-context-limit-store.js';
 import { getHostModelAccessStore, inspectModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { modelDisableKey } from '@cindy/model-providers';
@@ -99,6 +99,7 @@ export async function commitModelPreferences(domain: ModelPreferenceDomain, chan
         ...Object.fromEntries(Object.entries(before.value.limits).filter(([key]) => isRemoteModelContextLimitKey(key))),
         ...Object.fromEntries(entries.map(item => [modelContextLimitKey(item.harness, item.providerId, item.modelId), item.limit!])),
       };
+      if (exceedsModelContextLimitCapacity(limits)) throw new HostSettingsError('INVALID_PARAMS');
       return Object.keys(limits).length ? { set: { limits } } : { clear: ['limits'] };
     }, options);
     return ready(domain, state.revision, { entries: values('entries')! } as unknown as Values);
