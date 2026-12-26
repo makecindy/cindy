@@ -204,6 +204,32 @@ describe('startupCore transient open retry', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each(['removed', 'replaced'])('stops if the database is %s during the first open', async change => {
+    const release = vi.fn();
+    h.acquireLease.mockResolvedValueOnce({
+      acquired: true,
+      kind: 'writer',
+      newlyAcquired: true,
+      lease: { kind: 'writer', release },
+    });
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    new Database(dbPath).close();
+    h.createDb.mockImplementationOnce(() => {
+      fs.renameSync(dbPath, dbPath + '.moved');
+      if (change === 'replaced') new Database(dbPath).close();
+      throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR_READ' });
+    });
+    const outcome = openOwnerDatabase({
+      userDataDir: tmpDir, ownerId: 'owner-1', isPackaged: false, drizzleDir,
+    }).then(opened => opened.db.close(), (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await outcome).toMatchObject({ code: 'MIGRATE_FAILED', message: 'disk I/O error' });
+    expect(h.createDb).toHaveBeenCalledOnce();
+    expect(h.runPolicy).not.toHaveBeenCalled();
+    expect(fs.existsSync(dbPath)).toBe(change === 'replaced');
+    expect(release).toHaveBeenCalled();
+  });
+
   it('does not create a blank database if the original disappears during backoff', async () => {
     const release = vi.fn();
     h.acquireLease.mockResolvedValueOnce({

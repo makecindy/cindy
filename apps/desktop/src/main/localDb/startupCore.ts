@@ -92,6 +92,7 @@ async function openWithStartupRetry(
   dbPath: string,
   assertAdmission: (() => void) | undefined,
 ): Promise<Database.Database> {
+  const target = startupOpenTarget(dbPath);
   for (let attempt = 1; ; attempt++) {
     try {
       const db = openWithPragmas(dbPath);
@@ -103,7 +104,6 @@ async function openWithStartupRetry(
         log.error(JSON.stringify({ event: 'localDb.open.failed', attempt, sqliteCode }));
         throw error;
       }
-      const target = startupOpenTarget(dbPath);
       if (target === null) {
         log.error(JSON.stringify({ event: 'localDb.open.unverifiedTarget', attempt, sqliteCode }));
         throw error;
