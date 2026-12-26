@@ -151,6 +151,54 @@ describe('runSessionCreateAndEnqueue', () => {
     }));
   });
 
+  it('forwards on-demand source, actual session engine, and sparse profile when retrying an existing unsent session', async () => {
+    const beginWorktreeProvisioning = vi.fn<NonNullable<SessionCreateAndEnqueuePorts['beginWorktreeProvisioning']>>(
+      async () => ({ state: 'provisioning' as const }),
+    );
+    const ports = makePorts({
+      getExistingSession: vi.fn(async () => ({
+        id: 'session-atomic-1',
+        status: 'active',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        projectDir: '/repo',
+        worktreePath: null,
+      })),
+      hasAcceptedInput: vi.fn(async () => false),
+      getWorktreeProvisioningStatus: vi.fn(() => null),
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, repoRoot: '/repo', defaultBranch: 'main' })),
+      beginWorktreeProvisioning,
+    });
+    const result = await runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'claude-code',
+      worktree: { workingDir: '/repo', onDemand: true, agentKind: 'pi', sourceBranch: 'topic', sparseProfile: 'client' },
+    }), ports);
+    expect(result.status).toBe('accepted');
+    expect(result.worktreeProvisioning).toBe(true);
+    expect(beginWorktreeProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'session-atomic-1',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      sourceRef: 'topic',
+      sparseProfile: 'client',
+      onDemand: true,
+      agentKind: 'codex',
+      reconcileExistingRegistration: true,
+    }));
+
+    beginWorktreeProvisioning.mockClear();
+    await runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'claude-code',
+      orcaEnable: { mode: 'auto' },
+      worktree: { workingDir: '/repo', onDemand: true, sourceBranch: 'topic', sparseProfile: 'client' },
+    }), ports);
+    const orcaCall = beginWorktreeProvisioning.mock.calls[0]?.[0];
+    expect(orcaCall?.sparseProfile).toBe('client');
+    expect(orcaCall?.onDemand).toBeUndefined();
+    expect(orcaCall?.agentKind).toBeUndefined();
+  });
+
   it('starts async worktree provisioning without blocking acceptance', async () => {
     const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
     const ports = makePorts({
