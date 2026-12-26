@@ -22,7 +22,7 @@ const LOG_FILES: Record<keyof WindowsDiagnosticFailure, string> = {
   nodeRuntime: 'node-runtime.log',
 };
 
-export type WindowsTaskMigrationStage = 'launcher' | 'authorize' | 'command' | 'result' | 'registration';
+export type WindowsTaskMigrationStage = 'launcher' | 'authorize' | 'script' | 'command' | 'result' | 'registration' | 'cleanup';
 export type WindowsTaskMigrationCode =
   | 'DIGEST_MISMATCH'
   | 'LAUNCHER_INVALID'

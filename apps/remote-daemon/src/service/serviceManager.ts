@@ -228,7 +228,12 @@ export async function migrateWindowsDaemonTask(options: {
   const unitPath = toHostFsPath(spec.unitPath, 'win32');
   const temporary = path.join(store.paths.stateDir, randomUUID() + '.ps1');
   try {
-    await fs.writeFile(temporary, spec.content, { flag: 'wx' });
+    try {
+      await fs.writeFile(temporary, spec.content, { flag: 'wx' });
+    } catch (error) {
+      await reportFailure(error, 'script', 'IO_ERROR');
+      throw error;
+    }
     if (!options.authorized()) {
       await report('authorize', 'ABORTED');
       return;
@@ -266,7 +271,12 @@ export async function migrateWindowsDaemonTask(options: {
       }
     }
   } finally {
-    await fs.rm(temporary, { force: true });
+    try {
+      await fs.rm(temporary, { force: true });
+    } catch (error) {
+      await reportFailure(error, 'cleanup', 'IO_ERROR');
+      throw error;
+    }
   }
 }
 

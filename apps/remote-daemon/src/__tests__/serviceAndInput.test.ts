@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildPlatformServiceSpec,
   buildWindowsTaskConfig,
+  WINDOWS_TASK_LAUNCHER,
   WINDOWS_TASK_RETRY_EXIT_CODE,
 } from '../service/platformService.js';
 import { buildRemoteDaemonPaths } from '../paths.js';
@@ -17,6 +18,7 @@ import {
   installPlatformService,
   migrateWindowsDaemonTask,
   uninstallPlatformService,
+  wasWindowsTaskMigrationFailureLogged,
 } from '../service/serviceManager.js';
 import { NativeInputBridge } from '../platform/nativeInputBridge.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
@@ -440,6 +442,35 @@ describe('OS service manager & NativeInputBridge', () => {
       const { record } = await run(daemonRoot, stdout);
       expect(record).toEqual({ stage: 'result', code });
     }
+  });
+
+  it.each([
+    ['writeFile', 'script'],
+    ['rename', 'registration'],
+    ['rm', 'cleanup'],
+  ] as const)('identifies migration script %s failures without exposing paths', async (operation, stage) => {
+    const state = path.join(tmpRoot, 'state');
+    await fs.mkdir(state);
+    await fs.writeFile(path.join(state, WINDOWS_TASK_LAUNCHER), 'launcher');
+    const denied = Object.assign(new Error(tmpRoot), { code: 'EACCES' });
+    const runCommand = vi.fn(async () => ({ stdout: '', stderr: '' }));
+    const failure = vi.spyOn(fs, operation).mockRejectedValueOnce(denied);
+    try {
+      await expect(migrateWindowsDaemonTask({
+        daemonRoot: tmpRoot, release: { version: '0.2.0', sourceDir: tmpRoot },
+        authorized: () => true, runCommand,
+      })).rejects.toBe(denied);
+    } finally {
+      failure.mockRestore();
+    }
+    expect(runCommand).toHaveBeenCalledTimes(operation === 'writeFile' ? 0 : 1);
+    const expected = { stage, code: 'IO_ERROR' };
+    expect(describeWindowsTaskMigrationFailure(denied)).toEqual(expected);
+    expect(wasWindowsTaskMigrationFailureLogged(denied)).toBe(true);
+    const log = await fs.readFile(path.join(tmpRoot, 'logs', 'task-migration.log'), 'utf8');
+    expect(log.trim().split('\n').map(line => JSON.parse(line))).toEqual(
+      operation === 'writeFile' ? [expected] : [{ stage: 'result', code: 'UNKNOWN' }, expected],
+    );
   });
 
   it('records fixed Windows task migration failure stages and reason codes', async () => {
