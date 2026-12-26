@@ -19,6 +19,10 @@ const railNavSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'RailNav.tsx'),
   'utf8',
 );
+const conversationSearchBoxSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'ConversationSearchBox.tsx'),
+  'utf8',
+);
 
 describe('Projects sidebar section', () => {
   it('locate-reveals transiently without writing the collapsed preference', () => {
@@ -73,6 +77,7 @@ describe('Projects sidebar section', () => {
     expect(sidebarUpperSource).toContain('markSidebarSessionNavigation(nextRoute)');
     expect(sidebarUpperSource).toContain('markSidebarSessionNavigation(workerRoute)');
     expect(railNavSource).toContain('markSidebarSessionNavigation(route)');
+    expect(conversationSearchBoxSource).toContain('markSidebarSessionNavigation(baseRoute)');
   });
 
   it('marks cc-agent index redirects as automatic route restores', () => {

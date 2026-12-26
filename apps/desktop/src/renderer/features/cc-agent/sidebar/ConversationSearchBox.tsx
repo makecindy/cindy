@@ -76,6 +76,7 @@ import {
   consumeConversationSearchRequest,
   type ConversationSearchScopeRequest,
 } from '@/state/conversationSearchRequest';
+import { markSidebarSessionNavigation } from '@/state/pendingProjectFocus';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -650,6 +651,7 @@ export function useConversationSearch({
           resetSessionScrollToLatest(sessionScrollKey(item.session.id, remoteDeviceId));
           requestFollowLatest(item.session.id);
         }
+        markSidebarSessionNavigation(baseRoute);
         navigate(baseRoute, {
           state: hit
             ? {
