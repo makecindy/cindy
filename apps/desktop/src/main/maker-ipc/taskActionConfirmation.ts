@@ -14,9 +14,12 @@ export function createTaskActionConfirmation(deps: {
     const unsubscribe = session.onStatusChange(status => { if (status !== 'active') controller.abort(); });
     const signal = requestSignal ? AbortSignal.any([controller.signal, requestSignal]) : controller.signal;
     const input = structuredClone(args) as Record<string, unknown>;
+    const description = tool === 'set_task_teammate' && typeof input?.teammate_id === 'string' && input.teammate_id.trim()
+      ? `${deps.t('taskActionConfirmation.once')}\n${deps.t('taskActionConfirmation.teammateHistoryAccess')}`
+      : deps.t('taskActionConfirmation.once');
     const request: Extract<InteractionRequest, { kind: 'permission' }> = {
       kind: 'permission', requestId: randomUUID(), title: deps.t('taskActionConfirmation.title'),
-      description: deps.t('taskActionConfirmation.once'),
+      description,
       toolName: `mcp__${context?.server ?? 'cindy_helper'}__${tool}`, input,
       metadata: { hostOwnedConfirmation: 'task_action' },
     };

@@ -317,7 +317,8 @@
   },
   "taskActionConfirmation": {
     "title": "Confirmer l'action sur la tâche",
-    "once": "Vérifiez ci-dessous la cible, l'action et le contenu complet. « Autoriser » s'applique à cette action une seule fois."
+    "once": "Vérifiez ci-dessous la cible, l'action et le contenu complet. « Autoriser » s'applique à cette action une seule fois.",
+    "teammateHistoryAccess": "Après l’affectation, ce partenaire peut rechercher dans l’historique de ces tâches."
   },
   "logSupport": {
     "title": "Journaux et retours",
@@ -22351,7 +22352,12 @@
         "compactNothing": "Rien à compacter pour l'instant",
         "sessionBranches": "Branches de la tâche",
         "copySessionLink": "Copier le lien de la tâche",
-        "mutedByProject": "Du projet"
+        "mutedByProject": "Du projet",
+        "assignToBuddy": "Attribuer à un ami",
+        "removeBuddy": "Retirer l’attribution",
+        "assignToBuddyDone": "Attribué à {{name}}",
+        "removeBuddyDone": "Attribution à l’ami retirée",
+        "assignToBuddyFailed": "Échec de la modification de l’attribution à l’ami"
       },
       "sessionBranches": {
         "title": "Branches de la tâche",

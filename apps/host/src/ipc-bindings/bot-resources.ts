@@ -30,6 +30,8 @@ import { listProjectAliases } from '../../../desktop/src/main/localDb/ipc/projec
 import { listRecentWorkdirs } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { inspectSidebarHiddenProjectKeys } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
 
+import { setTaskBotAttachment } from '../../../desktop/src/main/maker-ipc/botTaskAttachmentCore.js';
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { readBoundedFileNoFollow } from '../../../desktop/src/main/utils/readBoundedFile.js';
 
 const base = 'local-db:bots:';
@@ -63,6 +65,12 @@ async function readOwnerLinkedProjects(profileDir: string, ownerId: string, botI
 export interface HostBotResourcePorts extends HostTaskWriteAdmissionDeps {
   profileDir: string;
   refreshRuntime(sessionId: string): void;
+  publish?(event: {
+    type: 'plugin_push';
+    channel: typeof MAKER_PUSH.BOT_WORKBENCH_CHANGED;
+    payload: { botId: string };
+    ownerStamp?: HostIpcHandlerContext['owner'];
+  }): void;
 }
 
 export function createHostBotResources(ports: HostBotResourcePorts) {
@@ -270,6 +278,41 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     [base + 'skills:delete']: ([id, slug], ctx) => skills(ctx, id as string, true, async (scope, bot) => {
       await deleteBotSkill(scope.root, bot.botId, (slug as string).trim(), bot);
     }),
+    [base + 'tasks:set-owner']: async ([rawSessionId, rawBotId], ctx) => {
+      const scope = capture(ctx, true);
+      const res = await setTaskBotAttachment(
+        {
+          client: scope.database.client,
+          userDataDir: scope.root,
+          assertCurrent: scope.assertWritable,
+          notifyBotChanged: (botId) => {
+            ports.publish?.({
+              type: 'plugin_push',
+              channel: MAKER_PUSH.BOT_WORKBENCH_CHANGED,
+              payload: { botId },
+              ownerStamp: ctx.owner,
+            });
+          },
+        },
+        {
+          sessionIds: [String(rawSessionId)],
+          botId: rawBotId === null ? null : String(rawBotId),
+        },
+      );
+      scope.assertCurrent();
+      if (!res.ok) {
+        if (res.errorCode === 'NOT_FOUND') throwIpcError('NOT_FOUND', res.message);
+        if (res.errorCode === 'INVALID_ARGS' || res.errorCode === 'REMOTE_UNSUPPORTED') {
+          throwIpcError('INVALID_PARAMS', res.message);
+        }
+        throwIpcError('PRECONDITION_FAILED', res.message);
+      }
+      return {
+        botId: res.botId,
+        updatedSessionIds: res.updatedSessionIds,
+        unchangedSessionIds: res.unchangedSessionIds,
+      };
+    },
   };
   return { bindings, migrateOwner };
 }
@@ -294,4 +337,5 @@ export const BOT_RESOURCES_RESULT_FIELDS = {
   [`${base}skills:list`]: { 'result[]': skillFields },
   [`${base}skills:list-for-sync`]: { 'result[]': { ...skillFields, unreadable: 'optional' } satisfies ResultFields<BotSkillListItem> },
   [`${base}skills:read`]: { result: { ...skillFields, body: 'required' } satisfies ResultFields<BotSkillDetail> },
+  [`${base}tasks:set-owner`]: { result: { botId: 'required', updatedSessionIds: 'required', unchangedSessionIds: 'required' } },
 } as const;

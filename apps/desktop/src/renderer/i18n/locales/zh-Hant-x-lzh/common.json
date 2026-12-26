@@ -315,7 +315,8 @@
   },
   "taskActionConfirmation": {
     "title": "確認差事操作",
-    "once": "請核下方之目標、動作與全文。所許僅及此一操作。"
+    "once": "請核下方之目標、動作與全文。所許僅及此一操作。",
+    "teammateHistoryAccess": "掛靠後，此同伴可檢索諸差事之往史。"
   },
   "logSupport": {
     "title": "日誌與進言",
@@ -21995,7 +21996,12 @@
         "compactNothing": "無可壓縮者",
         "sessionBranches": "差事分支",
         "copySessionLink": "錄差事連結",
-        "mutedByProject": "隨業"
+        "mutedByProject": "隨業",
+        "assignToBuddy": "屬同伴",
+        "removeBuddy": "解屬",
+        "assignToBuddyDone": "已屬 {{name}}",
+        "removeBuddyDone": "已解同伴之屬",
+        "assignToBuddyFailed": "改屬未成"
       },
       "sessionBranches": {
         "title": "差事分支",

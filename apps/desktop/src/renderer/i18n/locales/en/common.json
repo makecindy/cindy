@@ -315,7 +315,8 @@
   },
   "taskActionConfirmation": {
     "title": "Confirm session action",
-    "once": "Review the target, action and full content below. Allow applies to this action once."
+    "once": "Review the target, action and full content below. Allow applies to this action once.",
+    "teammateHistoryAccess": "After assignment, this buddy can search the history of these sessions."
   },
   "logSupport": {
     "title": "Logs and Feedback",
@@ -22110,7 +22111,12 @@
         "compactNothing": "Nothing to compact yet",
         "sessionBranches": "Session branches",
         "copySessionLink": "Copy session link",
-        "mutedByProject": "From project"
+        "mutedByProject": "From project",
+        "assignToBuddy": "Assign to buddy",
+        "removeBuddy": "Remove buddy",
+        "assignToBuddyDone": "Assigned to {{name}}",
+        "removeBuddyDone": "Removed buddy assignment",
+        "assignToBuddyFailed": "Failed to update buddy assignment"
       },
       "sessionBranches": {
         "title": "Session branches",

@@ -41,6 +41,7 @@ import {
   isSessionOwnedByExplicitPartner,
   matchesTaskCreators,
   taskBotKey,
+  useSessionAttachedBot,
   useSessionDelegatingBot,
   useTaskCreatorIndex,
   useTaskCreatorOptions,
@@ -515,4 +516,44 @@ it('uses only the specified origin for a device-qualified partner badge and crea
     expect.objectContaining({ name: 'Creator Cindy', deviceId: 'creator-host', taskRelation: 'created' }),
   ]);
   expect(matchesTaskCreators(task, [cindyKey], result.current.index)).toBe(true);
+});
+
+it('uses followScopesV2 attachedSessionIds for ownedMark, attached-bot lookup, and creator filtering without mixing plain follow', async () => {
+  const followScopesV2 = vi.fn(async () => [
+    {
+      botId: 'bot-1',
+      sessionIds: ['plain-follow'],
+      delegatedSessionIds: [],
+      attachedSessionIds: ['attached-task'],
+    },
+  ]);
+  (window as unknown as {
+    electronAPI: { localDb: { bots: { workbench: { followScopesV2?: typeof followScopesV2 } } } };
+  }).electronAPI.localDb.bots.workbench.followScopesV2 = followScopesV2;
+
+  const attachedTask = session({ id: 'attached-task' });
+  const plainFollowTask = session({ id: 'plain-follow' });
+
+  await act(async () => {
+    render(<Row session={attachedTask} />);
+  });
+  expect(followScopesV2).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('bot-follow-mark').getAttribute('aria-label')).toBe('bots.workbench.ownedMark:Dash');
+
+  const { result } = renderHook(() => ({
+    attached: useSessionAttachedBot(attachedTask),
+    plainAttached: useSessionAttachedBot(plainFollowTask),
+    index: useTaskCreatorIndex(),
+    options: useTaskCreatorOptions(),
+  }));
+  await act(async () => {});
+
+  expect(result.current.attached?.id).toBe('bot-1');
+  expect(result.current.plainAttached).toBeNull();
+  const dashKey = taskBotKey({ id: 'bot-1' });
+  expect(result.current.options.map((o) => o.filterKey)).toContain(dashKey);
+  expect(matchesTaskCreators(attachedTask, [dashKey], result.current.index)).toBe(true);
+  expect(matchesTaskCreators(attachedTask, 'none', result.current.index)).toBe(false);
+  expect(matchesTaskCreators(plainFollowTask, [dashKey], result.current.index)).toBe(false);
+  expect(matchesTaskCreators(plainFollowTask, 'none', result.current.index)).toBe(true);
 });

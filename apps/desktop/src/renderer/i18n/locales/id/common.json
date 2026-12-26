@@ -315,7 +315,8 @@
   },
   "taskActionConfirmation": {
     "title": "Konfirmasi tindakan tugas",
-    "once": "Periksa target, tindakan, dan isi lengkapnya di bawah. “Izinkan” hanya berlaku untuk tindakan ini."
+    "once": "Periksa target, tindakan, dan isi lengkapnya di bawah. “Izinkan” hanya berlaku untuk tindakan ini.",
+    "teammateHistoryAccess": "Setelah ditetapkan, rekan ini dapat menelusuri riwayat tugas-tugas ini."
   },
   "logSupport": {
     "title": "Log dan Masukan",
@@ -22089,7 +22090,12 @@
         "compactNothing": "Belum ada yang bisa dipadatkan",
         "sessionBranches": "Branch tugas",
         "copySessionLink": "Salin tautan tugas",
-        "mutedByProject": "Dari proyek"
+        "mutedByProject": "Dari proyek",
+        "assignToBuddy": "Tetapkan ke Rekan",
+        "removeBuddy": "Hapus penetapan",
+        "assignToBuddyDone": "Ditetapkan ke {{name}}",
+        "removeBuddyDone": "Penetapan Rekan dihapus",
+        "assignToBuddyFailed": "Gagal memperbarui penetapan Rekan"
       },
       "sessionBranches": {
         "title": "Branch tugas",

@@ -24,6 +24,7 @@ export interface BotFollowScope {
   botId: string;
   sessionIds?: readonly string[];
   delegatedSessionIds?: readonly string[];
+  attachedSessionIds?: readonly string[];
 }
 
 const EMPTY: readonly BotFollowScope[] = [];
@@ -44,7 +45,8 @@ const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 30_000];
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
 function load(attempt = 0): void {
-  const api = window.electronAPI?.localDb?.bots?.workbench?.followScopes;
+  const workbench = window.electronAPI?.localDb?.bots?.workbench;
+  const api = workbench?.followScopesV2 ?? workbench?.followScopes;
   if (!api) {
     ready = true;
     emit();
@@ -145,7 +147,8 @@ export function useBotFollowScopes(): readonly BotFollowScope[] {
 
 function getReadySnapshot(): boolean {
   getSnapshot();
-  return ready || !window.electronAPI?.localDb?.bots?.workbench?.followScopes;
+  const workbench = window.electronAPI?.localDb?.bots?.workbench;
+  return ready || !(workbench?.followScopesV2 ?? workbench?.followScopes);
 }
 
 export function useBotFollowScopesReady(): boolean {
@@ -245,6 +248,7 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
     for (const scope of scopes) {
       const bot = localById.get(scope.botId) ?? { id: scope.botId };
       add(bot, scope.delegatedSessionIds);
+      add(bot, scope.attachedSessionIds);
     }
     for (const bot of remote) {
       add(bot, bot.delegatedSessionIds);
@@ -411,9 +415,11 @@ function useScopedBots(
 
 const responsibleIds = (scope: BotFollowScope) => scope.sessionIds;
 const delegatedIds = (scope: BotFollowScope) => scope.delegatedSessionIds;
+const attachedIds = (scope: BotFollowScope) => scope.attachedSessionIds;
 
 export function useSessionFollowers(session: Session): TaskBotIdentity[] {
   const local = useScopedBots(session, isFollowableSession, responsibleIds);
+  const localAttached = useScopedBots(session, isDelegatableSession, attachedIds, false);
   const localCreators = useScopedBots(session, isDelegatableSession, delegatedIds, false);
   const remote = useRemoteBots();
   const profiles = useBotProfiles();
@@ -461,6 +467,7 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
     };
     if (!session.deviceLinkDeviceId) {
       const identities = new Map<string, TaskBotIdentity>(local.map(bot => [bot.id, bot]));
+      for (const bot of localAttached) identities.set(bot.id, { ...bot, taskRelation: 'owned' });
       for (const bot of localCreators) identities.set(bot.id, { ...bot, taskRelation: 'created' });
       if (![...identities.values()].some(bot => bot.taskRelation === 'created' || bot.taskRelation === 'owned')) {
         const origin = fallbackOriginBot();
@@ -482,11 +489,15 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
       }
     }
     return matchedRemote.sort(order);
-  }, [local, localCreators, remote, profiles, session.companion, session.createdBySession, session.projectDir, session.workingDir, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id]);
+  }, [local, localAttached, localCreators, remote, profiles, session.companion, session.createdBySession, session.projectDir, session.workingDir, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id]);
 }
 
 export function useSessionDelegatingBot(session: Session): BotProfile | null {
   return useScopedBots(session, isDelegatableSession, delegatedIds)[0] ?? null;
+}
+
+export function useSessionAttachedBot(session: Session): BotProfile | null {
+  return useScopedBots(session, isDelegatableSession, attachedIds, false)[0] ?? null;
 }
 
 export const __testing = {

@@ -315,7 +315,8 @@
   },
   "taskActionConfirmation": {
     "title": "確認任務操作",
-    "once": "請核對下方的目標、動作與完整內容。允許僅對本次操作生效。"
+    "once": "請核對下方的目標、動作與完整內容。允許僅對本次操作生效。",
+    "teammateHistoryAccess": "掛靠後，該夥伴可搜尋這些任務的歷史紀錄。"
   },
   "logSupport": {
     "title": "日誌與回饋",
@@ -21995,7 +21996,12 @@
         "compactNothing": "暫無可壓縮內容",
         "sessionBranches": "任務分支",
         "copySessionLink": "複製任務連結",
-        "mutedByProject": "跟隨專案"
+        "mutedByProject": "跟隨專案",
+        "assignToBuddy": "歸屬夥伴",
+        "removeBuddy": "取消歸屬",
+        "assignToBuddyDone": "已歸屬 {{name}}",
+        "removeBuddyDone": "已取消夥伴歸屬",
+        "assignToBuddyFailed": "修改夥伴歸屬失敗"
       },
       "sessionBranches": {
         "title": "任務分支",

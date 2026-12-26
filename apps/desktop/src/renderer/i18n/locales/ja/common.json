@@ -315,7 +315,8 @@
   },
   "taskActionConfirmation": {
     "title": "タスク操作の確認",
-    "once": "以下の対象、操作、全文を確認してください。許可は今回の操作にのみ適用されます。"
+    "once": "以下の対象、操作、全文を確認してください。許可は今回の操作にのみ適用されます。",
+    "teammateHistoryAccess": "割り当て後、この仲間はこれらのタスクの履歴を検索できます。"
   },
   "logSupport": {
     "title": "ログとフィードバック",
@@ -21995,7 +21996,12 @@
         "compactNothing": "圧縮できる内容がまだありません",
         "sessionBranches": "タスク分岐",
         "copySessionLink": "タスクリンクをコピー",
-        "mutedByProject": "プロジェクト設定"
+        "mutedByProject": "プロジェクト設定",
+        "assignToBuddy": "仲間に割り当て",
+        "removeBuddy": "割り当てを解除",
+        "assignToBuddyDone": "{{name}} に割り当てました",
+        "removeBuddyDone": "仲間への割り当てを解除しました",
+        "assignToBuddyFailed": "仲間の割り当てを変更できませんでした"
       },
       "sessionBranches": {
         "title": "タスク分岐",

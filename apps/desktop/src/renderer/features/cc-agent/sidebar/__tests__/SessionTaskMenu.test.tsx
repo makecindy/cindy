@@ -48,6 +48,9 @@ const state = vi.hoisted(() => ({
   publishGhosts: null as null | ((value: { ghosts: InstalledGhost[] }) => void),
   runtimePlugins: vi.fn(),
   candidates: vi.fn(),
+  setOwner: vi.fn(),
+  botProfiles: [] as Array<{ id: string; name: string; avatar: string; avatarColor: string; enabled: boolean; status: string; hiddenAt?: number | null }>,
+  attachedBot: null as { id: string; name: string; avatar: string; avatarColor: string } | null,
 }));
 const projectInfo = vi.hoisted(() => ({
   local: undefined as HostProjectAliasesSnapshot | undefined,
@@ -78,6 +81,14 @@ vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { getRunningSnapshot: () => state.runningSnapshot, subscribeAll: () => () => {}, stopSession: vi.fn() },
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock('@/features/bots/botStore', () => ({
+  useBotProfiles: () => state.botProfiles,
+  ensureBotProfilesLoaded: vi.fn(async () => state.botProfiles),
+}));
+vi.mock('@/features/bots/botFollowScopes', () => ({
+  useSessionDelegatingBot: () => null,
+  useSessionAttachedBot: () => state.attachedBot,
+}));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
   JoinSharedTaskDialog: ({ onOpenChange }: { onOpenChange: (open: boolean) => void }) => (
     <div role="dialog" aria-label="join">
@@ -180,9 +191,13 @@ beforeEach(() => {
   state.openLink.mockResolvedValue(undefined);
   state.writeClipboard.mockResolvedValue(undefined);
   state.setMuted.mockResolvedValue(undefined);
+  state.setOwner.mockResolvedValue({ botId: null, updatedSessionIds: [], unchangedSessionIds: [] });
+  state.botProfiles = [];
+  state.attachedBot = null;
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: state.writeClipboard } });
   Object.assign(window, {
     electronAPI: { notificationClearSessionAttention: state.markRead, notificationMarkSessionAttention: state.markAttention, sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
+      localDb: { bots: { tasks: { setOwner: state.setOwner } } },
       ghosts: { listSync: state.listGhosts, onChanged: state.ghostsChanged,
         runtimePlugins: state.runtimePlugins, listControlPointCandidates: state.candidates } },
   });
@@ -901,4 +916,26 @@ it('hides markAsUnread when an active local task is waiting for user interaction
     expect(hasSessionAttention(session.id)).toBe(false);
     cleanup();
   }
+});
+
+it('assigns and removes partner ownership for eligible ordinary tasks via the buddy submenu', async () => {
+  state.botProfiles = [{ id: 'bot-1', name: 'Cindy', avatar: '', avatarColor: 'blue', enabled: true, status: 'active' }];
+  state.setOwner.mockResolvedValueOnce({ botId: 'bot-1', updatedSessionIds: ['task'], unchangedSessionIds: [] });
+  const { rerender } = render(<Harness target={{ ...session, source: 'desktop' } as Session} />);
+  openMenu();
+  const trigger = await screen.findByRole('menuitem', { name: 'assignToBuddy' });
+  fireEvent.keyDown(trigger, { key: 'ArrowRight' });
+  const botItem = await screen.findByRole('menuitem', { name: /Cindy/ });
+  fireEvent.click(botItem);
+  await waitFor(() => expect(state.setOwner).toHaveBeenCalledWith('task', 'bot-1'));
+  expect(toast.success).toHaveBeenCalledWith('assignToBuddyDone');
+
+  state.attachedBot = { id: 'bot-1', name: 'Cindy', avatar: '', avatarColor: 'blue' };
+  state.setOwner.mockResolvedValueOnce({ botId: null, updatedSessionIds: ['task'], unchangedSessionIds: [] });
+  rerender(<Harness target={{ ...session, source: 'desktop' } as Session} />);
+  openMenu();
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'assignToBuddy' }), { key: 'ArrowRight' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'removeBuddy' }));
+  await waitFor(() => expect(state.setOwner).toHaveBeenCalledWith('task', null));
+  expect(toast.success).toHaveBeenCalledWith('removeBuddyDone');
 });

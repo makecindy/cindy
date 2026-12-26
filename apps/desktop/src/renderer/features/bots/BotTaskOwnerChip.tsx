@@ -8,7 +8,7 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import type { Session } from '@/lib/ccAgent.types';
 import { BotAvatar } from './BotAvatar';
 import { isLiveBlackCatAvatar } from './botAvatarIdentity';
-import { useSessionDelegatingBot } from './botFollowScopes';
+import { useSessionAttachedBot, useSessionDelegatingBot } from './botFollowScopes';
 import { ensureBotProfilesLoaded } from './botStore';
 import { CindyCatPawMark } from './CindyCatPawMark';
 
@@ -18,8 +18,13 @@ export function BotTaskOwnerChip({ session }: { session: Session }) {
   useEffect(() => {
     void ensureBotProfilesLoaded().catch(() => {});
   }, []);
-  const bot = useSessionDelegatingBot(session);
+  const delegatingBot = useSessionDelegatingBot(session);
+  const attachedBot = useSessionAttachedBot(session);
+  const bot = delegatingBot ?? attachedBot;
   if (!bot) return null;
+  const label = delegatingBot
+    ? t('bots.session.ownedByBot', { name: bot.name })
+    : t('bots.workbench.ownedMark', { names: bot.name });
   const showPawMark = isLiveBlackCatAvatar(bot.avatar);
   const origin = session.createdBySession;
   const sourceTarget = parseSourceSessionTarget(origin?.sessionId);
@@ -61,7 +66,7 @@ export function BotTaskOwnerChip({ session }: { session: Session }) {
       ) : (
         <BotAvatar bot={bot} size="xs" />
       )}
-      <span className="truncate">{t('bots.session.ownedByBot', { name: bot.name })}</span>
+      <span className="truncate">{label}</span>
     </button>
   );
 }

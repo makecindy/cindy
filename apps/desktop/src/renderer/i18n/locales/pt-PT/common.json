@@ -317,7 +317,8 @@
   },
   "taskActionConfirmation": {
     "title": "Confirmar ação da tarefa",
-    "once": "Reveja o destino, a ação e o conteúdo completo abaixo. A permissão aplica-se apenas a esta ação, uma vez."
+    "once": "Reveja o destino, a ação e o conteúdo completo abaixo. A permissão aplica-se apenas a esta ação, uma vez.",
+    "teammateHistoryAccess": "Após a atribuição, este amigo poderá pesquisar o histórico destas tarefas."
   },
   "logSupport": {
     "title": "Registos e comentários",
@@ -22351,7 +22352,12 @@
         "compactNothing": "Ainda não há nada para compactar",
         "sessionBranches": "Branches da tarefa",
         "copySessionLink": "Copiar ligação da tarefa",
-        "mutedByProject": "Do projeto"
+        "mutedByProject": "Do projeto",
+        "assignToBuddy": "Atribuir a um amigo",
+        "removeBuddy": "Remover atribuição",
+        "assignToBuddyDone": "Atribuído a {{name}}",
+        "removeBuddyDone": "Atribuição ao amigo removida",
+        "assignToBuddyFailed": "Falha ao atualizar a atribuição ao amigo"
       },
       "sessionBranches": {
         "title": "Branches da tarefa",

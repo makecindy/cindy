@@ -315,7 +315,8 @@
   },
   "taskActionConfirmation": {
     "title": "Aufgabenaktion bestätigen",
-    "once": "Prüfe unten das Ziel, die Aktion und den vollständigen Inhalt. Die Erlaubnis gilt einmalig für diese Aktion."
+    "once": "Prüfe unten das Ziel, die Aktion und den vollständigen Inhalt. Die Erlaubnis gilt einmalig für diese Aktion.",
+    "teammateHistoryAccess": "Nach der Zuordnung kann dieser Partner den Verlauf dieser Aufgaben durchsuchen."
   },
   "logSupport": {
     "title": "Protokolle und Feedback",
@@ -22112,7 +22113,12 @@
         "compactNothing": "Noch nichts zu komprimieren",
         "sessionBranches": "Aufgabenzweige",
         "copySessionLink": "Aufgabenlink kopieren",
-        "mutedByProject": "Vom Projekt"
+        "mutedByProject": "Vom Projekt",
+        "assignToBuddy": "Freund zuweisen",
+        "removeBuddy": "Zuweisung aufheben",
+        "assignToBuddyDone": "{{name}} zugewiesen",
+        "removeBuddyDone": "Zuweisung zum Freund aufgehoben",
+        "assignToBuddyFailed": "Zuweisung zum Freund fehlgeschlagen"
       },
       "sessionBranches": {
         "title": "Aufgabenzweige",

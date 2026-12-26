@@ -315,7 +315,8 @@
   },
   "taskActionConfirmation": {
     "title": "작업 동작 확인",
-    "once": "아래 대상, 작업과 전체 내용을 확인하세요. 허용은 이번 작업에 한 번만 적용됩니다."
+    "once": "아래 대상, 작업과 전체 내용을 확인하세요. 허용은 이번 작업에 한 번만 적용됩니다.",
+    "teammateHistoryAccess": "할당 후 이 동반자가 해당 작업의 기록을 검색할 수 있습니다."
   },
   "logSupport": {
     "title": "로그 및 피드백",
@@ -21995,7 +21996,12 @@
         "compactNothing": "아직 압축할 내용이 없습니다",
         "sessionBranches": "작업 분기",
         "copySessionLink": "작업 링크 복사",
-        "mutedByProject": "프로젝트 따름"
+        "mutedByProject": "프로젝트 따름",
+        "assignToBuddy": "동반자에 배정",
+        "removeBuddy": "배정 해제",
+        "assignToBuddyDone": "{{name}}에 배정됨",
+        "removeBuddyDone": "동반자 배정 해제됨",
+        "assignToBuddyFailed": "동반자 배정 변경 실패"
       },
       "sessionBranches": {
         "title": "작업 분기",
