@@ -914,7 +914,6 @@ for (const operation of ['checkout', 'sync'] as const) {
       fs.rmSync(root, { recursive: true, force: true });
     });
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
-    // Probe independently so the bound read still starts with a cold version cache.
     const version = /(\d+)\.(\d+)/.exec(git(root, '--version'));
     assert.ok(version);
     const [, major, minor] = version.map(Number);
