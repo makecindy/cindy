@@ -258,6 +258,7 @@ import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
 import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
 import { withScheduleTemplate } from './assembly/maintenance-schedule-mount.js';
+import { hostScheduleNotifications } from './assembly/schedule-notifications.js';
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { createModelServices } from './assembly/model-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
@@ -3331,6 +3332,7 @@ const hostScheduler = createHostScheduler({
   workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
   getGroupChatService: () => groupEntry?.agentTools,
   listScheduleGroupRooms: async () => await groupEntry?.listScheduleGroupRooms() ?? [],
+  notifications: () => hostScheduleNotifications(hostAssemblyContext, () => telegram),
   resolvePluginSkillProjection: readPluginSkillProjection,
   provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
     captureBotCreation: async (_sourceSessionId, botId, assertOwner) => {

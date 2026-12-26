@@ -23514,6 +23514,17 @@
     "feishuConfirm": "確認後，遣此計之果至「{{name}}」",
     "feishuUnavailable": "其果存於本機。請察飛書連線及所繫對話。",
     "feishuConfirmChanged": "計畫或所繫對話已變，請重啟詳情確認。",
+    "runNotification": {
+      "failed": "{{channel}}之訊未發。{{reason}}",
+      "unknown": "{{channel}}之訊達否未明，請往{{channel}}察之。",
+      "feishu": "飛書",
+      "wecom": "企業微信群",
+      "NO_OWNER": "機器人未繫收者，請先於飛書致機器人一言。",
+      "CONNECTION": "機器人未連。",
+      "OFF": "群訊已閉，或未設群機器人之址。",
+      "FAILED": "遣送有誤。",
+      "code": "彼方拒之（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "靜默，未發",
       "boundConversation": "{{name}}所繫飛書之談",
@@ -23942,7 +23953,6 @@
         "silentRunTooltip": "默行之時，事成默不告，亦不自遣至飛書、企業微信、群聊。任務所述有當告之情，AI 可請告。敗仍依通知之設而告；同一之誤未復，或不再告。",
         "finishSendToFeishu": "畢則遣至飛書機器人",
         "finishSendToWecomGroup": "畢則遣至企業微信群",
-        "hostChatNotifyPaused": "由 Cindy 背景服務運行時，暫不遣飛書與企業微信消息，任務照行",
         "configWecomGroup": "設企微群之告",
         "configFeishu": "設飛書機器人",
         "finishSendToGroup": "發到群組",

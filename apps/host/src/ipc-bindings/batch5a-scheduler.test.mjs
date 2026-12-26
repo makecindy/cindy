@@ -883,6 +883,27 @@ test('maker-schedule: saved automations whose chat message or event trigger Host
   assert.deepEqual(kept, [{ notify_feishu: 0, notify_wecom_group: 1 }, { notify_feishu: 1, notify_wecom_group: 0 }]);
 });
 
+test('maker-schedule: a finished automation tells Feishu and WeCom once, and a failed message leaves the run finished with the reason', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const sent = [];
+  const { production, saved, runs } = await runSavedWhenDue(t, {
+    both: { notify_feishu: 1, notify_wecom_group: 1 }, refused: { notify_wecom_group: 1 }, quiet: {},
+  }, { notifications: () => ({
+    feishu: () => ({ ownerOpenId: () => 'ou_owner', async sendToOwner(_owner, markdown) { sent.push('feishu ' + markdown); }, sendForSession: assert.fail }),
+    async publishWecom(markdown) {
+      sent.push('wecom ' + markdown);
+      if (markdown.includes('refused')) throw new Error('WECOM_GROUP_SEND_FAILED:93000');
+    },
+  }) });
+  assert.deepEqual(runs(), Object.fromEntries(Object.keys(saved).map(name => [name, [['success', 'done']]])));
+  assert.deepEqual(sent.map(text => text.split('\n')[0]).sort(), ['feishu ✅ **both**', 'wecom ✅ **both**', 'wecom ✅ **refused**']);
+  assert.equal(sent.every(text => text.includes('done')), true);
+  const history = async name => (await production.runtime.localOperations['maker:schedule:list-runs'](saved[name], 5)).map(run => [run.status, run.resultText]);
+  assert.deepEqual(await history('both'), [['success', 'done']]);
+  const [[status, text]] = await history('refused');
+  assert.equal(status, 'success');
+  assert.match(text, /93000[\s\S]*done$/);
+});
+
 test('maker-schedule: an automation Host cannot run leaves one failed run with the reason, and running it by hand says the same', { timeout: TEST_TIMEOUT_MS }, async t => {
   const pr = change => JSON.stringify({ url: 'https://github.com/fixture/repo/pull/1', change });
   const { t: text } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);

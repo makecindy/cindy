@@ -1250,8 +1250,30 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     };
   }
 
+  async function publishWecom(markdown: string, check: Check): Promise<void> {
+    const { lease, assertOwner } = captureOwnerContext();
+    const hold = ports.holdGeneration();
+    const deliveryCheck = () => { check(); assertOwner(); };
+    const writeCheck = () => {
+      deliveryCheck();
+      if (ports.holdGeneration() !== hold) unavailable('IM writer changed');
+      lease.assertCurrent();
+      ports.assertWritable();
+    };
+    const session = await acquireSession({ deliveryCheck, writeCheck, hold });
+    await enqueue(session, async () => {
+      writeCheck();
+      const live = ensureNotification(session);
+      await notificationScope.run({
+        owner: session.stamp.dataOwnerId!, holdGeneration: hold, signal: session.transportLife.signal,
+        assertCurrent: writeCheck, assertDelivery: deliveryCheck,
+      }, () => live.service.publishMarkdown(markdown));
+    });
+  }
+
   return {
     invoke,
+    publishWecom,
     async retire(): Promise<void> {
       if (closeScope.getStore()) unavailable('IM_TRANSPORT_CLOSE_REENTRANT');
       delegatedOwner = null;

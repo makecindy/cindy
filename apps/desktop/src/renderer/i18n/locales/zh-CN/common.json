@@ -23514,6 +23514,17 @@
     "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
     "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
     "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",
+    "runNotification": {
+      "failed": "{{channel}}通知没有发出。{{reason}}",
+      "unknown": "{{channel}}通知是否送达未知，请到{{channel}}查看。",
+      "feishu": "飞书",
+      "wecom": "企业微信群",
+      "NO_OWNER": "机器人还没有绑定接收人，请先在飞书给机器人发一条消息。",
+      "CONNECTION": "机器人未连接。",
+      "OFF": "群通知已关闭，或还没有设置群机器人地址。",
+      "FAILED": "发送时出错。",
+      "code": "对方拒绝了请求（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "静默，未发送",
       "boundConversation": "{{name}}绑定的飞书对话",
@@ -23942,7 +23953,6 @@
         "silentRunTooltip": "静默运行时，成功结果默认不提醒，也不自动发到飞书、企业微信或群聊。任务说明要求在特定情况提醒时，AI 可申请通知。失败仍按通知设置提醒，相同错误未恢复前可能不再提醒。",
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
-        "hostChatNotifyPaused": "由 Cindy 后台服务运行时，暂不发送飞书和企业微信消息，自动化照常运行",
         "configWecomGroup": "配置企业微信群通知",
         "configFeishu": "配置飞书机器人",
         "finishSendToGroup": "发到群聊",

@@ -1,4 +1,4 @@
-import { resolveActiveRegionalImOperation } from '../../agent/wave4/imAccountBoundaryOwners.js';
+import { activeRegionalWecomPublisher, resolveActiveRegionalImOperation } from '../../agent/wave4/imAccountBoundaryOwners.js';
 import {
   createRegionalChannelsRuntime,
   type RegionalChannelsOverrides,
@@ -67,6 +67,11 @@ export function wireWave4ImRegional(
     captureRegionalImChannel(request, channel: RegionalImChannel) {
       return runtime().invoke(request, channel);
     },
+    async publishWecomNotification(markdown, check) {
+      check();
+      const publish = activeRegionalWecomPublisher(ports.profileDir, ports.taskWriteAdmission.readOwnerStamp());
+      await (publish ? publish(markdown) : runtime().publishWecom(markdown, check));
+    },
     ...production,
-  } satisfies Pick<HostAssemblySources, 'captureRegionalImChannel' | 'captureRegionalRegistration' | 'imRegionalProduction'>;
+  } satisfies Pick<HostAssemblySources, 'captureRegionalImChannel' | 'publishWecomNotification' | 'captureRegionalRegistration' | 'imRegionalProduction'>;
 }

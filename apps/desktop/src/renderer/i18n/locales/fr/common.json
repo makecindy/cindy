@@ -23988,6 +23988,17 @@
     "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
     "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
     "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
+    "runNotification": {
+      "failed": "Notification non envoyée ({{channel}}). {{reason}}",
+      "unknown": "Livraison incertaine ({{channel}}). Vérifiez la conversation.",
+      "feishu": "Feishu",
+      "wecom": "groupe WeCom",
+      "NO_OWNER": "Le bot n’a pas encore de destinataire. Écrivez-lui d’abord dans Feishu.",
+      "CONNECTION": "Le bot n’est pas connecté.",
+      "OFF": "Les notifications de groupe sont désactivées ou l’URL du bot manque.",
+      "FAILED": "Une erreur est survenue lors de l’envoi.",
+      "code": "La demande a été refusée ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Exécution silencieuse. Aucun envoi.",
       "boundConversation": "Conversation Feishu liée à {{name}}",
@@ -24416,7 +24427,6 @@
         "silentRunTooltip": "En exécution silencieuse, les résultats réussis ne sont par défaut ni notifiés ni envoyés automatiquement à Feishu, WeCom ou aux groupes. Si le prompt de la tâche demande une notification dans certaines conditions, l'IA peut demander une notification. Les échecs restent notifiés selon les réglages de notification ; une même erreur peut ne pas être signalée à nouveau tant qu'elle n'est pas résolue.",
         "finishSendToFeishu": "Envoyer le résultat à FeishuBot",
         "finishSendToWecomGroup": "Envoyer le résultat au groupe WeCom",
-        "hostChatNotifyPaused": "Le service d’arrière-plan de Cindy n’envoie pas encore de messages Feishu ou WeCom. Les automatisations continuent de s’exécuter comme prévu",
         "configWecomGroup": "Configurer les notifications du groupe WeCom",
         "configFeishu": "Configurer FeishuBot",
         "finishSendToGroup": "Envoyer au groupe Cindy",

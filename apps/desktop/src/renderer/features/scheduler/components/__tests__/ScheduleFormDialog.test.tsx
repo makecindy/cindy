@@ -173,20 +173,6 @@ it('keeps localized switch guidance and redacted diagnostics after a rejected sa
   await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(2));
   expect(screen.queryByText('chat.remoteError.SSH_HARNESS_SWITCH_UNSUPPORTED')).toBeNull();
 });
-it('says a Host sends no Feishu or WeCom message yet, only while one of them is chosen', () => {
-  const noted = (hostClientMode: boolean, notify: Schedule['notify']) => {
-    Object.assign(window.electronAPI, { hostClientMode });
-    mount(schedule({ notify }));
-    const notes = screen.queryAllByText('scheduler.editor.fields.hostChatNotifyPaused').length;
-    cleanup();
-    return notes;
-  };
-  expect(noted(true, { desktop: true, feishu: true })).toBe(1);
-  expect(noted(true, { desktop: true, feishu: true, wecomGroup: true })).toBe(1);
-  expect(noted(true, { desktop: true, feishu: false, wecomGroup: true })).toBe(1);
-  expect(noted(true, { desktop: true, feishu: false })).toBe(0);
-  expect(noted(false, { desktop: true, feishu: true })).toBe(0);
-});
 it('creates an automation on a standalone Host without asking for desktop notifications', async () => {
   const host = 'automation-host';
   const created: Array<Record<string, unknown>> = [];

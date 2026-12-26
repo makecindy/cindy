@@ -23688,6 +23688,17 @@
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
     "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
     "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
+    "runNotification": {
+      "failed": "Benachrichtigung nicht gesendet ({{channel}}). {{reason}}",
+      "unknown": "Zustellung unklar ({{channel}}). Prüfe den Chat.",
+      "feishu": "Feishu",
+      "wecom": "WeCom-Gruppe",
+      "NO_OWNER": "Der Bot hat noch keinen Empfänger. Schreibe ihm zuerst in Feishu.",
+      "CONNECTION": "Der Bot ist nicht verbunden.",
+      "OFF": "Gruppenbenachrichtigungen sind aus oder die Bot-URL fehlt.",
+      "FAILED": "Beim Senden ist ein Fehler aufgetreten.",
+      "code": "Die Anfrage wurde abgelehnt ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Stiller Durchlauf. Nichts gesendet.",
       "boundConversation": "Mit {{name}} verknüpfter Feishu-Chat",
@@ -24116,7 +24127,6 @@
         "silentRunTooltip": "Bei stillen Ausführungen werden Erfolge standardmäßig weder gemeldet noch automatisch an Feishu, WeCom oder Gruppen gesendet. Verlangt der Aufgaben-Prompt eine Benachrichtigung unter bestimmten Bedingungen, kann die KI eine Benachrichtigung anfordern. Fehler werden weiterhin gemäß den Benachrichtigungseinstellungen gemeldet; derselbe noch nicht behobene Fehler wird möglicherweise nicht erneut gemeldet.",
         "finishSendToFeishu": "Ergebnis an FeishuBot senden",
         "finishSendToWecomGroup": "Ergebnis an WeCom-Gruppe senden",
-        "hostChatNotifyPaused": "Der Cindy-Hintergrunddienst sendet noch keine Feishu- oder WeCom-Nachrichten. Automatisierungen laufen weiter nach Plan",
         "configWecomGroup": "WeCom-Gruppenbenachrichtigungen konfigurieren",
         "configFeishu": "FeishuBot konfigurieren",
         "finishSendToGroup": "An Cindy-Gruppe senden",

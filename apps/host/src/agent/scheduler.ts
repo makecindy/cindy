@@ -78,6 +78,7 @@ import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 import type { HostWorkingDirectoryRecoveryPorts } from './working-directory.js';
 import { hostScheduleGap, hostScheduleGapMessage, hostScheduleGapText, needsWebhookReceiver, type HostScheduleShape } from './hostScheduleGapCore.js';
+import { createHostScheduleNotifier, type HostScheduleNotificationPorts } from './hostScheduleNotifierCore.js';
 import { createSchedulePluginCheck, SchedulePluginNotReadyError, type SchedulePluginCheckPorts } from './schedulePluginCheckCore.js';
 
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
@@ -131,6 +132,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   getGroupChatService?: () => GroupChatAgentService | null | undefined;
   listScheduleGroupRooms?: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'];
+  notifications?: () => HostScheduleNotificationPorts;
 }
 
 const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
@@ -273,7 +275,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     noteMutationCommitted() {
       noteScheduleMutationAccepted();
     },
-    createRunners(deps) {
+    createRunners(deps, storage) {
       const assertOwner = captureScheduledOwnerGuard();
       const assertFireWritable = () => {
         assertOwner();
@@ -310,7 +312,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           guardRecoveryWrite(assertWritable =>
             ports.workingDirectory.recoverMissingWorkingDir(sessionId, workingDir, { assertWritable })),
       });
-      const notifier = { async notify() {} };
+      const notifier = createHostScheduleNotifier({
+        ports: () => ports.notifications?.(),
+        assertWritable: assertFireWritable,
+        hasUnrecoveredMatchingFailure: run => storage.hasUnrecoveredMatchingFailure(run),
+        logger: ports.logger,
+      });
       return {
         notifier,
         promptRunner: new MakerScheduleRunner({

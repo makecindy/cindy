@@ -23614,6 +23614,17 @@
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
+    "runNotification": {
+      "failed": "Notifikasi {{channel}} tidak terkirim. {{reason}}",
+      "unknown": "Pengiriman notifikasi {{channel}} belum pasti. Periksa {{channel}}.",
+      "feishu": "Feishu",
+      "wecom": "grup WeCom",
+      "NO_OWNER": "Bot belum memiliki penerima. Kirim pesan ke bot di Feishu terlebih dahulu.",
+      "CONNECTION": "Bot tidak terhubung.",
+      "OFF": "Notifikasi grup dimatikan atau URL bot grup belum diatur.",
+      "FAILED": "Terjadi kesalahan saat mengirim.",
+      "code": "Permintaan ditolak ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Mode senyap. Tidak ada yang dikirim.",
       "boundConversation": "Percakapan Feishu yang terhubung ke {{name}}",
@@ -24046,7 +24057,6 @@
         "silentRunTooltip": "Saat dijalankan senyap, hasil yang berhasil secara default tidak memberi notifikasi dan tidak dikirim otomatis ke Feishu, WeCom, atau grup. Jika deskripsi tugas meminta pemberitahuan pada kondisi tertentu, AI dapat meminta notifikasi. Kegagalan tetap diberitahukan sesuai pengaturan notifikasi; error yang sama mungkin tidak diberitahukan lagi sebelum pulih.",
         "finishSendToFeishu": "Kirim hasil ke bot Feishu",
         "finishSendToWecomGroup": "Kirim hasil ke grup WeCom",
-        "hostChatNotifyPaused": "Layanan latar belakang Cindy belum mengirim pesan Feishu atau WeCom. Otomasi tetap berjalan sesuai jadwal",
         "configWecomGroup": "Atur notifikasi grup WeCom",
         "configFeishu": "Atur bot Feishu",
         "finishSendToGroup": "Kirim ke grup Cindy",
