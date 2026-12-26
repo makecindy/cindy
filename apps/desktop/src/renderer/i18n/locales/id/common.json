@@ -13604,6 +13604,7 @@
       "shellNotFound": "Shell tidak ditemukan: {{detail}}",
       "spawnFailed": "Gagal memulai terminal: {{detail}}",
       "restoreFailed": "Tidak dapat memulihkan keluaran terminal.",
+      "inputTooLarge": "Konten terlalu besar dan tidak ditempelkan. Simpan sebagai file atau tempelkan sedikit demi sedikit.",
       "remoteUnavailableTitle": "Belum tersedia untuk tugas jarak jauh",
       "remoteUnavailableDescription": "Terminal saat ini hanya tersedia untuk tugas yang berjalan di perangkat ini."
     },

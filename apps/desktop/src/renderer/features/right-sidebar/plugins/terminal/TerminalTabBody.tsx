@@ -5,6 +5,7 @@ import { RotateCw, AlertTriangle, ServerOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
+import { toast } from '@/components/ui/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { TabKindHostContext } from '../../types';
 import { getOrCreateXterm, detachXterm, getXtermExit, setXtermExit, onXtermExit, attachXterm, restartXterm, receiveXtermData, receiveXtermExit, recoverHostXterm, restoreHostXterm, type XtermEntry } from './lib/xtermPool';
@@ -57,11 +58,25 @@ function RemoteTerminalUnavailable() {
   );
 }
 
+function isTerminalInputTooLarge(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  const detail = message.replace(/^Error invoking remote method 'terminal:write': Error: /, '');
+  if (detail === 'TERMINAL_INPUT_TOO_LARGE') return true;
+  try {
+    const body = JSON.parse(detail);
+    return body?.error === 'internal_error' && body.message === 'TERMINAL_INPUT_TOO_LARGE';
+  } catch {
+    return false;
+  }
+}
+
 function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props) {
   const { tabId, workdir, patchState } = ctx;
   const { t } = useTranslation();
   const { terminalFamily, terminalSize } = useTerminalFontSettings();
 
+  const translateRef = useRef(t);
+  translateRef.current = t;
   const slotRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef<XtermEntry | null>(null);
   const attachRequestRef = useRef<{
@@ -126,6 +141,10 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     onDataDisposerRef.current = entry.terminal.onData((data: string) => {
       if (entry.needsHostRestore) return;
       void window.electronAPI.terminal.write(tabId, data).catch((err) => {
+        if (isTerminalInputTooLarge(err)) {
+          if (entryRef.current === entry) toast.warning(translateRef.current('rightSidebar.terminal.inputTooLarge'));
+          return;
+        }
         console.warn('[terminal] write failed', err);
       });
     });

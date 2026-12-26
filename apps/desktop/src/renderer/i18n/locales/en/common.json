@@ -13620,6 +13620,7 @@
       "shellNotFound": "Shell not found: {{detail}}",
       "spawnFailed": "Failed to start terminal: {{detail}}",
       "restoreFailed": "Couldn’t restore terminal output.",
+      "inputTooLarge": "Nothing was pasted because the content is too large. Save it as a file or paste it in smaller parts.",
       "remoteUnavailableTitle": "Unavailable for remote sessions",
       "remoteUnavailableDescription": "Terminal is currently available only for sessions running on this device."
     },

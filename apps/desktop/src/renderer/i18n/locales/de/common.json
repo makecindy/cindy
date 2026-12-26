@@ -13621,6 +13621,7 @@
       "shellNotFound": "Shell nicht gefunden: {{detail}}",
       "spawnFailed": "Terminal konnte nicht gestartet werden: {{detail}}",
       "restoreFailed": "Terminalausgabe konnte nicht wiederhergestellt werden.",
+      "inputTooLarge": "Der Inhalt ist zu groß und wurde nicht eingefügt. Speichere ihn als Datei oder füge ihn in kleineren Teilen ein.",
       "remoteUnavailableTitle": "Für Remote-Aufgaben nicht verfügbar",
       "remoteUnavailableDescription": "Das Terminal ist derzeit nur für Aufgaben auf diesem Gerät verfügbar."
     },

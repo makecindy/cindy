@@ -13730,6 +13730,7 @@
       "shellNotFound": "Shell não encontrada: {{detail}}",
       "spawnFailed": "Falha ao iniciar o terminal: {{detail}}",
       "restoreFailed": "Não foi possível restaurar a saída do terminal.",
+      "inputTooLarge": "O conteúdo é demasiado grande e não foi colado. Guarde-o num ficheiro ou cole-o em partes mais pequenas.",
       "remoteUnavailableTitle": "Indisponível para tarefas remotas",
       "remoteUnavailableDescription": "O terminal está atualmente disponível apenas para tarefas em execução neste dispositivo."
     },

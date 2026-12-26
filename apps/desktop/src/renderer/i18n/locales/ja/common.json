@@ -13557,6 +13557,7 @@
       "shellNotFound": "シェルが見つかりません: {{detail}}",
       "spawnFailed": "ターミナルを起動できません: {{detail}}",
       "restoreFailed": "ターミナルの出力を復元できませんでした。",
+      "inputTooLarge": "内容が大きすぎるため、貼り付けられませんでした。ファイルに保存するか、数回に分けて貼り付けてください。",
       "remoteUnavailableTitle": "リモートタスクでは利用できません",
       "remoteUnavailableDescription": "ターミナルは現在、このデバイスでローカル実行されるタスクでのみ利用できます。"
     },

@@ -13557,6 +13557,7 @@
       "shellNotFound": "未找到可用 shell：{{detail}}",
       "spawnFailed": "无法启动终端：{{detail}}",
       "restoreFailed": "未能恢复终端输出。",
+      "inputTooLarge": "内容太大，未粘贴。可以保存为文件，或分几次粘贴。",
       "remoteUnavailableTitle": "远程任务暂不可用",
       "remoteUnavailableDescription": "终端目前仅适用于在此设备上运行的任务。"
     },
