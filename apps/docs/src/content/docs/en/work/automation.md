@@ -16,8 +16,8 @@ sources:
   - "apps/desktop/src/main/scheduler-host/webhook/index.ts"
   - "apps/desktop/src/main/scheduler-host/webhook/webhookEndpointCore.ts"
   - "packages/maker-scheduler/src/webhook-queue.ts"
-verified: 2026-12-13
-verifiedRevision: da79c77c5b444f515467e2a666d14c0d1f1c199e
+verified: 2026-12-26
+verifiedRevision: 23f7da1818d47e41d5af53a74297723612f7961a
 ---
 
 Open Automation on the computer that should do the work, or ask Cindy “Summarize this project's completed work every Friday at 5 pm.”
