@@ -114,6 +114,26 @@ it('keeps the visible message when earlier messages are prepended', async () => 
   expect(screen.getByText('reply-100')).toBeTruthy();
 });
 
+it('keeps the visible message when a growing topic starts windowing', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute('data-thread-window-row') ? 300 : this.dataset.viewport ? 600 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const scroller = this.closest<HTMLElement>('[data-viewport]');
+    return this.hasAttribute('data-thread-window-row')
+      ? new DOMRect(0, Number(this.dataset.index) * 300 - scroller!.scrollTop, 448, 300) : new DOMRect(0, 0, 448, 600);
+  });
+  const view = render(<List messages={ids.slice(0, 12)} />);
+  expect(view.container.querySelector('[data-thread-window="full"]')).toBeTruthy();
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  scroller.scrollTop = 1850;
+  view.rerender(<List messages={ids.slice(0, 20)} />);
+  expect(view.container.querySelector('[data-thread-window="virtual"]')).toBeTruthy();
+  expect(scroller.scrollTop).toBe(1850);
+  expect(screen.getByText('reply-6')).toBeTruthy();
+  expect(screen.queryByText('reply-0')).toBeNull();
+});
+
 it('preserves a live work form offscreen without mounting the intervening history', async () => {
   function Topic({ replies }: { replies: string[] }) {
     const scroll = useRef<HTMLDivElement>(null), following = useRef(false);
@@ -141,4 +161,30 @@ it('preserves a live work form offscreen without mounting the intervening histor
   expect(screen.getByText('reply-190-new')).toBeTruthy();
   view.unmount();
   expect(screen.queryByTestId('input-handoff-dialog')).toBeNull();
+});
+
+it('retains a selection made before a growing topic starts windowing', async () => {
+  const view = render(<List messages={ids.slice(0, 16)} />);
+  const target = screen.getByText('reply-2');
+  const range = document.createRange(); range.selectNodeContents(target);
+  act(() => { document.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange')); });
+  view.rerender(<List messages={ids} />);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  act(() => { scroller.scrollTop = 30000; fireEvent.scroll(scroller); });
+  await vi.waitFor(() => expect(screen.getByText('reply-199')).toBeTruthy());
+  expect(screen.getByText('reply-2')).toBe(target);
+  expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
+});
+
+it('retains a selection when windowed rows shift after earlier items are added', async () => {
+  const view = render(<List />);
+  const target = screen.getByText('reply-2');
+  const range = document.createRange(); range.selectNodeContents(target);
+  act(() => { document.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange')); });
+  view.rerender(<List messages={['earlier-1', ...ids]} />);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  act(() => { scroller.scrollTop = 30000; fireEvent.scroll(scroller); });
+  await vi.waitFor(() => expect(screen.getByText('reply-190')).toBeTruthy());
+  expect(screen.getByText('reply-2')).toBe(target);
+  expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
 });

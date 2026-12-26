@@ -10,7 +10,8 @@ import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
-import {confirmCloudGuestWhenOnline, readCloudGuest} from '@cindy/auth-client/linux-cloud';
+import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
+import { createCloudGuestBinding } from './cloud-guest-binding.js';
 import { createCloudGuestCommands } from './cloud-guest-commands.js';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
 import { assembleProjectAliases } from './assembly/project-aliases.js';
@@ -110,12 +111,13 @@ import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
 import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
 import { hostSessionRowPorts } from './assembly/maker-session-lifecycle.js';
-import { assertHostSshTaskUnsupported, createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
+import { createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
   createHostProfileCoexistenceMonitor, createHostProfileHoldInput, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
 import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck } from './agent/send-preflight.js';
+import { assertCreateRemoteTargetSupported, REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './agent/remoteTargetCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
 import { setTaskResponsibility } from '../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
@@ -197,7 +199,7 @@ import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelV
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, DirectMediaRouteState, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
-import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
+import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts, publishHostComposerDraftChanges } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -339,7 +341,6 @@ import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
-import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
 import { hostBlobStore } from './media-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
@@ -409,6 +410,7 @@ import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/plu
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
 import type { createHostToolService } from './agent/host-tools.js';
+import { createHostDiagnosticsCallbacks } from './agent/host-diagnostics.js';
 import type { createHostConfirmations } from './host-confirmations.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js';
@@ -931,11 +933,7 @@ async function resolveAccountUser(
     mismatch: () => new HostAccountMismatchError(),
     setToken(token) {
       currentSessionToken = token;
-      if (process.platform === 'linux' && endpoints.modelAccessApiBaseUrl) {
-        const base = endpoints.modelAccessApiBaseUrl;
-        confirmCloudGuestWhenOnline(() => base, () => currentSessionToken, hostAuthFetch);
-        startCloudGuestCommands();
-      }
+      if (process.platform === 'linux' && endpoints.modelAccessApiBaseUrl) startCloudGuestCommands();
     },
     setDevice(id, canRegister) {
       currentDeviceId = id;
@@ -1934,37 +1932,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         return input ? hostGroupTools.authorizeOwnerAction(id, input, botId) : Promise.resolve(null);
       },
     },
-    hostDiagnostics: {
-      getPluginRuntimeStatus: async ({ device, pluginId }) => {
-        if (!toolOwnerCurrent()) {
-          return { ok: false, errorCode: 'NOT_AUTHORIZED', message: 'Host account is not ready.' };
-        }
-        const target = device?.trim();
-        if (target && target !== 'local' && target !== currentDeviceId) {
-          return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Node Host 暂不支持作为发起端跨电脑查询诊断。', scope: 'remote', deviceId: target };
-        }
-        return { ...(await readLocalHostPluginDiagnostics(pluginId)), scope: 'local' };
-      },
-      readHostLogs: async ({ device, date, lines, query, scope, level }) => {
-        if (!toolOwnerCurrent()) {
-          return { ok: false, errorCode: 'NOT_AUTHORIZED', message: 'Host account is not ready.' };
-        }
-        const target = device?.trim();
-        if (target && target !== 'local' && target !== currentDeviceId) {
-          return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Node Host 暂不支持作为发起端跨电脑查询诊断。', scope: 'remote', deviceId: target };
-        }
-        return {
-          ...(await readLocalHostLogs({
-            ...(date !== undefined ? { date } : {}),
-            ...(lines !== undefined ? { lines } : {}),
-            ...(query !== undefined ? { query } : {}),
-            ...(scope !== undefined ? { scope } : {}),
-            ...(level !== undefined ? { level } : {}),
-          })),
-          scope: 'local',
-        };
-      },
-    },
+    hostDiagnostics: createHostDiagnosticsCallbacks({
+      current: toolOwnerCurrent,
+      deviceId: () => currentDeviceId,
+      readPluginStatus: readLocalHostPluginDiagnostics,
+      readLogs: readLocalHostLogs,
+    }),
     withInputAttempt: maintenance.withInputAttempt,
     groupTasks: createHostGroupTaskTool({
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
@@ -2093,7 +2066,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
     invalidateFileConfirmations: id => fileConfirmation.invalidate(id),
-    pluginWindowPrompts: wiredConfirmations.pluginWindowPrompts,
+    pluginWindowPrompts: wiredConfirmations.pluginWindowPrompts, pipeInteractions: interactions,
+    deviceLink: () => deviceLink,
     appContext: () => hostAppContext({ region: resolveHostRegion(), locale: Intl.DateTimeFormat().resolvedOptions().locale,
       authenticated: account.authenticated, user: accountUser,
       boundaryPending: isAppSessionBoundaryPending(), session: getActiveAppSession() }),
@@ -2813,6 +2787,7 @@ const { maintenance, lifecycle: maintenanceLifecycle, supervision: maintenanceSu
 });
 
 const eventHub = createEventHub();
+const stopComposerDraftPush = publishHostComposerDraftChanges(event => eventHub.publish(event));
 const projectSearch = assembleProjectSearch({
   currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   held: () => inputQueue.isHeldForDesktop(),
@@ -2826,6 +2801,23 @@ const projectSearch = assembleProjectSearch({
   logger: hostLog,
 });
 eventHub.subscribe(maintenance.onHostEvent);
+const cloudGuestBinding = process.platform === 'linux' ? createCloudGuestBinding(() => {
+  if (!deviceLink || !remoteIdentityReady || !account.authenticated || authClosed || shuttingDown ||
+    isAppSessionBoundaryPending() || isHostProfileHeldSync() || accountUser?.membershipKind !== 'org') return null;
+  const session = getActiveAppSession();
+  return {
+    runtime, databaseOwner: getCurrentDbClientSnapshot()?.userId,
+    sessionOwner: session.mode === 'cloud' ? session.dataOwnerId : null,
+    accountOwner: accountUser.id, realm: account.realm, deviceId: currentDeviceId,
+    link: deviceLink, token: currentSessionToken,
+  };
+}, (realm, access, signal) => {
+  confirmCloudGuestWhenOnline(() => readAuthEndpoints(realm).modelAccessApiBaseUrl ?? '', access, hostAuthFetch, signal);
+}) : null;
+if (cloudGuestBinding) {
+  eventHub.subscribe(cloudGuestBinding.onEvent);
+  profileWritableListeners.add(cloudGuestBinding.check);
+}
 const windowTerminalAssembly = assembleWindowTerminal({
   profileDir,
   assertNewWork: maintenance.assertAccepting,
@@ -3607,12 +3599,7 @@ const hostSessionControl = createHostSessionControl({
       },
     );
     if (!route) return null;
-    return {
-      ...route,
-      compactionPercent: route.settledElsewhere
-        ? null
-        : resolveModelCompactionPct(getActiveCatalog(), route.agent, route.providerId, route.modelId),
-    };
+    return route;
   },
   commitSessionContextWindowBudget: async ({ sessionId, budget, beforeMutation }) => {
     await runtimeSelection.assertReviewSettingsUnlocked(sessionId);
@@ -4903,7 +4890,7 @@ const serverDeps = {
     const confirmedContextWindow = readSwitchOptionsConfirmedContextWindow(options);
     const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
     if (agentDeviceId !== undefined && agentDeviceId !== null) {
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+      throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
     }
     return runtimeSelection.switchAgent({
       sessionId, targetAgentKind, model, providerId, effort, fastMode,
@@ -4912,7 +4899,7 @@ const serverDeps = {
       thinking,
     });
   },
-  getSessionAgentSwitchIntent: (sessionId: string) => runtimeSelection.projectIntent(sessionId),
+  getSessionAgentSwitchIntent: (sessionId: string) => runtimeSelection.readIntent(sessionId),
   autoTitle: (input: { sessionId?: unknown; text?: unknown; isUserText?: unknown; agentKind?: unknown }) =>
     hostAutoTitle.runAutoTitle(input),
   getSession: async (sessionId: string, ordinaryOnly?: boolean) => {
@@ -4954,7 +4941,7 @@ const serverDeps = {
     assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
   }) => {
     guard?.assertCurrent();
-    assertHostSshTaskUnsupported(input);
+    assertCreateRemoteTargetSupported(input);
     if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
       && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
     if (!agentGraph || !sessionStorage) throw new Error('agent runtime is not ready');
@@ -6644,6 +6631,7 @@ function startDeviceLink(): void {
     discord: () => telegram?.discordRemote() ?? null,
     getOrca: () => orca,
     remoteWorker: request => orca && agentGraph ? createHostRemoteWorker({
+      maker: agentGraph.maker,
       input: inputQueue, modelGroups: hostModelGroups.sessionStart, assertProviderExecutionSupported,
       admitLocalRoute: runtimeSelection.admitLocalRoute,
       publish: event => eventHub.publish(event),
@@ -6821,6 +6809,7 @@ function startDeviceLink(): void {
     }),
   }));
   maintenanceLifecycle.registerDeviceLink(deviceLink, getActiveDataOwnerPushStamp());
+  cloudGuestBinding?.check();
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
   startupResume.start();
@@ -6987,6 +6976,7 @@ const runStop = (owner: HostStopOwner) => {
       maintenanceLifecycle.dispose();
       hostRegionalIm.disposeListeners();
       sessionControlAdmission?.dispose();
+      stopComposerDraftPush();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
       hostBotGroupOutbox.dispose();

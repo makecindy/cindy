@@ -356,3 +356,64 @@ it.runIf(process.platform !== 'win32')('leaves the running service alone if the 
   expect(launch).not.toHaveBeenCalled();
   expect(await fs.readFile(supervisor, 'utf8')).toBe('signed service');
 });
+
+it('reports fixed standby service state codes without paths or launch details', async () => {
+  const bundleRelative = path.join('CindyRemoteDaemon.app', 'Contents', 'MacOS', 'CindyRemoteDaemon');
+  const bundleEntry = path.join(options.daemonRoot, 'versions', '0.1.0', bundleRelative);
+  await fs.mkdir(path.dirname(bundleEntry), { recursive: true });
+  await fs.writeFile(bundleEntry, 'signed service', { mode: 0o755 });
+  const diagnostics: unknown[] = [];
+  options.appBundleExecutable = path.join(options.daemonRoot, 'current', bundleRelative);
+  options.macStandby = {
+    recovery: new MacStandbyRecovery(diagnostic => diagnostics.push(diagnostic)),
+    authorized: () => true,
+  };
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const supervisor = path.join(options.daemonRoot, 'state', bundleRelative);
+  const program = options.nodeExecutable!;
+  const failedJob = (jobProgram: string, interval: number, runs: number) => ({
+    stdout: [
+      `\tpath = ${unitPath}`, '\tstate = spawn scheduled', `\tprogram = ${jobProgram}`,
+      `\tminimum runtime = ${interval}`, `\truns = ${runs}`, '\tlast terminating signal = Trace/BPT trap: 5',
+    ].join('\n'),
+    stderr: '',
+  });
+  const queue: Array<{ stdout: string; stderr: string } | Error> = [
+    failedJob(program, 2, 2),
+    failedJob(program, 2, 2),
+    failedJob(supervisor, 60, 1),
+    { stdout: failedJob(program + '-other', 2, 1).stdout, stderr: '' },
+    { stdout: ['\tpath = ' + unitPath, `\tprogram = ${program}`, '\tstate = running', '\tpid = 234'].join('\n'), stderr: '' },
+    missing,
+  ];
+  runCommand.mockImplementation(async (file, args) => {
+    if (file.endsWith('/codesign')) return { ...ok, stdout: 'designated => identifier "test"' };
+    if (args[0] === 'print') {
+      const status = queue.shift();
+      if (!status) throw new Error('missing status');
+      if (status instanceof Error) throw status;
+      return status;
+    }
+    return ok;
+  });
+  for (let tick = 0; tick < 6; tick++) {
+    await installPlatformService(options);
+    now += 10000;
+  }
+  expect(diagnostics).toEqual([
+    { stage: 'standby-state', code: 'failed-legacy-node' },
+    { stage: 'standby-state', code: 'failed-supervisor' },
+    { stage: 'standby-state', code: 'unknown' },
+    { stage: 'standby-state', code: 'running' },
+    { stage: 'standby-state', code: 'missing' },
+  ]);
+  const serialized = JSON.stringify(diagnostics);
+  expect(serialized).not.toContain(homeDir);
+  expect(serialized).not.toContain(options.daemonRoot);
+  expect(serialized).not.toContain('runs');
+  expect(serialized).not.toContain('pid');
+  for (const diagnostic of diagnostics) {
+    expect(Object.keys(diagnostic as object).sort()).toEqual(['code', 'stage']);
+  }
+});

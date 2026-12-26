@@ -19,7 +19,7 @@ export function desktopPluginGroupPorts(): PluginGroupLocalPorts {
       }
       if (!engine.reportsUsage) return null;
       const usage = await readPluginHarnessUsage(engine.key);
-      return [{ eligible: true, usage: usage ?? undefined }];
+      return [{ eligible: true, providerId: engine.providerId, usage: usage ?? undefined }];
     },
   };
 }
