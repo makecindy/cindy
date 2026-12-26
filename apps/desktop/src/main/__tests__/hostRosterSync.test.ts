@@ -148,6 +148,7 @@ it('reconnects the real event callback to the new instance and replays after app
     },
   };
   const callback = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
+    sidebarHostAttachment: undefined,
     confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
     bindDelegatedMigrationAttachmentAuth, connectedInstance: 'original', migrationAttachment: new AbortController(),
     shouldResetMigrationAttachment, resetHostAppearanceProjection,
@@ -286,6 +287,7 @@ it.each(['discovered', 'pinned', 'replaced'])('delivers a late capability reply 
     await opened.promise;
     const resetHostAppearanceProjection = vi.fn();
     const beforeEvents = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
+      sidebarHostAttachment: undefined,
       confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
       bindDelegatedMigrationAttachmentAuth, connectedInstance: delegation.instanceId,
       migrationAttachment: new AbortController(), shouldResetMigrationAttachment, resetHostAppearanceProjection,
