@@ -19,7 +19,11 @@ test('the share route proof stays dormant: nothing in production imports it, it 
   const root = path.join(import.meta.dirname, '..');
   const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
     && /provider-group-share-route|createHostProviderGroupShareRoute|shareRouteReadyCore|createProviderGroupShareRouteReady/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(files.sort(), ['agent/wave4/providerGroup/shareRouteReadyCore.ts', 'assembly/provider-group-share-route.ts'].map(file => path.normalize(file)));
+  assert.deepEqual(files.sort(), [
+    'agent/wave4/providerGroup/shareRouteReadyCore.ts',
+    'assembly/provider-group-share-outbound.ts',
+    'assembly/provider-group-share-route.ts',
+  ].map(file => path.normalize(file)));
   for (const file of files) {
     assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'), /setInterval|setTimeout|registerHost|\.(?:insert|update|delete)\(|\bawait\b|\basync\b|fetch\(/);
   }

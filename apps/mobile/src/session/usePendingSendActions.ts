@@ -131,7 +131,7 @@ export function usePendingOutboxActions({
             await mobileDurableOutbox.update(latest, { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined });
           } else {
             endOutboxBackgroundSend(latest);
-            const cancellation = { cancelRequested: true, state: 'confirming' } as const;
+            const cancellation = { cancelRequested: true, state: 'confirming', suspended: false, error: undefined } as const;
             try {
               await mobileDurableOutbox.update(latest, cancellation);
             } catch (error) {

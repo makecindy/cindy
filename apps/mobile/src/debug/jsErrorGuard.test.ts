@@ -286,6 +286,25 @@ describe("describeJsError", () => {
     expect(consumeRenderErrorBoundary(error)).toBeUndefined();
   });
 
+  it("keeps the callers behind a nested update loop as positions only", () => {
+    const error = new Error("Minified React error #185; visit https://react.dev/errors/185");
+    error.stack = [
+      "Error: Minified React error #185",
+      ...Array.from({ length: 20 }, (_, index) => `    at privateName${index} (address at main.jsbundle:${1000 + index}:${10 + index})`),
+    ].join("\n");
+    tagRenderErrorBoundary(error, "group-latest");
+    const fields = describeJsError(error);
+    expect(fields).toMatchObject({ component: "group-latest", reason: "react_error_185", line1: 1000, line4: 1003, line16: 1015, column16: 25 });
+    expect(fields).not.toHaveProperty("line17");
+    expect(JSON.stringify(fields)).not.toContain("privateName");
+    const structured = describeExceptionData({
+      message: "Maximum update depth exceeded.",
+      stack: Array.from({ length: 20 }, (_, index) => ({ methodName: "privateName", lineNumber: 1000 + index, column: 10 + index })),
+    });
+    expect(structured?.fields).toMatchObject({ line16: 1015, column16: 25 });
+    expect(structured?.fields).not.toHaveProperty("line17");
+  });
+
   it("classifies React minified error codes and RangeError sub-kinds without copying free text", () => {
     expect(classifyJsErrorReason(new Error("Minified React error #310; visit https://react.dev/errors/310?args[]=secret"))).toBe("react_error_310");
     expect(classifyJsErrorReason(new Error("Maximum update depth exceeded."))).toBe("react_error_185");

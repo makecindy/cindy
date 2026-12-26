@@ -299,6 +299,10 @@ func confineHit(_ c: HandoffConfine, _ point: CGPoint,
   let cocoaPoint = CGPoint(x: point.x, y: primaryHeight - point.y)
   return hitTest(cocoaPoint) == Int(c.window)
 }
+func confinePoint(_ frame: CGRect, _ x: Double, _ y: Double) -> CGPoint {
+  CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
+          y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
+}
 func confineFocusedPid() -> Int32? {
   let system = AXUIElementCreateSystemWide()
   AXUIElementSetMessagingTimeout(system, 0.3)
@@ -327,8 +331,7 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
       return up ? event.merging(["x": Double(location.x), "y": Double(location.y)]) { $1 } : nil
     }
     guard let x = event["x"] as? Double, let y = event["y"] as? Double, x.isFinite, y.isFinite else { return nil }
-    let point = CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
-                        y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
+    let point = confinePoint(frame, x, y)
     let result = event.merging(["x": Double(point.x), "y": Double(point.y)]) { $1 }
     if up || (event["kind"] as? String == "move" && !buttons.isEmpty) { return result }
     return confineHit(c, point) ? result : nil
@@ -1415,8 +1418,9 @@ func desktopEditableHit(
   }
   return false
 }
-func desktopEditableAt(_ x: Float, _ y: Float) -> Bool {
-  guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else { return false }
+func desktopEditableAt(_ x: Float, _ y: Float, in target: HandoffConfine? = nil) -> Bool {
+  guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0,
+    target == nil || target?.pid == pid else { return false }
   let app = AXUIElementCreateApplication(pid)
   AXUIElementSetMessagingTimeout(app, 0.15)
   guard handoffString(app, kAXRoleAttribute) == kAXApplicationRole else { return false }
@@ -1432,6 +1436,16 @@ func desktopEditableAt(_ x: Float, _ y: Float) -> Bool {
     if let result = desktopEditableHit(hit, in: app) { return result }
   }
   return false
+}
+func confinedEditableAt(_ target: HandoffConfine, _ x: Double, _ y: Double,
+                        frame: (HandoffConfine) -> CGRect? = confineFrame,
+                        owns: (HandoffConfine, CGPoint) -> Bool = { confineHit($0, $1) },
+                        editable: (HandoffConfine, CGPoint) -> Bool = {
+                          desktopEditableAt(Float($1.x), Float($1.y), in: $0)
+                        }) -> Bool {
+  guard x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y), let bounds = frame(target) else { return false }
+  let point = confinePoint(bounds, x, y)
+  return owns(target, point) && editable(target, point) && owns(target, point)
 }
 func handoffPid(_ request: [String: Any]) -> Int32? {
   request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) })
@@ -1891,6 +1905,14 @@ if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--editable-a
     let x = Float(CommandLine.arguments[2]), let y = Float(CommandLine.arguments[3]),
     x.isFinite, y.isFinite else { exit(2) }
   print(desktopEditableAt(x, y) ? "editable" : "other"); exit(0)
+}
+if CommandLine.arguments.count == 6 && CommandLine.arguments[1] == "--editable-in-window" {
+  guard let session = ownedConsoleSession(), !(session["CGSSessionScreenIsLocked"] as? Bool ?? false),
+    let window = UInt32(CommandLine.arguments[2]), window > 0,
+    let pid = Int32(CommandLine.arguments[3]), pid > 0,
+    let x = Double(CommandLine.arguments[4]), let y = Double(CommandLine.arguments[5]) else { exit(2) }
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  print(confinedEditableAt(HandoffConfine(window: window, pid: pid), x, y) ? "editable" : "other"); exit(0)
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   var bytes: [UInt8] = []

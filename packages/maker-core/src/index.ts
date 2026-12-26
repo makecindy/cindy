@@ -116,13 +116,16 @@ export {
   USER_MEMORY_SCOPE_KEY,
   parseBotMemoryScopeKey,
   memoryScopeDirName,
+  localMemoryPathIdentity,
   buildFilename,
   parseFilename,
+  findCoreHeading,
   isSafeMemoryMarkdownFilename,
   validateSlug,
   SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,
 } from './memory/storage.js';
+export { activeMemoryScopeDirNames } from './memory/scope-directory.js';
 export {
   findListedMemoryProject,
   resolveMemoryScopeKey,

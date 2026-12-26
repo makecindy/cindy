@@ -791,6 +791,114 @@ test('quota document isolates Qianfan and Bailian for different agents of one pr
   assert.equal(f.calls.filter(c => c === 'read-mixed').length, 2);
 });
 
+async function kimiOAuthQuotaFixture(t, onRefresh) {
+  const f = await quotaFixture(t);
+  const row = { id: 'kimi-oauth', source: 'user',
+    auth: { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } },
+    routing: { codex: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'oauth-passthrough' } } };
+  const catalog = getActiveCatalog().providers;
+  catalog.push(row);
+  t.after(() => {
+    const index = catalog.indexOf(row);
+    if (index >= 0) catalog.splice(index, 1);
+  });
+  const oauth = f.providerConfig.oauth;
+  const readCached = oauth.readCachedGenericOAuthAccessToken;
+  const refresh = oauth.refreshGenericOAuthIfNeeded;
+  let refreshes = 0;
+  let refreshed = false;
+  oauth.readCachedGenericOAuthAccessToken = () => refreshed ? 'fresh-token' : 'expired-token';
+  oauth.refreshGenericOAuthIfNeeded = async (...args) => {
+    refreshes++;
+    await onRefresh?.(...args);
+    refreshed = true;
+  };
+  t.after(() => {
+    oauth.readCachedGenericOAuthAccessToken = readCached;
+    oauth.refreshGenericOAuthIfNeeded = refresh;
+  });
+  return { f, row, catalog, refreshes: () => refreshes };
+}
+
+test('quota credential usage refreshes an expiring Kimi OAuth login before reading', async t => {
+  const f = await quotaFixture(t);
+  const row = { id: 'kimi-oauth', source: 'user',
+    auth: { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } },
+    routing: { codex: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'oauth-passthrough' } } };
+  const catalog = getActiveCatalog().providers;
+  catalog.push(row);
+  t.after(() => catalog.splice(catalog.indexOf(row), 1));
+  const oauth = f.providerConfig.oauth;
+  const readCached = oauth.readCachedGenericOAuthAccessToken;
+  const refresh = oauth.refreshGenericOAuthIfNeeded;
+  let refreshed = false;
+  oauth.readCachedGenericOAuthAccessToken = () => refreshed ? 'fresh-token' : 'expired-token';
+  oauth.refreshGenericOAuthIfNeeded = async () => { refreshed = true; };
+  t.after(() => {
+    oauth.readCachedGenericOAuthAccessToken = readCached;
+    oauth.refreshGenericOAuthIfNeeded = refresh;
+  });
+  let authorization;
+  t.mock.method(hostOutbound, 'outboundFetch', async (_url, options) => {
+    authorization = options.headers.Authorization;
+    if (authorization === 'Bearer expired-token') return Response.json({ message: 'unauthorized' }, { status: 401 });
+    return Response.json({ usages: { limit_5h: { used_ratio: '0.25', reset_time: '2026-10-28T12:00:00Z' } } });
+  });
+  const result = await f.a.quota(usage, { providerId: 'kimi-oauth', agent: 'codex', forceRefresh: true });
+  assert.equal(refreshed, true);
+  assert.equal(authorization, 'Bearer fresh-token');
+  assert.equal(result.status, 'ready');
+  assert.equal(result.snapshot.kind, 'kimi-coding-quota');
+});
+
+test('quota credential usage does not refresh Kimi OAuth while provider route mutation is in progress', async t => {
+  const { f, refreshes } = await kimiOAuthQuotaFixture(t);
+  const release = beginProviderRouteMutation('kimi-oauth');
+  t.after(release);
+  await assert.rejects(f.a.quota(usage, { providerId: 'kimi-oauth', agent: 'codex', forceRefresh: true }));
+  assert.equal(refreshes(), 0);
+});
+
+test('quota credential usage rejects a receipt before refreshing Kimi OAuth login', async t => {
+  const { f, refreshes } = await kimiOAuthQuotaFixture(t);
+  const reply = await f.a.call(usage, [{ providerId: 'kimi-oauth', agent: 'codex' }, { sender: 1, receipt: 'bogus' }]);
+  assert.equal(reply.ok, false);
+  assert.equal(refreshes(), 0);
+});
+
+for (const outcome of ['success', 'failure']) {
+  test('quota rejects a completed credential change during Kimi OAuth refresh on ' + outcome, async t => {
+    const { f, refreshes } = await kimiOAuthQuotaFixture(t, () => {
+      const release = beginProviderRouteMutation('kimi-oauth');
+      release.commit();
+      release();
+      if (outcome === 'failure') throw new Error('refresh failed');
+    });
+    const fetch = t.mock.method(hostOutbound, 'outboundFetch', async () => Response.json({}));
+    await assert.rejects(f.a.quota(usage, { providerId: 'kimi-oauth', agent: 'codex', forceRefresh: true }));
+    assert.equal(refreshes(), 1);
+    assert.equal(fetch.mock.callCount(), 0);
+  });
+}
+
+for (const change of ['none', 'provider', 'mutation']) {
+  test('quota credential usage rechecks provider and route state after Kimi OAuth refresh failure with ' + change, async t => {
+    let release;
+    const { f, row, catalog } = await kimiOAuthQuotaFixture(t, () => {
+      if (change === 'provider') catalog.splice(catalog.indexOf(row), 1);
+      if (change === 'mutation') release = beginProviderRouteMutation('kimi-oauth');
+      throw new Error('refresh failed');
+    });
+    t.after(() => release?.());
+    const pending = f.a.quota(usage, { providerId: 'kimi-oauth', agent: 'codex', forceRefresh: true });
+    if (change === 'none') {
+      const result = await pending;
+      assert.equal(result.status, 'unavailable');
+      assert.equal(result.error, 'auth');
+    } else await assert.rejects(pending);
+  });
+}
+
 async function codexFixture(t, authenticated = true, views = false) {
   const id = 'openai-12345678';
   const initial = getBaseOfficialCatalog();

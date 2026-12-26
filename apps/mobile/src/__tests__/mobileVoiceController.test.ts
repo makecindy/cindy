@@ -1971,6 +1971,27 @@ describe('mobileVoiceController', () => {
       }
     });
 
+    it('stops native capture and ASR when interrupting a recording that already failed', async () => {
+      let stopAudioCalls = 0;
+      const asr = new FakeAsrProvider();
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, refiner: null,
+        onDraftChanged: vi.fn(), onError: vi.fn(),
+        startAudio: async ({ onChunk }) => {
+          onChunk({
+            pcm16: new Int16Array(160).fill(1000).buffer,
+            trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 0, sampleRate: 16000, durationMs: 10 },
+          });
+          return async () => { stopAudioCalls += 1; };
+        },
+      });
+      await session.start();
+      asr.emit({ type: 'disconnected', at: Date.now() });
+      expect(await session.stop({ interrupted: true, cloudFlushBudgetMs: 250 })).toBe('raw draft');
+      expect(stopAudioCalls).toBe(1);
+      expect(asr.stopCalls).toBe(1);
+    });
+
     it('counts a shared recovery once and respects the mobile cap through finalization', async () => {
       vi.useFakeTimers();
       const cloud = Object.assign(new EmptyTranscriptAsrProvider(), { recover: vi.fn(async () => undefined) });

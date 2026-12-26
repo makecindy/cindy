@@ -48,7 +48,7 @@ function taskInput(clientId: string, original: string, { context, files, context
 interface TaskHandoff {
   requireDurable: true;
   sourcePlugin: { pluginId: string; name?: string };
-  autoReviewUserText?: string;
+  autoReviewUserText?: string | { kind: 'delegated-continuation' };
   validateTarget(): Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
   assertTaskPending(): void;
   onQueueAcceptanceStarted(): void;
@@ -73,7 +73,8 @@ export interface PluginAgentInput {
 
 interface PluginQueueOwner {
   coordinator: Pick<AgentInputCoordinator, 'getQueueControlSnapshot' | 'ensureQueueRestored' | 'remove'
-    | 'isQueueRestored' | 'getActiveInputClientIds' | 'discardRejectedInput' | 'getAcceptedInputProvenance'>;
+    | 'isQueueRestored' | 'getActiveInputClientIds' | 'discardRejectedInput' | 'getAcceptedInputProvenance'
+    | 'getActiveInputClientId' | 'getGeneration'>;
   current(): boolean;
   command(id: string, work: () => Promise<void>): Promise<unknown>;
   withSessionLock(id: string, work: () => Promise<void>): Promise<void>;
@@ -81,6 +82,7 @@ interface PluginQueueOwner {
   enqueue(id: string, item: TaskInput, handoff: TaskHandoff): Promise<{ ok?: boolean; message?: string; errorCode?: string; wakeKind?: string }>;
   abort(id: string, guard: () => void): Promise<void>;
   flush(id: string): Promise<void>;
+  drainHistory(id: string): Promise<void>;
 }
 
 export function pluginTaskOutcome(event: { type: string; data?: { status?: unknown } } | undefined, error: unknown) {
@@ -228,7 +230,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
     },
     async enqueueTarget(id: string, clientId: string, text: string, sourcePlugin: { pluginId: string; name?: string },
       delivery: PluginTargetQueueDelivery, validate: () => Promise<void>,
-      content: Omit<TaskContent, 'contextFiles'> & { onSteerAccepted(execution: SessionExecutionIdentity | null): void }): Promise<PluginTargetQueueDelivery> {
+      content: Omit<TaskContent, 'contextFiles'> & { delegated?: true; onSteerAccepted(execution: SessionExecutionIdentity | null): void }): Promise<PluginTargetQueueDelivery> {
       const guard = async () => {
         check();
         await validate();
@@ -240,7 +242,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         onQueueAcceptanceStarted: content.onQueueAcceptanceStarted,
         requireDurable: true,
         sourcePlugin,
-        autoReviewUserText: text,
+        autoReviewUserText: content.delegated ? { kind: 'delegated-continuation' } : text,
         inheritTargetPlanMode: true,
         revalidatesOnAccept: true,
         ...(delivery === 'steer' ? { delivery } : {}),
@@ -278,6 +280,23 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
       return !owner.readExecution(id) && !coordinator.getAcceptedInputProvenance(id)
         && !queue.pendingQueue.some(item => item.clientId === clientId)
         && !queue.steeringQueueClientIds.includes(clientId);
+    },
+    targetReviewInput(id: string) {
+      check();
+      const input = coordinator.getAcceptedInputProvenance(id);
+      const execution = owner.readExecution(id);
+      const ids = coordinator.getActiveInputClientIds(id);
+      if (!input || !execution || input.autoResume || input.retrySourceClientId ||
+          input.authoredText !== undefined || input.delegatedRequest ||
+          coordinator.getActiveInputClientId(id) !== input.clientId ||
+          ids.length !== 1 || ids[0] !== input.clientId) return null;
+      return { clientId: input.clientId, generation: coordinator.getGeneration(id),
+        instanceId: execution.instanceId, turnGeneration: execution.generation };
+    },
+    async drainHistory(id: string) {
+      check();
+      await owner.drainHistory(id);
+      check();
     },
   };
 }
