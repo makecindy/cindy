@@ -800,3 +800,58 @@ test('device reads refuse the execution row when a local session becomes SSH bef
     database.close();
   }
 });
+
+test('host discard-file restores old path and preserves staged deletion for .R and DR intent-to-add renames', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(path.join(f.repo, 'old.txt'), 'line1\nline2\nline3\nline4\nline5\n');
+  fs.writeFileSync(path.join(f.repo, 'other.txt'), 'other-a\nother-b\nother-c\n');
+  git(f.repo, 'add', '--', 'old.txt', 'other.txt');
+  git(f.repo, 'commit', '-m', 'seed rename fixtures');
+
+  fs.renameSync(path.join(f.repo, 'old.txt'), path.join(f.repo, 'new.txt'));
+  fs.appendFileSync(path.join(f.repo, 'new.txt'), 'edited\n');
+  git(f.repo, 'add', '-N', '--', 'new.txt');
+  const dotR = await f.writes.write('git-review:discard-file', {
+    sessionId: 'task',
+    targets: [{ path: 'new.txt', oldPath: 'old.txt', source: 'unstaged' }],
+  });
+  assert.ok('operation' in dotR && 'succeeded' in dotR.operation);
+  assert.deepEqual(dotR.operation.succeeded, ['new.txt']);
+  assert.equal(fs.readFileSync(path.join(f.repo, 'old.txt'), 'utf8'), 'line1\nline2\nline3\nline4\nline5\n');
+  assert.equal(fs.existsSync(path.join(f.repo, 'new.txt')), false);
+  assert.equal(git(f.repo, 'status', '--short'), '');
+
+  git(f.repo, 'rm', '--', 'other.txt');
+  fs.renameSync(path.join(f.repo, 'old.txt'), path.join(f.repo, 'other.txt'));
+  git(f.repo, 'add', '-N', '--', 'other.txt');
+  const dr = await f.writes.write('git-review:discard-file', {
+    sessionId: 'task',
+    targets: [{ path: 'other.txt', oldPath: 'old.txt', source: 'unstaged' }],
+  });
+  assert.ok('operation' in dr && 'succeeded' in dr.operation);
+  assert.deepEqual(dr.operation.succeeded, ['other.txt']);
+  assert.equal(fs.readFileSync(path.join(f.repo, 'old.txt'), 'utf8'), 'line1\nline2\nline3\nline4\nline5\n');
+  assert.equal(fs.existsSync(path.join(f.repo, 'other.txt')), false);
+  assert.equal(git(f.repo, 'status', '--short'), 'D  other.txt');
+});
+
+test('host discard-file preserves intent-to-add renamed file when restore fails mid-way', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(path.join(f.repo, 'old.txt'), 'line1\nline2\nline3\nline4\nline5\n');
+  git(f.repo, 'add', '--', 'old.txt');
+  git(f.repo, 'commit', '-m', 'seed rename failure fixture');
+
+  fs.renameSync(path.join(f.repo, 'old.txt'), path.join(f.repo, 'new.txt'));
+  fs.appendFileSync(path.join(f.repo, 'new.txt'), 'keep-me\n');
+  git(f.repo, 'add', '-N', '--', 'new.txt');
+  f.deny('checkout-index');
+  await assert.rejects(
+    f.writes.write('git-review:discard-file', {
+      sessionId: 'task',
+      targets: [{ path: 'new.txt', oldPath: 'old.txt', source: 'unstaged' }],
+    }),
+    /lease retired/,
+  );
+  assert.equal(fs.existsSync(path.join(f.repo, 'old.txt')), false);
+  assert.equal(fs.readFileSync(path.join(f.repo, 'new.txt'), 'utf8'), 'line1\nline2\nline3\nline4\nline5\nkeep-me\n');
+});
