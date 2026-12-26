@@ -264,6 +264,7 @@ export function resolveWorkerTerminalOutcome(event: AgentEvent): {
   diagnostic?: string;
 } {
   const data = event.data as {
+    type?: unknown;
     result?: unknown;
     message?: unknown;
     sdkError?: unknown;
@@ -278,6 +279,9 @@ export function resolveWorkerTerminalOutcome(event: AgentEvent): {
   const failed =
     isTerminalTurnErrorEvent(event) ||
     !isSuccessfulAssistantReplyDoneData(event.data) ||
+    (event.type === 'done' &&
+      data?.type === 'acp/prompt_end' &&
+      (data.stopReason === 'max_tokens' || data.stopReason === 'max_turn_requests')) ||
     (event.type === 'done' &&
       event.source === 'codex' &&
       (data?.cancelled === true ||

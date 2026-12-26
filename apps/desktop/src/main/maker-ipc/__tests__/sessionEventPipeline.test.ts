@@ -2179,6 +2179,20 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
+  it.each(['max_tokens', 'max_turn_requests'])('reports ACP %s as a Worker failure with partial output', async (stopReason) => {
+    const h = harness();
+    h.emit(event('done', {
+      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
+    }, { source: undefined }));
+    await microtasks();
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'error', finalText: 'partial', diagnostic: `Turn ended with status: ${stopReason}`,
+      }),
+    );
+    await h.dispose();
+  });
+
   it('stashes unsuccessful done with error status when a provider group switch holds the Worker terminal', async () => {
     const h = harness();
     const stashWorker = vi.fn();
