@@ -972,6 +972,37 @@ it('counts a filtered Lead as running while only its Worker runs, after a questi
   expect(await step(() => activity(worker.id, 'completed'))).toBeNull();
 });
 
+it('waits for the live Worker row before counting its Lead as running', async () => {
+  const lead: RemoteSession = {
+    id: 'lead-task', userId: '', title: 'Lead task', orcaRole: 'lead',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const worker: RemoteSession = {
+    ...lead, id: 'worker-task', title: 'Worker', orcaRole: 'worker', orcaLeadSessionId: lead.id, orcaHasPendingQuestion: true,
+  };
+  const shown = () => {
+    const state = mock.native.setState.mock.lastCall?.[0];
+    return state == null ? null : (({ status, title }) => ({ status, title }))(JSON.parse(state).state);
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [lead, { ...worker, cacheSeeded: true }]);
+  remoteSessionStore.setOrcaWorkerActivityHost('mac-a', true);
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: 'mac-a', name: 'Mac A' } }, 'tasks');
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, { sessionId: worker.id, phase: 'running', attention: false });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(shown()).toBeNull();
+  const step = async (rows: RemoteSession[]) => {
+    await act(async () => {
+      remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', rows);
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    return shown();
+  };
+  expect(await step([lead, worker])).toEqual({ status: 'attention', title: lead.title });
+  expect(await step([lead, { ...worker, orcaHasPendingQuestion: false }])).toEqual({ status: 'running', title: lead.title });
+});
+
 it.each([false, true])('applies a queued Inbox snooze while offline (pinned=%s)', async pinned => {
   const row: RemoteSession = {
     id: 'offline-snooze', userId: '', title: 'Inbox task',

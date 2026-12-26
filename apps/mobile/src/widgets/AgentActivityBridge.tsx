@@ -332,11 +332,13 @@ export function AgentActivityBridge() {
         (session) => !!session.deviceLinkDeviceId && isDeviceOnline(session.deviceLinkDeviceId),
       );
       const onlineRows = new Set(online);
-      const leadsWithRunningWorkers = collectOrcaLeadsWithRunningWorkers(sessions, createOrcaWorkerRunningReader(remoteSessionStore, () => false));
+      const canReadSignals = (session: RemoteSession) =>
+        onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation;
+      const leadsWithRunningWorkers = collectOrcaLeadsWithRunningWorkers(sessions.filter(canReadSignals), createOrcaWorkerRunningReader(remoteSessionStore, () => false));
       const { pendingCounts, visibleWorkers, workerTargets } = projectOrcaQuestionRows(
         sessions,
         remoteSessionStore,
-        (session) => onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation,
+        canReadSignals,
       );
       const projected = projectAgentActivity(
         online,
