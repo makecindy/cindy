@@ -546,6 +546,7 @@ import {
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
 import { observeSessionTail, sessionOpenFor } from '@/debug/sessionOpen';
+import { timedStallWork } from '@/debug/stallWork';
 import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
@@ -612,6 +613,7 @@ const SHARE_STICKY_CHECK_HEIGHT = 44;
 const STICKY_SHARE_CHECK_THROTTLE_MS = 150;
 const MOBILE_INITIAL_REVEAL_MAX_MS = 300;
 const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting for reading bookmark');
+const parseMessageMarkdown = timedStallWork('messageBuildMs', parseMobileMarkdownIncremental);
 const noReadingPositionHydration = () => false;
 const noReadingPosition = () => null;
 const noReadingPositionSubscription = () => () => {};
@@ -8444,7 +8446,7 @@ function MarkdownBodyBase({
     const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
-    const result = parseMobileMarkdownIncremental(text, markdownParseRef.current);
+    const result = parseMessageMarkdown(text, markdownParseRef.current);
     const finishedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();

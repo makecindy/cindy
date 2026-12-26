@@ -248,7 +248,9 @@ function sameScopeFace(left: readonly string[], right: readonly string[]): boole
   return expected.size === new Set(right).size && right.every((scope) => expected.has(scope));
 }
 
-function sameOauthClient(left: GhostOauthClientConfig, right: GhostOauthClientConfig): boolean {
+type OauthClient = Pick<GhostOauthClientConfig, 'clientId' | 'clientSecret'>;
+
+function sameOauthClient(left: OauthClient, right: OauthClient): boolean {
   return left.clientId === right.clientId && left.clientSecret === right.clientSecret;
 }
 
@@ -609,12 +611,12 @@ export class GhostOauthAccountManager {
     return { expiredAccountCount, oauthScopeStale };
   }
 
-  private readClientConfig(instanceKey: string,
+  private readClient(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
-    clientIdOverride?: string,
-    read: GhostOauthVault['read'] = (instance, key) => this.deps.vault.read(instance, key),
-  ): GhostOauthClientConfig | null {
+    clientIdOverride: string | undefined,
+    read: GhostOauthVault['read'],
+  ): OauthClient | null {
     const customId = decl.tokenBroker
       ? null
       : read(instanceKey, clientIdKey(secretKey));
@@ -631,6 +633,20 @@ export class GhostOauthAccountManager {
       clientSecret = decl.clientSecret;
     }
     if (!clientId && !tokenBrokerIssuesClientId(decl.tokenBroker)) return null;
+    return { ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) };
+  }
+
+  private readClientConfig(instanceKey: string,
+    secretKey: string,
+    decl: GhostOauthDecl,
+    clientIdOverride?: string,
+    read: GhostOauthVault['read'] = (instance, key) => this.deps.vault.read(instance, key),
+  ): GhostOauthClientConfig | null {
+    const client = this.readClient(instanceKey, secretKey, decl, clientIdOverride, read);
+    return client && this.clientConfigFor(decl, client);
+  }
+
+  private clientConfigFor(decl: GhostOauthDecl, client: OauthClient): GhostOauthClientConfig {
     const publicRedirectUri = decl.brokerBounce
       ? (this.deps.resolveBrokerPublicUrl?.(decl.brokerBounce.path) ?? null)
       : null;
@@ -642,8 +658,7 @@ export class GhostOauthAccountManager {
       ...(decl.scopeParam !== undefined ? { scopeParam: decl.scopeParam } : {}),
       pkce: decl.pkce,
       extraAuthorizeParams: decl.extraAuthorizeParams,
-      ...(clientId ? { clientId } : {}),
-      ...(clientSecret ? { clientSecret } : {}),
+      ...client,
       ...(decl.redirectPort !== undefined ? { redirectPort: decl.redirectPort } : {}),
       ...(decl.tokenBroker !== undefined ? { tokenBroker: decl.tokenBroker } : {}),
       ...(decl.deviceAuthorizationUrl !== undefined
@@ -654,17 +669,21 @@ export class GhostOauthAccountManager {
     };
   }
 
+  private readVaultStrict(instanceKey: string, key: string): string | null {
+    const { vault } = this.deps;
+    return vault.readStrict ? vault.readStrict(instanceKey, key) : vault.read(instanceKey, key);
+  }
+
   private readRefreshClientConfig(
     instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
   ): { ok: true; config: GhostOauthClientConfig | null } | { ok: false } {
-    const { vault } = this.deps;
     let code = 'CLIENT_ID_UNREADABLE';
     try {
       const config = this.readClientConfig(instanceKey, secretKey, decl, undefined, (instance, key) => {
         if (key === clientSecretKey(secretKey)) code = 'CLIENT_SECRET_UNREADABLE';
-        return vault.readStrict ? vault.readStrict(instance, key) : vault.read(instance, key);
+        return this.readVaultStrict(instance, key);
       });
       return { ok: true, config };
     } catch {
@@ -673,6 +692,51 @@ export class GhostOauthAccountManager {
         code,
       });
       return { ok: false };
+    }
+  }
+
+  private readConnectClient(
+    instanceKey: string,
+    secretKey: string,
+    decl: GhostOauthDecl,
+    clientIdOverride?: string,
+  ): { ok: true; client: OauthClient } | Extract<GhostOauthConnectResult, { ok: false }> {
+    let code = 'CLIENT_ID_UNREADABLE';
+    try {
+      const client = this.readClient(instanceKey, secretKey, decl, clientIdOverride, (instance, key) => {
+        if (key === clientSecretKey(secretKey)) code = 'CLIENT_SECRET_UNREADABLE';
+        return this.readVaultStrict(instance, key);
+      });
+      return client ? { ok: true, client } : { ok: false, error: 'NO_CLIENT_CONFIG' };
+    } catch {
+      this.deps.logger?.warn('ghost oauth 连接读取客户端配置失败,本次不写入账号', {
+        stage: 'client-config-read',
+        code,
+      });
+      return {
+        ok: false,
+        error: 'VAULT_WRITE_FAILED',
+        detail: '暂时读不出已保存的客户端配置，本次未连接，请稍后重试',
+      };
+    }
+  }
+
+  private readConnectManifest(
+    instanceKey: string,
+    secretKey: string,
+  ): { ok: true; manifest: AccountsManifest } | Extract<GhostOauthConnectResult, { ok: false }> {
+    try {
+      return { ok: true, manifest: parseManifest(this.readVaultStrict(instanceKey, accountsKey(secretKey))) };
+    } catch {
+      this.deps.logger?.warn('ghost oauth 连接读取账号清单失败,本次不写入账号', {
+        stage: 'accounts-read',
+        code: 'ACCOUNTS_UNREADABLE',
+      });
+      return {
+        ok: false,
+        error: 'VAULT_WRITE_FAILED',
+        detail: '暂时读不出已保存的账号，本次未连接，请稍后重试',
+      };
     }
   }
 
@@ -922,8 +986,9 @@ export class GhostOauthAccountManager {
         };
       }
     }
-    const config = this.readClientConfig(instanceKey, secretKey, decl, opts?.clientId);
-    if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
+    const initial = this.readConnectClient(instanceKey, secretKey, decl, opts?.clientId);
+    if (!initial.ok) return initial;
+    const config = this.clientConfigFor(decl, initial.client);
     if (opts?.deliveryHosts?.length) config.corsDeliveryHosts = opts.deliveryHosts;
     if (decl.brokerBounce && !config.publicRedirectUri) {
       return {
@@ -994,7 +1059,18 @@ export class GhostOauthAccountManager {
       opts?.remote?.assertCurrent();
       if (!isConnectTargetCurrent()) return targetChanged;
 
-      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
+      const current = this.readConnectClient(instanceKey, secretKey, decl, opts?.clientId);
+      if (!current.ok) return current;
+      if (!sameOauthClient(current.client, initial.client)) {
+        return {
+          ok: false,
+          error: 'CALLBACK_INVALID',
+          detail: '授权期间客户端配置已更换，本次未连接，请重新连接',
+        };
+      }
+      const stored = this.readConnectManifest(instanceKey, secretKey);
+      if (!stored.ok) return stored;
+      const { manifest } = stored;
 
       const existing =
         label !== null ? manifest.accounts.find((a) => !a.reused && a.label === label) : undefined;
