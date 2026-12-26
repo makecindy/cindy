@@ -32,6 +32,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 import { ClaudeCodeAgent } from '../index.js';
+import { claudeEditFolderRule } from '../session-permission-suggestions.js';
 
 const tempDirs: string[] = [];
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -1378,7 +1379,7 @@ describe('a custom server cannot take over a builtin name', () => {
 
 const editFolderRules = (...dirs: string[]) => ({
   type: 'addRules', behavior: 'allow', destination: 'session',
-  rules: dirs.map((dir) => ({ toolName: 'Edit', ruleContent: `/${dir}/**` })),
+  rules: dirs.map((dir) => ({ toolName: 'Edit', ruleContent: claudeEditFolderRule(dir) })),
 });
 const ACCEPT_EDITS_SUGGESTION = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
 
