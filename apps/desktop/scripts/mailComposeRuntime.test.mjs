@@ -2289,6 +2289,33 @@ test('an attachment selection rejects and keeps the conflict banner when an auto
   assert.equal(f.current().attachments.some(a => a.filename === 'conflict.txt'), false);
 });
 
+test('an attachment pick is rejected when the previous save result is unconfirmed', async () => {
+  const f = fixture({
+    richText: true,
+    write: async () => { throw new Error('lost response'); },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Unconfirmed edit' });
+  await f.advance(2000);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-unconfirmed',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'blocked.txt', bytes: 7 },
+  });
+  const receipt = f.receipts.find(receipt => receipt.clickId === 'attach-unconfirmed');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /无法确认邮箱操作结果/);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+});
+
 test('an attachment render does not republish a stale card after a concurrent edit', async () => {
   const held = [];
   let holdAfter = -1;

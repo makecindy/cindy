@@ -1396,7 +1396,9 @@ var cindyMail = (function () {
       }
       if (['attach', 'image'].includes(match[1]) && adapter.richText && !edit.sent && !edit.sending && message.mailAttachment) {
         cancelMailSend(key);
-        if (edit.error?.execution === 'not_executed' && !edit.error.stale) edit.error = undefined;
+        if (edit.error && edit.error.execution !== 'not_executed')
+          return { ok: false, execution: edit.error.execution || 'unknown', message: edit.error.message || copy.failed };
+        if (edit.error) edit.error = undefined;
         clearTimeout(edit.timer);
         edit.timer = undefined;
         var selected = await adapter.selectAccount(record.account);
