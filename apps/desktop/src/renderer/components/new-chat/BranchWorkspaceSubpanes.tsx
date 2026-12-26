@@ -1,5 +1,6 @@
 import type { WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { readWorktreeCandidates } from '@/lib/worktreeStorageReads';
+import { applyCandidateSize, measureCandidateSizes } from '@/components/status/worktreeCandidateSizes';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -1259,6 +1260,12 @@ export function WorkspaceCleanupPane({
     setScan({ status: 'ready', repo: baseRepo, data: res });
     setSelectedPaths(new Set(res.items.filter((i) => i.category === 'safe' && !i.unchecked).map((i) => i.path)));
     if (policy) setAutoPolicy(policy);
+    void measureCandidateSizes(res.items, {
+      viewId,
+      isLive: () => mountedRef.current && viewRef.current === viewId && seq === loadSeqRef.current,
+      onSize: (directory, size) => setScan(previous => 'data' in previous && previous.repo === baseRepo
+        ? { ...previous, data: applyCandidateSize(previous.data, directory, size) } : previous),
+    }).catch(() => undefined);
   }, [supportsDirect, baseRepo]);
 
   useEffect(() => {

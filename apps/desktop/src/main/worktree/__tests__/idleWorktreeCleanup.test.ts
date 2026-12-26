@@ -8,10 +8,12 @@ import {
   _setWorktreeAutoCleanupPolicyStoreForTest,
   cleanupIdleWorktrees,
   getWorktreeAutoCleanupPolicy,
+  estimateYieldingDiskBytes,
   invalidateWorktreeSizeCache,
   listWorktreeCleanupCandidates,
   listWorktreeStorageOverview,
   logRepositoryCheckFailure,
+  readCandidateWorktreeSize,
   readWorktreeDiskSnapshot,
   runIdleWorktreeAutoCleanupIfEnabled,
   setWorktreeAutoCleanupPolicy,
@@ -23,7 +25,7 @@ import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { readDirectoryIdentity } from '../residualRecovery';
 import * as worktreeStore from '../worktreeStore';
 import type { WorktreeMeta } from '../types';
-import { beginWorktreeProbeDemand, cancelWorktreeProbeDemand, worktreeProbeMetrics, withWorktreeProbeEntry } from '../worktreeProbeDemand';
+import { admitWorktreeViewPaths, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, worktreeProbeMetrics, withWorktreeProbeEntry } from '../worktreeProbeDemand';
 import { WorktreeProbeCache, WorktreeProbeQueue, currentWorktreeProbeSignal } from '../worktreeProbeQueue';
 
 const logMocks = vi.hoisted(() => ({ warn: vi.fn() }));
@@ -198,6 +200,54 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(gitExec.mock.calls.filter(([args]) => args[0] === 'status').map(([, dir]) => dir).sort())
       .toEqual(paths.slice(3, 9).sort());
   });
+
+  it('checks external checkouts in an opened panel without offering them for cleanup or measuring them inline', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const managed = path.join(managedRoot, 'managed');
+    const clean = path.join(root, `external-clean-${++seq}`);
+    const dirty = path.join(root, `external-dirty-${++seq}`);
+    for (const dir of [managed, clean, dirty]) {
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, '.git'), 'gitdir: elsewhere');
+      fs.writeFileSync(path.join(dir, 'payload'), Buffer.alloc(4_096, 1));
+    }
+    const listing = [porcelainEntry(repo, 'main'), porcelainEntry(managed), porcelainEntry(clean, 'ext/clean'), porcelainEntry(dirty, 'ext/dirty')].join('');
+    const gitExec = vi.fn<NonNullable<IdleCleanupDeps['gitExec']>>(async (args, cwd) => ({
+      stdout: args[0] === 'worktree' ? listing : args[0] === 'status' && cwd === dirty ? ' M a\0?? b\0' : '', stderr: '',
+    }));
+    const deps: IdleCleanupDeps = {
+      gitExec, probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false), primaryRepoResolved: true,
+      readActiveSessionPaths: async () => [], listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+    };
+    const demand = beginWorktreeProbeDemand(repo, 'external');
+    const result = await listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, sizeMode: 'deferred', demand });
+    const byPath = new Map(result.items.map(item => [item.path, item]));
+    expect(byPath.get(managed)).toMatchObject({ category: 'safe' });
+    expect(byPath.get(managed)?.sizeBytes).toBeUndefined();
+    expect(byPath.get(clean)).toMatchObject({ managed: false, category: 'caution', dirtyFiles: 0 });
+    expect(byPath.get(dirty)).toMatchObject({ managed: false, category: 'caution', dirtyFiles: 2 });
+    for (const dir of [clean, dirty]) {
+      expect(byPath.get(dir)?.unchecked).toBeUndefined();
+      expect(byPath.get(dir)?.sizeBytes).toBeUndefined();
+    }
+    expect(result.retryLater).toBeUndefined();
+    expect(result.nextCursor).toBeUndefined();
+
+    expect(await readCandidateWorktreeSize(repo, { viewId: 'external', path: clean })).toBeNull();
+    admitWorktreeViewPaths(repo, 'external', result.items.map(item => item.path));
+    expect(await readCandidateWorktreeSize(repo, { viewId: 'external', path: root })).toBeNull();
+    expect(await readCandidateWorktreeSize('another-owner', { viewId: 'external', path: clean })).toBeNull();
+    const beforeCleanup = readCandidateWorktreeSize(repo, { viewId: 'external', path: clean });
+    await cleanupIdleWorktrees({ baseRepo: repo, paths: [] }, deps);
+    await expect(beforeCleanup).resolves.toBeNull();
+    const currentTask = estimateYieldingDiskBytes(clean, new AbortController().signal);
+    await listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, sizeMode: 'deferred', demand: new AbortController().signal });
+    await expect(currentTask).resolves.toBeNull();
+    expect((await readCandidateWorktreeSize(repo, { viewId: 'external', path: clean }))?.bytes).toBeGreaterThanOrEqual(4_096);
+    cancelWorktreeProbeDemand(repo, 'external');
+    expect(await readCandidateWorktreeSize(repo, { viewId: 'external', path: clean })).toBeNull();
+  }, 60_000);
 
   it('keeps hidden checkouts out of the page quota and prioritizes the current checkout on subsequent reads', async () => {
     const { repo, managedRoot } = makeFixtureRepo();
