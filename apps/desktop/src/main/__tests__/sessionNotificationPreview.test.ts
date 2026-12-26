@@ -3,6 +3,8 @@ import Database from 'better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { sessions, botProfiles, messages, botSessionLinks } from '../localDb/schema';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { LIVE_BLACK_CAT_AVATAR } from '../../shared/botAvatarValue';
+import { buildSessionNotifyPayload } from '../device-link/mobileNotify';
 import type { DbClient } from '../localDb/client/DbClient';
 import { setCurrentDbClient, clearCurrentDbClient } from '../localDb/client/current';
 import {
@@ -42,6 +44,26 @@ it.each([
   drizzle(sqlite).update(botProfiles).set({ avatar }).run();
   add('final-2', 'assistant', '**完成**', 150, { turnCompleted: true, assistantPhase: 'final_answer' });
   expect(await readSessionNotificationPreview('main')).toEqual({ teammateName: 'Cindy', teammateBotId: 'bot-1', teammateAvatar: expected, reply: { clientId: 'final-2', text: '**完成**' }, eventId: 'turn:100:200' });
+});
+it('updates only the notification portrait when a teammate switches to the live cat and back', async () => {
+  add('final', 'assistant', 'Ready', 150, { turnCompleted: true, assistantPhase: 'final_answer' });
+  const notify = async (avatar: string) => {
+    drizzle(sqlite).update(botProfiles).set({ avatar }).run();
+    const preview = await readSessionNotificationPreview('main');
+    return buildSessionNotifyPayload({
+      sessionId: 'main', selfDeviceId: 'desktop', kind: 'done', title: preview.teammateName ?? '',
+      fallbackBody: 'Done', detail: preview.reply?.text, teammateBotId: preview.teammateBotId,
+      teammateAvatar: preview.teammateAvatar, linkToTeammate: preview.linkToTeammate,
+    });
+  };
+  const preset = 'cindy://avatar/preset/dash';
+  const before = await notify(preset);
+  expect(before).toMatchObject({ title: 'Cindy', body: 'Ready', sender: { avatar: { kind: 'preset', value: 'dash' } } });
+  expect(await notify(LIVE_BLACK_CAT_AVATAR)).toEqual({
+    ...before, sender: { ...before.sender, avatar: { kind: 'jpeg', value: expect.any(String) } },
+  });
+  expect(await readSessionNotificationPreview('main', false)).not.toHaveProperty('teammateAvatar');
+  expect(await notify(preset)).toEqual(before);
 });
 it('suppresses an old idle event after a new input started', async () => {
   drizzle(sqlite).update(sessions).set({ activeTurnStartedAt: 300 }).run();

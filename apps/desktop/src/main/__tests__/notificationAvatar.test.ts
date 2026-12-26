@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
+import { notificationPayload } from '@cindy/agent-net-protocol';
+import { LIVE_BLACK_CAT_AVATAR } from '../../shared/botAvatarValue';
+import { buildSessionNotifyPayload } from '../device-link/mobileNotify';
 
 const readAvatarFile = vi.hoisted(() => vi.fn());
 vi.mock('node:fs/promises', () => ({ readFile: readAvatarFile }));
@@ -7,6 +10,35 @@ vi.mock('../cindy-media/blobStore.desktop', () => ({ resolveSafe: vi.fn(() => ({
 import { encodeNotificationAvatar, notificationAvatar } from '../notificationAvatar';
 
 describe('notification avatars', () => {
+  it('sends only the known live cat as a bundled JPEG within the notification budget', async () => {
+    readAvatarFile.mockClear();
+    const avatar = await notificationAvatar(LIVE_BLACK_CAT_AVATAR);
+    assert(avatar?.kind === 'jpeg');
+    expect(avatar.value.length).toBeLessThanOrEqual(960);
+    const metadata = await sharp(Buffer.from(avatar.value, 'base64')).metadata();
+    expect(metadata.format).toBe('jpeg');
+    expect(metadata.width).toBe(metadata.height);
+    expect(metadata.width).toBeLessThanOrEqual(72);
+    expect(await notificationAvatar(`${LIVE_BLACK_CAT_AVATAR}/unknown`)).toBeUndefined();
+    expect(readAvatarFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the live cat within the signed Agent-Net budget at the last 80-character preview', async () => {
+    const uuid = '00000000-0000-4000-8000-000000000001';
+    const desktop = 'a'.repeat(64);
+    const reply = buildSessionNotifyPayload({
+      sessionId: uuid, selfDeviceId: desktop, kind: 'done', title: '极简黑猫', reply: true,
+      fallbackBody: 'Done', detail: '好'.repeat(80), teammateBotId: uuid,
+      teammateAvatar: await notificationAvatar(LIVE_BLACK_CAT_AVATAR),
+    });
+    expect(reply.sender?.avatar?.kind).toBe('jpeg');
+    const text = notificationPayload(`private:${uuid}`, desktop, 'b'.repeat(64), uuid, 1_800_000_000_000, {
+      ...reply, recipientId: uuid, notificationId: uuid,
+    });
+    const signatureBytes = 64;
+    expect(Buffer.byteLength(text) + signatureBytes).toBeLessThanOrEqual(1_889);
+  });
+
   it('carries bundled identities and emoji without a network lookup', async () => {
     expect(await notificationAvatar('cindy://avatar/preset/cindy')).toEqual({ kind: 'preset', value: 'cindy' });
     expect(await notificationAvatar('🐸')).toEqual({ kind: 'symbol', value: '🐸' });

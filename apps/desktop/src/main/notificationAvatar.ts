@@ -1,10 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { getSharp } from './utils/lazySharp.js';
 import { NOTIFY_AVATAR_JPEG_MAX_LENGTH, type NotifySender } from '@cindy/device-link';
-import { isManagedBotAvatarUrl, isSingleBotAvatarGrapheme, BOT_AVATAR_MAX_BYTES } from '../shared/botAvatarValue';
+import { isLiveBlackCatAvatar, isManagedBotAvatarUrl, isSingleBotAvatarGrapheme, BOT_AVATAR_MAX_BYTES } from '../shared/botAvatarValue';
+import liveBlackCat from './assets/live-black-cat.jpg?inline';
 import { resolveSafe } from './cindy-media/blobStore.desktop';
 
+const liveBlackCatJpeg = liveBlackCat.split(',')[1];
+
 export async function notificationAvatar(value: string): Promise<NotifySender['avatar']> {
+  if (isLiveBlackCatAvatar(value) && liveBlackCatJpeg) return { kind: 'jpeg', value: liveBlackCatJpeg };
   const preset = /^cindy:\/\/avatar\/preset\/(cindy|dash|lizi)$/.exec(value.toLowerCase())?.[1];
   if (preset) return { kind: 'preset', value: preset };
   if (value.length <= 32 && isSingleBotAvatarGrapheme(value)) return { kind: 'symbol', value };
