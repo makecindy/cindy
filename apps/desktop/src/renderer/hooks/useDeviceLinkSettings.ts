@@ -136,6 +136,10 @@ function readCachedSettings(api: object | null): HydratedDeviceLinkSettings | nu
   };
 }
 
+function knowsState(cached: HydratedDeviceLinkSettings | null): boolean {
+  return cached?.state !== undefined || cached?.seedEnabled !== undefined;
+}
+
 function writeCachedStateFull(
   api: object | null,
   owner: DataOwnerGeneration,
@@ -195,7 +199,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
   );
   const { guidance, record } = useRejoinGuidance(active && official, ownerGeneration);
   const initialCache = readCachedSettings(currentDeviceLinkApi());
-  const [stateKnown, setStateKnown] = useState(initialCache !== null);
+  const [stateKnown, setStateKnown] = useState(knowsState(initialCache));
   const [enabled, setEnabledState] = useState(
     initialCache?.state?.enabled ?? initialCache?.seedEnabled ?? false,
   );
@@ -229,6 +233,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
   const disabledControlDeviceIdsRef = useRef<string[]>(initialDisabledIds);
   const ownershipEventVersion = useRef(0);
   const enabledEventVersion = useRef(0);
+  const retryState = useRef<(() => void) | null>(null);
   const latestList = useRef<{ devices: DeviceLinkDeviceView[] | null; ok: boolean }>({
     devices: initialCache?.devices ?? null,
     ok: initialCache?.devices !== null && initialCache?.devices !== undefined,
@@ -279,6 +284,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
   const refresh = useCallback(
     async (showSpinner = false) => {
       if (!active) return;
+      retryState.current?.();
       if (!showSpinner && (listBlockedByStoppedRef.current || listBlockedByPermissionRef.current)) return;
       record();
       const generation = ++refreshGeneration.current;
@@ -354,7 +360,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
     const owner = ownerGeneration;
     const warm = readCachedSettings(api);
     if (warm) {
-      setStateKnown(true);
+      if (knowsState(warm)) setStateKnown(true);
       if (warm.state) {
         setEnabledState(warm.state.enabled);
         setLinkStatus(warm.state.linkStatus);
@@ -415,6 +421,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
       setControlledBy(nextControllers);
     });
     const loadState = () => {
+      retryState.current = null;
       const ownershipVersionAtGetState = ownershipEventVersion.current;
       const enabledVersionAtGetState = enabledEventVersion.current;
       const statusVersionAtGetState = statusEventVersionRef.current;
@@ -473,7 +480,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
         })
         .catch((err) => {
           log.warn('getState failed', err);
-          if (!disposed && mounted.current && isDataOwnerGenerationCurrent(owner)) setStateKnown(true);
+          if (!disposed) retryState.current = loadState;
         });
     };
     loadState();
@@ -526,9 +533,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
       applyDisabledControlDeviceIds(p.disabledControlDeviceIds ?? []);
     });
-    const timer = setInterval(() => {
-      if (!listBlockedByStoppedRef.current && !listBlockedByPermissionRef.current) void refresh();
-    }, POLL_INTERVAL_MS);
+    const timer = setInterval(() => void refresh(), POLL_INTERVAL_MS);
     return () => {
       disposed = true;
       refreshGeneration.current += 1;
@@ -541,6 +546,7 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
       offControlled();
       offControlTarget();
       clearInterval(timer);
+      retryState.current = null;
     };
   }, [active, applyDisabledControlDeviceIds, ownerGeneration, record, refresh]);
 

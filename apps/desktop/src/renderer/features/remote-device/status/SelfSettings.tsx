@@ -310,13 +310,15 @@ function UnattendedLine() {
   const { s } = useStatus();
   const service = useUnattendedService();
   if (!service) return null;
-  const running = !s.enabled ? 'remoteOff' : s.linkStatus === 'online' ? 'online' : 'offline';
+  const link = !s.enabled ? 'remoteOff' : s.linkStatus === 'online' ? 'online' : 'offline';
+  const running = s.stateKnown ? link : null;
+  const hint = service.active ? running : 'hint';
   return (
     <>
       <Line
         icon={<LogIn size={16} aria-hidden />}
         label={t('unattendedService.title')}
-        hint={t(`unattendedService.${service.active ? running : 'hint'}`)}
+        hint={hint ? t(`unattendedService.${hint}`) : null}
         end={
           <SmallButton
             label={t(`unattendedService.${service.active ? 'disable' : 'setup'}`)}

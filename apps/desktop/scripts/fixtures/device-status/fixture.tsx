@@ -192,7 +192,10 @@ void mountPage({
         if (scene.listing === 'failed') throw new Error('[NETWORK_ERROR] offline');
         return { devices: fleet.devices };
       },
-      getState: async () => linkState(),
+      getState: async () => {
+        if (scene.unread) throw new Error('[DEVICE_LINK_TIMEOUT] state');
+        return linkState();
+      },
       getPeerLinks: async () => ({
         links: fleet.links.filter(isLinked),
         agentNetRoutes: fleet.routes.filter(isLinked),

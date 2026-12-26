@@ -310,6 +310,26 @@ describe('status and devices dialog', () => {
     expect(newBadge()).toBeNull();
   });
 
+  it('does not call anything off or connected while the state of this computer is unread', async () => {
+    const unread = deviceLinkSettings([SELF, MINI], { stateKnown: false, enabled: false, linkStatus: 'stopped' });
+    const { show } = await open(unread, { tab: 'this-device' });
+    const allow = () => page('this-device').queryByRole('switch', { name: 'statusDevices.self.control.allow' });
+    expect(allow()).toBeNull();
+    expect(page('this-device').getByText('statusDevices.self.issue.connecting.state')).toBeTruthy();
+    expect(within(row('this-device')).getByText('statusDevices.self.issue.connecting.line()')).toBeTruthy();
+    await click(row('network'));
+    expect(page('network').getByText('statusDevices.self.issue.connecting.line()')).toBeTruthy();
+    await click(row('mini'));
+    expect(page('devices').queryByText('statusDevices.device.access.selfOff')).toBeNull();
+    expect(page('devices').queryByRole('switch', { name: 'statusDevices.device.access.in' })).toBeNull();
+    expect(page('devices').queryByRole('switch', { name: 'statusDevices.device.access.wake' })).toBeNull();
+
+    await click(row('this-device'));
+    await show(deviceLinkSettings([SELF, MINI]));
+    expect(allow()?.getAttribute('aria-checked')).toBe('true');
+    expect(page('this-device').getByText('statusDevices.self.connected')).toBeTruthy();
+  });
+
   it('walks through the list with the arrow keys and opens a page only when it is chosen', async () => {
     await open(deviceLinkSettings([SELF, MINI, PC]));
     row('this-device').focus();

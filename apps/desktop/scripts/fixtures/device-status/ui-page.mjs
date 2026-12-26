@@ -174,6 +174,13 @@ async function updateEverything(page, ui) {
   await ui.capture('last');
 }
 
+async function openDeviceWhileUnread(page, ui) {
+  assert.equal(await page.getByRole('switch', { name: await ui.t('statusDevices.self.control.allow') }).count(), 0);
+  await page.locator('[data-status-row="macmini"]').click();
+  await page.getByText(await ui.t('statusDevices.device.access.in')).waitFor();
+  await ui.capture('device');
+}
+
 const STEPS = {
   attention: moveBetweenDevices,
   device: manageDevice,
@@ -187,6 +194,7 @@ const STEPS = {
     await declineConfirm(page, ui, 'identity-confirm');
   },
   narrow: switchPanes,
+  'self-unread': openDeviceWhileUnread,
   'update-waiting': askBeforeUpdating,
   'update-last': finishThisComputer,
   live: updateEverything,
@@ -222,6 +230,7 @@ export default {
     empty: { about: 'No other device yet' },
     loading: { about: 'The device list has not arrived' },
     failed: { about: 'The device list could not be read' },
+    'self-unread': { about: 'The state of this computer could not be read' },
     'signed-out': { about: 'Not signed in' },
     narrow: { about: 'One pane at a time in a narrow window', viewport: { width: 620, height: 720 } },
     live: { about: 'Updates every computer from start to finish against a simulated fleet', timeout: 120_000 },

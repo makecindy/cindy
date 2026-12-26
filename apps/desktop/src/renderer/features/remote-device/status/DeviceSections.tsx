@@ -2,6 +2,7 @@ import { Activity, Copy, Eye, Monitor } from 'lucide-react';
 import { useId, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { appLabel, hardwareLabel, memoryLabel, systemLabel } from '@/components/settings/deviceLabels';
 import { inboundToggleState } from '@/components/settings/myDevicesModel';
@@ -144,7 +145,7 @@ export function AccessSection({ device }: { device: StatusDevice }) {
   const { s, wol, actions: go } = useStatus();
   if (!device.source) return null;
   const { id, controllable, peerAllows, peerRevoked, iControl } = device;
-  const inbound = inboundToggleState(s.enabled, s.revokedControllers.includes(id));
+  const inbound = s.stateKnown ? inboundToggleState(s.enabled, s.revokedControllers.includes(id)) : null;
   const outLabel = t('statusDevices.device.access.out');
   const inLabel = t('statusDevices.device.access.in');
   const wakeLabel = t('statusDevices.device.access.wake');
@@ -167,9 +168,11 @@ export function AccessSection({ device }: { device: StatusDevice }) {
       ) : null}
       <Line
         label={inLabel}
-        hint={inbound.disabled ? t('statusDevices.device.access.selfOff') : null}
+        hint={inbound?.disabled ? t('statusDevices.device.access.selfOff') : null}
         end={
-          inbound.disabled ? (
+          inbound === null ? (
+            <Spinner size={12} />
+          ) : inbound.disabled ? (
             <LineAction>
               <QuietAction label={t('statusDevices.action.goEnable')} onClick={() => go.select('this-device')} />
             </LineAction>
@@ -187,12 +190,16 @@ export function AccessSection({ device }: { device: StatusDevice }) {
           label={wakeLabel}
           hint={t('statusDevices.device.access.wakeHint')}
           end={
-            <Switch
-              aria-label={wakeLabel}
-              checked={wol.trustedProxyIds.has(id) && inbound.checked && !inbound.disabled}
-              disabled={inbound.disabled || !inbound.checked}
-              onCheckedChange={(on) => void wol.setTrustedProxy(id, on)}
-            />
+            inbound === null ? (
+              <Spinner size={12} />
+            ) : (
+              <Switch
+                aria-label={wakeLabel}
+                checked={wol.trustedProxyIds.has(id) && inbound.checked && !inbound.disabled}
+                disabled={inbound.disabled || !inbound.checked}
+                onCheckedChange={(on) => void wol.setTrustedProxy(id, on)}
+              />
+            )
           }
         />
       ) : null}

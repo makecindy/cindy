@@ -182,14 +182,15 @@ export function StatusScreen({ title, cloudSlots, openPair, openReleaseNotes, ..
   const visitors = signedIn ? statusVisitors(s.controlledBy, (id) => entryById.get(id)?.device.actionName) : [];
 
   const connectionIssue = resolveActiveConnectionIssue(s.linkStatus, s.connectionIssue);
-  const issue = signedIn && s.stateKnown
+  const knownIssue = s.stateKnown
     ? resolveSelfIssue({
       linkStatus: s.linkStatus,
       issue: connectionIssue,
       twin: identityConflict !== null,
       standby: s.standby,
     })
-    : null;
+    : 'connecting';
+  const issue = signedIn ? knownIssue : null;
   const list = resolveListState({
     signedIn,
     stateKnown: s.stateKnown,

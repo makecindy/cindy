@@ -21,6 +21,7 @@ export interface Scene {
   access?: { control?: boolean; desktop?: boolean; accessibility?: boolean; localNetwork?: boolean; ssh?: boolean };
   relay?: Partial<SelfHostedRelayState>;
   listing?: 'loading' | 'failed';
+  unread?: boolean;
   signedOut?: boolean;
   cloudAccount?: boolean;
   viewing?: string[];
@@ -214,6 +215,8 @@ export function buildScene(name: string, zh: boolean): Scene {
       return { fleet: fleet([]), listing: 'loading' };
     case 'failed':
       return { fleet: fleet([]), listing: 'failed' };
+    case 'self-unread':
+      return { fleet: fleet(calm), unread: true };
     case 'signed-out':
       return { fleet: fleet([]), signedOut: true };
     default:
