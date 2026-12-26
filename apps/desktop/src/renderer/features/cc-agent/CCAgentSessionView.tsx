@@ -4240,10 +4240,11 @@ function CCAgentSessionContent({
         return true;
       } catch (err) {
         log.warn('plugin engine set-model failed', err);
+        const message = modelSwitchErrorText(err, t, 'newChat.pluginEngines.modelChangeFailed');
         if (options?.onFailure) {
-          options.onFailure(modelSwitchErrorText(err, t, 'newChat.pluginEngines.modelChangeFailed'));
+          options.onFailure(message);
         } else {
-          toast.error(t('newChat.pluginEngines.modelChangeFailed'));
+          toast.error(message);
         }
         return false;
       } finally {
