@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { AttachmentCollectionPreview } from '@/components/chat/AttachmentCollection';
-import { galleryImagePreviewItem } from '@/components/chat/ImageGalleryContext';
+import {
+  galleryImagePreviewItem,
+  ImageGalleryContext,
+  type GalleryImage,
+} from '@/components/chat/ImageGalleryContext';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
@@ -509,6 +513,58 @@ it('keeps persisted strokes editable after switching collection items', () => {
   pressKey({ key: 'z', ctrlKey: true });
   expect(committedPaths('stroke')).toHaveLength(0);
   expect(lightboxImage().getAttribute('src')).toBe(SRC);
+});
+
+describe('ImageLightbox gallery image switching', () => {
+  const burned = 'cindy-media://blobs/burned.png';
+  const other = 'cindy-media://blobs/other.png';
+  const stroke: Stroke = { points: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.6 }] };
+
+  it('keeps annotation controls and strokes when switching between an original and its adjacent annotated image', () => {
+    const gallery: GalleryImage[] = [
+      { src: SRC, name: 'orig.png' },
+      { src: burned, name: 'annotated.png', annotationSourceUrl: SRC, annotationStrokes: [stroke] },
+    ];
+    render(
+      <ImageGalleryContext.Provider value={gallery}>
+        <ImageLightbox src={SRC} sessionId="task-277" enableGallery onClose={vi.fn()} />
+      </ImageGalleryContext.Provider>,
+    );
+    loadImage(lightboxImage());
+    expect(screen.getByRole('button', { name: label('chat.media.annotate') })).toBeTruthy();
+    expect(committedPaths('stroke')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.nextImage') }));
+    expect(lightboxImage().getAttribute('src')).toBe(SRC);
+    expect(committedPaths('stroke')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: label('chat.media.annotate') })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.prevImage') }));
+    expect(lightboxImage().getAttribute('src')).toBe(SRC);
+    expect(committedPaths('stroke')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: label('chat.media.annotate') })).toBeTruthy();
+  });
+
+  it('hides the annotate button until a different image loads instead of reusing the previous size', () => {
+    const gallery: GalleryImage[] = [
+      { src: SRC, name: 'orig.png' },
+      { src: other, name: 'other.png' },
+    ];
+    render(
+      <ImageGalleryContext.Provider value={gallery}>
+        <ImageLightbox src={SRC} sessionId="task-277" enableGallery onClose={vi.fn()} />
+      </ImageGalleryContext.Provider>,
+    );
+    loadImage(lightboxImage());
+    expect(screen.getByRole('button', { name: label('chat.media.annotate') })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.nextImage') }));
+    expect(lightboxImage().getAttribute('src')).toBe(other);
+    expect(screen.queryByRole('button', { name: label('chat.media.annotate') })).toBeNull();
+
+    loadImage(lightboxImage());
+    expect(screen.getByRole('button', { name: label('chat.media.annotate') })).toBeTruthy();
+  });
 });
 
 describe('ImageLightbox send to chat', () => {
