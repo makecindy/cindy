@@ -272,7 +272,7 @@ import { createJoinRequest, createTenantJoinRequest, generateIdentity } from '@c
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import {
-  agentNetSwitchRemoteHandler, getState, handOverSelfHostedRelayHost, notifyRelayAccountPreferenceChanged, registerSelfHostedRelayIpc,
+  agentNetSwitchRemoteHandler, getState, handOverSelfHostedRelayHost, notifyRelayAccountPreferenceChanged, reclaimSelfHostedRelayHost, registerSelfHostedRelayIpc,
   resumeSelfHostedRelayHost, setSelfHostedRelayHostRoute,
 } from '../selfHostedRelayRuntime';
 import { ensureOwnerAgentNetBootstrap } from '../agentNetRuntime.js';
@@ -2248,6 +2248,137 @@ it('a repeated ordinary start failure after Host returns the relay does not retr
   await command({ type: 'disable-host' });
 });
 
+it('resumes once when a rolled back session boundary interrupts the start of the relay Host returned', async () => {
+  const { calls } = await releasedToHost();
+  h.beforeHostStart = () => {
+    h.boundaryPending = true;
+    h.invalidated();
+    h.boundaryPending = false;
+    for (const listener of [...h.stable]) listener();
+  };
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, phase: handoverPhase(), watching: h.watchers.size })
+    .toEqual({ starts: 1, running: true, phase: 'none', watching: 0 });
+  sessionStable();
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.startServer.mock.calls.length - calls).toBe(1);
+  await command({ type: 'disable-host' });
+});
+
+it('resumes once when a concurrent reclaim reaches a returned relay while the session boundary is still pending', async () => {
+  const { calls, proof } = await releasedToHost();
+  const gate = deferred<{ port: number; close: () => Promise<void> }>();
+  h.startServer.mockReturnValueOnce(gate.promise);
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  const reclaiming = reclaimSelfHostedRelayHost(proof.handoverId);
+  h.boundaryPending = true;
+  h.invalidated();
+  gate.resolve({ port: 47820, close: vi.fn(async () => {}) });
+  expect(await reclaiming).toBe('resumed');
+  await vi.advanceTimersByTimeAsync(0);
+  expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, phase: handoverPhase(), watching: h.watchers.size })
+    .toEqual({ starts: 1, running: false, phase: 'returned', watching: 0 });
+  sessionStable();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, phase: handoverPhase(), watching: h.watchers.size })
+    .toEqual({ starts: 2, running: true, phase: 'none', watching: 0 });
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.startServer.mock.calls.length - calls).toBe(2);
+  await command({ type: 'disable-host' });
+});
+
+it('resumes once when a concurrent reclaim reaches a returned relay after the session stabilizes before the interrupted start settles', async () => {
+  const { calls, proof } = await releasedToHost();
+  const gate = deferred<{ port: number; close: () => Promise<void> }>();
+  h.startServer.mockReturnValueOnce(gate.promise);
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  const reclaiming = reclaimSelfHostedRelayHost(proof.handoverId);
+  h.boundaryPending = true;
+  h.invalidated();
+  sessionStable();
+  gate.resolve({ port: 47820, close: vi.fn(async () => {}) });
+  expect(await reclaiming).toBe('resumed');
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, phase: handoverPhase(), watching: h.watchers.size })
+    .toEqual({ starts: 2, running: true, phase: 'none', watching: 0 });
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.startServer.mock.calls.length - calls).toBe(2);
+  await command({ type: 'disable-host' });
+});
+
+it.each(['timer', 'auth'] as const)(
+  'recovers a relay returned during a boundary after deferred startup fails once (%s)', async (trigger) => {
+    const { calls } = await releasedToHost();
+    h.boundaryPending = true;
+    h.generation += 1;
+    h.authChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    hostReturns();
+    h.relayLock.held = false;
+    handoverChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    let failures = 0;
+    h.beforeHostStart = () => {
+      failures++;
+      throw new Error('simulated relay data directory temporarily unavailable');
+    };
+    h.boundaryPending = false;
+    for (const listener of [...h.stable]) listener();
+    if (trigger === 'auth') h.authChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect({ failures, starts: h.startServer.mock.calls.length - calls, running: getState().host.running,
+      phase: handoverPhase(), watching: h.watchers.size }).toEqual({ failures: 1, starts: 1, running: true, phase: 'none', watching: 0 });
+    await command({ type: 'disable-host' });
+  });
+
+it.each(['stable before auth', 'auth before stable'] as const)(
+  'serializes a restored return watch with deferred same-account startup when notifications fire in the same turn (%s)', async (order) => {
+    const { calls } = await releasedToHost();
+    const gate = deferred<{ port: number; close: () => Promise<void> }>();
+    h.startServer.mockReturnValueOnce(gate.promise);
+    hostReturns();
+    h.relayLock.held = false;
+    handoverChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+    h.boundaryPending = true;
+    h.generation += 1;
+    h.authChanged();
+    gate.reject(new Error('interrupted start rejected during pending boundary'));
+    await vi.advanceTimersByTimeAsync(0);
+    h.boundaryPending = false;
+    if (order === 'stable before auth') {
+      for (const listener of [...h.stable]) listener();
+      h.authChanged();
+    } else {
+      h.authChanged();
+      for (const listener of [...h.stable]) listener();
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, locked: h.relayLock.held,
+      phase: handoverPhase(), watching: h.watchers.size }).toEqual({ starts: 2, running: true, locked: true, phase: 'none', watching: 0 });
+    sessionStable();
+    h.authChanged();
+    handoverChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.startServer.mock.calls.length - calls).toBe(2);
+    await command({ type: 'disable-host' });
+  });
+
 it('a re-registered Desktop never revives listeners, retries or a return watch from the registration that exited', async () => {
   const { calls, proof } = await releasedToHost();
   const old = {
@@ -2580,4 +2711,28 @@ it('after a Desktop restart, taking back a handover Host left behind clears it a
   } finally {
     await dispose();
   }
+});
+
+it('starts the original account relay again after an account switch during handover close', async () => {
+  const closeGate = deferred<void>();
+  const close = vi.fn(async () => { await closeGate.promise; });
+  h.startServer.mockResolvedValue({ port: 47820, close });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'existing-relay' };
+  expect(await resumeSelfHostedRelayHost('no-handover')).toBe('resumed');
+  expect(getState().host.running).toBe(true);
+  const handing = handOverSelfHostedRelayHost({ owner: 'account-a' });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(handoverPhase('account-a')).toBe('stopping');
+  h.invalidated();
+  h.owner = 'account-b';
+  h.generation += 1;
+  h.authChanged();
+  closeGate.resolve();
+  await expect(handing).rejects.toThrow();
+  await vi.runAllTimersAsync();
+  await switchOwner('account-a');
+  expect(handoverPhase('account-a')).toBe('none');
+  expect(getState().host.running).toBe(true);
+  expect(h.relayLock.held).toBe(true);
 });

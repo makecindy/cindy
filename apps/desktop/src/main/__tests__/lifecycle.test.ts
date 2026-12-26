@@ -1733,6 +1733,131 @@ describe('installQuitHandler render-process-gone', () => {
       restore();
     }
   });
+
+  it('clears a pending external-kill reload before starting OOM recovery', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      reload: vi.fn(),
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(25_000);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('loads a bounded safe view for the first two main renderer OOMs and sends only route metadata', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/large-session',
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledWith(expect.stringContaining('#/cc-agent/new'));
+      expect(contents.loadURL).toHaveBeenCalledWith(expect.stringContaining('oomRecovery=1'));
+      contents.emit('did-finish-load');
+      expect(contents.send).toHaveBeenCalledWith('main-renderer:oom-recovered', {
+        reason: 'oom',
+        route: '/cc-agent/large-session',
+      });
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      expect(app.exit).not.toHaveBeenCalled();
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledTimes(2);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(mocks.logger.error).toHaveBeenCalledWith(expect.stringContaining('reason=oom'));
+    } finally {
+      restore();
+    }
+  });
+
+  it('allows OOM recovery again after the ten-minute budget window expires', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => Promise.resolve()),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 1);
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      expect(contents.loadURL).toHaveBeenCalledTimes(3);
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shuts down with reason=oom when the safe view fails to load', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => Promise.reject(new Error('load failed'))),
+      send: vi.fn(),
+    });
+    const { handler, app, fatal, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(fatal).toHaveBeenCalledWith('render-process-gone:oom');
+    } finally {
+      restore();
+    }
+  });
+
+  it('ignores an aborted safe-view navigation after a newer OOM recovery attempt starts', async () => {
+    const deferredLoads: Array<{ reject(error: unknown): void }> = [];
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => 'file:///app/index.html#/cc-agent/session',
+      loadURL: vi.fn(() => new Promise<void>((_resolve, reject) => deferredLoads.push({ reject }))),
+      send: vi.fn(),
+    });
+    const { handler, app, fatal, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      deferredLoads[0].reject(Object.assign(new Error('navigation replaced'), { code: 'ERR_ABORTED' }));
+      await Promise.resolve();
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(fatal).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
 });
 
 describe('installQuitHandler', () => {
@@ -1793,6 +1918,51 @@ describe('installQuitHandler', () => {
         err,
       );
     } finally {
+      snapshot.restore();
+    }
+  });
+
+  it.each([
+    { platform: 'darwin', type: 'browser', syscall: 'connect', recover: true },
+    { platform: 'darwin', type: 'browser', syscall: 'bind', recover: false },
+    { platform: 'darwin', type: 'browser', syscall: 'listen', recover: false },
+    { platform: 'darwin', type: 'browser', syscall: undefined, recover: false },
+    { platform: 'darwin', type: 'renderer', syscall: 'connect', recover: false },
+    { platform: 'linux', type: 'browser', syscall: 'connect', recover: false },
+  ])('handles EADDRNOTAVAIL on $platform in $type for syscall=$syscall', async ({ platform, type, syscall, recover }) => {
+    const snapshot = snapshotProcessListeners([
+      'SIGINT', 'SIGTERM', 'SIGBREAK', 'exit', 'uncaughtException', 'unhandledRejection',
+    ]);
+    const { app, BrowserWindow } = await import('electron');
+    const send = vi.fn();
+    const win = Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents: { send } });
+    const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([win as unknown as Electron.BrowserWindow]);
+    try {
+      const { installQuitHandler, onFatalShutdown } = await freshLifecycle();
+      const fatal = vi.fn();
+      onFatalShutdown(fatal);
+      installQuitHandler();
+      const [uncaught] = snapshot.added('uncaughtException');
+      const err = Object.assign(new Error('connect EADDRNOTAVAIL PRIVATE_MESSAGE'), {
+        code: 'EADDRNOTAVAIL', errno: -49, syscall, address: 'PRIVATE_ADDRESS', port: 443, marker: 'PRIVATE_MARKER',
+      });
+      vi.stubGlobal('process', Object.create(process, { platform: { value: platform }, type: { value: type } }));
+      uncaught(err, 'uncaughtException');
+      if (recover) {
+        expect(send.mock.calls).toStrictEqual([['system:transient-network-error', { code: 'EADDRNOTAVAIL' }]]);
+        expect(mocks.logger.error).not.toHaveBeenCalled();
+        expect(mocks.logger.warn).not.toHaveBeenCalled();
+        expect(mocks.spawn).not.toHaveBeenCalled();
+        expect(fatal).not.toHaveBeenCalled();
+        expect(app.exit).not.toHaveBeenCalled();
+      } else {
+        expect(send).not.toHaveBeenCalled();
+        expect(fatal.mock.calls).toEqual([['uncaughtException']]);
+        await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      windows.mockRestore();
       snapshot.restore();
     }
   });

@@ -670,10 +670,11 @@ describe('ask_user 与 done 的时序', () => {
       : makerChatStore.getSnapshot(SESSION_ID).pendingPlanReview;
     submit(); submit();
     expect(resolveInteraction).toHaveBeenCalledTimes(1);
-    expect(pending()).toBe(original);
+    if (action === 'ask') expect(pending()).toBe(original);
+    else expect(pending()).toEqual({ ...original, submitting: true });
     resolve({ accepted: false });
     await new Promise((done) => setTimeout(done, 0));
-    expect(pending()).toEqual(original);
+    expect(pending()).toEqual(action === 'ask' ? original : { ...original, submitting: false });
     expect(updateMessageContent).not.toHaveBeenCalled();
     submit();
     await vi.waitFor(() => expect(pending()).toBeNull());

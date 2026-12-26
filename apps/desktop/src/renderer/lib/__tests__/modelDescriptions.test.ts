@@ -61,6 +61,43 @@ describe('local model descriptions', () => {
     expect(localizedModelDescription({ id: 'xd/kimi-k2' }, t)).toBe(cn.modelDescriptions.readingAndWriting);
   });
 
+  it.each([
+    ['xd/openai-codex-gpt-5.6-sol', 'coding'],
+    ['xd/anthropic-claude-claude-opus-4-6', 'complexWork'],
+    ['xd/anthropic-claude-opus-4-6', 'complexWork'],
+    ['xd/openai-gpt-5.6-sol', 'coding'],
+    ['xd/x-ai-grok-4', 'reasoning'],
+    ['custom/openai-codex-gpt-5.6-sol', undefined],
+  ] as const)('resolves the existing description for %s', (id, expected) => {
+    expect(modelDescriptionKey({ id })).toBe(expected);
+  });
+
+  it('uses the Kimi K3 route description for its flattened XD ID', () => {
+    const t = i18n.getFixedT('zh-CN');
+    const description = localizedModelDescription({ id: 'xd/moonshot-kimi-k3' }, t);
+    expect(description).toBe(localizedModelDescription({ id: 'moonshot/kimi-k3' }, t));
+    expect(description).toBe(localizedModelDescription({ id: 'xd/moonshotai-kimi-k3' }, t));
+    expect(description).toBe(cn.modelDescriptions.readingAndWriting);
+    expect(localizedModelDescription({ id: 'moonshot-kimi-code/k3.2-flash' }, t))
+      .toBe(cn.modelDescriptions.coding);
+  });
+
+  it.each(['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3.2-flash'])(
+    'keeps the full model name for the discovered XD route moonshot/%s',
+    (id) => {
+      const route = { id: `moonshot/${id}` };
+      const flattened = { id: `xd/moonshot-${id}` };
+      expect(modelDescriptionKey(flattened)).toBe(modelDescriptionKey(route));
+      expect(modelDescriptionKey(flattened)).toBe('readingAndWriting');
+    },
+  );
+
+  it('keeps the coding description for a bare K3 model name under a vendor', () => {
+    expect(modelDescriptionKey({ id: 'xd/moonshotai-k3.1-pro' }))
+      .toBe(modelDescriptionKey({ id: 'moonshot-kimi-code/k3.1-pro' }));
+    expect(modelDescriptionKey({ id: 'xd/moonshotai-k3.1-pro' })).toBe('coding');
+  });
+
   it('keeps the long-context variant warning instead of replacing it with a general blurb', () => {
     const t = i18n.getFixedT('zh-CN');
     expect(localizedModelDescription({ id: 'chatgpt/gpt-5.6-sol[1m]' }, t)).toBe(cn.modelDescriptions.longContext);

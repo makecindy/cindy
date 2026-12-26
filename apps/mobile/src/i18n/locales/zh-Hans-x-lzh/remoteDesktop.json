@@ -99,7 +99,7 @@
   "connecting": "方连…",
   "reconnecting": "方重连…",
   "connectionTimeout": "连接逾时。请察网络及机是否在线，然后重连。",
-  "lockScreenServiceRequired": "目标 Windows 机今已锁屏，且「锁屏操控」未启（Cindy 更新或重启后须重授权）。请先于本机解锁，并于 Cindy「规制 → 远程连接 → 远程桌面 → 锁屏操控」中重授权后再连。",
+  "lockScreenServiceRequired": "暂不能操控此 Windows 机。请重连。若机已锁，可先解锁，或于此机 Cindy「规制 → 远程连接 → 远程桌面」中察「锁屏操控」是否已获授权。",
   "screenNotRunning": "设备已闭。请于机上启之，然后重连。",
   "liveScreenTitle": "设备画面",
   "liveScreenConnecting": "正连设备画面…",

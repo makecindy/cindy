@@ -1,10 +1,17 @@
 import { BUNDLED_CATALOG } from './catalog.js';
 import {
+  configuredExactModelIds,
+  exactModelCandidates,
+  matchConfiguredExactModel,
+  matchExactAllowedCandidate,
+} from './exactModelCandidates.js';
+import {
   buildNormalizedCandidates,
   collectCandidateVocabulary,
   createModelIdentityResolver,
   matchAllowedModel,
   type ModelIdentityCatalog,
+  type ModelIdentityConfig,
   type ModelIdentityResolver,
   type NormalizedCandidates,
 } from './modelIdentity/index.js';
@@ -29,12 +36,20 @@ export function catalogModelIdentity(catalog: Catalog = BUNDLED_CATALOG): Catalo
   const vocabulary = collectCandidateVocabulary(input);
   const vendors = new Set(vocabulary.vendors);
   const hosts = new Set(vocabulary.hosts);
+  const exactModelIds = configuredExactModelIds(input.config as ModelIdentityConfig | undefined);
   const resolver = createModelIdentityResolver(input);
   const identity: CatalogModelIdentity = {
     resolver,
-    candidates: (rawModel, stripHosts = true) =>
-      buildNormalizedCandidates(rawModel, stripHosts ? { vendors, hosts } : { vendors }),
-    matchAllowed: (rawModel, allowed) => matchAllowedModel(rawModel, allowed, { vendors, hosts }),
+    candidates: (rawModel, stripHosts = true) => {
+      const exact = matchConfiguredExactModel(rawModel, exactModelIds);
+      if (exact) return exactModelCandidates(exact);
+      return buildNormalizedCandidates(rawModel, stripHosts ? { vendors, hosts } : { vendors });
+    },
+    matchAllowed: (rawModel, allowed) => {
+      const exact = matchConfiguredExactModel(rawModel, exactModelIds);
+      if (exact) return matchExactAllowedCandidate(exact, allowed);
+      return matchAllowedModel(rawModel, allowed, { vendors, hosts });
+    },
     recognizedFamily: (rawModel) => {
       const slash = rawModel.indexOf('/');
       const namespace = slash > 0 ? rawModel.slice(0, slash).toLowerCase() : undefined;

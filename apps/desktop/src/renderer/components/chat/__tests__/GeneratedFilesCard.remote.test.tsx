@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { GeneratedFilesCard } from '../GeneratedFilesCard';
 import { _clearRemotePathVerdictCache } from '@/lib/remoteFileOpen';
+import { buildRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 
 vi.mock('../useFileChipContextMenu', () => ({
   useFileChipContextMenu: () => ({ menu: null, onContextMenu: vi.fn(),
@@ -58,6 +59,28 @@ describe('remote generated files', () => {
       modifiedWindow: { startMs: 80_000, endMs: 300_000 },
     });
     expect(statPath).not.toHaveBeenCalled();
+  });
+  it('previews an SVG from another computer without loading the original', async () => {
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { fileBrowser: { chatStat: vi.fn().mockResolvedValue({ verdict: 'file' }) }, fsBrowse: { statPath: vi.fn() } },
+    });
+    const origin = { kind: 'device', deviceId: 'host' } as const;
+    render(
+      <ChatSessionFileProvider value={{ sessionId: 'remote-bot', workingDir: '/remote', origin }}>
+        <GeneratedFilesCard
+          files={[{ path: '/remote/logo.svg', name: 'logo.svg', source: 'tool' }]}
+          turnStartMs={200_000}
+          turnEndMs={300_000}
+          turnSealed
+          botArtifacts
+        />
+      </ChatSessionFileProvider>,
+    );
+    const image = await screen.findByRole('img', { name: 'logo.svg' });
+    expect(image.getAttribute('src')).toBe(
+      `${buildRemoteMediaUrl(origin, 'xdt-file://local/?path=%2Fremote%2Flogo.svg')}?svg-preview=1`,
+    );
   });
   it('keeps SSH tool artifacts without applying the Desktop clock to SSH command artifacts', async () => {
     const chatStat = vi.fn().mockResolvedValue({ verdict: 'file' });
