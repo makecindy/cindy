@@ -59,6 +59,24 @@ export const usePrActions = () => ({ statusSource: { subscribe: () => () => {}, 
         const box = await link.boundingBox();
         assert.ok(box && box.x >= 0 && box.x + box.width <= 320.5, `PR link stays inside 320px: ${JSON.stringify(box)}`);
       }
+      const layout = await page.evaluate((url) => {
+        const button = document.querySelector('button[aria-expanded]');
+        const link = document.querySelector(`a[href="${url}"]`);
+        if (!button) return null;
+        const buttonBox = button.getBoundingClientRect();
+        const linkBox = link?.getBoundingClientRect();
+        const childBoxes = [...button.children].map((child) => child.getBoundingClientRect());
+        return {
+          childrenOverflow: childBoxes.some((box) => box.width > 0
+            && (box.left < buttonBox.left - 0.5 || box.right > buttonBox.right + 0.5)),
+          overlapsPrLink: linkBox ? childBoxes.some((box) => box.width > 0 && box.right > linkBox.left + 0.5) : false,
+          buttonWidth: Math.round(buttonBox.width),
+          linkLeft: linkBox ? Math.round(linkBox.left) : null,
+        };
+      }, prUrl);
+      assert.ok(layout, 'narrow reply renders the capsule and PR link');
+      assert.equal(layout.childrenOverflow, false, `capsule children stay inside the toggle: ${JSON.stringify(layout)}`);
+      assert.equal(layout.overlapsPrLink, false, `capsule children stay clear of the PR link: ${JSON.stringify(layout)}`);
     }
     const buttonBox = await pill.boundingBox();
     assert.ok(buttonBox && buttonBox.x >= 0 && buttonBox.x + buttonBox.width <= ui.viewport.width + 0.5, `capsule stays inside viewport: ${JSON.stringify(buttonBox)}`);

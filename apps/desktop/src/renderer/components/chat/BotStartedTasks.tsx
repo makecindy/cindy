@@ -675,7 +675,7 @@ export function BotTaskLetterPill({ senderSessionId, senderTitle, hostSessionId,
         className={cn(BOT_TASK_PILL_CLASS, CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS, 'hover:bg-[var(--cmd-palette-item-hover)]')}
       >
         <CornerDownLeft size={14} strokeWidth={1.75} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
-        <span className={cn('min-w-0 truncate font-medium', showPreview && 'max-w-[45cqi] shrink-0')}>{title}</span>
+        <span className={cn('min-w-0 truncate font-medium', showPreview && 'max-w-[45cqi]')}>{title}</span>
         <span className="shrink-0 text-[var(--text-secondary)]">{t('chat.botTaskLetter.replied')}</span>
         {showPreview ? <span className="min-w-0 truncate text-[var(--text-secondary)]">{preview}</span> : null}
         {expanded
@@ -758,7 +758,7 @@ export function BotBuddyReplyPill({ senderSessionId, senderTitle, hostSessionId,
         className={cn(BOT_TASK_PILL_CLASS, CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS, 'hover:bg-[var(--cmd-palette-item-hover)]')}
       >
         <CornerDownRight size={14} strokeWidth={1.75} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
-        <span className={cn('min-w-0 truncate font-medium', showPreview && 'max-w-[45cqi] shrink-0')}>{title}</span>
+        <span className={cn('min-w-0 truncate font-medium', showPreview && 'max-w-[45cqi]')}>{title}</span>
         <span className="shrink-0 text-[var(--text-secondary)]">{t('chat.botTaskLetter.ownReply')}</span>
         {showPreview ? <span className="min-w-0 truncate text-[var(--text-secondary)]">{preview}</span> : null}
         {expanded

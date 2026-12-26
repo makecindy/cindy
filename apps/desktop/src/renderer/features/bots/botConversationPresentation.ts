@@ -380,7 +380,9 @@ function timelineOrderedMessages(
     const tail = tailById.get(message.clientId);
     const history = historyById.get(message.clientId);
     if (!tail || !history) return tail ?? history ?? message;
-    return overlaysHistory(tail) ? tail : history;
+    return overlaysHistory(tail)
+      ? { ...tail, createdAt: history.createdAt ?? tail.createdAt, rowid: history.rowid ?? tail.rowid }
+      : history;
   };
   const combined: ChatMessage[] = [];
   const seen = new Set<string>();

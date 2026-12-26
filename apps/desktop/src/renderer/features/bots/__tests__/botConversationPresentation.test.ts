@@ -1123,6 +1123,61 @@ describe('buddy letter reply capsule targets', () => {
       { pending: state.pending, tail: state.tail }).has('reply-1')).toBe(false);
   });
 
+  it('keeps history ordering timestamps when overlaying live rows during handoff', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const snapshotRows = [
+      historyRow('letter-1', 'user', {
+        createdAt: '2026-12-25T10:00:10.000Z',
+        automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' },
+      }),
+      historyRow('user-1', 'user', { createdAt: '2026-12-25T10:00:20.000Z' }),
+      historyRow('steer-1', 'user', {
+        createdAt: '2026-12-25T10:00:30.000Z', delivery: 'steer',
+        automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' },
+      }),
+      historyRow('answer', 'assistant', {
+        createdAt: '2026-12-25T10:00:40.000Z', replyToClientId: 'steer-1', turnCompleted: true,
+      }),
+    ];
+    const cachedRows = snapshotRows.map((row) => row.clientId === 'user-1'
+      ? { ...row, createdAt: '2026-12-25T10:00:05.000Z', cacheReceipt: { run: 'live', order: 1 } }
+      : row);
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, cachedRows);
+    expect([...state.tail]).toEqual(['user-1']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: cachedRows,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['letter-1', 'user-1', 'steer-1', 'answer']);
+    expect(rendered.find((row) => row.clientId === 'user-1')?.createdAt).toBe('2026-12-25T10:00:20.000Z');
+    expect(buddyLetterReplyTargets(cachedRows, snapshotRows, undefined,
+      { pending: state.pending, tail: state.tail }).has('answer')).toBe(false);
+  });
+
   it('reuses unchanged reply target objects across streaming deltas', () => {
     const messages = [
       letter('letter-1'),
