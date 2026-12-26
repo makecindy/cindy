@@ -1107,7 +1107,7 @@ let sweepTimer: ReturnType<typeof setInterval> | null = null;
 export function registerRemoteMediaProtocolHandler(svgPreviews = svgPreviewResponder): void {
   protocol.handle(REMOTE_MEDIA_SCHEME, async (request) => {
     const open = () => handleRemoteMedia(request.url, request.headers.get('range'), request.signal, false, undefined, true);
-    if (isSvgPreviewUrl(request.url)) return svgPreviews.fromDownload(open, request.signal);
+    if (isSvgPreviewUrl(request.url)) return svgPreviews.fromDownload(open);
     const response = await open();
     return parseRemoteMediaUrl(request.url)?.origUrl.startsWith('cindy-media:') ? restrictSvg(response) : response;
   });

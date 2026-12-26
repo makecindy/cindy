@@ -11,7 +11,6 @@ vi.mock('../../logger.js', async (importOriginal) => ({
 const { createSvgPreviewResponder } = await import('../svgPreviewResponse.js');
 
 const PNG = Buffer.from([1, 2, 3]);
-const SHOWN = new AbortController().signal;
 
 async function bytesOf(response: Response): Promise<number[]> {
   return [...new Uint8Array(await response.arrayBuffer())];
@@ -73,17 +72,20 @@ describe('SVG preview of a local file', () => {
     expect((await responder.fromFile('/work/logo.svg', '1')).status).toBe(200);
   });
 
-  it('renders at most two files at a time', async () => {
-    const gates = Array.from({ length: 4 }, () => gate<Buffer>());
-    const render = vi.fn((absPath: string) => gates['abcd'.indexOf(absPath[6])].opened);
-    const responder = createSvgPreviewResponder(render);
-    const responses = ['a', 'b', 'c', 'd'].map((name) => responder.fromFile(`/work/${name}.svg`, '1'));
-    expect(render).toHaveBeenCalledTimes(2);
+  it('renders at most two files at a time, and the ones requested last before the rest', async () => {
+    const gates = Array.from({ length: 5 }, () => gate<Buffer>());
+    const rendered: string[] = [];
+    const responder = createSvgPreviewResponder((absPath) => {
+      rendered.push(absPath[6]);
+      return gates['abcde'.indexOf(absPath[6])].opened;
+    });
+    const responses = ['a', 'b', 'c', 'd', 'e'].map((name) => responder.fromFile(`/work/${name}.svg`, '1'));
+    expect(rendered).toEqual(['a', 'b']);
     gates[0].open(PNG);
-    await responses[0];
-    await vi.waitFor(() => expect(render).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(rendered).toEqual(['a', 'b', 'e']));
     gates.forEach(({ open }) => open(PNG));
-    expect((await Promise.all(responses)).map((response) => response.status)).toEqual([200, 200, 200, 200]);
+    expect((await Promise.all(responses)).map((response) => response.status)).toEqual([200, 200, 200, 200, 200]);
+    expect(rendered).toEqual(['a', 'b', 'e', 'd', 'c']);
   });
 });
 
@@ -95,8 +97,8 @@ describe('SVG preview of a download', () => {
       return PNG;
     });
     const download = async () => new Response('<svg/>');
-    expect((await responder.fromDownload(download, SHOWN)).status).toBe(200);
-    expect(await bytesOf(await responder.fromDownload(download, SHOWN))).toEqual([...PNG]);
+    expect((await responder.fromDownload(download)).status).toBe(200);
+    expect(await bytesOf(await responder.fromDownload(download))).toEqual([...PNG]);
     expect(seen).toEqual([{ absPath: expect.stringMatching(/\.svg$/), text: '<svg/>' }]);
     expect(fs.existsSync(seen[0].absPath)).toBe(false);
   });
@@ -110,29 +112,22 @@ describe('SVG preview of a download', () => {
       return gates[name]?.opened ?? Promise.resolve(PNG);
     });
     const fetched: string[] = [];
-    const leaving = new AbortController();
-    const open = (name: string, signal = SHOWN) =>
-      responder.fromDownload(async () => { fetched.push(name); return new Response(name); }, signal);
-    const a = open('a');
-    const b = open('b');
-    const left = open('left', leaving.signal);
-    const c = open('c');
-    leaving.abort();
+    const open = (name: string) => responder.fromDownload(async () => { fetched.push(name); return new Response(name); });
+    const responses = ['a', 'b', 'c', 'd'].map(open);
     await vi.waitFor(() => expect(started.toSorted()).toEqual(['a', 'b']));
     expect(fetched).toEqual(['a', 'b']);
     gates.a.open(PNG);
-    expect((await a).status).toBe(200);
-    expect((await left).status).toBe(422);
-    expect((await c).status).toBe(200);
-    expect(fetched).toEqual(['a', 'b', 'c']);
+    expect((await responses[3]).status).toBe(200);
+    expect(fetched.slice(0, 3)).toEqual(['a', 'b', 'd']);
     gates.b.open(PNG);
-    expect((await b).status).toBe(200);
+    expect((await Promise.all(responses)).map((response) => response.status)).toEqual([200, 200, 200, 200]);
+    expect(fetched.toSorted()).toEqual(['a', 'b', 'c', 'd']);
   });
 
   it('passes a failed download on without rendering', async () => {
     const render = vi.fn(async () => PNG);
     const missing = new Response(null, { status: 404 });
-    expect(await createSvgPreviewResponder(render).fromDownload(async () => missing, SHOWN)).toBe(missing);
+    expect(await createSvgPreviewResponder(render).fromDownload(async () => missing)).toBe(missing);
     expect(render).not.toHaveBeenCalled();
   });
 
@@ -141,7 +136,7 @@ describe('SVG preview of a download', () => {
     const cancel = vi.fn();
     const pull = vi.fn((controller: ReadableStreamDefaultController) => { controller.enqueue(new Uint8Array(4 * 1024 * 1024)); });
     const endless = new ReadableStream({ pull, cancel });
-    const response = await createSvgPreviewResponder(render).fromDownload(async () => new Response(endless), SHOWN);
+    const response = await createSvgPreviewResponder(render).fromDownload(async () => new Response(endless));
     expect(response.status).toBe(422);
     expect(cancel).toHaveBeenCalled();
     expect(pull.mock.calls.length).toBeLessThanOrEqual(6);

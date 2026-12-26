@@ -21,7 +21,7 @@ type RenderPreview = (absPath: string) => Promise<Buffer | null>;
 
 export interface SvgPreviewResponder {
   fromFile(absPath: string, version: string): Promise<Response>;
-  fromDownload(download: () => Promise<Response>, signal: AbortSignal): Promise<Response>;
+  fromDownload(download: () => Promise<Response>): Promise<Response>;
 }
 
 function unavailable(): Response {
@@ -39,7 +39,7 @@ async function withTemporaryFile(svg: Uint8Array, render: RenderPreview): Promis
   }
 }
 
-function takeTurns(max: number): <T>(work: () => Promise<T>) => Promise<T> {
+function takeTurnsNewestFirst(max: number): <T>(work: () => Promise<T>) => Promise<T> {
   const waiting: Array<() => void> = [];
   let active = 0;
   return async (work) => {
@@ -48,7 +48,7 @@ function takeTurns(max: number): <T>(work: () => Promise<T>) => Promise<T> {
     try {
       return await work();
     } finally {
-      const next = waiting.shift();
+      const next = waiting.pop();
       if (next) next();
       else active--;
     }
@@ -59,12 +59,11 @@ export function createSvgPreviewResponder(render: RenderPreview): SvgPreviewResp
   const previews = createImagePreviewCache();
   const failures = new Map<string, number>();
   const rendering = new Map<string, Promise<Buffer | null>>();
-  const inRenderTurn = takeTurns(MAX_ACTIVE);
-  const inDownloadTurn = takeTurns(MAX_ACTIVE);
+  const inRenderTurn = takeTurnsNewestFirst(MAX_ACTIVE);
+  const inDownloadTurn = takeTurnsNewestFirst(MAX_ACTIVE);
   let reportedAt = -Infinity;
 
   function report(stage: 'download' | 'render', error: unknown): void {
-    if (error instanceof Error && error.name === 'AbortError') return;
     if (Date.now() - reportedAt < REPORT_INTERVAL_MS) return;
     reportedAt = Date.now();
     log.warn('SVG preview unavailable', { stage, error: describeErrorChain(error).replaceAll(tmpdir(), '<tmp>') });
@@ -126,7 +125,6 @@ export function createSvgPreviewResponder(render: RenderPreview): SvgPreviewResp
 
   return {
     fromFile: (absPath, version) => respond(`${absPath}\0${version}`, () => render(absPath)),
-    fromDownload: (download, signal) =>
-      inDownloadTurn(async () => (signal.aborted ? unavailable() : respondToDownload(download))),
+    fromDownload: (download) => inDownloadTurn(() => respondToDownload(download)),
   };
 }

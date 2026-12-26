@@ -413,13 +413,12 @@ describe('handleRemoteMedia', () => {
     it('对端 SVG 的预览请求轮到时才取件，并且只返回渲染后的图片', async () => {
       const turns: Array<() => Promise<Response>> = [];
       const png = new Response('png', { headers: { 'Content-Type': 'image/png' } });
-      const fromDownload = vi.fn(async (download: () => Promise<Response>, _signal: AbortSignal) => { turns.push(download); return png; });
+      const fromDownload = vi.fn(async (download: () => Promise<Response>) => { turns.push(download); return png; });
       registerRemoteMediaProtocolHandler({ fromDownload, fromFile: vi.fn() });
       const request = new Request(svgPreviewUrl(
         buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, 'xdt-file://local/?path=%2Fwork%2Flogo.svg'),
       ));
       expect(await vi.mocked(protocol.handle).mock.lastCall![1](request as never)).toBe(png);
-      expect(fromDownload.mock.lastCall![1]).toBe(request.signal);
       expect(remoteInvoke).not.toHaveBeenCalled();
 
       const remote = { bytes: Buffer.from('<svg/>'), mimeType: 'image/svg+xml' };
