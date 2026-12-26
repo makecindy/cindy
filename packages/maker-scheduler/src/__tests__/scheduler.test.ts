@@ -6588,6 +6588,114 @@ describe('Scheduler cross-instance dedupe', () => {
     expect(firedEvents).toHaveLength(0);
   });
 
+  it('不在对端终结延迟期间恢复确定输掉 CAS 的循环认领', async () => {
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    let releaseRunner!: () => void;
+    let runnerEntered!: () => void;
+    const runnerGate = new Promise<void>((resolve) => { releaseRunner = resolve; });
+    const runnerReady = new Promise<void>((resolve) => { runnerEntered = resolve; });
+    const winner = makeHarness({
+      storage,
+      clock,
+      generateId: (() => { let n = 0; return () => `winner-${++n}`; })(),
+      runnerImpl: async () => {
+        runnerEntered();
+        await runnerGate;
+        return { sessionId: 'winner-session' };
+      },
+    });
+    const loser = makeHarness({
+      storage,
+      clock,
+      generateId: (() => { let n = 0; return () => `loser-${++n}`; })(),
+    });
+    const schedule = await winner.scheduler.create(baseInput);
+    const loserState = loser.scheduler as unknown as {
+      activeSchedules: Map<string, Schedule>;
+      lastDbSyncAt: number;
+    };
+    clock.setTo(schedule.nextFireAt!);
+    loserState.activeSchedules.set(schedule.id, { ...schedule });
+    loserState.lastDbSyncAt = clock.now();
+
+    let releaseFinalization!: () => void;
+    let finalizationEntered!: () => void;
+    const finalizationGate = new Promise<void>((resolve) => { releaseFinalization = resolve; });
+    const finalizationReady = new Promise<void>((resolve) => { finalizationEntered = resolve; });
+    let holdFinalization = true;
+    const update = storage.update.bind(storage);
+    vi.spyOn(storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (holdFinalization && id === schedule.id && patch.lastFiredAt !== undefined) {
+        holdFinalization = false;
+        finalizationEntered();
+        await finalizationGate;
+      }
+      return update(id, patch, expected);
+    });
+
+    const winnerTick = winner.scheduler.tick();
+    await runnerReady;
+    await loser.scheduler.tick();
+    expect(await storage.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'running' })]);
+
+    clock.advance(30_000);
+    await loser.scheduler.tick();
+    clock.advance(30_000);
+    releaseRunner();
+    await finalizationReady;
+    await loser.scheduler.tick();
+    expect((await storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+
+    releaseFinalization();
+    await winnerTick;
+  });
+
+  async function loseRecurringClaim(failure: 'claim reply' | 'insert') {
+    const h = makeHarness();
+    const schedule = await h.scheduler.create(baseInput);
+    if (failure === 'claim reply') {
+      const claim = h.storage.claimDueFire.bind(h.storage);
+      vi.spyOn(h.storage, 'claimDueFire').mockImplementationOnce(async (...args) => {
+        await claim(...args);
+        throw new Error('RPC timed out after commit');
+      });
+    } else {
+      vi.spyOn(h.storage, 'insertRun').mockRejectedValueOnce(new Error('insert unavailable'));
+    }
+    h.clock.setTo(schedule.nextFireAt!);
+    await h.scheduler.tick();
+    await h.scheduler.tick();
+    expect((await h.storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+    return { ...h, schedule };
+  }
+
+  async function syncClaims(h: Harness, rounds = 3) {
+    for (let i = 0; i < rounds; i++) {
+      h.clock.advance(30_000);
+      await h.scheduler.tick();
+    }
+  }
+
+  it.each(['claim reply', 'insert'] as const)('replans an orphaned recurring claim after losing the %s without replaying it', async (failure) => {
+    const h = await loseRecurringClaim(failure);
+    await syncClaims(h);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(await h.storage.listRuns(h.schedule.id)).toHaveLength(0);
+    expect((await h.storage.get(h.schedule.id))?.nextFireAt).toBeGreaterThan(h.clock.now());
+  });
+
+  it('leaves a concurrent running claim alone after an ambiguous reply', async () => {
+    const h = await loseRecurringClaim('claim reply');
+    await h.storage.insertRun({ id: 'peer', scheduleId: h.schedule.id, status: 'running', firedAt: h.clock.now() });
+    await syncClaims(h, 3);
+    expect((await h.storage.get(h.schedule.id))?.nextFireAt).toBeUndefined();
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    await h.storage.updateRun('peer', { status: 'success', finishedAt: h.clock.now() });
+    await syncClaims(h, 1);
+    expect((await h.storage.get(h.schedule.id))?.nextFireAt).toBeGreaterThan(h.clock.now());
+  });
+
   it('claimDueFire 抛错时:放回内存,下个 tick 重试成功', async () => {
     const h = makeHarness();
     const sch = await h.scheduler.create({ ...baseInput });
