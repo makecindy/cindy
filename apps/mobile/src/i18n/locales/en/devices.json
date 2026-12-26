@@ -1156,6 +1156,10 @@
     "createTeammate": "New buddy",
     "createMenu": "New",
     "awaiting": "Needs your OK",
+    "needsResponse_one": "{{count}} session needs your response",
+    "needsResponse_other": "{{count}} sessions need your response",
+    "expandNested": "Show buddy sessions",
+    "collapseNested": "Collapse buddy sessions",
     "taskResult": "Task result",
     "collapseResult": "Hide result",
     "avatarStatus": {
