@@ -17,6 +17,7 @@ import type { DeviceView } from '@cindy/device-link';
 import { usePendingOutboxActions, usePendingSendActions } from '@/session/usePendingSendActions';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createDurableOutboxDelivery } from '@/session/durableOutboxDelivery';
 import { DeviceLinkError } from '@cindy/device-link';
 import type { QueuedRemoteMessage } from '@/session/types';
@@ -394,6 +395,7 @@ it('lets a real body link consume the pending tap before the frame commits', () 
 
 it.each([
   'recheck', 'retry-missing', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeout',
+  'delete-during-upload', 'delete-during-refinement',
   'delete-unconfirmed', 'delete-during-enqueue', 'delete-during-refusal', 'delete-during-receipt', 'delete-during-history',
 ] as const)(
   'acts on the original message on %s', async (action) => {
@@ -419,9 +421,18 @@ it.each([
   const delivered = action === 'delete-during-history';
   const refusal = action === 'delete-during-refusal';
   const starting = action === 'delete-during-enqueue' || refusal;
-  const racing = starting || action === 'delete-during-receipt' || delivered;
+  const uploading = action === 'delete-during-upload';
+  const refining = action === 'delete-during-refinement';
+  if (uploading) {
+    first.uploads = [{ slot: 0, fileName: 'photo.png', name: 'photo.png', kind: 'image', size: 123 }];
+    first.item.attachmentSlots = [null];
+  }
+  if (refining) trackLateVoiceRefinement(first.item, {
+    submittedText: first.item.text, refinedText: Promise.resolve('polished message'),
+  });
+  const racing = uploading || refining || starting || action === 'delete-during-receipt' || delivered;
   const v1 = racing || action === 'retry-v1-legacy-miss' || action === 'retry-v1-timeout';
-  await ledger.add(starting ? first : { ...first, state: racing ? 'sending' : action === 'recheck' ? 'confirming' : 'failed',
+  await ledger.add(starting || uploading || refining ? first : { ...first, state: racing ? 'sending' : action === 'recheck' ? 'confirming' : 'failed',
     ...(action === 'delete-unconfirmed' || action === 'retry-missing' ? { historyConfirmation: 'unconfirmed' } : {}),
     retrySafe: v1, enqueueStarted: true, prepared: { clientId: 'a' } as QueuedRemoteMessage });
   if (racing) {
@@ -447,7 +458,11 @@ it.each([
     projection: async r => racing && r.enqueueStarted ? { ...projection, deliveryReceipts: [{ clientId: 'a', state: 'pending' as const }] } : projection,
     enqueue, history, legacyHistory, isEnqueueRefusal: error => describeOutboxEnqueueRefusal(error) !== undefined,
     prepare: async (r) => ({ clientId: r.item.clientId } as QueuedRemoteMessage),
-    upload: async () => { throw new Error('unexpected upload'); }, cancel,
+    upload: async () => {
+      if (!uploading) throw new Error('unexpected upload');
+      return { id: 'file-1', name: 'photo.png', path: 'oss-ref', ext: 'png', size: 123,
+        category: 'image' as const, mimeType: 'image/png' };
+    }, cancel,
     bindProjection: () => () => {}, cleanup: async () => {}, discardUploads: () => {},
     retryable: () => false, describe: String, confirmationMessage: 'check receipt', clearedMessage: 'task cleared',
   });
@@ -492,7 +507,8 @@ it.each([
       const other = ledger.getSnapshot()[1];
       onPersist = record => {
         const expectedState = refusal ? 'failed' : starting ? 'sending' : 'host-owned';
-        if (delivered ? record.cleanupOutcome !== 'accepted' : record.state !== expectedState) return;
+        if (uploading ? !record.item.attachmentSlots[0] : refining ? record.item.text !== 'polished message'
+          : delivered ? record.cleanupOutcome !== 'accepted' : record.state !== expectedState) return;
         onPersist = undefined;
         buttons[1].onPress();
       };
@@ -503,7 +519,7 @@ it.each([
         await act(async () => delivery.run());
       }
       expect(active()).toBe(false);
-      expect(cancel).toHaveBeenCalledTimes(delivered || refusal ? 0 : 1);
+      expect(cancel).toHaveBeenCalledTimes(delivered || refusal || uploading || refining ? 0 : 1);
       expect(enqueue).toHaveBeenCalledTimes(starting ? 1 : 0);
       expect(host.querySelector('[data-testid="pendingSend.row.a"]')).toBeNull();
       await act(async () => { await ledger.activate(''); await ledger.activate('test'); });

@@ -140,7 +140,9 @@ export function usePendingOutboxActions({
                 if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()) throw error;
                 const current = findDurableOutboxRecord(clientId);
                 if (!current || current.historyConfirmed || current.cancelRequested) return;
-                if (current === previous || current.item !== latest.item || hasUncreatedHostSession(current) || isDurableCreationDraft(current)) throw error;
+                if (current === previous || current.accountId !== latest.accountId
+                  || current.localSeq !== latest.localSeq || current.createdAt !== latest.createdAt
+                  || hasUncreatedHostSession(current) || isDurableCreationDraft(current)) throw error;
                 if (current.historyConfirmation) {
                   if (current.historyConfirmation === 'unconfirmed') showConfirm(current);
                   return;
