@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -13,6 +13,8 @@ import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/cl
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botGroups, botGroupMembers } from '../../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
+import { ChatResponseError } from '../../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { hostOutbound } from '../../outbound.mjs';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { admitHostProfile } from '../handover-admission.js';
@@ -43,7 +45,7 @@ async function fixture(t: TestContext, local = false, legacy = false) {
   await mkdir(profile, { recursive: true });
   await mkdir(source);
   const state = { held: false, generation: 0, member: true, revision: 1, writable: true, document: 1,
-    detached: false, before: () => {}, after: () => {}, afterTx: () => {} };
+    detached: false, slowmode: false, before: () => {}, after: () => {}, afterTx: () => {} };
   const hold = () => { state.held = true; state.generation++; };
   const layout = hostRuntimeLayout();
   const occupancy = await admitHostProfile(profile, layout.drizzleDir, {
@@ -117,7 +119,10 @@ async function fixture(t: TestContext, local = false, legacy = false) {
     writes.push({ route, body });
     if (route === '/conversations') return { id: randomUUID() };
     if (route === path + '/read') return { following: body.following };
+    if (route === path + '/media') return { id: randomUUID(), uploadUrl: 'https://upload.invalid/file' };
+    if (route.startsWith(path + '/media/') && route.endsWith('/complete')) return {};
     if (route === path + '/messages') {
+      if (state.slowmode) throw new ChatResponseError('SLOWMODE_LIMITED', 429);
       const id = randomUUID();
       messages.push({ ...message, id, content: body.content as typeof message.content, threadRootId: body.threadRootId ? rootId : null });
       return { id };
@@ -234,7 +239,7 @@ async function fixture(t: TestContext, local = false, legacy = false) {
     requestId = id;
     return execute(channel, [input], ctx);
   };
-  return { run, state, writes, changes, hold, db, members, checks, abort, release: occupancy.release,
+  return { dir, run, state, writes, changes, hold, db, members, checks, abort, release: occupancy.release,
     rebind: () => setCurrentDbClient(db, ownerId),
     switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'successor' }),
     disconnect: () => entry?.dispose() };
@@ -322,6 +327,39 @@ test('a lost post response remains unknown without sending a second reply', asyn
   assert.equal(f.writes.length, 1);
   assert.equal(f.writes[0].body.operationId, value.clientId);
 });
+
+for (const failure of ['upload', 'slowmode', 'lost response']) {
+  test('retrying a thread reply with an attachment after ' + failure, async t => {
+    const f = await fixture(t);
+    const path = join(f.dir, 'note.txt');
+    await writeFile(path, 'note');
+    const input = { ...reply(), attachments: [{ id: randomUUID(), name: 'note.txt', path, category: 'text', mimeType: 'text/plain' }] };
+    let offline = failure === 'upload';
+    t.mock.method(hostOutbound, 'outboundFetch', async () => {
+      if (offline) throw Error('offline');
+      return new Response();
+    });
+    const send = () => f.run('maker:chat-server:reply', input) as Promise<{ ok: boolean; errorCode?: string }>;
+    const posts = () => f.writes.filter(write => write.route.endsWith('/messages')).length;
+    if (failure === 'lost response') {
+      f.state.after = () => { if (posts()) throw Error('lost'); };
+      await assert.rejects(send(), { code: 'RESULT_UNKNOWN' });
+      f.state.revision++;
+      await assert.rejects(send(), { code: 'RESULT_UNKNOWN' });
+      assert.equal(posts(), 1);
+      return;
+    }
+    f.state.slowmode = failure === 'slowmode';
+    const failed = await send();
+    assert.equal(failed.errorCode, offline ? 'SERVICE_ERROR' : 'SLOWMODE_LIMITED');
+    assert.equal(posts(), offline ? 0 : 1);
+    assert.ok(f.writes.some(write => write.route.endsWith('/media')));
+    offline = f.state.slowmode = false;
+    if (failure === 'slowmode') f.state.revision++;
+    assert.equal((await send()).ok, true);
+    assert.equal(posts(), failure === 'upload' ? 1 : 2);
+  });
+}
 
 test('retrying a thread reply with the same clientId survives room revision changes', async t => {
   await t.test('pre-dispatch failure then revision change', async child => {
