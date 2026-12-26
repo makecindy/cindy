@@ -198,6 +198,8 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     modelChoiceStore: { read: async () => null },
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     handoffProvisioningHolder: null,
+    agentInputCoordinatorHolder: null,
+    botGroupChatServiceHolder: null,
     withSendToSessionLock,
     withSendToSessionLockAndWake,
     prepareDispatcherReply, turnNotificationRegistry: { getActiveRecord: noop },

@@ -4,18 +4,21 @@ import { admitTaskAction, type TaskActionScope } from '../../../desktop/src/main
 import type { SessionHandoffSendParams } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { createHostGroupTaskTool } from './group-task-tool.ts';
 
-function fixture() {
+function fixture(options?: { sendOk?: boolean }) {
   const sent: SessionHandoffSendParams[] = [];
+  const returned: Array<[string, string, string | null | undefined]> = [];
   const handoff = {
     send: async (params: SessionHandoffSendParams) => {
       sent.push(params);
+      if (options?.sendOk === false) return { ok: false as const, errorCode: 'NOT_FOUND', message: 'gone' };
       return { ok: true as const, agentKind: 'codex', wakeKind: 'already-active', targetTitle: 'Opener', targetLastUserSendAt: null };
     },
   };
   const tool = createHostGroupTaskTool({
     activeInput: () => undefined,
-    provenance: () => null,
+    provenance: () => ({ clientId: 'child-turn-1' }) as never,
     isTaskCardOpener: (sender, target) => sender === 'child' && target === 'opener',
+    noteTaskReturn: (taskId, openerTaskId, inputClientId) => { returned.push([taskId, openerTaskId, inputClientId]); },
     handoff: () => handoff as never,
     authority: { deny: () => new Error('denied') } as never,
     deviceId: () => 'host',
@@ -31,7 +34,7 @@ function fixture() {
     assert.ok(decision.ok && decision.run);
     return decision.run(() => tool({ dispatcherSessionId: 'child', targetSessionId: 'opener', message: 'Blocked on access' } as never));
   };
-  return { sent, reply };
+  return { sent, returned, reply };
 }
 
 test('Node Host stamps the dispatch receipt on a reply to the dispatching task', async () => {
@@ -47,9 +50,16 @@ test('Node Host stamps the dispatch receipt on a reply to the dispatching task',
 });
 
 test('Node Host leaves ordinary task messages without receipt metadata', async () => {
-  const { sent, reply } = fixture();
+  const { sent, returned, reply } = fixture();
   assert.equal((await reply()).ok, true);
   assert.equal((await reply({ targetSessionId: 'someone-else', status: 'done' })).ok, true);
   assert.equal(sent.length, 2);
   for (const delivery of sent) assert.equal((delivery.origin as { dispatchReceipt?: unknown }).dispatchReceipt, undefined);
+  assert.deepEqual(returned, [['child', 'opener', 'child-turn-1'], ['child', 'opener', 'child-turn-1']]);
+});
+
+test('Node Host does not note a task return when handoff delivery fails', async () => {
+  const { returned, reply } = fixture({ sendOk: false });
+  assert.equal((await reply()).ok, false);
+  assert.deepEqual(returned, []);
 });

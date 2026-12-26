@@ -96,7 +96,9 @@ const liveTaskCard = z.object({
   lastLine: z.string().optional(),
   resultMentionOp: z.string().nullish(),
   turns: z.array(z.string()).optional(),
+  returnedInputs: z.array(z.string()).optional(),
   outbox: z.array(z.object({ op: z.string(), kind: z.enum(['reply', 'result']), text: z.string(),
+    inputId: z.string().optional(),
     deduplicateRequester: z.literal(true).optional(),
     postText: z.string().optional(),
     attempts: z.number().int().nonnegative().optional(), retryAt: z.number().optional() })).optional(),
@@ -125,6 +127,7 @@ const pendingTaskCards = z.record(z.string(), z.object({
   }).optional(),
   turns: z.array(z.tuple([pendingTaskTerminal, z.boolean()])),
   answers: z.array(pendingTaskTerminal),
+  returnedInputs: z.array(z.string()).optional(),
 }));
 export type ChatPendingTaskCardRecord = z.infer<typeof pendingTaskCards>[string];
 let taskCardsRead: { file: string; stamp: string; cards: Record<string, ChatLiveTaskCardRecord> } | null = null;
