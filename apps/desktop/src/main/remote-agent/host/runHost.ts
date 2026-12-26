@@ -2032,7 +2032,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!payload.virtualWorkspace || trust !== 'owner' || kind !== 'claude-code') continue;
         const ext = path.posix.extname(file.path);
         if (!/^\.[a-z0-9_-]{1,64}$/i.test(ext) && ext !== '') continue;
-        // Personal imports can occupy any fixed name under the session root.
         privateImportDir ??= path.join(sessionRoot, `imports-${randomUUID()}`);
         target = path.join(privateImportDir, randomUUID() + ext);
         if (!inside(target, privateImportDir)) continue;
