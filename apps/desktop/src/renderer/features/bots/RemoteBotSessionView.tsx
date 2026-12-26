@@ -28,6 +28,19 @@ const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView
 export const CLOUD_HOME_GRACE_MS = 15_000;
 const ROSTER_WAIT_MS = 30_000;
 
+interface PendingMigration {
+  botId: string;
+  sessionId: string;
+  origin: string;
+}
+
+function canConfirmMigration(bots: readonly RemoteBot[], pending: PendingMigration, deviceId: string): boolean {
+  const copies = bots.filter(row => row.id === pending.botId && row.sessionId === pending.sessionId);
+  const online = copies.filter(row => row.online);
+  return online.length === 1 && online[0]?.deviceId === deviceId
+    && copies.some(row => row.deviceId === pending.origin && !row.online && row.connectionKnown !== false);
+}
+
 function RemoteHomeRedirect(props: NavigateProps) {
   useBotPluginFocusedSession(null);
   return <Navigate {...props} />;
@@ -110,11 +123,18 @@ function RemoteBotSessionGate() {
   const [validatedSessionId, setValidatedSessionId] = useState<string | null | undefined>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [pendingMigration, setPendingMigration] = useState<PendingMigration | null>(null);
+  useEffect(() => {
+    if (failed && pendingMigration && !cloud.enabled && deviceId && canConfirmMigration(bots, pendingMigration, deviceId)) {
+      setRetry(value => value + 1);
+    }
+  }, [bots, cloud.enabled, deviceId, failed, pendingMigration]);
   const sessionId = bot?.sessionId;
   const readOwner = useRef(getDataOwnerGeneration());
   useEffect(() => {
     let disposed = false;
     const owner = getDataOwnerGeneration();
+    setPendingMigration(null);
     setFailed(false);
     setOriginalTask(false);
     if (recoveringLocalLoad || !deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) return;
@@ -149,11 +169,10 @@ function RemoteBotSessionGate() {
         throw new Error('Conflicting remote session owner');
       const confirmHome = async () => {
         if (requestedSessionId && !canonicalEntry) throw new Error('Conflicting remote session owner');
-        if (!cloud.enabled && !localOrigin) {
-          const copies = readRemoteBots().filter(row => row.id === resolved.id && row.sessionId === canonicalId);
-          const online = copies.filter(row => row.online);
-          if (online.length === 1 && online[0]?.deviceId === deviceId
-            && copies.some(row => row.deviceId === existingOrigin && !row.online && row.connectionKnown !== false)) return;
+        if (!cloud.enabled && !localOrigin && existingOrigin) {
+          const migration = { botId: resolved.id, sessionId: canonicalId, origin: existingOrigin };
+          if (canConfirmMigration(readRemoteBots(), migration, deviceId)) return;
+          setPendingMigration(migration);
         }
         if (!cloud.enabled || !cloud.humanActorId || !homeActor?.id
           || homeActor.homeDeviceId !== deviceId) throw new Error('Conflicting remote session owner');
