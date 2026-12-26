@@ -13,7 +13,7 @@ export type SetupWriter = {
   publishLocked: LockedPublication;
   recordWritten(names: readonly string[]): void;
 };
-export type SetupRecordedWrites = { has(name: string): boolean };
+export type SetupRecordedWrites = { settled: boolean; has(name: string): boolean };
 export type SetupReadBack = (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean | 'resume'>;
 
 export type SetupStep = 'ssh-key' | 'transfer';
@@ -374,7 +374,11 @@ export async function captureSetupExecution(root: () => string, current: () => v
           await execution.check();
           const recorded = [...pending].every(entry => entry.written)
             ? new Set([...pending].flatMap(entry => entry.written!)) : null;
-          const confirmed = await readBack(recorded && { has: name => recorded.has(digest(name)) });
+          const confirmed = await readBack(recorded && {
+            settled: history.every(old => old.effects.every(entry =>
+              !pending.has(entry) || (old.settled && entry.result === 'returned' && entry.target === expected))),
+            has: name => recorded.has(digest(name)),
+          });
           await execution.check();
           if (confirmed === 'resume') {
             if (!recorded || !key.startsWith('settings:') ||

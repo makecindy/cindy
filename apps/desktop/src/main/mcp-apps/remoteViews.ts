@@ -2,8 +2,8 @@ import { confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation, McpAppWin
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_MAX_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppFileUrlPrefix, rewriteMcpAppFileUrls } from '@cindy/maker-shared/mcp-apps';
-import { MCP_APP_CINDY_LINKS, McpAppSdkCache } from '../../shared/mcpApps.js';
+import { MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_MAX_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppFileMimeType, mcpAppFileUrlPrefix, rewriteMcpAppFileUrls } from '@cindy/maker-shared/mcp-apps';
+import { MCP_APP_CINDY_CHAT_MESSAGE_LINKS, MCP_APP_CINDY_LINKS, McpAppSdkCache } from '../../shared/mcpApps.js';
 import type { McpAppSandboxView } from '../../shared/mcpApps.js';
 import { isMcpAppLinkAuthorizationCurrent } from '../../shared/mcpApps.js';
 import { MCP_APPS_MAX_BYTES, MCP_APPS_MAX_REMOTE_BYTES, safeAppLink } from './protocol.js';
@@ -23,6 +23,7 @@ const fileBlockSchema = z.object({
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const documentSchema = z.object({
   sdkRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
+  htmlRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
   sdk: z.object({
     source: z.string().max(MCP_APPS_MAX_BYTES),
     addons: z.object({
@@ -57,7 +58,7 @@ interface RemoteViewDeps {
     onClose(deviceId: string, listener: () => void): () => void;
   };
   openLink(url: string): Promise<void>;
-  cindyLinks?: { parse: typeof parseMcpAppCindyLink; open: typeof openMcpAppCindyLink };
+  cindyLinks?: { parse: typeof parseMcpAppCindyLink; open: typeof openMcpAppCindyLink; chatMessage?: boolean };
 }
 interface Opening {
   owner: object; caller: string; deviceId: string; sessionId: string; openId?: string;
@@ -191,7 +192,13 @@ export class RemoteMcpAppViews {
         if (mounted && this.views.get(mounted.localId) === mounted)
           unmountRemoteAppDocument(mounted.localId, caller);
       });
-      const context = { ...input.context, [MCP_APP_CINDY_LINKS]: this.deps.cindyLinks && !isSharedTaskPeer(deviceId) ? true : undefined };
+      const allowCindyLinks = Boolean(this.deps.cindyLinks) && !isSharedTaskPeer(deviceId);
+      const allowChatMessageLinks = allowCindyLinks && this.deps.cindyLinks?.chatMessage !== false;
+      const context = {
+        ...input.context,
+        [MCP_APP_CINDY_LINKS]: allowCindyLinks ? true : undefined,
+        [MCP_APP_CINDY_CHAT_MESSAGE_LINKS]: allowChatMessageLinks ? true : undefined,
+      };
       const { viewPackage: _offer, ...openInput } = input;
       const document = await this.sdkCache.open(owner, deviceId, { ...openInput, context, openId: entry.remoteOpenId,
         ...(usePackage ? { viewPackage: 1 } : {}),
@@ -270,10 +277,11 @@ export class RemoteMcpAppViews {
         Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES) throw new Error('MCP_APP_INVALID_REQUEST');
     const value = raw as Record<string, unknown>;
     const cindy = isSharedTaskPeer(view.deviceId) ? undefined : this.deps.cindyLinks;
+    const parseCindy = cindy ? (url: string) => cindy.parse(url, { chatMessage: cindy.chatMessage !== false }) : undefined;
     if (value.op === 'open-link') {
       if (view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
       if (typeof value.linkId !== 'string' || typeof value.url !== 'string') throw new Error('MCP_APP_INVALID_LINK');
-      const target = cindy?.parse(value.url);
+      const target = parseCindy?.(value.url);
       const url = target?.url ?? safeAppLink(value.url);
       if (view.links.get(value.linkId) !== url) throw new Error('MCP_APP_INVALID_LINK');
       view.links.delete(value.linkId);
@@ -308,7 +316,7 @@ export class RemoteMcpAppViews {
       for (const event of result) {
         if (event?.openLink && typeof event.openLink.id === 'string' && typeof event.openLink.url === 'string') {
           if (view.links.size >= 256 && !view.links.has(event.openLink.id)) throw new Error('MCP_APP_BACKPRESSURE');
-          view.links.set(event.openLink.id, cindy?.parse(event.openLink.url)?.url ?? safeAppLink(event.openLink.url));
+          view.links.set(event.openLink.id, parseCindy?.(event.openLink.url)?.url ?? safeAppLink(event.openLink.url));
         }
       }
     }
@@ -330,7 +338,7 @@ export class RemoteMcpAppViews {
     const read = async (offset: number) => {
       const block = fileBlockSchema.parse(await this.forward(view, { op: 'file-read', token, offset }));
       const bytes = Buffer.from(block.data, 'base64');
-      const mimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(block.mimeType) ? block.mimeType : 'application/octet-stream';
+      const mimeType = mcpAppFileMimeType(block.mimeType);
       if (block.offset !== offset || offset >= Math.max(block.size, 1) ||
           bytes.length !== Math.min(MCP_APP_FILE_BLOCK_BYTES, block.size - offset) ||
           (known && (known.size !== block.size || known.mimeType !== mimeType)))

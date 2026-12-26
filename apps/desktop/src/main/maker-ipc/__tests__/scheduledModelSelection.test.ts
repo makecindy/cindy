@@ -167,6 +167,37 @@ describe('one-run automation model preferences', () => {
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
   });
 
+  it('rechecks a disabled permanent baseline before applying the old route for a send', async () => {
+    const h = scopeFixture();
+    const recoverDisabledBaseline = vi.fn(async () => {
+      h.choose();
+      return true;
+    });
+    const scope = createScheduledModelScope({ ...h.deps, recoverDisabledBaseline });
+    await scope.begin('task');
+    h.automate();
+    const expected = h.state().baseline;
+    await scope.restoreBeforeSend('task', { hasImages: true });
+    expect(recoverDisabledBaseline).toHaveBeenCalledExactlyOnceWith('task', expected, { hasImages: true });
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state()).toMatchObject({ profile: { model: 'new-owner-model' }, baseline: null });
+  });
+
+  it('does not restore the old baseline when it changes during the pre-send check', async () => {
+    const h = scopeFixture();
+    const scope = createScheduledModelScope({
+      ...h.deps,
+      recoverDisabledBaseline: async () => {
+        h.choose();
+        return false;
+      },
+    });
+    await scope.begin('task');
+    h.automate();
+    await expect(scope.restoreBeforeSend('task')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(h.deps.apply).not.toHaveBeenCalled();
+  });
+
   it('retains a pending bot profile even when the remaining axes match', async () => {
     const h = scopeFixture();
     await h.scope.begin('task');
@@ -524,12 +555,22 @@ describe('one-run automation model preferences', () => {
     expect(h.state().profile.model).toBe('new-owner-model');
   });
 });
-function fixture(agentKind: ScheduledModelSelection['agentKind'] = 'codex') {
+function fixture(agentKind: ScheduledModelSelection['agentKind'] = 'codex', agentDeviceId?: string | null) {
+  let target: { agentKind: ScheduledModelSelection['agentKind']; agentDeviceId?: string | null; providerId?: string | null } = {
+    agentKind, ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+  };
   return {
-    getTarget: vi.fn(async () => ({ agentKind, status: 'active' })),
+    getTarget: vi.fn(async () => ({ ...target, status: 'active' })),
     isBusy: vi.fn(() => false),
     resolveSelection: vi.fn(async (selection: ScheduledModelSelection) => selection),
-    switchHarness: vi.fn(async (_selection: ScheduledModelSelection): Promise<{ engineReady: boolean; retryPending?: boolean; bootstrapError?: string }> => ({ engineReady: true })),
+    switchHarness: vi.fn(async (next: ScheduledModelSelection): Promise<{ engineReady: boolean; retryPending?: boolean; bootstrapError?: string }> => {
+      target = {
+        agentKind: next.agentKind,
+        agentDeviceId: next.agentDeviceId === undefined ? target.agentDeviceId : next.agentDeviceId,
+        providerId: next.providerId,
+      };
+      return { engineReady: true };
+    }),
     applyModel: vi.fn(async (_selection: ScheduledModelSelection) => {}),
   };
 }
@@ -540,9 +581,7 @@ describe('saved automation model selection at dispatch', () => {
     { current: 'shared:owner', chosen: null, expected: null, switches: true },
     { current: 'shared:owner', chosen: undefined, expected: 'shared:owner', switches: false },
   ])('applies the selected Agent location: %j', async ({ current, chosen, expected, switches }) => {
-    const deps = { ...fixture('pi'), getTarget: async () => ({
-      agentKind: 'pi' as const, status: 'active', agentDeviceId: current,
-    }) };
+    const deps = fixture('pi', current);
     const resolved = await applyScheduledModelSelection({ ...selection, agentDeviceId: chosen }, deps);
     expect(resolved.agentDeviceId).toBe(expected);
     expect(deps.switchHarness).toHaveBeenCalledTimes(switches ? 1 : 0);
@@ -561,8 +600,7 @@ describe('saved automation model selection at dispatch', () => {
     const selected = { ...provider('custom'), remoteInvocationEnabled: true, suspended: true };
     const providers = [selected, { ...provider('other'), remoteInvocationEnabled: true }];
     const choice = { ...selection, agentDeviceId: 'office-pc', effort: 'high' as const };
-    const deps = { ...fixture('pi'),
-      getTarget: async () => ({ agentKind: 'pi' as const, status: 'active', agentDeviceId: current }),
+    const deps = { ...fixture('pi', current),
       resolveSelection: async (value: ScheduledModelSelection) => resolveScheduledModelSelection(value, providers),
     };
     await expect(applyScheduledModelSelection(choice, deps)).rejects.toThrow('MODEL_SELECTION_UNAVAILABLE');
@@ -802,7 +840,10 @@ function remoteFixture(device: string | null = 'share:test', status = 'active') 
     if (!local.some(p => p.id === providerId)) throw new Error('provider unavailable on this computer');
     return undefined;
   });
-  const switchHarness = vi.fn(async () => ({ engineReady: true }));
+  const switchHarness = vi.fn(async (route: ScheduledModelSelection) => {
+    current = { ...current, ...route };
+    return { engineReady: true };
+  });
   const applyModel = vi.fn(async (route: ScheduledModelSelection) => {
     current = { ...current, ...route };
   });

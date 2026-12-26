@@ -1,3 +1,4 @@
+import { AsrRecoveryWindow } from './asrRecoveryWindow';
 import type { AsrEvent, AsrProvider, AudioTrace } from './types';
 
 type BufferedChunk = {
@@ -15,14 +16,50 @@ export class BufferedAsrProvider implements AsrProvider {
   private runToken = 0;
   private drainingPriorRun = false;
 
-  constructor(inner: AsrProvider) {
+  private startup?: AbortController;
+  private recovery?: Promise<void>;
+  private readonly recoveryWindow: AsrRecoveryWindow;
+  private totalAttempts = 0;
+  private interrupted = false;
+
+  constructor(inner: AsrProvider, maxAttempts = Infinity) {
     this.inner = inner;
+    this.recoveryWindow = new AsrRecoveryWindow(maxAttempts);
+  }
+
+  get activeProviderKind() {
+    return this.inner.activeProviderKind;
+  }
+
+  get retryCount(): number {
+    return this.totalAttempts;
+  }
+
+  interrupt(): void {
+    this.interrupted = true;
+    if (!this.ready) {
+      this.aborted = true;
+      this.buffer = [];
+      this.startup?.abort();
+    } else {
+      this.inner.interrupt?.();
+    }
   }
 
   get recover(): (() => Promise<void>) | undefined {
     const innerRecover = this.inner.recover;
-    if (typeof innerRecover !== 'function') return undefined;
-    return () => innerRecover.call(this.inner);
+    if (this.interrupted || this.aborted || typeof innerRecover !== 'function') return undefined;
+    if (!this.recovery && !this.recoveryWindow.available) return undefined;
+    return () => {
+      if (this.recovery) return this.recovery;
+      this.recoveryWindow.recordAttempt();
+      this.totalAttempts++;
+      const recovery = innerRecover.call(this.inner).finally(() => {
+        if (this.recovery === recovery) this.recovery = undefined;
+      });
+      this.recovery = recovery;
+      return recovery;
+    };
   }
 
   get rotateSession(): (() => Promise<void>) | undefined {
@@ -37,6 +74,12 @@ export class BufferedAsrProvider implements AsrProvider {
     this.buffer = [];
     this.ready = false;
     this.aborted = false;
+    this.interrupted = false;
+    this.recoveryWindow.reset();
+    this.totalAttempts = 0;
+    this.recovery = undefined;
+    const startup = new AbortController();
+    this.startup = startup;
     const priorStartPromise = this.startPromise && !this.startSettled ? this.startPromise : null;
     this.startSettled = false;
     this.startPromise = (async () => {
@@ -48,12 +91,17 @@ export class BufferedAsrProvider implements AsrProvider {
         this.drainingPriorRun = false;
       }
       try {
-        await this.inner.start();
+        if (startup.signal.aborted) {
+          this.startSettled = true;
+          return;
+        }
+        await this.inner.start({ signal: startup.signal });
       } catch (error) {
         if (token === this.runToken) {
           this.startSettled = true;
           this.buffer = [];
         }
+        if (startup.signal.aborted) return;
         throw error;
       }
       if (token !== this.runToken) return;
@@ -90,17 +138,21 @@ export class BufferedAsrProvider implements AsrProvider {
   async stop(): Promise<void> {
     this.aborted = true;
     this.buffer = [];
-    if (this.startPromise && !this.startSettled) return;
+    if (this.startPromise && !this.startSettled) {
+      this.startup?.abort();
+      return;
+    }
     await this.inner.stop();
   }
 
   async dispose(): Promise<void> {
+    this.startup?.abort();
     await this.inner.dispose?.();
   }
 
   onEvent(callback: (event: AsrEvent) => void): void {
     this.inner.onEvent((event) => {
-      if (this.drainingPriorRun) return;
+      if (this.aborted || this.drainingPriorRun) return;
       callback(event);
     });
   }

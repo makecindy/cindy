@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { onTestFinished, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type FileTreeEvent = { workdir: string; relPath: string; type?: string };
 type Deferred<T> = {
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => {
   return {
     eventCallbacks,
     fileBrowserApiFor: vi.fn(),
-    isDeviceTooOldError: vi.fn(() => false),
+    isChannelNotAllowedError: vi.fn(() => false),
     listDir: vi.fn(),
     readFile: vi.fn(),
     loadExpandedSet: vi.fn(
@@ -42,7 +42,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/lib/fileBrowserTransport', () => ({
   deviceSupportsRevealIgnoredDirs: mocks.deviceSupportsRevealIgnoredDirs,
   fileBrowserApiFor: mocks.fileBrowserApiFor,
-  isDeviceTooOldError: mocks.isDeviceTooOldError,
+  isChannelNotAllowedError: mocks.isChannelNotAllowedError,
   onFileTreeEventFor: mocks.onFileTreeEventFor,
   startWatchFor: mocks.startWatchFor,
   stopWatchFor: mocks.stopWatchFor,
@@ -61,6 +61,7 @@ vi.mock('../../lib/expandedStore', () => ({
   saveExpandedSet: mocks.saveExpandedSet,
 }));
 
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { fileTreeEventPaths, hasFileTreeWatcher, useFileTree, type DirEntry } from '../useFileTree';
 import { useFileContent } from '../useFileContent';
 
@@ -78,6 +79,151 @@ describe('useFileTree refresh scheduling', () => {
     mocks.eventCallbacks.length = 0;
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
     mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
+  });
+
+  it('retries a failed first watch after access returns without needing a remount', async () => {
+    vi.useFakeTimers();
+    const workdir = '/watch-after-timeout';
+    const deviceId = 'timeout-peer';
+    mocks.listDir.mockResolvedValue([]);
+    mocks.startWatchFor.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timeout'));
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir, deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+      vi.useRealTimers();
+    });
+    await act(async () => {
+      revokedDevicesStore.clearRevoked(deviceId);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hasFileTreeWatcher(workdir, null, deviceId)).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(2);
+    expect(hasFileTreeWatcher(workdir, null, deviceId)).toBe(true);
+  });
+
+  it('keeps the watch pending through a failed restoration and fences an older ACK', async () => {
+    vi.useFakeTimers();
+    const workdir = '/watch-recovery';
+    const deviceId = 'peer';
+    const ready = () => hasFileTreeWatcher(workdir, null, deviceId);
+    const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const old = deferred<undefined>();
+    mocks.listDir.mockResolvedValue([]);
+    mocks.startWatchFor.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timeout'))
+      .mockReturnValueOnce(old.promise).mockResolvedValue(undefined);
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir, deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+      vi.useRealTimers();
+    });
+    await tick(0);
+    expect(mocks.startWatchFor).not.toHaveBeenCalled();
+    expect(mocks.listDir).not.toHaveBeenCalled();
+    act(() => revokedDevicesStore.clearRevoked(deviceId));
+    await tick(0);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(1);
+    expect(ready()).toBe(false);
+    await tick(20_000);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(2);
+    act(() => revokedDevicesStore.markRevoked(deviceId));
+    old.resolve(undefined);
+    await tick(0);
+    expect(ready()).toBe(false);
+    act(() => revokedDevicesStore.clearRevoked(deviceId));
+    await tick(0);
+    expect(ready()).toBe(true);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(3);
+    mocks.listDir.mockClear();
+    act(() => mocks.eventCallbacks.forEach(cb => cb({ workdir, relPath: 'changed.txt' })));
+    await tick(1000);
+    expect(mocks.listDir).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await tick(60_000);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['before', 'during'] as const)(
+    'reports an unread root as failed when access is revoked %s the first load, then recovers',
+    async (when) => {
+      const deviceId = 'unread-peer';
+      const file = (name: string): DirEntry => ({ name, relPath: name, type: 'file', size: 1, mtimeMs: 1 });
+      const late = deferred<DirEntry[]>();
+      mocks.startWatchFor.mockResolvedValue(undefined);
+      mocks.listDir.mockReset().mockReturnValue(late.promise);
+      if (when === 'before') revokedDevicesStore.markRevoked(deviceId);
+      const view = renderHook(() => useFileTree({ workdir: `/revoked-${when}`, deviceId }));
+      onTestFinished(() => {
+        view.unmount();
+        revokedDevicesStore.clearAll();
+      });
+      await act(async () => {});
+      if (when === 'during') act(() => revokedDevicesStore.markRevoked(deviceId));
+      const requested = when === 'before' ? 0 : 1;
+      expect(view.result.current).toMatchObject({ initialLoading: false, loadError: 'load-failed' });
+
+      await act(async () => {
+        late.resolve([file('stale.txt')]);
+        await view.result.current.refresh();
+      });
+      expect(mocks.listDir).toHaveBeenCalledTimes(requested);
+      expect(view.result.current.entries.has('')).toBe(false);
+      expect(view.result.current).toMatchObject({ initialLoading: false, loadError: 'load-failed' });
+
+      mocks.listDir.mockResolvedValue([file('current.txt')]);
+      await act(async () => revokedDevicesStore.clearRevoked(deviceId));
+      expect(mocks.listDir).toHaveBeenCalledTimes(requested + 1);
+      expect(view.result.current.entries.get('')).toEqual([file('current.txt')]);
+      expect(view.result.current.loadError).toBeNull();
+      expect(hasFileTreeWatcher(`/revoked-${when}`, null, deviceId)).toBe(true);
+    },
+  );
+
+  it('drops an earlier revocation failure once a retry has read a subfolder', async () => {
+    const deviceId = 'flapping-peer';
+    const guide: DirEntry = { name: 'guide.txt', relPath: 'docs/guide.txt', type: 'file', size: 1, mtimeMs: 1 };
+    mocks.startWatchFor.mockResolvedValue(undefined);
+    mocks.loadExpandedSet.mockReturnValue(new Set(['docs']));
+    mocks.listDir.mockReset().mockImplementation(({ relPath }: { relPath: string }) =>
+      relPath === 'docs' ? Promise.resolve([guide]) : new Promise(() => {}));
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir: '/revoked-twice', deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+    });
+    await act(async () => {});
+    expect(view.result.current.loadError).toBe('load-failed');
+    await act(async () => revokedDevicesStore.clearRevoked(deviceId));
+    expect(view.result.current.loadError).toBeNull();
+    expect(view.result.current.loadingPaths.has('')).toBe(true);
+    act(() => revokedDevicesStore.markRevoked(deviceId));
+    expect(view.result.current.entries.get('docs')).toEqual([guide]);
+    expect(view.result.current.loadError).toBeNull();
+  });
+
+  it('keeps directories that were read before access was revoked', async () => {
+    const deviceId = 'read-peer';
+    const root: DirEntry[] = [{ name: 'a.txt', relPath: 'a.txt', type: 'file', size: 1, mtimeMs: 1 }];
+    mocks.startWatchFor.mockResolvedValue(undefined);
+    mocks.listDir.mockReset().mockResolvedValue(root);
+    const view = renderHook(() => useFileTree({ workdir: '/revoked-after-read', deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+    });
+    await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
+    await act(async () => {
+      revokedDevicesStore.markRevoked(deviceId);
+      await view.result.current.refresh();
+    });
+    expect(view.result.current.entries.get('')).toEqual(root);
+    expect(view.result.current.loadError).toBeNull();
+    expect(mocks.listDir).toHaveBeenCalledTimes(1);
   });
 
   it('collapses the shared tree while retaining only directories used by open panes', async () => {

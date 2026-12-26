@@ -1079,13 +1079,41 @@ export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean
     setWorktreePreference(enabled, mode);
     return;
   }
-  const flag = enabled === true;
-  const stored = typeof window !== 'undefined' ? readStoredDraftRecord() : undefined;
-  const storedMap = stored ? sanitizeWorktreeEnabledByProject(stored.worktreeEnabledByProject) : {};
-  const mergedMap: Record<string, boolean> = {
-    ...(stored ? storedMap : (currentDraft.worktreeEnabledByProject ?? {})),
-    [key]: flag,
+  writeProjectWorktreePreference(key, enabled === true, mode);
+}
+
+export function resetProjectWorktreePreference(repoOrCwd: string): void {
+  const key = normalizeWorktreeProjectKey(repoOrCwd);
+  if (key) writeProjectWorktreePreference(key, null);
+}
+
+export function resolveLocalWorktreeDefaults(
+  draft: NewMakerDraft,
+  workingDir: string | null | undefined,
+  baseRepo: string | null,
+) {
+  const key = normalizeWorktreeProjectKey(workingDir);
+  if (!key || key !== normalizeWorktreeProjectKey(baseRepo)) return undefined;
+  const hasAmbiguousKey = [workingDir, baseRepo].some(path => {
+    const directory = normalizeWorkingDirForStorage(path);
+    return directory !== null && (directory !== directory.trim() || directory.includes('\\'));
+  });
+  if (hasAmbiguousKey) return undefined;
+  return {
+    mode: resolveProjectWorktreeMode(draft),
+    overridden: Object.hasOwn(draft.worktreeEnabledByProject ?? {}, key),
+    onChange: (mode: WorktreeMode) => setWorktreePreference(mode !== 'main', mode),
+    onReset: () => resetProjectWorktreePreference(key),
   };
+}
+
+function writeProjectWorktreePreference(key: string, enabled: boolean | null, mode?: WorktreeMode): void {
+  const stored = typeof window !== 'undefined' ? readStoredDraftRecord() : undefined;
+  const mergedMap = stored
+    ? sanitizeWorktreeEnabledByProject(stored.worktreeEnabledByProject)
+    : { ...currentDraft.worktreeEnabledByProject };
+  if (enabled === null) delete mergedMap[key];
+  else mergedMap[key] = enabled;
   const previousModes = sanitizeWorktreeEnabledByProject(stored ? stored.worktreeOnDemandByProject : currentDraft.worktreeOnDemandByProject);
   const keys = Object.keys(mergedMap);
   if (keys.length > MAX_PROJECT_WORKTREE_PREFS) {
@@ -1105,8 +1133,9 @@ export function setProjectWorktreePreference(repoOrCwd: string, enabled: boolean
       preferenceSyncFallback = 'worktree-only';
     }
   }
+  const latest = extractStoredWorktreePreference(stored);
   currentDraft = {
-    ...currentDraft,
+    ...(latest ? mergeStoredWorktreePreference(currentDraft, latest) : currentDraft),
     worktreeEnabledByProject: mergedMap,
     worktreeOnDemandByProject,
   };
@@ -1464,6 +1493,7 @@ export function readLocalBuiltinFallbackRoute(draft: NewMakerDraft): ModelRoute 
 }
 
 export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | null {
+  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.pluginEngine) {
     return {
       harness: 'acp',
@@ -1472,9 +1502,9 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
       effort: draft.pluginEngine.effort ?? '',
       fastMode: false,
       ...(draft.pluginEngine.deviceId ? { agentDeviceId: draft.pluginEngine.deviceId } : {}),
+      ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
     };
   }
-  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.remoteModelChoice) {
     const choice = draft.remoteModelChoice;
     return {
@@ -1607,9 +1637,9 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       ...(base.vendor === 'orca' ? { vendor: 'cc' as const } : {}),
       localBuiltinVendor: preservedLocalVendor,
       pluginEngine,
-      pluginEngineSourcePinned: true,
+      pluginEngineSourcePinned: !nextModelGroup,
       pluginModel: null,
-      modelGroup: null,
+      modelGroup: nextModelGroup,
       remoteModelChoice: undefined,
       agentDeviceId: null,
       agentDeviceName: null,

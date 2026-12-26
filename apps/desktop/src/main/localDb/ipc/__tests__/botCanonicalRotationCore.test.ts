@@ -34,6 +34,10 @@ import {
   syncPostCanonicalRotationRuntime,
 } from '../botCanonicalRotationHandoff.js';
 import { bindingStore, SqliteBindingStore } from '../../../im/binding.js';
+import { createCompanionMirror, type CompanionMirrorRow } from '../../../companion-cloud/mirror.js';
+import { importCloudHistoryDetailed } from '../../../companion-cloud/materialize.js';
+import { fakeApi, memoryState } from '../../../companion-cloud/__tests__/fakes.js';
+import { buildLocalCloudMessageMatcher } from '../../../mcp-integrations/companionCloudHistory.js';
 
 function createPendingHandoff() {
   return createAgentHandoffPendingRegistry(async () => null);
@@ -1098,6 +1102,97 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       expect(sqlite.prepare(`SELECT l.session_id, l.profile_version, s.permission_mode, s.sdk_session_id
         FROM bot_session_links l JOIN sessions s ON s.id = l.session_id WHERE l.bot_id = 'bot-legacy'`).all())
         .toEqual([{ session_id: 'sess-1', profile_version: 2, permission_mode: 'ask', sdk_session_id: null }]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('keeps colliding cloud history copies recognizable so restored rows are never uploaded as new messages', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot-cloud', sessionId: 'old', createdAt: 1_000, lastActivityAt: 1_000, messageCount: 0 });
+      sqlite.exec(`
+        UPDATE sessions SET status = 'archived' WHERE id = 'old';
+        UPDATE bot_session_links SET role = 'history', archived_at = 2000 WHERE session_id = 'old';
+        UPDATE bot_profiles SET canonical_session_id = 'new' WHERE id = 'bot-cloud';
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('mid', 'archived', 2000, 2500), ('new', 'active', 3000, 3000);
+        INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at, archived_at)
+          VALUES ('mid', 'bot-cloud', 'mid', 'history', 2000, 3000), ('new', 'bot-cloud', 'new', 'canonical', 3000, NULL);
+        INSERT INTO bot_lifecycle_events VALUES
+          ('ev-mid', 'bot-cloud', 'mid', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 2000),
+          ('ev-new', 'bot-cloud', 'new', 'canonical-rotated', '{"previousCanonicalSessionId":"mid"}', 3000);
+      `);
+      const withFile = JSON.stringify({ text: 'see file', images: [], files: [{ name: 'a.txt', path: '/synthetic/new.txt' }] });
+      const insert = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      const seeded: Array<[string, string, string, string, string, number, number | null]> = [
+        ['old-copy', 'cloud-history:c1', 'old', 'user', 'see file', 1_100, null],
+        ['mid-copy', 'cloud-history:c1', 'mid', 'user', withFile, 1_100, null],
+        ['new-copy', 'cloud-history:c1', 'new', 'user', 'edited', 1_100, null],
+        ['old-gone', 'cloud-history:c2', 'old', 'assistant', 'withdrawn', 1_200, 1_300],
+        ['new-gone', 'cloud-history:c2', 'new', 'assistant', 'withdrawn copy', 1_200, 1_300],
+        ['new-only', 'cloud-history:c3', 'new', 'user', 'single copy', 1_400, null],
+        ['old-local', 'typed', 'old', 'user', 'typed before', 1_500, null],
+        ['new-local', 'typed', 'new', 'user', 'typed after', 3_100, null],
+      ];
+      for (const row of seeded) insert.run(...row);
+
+      const ports = { ...idleRestorePorts(), client, assertCurrent: () => {}, closeSession: async () => {}, now: () => 9_000 };
+      await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toHaveLength(1);
+
+      const { api, calls } = fakeApi((route) => {
+        if (route === '/conversations') return { id: 'abc-1' };
+        if (!route.includes('/messages?')) return {};
+        return ['c1', 'c2', 'c3', 'c4'].map((id, index) => ({
+          id, seq: String(index + 1), authorId: id === 'c2' ? 'actor' : 'human',
+          createdAt: new Date([1_100, 1_200, 1_400, 1_100][index]!).toISOString(), content: [{ type: 'text', text: id }],
+        }));
+      });
+      const columns = 'id, client_id AS clientId, role, content, agent_meta AS agentMeta, created_at AS createdAt';
+      const mirror = createCompanionMirror({
+        api, state: memoryState().state, humanActorId: () => 'human', canonicalSession: async () => 'old',
+        rowsAfter: async (sessionId, cursor, limit) => sqlite.prepare(`SELECT ${columns} FROM messages WHERE session_id = ? AND rewind_at IS NULL
+          AND (created_at > ? OR (created_at = ? AND id > ?)) ORDER BY created_at, id LIMIT ?`)
+          .all(sessionId, cursor.createdAt, cursor.createdAt, cursor.id, limit) as CompanionMirrorRow[],
+        latestRows: async (sessionId, limit) => sqlite.prepare(`SELECT ${columns} FROM messages WHERE session_id = ? AND rewind_at IS NULL
+          ORDER BY created_at DESC, id DESC LIMIT ?`).all(sessionId, limit) as CompanionMirrorRow[],
+      });
+      await mirror.syncBot('bot-cloud', 'actor', 'Bot');
+      expect(calls.filter(call => call.route.endsWith('/import'))
+        .flatMap(call => (call.data as { messages: Array<{ sourceId: string }> }).messages.map(message => message.sourceId)))
+        .toEqual(['cindy:old:old-local', 'cindy:old:new-local']);
+
+      const inserted: string[] = [];
+      await importCloudHistoryDetailed({
+        api, sessionId: 'old', botActorId: 'actor', roomId: 'abc-1', mode: 'full',
+        host: {
+          localMessageTimes: async (sessionId, from) => (sqlite.prepare(`SELECT role, created_at AS createdAt, client_id AS clientId, rewind_at AS rewindAt
+            FROM messages WHERE session_id = ? AND created_at >= ? AND role IN ('user', 'assistant')`).all(sessionId, from) as
+            Array<{ role: string; createdAt: number; clientId: string; rewindAt: number | null }>)
+            .map(({ rewindAt, ...row }) => ({ ...row, ...(rewindAt !== null ? { removed: true } : {}) })),
+          insertHistory: async (_sessionId, row) => { inserted.push(row.clientId); },
+        },
+      });
+      expect(inserted).toEqual([]);
+
+      const restored = sqlite.prepare(`SELECT id, client_id AS clientId, session_id AS sessionId, role, content, created_at AS createdAt,
+        rewind_at AS rewindAt FROM messages WHERE role != 'context_rebuild'`).all() as Array<{ id: string; clientId: string }>;
+      expect(new Map(restored.map(row => [row.id, row.clientId]))).toEqual(new Map([
+        ['old-copy', 'cloud-history:c1'],
+        ['mid-copy', 'restored:mid:mid-copy:cloud-history:c1'],
+        ['new-copy', 'restored:new:new-copy:cloud-history:c1'],
+        ['old-gone', 'cloud-history:c2'],
+        ['new-gone', 'restored:new:new-gone:cloud-history:c2'],
+        ['new-only', 'cloud-history:c3'],
+        ['old-local', 'typed'],
+        ['new-local', 'restored:new:new-local:typed'],
+      ]));
+      const onlyCopyMatched = buildLocalCloudMessageMatcher([
+        { role: 'user', createdAt: 1_100, clientId: restored.find(row => row.id === 'new-copy')!.clientId },
+      ]);
+      expect(onlyCopyMatched.has({ id: 'c1', role: 'user', createdAt: 1_100 })).toBe(true);
+      for (const [id, , , role, content, createdAt, rewindAt] of seeded) {
+        expect(restored.find(row => row.id === id)).toMatchObject({ sessionId: 'old', role, content, createdAt, rewindAt });
+      }
     } finally {
       sqlite.close();
     }

@@ -83,3 +83,19 @@ test('scheduled inline check requires a pull request in this repository', async 
   });
   assert.equal(writes.length, 1);
 });
+
+test('workflow gates immediate runs to untrusted human accounts and coalesces schedules', async () => {
+  const { readFileSync } = await import('node:fs');
+  const yaml = await import('js-yaml');
+  const workflow = yaml.load(readFileSync(new URL('../../.github/workflows/comment-guard.yml', import.meta.url), 'utf8'));
+  assert.equal(workflow.concurrency.group, "comment-guard-${{ github.event_name == 'schedule' && 'schedule' || format('run-{0}', github.run_id) }}");
+  assert.equal(workflow.concurrency['cancel-in-progress'], false);
+  const cond = workflow.jobs.moderate.if;
+  assert.match(cond, /github\.event_name == 'schedule'/);
+  assert.match(cond, /github\.event_name == 'workflow_dispatch'/);
+  assert.match(cond, /github\.event\.comment\.user\.type == 'User'/);
+  assert.match(cond, /github\.event\.issue\.user\.type == 'User'/);
+  for (const role of ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR']) {
+    assert.ok(cond.includes(`"${role}"`), role);
+  }
+});

@@ -52,7 +52,8 @@ export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowM
     const { session, lastActivityAt } = row;
     if (filters.hideAutomations && isAutomationHiddenSidebarSession(session)) return false;
     if (filters.hideIm && isImSidebarSession(session)) return false;
-    if (filters.hideTaskCreated && isTaskCreatedSession(session) && !isTaskCreatedRowWaitingOrError(row)) return false;
+    if (filters.hideTaskCreated && isTaskCreatedSession(session)
+      && !isTaskCreatedRowWaitingOrError(row) && !filters.wasWaitingBeforeOffline?.(session.id)) return false;
     if (filters.teammates === 'none') {
       if (!isSharedTaskPeer(session.deviceLinkDeviceId)
         && (teammateKey() || session.createdBySession?.groupId || isGroupAssistant?.())) return false;

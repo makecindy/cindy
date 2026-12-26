@@ -8,7 +8,11 @@ import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
-import { getKnownControllerIds } from '../device-link/subscriptions.js';
+import {
+  getRemoteArchiveProtection,
+  onRemoteArchiveProtectionRelaxed,
+} from '../device-link/subscriptions.js';
+import { getDesktopProtectedComposerDraftSessionKeysSync } from '../maker-ipc/composerDraftSync.js';
 import { isResourceUsageWebContentsId } from '../resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from '../remote-desktop-viewer/registry.js';
 import { isDeviceTerminalWindow } from '../device-terminal-window/registry.js';
@@ -21,6 +25,7 @@ import {
   TASK_ARCHIVE_NOTICE,
   type TaskArchiveProtection,
 } from '../../shared/taskManagement.js';
+import { mergeRemoteArchiveProtection } from './remoteProtectionCore.js';
 import {
   configureTaskArchivePlatform,
   refreshTaskArchiveReadiness,
@@ -33,6 +38,7 @@ import { taskManagementScope, taskManagementStore } from './store.js';
 const log = createLogger('task-management');
 
 let disposeResumeListener: (() => void) | null = null;
+let disposeRemoteProtectionListener: (() => void) | null = null;
 
 export function registerTaskManagementIpc(): void {
   const reports = new Map<number, { scope: string; value: TaskArchiveProtection }>();
@@ -66,7 +72,13 @@ export function registerTaskManagementIpc(): void {
         report.value.viewed.forEach((id) => viewed.add(id));
         report.value.drafts.forEach((id) => drafts.add(id));
       }
-      return { ready, viewed, drafts, remoteUnknown: getKnownControllerIds().length > 0 };
+      return mergeRemoteArchiveProtection(
+        { ready, viewed, drafts },
+        {
+          readRemoteSubscriptionProtection: getRemoteArchiveProtection,
+          readHostDraftSessionKeys: getDesktopProtectedComposerDraftSessionKeysSync,
+        },
+      );
     },
     notice: (value) => broadcast(TASK_ARCHIVE_NOTICE, value),
     settingsChanged: () => broadcast(TASK_MANAGEMENT_CHANGED, { ownerId: activeDataOwnerId() }),
@@ -79,6 +91,10 @@ export function registerTaskManagementIpc(): void {
   disposeResumeListener?.();
   disposeResumeListener = onPowerMonitorEvent('resume', () => {
     requestTaskArchiveCheck();
+  });
+  disposeRemoteProtectionListener?.();
+  disposeRemoteProtectionListener = onRemoteArchiveProtectionRelaxed(() => {
+    requestTaskArchiveCheck(false);
   });
   ipcMain.handle(TASK_MANAGEMENT_CHANNEL, async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

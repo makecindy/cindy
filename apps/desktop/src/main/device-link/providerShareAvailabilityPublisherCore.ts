@@ -20,6 +20,7 @@ import {
   setStandbyPublishedPolicy,
   standbyPublishBackoff,
 } from './providerShareAvailabilityBackoff.js';
+import { isShareAvailabilityNotFoundError } from './providerShareAvailabilityErrorsCore.js';
 import { consistentShareAvailabilityModels, type ShareAvailabilityModel as Model } from './providerShareAvailabilityModels.js';
 
 export interface ShareAvailabilityExecutor { deviceId: string; providerId: string; models: Model[]; limit: number }
@@ -63,7 +64,8 @@ export interface ShareAvailabilityPublisherPorts {
 }
 
 const MODEL_METADATA_FIELDS = ['supportsToolCalls', 'reasoningRequired', 'supportsImageInput', 'supportsFastMode', 'supportsUltrafastMode',
-  'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'group', 'mode', 'family', 'icon', 'status', 'modalities'] as const;
+  'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'group', 'mode', 'family', 'icon', 'status', 'modalities',
+  'contextWindowMax', 'contextWindowVerified'] as const;
 
 export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublisherPorts): (shares: readonly ProviderShareOwned[]) => Promise<void> {
   const enabledFor = (providerId: string, group: ProviderGroupConfig | null) =>
@@ -92,10 +94,14 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
       let disabling = false;
       let previousRevision: number | undefined;
       let lastEnabled = enabledLocally;
+      const assertScope = () => {
+        assertCurrent();
+        if (ports.publishKey(share.shareId) !== key) throw new ProviderShareScopeChangedError();
+      };
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const current = await ports.request<{ revision: number; executors: ShareAvailabilityExecutor[] }>(share.shareId, 'policy', {}, probeOptions);
-          assertCurrent();
+          assertScope();
           if (attempt > 0 && current.revision === previousRevision) {
             throw Object.assign(new Error('Standby policy conflict'), { statusCode: 409, code: 'CONFLICT' });
           }
@@ -103,106 +109,117 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
           const currentGroup = attempt === 0 ? group : ports.readGroup(share.providerId);
           const currentEnabled = attempt === 0 ? enabledLocally : enabledFor(share.providerId, currentGroup);
           lastEnabled = currentEnabled;
-          const policy: ShareAvailabilityPolicy = { revision: 0, executors: [], members: [], allowFast: false, fastRevision: 0,
-            blockedGuestDeviceIds: [...ports.settings().revokedControllers] };
-          if (currentEnabled && currentGroup) {
-            const source = (await ports.listProviders()).find(view => view.id === share.providerId);
-            assertCurrent();
-            if (!source || source.suspended) {
-              disabling = true;
+          if (!currentEnabled || !currentGroup) {
+            if (current.revision === 0 && current.executors.length === 0) {
               clearStandbyPublishedPolicy(key);
-              clearStandbyDisabledConvergence(key);
-              await ports.disable(share.shareId);
+              markStandbyDisabledConverged(key);
               standbyPublishBackoff.success(key);
               break;
             }
-            const offered = new Set(Object.values(source.models).flatMap(rows => (rows ?? []).filter(model => !model.disabled).map(model => model.id)));
-            const resolved = await ports.resolveMembers(share.providerId, currentGroup);
-            assertCurrent();
-            for (const row of resolved) {
-              const member = row.member;
-              if (member.kind !== 'device' || member.paused || !member.agentDeviceId
-                || ports.settings().disabledControlDeviceIds.includes(member.agentDeviceId)) continue;
-              if (row.state === 'offline') {
-                const registered = current.executors.find(target => target.deviceId === member.agentDeviceId && target.providerId === member.providerId);
-                if (registered) policy.executors.push({ ...registered, limit: member.limit });
-                continue;
-              }
-              if (row.state !== 'ok' || !row.view?.connected || row.view.suspended || row.providerContinuity?.stale) continue;
-              const models: Model[] = [];
-              const effectiveView = remoteInvocationModels(row.view);
-              for (const kind of ['claude-code', 'codex', 'pi'] as const) for (const model of effectiveView.models[kind] ?? []) {
-                if (!model.disabled && model.availability !== 'requires_payment'
-                  && (!row.view.remoteModelIds || row.view.remoteModelIds.includes(model.id))) {
-                  const metadata = Object.fromEntries(MODEL_METADATA_FIELDS.flatMap(field => {
-                    const value = model[field as keyof CatalogModel]; return value === undefined ? [] : [[field, value]];
-                  }));
-                  if (model.mode === 'image_generation' && isModelSelectableForNewRoute(model, { userProvider: effectiveView.source === 'user' })) {
-                    metadata.mode = 'chat';
-                  }
-                  models.push({ kind, id: model.id, name: model.name, ...(Object.keys(metadata).length ? { metadata } : {}),
-                    contextWindow: model.contextWindow, efforts: [...model.efforts], defaultEffort: model.defaultEffort });
-                }
-              }
-              if (models.length) policy.executors.push({ deviceId: member.agentDeviceId, providerId: member.providerId, models, limit: member.limit });
-            }
-            const fast = ports.outgoingFastPolicy(share.providerId);
-            policy.fastRevision = fast?.revision ?? 0;
-            policy.allowFast = fast?.allowFast === true && currentGroup.allowFast !== false;
-            if (supportsSubscriptionFastPolicy(source) && !policy.allowFast) {
-              policy.executors = policy.executors.map(executor => ({ ...executor,
-                models: executor.models.map(model => ({ ...model,
-                  metadata: { ...model.metadata, supportsFastMode: false, supportsUltrafastMode: false },
-                })),
-              }));
-            }
-            policy.executors = consistentShareAvailabilityModels(policy.executors);
-            const ids = [...new Set(policy.executors.flatMap(row => row.models.map(model => model.id)))];
-            policy.members = share.members.flatMap(member => {
-              if (member.status !== 'active') return [];
-              const joinedAt = Date.parse(member.joinedAt);
-              if (!Number.isSafeInteger(joinedAt)) return [];
-              if (!ports.memberGenerationReady(share, member.memberId, member.joinedAt)) return [];
-              return [{
-                memberId: member.memberId,
-                joinedAt,
-                models: ids.filter(id => offered.has(id) && ports.allowsDelegatedExecution(share.providerId, id, member.memberId)),
-              }];
-            });
+            disabling = true;
+            clearStandbyPublishedPolicy(key);
+            await ports.disable(share.shareId);
+            assertScope();
+            markStandbyDisabledConverged(key);
+            standbyPublishBackoff.success(key);
+            break;
           }
+          const policy: ShareAvailabilityPolicy = { revision: 0, executors: [], members: [], allowFast: false, fastRevision: 0,
+            blockedGuestDeviceIds: [...ports.settings().revokedControllers] };
+          const source = (await ports.listProviders()).find(view => view.id === share.providerId);
+          assertScope();
+          if (!source || source.suspended) {
+            disabling = true;
+            clearStandbyPublishedPolicy(key);
+            clearStandbyDisabledConvergence(key);
+            await ports.disable(share.shareId);
+            assertScope();
+            standbyPublishBackoff.success(key);
+            break;
+          }
+          const offered = new Set(Object.values(source.models).flatMap(rows => (rows ?? []).filter(model => !model.disabled).map(model => model.id)));
+          const resolved = await ports.resolveMembers(share.providerId, currentGroup);
+          assertScope();
+          for (const row of resolved) {
+            const member = row.member;
+            if (member.kind !== 'device' || member.paused || !member.agentDeviceId
+              || ports.settings().disabledControlDeviceIds.includes(member.agentDeviceId)) continue;
+            if (row.state === 'offline') {
+              const registered = current.executors.find(target => target.deviceId === member.agentDeviceId && target.providerId === member.providerId);
+              if (registered) policy.executors.push({ ...registered, limit: member.limit });
+              continue;
+            }
+            if (row.state !== 'ok' || !row.view?.connected || row.view.suspended || row.providerContinuity?.stale) continue;
+            const models: Model[] = [];
+            const effectiveView = remoteInvocationModels(row.view);
+            for (const kind of ['claude-code', 'codex', 'pi'] as const) for (const model of effectiveView.models[kind] ?? []) {
+              if (!model.disabled && model.availability !== 'requires_payment'
+                && (!row.view.remoteModelIds || row.view.remoteModelIds.includes(model.id))) {
+                const metadata = Object.fromEntries(MODEL_METADATA_FIELDS.flatMap(field => {
+                  const value = model[field as keyof CatalogModel]; return value === undefined ? [] : [[field, value]];
+                }));
+                if (model.mode === 'image_generation' && isModelSelectableForNewRoute(model, { userProvider: effectiveView.source === 'user' })) {
+                  metadata.mode = 'chat';
+                }
+                models.push({ kind, id: model.id, name: model.name, ...(Object.keys(metadata).length ? { metadata } : {}),
+                  contextWindow: model.contextWindow, efforts: [...model.efforts], defaultEffort: model.defaultEffort });
+              }
+            }
+            if (models.length) policy.executors.push({ deviceId: member.agentDeviceId, providerId: member.providerId, models, limit: member.limit });
+          }
+          const fast = ports.outgoingFastPolicy(share.providerId);
+          policy.fastRevision = fast?.revision ?? 0;
+          policy.allowFast = fast?.allowFast === true && currentGroup.allowFast !== false;
+          if (supportsSubscriptionFastPolicy(source) && !policy.allowFast) {
+            policy.executors = policy.executors.map(executor => ({ ...executor,
+              models: executor.models.map(model => ({ ...model,
+                metadata: { ...model.metadata, supportsFastMode: false, supportsUltrafastMode: false },
+              })),
+            }));
+          }
+          policy.executors = consistentShareAvailabilityModels(policy.executors);
+          const ids = [...new Set(policy.executors.flatMap(row => row.models.map(model => model.id)))];
+          policy.members = share.members.flatMap(member => {
+            if (member.status !== 'active') return [];
+            const joinedAt = Date.parse(member.joinedAt);
+            if (!Number.isSafeInteger(joinedAt)) return [];
+            if (!ports.memberGenerationReady(share, member.memberId, member.joinedAt)) return [];
+            return [{
+              memberId: member.memberId,
+              joinedAt,
+              models: ids.filter(id => offered.has(id) && ports.allowsDelegatedExecution(share.providerId, id, member.memberId)),
+            }];
+          });
           const fingerprint = JSON.stringify(policy);
           const cached = getStandbyPublishedPolicy(key);
           if (cached && cached.revision === current.revision && cached.fingerprint === fingerprint) {
             standbyPublishBackoff.success(key);
-            if (!currentEnabled) markStandbyDisabledConverged(key);
             break;
           }
           policy.revision = current.revision;
           if (policy.executors.length > 0 || policy.members.length > 0) {
             await ports.rememberShare(share.shareId, share.providerId);
-            assertCurrent();
+            assertScope();
           }
           const published = await ports.request<{ revision?: unknown }>(share.shareId, 'publish', { policy }, probeOptions);
-          assertCurrent();
+          assertScope();
           if (typeof published?.revision === 'number' && Number.isSafeInteger(published.revision)) {
             setStandbyPublishedPolicy(key, published.revision, fingerprint);
           } else {
             clearStandbyPublishedPolicy(key);
           }
-          if (!currentEnabled) markStandbyDisabledConverged(key);
           standbyPublishBackoff.success(key);
           break;
         } catch (error) {
-          assertCurrent();
-          if (ports.publishKey(share.shareId) !== key) throw new ProviderShareScopeChangedError();
-          const kind = disabling ? null : classifyStandbySyncFailure(error);
-          if (kind === 'conflict' && attempt === 0 && previousRevision !== undefined) {
+          assertScope();
+          const kind = (disabling && lastEnabled) ? null : classifyStandbySyncFailure(error);
+          if (!disabling && kind === 'conflict' && attempt === 0 && previousRevision !== undefined) {
             clearStandbyPublishedPolicy(key);
             continue;
           }
           if (!kind) throw error;
           clearStandbyPublishedPolicy(key);
-          if (kind === 'not_found' && !lastEnabled) {
+          if (isShareAvailabilityNotFoundError(error) && !lastEnabled) {
             markStandbyDisabledConverged(key);
             standbyPublishBackoff.success(key);
             ports.log.debug('shared standby policy absent while locally disabled', { kind });

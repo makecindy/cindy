@@ -11,12 +11,17 @@ import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/
 export interface ProviderShareRunLimitsLocalSources {
   readonly limits: Pick<ProviderShareRunLimitsPorts, 'read' | 'save'>;
   usage?(): RemoteAgentLimitUsage | null;
+  capturePolicy?(): () => void;
   assertCurrent(): void;
 }
 
 export function createProviderShareRunLimitsLocal(sources: ProviderShareRunLimitsLocalSources) {
   const usage = () => sources.usage?.() ?? throwIpcError('PRECONDITION_FAILED', 'Remote task usage is unavailable on this computer');
-  const ports: ProviderShareRunLimitsPorts = { read: () => sources.limits.read(), save: (value, check) => sources.limits.save(value, check), usage };
+  const ports: ProviderShareRunLimitsPorts = {
+    read: () => sources.limits.read(),
+    save: (value, check) => sources.limits.save(value, () => { usage(); check(); }),
+    usage,
+  };
   return (registration: DocumentRegistration, action: string) => {
     if (!isProviderShareRunLimitsAction(action)) return undefined;
     return {
@@ -28,15 +33,19 @@ export function createProviderShareRunLimitsLocal(sources: ProviderShareRunLimit
         const command = parseProviderShareRunLimitsCommand(raw);
         if (command.action !== action) throwIpcError('INVALID_PARAMS', 'Unknown command');
         scope.assertCurrent();
+        const pinned = sources.capturePolicy?.();
         usage();
         if (command.action === 'get-run-limits') {
-          return { result: await executeProviderShareRunLimitsCommand(command, ports, scope.assertCurrent) };
+          const result = await executeProviderShareRunLimitsCommand(command, ports, scope.assertCurrent);
+          pinned?.();
+          return { result };
         }
         return {
           async commit(check: () => void) {
-            check();
+            const current = () => { pinned?.(); check(); };
+            current();
             usage();
-            return executeProviderShareRunLimitsCommand(command, ports, check);
+            return executeProviderShareRunLimitsCommand(command, ports, current);
           },
         };
       },

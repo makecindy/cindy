@@ -35,7 +35,7 @@ export class CompanionAvatars {
     this.pool = new HomeDeviceSyncLimiter(2);
     this.flights = new Map();
   }
-  async load(row, visible) {
+  async load(row, visible, cachedOnly = false) {
     for (const source of [row.avatarImage, row.cloudImage]) {
       if (!source || !visible()) continue;
       const owner = this.app.session?.id;
@@ -53,7 +53,8 @@ export class CompanionAvatars {
       };
       const identity = JSON.stringify(key);
       let flight = this.flights.get(identity);
-      if (!flight) {
+      if (cachedOnly) flight = { promise: this.cached(key, check) };
+      else if (!flight) {
         const consumers = new Set([visible]);
         const promise = this.readVisible(key, check, consumers)
           .catch(() => '').finally(() => this.flights.delete(identity));
@@ -67,6 +68,14 @@ export class CompanionAvatars {
       if (uri) return uri;
     }
     return '';
+  }
+  async cached(key, check) {
+    try {
+      check();
+      const uri = await this.app.cache.read(key);
+      check();
+      return uri || '';
+    } catch { return ''; }
   }
   async readVisible(key, check, consumers) {
     for (const delay of [0, 1000, 3000]) {

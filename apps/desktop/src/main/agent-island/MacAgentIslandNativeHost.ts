@@ -5,7 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
-import type { AgentIslandDisplayState, AgentIslandSoundChoice } from '../../shared/agentIsland.js';
+import {
+  DEFAULT_AGENT_ISLAND_SOUND_VOLUME,
+  normalizeAgentIslandSoundVolume,
+  type AgentIslandDisplayState,
+  type AgentIslandSoundChoice,
+} from '../../shared/agentIsland.js';
 import type { AgentIslandLayoutPreference } from './geometry.js';
 import { createLogger } from '../logger.js';
 import { encodeNativeJsonLine, stringifyWellFormedJson } from '../utils/nativeJson.js';
@@ -140,6 +145,7 @@ type NativePayload = {
   displayId?: unknown;
   soundId?: unknown;
   soundPath?: unknown;
+  volume?: unknown;
   screens?: unknown;
   preferredDisplayId?: unknown;
 };
@@ -162,7 +168,7 @@ export class MacAgentIslandNativeHost {
   private lastSentUpdateKey: string | null = null;
   private lastSentUrgentSignature: string | null = null;
   private lastSentUpdateAt = -Infinity;
-  private pendingSounds: AgentIslandSoundChoice[] = [];
+  private pendingSounds: Array<{ sound: AgentIslandSoundChoice; volume: number }> = [];
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private restartHealthyTimer: ReturnType<typeof setTimeout> | null = null;
   private restartAttempts = 0;
@@ -205,13 +211,14 @@ export class MacAgentIslandNativeHost {
     return true;
   }
 
-  playSound(sound: AgentIslandSoundChoice): boolean {
+  playSound(sound: AgentIslandSoundChoice, volume: number = DEFAULT_AGENT_ISLAND_SOUND_VOLUME): boolean {
     if (this.permanentlyFailed || (sound.type === 'builtin' && sound.id === 'none')) return false;
+    const normalizedVolume = normalizeAgentIslandSoundVolume(volume);
     if (this.ready && this.child) {
-      this.sendSound(sound);
+      this.sendSound(sound, normalizedVolume);
       return true;
     }
-    this.pendingSounds.push(sound);
+    this.pendingSounds.push({ sound, volume: normalizedVolume });
     if (this.restartTimer) return true;
     void this.ensureStarted();
     return true;
@@ -666,16 +673,16 @@ export class MacAgentIslandNativeHost {
   private flushPendingSounds(): void {
     if (!this.ready || !this.child || this.pendingSounds.length === 0) return;
     const sounds = this.pendingSounds.splice(0, this.pendingSounds.length);
-    for (const sound of sounds) {
-      this.sendSound(sound);
+    for (const { sound, volume } of sounds) {
+      this.sendSound(sound, volume);
     }
   }
 
-  private sendSound(sound: AgentIslandSoundChoice): void {
+  private sendSound(sound: AgentIslandSoundChoice, volume: number): void {
     if (!this.ready || !this.child) return;
     const payload = sound.type === 'custom'
-      ? { type: 'play-sound', soundPath: sound.path }
-      : { type: 'play-sound', soundId: sound.id };
+      ? { type: 'play-sound', soundPath: sound.path, volume }
+      : { type: 'play-sound', soundId: sound.id, volume };
     try {
       this.child.stdin.write(encodeNativeJsonLine(payload));
     } catch (error) {

@@ -3,7 +3,7 @@
   "version": 1,
   "agentBackend": "claude-code",
   "agentBinaryPath": "../../bundle/linux-x64/bin/claude",
-  "agentBinaryVersion": "2.1.354",
+  "agentBinaryVersion": "2.1.358",
   "supportedModelIds": ["claude-sonnet-4-6"],
   "model": {
     "provider": "anthropic",

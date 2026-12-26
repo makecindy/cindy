@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 
 import {
@@ -6,7 +7,7 @@ import {
   type BrowserExtensionStoreOpenResult,
 } from '../../../shared/browserBackend.js';
 import type { ChromiumKind, InstalledChromium } from '../browser-real-profile/types.js';
-import { resolveSourceBrowserFromOs } from '../browser-real-profile/source.js';
+import { resolveSourceBrowserFromOs, userDataDirFor } from '../browser-real-profile/source.js';
 import type { BrowserExtensionBridge } from '../../browser-extension/bridge.js';
 
 export interface MacBrowserWindowCandidate {
@@ -454,6 +455,62 @@ export async function isUserBrowserRunning(
 ): Promise<boolean> {
   const state = await inspectUserBrowserProcesses(deps);
   return state.normalRunning;
+}
+
+const MAC_APP_BUNDLE_KIND: Readonly<Record<string, ChromiumKind>> = {
+  'google chrome.app': 'chrome',
+  'microsoft edge.app': 'edge',
+  'brave browser.app': 'brave',
+  'chromium.app': 'chromium',
+};
+
+export function hasDefaultProfileMacBrowserProcess(
+  commandLines: readonly string[],
+  executablePath: string,
+  home = os.homedir(),
+): boolean {
+  const appPath = /^(\/.+?\.app)\/Contents\/MacOS\//.exec(executablePath)?.[1];
+  const bundleName = appPath ? path.posix.basename(appPath).toLowerCase() : '';
+  const kind = MAC_APP_BUNDLE_KIND[bundleName];
+  const expectedDefaultDir = kind
+    ? normalizeProfileDir(userDataDirFor(kind, 'darwin', home), 'darwin')
+    : undefined;
+  const stubBrowser: InstalledChromium = {
+    kind: kind ?? 'chrome',
+    executablePath,
+    userDataDir: expectedDefaultDir ?? '',
+  };
+  for (const commandLine of commandLines) {
+    const { matched, rest } = matchesBrowserMainExecutable(commandLine, stubBrowser, 'darwin');
+    if (!matched || CHILD_PROCESS_FLAG_RE.test(rest)) continue;
+    const customDir = extractUserDataDir(rest);
+    if (!customDir) return true;
+    if (expectedDefaultDir && normalizeProfileDir(customDir, 'darwin') === expectedDefaultDir) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function isDefaultProfileMacBrowserRunning(
+  executablePath: string,
+  deps?: {
+    listProcesses?: () => Promise<ProcessCommandEntry[] | null>;
+    home?: string;
+  },
+): Promise<boolean | undefined> {
+  const entries = deps?.listProcesses
+    ? await deps.listProcesses().catch(() => null)
+    : await defaultListProcesses(
+        { kind: 'chrome', executablePath, userDataDir: '' },
+        'darwin',
+      ).catch(() => null);
+  if (!entries) return undefined;
+  return hasDefaultProfileMacBrowserProcess(
+    entries.map((entry) => entry.commandLine),
+    executablePath,
+    deps?.home,
+  );
 }
 
 function defaultLaunch(file: string, args: string[]): Promise<void> {

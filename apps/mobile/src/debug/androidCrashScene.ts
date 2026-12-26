@@ -47,9 +47,13 @@ export function createCrashSceneSampler(write: (states: string, actions: string,
 
   return {
     work() {
-      if (!states.length || workDue || changeDue) return;
-      const delay = Math.max(0, 10_000 - (Date.now() - last));
-      if (timer && states[states.length - 1] !== 'active') return;
+      if (!states.length) return;
+      const elapsed = Date.now() - last;
+      const active = states[states.length - 1] === 'active';
+      if (!active && (elapsed >= 10_000 || elapsed < 0)) return sample();
+      if (workDue || changeDue) return;
+      const delay = Math.max(0, 10_000 - elapsed);
+      if (timer && !active) return;
       workDue = true;
       clearTimeout(timer);
       timer = setTimeout(sample, delay);
@@ -64,7 +68,7 @@ export function createCrashSceneSampler(write: (states: string, actions: string,
       append(recent, action, 4);
       const elapsed = Date.now() - last;
       const delay = (changed ? 1000 : 5000) - elapsed;
-      if (delay <= 0 || elapsed < 0) sample();
+      if (delay <= 0 || elapsed < 0 || (changed && next !== 'active')) sample();
       else {
         clearTimeout(timer);
         changeDue = true;

@@ -7,6 +7,7 @@ import {
   COMPOSER_DRAFT_MAX_ATTACHMENTS,
   COMPOSER_DRAFT_MAX_ENTRIES,
   COMPOSER_DRAFT_MAX_TEXT_BYTES,
+  COMPOSER_DRAFT_NEW_SESSION_KEY,
   COMPOSER_DRAFT_TOMBSTONE_MAX_ENTRIES,
   COMPOSER_DRAFT_TTL_MS,
   isValidComposerDraftBlobUrl,
@@ -213,6 +214,25 @@ export function composerDraftMediaUrls(raw: unknown): Set<string> {
   return urls;
 }
 
+interface ProtectedDraftEntry {
+  sessionKey: string;
+  updatedAt: number;
+}
+
+function composerDraftProtectedEntries(raw: unknown): ProtectedDraftEntry[] {
+  if (!isPlainObject(raw) || raw.version !== 1 || !isPlainObject(raw.drafts)) throw Error('Unreadable composer drafts');
+  const entries: ProtectedDraftEntry[] = [];
+  for (const [key, value] of Object.entries(raw.drafts)) {
+    const draft = parseComposerDraftRecord(value);
+    if (!draft || draft.sessionKey !== key || !isPlainObject(value) || !Array.isArray(value.attachments)
+      || draft.attachments.length !== value.attachments.length) throw Error('Unreadable composer draft');
+    if (draft.sessionKey === COMPOSER_DRAFT_NEW_SESSION_KEY) continue;
+    if (draft.text.trim().length === 0 && draft.attachments.length === 0) continue;
+    entries.push({ sessionKey: draft.sessionKey, updatedAt: draft.updatedAt });
+  }
+  return entries;
+}
+
 function pruneInPlace(state: PersistedDraftFile, nowMs: number): {
   dirty: boolean;
   evictedAttachments: ComposerDraftAttachment[];
@@ -402,6 +422,13 @@ function projectList(state: PersistedDraftFile): ComposerDraftListResult {
 export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   const now = deps.now ?? Date.now;
   let cached: (DraftScope & DraftRead) | null = null;
+  let protectedDraftsCache: {
+    scope: string;
+    filePath: string;
+    directoryIdentity: string;
+    file: Pick<fs.BigIntStats, 'dev' | 'ino' | 'ctimeNs' | 'mtimeNs' | 'size'> | null;
+    entries: readonly ProtectedDraftEntry[];
+  } | null = null;
   let serialChain: Promise<unknown> = Promise.resolve();
   interface WriteCursor {
     revision: number;
@@ -492,7 +519,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   async function cleanupSupersededMaterialized(
     attachment: ComposerDraftAttachment | undefined,
   ): Promise<void> {
-    if (!attachment || !deps.cleanupMaterializedAttachment) return;
+    if (!attachment || attachment.stagedPathShared === true || !deps.cleanupMaterializedAttachment) return;
     try {
       await deps.cleanupMaterializedAttachment(attachment);
     } catch (err) {
@@ -516,10 +543,22 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         if (att.stagedPath) activeStagedPaths.add(att.stagedPath);
       }
     }
+    const sharedStagedPaths = new Set<string>();
+    for (const att of candidates) {
+      if (att.stagedPath && att.stagedPathShared === true) {
+        sharedStagedPaths.add(att.stagedPath);
+      }
+    }
     const seen = new Set<string>();
     for (const att of candidates) {
       if (!isScopeCurrent(target)) return;
-      if (!att.stagedPath || activeStagedPaths.has(att.stagedPath) || seen.has(att.stagedPath)) {
+      if (
+        !att.stagedPath ||
+        att.stagedPathShared === true ||
+        sharedStagedPaths.has(att.stagedPath) ||
+        activeStagedPaths.has(att.stagedPath) ||
+        seen.has(att.stagedPath)
+      ) {
         continue;
       }
       seen.add(att.stagedPath);
@@ -668,9 +707,11 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       target.beforePublish?.();
       const publication = replacePinnedSibling(tmp, destination, file.ino, !!target.checkAdmission);
       if (publication) await publication;
+      protectedDraftsCache = null;
       assertDirectoryCurrent(target);
       read.file = file;
     } catch (err) {
+      protectedDraftsCache = null;
       if (created) await fsPromises.unlink(tmp).catch(() => undefined);
       throw err;
     } finally { pinned.close(); }
@@ -858,6 +899,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       ...(mediaUrl ? { mediaUrl } : {}),
       ...(stagedPath ? { stagedPath } : {}),
       ...(input.originalName ? { originalName: input.originalName } : {}),
+      ...(input.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
+      ...(input.stagedPathShared ? { stagedPathShared: true as const } : {}),
       addedAt: input.addedAt ?? timestamp,
       ...(sourceDeviceId ? { sourceDeviceId } : {}),
     };
@@ -1441,8 +1484,98 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return [...referenced].filter(isValidComposerDraftBlobUrl);
   }
 
+  function getProtectedDraftSessionKeysSync({ requireOwner = false } = {}): string[] {
+    const target = resolveProtectionScope();
+    if (!target) {
+      if (requireOwner) throwIpcError('PRECONDITION_FAILED', 'Draft session protection requires an active account');
+      return [];
+    }
+    const currentNow = now();
+    const filterLive = (entries: readonly ProtectedDraftEntry[]) =>
+      entries
+        .filter((entry) => currentNow - entry.updatedAt <= COMPOSER_DRAFT_TTL_MS)
+        .map((entry) => entry.sessionKey);
+
+    if (
+      protectedDraftsCache &&
+      protectedDraftsCache.scope === target.scope &&
+      protectedDraftsCache.filePath === target.filePath &&
+      protectedDraftsCache.directoryIdentity === target.directoryIdentity
+    ) {
+      const currentStat = fs.lstatSync(target.filePath, { bigint: true, throwIfNoEntry: false });
+      if (protectedDraftsCache.file === null && !currentStat) {
+        return [];
+      }
+      if (
+        protectedDraftsCache.file !== null &&
+        currentStat &&
+        currentStat.isFile() &&
+        currentStat.nlink === 1n &&
+        currentStat.dev === protectedDraftsCache.file.dev &&
+        currentStat.ino === protectedDraftsCache.file.ino &&
+        currentStat.ctimeNs === protectedDraftsCache.file.ctimeNs &&
+        currentStat.mtimeNs === protectedDraftsCache.file.mtimeNs &&
+        currentStat.size === protectedDraftsCache.file.size
+      ) {
+        return filterLive(protectedDraftsCache.entries);
+      }
+      protectedDraftsCache = null;
+    }
+
+    let descriptor: number;
+    try {
+      descriptor = fs.openSync(target.filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        adoptRead(target, { state: emptyFile(), file: null });
+        protectedDraftsCache = {
+          scope: target.scope,
+          filePath: target.filePath,
+          directoryIdentity: target.directoryIdentity,
+          file: null,
+          entries: [],
+        };
+        return [];
+      }
+      protectedDraftsCache = null;
+      throw error;
+    }
+    let entries: ProtectedDraftEntry[];
+    let file: fs.BigIntStats;
+    try {
+      file = fs.fstatSync(descriptor, { bigint: true });
+      adoptRead(target, { state: emptyFile(), file });
+      const raw = fs.readFileSync(descriptor, 'utf8');
+      assertScopeCurrent(target);
+      const current = fs.lstatSync(target.filePath, { bigint: true });
+      if (!current.isFile() || current.nlink !== 1n || current.dev !== file.dev || current.ino !== file.ino ||
+        current.ctimeNs !== file.ctimeNs || current.mtimeNs !== file.mtimeNs || current.size !== file.size) {
+        throwIpcError('PRECONDITION_FAILED', 'Composer drafts file changed');
+      }
+      entries = composerDraftProtectedEntries(JSON.parse(raw));
+    } catch (error) {
+      protectedDraftsCache = null;
+      throw error;
+    } finally { fs.closeSync(descriptor); }
+    protectedDraftsCache = {
+      scope: target.scope,
+      filePath: target.filePath,
+      directoryIdentity: target.directoryIdentity,
+      file: {
+        dev: file.dev,
+        ino: file.ino,
+        ctimeNs: file.ctimeNs,
+        mtimeNs: file.mtimeNs,
+        size: file.size,
+      },
+      entries,
+    };
+    return filterLive(entries);
+  }
+
   function resetCache(): void {
     cached = null;
+    protectedDraftsCache = null;
     clearEpochByScopeSession.clear();
     lastTextWriteByScopeSession.clear();
     lastAnyWriteByScopeSession.clear();
@@ -1455,6 +1588,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     mutate,
     clearForLifecycle,
     getAllProtectedMediaUrlsSync,
+    getProtectedDraftSessionKeysSync,
     resetCache,
   };
 }

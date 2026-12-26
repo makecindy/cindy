@@ -140,7 +140,7 @@ export function createHostGroupTaskTool(ports: {
           botId: senderBotId,
           botName: senderBotName,
           groupId: senderBotId ? undefined : proof?.sourceGroup?.groupId,
-          groupName: senderBotId ? undefined : proof?.sourceGroup?.name,
+          groupName: proof?.sourceGroup?.name,
           messageClientId: senderMessageClientId,
         }) ?? undefined,
         ...(signal ? { signal } : {}),

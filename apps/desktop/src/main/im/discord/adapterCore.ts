@@ -37,7 +37,6 @@ export function buildDiscordAdapterCore(
   const isCompanion = (): boolean => Boolean(
     typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
   );
-  const ownerTurnPolicies = new WeakSet<object>();
   const prepareContext = createDiscordContext(discordIm, options.connectionKey, ports.supportsChannelTools);
   return {
     channel: 'discord',
@@ -136,15 +135,11 @@ export function buildDiscordAdapterCore(
     blocksLocalTaskAccess: (userId) => decodeDiscordLaneUserId(userId) !== null,
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker || !decodeDiscordLaneUserId(event.senderId)) return undefined;
-      if (isCompanion()) {
-        return event.speaker.isOwner ? undefined : createDiscordChannelTurnPermissionPolicy(event.messageId, false);
-      }
-      const policy = createDiscordChannelTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
-      if (event.speaker.isOwner) ownerTurnPolicies.add(policy);
-      return policy;
+      if (event.speaker.isOwner === true) return undefined;
+      return createDiscordChannelTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode, policy) =>
-      mode === 'bypassPermissions' && (isCompanion() || ownerTurnPolicies.has(policy)),
+    turnPolicyOptionalForMode: (mode) =>
+      mode === 'bypassPermissions' && isCompanion(),
     groupHistoryAccessFor: (event): GroupHistoryAccessScope | undefined => {
       const lane = decodeDiscordLaneUserId(event.senderId);
       return lane ? receivedHistoryScope('discord', event.contextId, lane.channelId, lane.threadId) : undefined;

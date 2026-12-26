@@ -15,9 +15,7 @@ export type MobileVoiceOverlayStrings = {
   releaseToSend: string;
   releaseToCancel: string;
   releaseToEdit: string;
-  secondsLeft: string;
   tapToSend: string;
-  tapLimitReached: string;
   cancel: string;
   edit: string;
   send: string;
@@ -30,15 +28,12 @@ export type MobileVoiceOverlayState = {
   sessionId: string;
   tapMode: boolean;
   minimizeSupported?: boolean;
-  limitSeconds: number;
-  startedAt: number;
   zone: MobileVoiceOverlayZone;
   settled: string;
   pending: string;
   level: number;
   phase: MobileVoiceOverlayPhase;
   closing: boolean;
-  held: boolean;
   strings: MobileVoiceOverlayStrings;
 };
 
@@ -116,8 +111,6 @@ export function presentMobileVoiceOverlay(input: {
   sessionId: string;
   tapMode: boolean;
   minimizeSupported?: boolean;
-  limitSeconds: number;
-  startedAt?: number;
   strings: MobileVoiceOverlayStrings;
   onAction: (action: HoldToTalkOverlayAction) => void;
 }): boolean {
@@ -128,8 +121,6 @@ export function presentMobileVoiceOverlay(input: {
     state: {
       sessionId: input.sessionId,
       tapMode: input.tapMode,
-      limitSeconds: input.limitSeconds > 0 ? input.limitSeconds : 180,
-      startedAt: input.startedAt ?? Date.now(),
       minimizeSupported: input.minimizeSupported,
       zone: 'send',
       settled: '',
@@ -137,7 +128,6 @@ export function presentMobileVoiceOverlay(input: {
       level: 0,
       phase: 'preparing',
       closing: false,
-      held: false,
       strings: input.strings,
     },
     onAction: input.onAction,
@@ -159,14 +149,12 @@ export function updateMobileVoiceOverlay(
   const entry = currentEntry;
   if (!entry || entry.state.sessionId !== sessionId) return;
   const level = Number.isFinite(input.level) ? Math.max(0, Math.min(1, input.level)) : 0;
-  const nextLevel = entry.state.held ? 0 : level;
-  const nextPhase = entry.state.held ? 'listening' : input.phase;
   const state = entry.state;
   if (
     state.settled === input.settled
     && state.pending === input.pending
-    && state.level === nextLevel
-    && state.phase === nextPhase
+    && state.level === level
+    && state.phase === input.phase
   ) return;
   currentEntry = {
     ...entry,
@@ -174,8 +162,8 @@ export function updateMobileVoiceOverlay(
       ...state,
       settled: input.settled,
       pending: input.pending,
-      level: nextLevel,
-      phase: nextPhase,
+      level,
+      phase: input.phase,
     },
   };
   emit();
@@ -207,21 +195,6 @@ export function chooseMobileVoiceOverlayAction(
 ): void {
   const entry = currentEntry;
   if (!entry || entry.state.sessionId !== sessionId) return;
-
-  if (action === 'limitReached') {
-    if (entry.state.closing || entry.state.held) return;
-    currentEntry = {
-      ...entry,
-      state: {
-        ...entry.state,
-        held: true,
-        level: 0,
-      },
-    };
-    emit();
-    entry.onAction('limitReached');
-    return;
-  }
 
   if (entry.state.closing) return;
 

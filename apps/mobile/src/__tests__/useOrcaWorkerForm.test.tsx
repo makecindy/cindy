@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { Alert } from 'react-native';
@@ -1872,4 +1873,47 @@ it('remembers plugin engine (with merged source route) and custom model group on
     resetHostModelGroupsCacheForTests();
     act(() => { setMobileAuthOwner(null); });
   }
+});
+
+it('skips execution-device settings reads for shared-task hosts and lets reopening the form probe and recover after permission restoration', async () => {
+  const listExecutionDevices = vi.fn(async () => ({ devices: [] }));
+  const getCollaborationSettings = vi.fn()
+    .mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked'))
+    .mockResolvedValueOnce({ remoteWorkerModel: { agent: 'pi', model: 'recovered-model', effort: 'low' } });
+  const maker = {
+    listAvailableAgents: vi.fn(async () => ['codex']),
+    getCapabilities: vi.fn(async () => ({ availableModels: [] })),
+    orca: {
+      listExecutionDevices,
+      getCollaborationSettings,
+      getWorkerRoles: vi.fn(async () => ({ roles: [] })),
+    },
+  } as unknown as MobileMakerTransport;
+
+  function Probe({ active, deviceId, epoch }: { active: boolean; deviceId: string; epoch: number }) {
+    latest = useOrcaWorkerForm({
+      maker,
+      executionDevicesEnabled: true,
+      taskHostDeviceId: deviceId,
+      prefsScope: null,
+      active,
+      connectionEpoch: epoch,
+      setSheetOpen: () => undefined,
+    });
+    return null;
+  }
+
+  const sharedPeer = sharedTaskHostPeer('shared-form', 'host-device');
+  await act(async () => { root.render(<Probe active deviceId={sharedPeer} epoch={1} />); });
+  expect(listExecutionDevices).not.toHaveBeenCalled();
+  expect(getCollaborationSettings).not.toHaveBeenCalled();
+
+  await act(async () => { root.render(<Probe active deviceId="dev-1" epoch={1} />); });
+  expect(listExecutionDevices).toHaveBeenCalledTimes(1);
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(1);
+
+  await act(async () => { root.render(<Probe active={false} deviceId="dev-1" epoch={1} />); });
+  await act(async () => { root.render(<Probe active deviceId="dev-1" epoch={1} />); });
+  expect(listExecutionDevices).toHaveBeenCalledTimes(2);
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
 });

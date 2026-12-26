@@ -51,7 +51,9 @@ export interface HostReceivedSharesDeps {
   };
   guestEvents?: {
     settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
+    catalogChanged?(agentDeviceId: string): void;
   };
+  crossRegion?: ProviderShareGuestCrossRegion;
 }
 
 export type HostReceivedShareState = 'unavailable' | 'confirmed';
@@ -167,10 +169,14 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
 
 export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, authority = createHostReceivedShareAuthority(deps)) {
   const unconfirmedByPolicy = () => !authority.policyConfirmed();
+  const crossConfirmed = (shareId: string) => !!deps.crossRegion
+    && deps.crossRegion.confirmedRegions().length > 0
+    && !deps.crossRegion.unavailableShareIds().includes(shareId)
+    && deps.crossRegion.received().some(share => share.shareId === shareId);
   const visibility = () => {
     if (unconfirmedByPolicy()) return () => true;
     const confirmed = authority.confirmedShares();
-    return (shareId: string) => !confirmed(shareId);
+    return (shareId: string) => !confirmed(shareId) && !crossConfirmed(shareId);
   };
   const snapshot = (recovery?: ProviderShareFavoriteRecovery) => {
     const current = guest.getReceivedSharesSnapshot(recovery);
@@ -191,7 +197,7 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     hiddenByEncryptedOnly: () => false,
     listReceived: authority.listReceived,
     onAuthorityObservation: onProviderShareAuthorityObservation,
-    crossRegion: unconfirmedCrossRegion,
+    crossRegion: deps.crossRegion ?? unconfirmedCrossRegion,
     prefs: deps.guestPrefs
       ? { isCredentialConsentSkipped: (shareId, mode) => deps.guestPrefs!.isCredentialConsentSkipped(shareId, mode),
         retryRemovals: () => deps.guestPrefs!.retryRemovals() }
@@ -200,8 +206,18 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     resetStandbyBackoff: () => {},
     hasGuestRoute: () => false,
   });
+  function state(): HostReceivedShareState {
+    if (unconfirmedByPolicy()) return 'unavailable';
+    const current = snapshot();
+    return current.active && current.confirmedRegions.includes(deps.authRealm()) && !current.unavailableShareIds?.length
+      ? 'confirmed' : 'unavailable';
+  }
   return {
-    start: () => guest.startProviderShareGuest({ changed: () => {}, settled: (state, preview) => deps.guestEvents?.settled(state, preview) }),
+    start: (options?: { userDataDir?: string }) => guest.startProviderShareGuest({
+      changed: () => {},
+      settled: (state, preview) => deps.guestEvents?.settled(state, preview),
+      catalogChanged: deviceId => deps.guestEvents?.catalogChanged?.(deviceId),
+    }, options),
     stop: guest.stopProviderShareGuest,
     refresh: guest.refreshReceivedShares,
     refreshAfterAccessFailure: guest.refreshAfterProviderShareAccessFailure,
@@ -209,7 +225,10 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     list: (options?: { retainUnavailable: true }) => options?.retainUnavailable ? guest.getReceivedShares(options)
       : unconfirmedByPolicy() ? [] : (hidden => guest.getReceivedShares().filter(share => !hidden(share.shareId)))(visibility()),
     accessEpoch: (shareId: string) => guest.providerShareAccessEpoch(shareId) + authority.policyEpoch(),
+    confirmedIds: (): ReadonlySet<string> | null => unconfirmedByPolicy() ? null : guest.getConfirmedReceivedShareIds(),
     onChanged: guest.onProviderShareReceivedChanged,
+    notifyCatalogChanged: guest.notifyReceivedShareCatalogChanged,
+    onCatalogChanged: guest.onReceivedShareCatalogChanged,
     requests: {
       notifies: () => deps.guestEvents !== undefined,
       session: () => guest.requireSession(),
@@ -223,12 +242,9 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
       resolveWhenReady: (agentDeviceId: string, options: { retryDirectory: true }) =>
         guest.resolveRemoteAgentTargetWhenReady(agentDeviceId, options),
     },
-    state(): HostReceivedShareState {
-      if (unconfirmedByPolicy()) return 'unavailable';
-      const current = snapshot();
-      return current.active && current.confirmedRegions.includes(deps.authRealm()) && !current.unavailableShareIds?.length
-        ? 'confirmed' : 'unavailable';
-    },
+    state,
+    removed: (shareId: string) => guest.receivedShareRemoved(shareId)
+      || (state() === 'confirmed' && !guest.getReceivedShares({ retainUnavailable: true }).some(share => share.shareId === shareId)),
   };
 }
 

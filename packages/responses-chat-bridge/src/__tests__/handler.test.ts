@@ -947,6 +947,73 @@ describe('createResponsesChatHandler', () => {
     expect(JSON.stringify(logCalls)).not.toContain('SECRET_IMAGE_DATA');
   });
 
+  describe('Chat SSE event framing', () => {
+    async function translate(wire: string, stream: boolean, chunkSize = 7) {
+      const bytes = new TextEncoder().encode(wire);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let at = 0; at < bytes.length; at += chunkSize) controller.enqueue(bytes.subarray(at, at + chunkSize));
+          controller.close();
+        },
+      });
+      const fetchImpl = vi.fn(async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+      const handler = createResponsesChatHandler({
+        upstreamBase: 'https://provider.example/v1',
+        buildHeaders: async () => ({}),
+      }, { fetchImpl });
+      const res = new FakeResponse();
+      await handler.handle({ parsedBody: { model: 'm', input: 'hi', stream }, res: res as never });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      return res.chunks.join('');
+    }
+
+    it.each(['\n', '\r\n', '\r'])('joins data fields before translating a tool call (%j)', async newline => {
+      const args = '{"text":"你好🍊"}';
+      const call = { id: 'a', choices: [{ index: 0, delta: { tool_calls: [
+        { index: 0, id: 'fixture-1', type: 'function', function: { name: 'example', arguments: args } },
+      ] } }] };
+      const stop = { id: 'a', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] };
+      const frame = (obj: unknown) => JSON.stringify(obj, null, 2).split('\n')
+        .map(line => 'data: ' + line).join(newline + ': ping' + newline);
+      const wire = [frame(call), frame(stop), 'data: [DONE]', ''].join(newline + newline);
+      const streamed = await translate(wire, true);
+      expect(streamed.match(/event: response\.output_item\.done\n/g)).toHaveLength(1);
+      expect(streamed.match(/event: response\.completed\n/g)).toHaveLength(1);
+      expect(streamed).not.toContain('event: response.failed');
+      const response = JSON.parse(await translate(wire, false));
+      expect(response.status).toBe('completed');
+      expect(response.output).toEqual([expect.objectContaining({ type: 'function_call', call_id: 'fixture-1', arguments: args })]);
+    });
+
+    it('keeps the existing final-event EOF compatibility for a multiline payload', async () => {
+      const response = JSON.parse(await translate('data: {"choices":[\ndata: {"delta":{"content":"tail"},"finish_reason":"stop"}]}', false));
+      expect(response.status).toBe('completed');
+      expect(response.output[0].content[0].text).toBe('tail');
+    });
+
+    it('reports an explicit multiline error without translating later data', async () => {
+      const wire = 'data: {"error":\ndata: {"message":"synthetic failure","status":502}}\n\n'
+        + 'data: {"choices":[{"delta":{"content":"should not appear"},"finish_reason":"stop"}]}\n\n';
+      const streamed = await translate(wire, true);
+      expect(streamed.match(/event: response\.failed\n/g)).toHaveLength(1);
+      expect(streamed).toContain('synthetic failure');
+      expect(streamed).not.toContain('should not appear');
+    });
+
+    it('rejects malformed joined JSON rather than translating separate JSON payloads as one frame', async () => {
+      const streamed = await translate('data: {}\ndata: {}\n\ndata: [DONE]\n\n', true);
+      expect(streamed).toContain('event: response.failed');
+      expect(streamed).not.toContain('event: response.completed');
+    });
+
+    it('bounds the complete event as well as each physical line', async () => {
+      const spaces = ' '.repeat(600_000);
+      const wire = 'data: [' + spaces + '\ndata: ' + spaces + ']\n\n';
+      expect(await translate(wire, true, 65_536)).toContain('exceeds 1 MiB');
+      expect(await translate('data: ' + ' '.repeat(1_048_576) + '\n\n', true, 2_000_000)).toContain('exceeds 1 MiB');
+    });
+  });
+
   it('accepts a final SSE data event without a trailing newline', async () => {
     const fetchImpl = vi.fn(async () => new Response(
       'data: {"id":"chat_tail","choices":[{"delta":{"content":"tail"},"finish_reason":"stop"}]}',
@@ -993,6 +1060,35 @@ describe('createResponsesChatHandler', () => {
     await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, res: res as never });
     expect(res.chunks.join('')).toContain('event: response.completed');
   });
+
+  it.each(['invalid_tool_call', 'incomplete_tool_call'])(
+    'does not finalize pending tools when an upstream stream reports %s',
+    async (code) => {
+      const message = 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+      const fetchImpl = vi.fn(async () => streamResponse([
+        { id: 'turn', choices: [{ delta: { content: 'Looking up the record. ', tool_calls: [
+          { index: 0, id: 'a', function: { name: 'lookup', arguments: '{}' } },
+          { index: 1, id: 'b', function: { name: 'lookup', arguments: '{"id":' } },
+        ] } }] },
+        { error: { type: 'server_error', code, message } },
+      ]));
+      const handler = createResponsesChatHandler({
+        upstreamBase: 'https://provider.example/v1',
+        buildHeaders: async () => ({}),
+      }, { fetchImpl });
+      const res = new FakeResponse();
+      await handler.handle({ parsedBody: { model: 'm', input: 'hi' }, res: res as never });
+      const events = res.chunks.join('').split('\n').filter((line) => line.startsWith('data: '))
+        .map((line) => JSON.parse(line.slice(6)));
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(events.filter((e) => e.type === 'response.function_call_arguments.delta')).toHaveLength(2);
+      expect(events.some((e) => e.type === 'response.function_call_arguments.done')).toBe(false);
+      expect(events.some((e) => e.type === 'response.output_item.done' && e.item.type === 'function_call')).toBe(false);
+      const terminal = events.at(-1);
+      expect(terminal).toMatchObject({ type: 'response.failed', response: { error: { message } } });
+      expect(terminal.response.output.map((item: { type: string }) => item.type)).toEqual(['message']);
+    },
+  );
 
   it('broadcasts a streamed provider error before failing the Responses stream', async () => {
     const onUpstreamError = vi.fn(async () => undefined);

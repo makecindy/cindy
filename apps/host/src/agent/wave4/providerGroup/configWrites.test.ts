@@ -155,8 +155,22 @@ function fixture(t: TestContext, options: {
     const bind = () => writes.capture(request, { ...grant, assertBeforeCommit() { if (!state.writable) throw new Error('Write permission lost'); } });
     return { bind, retire: () => life.abort(), valid: () => checks.every(c => c()), finish: () => done.forEach(fn => fn()) };
   }
+  function linked(options: { controller?: string } = {}) {
+    const controller = options.controller ?? 'peer-1', life = new AbortController(), owner = getActiveDataOwnerPushStamp();
+    const link = { alive: true, writable: true, ctx: { controllerDeviceId: controller, channel: 'maker:provider-group:remote' } };
+    const source = {
+      owner, signal: life.signal,
+      assertCurrent() { if (!link.alive) throw new Error('Peer disconnected'); },
+      assertBeforeCommit() { if (!link.alive || !link.writable) throw new Error('Write permission lost'); },
+    };
+    const run = async (cmd: unknown) => runDeviceLinkInvokeContext(link.ctx, () => writes.captureLinked(source)(cmd));
+    return { link, run, abort: () => life.abort(), bind: () => {
+      const runner = runDeviceLinkInvokeContext(link.ctx, () => writes.captureLinked(source));
+      return async (cmd: unknown) => runDeviceLinkInvokeContext(link.ctx, () => runner(cmd));
+    }, outside: () => writes.captureLinked(source) };
+  }
   return {
-    ownerId, ownerDir, files, state, groups, bindings, hooks, broadcasts, taps, sideEffects, window,
+    ownerId, ownerDir, files, state, groups, bindings, hooks, broadcasts, taps, sideEffects, window, linked,
     run: (cmd: unknown) => window().bind()(cmd), hold, beginBoundary: () => { endBoundary = beginAppSessionBoundary(); },
     pruneCalls: () => pruneCalls, snapshot: () => ({ groups: fileIdentity(files.groups), bindings: fileIdentity(files.bindings) }),
   };
@@ -363,4 +377,81 @@ test('rejects device-link callers, non-config actions, malformed commands, reuse
   assert.equal(caller.valid(), true);
   isolated.release();
   assert.equal(caller.valid(), false);
+});
+
+test('linked computer writes through the same single writer, with original owner stamp and one broadcast', async t => {
+  const f = fixture(t, { initialGroups: { anthropic: { strategy: 'expiring', autoSwitch: true, members: [LOCAL] } } });
+  const stamp = getActiveDataOwnerPushStamp(), initial = f.groups.readProviderGroup('anthropic')!;
+  const peer = f.linked();
+  const saved = await peer.run({ action: 'save-if-current', providerId: 'anthropic', expectedConfig: initial, config: { ...initial, members: [LOCAL, MINI] } }) as { config: ProviderGroupConfig };
+  assert.deepEqual(saved.config.members.map(m => m.key), ['local', MINI.key]);
+  assert.deepEqual(f.groups.readProviderGroup('anthropic'), saved.config);
+  assert.deepEqual(f.broadcasts.map(b => [b.channel, b.ownerStamp]), [[PROVIDER_GROUP_IPC.CHANGED, stamp], [MAKER_PUSH.PROVIDER_CHANGED, stamp]]);
+  assert.ok(f.sideEffects.includes('kick:group'));
+  const stale = await f.linked().run({ action: 'delete-if-current', providerId: 'anthropic', expectedConfig: initial }).catch(e => e);
+  assert.equal((stale as { code?: string }).code, 'PROVIDER_GROUP_CHANGED');
+  assert.deepEqual(f.groups.readProviderGroup('anthropic'), saved.config);
+  assert.equal((await f.linked().run({ action: 'delete-if-current', providerId: 'anthropic', expectedConfig: saved.config }) as { config: null }).config, null);
+});
+
+test('linked writes are refused outside a Device Link context and a window never accepts one', async t => {
+  const f = fixture(t, { initialGroups: { anthropic: { strategy: 'expiring', autoSwitch: true, members: [LOCAL] } } });
+  const before = f.snapshot();
+  const peer = f.linked();
+  assert.throws(() => peer.outside(), { code: 'PRECONDITION_FAILED' });
+  assert.throws(() => runDeviceLinkInvokeContext({ controllerDeviceId: 'peer-1', channel: 'maker:provider-group:remote' }, () => f.window().bind()), { code: 'PERMISSION_DENIED' });
+  assert.deepEqual(f.snapshot(), before);
+});
+
+test('linked write refuses a lost peer, lost write permission, hold, retired lease and an account switch with zero bytes written', async t => {
+  const f = fixture(t, { initialGroups: { anthropic: { strategy: 'expiring', autoSwitch: true, members: [LOCAL] } } });
+  const initial = f.groups.readProviderGroup('anthropic')!, before = f.snapshot();
+  const edit = { action: 'save-if-current', providerId: 'anthropic', expectedConfig: initial, config: { ...initial, members: [LOCAL, MINI] } };
+  const gone = f.linked(); gone.link.alive = false;
+  await assert.rejects(gone.run(edit), /disconnected/);
+  const readOnly = f.linked(); readOnly.link.writable = false;
+  await assert.rejects(readOnly.run(edit), /permission lost/);
+  const aborted = f.linked(); aborted.abort();
+  await assert.rejects(aborted.run(edit), { code: 'PRECONDITION_FAILED' });
+  f.state.detachedRouter = true;
+  await assert.rejects(f.linked().run(edit), { code: 'PRECONDITION_FAILED' });
+  f.state.detachedRouter = false;
+  f.state.leaseOverride = null;
+  await assert.rejects(f.linked().run(edit), { code: 'PRECONDITION_FAILED' });
+  f.state.leaseOverride = undefined;
+  const midway = f.linked(); midway.link.alive = true;
+  f.hooks.listCandidates = async () => { midway.link.alive = false; return CANDIDATES; };
+  await assert.rejects(midway.run(edit), /disconnected/);
+  f.hooks.listCandidates = async () => CANDIDATES;
+  f.hold();
+  await assert.rejects(f.linked().run(edit), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(f.snapshot(), before);
+  assert.deepEqual(f.broadcasts, []);
+});
+
+test('linked write with account change after capture and a reused request write nothing', async t => {
+  const f = fixture(t, { initialGroups: { anthropic: { strategy: 'expiring', autoSwitch: true, members: [LOCAL] } } });
+  const initial = f.groups.readProviderGroup('anthropic')!;
+  const edit = { action: 'save-if-current', providerId: 'anthropic', expectedConfig: initial, config: { ...initial, strategy: 'rotate' } };
+  const first = f.linked().bind(), late = f.linked().bind();
+  assert.ok((await first(edit) as { config: ProviderGroupConfig }).config);
+  await assert.rejects(first(edit), { code: 'PRECONDITION_FAILED' });
+  const after = f.snapshot();
+  f.beginBoundary();
+  await assert.rejects(late({ ...edit, expectedConfig: f.groups.readProviderGroup('anthropic') }), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(f.snapshot(), after);
+});
+
+test('window and linked writers race for one expected config and exactly one commits', async t => {
+  const f = fixture(t, { initialGroups: { anthropic: { strategy: 'expiring', autoSwitch: true, members: [LOCAL] } } });
+  const initial = f.groups.readProviderGroup('anthropic')!;
+  const entered = gate(), release = gate();
+  let paused = false;
+  f.hooks.listCandidates = async () => { if (!paused) { paused = true; entered.open(); await release.promise; } return CANDIDATES; };
+  const peer = f.linked().run({ action: 'save-if-current', providerId: 'anthropic', expectedConfig: initial, config: { ...initial, members: [LOCAL, MINI] } });
+  await entered.promise;
+  const winner = await f.window().bind()({ action: 'save-if-current', providerId: 'anthropic', expectedConfig: initial, config: { ...initial, strategy: 'rotate' } }) as { config: ProviderGroupConfig };
+  release.open();
+  await assert.rejects(peer, { code: 'PROVIDER_GROUP_CHANGED' });
+  assert.deepEqual(f.groups.readProviderGroup('anthropic'), winner.config);
 });

@@ -15,6 +15,11 @@ const INPUT_ACK_TIMEOUT_MS = 10_000;
 const INPUT_HEARTBEAT_MS = 2_000;
 const INPUT_RELEASE_TIMEOUT_MS = 1_500;
 
+function helperErrorCode(line: string): string | undefined {
+  const match = /^error ([a-z_]{1,32}) (\d{1,10})$/.exec(line.trim());
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
+
 export interface NativeInputDisplayBounds {
   id: string;
   name: string;
@@ -92,6 +97,7 @@ export class NativeInputBridge {
   private readonly leaseDisplays = new Map<string, string>();
   private readonly leaseFailureHandlers = new Map<string, () => void>();
   private readonly pendingStarts = new Set<{ lease?: string; cancelled: boolean }>();
+  private readonly pendingSwitches = new Set<{ lease?: string; cancelled: boolean }>();
   private unkeyedFailureHandler: (() => void) | null = null;
   private starting: Promise<void> | null = null;
   private startingLease: string | undefined = undefined;
@@ -113,7 +119,7 @@ export class NativeInputBridge {
     this.editableClick = new NativeEditableClick(
       async () => this.getBinaryPath(),
       this.platform === 'darwin' ? async (bin, args) => {
-        const { stdout } = await execFileAsync(bin, args, { env: this.env, timeout: 1200, maxBuffer: 128 });
+        const { stdout } = await execFileAsync(bin, args, { env: this.env, timeout: 1200, maxBuffer: 128, windowsHide: true });
         return stdout.trim();
       } : undefined,
       undefined,
@@ -152,6 +158,7 @@ export class NativeInputBridge {
         env: this.env,
         timeout: 5000,
         maxBuffer: 1024,
+        windowsHide: true,
       });
       return stdout.trim() === 'ready';
     } catch {
@@ -159,13 +166,14 @@ export class NativeInputBridge {
     }
   }
 
-  async readLockState(): Promise<'locked' | 'unlocked' | 'unavailable'> {
+  async readLockState(timeoutMs = 5000): Promise<'locked' | 'unlocked' | 'unavailable'> {
     const bin = this.getBinaryPath();
     if (!bin) return 'unavailable';
     try {
       const { stdout } = await execFileAsync(bin, ['--lock-state'], {
-        timeout: 5000,
+        timeout: timeoutMs,
         maxBuffer: 1024,
+        windowsHide: true,
       });
       const val = stdout.trim();
       return val === 'locked' || val === 'unlocked' ? val : 'unavailable';
@@ -184,6 +192,7 @@ export class NativeInputBridge {
         timeout: 7000,
         maxBuffer: 1024,
         signal,
+        windowsHide: true,
       }));
     } catch (err) {
       if (this.platform !== 'win32') stdout = String((err as { stdout?: unknown }).stdout ?? '');
@@ -307,7 +316,10 @@ export class NativeInputBridge {
         };
         let buf = '';
         let seenReady = false;
+        let startFirstLine: string | undefined;
         let settleStart: ((err?: Error) => void) | null = null;
+        let rejectStartupRef: ((fallback: Error) => void) | null = null;
+        let settlingStart = false;
         const ready = new Promise<void>((resolve, reject) => {
           const timer = setTimeout(
             () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')),
@@ -322,12 +334,37 @@ export class NativeInputBridge {
             if (err) reject(err);
             else resolve();
           };
+          const rejectStartup = (fallback: Error) => {
+            if (!settleStart || settlingStart) return;
+            if (this.platform !== 'win32') {
+              settleStart(fallback);
+              return;
+            }
+            settlingStart = true;
+            const settle = settleStart;
+            void this.readLockState()
+              .catch(() => 'unavailable' as const)
+              .then((lockState) => {
+                console.warn('[cindy-remote-daemon] Windows input helper failed to start', {
+                  path: 'helper',
+                  lockState,
+                  code: startFirstLine === undefined ? undefined : helperErrorCode(startFirstLine),
+                  exitCode: child.exitCode,
+                });
+                settle(
+                  lockState === 'locked'
+                    ? new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED')
+                    : fallback,
+                );
+              });
+          };
           settleStart = finish;
           this.cancelStart = finish;
+          rejectStartupRef = rejectStartup;
         });
         this.childReady = ready;
         const handleFailure = () => {
-          if (settleStart) settleStart(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+          if (settleStart) rejectStartupRef!(new Error('DESKTOP_INPUT_UNAVAILABLE'));
           else fail();
         };
         child.stdin.on('error', handleFailure);
@@ -346,12 +383,13 @@ export class NativeInputBridge {
                 settleStart?.();
                 continue;
               }
+              startFirstLine = line;
               const permissionError = new Error(
                 this.platform === 'win32'
                   ? 'DESKTOP_INPUT_UNAVAILABLE'
                   : 'DESKTOP_ACCESSIBILITY_REQUIRED',
               );
-              if (settleStart) settleStart(permissionError);
+              if (settleStart) rejectStartupRef!(permissionError);
               else fail();
               return;
             }
@@ -421,25 +459,51 @@ export class NativeInputBridge {
     if (!child || child.exitCode !== null || child.signalCode !== null || !this.childStarted) {
       return false;
     }
-    const display = await this.resolveDisplay(displayId);
-    if (
-      !display ||
-      display.id !== displayId ||
-      !Number.isFinite(display.x) ||
-      !Number.isFinite(display.y) ||
-      !Number.isFinite(display.width) ||
-      display.width < 1 ||
-      !Number.isFinite(display.height) ||
-      display.height < 1
-    ) {
-      return false;
+    if (lease !== undefined && !this.leaseDisplays.has(lease)) return false;
+    const generation = this.generation;
+    const switchToken = { lease, cancelled: false };
+    this.pendingSwitches.add(switchToken);
+    try {
+      const display = await this.resolveDisplay(displayId);
+      if (
+        switchToken.cancelled ||
+        generation !== this.generation ||
+        child !== this.child ||
+        !this.childStarted ||
+        (lease !== undefined && !this.leaseDisplays.has(lease))
+      ) {
+        return false;
+      }
+      if (
+        !display ||
+        display.id !== displayId ||
+        !Number.isFinite(display.x) ||
+        !Number.isFinite(display.y) ||
+        !Number.isFinite(display.width) ||
+        display.width < 1 ||
+        !Number.isFinite(display.height) ||
+        display.height < 1
+      ) {
+        return false;
+      }
+      const released = await this.inject([{ kind: 'release' }]);
+      if (
+        !released ||
+        switchToken.cancelled ||
+        generation !== this.generation ||
+        child !== this.child ||
+        !this.childStarted ||
+        (lease !== undefined && !this.leaseDisplays.has(lease))
+      ) {
+        return false;
+      }
+      this.displays.set(displayId, display);
+      this.activeDisplay = display;
+      if (lease) this.leaseDisplays.set(lease, displayId);
+      return true;
+    } finally {
+      this.pendingSwitches.delete(switchToken);
     }
-    const released = await this.inject([{ kind: 'release' }]);
-    if (!released || child !== this.child) return false;
-    this.displays.set(displayId, display);
-    this.activeDisplay = display;
-    if (lease) this.leaseDisplays.set(lease, displayId);
-    return true;
   }
 
   inject(events: DesktopInput[], displayId?: string): Promise<boolean> {
@@ -548,6 +612,9 @@ export class NativeInputBridge {
 
   stop(lease?: string, displayId?: string): void {
     if (lease !== undefined) {
+      for (const token of this.pendingSwitches) {
+        if (token.lease === lease) token.cancelled = true;
+      }
       let hadPendingStart = false;
       for (const token of this.pendingStarts) {
         if (token.lease === lease) {
@@ -588,6 +655,7 @@ export class NativeInputBridge {
   }
 
   private resetBridge(cancelAllPending: boolean): void {
+    for (const token of this.pendingSwitches) token.cancelled = true;
     if (cancelAllPending) {
       for (const token of this.pendingStarts) token.cancelled = true;
     }

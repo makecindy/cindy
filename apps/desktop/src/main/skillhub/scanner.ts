@@ -4,6 +4,7 @@ import { readDisabledSkillPathsForListing, renameSkillWithActivation } from './a
 import { skillInstallLockKey, tryAcquireSkillInstallLock } from './installLock';
 import { acquireSharedSkillMutationLease, type SkillMutationRelease } from './sharedMutationLease';
 
+import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -451,6 +452,14 @@ export async function writeSkillFile(params: { filePath: string; content: string
   let temporary: string | undefined;
   try {
     if (!sameEntry(resolvedFilePath, file)) throw new Error('Skill content changed; refresh and retry');
+    const existingStat = fs.statSync(resolvedFilePath);
+    if (existingStat.size > EDIT_SIZE_CAP_WRITE) {
+      return { success: false, error: `文件超过 ${Math.round(EDIT_SIZE_CAP_WRITE / 1024)} KB,请用外部编辑器` };
+    }
+    const bytes = fs.readFileSync(resolvedFilePath);
+    if (!isUtf8(bytes) || bytes.includes(0)) {
+      return { success: false, error: '文件不是 UTF-8 编码，无法保存，原文件未改动' };
+    }
     temporary = stageExclusiveFileSync(resolvedFilePath, content, Number(file.mode & 0o777n), '.xdt-tmp');
     const staged = fs.lstatSync(temporary, { bigint: true });
     assertWritable?.();

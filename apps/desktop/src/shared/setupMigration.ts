@@ -46,6 +46,7 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'chat.linkOpenPreference',
   'chat.webLinkOpenPreference',
   'bots.chat.showReplyTarget',
+  'bots.sidebar.pendingTaskOpenTarget',
   'fileBrowser.showIgnoredDirs',
   'home.usageDashboard.enabled',
   'worktree.modelNaming.enabled',

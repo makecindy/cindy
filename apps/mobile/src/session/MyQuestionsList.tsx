@@ -1,5 +1,5 @@
-import { useMemo, useRef } from 'react';
-import { Pressable, StyleSheet, View, type ScrollViewProps } from 'react-native';
+import { useEffect, useMemo, useRef } from 'react';
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, View, type ScrollViewProps } from 'react-native';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
 import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +18,7 @@ export interface MyQuestionsMenu {
   hasOlder: boolean;
   hasMoreCount?: boolean;
   loadingEarlier: boolean;
+  loadError?: 'retry' | 'unavailable' | null;
   onLoadEarlier(): void;
   onJump(clientId: string): void;
 }
@@ -49,6 +50,13 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { colors: bubble } = useUserBubbleAppearance();
+  const loadErrorText = model.loadError
+    ? t(model.loadError === 'retry' ? 'session.questions.loadFailed' : 'session.questions.indexUnavailable') : null;
+  useEffect(() => {
+    if (loadErrorText && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibilityWithOptions(loadErrorText, { queue: true });
+    }
+  }, [loadErrorText]);
   const rows = useMemo<readonly Row[]>(() => model.hasOlder ? [EARLIER, ...model.questions] : model.questions, [model.hasOlder, model.questions]);
   const ref = useRef<LegendListRef>(null);
   const positionedHeight = useRef<number | undefined>(undefined);
@@ -71,11 +79,14 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
     }}
     renderItem={({ item }) => {
       if ('earlier' in item) return (
-        <Pressable style={styles.earlier} accessibilityRole="button" testID="session.myQuestions.loadEarlier"
-          disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
-          onPress={() => { hasInteracted.current = true; model.onLoadEarlier(); }}>
-          <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
-        </Pressable>
+        <>
+          <Pressable style={styles.earlier} accessibilityRole="button" testID="session.myQuestions.loadEarlier"
+            disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
+            onPress={() => { hasInteracted.current = true; model.onLoadEarlier(); }}>
+            <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
+          </Pressable>
+          {loadErrorText ? <Text style={styles.loadError} accessibilityRole="alert" testID="session.myQuestions.loadError">{loadErrorText}</Text> : null}
+        </>
       );
       const current = item.clientId === currentId;
       const preview = item.preview || t('session.questions.attachments', { count: item.attachmentsOnly ?? 0 });
@@ -141,6 +152,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   count: { textAlign: 'center', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textTertiary, paddingBottom: spacing.sm },
   earlier: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   actionText: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium, color: colors.textPrimary },
+  loadError: { textAlign: 'center', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textSecondary, paddingHorizontal: spacing.lg, paddingBottom: spacing.sm },
   row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xs },
   marker: { width: 2, alignSelf: 'stretch', borderRadius: radius.pill },
   bubble: { ...messageBubbleBase, ...userMessageBubble(colors), flexShrink: 1, alignSelf: 'center', maxWidth: undefined, minHeight: 44 - 2 * spacing.xs, flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.xs, paddingHorizontal: spacing.sm },

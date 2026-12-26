@@ -112,11 +112,14 @@ export function setPushTaskBadgePreferenceOwner(owner: string): void {
   pushTaskBadgePreferenceOwner = owner;
 }
 
-async function resolveDesiredTaskBadgeVersion(owner: string): Promise<0 | 1> {
+async function resolveDesiredTaskBadgeVersion(
+  preferenceOwner: string,
+  accountKey: string,
+): Promise<0 | 1> {
   const supported = Platform.OS === 'ios' || (await import('./nativeTaskBadge')).supportsTaskBadgePush();
   if (!supported) return 0;
   try {
-    const preferences = await readHomeViewPreferences(owner);
+    const preferences = await readHomeViewPreferences(preferenceOwner, accountKey);
     const scope = resolveMobileLiveActivityFilterScope(preferences);
     return hasActiveMobileLiveActivityFilters(scope) ? 0 : 1;
   } catch {
@@ -499,7 +502,10 @@ async function syncPushRegistrationInternal(
   if (!registrationCurrent()) return 'skipped';
   const realm = stateScope.legacyRealm;
   if (opts.enabled && opts.deviceToken) {
-    const desiredTaskBadgeVersion = await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner);
+    const desiredTaskBadgeVersion = await resolveDesiredTaskBadgeVersion(
+      pushTaskBadgePreferenceOwner,
+      owner.accountKey,
+    );
     if (!registrationCurrent()) return 'skipped';
     const registered = hasConfirmedPushRegistration(desiredTaskBadgeVersion)
       && eventRegistration?.token === opts.deviceToken.data;
@@ -595,7 +601,10 @@ async function syncPushRegistrationInternal(
   let taskBadgeVersion: 0 | 1;
   try {
     const preview = await readPushPreviewEnabled();
-    taskBadgeVersion = await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner);
+    taskBadgeVersion = await resolveDesiredTaskBadgeVersion(
+      pushTaskBadgePreferenceOwner,
+      owner.accountKey,
+    );
     if (!registrationCurrent()) return 'skipped';
     agentNetScope = mobileAgentNetPushScope();
     delivery = await mutatePushTokens(opts.apiFetch, realm, 'PUT', { ...body, preview }, registration, taskBadgeVersion);
@@ -657,7 +666,7 @@ export function syncPushRegistration(opts: {
       if (opts.enabled && (opts.skipConfirmed || opts.deviceToken)) {
         if (opts.skipConfirmed && !await readPushEnabled()) return 'skipped';
         const desiredTaskBadgeVersion = opts.skipConfirmed
-          ? await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner)
+          ? await resolveDesiredTaskBadgeVersion(pushTaskBadgePreferenceOwner, owner.accountKey)
           : undefined;
         if (opts.skipConfirmed
           && lifecycleGeneration === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)

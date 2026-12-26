@@ -26,6 +26,9 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/device-link/keepAwakePowerMonitor.ts"
+  - "apps/desktop/src/main/device-link/power-blocker.ts"
+  - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
   - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
@@ -65,7 +68,7 @@ If dragging has no effect, click **Copy app path** in the guide and use **+** be
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 
-When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
+When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, disconnects due to inactivity, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. Select **Reconnect** (or **Take over connection** when another device is connected) right in the viewer window to connect again without closing it.
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
 
@@ -73,7 +76,7 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
-If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+Approval lasts only while Cindy is running. The service may remain registered in Windows. If it stops, its version differs, or it refuses the connection, select **Authorize** again or select **Remove service** directly and approve the administrator prompt. If the status is unclear, select **Check again**.
 
 ## Transfer files between computers
 
@@ -98,6 +101,14 @@ If tapping a menu item doesn’t open its submenu, go to **Controls → Input mo
 ## If Windows asks for network access after an update
 
 Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `daemon-node.exe` and `cindy-remote-media.exe` from fixed locations across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version (existing installations switch to the fixed Node path on the next standby service restart). Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
+
+## Keep the computer awake while you are away
+
+On the computer you want to access, open **Settings → General → When You're Away**. On a Mac or Windows PC where Cindy detects a battery, choose the plugged-in sleep behavior and set **Keep awake on battery power** separately. Cindy applies the matching setting when the power source changes. Computers without a detected battery use the single sleep setting.
+
+When the away privacy screen is enabled, it keeps the computer awake on either power source. Your sleep settings apply again when you turn the away privacy screen off.
+
+On a Mac, after turning on the privacy screen you can also choose **Privacy screen appearance**: **Default** shows the illustration, logo, and status, **Solid black** shows only a black screen, and **Custom image** shows the local picture you choose full screen on every display. You can preview, change, or clear the custom image; clearing restores the default screen, and a missing or damaged image also falls back to it.
 
 ## When a Windows PC cannot confirm the privacy screen
 

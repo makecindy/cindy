@@ -2,6 +2,7 @@ import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
+import { HEADER_HIDDEN_OPTIONS } from '@/platform/stackScreenOptions';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   Alert,
@@ -275,8 +276,8 @@ export default function SettingsScreen() {
 
 
   const openAccountDeletion = useCallback(() => {
-    router.push('/account-deletion');
-  }, [router]);
+    push('/account-deletion');
+  }, [push]);
 
   const openVoiceSettings = useCallback(() => {
     if (split) setSelectedCategory('voice');
@@ -436,13 +437,13 @@ export default function SettingsScreen() {
           <ActionInfoRow
             accessibilityLabel={t('sharedTask.manageSharing')}
             label={t('sharedTask.title')}
-            onPress={() => router.push({ pathname: '/shared-session', params: { mode: 'manage' } })}
+            onPress={() => push({ pathname: '/shared-session', params: { mode: 'manage' } })}
             testID="settings.sharedTasks.row"
           />
           <ActionInfoRow
             accessibilityLabel={t('providerShare.manage.list.title')}
             label={t('providerShare.link.title')}
-            onPress={() => router.push('/provider-shares')}
+            onPress={() => push('/provider-shares')}
             testID="settings.providerShares.row"
           />
           <ActionInfoRow
@@ -563,7 +564,7 @@ export default function SettingsScreen() {
     const sideEdges = simpleScrollScreenSafeAreaEdges();
     return (
       <SafeAreaView edges={sideEdges ? ['top', ...sideEdges] : undefined} style={styles.safeArea} testID="settings.screen">
-        <Stack.Screen options={{ headerShown: false }} />
+        <Stack.Screen options={HEADER_HIDDEN_OPTIONS} />
         <WallpaperBackdrop scope="app" />
         <SettingsCardFill.Provider value={cardFill}>
           <View style={[styles.split, splitTopInset > 0 && { paddingTop: splitTopInset }]}>

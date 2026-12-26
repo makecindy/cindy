@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 
-import { serializeAuthSessionRecord } from '@cindy/auth-client';
+import { CAPTCHA_CHALLENGE_PAGE_PATH, captchaRequiredActionForVerificationKind, serializeAuthSessionRecord } from '@cindy/auth-client';
 import { serializeHostSession } from './device-identity.mjs';
 
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.ts';
@@ -22,29 +22,58 @@ function pkce() {
 
 async function pickMethod(providers, requested, choosePersonalMethod) {
   const social = providers.social ?? [];
-  const supported = social.map((provider) => ({ type: 'social', providerOrConnectionId: provider }));
-  if (requested) {
-    const match = supported.find((method) => method.providerOrConnectionId === requested);
-    if (!match) {
-      throw new Error(
-        `unsupported login method "${requested}"; available: ${social.join(', ') || 'none'}`,
-      );
+  const methods = providers.phone === true ? [...social, 'phone'] : social;
+  if (!requested && !methods.length) throw new Error('No supported login method is available. Check your account region.');
+  const automatic = social.length === 1 || methods.length === 1;
+  const selected = requested || (automatic ? methods[0] : await choosePersonalMethod?.(methods));
+  if (!selected) throw new Error(`choose a login method with --method=: ${methods.join(', ')}`);
+  if (!methods.includes(selected)) throw new Error(`unsupported login method; available: ${methods.join(', ')}`);
+  if (selected === 'phone') {
+    return { type: 'phone', challengeRequired: providers.captcha?.requiredFor.includes('phone_request_code') };
+  }
+  return { type: 'social', providerOrConnectionId: selected };
+}
+
+async function readChallenge(deps) {
+  const challenge = new URL(deps.authApiBaseUrl.replace(/\/$/, '') + CAPTCHA_CHALLENGE_PAGE_PATH);
+  challenge.searchParams.set('action', captchaRequiredActionForVerificationKind('phone'));
+  deps.showChallenge(challenge.href);
+  const answer = await deps.readSecret('Verification URL');
+  const invalid = new Error('Invalid challenge result. Run login again and paste the complete verified URL.');
+  try {
+    const url = new URL(answer);
+    const prefix = '#cindy-captcha=ok.';
+    if (url.origin === challenge.origin && url.pathname === challenge.pathname && url.hash.startsWith(prefix)) {
+      const token = decodeURIComponent(url.hash.slice(prefix.length));
+      if (token && token.length <= 2048) return token;
     }
-    return match;
+  } catch {
+    throw invalid;
   }
-  if (supported.length === 1) return supported[0];
-  if (supported.length === 0) {
-    throw new Error(
-      'no browser login is available for this account; email/phone sign-in is not implemented for cindy-host yet',
-    );
+  throw invalid;
+}
+
+function phoneError(error) {
+  const code = ['INVALID_CODE', 'RATE_LIMITED', 'INVALID_PHONE', 'PHONE_LOGIN_DISABLED',
+    'CAPTCHA_REQUIRED', 'CAPTCHA_INVALID', 'REQUEST_TIMEOUT'].includes(error?.code) ? error.code : 'PHONE_LOGIN_FAILED';
+  return new Error(`[${code}] Phone sign-in failed. Check your number and code and retry later.`);
+}
+
+async function loginByPhone(deps, challengeRequired) {
+  const phone = await deps.readSecret('Phone number');
+  for (;;) {
+    const captchaToken = challengeRequired ? await readChallenge(deps) : undefined;
+    try {
+      await deps.client.requestCode('phone', phone, { captchaToken });
+      break;
+    } catch (error) {
+      if (challengeRequired || !['CAPTCHA_REQUIRED', 'CAPTCHA_INVALID'].includes(error?.code)) throw phoneError(error);
+      challengeRequired = true;
+    }
   }
-  if (choosePersonalMethod) {
-    const chosen = await choosePersonalMethod(social);
-    const match = supported.find((method) => method.providerOrConnectionId === chosen);
-    if (match) return match;
-    throw new Error(`unsupported login method "${chosen}"; available: ${social.join(', ')}`);
-  }
-  throw new Error(`choose a login method with --method=: ${social.join(', ')}`);
+  const code = await deps.readSecret('SMS code');
+  try { return await deps.client.verifyCode('phone', phone, code); }
+  catch (error) { throw phoneError(error); }
 }
 
 async function enterpriseLoginMethod(client, organization, requested, discovery) {
@@ -96,6 +125,9 @@ function listenOnLoopback(server) {
  *   hostedCallbackUrl?: string,
  *   openBrowser: (url: string) => Promise<void>,
  *   method?: string,
+ *   authApiBaseUrl?: string,
+ *   showChallenge?: (url: string) => void,
+ *   readSecret?: (label: string) => Promise<string>,
  *   choosePersonalMethod?: (methods: string[]) => Promise<string>,
  *   organization?: string,
  *   organizationDiscovery?: import('@cindy/auth-client').SsoOrgDiscovery,
@@ -120,12 +152,16 @@ export async function runHostLogin(deps) {
     method = deps.organization
       ? await enterpriseLoginMethod(deps.client, deps.organization, deps.method, deps.organizationDiscovery)
       : await pickMethod(await deps.client.getProviders(), deps.method, deps.choosePersonalMethod);
-    const {verifier,challenge}=pkce();
-    const authorization=deps.hostedCallbackUrl
-      ? await authorizeViaHostedCallback({...deps,method,challenge})
-      : await authorizeViaLoopback({...deps,method,challenge});
-    if ('error' in authorization) throw new Error(`browser authorization failed: ${authorization.error}`);
-    pair=await deps.client.exchangeAuthorizationCode(authorization.code,verifier);
+    if (method.type === 'phone') {
+      pair = await loginByPhone(deps, method.challengeRequired);
+    } else {
+      const {verifier,challenge}=pkce();
+      const authorization=deps.hostedCallbackUrl
+        ? await authorizeViaHostedCallback({...deps,method,challenge})
+        : await authorizeViaLoopback({...deps,method,challenge});
+      if ('error' in authorization) throw new Error(`browser authorization failed: ${authorization.error}`);
+      pair=await deps.client.exchangeAuthorizationCode(authorization.code,verifier);
+    }
   }
   if (pair?.status !== 'ok') throw new Error(unfinishedLoginMessage(pair));
   if (deps.organization && pair.membership?.kind !== 'org') {

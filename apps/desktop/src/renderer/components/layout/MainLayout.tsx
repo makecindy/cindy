@@ -21,6 +21,7 @@ import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
 import { useTranslation } from 'react-i18next';
+import { RendererOomRecoveryNotice } from './RendererOomRecoveryNotice';
 
 import { BrowserWebviewPool } from '@/components/layout/BrowserWebviewPool';
 import { ChromeActions } from '@/components/layout/ChromeActions';
@@ -64,6 +65,7 @@ import {
   openDeviceStatusModal,
   useDeviceStatusModalState,
 } from '@/features/remote-device/deviceStatusModalStore';
+import { useUpdateQueue } from '@/features/remote-connection-v2/updateAll/updateQueueStore';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
 import { RemoteTaskShortcutButton } from '@/cindy-brain/RemoteTaskShortcutButton';
@@ -251,6 +253,11 @@ const DeviceStatusModal = lazy(() =>
     default: module.DeviceStatusModal,
   })),
 );
+const UpdateQueueMount = lazy(() =>
+  import('@/features/remote-connection-v2/updateAll/UpdateQueueMount').then((module) => ({
+    default: module.UpdateQueueMount,
+  })),
+);
 const CommandPaletteDialog = lazy(() =>
   import('@/components/shortcuts/CommandPaletteDialog').then((module) => ({
     default: module.CommandPaletteDialog,
@@ -272,12 +279,22 @@ function FirstRunGuideHost() {
   );
 }
 
-function DeviceStatusModalHost() {
+function DeviceStatusModalHost({ onOpenReleaseNotes }: { onOpenReleaseNotes: (version: string) => void }) {
   const { open } = useDeviceStatusModalState();
   if (!open) return null;
   return (
     <Suspense fallback={null}>
-      <DeviceStatusModal />
+      <DeviceStatusModal onOpenReleaseNotes={onOpenReleaseNotes} />
+    </Suspense>
+  );
+}
+
+function DeviceUpdateQueueHost() {
+  const queue = useUpdateQueue();
+  if (!queue) return null;
+  return (
+    <Suspense fallback={null}>
+      <UpdateQueueMount />
     </Suspense>
   );
 }
@@ -795,7 +812,8 @@ function MainLayoutContent() {
         remoteProjectsStore.getVisibleMergedRemoteSessions().find((s) =>
           s.id === sessionId && (!deviceId || s.deviceLinkDeviceId === deviceId)) ?? null;
       const route = deviceId === 'local'
-        ? Promise.resolve(standardSessionRoute(sessionId))
+        ? resolveBotRouteForSessionEntry(sessionId, { readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded })
+          .then(entry => entry?.dmThread ? entry.route : standardSessionRoute(sessionId))
         : deviceId
         ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
@@ -2259,7 +2277,6 @@ function MainLayoutContent() {
               isRail={sidebarPeek.isPeekVisible ? false : isRailMode}
               width={sidebarWidth}
               isDragging={isDragging}
-              forceMountFeatureContent={location.pathname === '/cc-agent/new'}
               onDragStart={handleDragStart}
               onResetWidth={resetWidth}
               onOpenUpdateNotice={openNotice}
@@ -2485,6 +2502,7 @@ function MainLayoutContent() {
         ownsPrerequisiteDialogs={isSettingsRoute}
         onOpenVersionNotice={openVersionNotice}
       />
+      {!isSecondaryWindow() && <RendererOomRecoveryNotice />}
       <VoiceCallFloatingSlot />
       {releaseNotes && (
         <Suspense fallback={null}>
@@ -2530,7 +2548,8 @@ function MainLayoutContent() {
         </Suspense>
       )}
       <BrowserWebviewPool />
-      <DeviceStatusModalHost />
+      <DeviceStatusModalHost onOpenReleaseNotes={openVersionNotice} />
+      <DeviceUpdateQueueHost />
       <NewDeviceArrivalNotice sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode} />
       <DeviceIdentityConflictNotice />
       <LegalTermsUpdateGate />

@@ -59,6 +59,8 @@ interface PageState {
   clearedAtMs: number | null;
 }
 
+type LoadError = 'retry' | 'unavailable' | null;
+
 interface Scope {
   key: string;
   generation: number;
@@ -76,13 +78,13 @@ export function useMobileNavIndex(input: Input) {
   const key = enabled ? JSON.stringify([sessionKey, clearedAtMs, sideChatBoundary, historyRevision]) : null;
   const scopeGeneration = useRef(0);
   const scopeRef = useRef<Scope | null>(null);
-  const [state, setState] = useState<{ scope: Scope; page: PageState | null; loadingOlder: boolean } | null>(null);
+  const [state, setState] = useState<{ scope: Scope; page: PageState | null; loadingOlder: boolean; error: LoadError } | null>(null);
   const isCurrent = useCallback((scope: Scope) =>
     scopeGeneration.current === scope.generation && !scope.abort.signal.aborted, []);
-  const publish = useCallback((scope: Scope, page: PageState | null, loadingOlder = false) => {
+  const publish = useCallback((scope: Scope, page: PageState | null, loadingOlder = false, error: LoadError = null) => {
     scope.page = page;
     scope.loadingOlder = loadingOlder;
-    setState({ scope, page, loadingOlder });
+    setState({ scope, page, loadingOlder, error });
   }, []);
 
   const readPage = useCallback(async (scope: Scope, opts?: MobileNavIndexPageOptions) => {
@@ -106,8 +108,9 @@ export function useMobileNavIndex(input: Input) {
       if (isCurrent(scope)) publish(scope, page);
     } catch (error) {
       if (!isCurrent(scope)) return;
-      if (reportFailure(sessionKey, 'first', error) === 'unsupported') rememberUnsupported(deviceKey);
-      publish(scope, null);
+      const failure = reportFailure(sessionKey, 'first', error);
+      if (failure === 'unsupported') rememberUnsupported(deviceKey);
+      publish(scope, null, false, failure === 'unsupported' ? null : 'unavailable');
     }
   }, [clearedAtMs, deviceKey, isCurrent, publish, readPage, sessionKey]);
 
@@ -154,7 +157,8 @@ export function useMobileNavIndex(input: Input) {
       if (!isCurrent(scope)) return;
       const failure = reportFailure(sessionKey, 'older', error);
       if (failure === 'unsupported') rememberUnsupported(deviceKey);
-      publish(scope, failure === 'unsupported' || failure === 'denied' || failure === 'oversized' ? null : previous);
+      const loadError = failure === 'unsupported' ? null : failure === 'denied' || failure === 'oversized' ? 'unavailable' : 'retry';
+      publish(scope, failure === 'unsupported' || loadError === 'unavailable' ? null : previous, false, loadError);
     }
   }, [deviceKey, isCurrent, key, publish, readFirst, readPage, sessionKey]);
 
@@ -164,6 +168,7 @@ export function useMobileNavIndex(input: Input) {
     indexedQuestions: current?.page?.questions ?? null,
     hasMore: current?.page?.cursor != null,
     loadingOlder: current?.loadingOlder ?? false,
+    error: current?.error ?? null,
     loadOlder,
   };
 }

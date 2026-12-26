@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { MCP_APP_CINDY_CHAT_MESSAGE_LINKS, MCP_APP_CINDY_LINKS } from '../../../shared/mcpApps.js';
+import { parseMcpAppCindyLink } from '../cindyLinks.js';
 import { handleMcpAppOperation, handleMcpAppFrameOperation } from '../operations.js';
 import type { McpAppsHost } from '../host.js';
 import { MCP_APPS_MAX_BYTES } from '../protocol.js';
@@ -20,6 +22,7 @@ function fixture() {
     displayMode: vi.fn(),
     linkResult: vi.fn(),
     authorizeLink: vi.fn(async () => ({ authorized: true, validForMs: 30_000 })),
+    allowCindyLinks: vi.fn(),
   };
   const host = api as unknown as McpAppsHost;
   const local = {
@@ -186,6 +189,23 @@ it('returns an SDK reference only when the viewer advertises its exact content h
   }
 });
 
+it('resolves an offered page hash for remote cards only', async () => {
+  const f = fixture();
+  const hash = createHash('sha256').update('<p>page').digest('hex');
+  const resolver = () => f.api.open.mock.calls.at(-1)![8] as ((html: string) => string | undefined) | undefined;
+  await handleMcpAppOperation(f.host, 'device:viewer', 'task', { op: 'open', clientId: 'card', htmlCacheHashes: [hash] });
+  expect(resolver()!('<p>page')).toBe(hash);
+  expect(resolver()!('<p>changed')).toBeUndefined();
+  for (const htmlCacheHashes of [undefined, []]) {
+    await handleMcpAppOperation(f.host, 'device:viewer', 'task', { op: 'open', clientId: 'card', htmlCacheHashes });
+    expect(resolver()).toBeUndefined();
+  }
+  await handleMcpAppOperation(f.host, 'renderer:1', 'task', { op: 'open', clientId: 'card', htmlCacheHashes: [hash] }, f.local);
+  expect(resolver()).toBeUndefined();
+  await expect(handleMcpAppOperation(f.host, 'device:viewer', 'task', { op: 'open', clientId: 'card', htmlCacheHashes: ['bad'] }))
+    .rejects.toThrow('MCP_APP_INVALID_REQUEST');
+});
+
 it.each(['suspend', 'resume'])('only lets the local presenter control %s on its bound View', async op => {
   const f = fixture();
   await handleMcpAppOperation(f.host, 'renderer:1', 'task', { op, viewId: 'view' }, f.local);
@@ -201,4 +221,79 @@ it('only lets the local presenter subscribe to an offscreen eviction', async () 
   await expect(handleMcpAppOperation(f.host, 'device:phone', 'task', input)).rejects.toThrow('MCP_APP_OWNER_ONLY');
   await expect(handleMcpAppFrameOperation(f.host, 'renderer:1', 'task', 'view', input, f.local.openLink)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
   expect(f.api.waitForRetentionRelease).toHaveBeenCalledExactlyOnceWith('renderer:1', 'task', 'view', 1234, undefined, 1200);
+});
+
+describe('remote chat-message link capability negotiation', () => {
+  const [groupId, messageId, threadRootId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678902${n}`);
+  const chatUrl = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}`;
+  const sessionUrl = 'cindy://session/target';
+  const groupThreadUrl = `cindy://group-thread/${groupId}/${threadRootId}/${messageId}`;
+
+  it('allows chat-message links for local views and strips internal capability keys from context', async () => {
+    const f = fixture();
+    await handleMcpAppOperation(
+      f.host,
+      'renderer:1',
+      'task',
+      { op: 'open', clientId: 'card', context: { theme: 'dark', [MCP_APP_CINDY_LINKS]: true, [MCP_APP_CINDY_CHAT_MESSAGE_LINKS]: true } },
+      f.local,
+      undefined,
+      parseMcpAppCindyLink,
+    );
+    expect(f.api.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', { theme: 'dark' }, undefined, undefined, false, false);
+    const parser = f.api.allowCindyLinks.mock.calls.at(-1)![3] as (url: string) => string | undefined;
+    expect(parser(chatUrl)).toBe(chatUrl);
+    expect(parser(sessionUrl)).toBe(sessionUrl);
+  });
+
+  it('withholds chat-message links from older remote viewers that only advertise cindy/open-link', async () => {
+    const f = fixture();
+    await handleMcpAppOperation(
+      f.host,
+      'device:old-desktop',
+      'task',
+      { op: 'open', clientId: 'card', context: { theme: 'light', [MCP_APP_CINDY_LINKS]: true } },
+      undefined,
+      undefined,
+      parseMcpAppCindyLink,
+      true,
+    );
+    expect(f.api.open).toHaveBeenLastCalledWith('device:old-desktop', 'task', 'card', { theme: 'light' }, undefined, undefined, false, false);
+    const parser = f.api.allowCindyLinks.mock.calls.at(-1)![3] as (url: string) => string | undefined;
+    expect(parser(chatUrl)).toBeUndefined();
+    expect(parser(sessionUrl)).toBe(sessionUrl);
+    expect(parser(groupThreadUrl)).toBe(groupThreadUrl);
+  });
+
+  it('grants chat-message links only to same-account remote viewers that declare chat-message capability', async () => {
+    const f = fixture();
+    await handleMcpAppOperation(
+      f.host,
+      'device:new-desktop',
+      'task',
+      { op: 'open', clientId: 'card', context: { theme: 'dark', [MCP_APP_CINDY_LINKS]: true, [MCP_APP_CINDY_CHAT_MESSAGE_LINKS]: true } },
+      undefined,
+      undefined,
+      parseMcpAppCindyLink,
+      true,
+    );
+    expect(f.api.open).toHaveBeenLastCalledWith('device:new-desktop', 'task', 'card', { theme: 'dark' }, undefined, undefined, false, false);
+    const sameAccountParser = f.api.allowCindyLinks.mock.calls.at(-1)![3] as (url: string) => string | undefined;
+    expect(sameAccountParser(chatUrl)).toBe(chatUrl);
+    expect(sameAccountParser(sessionUrl)).toBe(sessionUrl);
+
+    f.api.allowCindyLinks.mockClear();
+    await handleMcpAppOperation(
+      f.host,
+      'device:guest',
+      'task',
+      { op: 'open', clientId: 'card', context: { [MCP_APP_CINDY_LINKS]: true, [MCP_APP_CINDY_CHAT_MESSAGE_LINKS]: true } },
+      undefined,
+      undefined,
+      parseMcpAppCindyLink,
+      false,
+    );
+    const guestParser = f.api.allowCindyLinks.mock.calls.at(-1)![3] as (url: string) => string | undefined;
+    expect(guestParser(chatUrl)).toBeUndefined();
+  });
 });

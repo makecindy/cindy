@@ -43,6 +43,30 @@ describe('model mark semantics', () => {
     expect(model()).toBe(firstPath(<AnthropicMark />));
   });
 
+  it('keeps model brand marks over an uploaded provider PNG and uses the PNG only as fallback', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==';
+    const openaiPath = firstPath(<OpenAIMark />);
+    const anthropicPath = firstPath(<AnthropicMark />);
+
+    for (const [icon, expected] of [['gpt', openaiPath], ['codex', openaiPath], ['claude', anthropicPath]] as const) {
+      const view = render(
+        <ModelIconMark providerId="byok-test" name="Relay Studio" icon={icon} logoKind="openai-spectrum" customIcon={png} />,
+      );
+      expect(view.container.querySelector('svg path')?.getAttribute('d')).toBe(expected);
+      expect(view.container.querySelector('img')).toBeNull();
+      view.unmount();
+    }
+
+    for (const icon of [undefined, 'unknown-brand']) {
+      const view = render(
+        <ModelIconMark providerId="byok-test" name="Relay Studio" icon={icon} customIcon={png} />,
+      );
+      expect(view.container.querySelector('img')?.getAttribute('src')).toBe(png);
+      expect(view.container.querySelector('svg')).toBeNull();
+      view.unmount();
+    }
+  });
+
   it('keeps spectrum marks independent when another instance is removed', () => {
     const marks = (showFirst: boolean) => <>
       {showFirst && <ProviderMark key="selector" providerId="byok-test" logoKind="openai-spectrum" />}

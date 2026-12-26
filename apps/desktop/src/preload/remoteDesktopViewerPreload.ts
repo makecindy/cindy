@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onLocale: (cb) => onPayload(REMOTE_VIEWER.LOCALE, cb),
     onCloseRequested: (cb) => onPayload(REMOTE_VIEWER.CLOSE_REQUESTED, cb),
     onHidden: (cb) => onPayload(REMOTE_VIEWER.HIDDEN, cb),
+    onSystemKey: (cb) => onPayload(REMOTE_VIEWER.SYSTEM_KEY, cb),
+    openShortcutPermission: () => ipcRenderer.invoke(REMOTE_VIEWER.SHORTCUT_PERMISSION),
     inputFocus: (generation, focused) =>
       ipcRenderer.invoke(REMOTE_VIEWER.INPUT_FOCUS, generation, focused),
     preferences: (generation, patch) =>

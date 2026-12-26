@@ -5,6 +5,7 @@ import { tryGetDbClient } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, orcaTeams, orcaWorkers } from '../localDb/schema.js';
 import { GroupToolDenial } from '../maker-ipc/botGroupToolAuthorizationCore.js';
 import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
+import type { GroupReplyFollowPort } from '../maker-ipc/groupReplyFollows.js';
 import { assertTaskActionCurrent, TaskActionAuthorizationError } from '../maker-ipc/taskActionAuthorization.js';
 
 export interface GroupLaneGrant {
@@ -20,6 +21,7 @@ export interface GroupChatToolCallbackDeps {
   ): Promise<T>;
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
+  replyFollows?: GroupReplyFollowPort;
 }
 
 function mapAccessError(error: unknown): GroupToolOutcome {
@@ -53,6 +55,37 @@ function mapAccessError(error: unknown): GroupToolOutcome {
     errorCode: 'PERMISSION_DENIED',
     message: error instanceof Error ? error.message : '群聊访问校验未通过。',
   };
+}
+
+function startReplyFollow(
+  follows: GroupReplyFollowPort,
+  sessionId: string,
+  sent: Extract<GroupToolOutcome, { ok: true }>,
+): Record<string, unknown> {
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+  const groupId = text(sent.group_id);
+  const questionMessageId = text(sent.message_id);
+  const askerActorId = text(sent.author_actor_id);
+  if (!groupId || !questionMessageId || !askerActorId) {
+    return { status: 'unavailable', message: '消息已发出，但回执缺少跟进所需的信息；不要重发，可稍后用 read_group_messages 查看回复。' };
+  }
+  try {
+    const started = follows.start({
+      sessionId,
+      groupId,
+      groupName: text(sent.group_name) ?? groupId,
+      questionMessageId,
+      askerActorId,
+      seq: typeof sent.seq === 'string' && /^\d+$/.test(sent.seq) ? sent.seq : '0',
+    });
+    return { status: 'following', until: started.until, max_deliveries: started.maxDeliveries };
+  } catch (error) {
+    return {
+      status: 'unavailable',
+      message: '消息已发出，但未能开始跟进回复；不要重发，可稍后用 read_group_messages 查看回复。',
+      ...(error instanceof Error ? { reason: error.message } : {}),
+    };
+  }
 }
 
 export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): GroupChatToolCallbacks {
@@ -198,21 +231,32 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         service.listThreads({ ...rest, ...(defaultGroupId ? { defaultGroupId } : {}) }),
       ),
 
-    sendMessage: ({ callerSessionId, asTeammate, ...rest }) =>
-      execute(callerSessionId, true, (service, defaultGroupId, beforeWrite, callerBotId) => {
+    sendMessage: ({ callerSessionId, asTeammate, followReplies, ...rest }) =>
+      execute(callerSessionId, true, async (service, defaultGroupId, beforeWrite, callerBotId) => {
         if (asTeammate && !callerBotId) {
-          return Promise.resolve({
+          return {
             ok: false,
             errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE',
             message: '当前会话不属于已启用的伙伴，无法使用 as_teammate=true 以伙伴身份发消息。',
-          });
+          };
         }
-        return service.sendMessage({
+        const follows = followReplies ? deps.replyFollows : undefined;
+        if (followReplies) {
+          const refusal = !callerSessionId ? '无法识别调用方任务身份。'
+            : !follows ? '当前环境不支持跟进群回复。'
+            : await follows.refusal(callerSessionId);
+          if (refusal) {
+            return { ok: false, errorCode: 'FOLLOW_REPLIES_UNAVAILABLE', message: `${refusal} 消息未发送；可去掉 follow_replies 后再发。` };
+          }
+        }
+        const sent = await service.sendMessage({
           ...rest,
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
           beforeWrite,
         });
+        if (!sent.ok || !follows || !callerSessionId) return sent;
+        return { ...sent, follow_replies: startReplyFollow(follows, callerSessionId, sent) };
       }, asTeammate === true),
 
     replyThread: ({ callerSessionId, asTeammate, ...rest }) =>

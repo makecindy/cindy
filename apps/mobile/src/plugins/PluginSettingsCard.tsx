@@ -25,6 +25,8 @@ import { settingsInjection } from "./pluginSettingsHtml";
 import { pluginSettingsMediaType } from "./pluginSettingsAssets";
 import { softFocusRingColor } from "./pluginFocusRing";
 
+const SETTINGS_LOAD_TIMEOUT_MS = 30_000;
+
 export interface PluginSettingsCardProps extends PluginSettingsClientOptions {
   active: boolean;
   generation: string | number;
@@ -158,6 +160,9 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
     let resource:
       Awaited<ReturnType<typeof preparePluginSettingsResources>> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let loadTimer: ReturnType<typeof setTimeout> | undefined;
+    let loadAbandoned = false;
+    let loadSettled = false;
     let after = 0;
     const abort = new AbortController();
     const prompts = new Set<string>();
@@ -167,6 +172,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
     const check = () => {
       if (
         disposed ||
+        loadAbandoned ||
         !latest.current.active ||
         latest.current.generation !== props.generation ||
         latest.current.identity.deviceId !== deviceId ||
@@ -187,6 +193,23 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           ),
           context,
         );
+    };
+    const clearLoadDeadline = () => {
+      if (loadTimer) clearTimeout(loadTimer);
+      loadTimer = undefined;
+    };
+    const armLoadDeadline = () => {
+      clearLoadDeadline();
+      loadTimer = setTimeout(() => {
+        loadTimer = undefined;
+        if (disposed || loadSettled) return;
+        loadAbandoned = true;
+        loadSettled = true;
+        abort.abort();
+        void client?.close().catch(() => {});
+        report(new Error("PLUGIN_SETTINGS_UNAVAILABLE"), "load");
+        latest.current.onLoading?.(false);
+      }, SETTINGS_LOAD_TIMEOUT_MS);
     };
     const inject = (value: unknown) => {
       check();
@@ -311,6 +334,7 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
       }
     };
     latest.current.onLoading?.(true);
+    armLoadDeadline();
     void (async () => {
       try {
         client = await openPluginSettingsClient({
@@ -337,6 +361,17 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           },
         });
         check();
+        armLoadDeadline();
+        const send = client.send;
+        const progressClient: PluginSettingsClient = {
+          ...client,
+          send: async (command) => {
+            const result = await send.call(client, command);
+            if (!loadSettled && !loadAbandoned && command.kind === "asset")
+              armLoadDeadline();
+            return result;
+          },
+        };
         clientRef.current = client;
         documentChannels.current = {
           dispose,
@@ -383,11 +418,13 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           },
         };
         resource = await preparePluginSettingsResources(
-          client,
+          progressClient,
           themeRef.current,
           abort.signal,
         );
         check();
+        loadSettled = true;
+        clearLoadDeadline();
         loadFailureReported.current = false;
         setSource({ uri: resource.url });
         pollRef.current = () => {
@@ -395,6 +432,9 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
           void poll();
         };
       } catch (error) {
+        loadSettled = true;
+        clearLoadDeadline();
+        if (loadAbandoned) return;
         report(error, "load");
         void client?.close().catch(() => {});
         if (!disposed) latest.current.onLoading?.(false);
@@ -403,6 +443,9 @@ export function PluginSettingsCard(props: PluginSettingsCardProps) {
     function dispose() {
       if (disposed) return;
       disposed = true;
+      loadAbandoned = true;
+      loadSettled = true;
+      clearLoadDeadline();
       clearTimeout(timer);
       abort.abort();
       covered.current = 0;

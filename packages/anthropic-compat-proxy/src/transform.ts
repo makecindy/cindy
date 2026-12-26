@@ -16,6 +16,9 @@ export {
   stripEmptyThinkingFromBody,
   stripEmptyTextFromBody,
   stripEmptyAssistantMessagesFromBody,
+  stripUnparsedToolInputFromBody,
+  stripUnparsedToolInput,
+  stripEmptyResponsesAssistantMessagesFromBody,
   dedupeDuplicateToolUseIdsFromBody,
   dedupeDuplicateToolUseIds,
   repairToolExchangeAdjacencyFromBody,
@@ -36,6 +39,8 @@ export {
   createAnthropicContextManagementRecoveryRule,
   createEmptyTextRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantOpaque500RecoveryRule,
   createDuplicateToolUseIdRecoveryRule,
   createToolExchangeAdjacencyRecoveryRule
 } from '@cindy/model-compat';

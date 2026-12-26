@@ -1,5 +1,6 @@
 import { normalizeVideoSettlementDisplays, type VideoSettlementDisplay } from '../../../shared/videoSettlementDisplay.js';
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
+import { historyViewFailure, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { sumUsageAmounts, supplementalConversationAmounts } from '@cindy/maker-shared/usage-cost-details';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
 import { getDbClient, getCurrentDbClientSnapshot } from '../client/current';
@@ -26,6 +27,9 @@ import type { Message } from '../../../renderer/lib/ccAgent.types';
 import { createHistoryViewReader } from './historyViewReader';
 import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 import { measureTraceOperation } from '../../performance-trace/measure';
+import { createLogger } from '../../logger';
+
+const log = createLogger('localDb/historyView');
 
 type MessageRow = typeof messages.$inferSelect;
 type MessageRowWithRowid = MessageRow & { rowid: number };
@@ -43,6 +47,8 @@ export interface LocalHistoryViewReaderPorts extends LocalHistoryReadPorts {
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const UNAVAILABLE_LOG_INTERVAL_MS = 60_000;
+const UNAVAILABLE_LOG_MAX_KEYS = 64;
 
 function notAutoResumeAgentMetaSql() {
   return sql`(${messages.agentMeta} IS NULL OR CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.autoResume') END IS NOT 1)`;
@@ -106,38 +112,26 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(1);
     const clearedAtMs = sessionRow[0]?.clearedAt ?? null;
 
-    const conds: (SQL<unknown> | undefined)[] = [
-      eq(messages.sessionId, sid),
-      isNull(messages.rewindAt),
-    ];
+    const readsForwardFromCursor = afterCursor !== null
+      && (clearedAtMs === null || afterCursor.createdAt > clearedAtMs);
+    let position: SQL | undefined;
     if (beforeCursor) {
-      conds.push(
-        or(
-          lt(messages.createdAt, beforeCursor.createdAt),
-          and(eq(messages.createdAt, beforeCursor.createdAt), lt(messageRowid, beforeCursor.rowid)),
-        ),
-      );
+      position = sql`(${messages.createdAt}, ${messageRowid}) < (${beforeCursor.createdAt}, ${beforeCursor.rowid})`;
     } else if (beforeMs !== null) {
-      conds.push(lt(messages.createdAt, beforeMs));
-    } else if (afterCursor) {
-      conds.push(
-        or(
-          gt(messages.createdAt, afterCursor.createdAt),
-          and(eq(messages.createdAt, afterCursor.createdAt), gt(messageRowid, afterCursor.rowid)),
-        ),
-      );
+      position = lt(messages.createdAt, beforeMs);
+    } else if (afterCursor && readsForwardFromCursor) {
+      position = sql`(${messages.createdAt}, ${messageRowid}) > (${afterCursor.createdAt}, ${afterCursor.rowid})`;
     }
-    if (clearedAtMs !== null) conds.push(gt(messages.createdAt, clearedAtMs));
-    const whereExpr = and(...conds);
+    let clearBound = clearedAtMs === null || readsForwardFromCursor ? undefined : gt(messages.createdAt, clearedAtMs);
 
-    const read = (batchLimit: number, cursor?: SQL) => db
+    const read = (batchLimit: number) => db
       .select({
         ...getMessageSelectFields(),
         ...(outline ? { content: historyOutlineContent(), historyContentStamp: historyOutlineContentStamp() } : {}),
         rowid: messageRowid,
       })
       .from(messages)
-      .where(and(whereExpr, cursor))
+      .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt), position, clearBound))
       .orderBy(
         afterCursor ? asc(messages.createdAt) : desc(messages.createdAt),
         afterCursor ? asc(messageRowid) : desc(messageRowid),
@@ -145,10 +139,9 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(batchLimit);
     const rows: Awaited<ReturnType<typeof read>> = [];
     let delivery: ReturnType<typeof readGroupRunDeliveries> | undefined;
-    let cursor: SQL | undefined;
+    let batchLimit = limit;
     while (rows.length < limit) {
-      const batchLimit = cursor ? Math.max(limit - rows.length, DEFAULT_LIMIT) : limit;
-      const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit, cursor));
+      const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit));
       for (const row of batch) {
         if (row.role === 'assistant' && row.content.includes(BOT_GROUP_NO_REPLY_SENTINEL)) {
           const message = messageToCamel(row);
@@ -164,9 +157,11 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       }
       if (batch.length < batchLimit || rows.length === limit) break;
       const last = batch[batch.length - 1];
-      const compare = afterCursor ? gt : lt;
-      cursor = or(compare(messages.createdAt, last.createdAt),
-        and(eq(messages.createdAt, last.createdAt), compare(messageRowid, last.rowid)));
+      batchLimit = Math.max(limit - rows.length, DEFAULT_LIMIT);
+      if (afterCursor) clearBound = undefined;
+      position = afterCursor
+        ? sql`(${messages.createdAt}, ${messageRowid}) > (${last.createdAt}, ${last.rowid})`
+        : sql`(${messages.createdAt}, ${messageRowid}) < (${last.createdAt}, ${last.rowid})`;
     }
     const orderedRows = afterCursor ? rows.slice().reverse() : rows;
     const restoreImages = ports.restoreTaskImages;
@@ -189,20 +184,40 @@ export async function readHistorySessionRevision(sessionId: string): Promise<str
       (SELECT count(*) FROM temp.sqlite_master WHERE type = 'table' AND name = ?) AS counted
     FROM pragma_data_version`, [HISTORY_SESSION_WRITES_TABLE]);
   if (!version.counted) return `${current.clientEpoch}:${version.version}:${version.changes}`;
-  const [session] = await current.client.query<{ version: number }>(
-    `SELECT version FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
-  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}`;
+  const [session] = await current.client.query<{ version: number; hidden: number }>(
+    `SELECT version, hidden_edits AS hidden FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
+  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}:h${session?.hidden ?? 0}`;
+}
+
+export function historyHiddenEditRevision(revision: string): string | undefined {
+  const counted = /^(.+):s\d+(:h\d+)$/.exec(revision);
+  return counted ? `${counted[1]}${counted[2]}` : undefined;
+}
+
+function createUnavailablePageLog() {
+  const loggedAt = new Map<string, number>();
+  return (sessionId: string, read: 'latest' | 'older', error: unknown): void => {
+    const key = `${read}:${sessionId}`;
+    const now = Date.now();
+    if (now - (loggedAt.get(key) ?? -Infinity) < UNAVAILABLE_LOG_INTERVAL_MS) return;
+    loggedAt.delete(key);
+    loggedAt.set(key, now);
+    if (loggedAt.size > UNAVAILABLE_LOG_MAX_KEYS) loggedAt.delete(loggedAt.keys().next().value!);
+    log.warn('history page unavailable', { sessionRef: sessionId.slice(0, 8), ...historyViewFailure(read, error) });
+  };
 }
 
 export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts) {
   const readMessagesList = createReadMessagesList(ports);
   const readRunning = (sessionId: string) => ports.running(sessionId);
   const readLive = (sessionId: string) => ports.live(sessionId);
-  return createHistoryViewReader({
+  const logUnavailablePage = createUnavailablePageLog();
+  const reader = createHistoryViewReader({
     list: readMessagesList,
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
     revision: readHistorySessionRevision,
+    hiddenEditRevision: historyHiddenEditRevision,
     outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
     hydrate: async (sid, ids) => {
       const imageDbClient = getDbClient();
@@ -265,6 +280,13 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
       return outline ? withHistoryArtifacts(message) : message;
     },
   });
+  return {
+    ...reader,
+    page: (...args: Parameters<typeof reader.page>) => reader.page(...args).catch((error: unknown) => {
+      if (isHistoryViewUnavailable(error)) logUnavailablePage(args[0], args[1] ? 'older' : 'latest', error);
+      throw error;
+    }),
+  };
 }
 
 function clampLimit(raw: unknown): number {
@@ -378,12 +400,10 @@ export async function hydrateLegacyUserTurnCosts(
           )[0]?.clearedAt ?? null;
     const visibleAfterClear =
       clearedAtMs == null ? [] : [gt(messages.createdAt, clearedAtMs)];
+    const visibleRole = sql`${messages.role} IN ('user', 'assistant')`;
     const olderThanOldestOnPage =
       hasFiniteRowid(oldestOnPage.rowid)
-        ? or(
-            lt(messages.createdAt, oldestCreatedAtMs),
-            and(eq(messages.createdAt, oldestCreatedAtMs), lt(messageRowid, oldestOnPage.rowid)),
-          )
+        ? sql`(${messages.createdAt}, ${messageRowid}) < (${oldestCreatedAtMs}, ${oldestOnPage.rowid})`
         : lt(messages.createdAt, oldestCreatedAtMs);
     const priorUser = oldestIsRealUser && hasFiniteRowid(oldestOnPage.rowid)
       ? [{ createdAt: oldestCreatedAtMs, rowid: oldestOnPage.rowid }]
@@ -396,7 +416,8 @@ export async function hydrateLegacyUserTurnCosts(
       .where(
         and(
           eq(messages.sessionId, sessionId),
-          eq(messages.role, 'user'),
+          sql`${messages.role} = 'user'`,
+          visibleRole,
           isNull(messages.rewindAt),
           ...visibleAfterClear,
           olderThanOldestOnPage,
@@ -408,17 +429,11 @@ export async function hydrateLegacyUserTurnCosts(
     const newestOnPage = newestHistoryMessage(history);
     const newestCreatedAtMs = Date.parse(newestOnPage.createdAt);
     const fromPriorUser = priorUser[0]
-      ? or(
-          gt(messages.createdAt, priorUser[0].createdAt),
-          and(eq(messages.createdAt, priorUser[0].createdAt), gte(messageRowid, priorUser[0].rowid)),
-        )
+      ? sql`(${messages.createdAt}, ${messageRowid}) >= (${priorUser[0].createdAt}, ${priorUser[0].rowid})`
       : undefined;
     const throughNewestOnPage = Number.isFinite(newestCreatedAtMs)
       ? hasFiniteRowid(newestOnPage.rowid)
-        ? or(
-            lt(messages.createdAt, newestCreatedAtMs),
-            and(eq(messages.createdAt, newestCreatedAtMs), lte(messageRowid, newestOnPage.rowid)),
-          )
+        ? sql`(${messages.createdAt}, ${messageRowid}) <= (${newestCreatedAtMs}, ${newestOnPage.rowid})`
         : lte(messages.createdAt, newestCreatedAtMs)
       : undefined;
     const dbRows = await db
@@ -431,11 +446,11 @@ export async function hydrateLegacyUserTurnCosts(
       .where(
         and(
           eq(messages.sessionId, sessionId),
-          inArray(messages.role, ['user', 'assistant']),
+          visibleRole,
           isNull(messages.rewindAt),
-          ...visibleAfterClear,
           ...(fromPriorUser ? [fromPriorUser] : []),
           ...(throughNewestOnPage ? [throughNewestOnPage] : []),
+          ...visibleAfterClear,
         ),
       )
       .orderBy(asc(messages.createdAt), asc(messageRowid));
@@ -508,7 +523,7 @@ export async function hydrateLegacyUserTurnCosts(
     hasEstimatedValue ||= meta?.turnCostIsEstimate === true;
     if (legacyClientIds.has(row.clientId)) {
       totalsByClientId.set(row.clientId, {
-        money: legacyUsdMoney(costUsd),
+        money: legacyUsdMoney(costUsd, roundValues.every(value => value.kind === 'value-estimate')),
         costUsd,
         hasEstimatedValue,
       });
@@ -531,7 +546,7 @@ export async function hydrateLegacyUserTurnCosts(
           userTurnCostUsd: round.money.currency === 'USD' ? round.money.amount : undefined,
           userTurnCostIsEstimate: round.isEstimate,
         } : {}),
-        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
+        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
       } };
       continue;
     }
@@ -642,10 +657,7 @@ export async function readPriorUserRoundCost(
     .limit(1);
   const visibleAfterClear =
     session?.clearedAt == null ? [] : [gt(messages.createdAt, session.clearedAt)];
-  const beforeTarget = or(
-    lt(messages.createdAt, target.createdAt),
-    and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
-  );
+  const beforeTarget = sql`(${messages.createdAt}, ${messageRowid}) < (${target.createdAt}, ${target.rowid})`;
 
   const { boundary, isFirstUserRound } = await readPriorUserRoundBoundary(
     db,
@@ -655,10 +667,7 @@ export async function readPriorUserRoundCost(
   );
   if (!boundary) return { money: null, costUsd: 0, hasEstimatedValue: false };
 
-  const afterBoundary = or(
-    gt(messages.createdAt, boundary.createdAt),
-    and(eq(messages.createdAt, boundary.createdAt), gt(messageRowid, boundary.rowid)),
-  );
+  const afterBoundary = sql`(${messages.createdAt}, ${messageRowid}) > (${boundary.createdAt}, ${boundary.rowid})`;
   const assistantRows = await db
     .select({ agentMeta: messages.agentMeta })
     .from(messages)

@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { app, BrowserWindow, session } from 'electron';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import {
   createLogger,
   disableDevTerminalMirror,
   flushMainLogSync,
   isBrokenStdioError,
+  isMacConnectAddressUnavailable,
   isTransientNetworkError,
 } from './logger';
 import {
@@ -28,6 +30,7 @@ import { isDeviceTerminalWindow } from './device-terminal-window/registry.js';
 import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
+import { findLiveSecondaryWindowByContents } from './secondaryWindowRegistry.js';
 import { createGpuCrashTracker, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
 import {
   flushAttachedClientStorageSafely,
@@ -45,9 +48,9 @@ export interface TransientNetworkErrorTipPayload {
   port?: number;
 }
 
-function broadcastTransientNetworkErrorTip(err: NodeJS.ErrnoException): void {
+function broadcastTransientNetworkErrorTip(err: NodeJS.ErrnoException | TransientNetworkErrorTipPayload): void {
   try {
-    const e = err as unknown as Record<string, unknown>;
+    const e: Partial<TransientNetworkErrorTipPayload> = err;
     const payload: TransientNetworkErrorTipPayload = {
       code: err.code ?? 'UNKNOWN',
     };
@@ -93,34 +96,89 @@ export function observeQuitSteps(observer: QuitStepObserver): void {
   quitObserver = observer;
 }
 
+function quitDisposerLabel(name: string): string {
+  try {
+    const normalized = name
+      .replace(/\p{Bidi_Control}/gu, '')
+      .replace(/[\s\p{Cc}]+/gu, ' ')
+      .trim();
+    const label = Array.from(redactSensitiveText(normalized)).slice(0, 160).join('').trim();
+    return label || 'unnamed';
+  } catch {
+    return 'unnamed';
+  }
+}
+
+function safeQuitLogInfo(message: string): void {
+  try {
+    log.info(message);
+  } catch {
+    return;
+  }
+}
+
+function safeQuitLogWarn(message: string): void {
+  try {
+    log.warn(message);
+  } catch {
+    return;
+  }
+}
+
+function formatQuitLabelList(labels: Iterable<string>): string {
+  return `[${Array.from(labels, (label) => `"${label}"`).join(', ')}]`;
+}
+
 export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
-  for (const d of registry.filter((x) => x.phase === 'sync')) {
+  const syncs = registry.filter((x) => x.phase === 'sync');
+  const syncLabels = syncs.map((d) => quitDisposerLabel(d.name));
+  safeQuitLogInfo(`quitDisposers sync phase start count=${syncs.length}`);
+  let syncCompleted = 0;
+  for (const [index, d] of syncs.entries()) {
+    const label = syncLabels[index]!;
+    safeQuitLogInfo(`quitDisposers sync disposer "${label}" begin`);
     try {
       const ret = d.fn();
       if (ret && typeof (ret as Promise<unknown>).then === 'function') {
         quitObserver?.fault();
-        log.warn(`sync disposer "${d.name}" returned a promise — not awaited`);
+        log.warn(`sync disposer "${label}" returned a promise — not awaited`);
       }
+      syncCompleted += 1;
     } catch (err) {
       quitObserver?.fault();
-      log.error(`sync disposer "${d.name}" threw`, err);
+      log.error(`sync disposer "${label}" threw`, err);
     }
   }
+  safeQuitLogInfo(`quitDisposers sync phase done completed=${syncCompleted}/${syncs.length}`);
 
   const asyncs = registry.filter((x) => x.phase === 'async');
+  const asyncLabels = asyncs.map((d) => quitDisposerLabel(d.name));
+  safeQuitLogInfo(
+    `quitDisposers async phase start count=${asyncs.length} names=${formatQuitLabelList(asyncLabels)}`,
+  );
+  const pending = new Map<number, string>(asyncLabels.map((label, index) => [index, label]));
+  let asyncSettled = 0;
+  let timedOut = false;
   if (asyncs.length > 0) {
     const settled = Promise.allSettled(
-      asyncs.map((d) =>
-        Promise.resolve()
+      asyncs.map((d, index) => {
+        const label = asyncLabels[index]!;
+        return Promise.resolve()
           .then(() => d.fn())
           .catch((err) => {
             quitObserver?.fault();
-            log.error(`async disposer "${d.name}" threw`, err);
+            log.error(`async disposer "${label}" threw`, err);
             throw err;
-          }),
-      ),
+          })
+          .finally(() => {
+            pending.delete(index);
+            asyncSettled += 1;
+            safeQuitLogInfo(
+              `quitDisposers async disposer "${label}" settled completed=${asyncSettled}/${asyncs.length} pending=${formatQuitLabelList(pending.values())}`,
+            );
+          });
+      }),
     );
-    let timedOut = false;
     await Promise.race([
       settled,
       new Promise<void>((resolve) =>
@@ -132,40 +190,60 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
     ]);
     if (timedOut) {
       quitObserver?.fault();
-      log.warn(`async disposers timed out after ${timeoutMs}ms — proceeding to post-async`);
+      safeQuitLogWarn(
+        `async disposers timed out after ${timeoutMs}ms — proceeding to post-async pending=${formatQuitLabelList(pending.values())}`,
+      );
     }
   }
+  if (!timedOut) {
+    safeQuitLogInfo(`quitDisposers async phase done completed=${asyncSettled}/${asyncs.length}`);
+  }
 
-  for (const d of registry.filter((x) => x.phase === 'post-async')) {
+  const posts = registry.filter((x) => x.phase === 'post-async');
+  const postLabels = posts.map((d) => quitDisposerLabel(d.name));
+  safeQuitLogInfo(`quitDisposers post-async phase start count=${posts.length}`);
+  let postCompleted = 0;
+  for (const [index, d] of posts.entries()) {
+    const label = postLabels[index]!;
+    safeQuitLogInfo(`quitDisposers post-async disposer "${label}" begin`);
+    let completed = true;
     try {
       const ret = d.fn();
       if (ret && typeof (ret as Promise<unknown>).then === 'function') {
         const settled = (ret as Promise<unknown>).catch((err) => {
+          completed = false;
           quitObserver?.fault();
-          log.error(`post-async disposer "${d.name}" threw`, err);
+          log.error(`post-async disposer "${label}" threw`, err);
         });
         let timer: NodeJS.Timeout | undefined;
-        let timedOut = false;
+        let postTimedOut = false;
         await Promise.race([
           settled,
           new Promise<void>((resolve) => {
             timer = setTimeout(() => {
-              timedOut = true;
+              postTimedOut = true;
               resolve();
             }, timeoutMs);
           }),
         ]);
         clearTimeout(timer);
-        if (timedOut) {
+        if (postTimedOut) {
+          completed = false;
           quitObserver?.fault();
-          log.warn(`post-async disposer "${d.name}" timed out after ${timeoutMs}ms — continuing`);
+          log.warn(`post-async disposer "${label}" timed out after ${timeoutMs}ms — continuing`);
         }
       }
     } catch (err) {
+      completed = false;
       quitObserver?.fault();
-      log.error(`post-async disposer "${d.name}" threw`, err);
+      log.error(`post-async disposer "${label}" threw`, err);
+    }
+    if (completed) {
+      postCompleted += 1;
+      safeQuitLogInfo(`quitDisposers post-async disposer "${label}" done`);
     }
   }
+  safeQuitLogInfo(`quitDisposers post-async phase done completed=${postCompleted}/${posts.length}`);
 }
 
 export const SHUTDOWN_HARD_KILL_GRACE_SECONDS = 20;
@@ -359,9 +437,55 @@ interface MainRendererRecoveryState {
   timeout?: NodeJS.Timeout;
 }
 const mainRendererRecoveryStates = new WeakMap<Electron.WebContents, MainRendererRecoveryState>();
+interface MainRendererCrashRecoveryState {
+  timestamps: number[];
+  pending: boolean;
+  timeout?: NodeJS.Timeout;
+}
+const mainRendererCrashRecoveryStates = new WeakMap<
+  Electron.WebContents,
+  MainRendererCrashRecoveryState
+>();
+interface MainRendererOomRecoveryState {
+  attempt: number;
+  timestamps: number[];
+  timeout?: NodeJS.Timeout;
+  route?: string;
+  notified?: boolean;
+  pending: boolean;
+}
+const mainRendererOomRecoveryStates = new WeakMap<Electron.WebContents, MainRendererOomRecoveryState>();
+let nextMainRendererOomRecoveryAttempt = 0;
 const MAIN_RENDERER_RELOAD_LIMIT = 2;
 const MAIN_RENDERER_RELOAD_TIMEOUT_MS = 30_000;
+const MAIN_RENDERER_CRASH_WINDOW_MS = 10 * 60 * 1000;
+const MAIN_RENDERER_CRASH_RELOAD_LIMIT = 2;
+const MAIN_RENDERER_OOM_WINDOW_MS = 10 * 60 * 1000;
+const MAIN_RENDERER_OOM_RECOVERY_LIMIT = 2;
 let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
+let currentMainRendererIsQuitting: (() => boolean) | undefined;
+
+function clearMainRendererExternalKillRecovery(contents: Electron.WebContents): void {
+  const recovery = mainRendererRecoveryStates.get(contents);
+  if (recovery?.timeout) clearTimeout(recovery.timeout);
+  mainRendererRecoveryStates.delete(contents);
+}
+
+function clearPendingMainRendererCrashReload(contents: Electron.WebContents): void {
+  const recovery = mainRendererCrashRecoveryStates.get(contents);
+  if (!recovery) return;
+  if (recovery.timeout) clearTimeout(recovery.timeout);
+  recovery.timeout = undefined;
+  recovery.pending = false;
+}
+
+function clearPendingMainRendererOomRecovery(contents: Electron.WebContents): void {
+  const recovery = mainRendererOomRecoveryStates.get(contents);
+  if (!recovery) return;
+  if (recovery.timeout) clearTimeout(recovery.timeout);
+  recovery.timeout = undefined;
+  recovery.pending = false;
+}
 
 export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
   isolatedRenderers.set(contents, description);
@@ -369,28 +493,156 @@ export function trackIsolatedRenderer(contents: Electron.WebContents, descriptio
 
 export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean): void {
   const contents = window.webContents;
+  const previousMain = currentMainRenderer?.deref();
+  if (previousMain && previousMain !== contents) {
+    clearMainRendererExternalKillRecovery(previousMain);
+    clearPendingMainRendererCrashReload(previousMain);
+    clearPendingMainRendererOomRecovery(previousMain);
+  }
   mainRenderers.add(contents);
   currentMainRenderer = new WeakRef(contents);
+  currentMainRendererIsQuitting = isQuitting;
   contents.on?.('did-finish-load', () => {
-    const recovery = mainRendererRecoveryStates.get(contents);
-    if (recovery?.timeout) clearTimeout(recovery.timeout);
-    mainRendererRecoveryStates.delete(contents);
+    clearMainRendererExternalKillRecovery(contents);
+    clearPendingMainRendererCrashReload(contents);
+    const oomRecovery = mainRendererOomRecoveryStates.get(contents);
+    if (oomRecovery?.pending && !oomRecovery.notified) {
+      if (oomRecovery.timeout) clearTimeout(oomRecovery.timeout);
+      oomRecovery.timeout = undefined;
+      oomRecovery.pending = false;
+      oomRecovery.notified = true;
+      try {
+        contents.send('main-renderer:oom-recovered', {
+          reason: 'oom',
+          route: oomRecovery.route,
+        });
+      } catch (err) {
+        log.warn('failed to send main renderer OOM recovery state', err);
+      }
+    }
   });
   contents.on?.('did-fail-load', (_event, errorCode, _description, _validatedURL, isMainFrame) => {
     if (isMainFrame !== true || errorCode === -3) return;
+    if (mainRendererOomRecoveryStates.get(contents)?.pending === true) {
+      if (_isDisposing || currentMainRenderer?.deref() !== contents || isQuitting()) {
+        clearPendingMainRendererOomRecovery(contents);
+        return;
+      }
+      shutDownAfterMainRendererOomRecoveryFailure();
+      return;
+    }
+    if (mainRendererCrashRecoveryStates.get(contents)?.pending === true) {
+      if (_isDisposing || currentMainRenderer?.deref() !== contents || isQuitting()) {
+        clearPendingMainRendererCrashReload(contents);
+        return;
+      }
+      if (!recoverMainRendererAfterCrash(contents, undefined, isQuitting)) {
+        shutDownAfterMainRendererCrashRecoveryFailure(contents);
+      }
+      return;
+    }
     if (mainRendererRecoveryStates.has(contents) && !reloadMainRendererAfterExternalKill(contents, isQuitting)) {
-      shutDownAfterMainRendererRecoveryFailure();
+      shutDownAfterMainRendererRecoveryFailure(contents);
     }
   });
   window.on('close', () => {
-    if (isQuitting() && currentMainRenderer?.deref() === contents) currentMainRenderer = undefined;
+    if (isQuitting() && currentMainRenderer?.deref() === contents) {
+      clearMainRendererExternalKillRecovery(contents);
+      clearPendingMainRendererCrashReload(contents);
+      clearPendingMainRendererOomRecovery(contents);
+      currentMainRenderer = undefined;
+      currentMainRendererIsQuitting = undefined;
+    }
+  });
+  window.on('closed', () => {
+    clearMainRendererExternalKillRecovery(contents);
+    clearPendingMainRendererCrashReload(contents);
+    clearPendingMainRendererOomRecovery(contents);
   });
 }
 
-function shutDownAfterMainRendererRecoveryFailure(): void {
+function shutDownAfterMainRendererOomRecoveryFailure(): void {
   if (_isDisposing) return;
   armShutdownHardKillWatchdog();
-  log.error('main renderer did not recover after external kill — shutting down');
+  log.error('main renderer OOM safe view did not recover — shutting down reason=oom');
+  void beginShutdown(_quitTimeoutMs, 'render-process-gone:oom').finally(() => {
+    flushMainLogSync({ enterSyncMode: true });
+    app.exit(1);
+  });
+}
+
+function safeMainRendererRoute(contents: Electron.WebContents): string | undefined {
+  try {
+    const url = new URL(contents.getURL());
+    return url.hash.length > 1 ? url.hash.slice(1).slice(0, 2048) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function recoverMainRendererAfterOom(
+  contents: Electron.WebContents,
+  isQuitting?: () => boolean,
+): boolean {
+  if (_isDisposing) return false;
+  if (currentMainRenderer?.deref() !== contents) return false;
+  if ((isQuitting ?? currentMainRendererIsQuitting)?.() === true) return false;
+  try {
+    if (contents.isDestroyed() || typeof contents.loadURL !== 'function' || typeof contents.getURL !== 'function') return false;
+  } catch {
+    return false;
+  }
+  clearMainRendererExternalKillRecovery(contents);
+  clearPendingMainRendererCrashReload(contents);
+  const now = Date.now();
+  const previous = mainRendererOomRecoveryStates.get(contents);
+  if (previous?.timeout) clearTimeout(previous.timeout);
+  const timestamps = (previous?.timestamps ?? []).filter((timestamp) => now - timestamp < MAIN_RENDERER_OOM_WINDOW_MS);
+  if (timestamps.length >= MAIN_RENDERER_OOM_RECOVERY_LIMIT) {
+    mainRendererOomRecoveryStates.delete(contents);
+    return false;
+  }
+  const route = safeMainRendererRoute(contents);
+  const state: MainRendererOomRecoveryState = {
+    attempt: ++nextMainRendererOomRecoveryAttempt,
+    timestamps: [...timestamps, now],
+    route,
+    pending: true,
+  };
+  mainRendererOomRecoveryStates.set(contents, state);
+  try {
+    const currentUrl = new URL(contents.getURL());
+    currentUrl.searchParams.set('oomRecovery', '1');
+    if (route) currentUrl.searchParams.set('oomRoute', route);
+    currentUrl.hash = '#/cc-agent/new';
+    void Promise.resolve(contents.loadURL(currentUrl.toString())).catch((err: unknown) => {
+      const current = mainRendererOomRecoveryStates.get(contents);
+      const errorCode =
+        err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+      const isExpectedNavigationAbort = errorCode === 'ERR_ABORTED' || errorCode === -3;
+      if (isExpectedNavigationAbort || current?.attempt !== state.attempt || state.pending !== true) return;
+      log.error('failed to load main renderer OOM safe view', err);
+      shutDownAfterMainRendererOomRecoveryFailure();
+    });
+    state.timeout = setTimeout(() => {
+      if (mainRendererOomRecoveryStates.get(contents) !== state) return;
+      shutDownAfterMainRendererOomRecoveryFailure();
+    }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
+    log.warn(`main renderer ran out of memory; loading safe view (${state.timestamps.length}/${MAIN_RENDERER_OOM_RECOVERY_LIMIT})`);
+    return true;
+  } catch (err) {
+    mainRendererOomRecoveryStates.delete(contents);
+    log.error('failed to prepare main renderer OOM safe view', err);
+    return false;
+  }
+}
+
+function shutDownAfterMainRendererRecoveryFailure(contents: Electron.WebContents): void {
+  if (_isDisposing) return;
+  armShutdownHardKillWatchdog();
+  log.error(
+    `main renderer did not recover after external kill — shutting down${renderProcessGoneDiagnosticsSuffix(contents, 'main')}`,
+  );
   void beginShutdown(_quitTimeoutMs, 'render-process-gone:killed').finally(() => {
     flushMainLogSync({ enterSyncMode: true });
     app.exit(1);
@@ -402,64 +654,258 @@ function reloadMainRendererAfterExternalKill(
   isQuitting?: () => boolean,
 ): boolean {
   if (currentMainRenderer?.deref() !== contents || isQuitting?.() === true) return false;
+  clearPendingMainRendererCrashReload(contents);
+  clearPendingMainRendererOomRecovery(contents);
   const recovery = mainRendererRecoveryStates.get(contents);
   const attempts = recovery?.attempts ?? 0;
   if (attempts >= MAIN_RENDERER_RELOAD_LIMIT) {
-    if (recovery?.timeout) clearTimeout(recovery.timeout);
-    mainRendererRecoveryStates.delete(contents);
+    clearMainRendererExternalKillRecovery(contents);
     return false;
   }
+  const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'main');
   try {
     const nextAttempt = attempts + 1;
-    if (recovery) clearTimeout(recovery.timeout);
+    clearMainRendererExternalKillRecovery(contents);
     const nextRecovery: MainRendererRecoveryState = { attempts: nextAttempt };
     mainRendererRecoveryStates.set(contents, nextRecovery);
     contents.reload();
     nextRecovery.timeout = setTimeout(() => {
       if (mainRendererRecoveryStates.get(contents) !== nextRecovery) return;
       delete nextRecovery.timeout;
-      if (!reloadMainRendererAfterExternalKill(contents, isQuitting)) shutDownAfterMainRendererRecoveryFailure();
+      if (!reloadMainRendererAfterExternalKill(contents, isQuitting)) {
+        shutDownAfterMainRendererRecoveryFailure(contents);
+      }
     }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
-    log.warn(`main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})`);
+    log.warn(
+      `main renderer was killed externally; reloading (${nextAttempt}/${MAIN_RENDERER_RELOAD_LIMIT})` + diagnosticsSuffix,
+    );
     return true;
   } catch (err) {
-    const current = mainRendererRecoveryStates.get(contents);
-    if (current?.timeout) clearTimeout(current.timeout);
-    mainRendererRecoveryStates.delete(contents);
-    log.error('failed to reload main renderer after external kill', err);
+    clearMainRendererExternalKillRecovery(contents);
+    log.error(`failed to reload main renderer after external kill${diagnosticsSuffix}`, err);
     return false;
   }
 }
 
-function isolatedRendererDescription(contents: Electron.WebContents): string | undefined {
+function retireSecondaryWindowAfterExternalKill(contents: Electron.WebContents): boolean {
+  if (!findLiveSecondaryWindowByContents(contents)) return false;
+  const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'secondary');
+  log.warn(`secondary window renderer was killed externally; closing the window${diagnosticsSuffix}`);
+  setImmediate(() => {
+    if (_isDisposing) return;
+    try {
+      findLiveSecondaryWindowByContents(contents)?.destroy();
+    } catch (err) {
+      log.error(`failed to close secondary window after external kill${diagnosticsSuffix}`, err);
+    }
+  });
+  return true;
+}
+
+function shutDownAfterMainRendererCrashRecoveryFailure(contents: Electron.WebContents): void {
+  if (_isDisposing) return;
+  armShutdownHardKillWatchdog();
+  log.error(
+    `main renderer did not recover after crash — shutting down${renderProcessGoneDiagnosticsSuffix(contents, 'main')}`,
+  );
+  void beginShutdown(_quitTimeoutMs, 'render-process-gone:crashed').finally(() => {
+    flushMainLogSync({ enterSyncMode: true });
+    app.exit(1);
+  });
+}
+
+function recoverMainRendererAfterCrash(
+  contents: Electron.WebContents,
+  details?: Pick<Electron.RenderProcessGoneDetails, 'reason' | 'exitCode'>,
+  isQuitting?: () => boolean,
+): boolean {
+  if (_isDisposing) return false;
+  if (currentMainRenderer?.deref() !== contents) return false;
+  if ((isQuitting ?? currentMainRendererIsQuitting)?.() === true) return false;
+  try {
+    if (contents.isDestroyed() || typeof contents.reload !== 'function') return false;
+  } catch {
+    return false;
+  }
+  clearMainRendererExternalKillRecovery(contents);
+  clearPendingMainRendererOomRecovery(contents);
+  const now = Date.now();
+  const previous = mainRendererCrashRecoveryStates.get(contents);
+  if (previous?.timeout) clearTimeout(previous.timeout);
+  const recentTimestamps = (previous?.timestamps ?? []).filter(
+    (timestamp) => now - timestamp < MAIN_RENDERER_CRASH_WINDOW_MS,
+  );
+  const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'main');
+  if (recentTimestamps.length >= MAIN_RENDERER_CRASH_RELOAD_LIMIT) {
+    mainRendererCrashRecoveryStates.set(contents, {
+      timestamps: recentTimestamps,
+      pending: false,
+    });
+    if (details) {
+      log.error(
+        `main renderer crash recovery budget exhausted (${recentTimestamps.length}/${MAIN_RENDERER_CRASH_RELOAD_LIMIT} within ${MAIN_RENDERER_CRASH_WINDOW_MS}ms)${diagnosticsSuffix}`,
+      );
+    }
+    return false;
+  }
+  const nextTimestamps = [...recentTimestamps, now];
+  const nextState: MainRendererCrashRecoveryState = {
+    timestamps: nextTimestamps,
+    pending: true,
+  };
+  mainRendererCrashRecoveryStates.set(contents, nextState);
+  try {
+    contents.reload();
+    if (mainRendererCrashRecoveryStates.get(contents) === nextState && nextState.pending) {
+      nextState.timeout = setTimeout(() => {
+        if (mainRendererCrashRecoveryStates.get(contents) !== nextState || !nextState.pending) return;
+        nextState.timeout = undefined;
+        if (
+          _isDisposing ||
+          currentMainRenderer?.deref() !== contents ||
+          (isQuitting ?? currentMainRendererIsQuitting)?.() === true
+        ) {
+          nextState.pending = false;
+          return;
+        }
+        if (!recoverMainRendererAfterCrash(contents, undefined, isQuitting)) {
+          shutDownAfterMainRendererCrashRecoveryFailure(contents);
+        }
+      }, MAIN_RENDERER_RELOAD_TIMEOUT_MS);
+    }
+    if (details) {
+      log.error(
+        `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +
+          `${diagnosticsSuffix} — reloading main renderer (${nextTimestamps.length}/${MAIN_RENDERER_CRASH_RELOAD_LIMIT})`,
+      );
+    } else {
+      log.warn(
+        `main renderer crash recovery retrying reload (${nextTimestamps.length}/${MAIN_RENDERER_CRASH_RELOAD_LIMIT})${diagnosticsSuffix}`,
+      );
+    }
+    return true;
+  } catch (err) {
+    if (nextState.timeout) clearTimeout(nextState.timeout);
+    nextState.timeout = undefined;
+    nextState.pending = false;
+    log.error(`failed to reload main renderer after crash${diagnosticsSuffix}`, err);
+    return false;
+  }
+}
+
+function retireSecondaryWindowAfterRendererGone(
+  contents: Electron.WebContents,
+  details: Pick<Electron.RenderProcessGoneDetails, 'reason' | 'exitCode'>,
+): boolean {
+  if (!findLiveSecondaryWindowByContents(contents)) return false;
+  const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'secondary');
+  log.error(
+    `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +
+      `${diagnosticsSuffix} — closing secondary window`,
+  );
+  setImmediate(() => {
+    if (_isDisposing) return;
+    try {
+      findLiveSecondaryWindowByContents(contents)?.destroy();
+    } catch (err) {
+      log.error(`failed to close secondary window after renderer gone${diagnosticsSuffix}`, err);
+    }
+  });
+  return true;
+}
+
+interface IsolatedRendererGoneInfo {
+  role: string;
+  description: string;
+}
+
+function readWebContentsIdForDiagnostics(contents: Electron.WebContents): string {
+  try {
+    const id = contents.id;
+    return typeof id === 'number' && Number.isFinite(id) ? String(id) : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function readRendererPidForDiagnostics(contents: Electron.WebContents): string {
+  try {
+    if (typeof contents.isDestroyed !== 'function' || contents.isDestroyed()) return 'unavailable';
+    if (typeof contents.getOSProcessId !== 'function') return 'unavailable';
+    const pid = contents.getOSProcessId();
+    return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? String(pid) : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function readElectronVersionForDiagnostics(): string {
+  const version = (process.versions as Record<string, string | undefined> | undefined)?.electron;
+  return typeof version === 'string' && version.length > 0 ? version : 'unknown';
+}
+
+function renderProcessGoneDiagnosticsSuffix(contents: Electron.WebContents, role: string): string {
+  return (
+    ` role=${role}` +
+    ` webContentsId=${readWebContentsIdForDiagnostics(contents)}` +
+    ` rendererPid=${readRendererPidForDiagnostics(contents)}` +
+    ` electron=${readElectronVersionForDiagnostics()}`
+  );
+}
+
+function isolatedRendererDescription(contents: Electron.WebContents): IsolatedRendererGoneInfo | undefined {
   if (currentMainRenderer?.deref() === contents) return;
   const tracked = isolatedRenderers.get(contents);
-  if (tracked) return `${tracked} render-process-gone (isolated, no shutdown)`;
-  if (mainRenderers.has(contents)) return 'retired main renderer render-process-gone (isolated, no shutdown)';
-  if (isCaptureWindowWebContents(contents)) return 'capture transport render-process-gone (isolated, no shutdown)';
+  if (tracked) {
+    return { role: 'tracked-isolated', description: `${tracked} render-process-gone (isolated, no shutdown)` };
+  }
+  if (mainRenderers.has(contents)) {
+    return { role: 'retired-main', description: 'retired main renderer render-process-gone (isolated, no shutdown)' };
+  }
+  if (isCaptureWindowWebContents(contents)) {
+    return { role: 'capture-transport', description: 'capture transport render-process-gone (isolated, no shutdown)' };
+  }
 
   let id: number;
   let type: string;
   try {
-    if (contents.isDestroyed()) return 'unidentified render-process-gone (isolated, no shutdown)';
+    if (contents.isDestroyed()) {
+      return { role: 'unidentified', description: 'unidentified render-process-gone (isolated, no shutdown)' };
+    }
     id = contents.id;
     type = contents.getType();
   } catch {
-    return 'unidentified render-process-gone (isolated, no shutdown)';
+    return { role: 'unidentified', description: 'unidentified render-process-gone (isolated, no shutdown)' };
   }
-  if (isGhostSandboxWebContentsId(id)) return 'ghost sandbox render-process-gone (isolated, no shutdown)';
-  if (type === 'webview') return 'webview guest render-process-gone (isolated, no shutdown)';
-  if (isRsbNativePopupWebContentsId(id)) return 'native popup render-process-gone (isolated, no shutdown)';
+  if (isGhostSandboxWebContentsId(id)) {
+    return { role: 'ghost-sandbox', description: 'ghost sandbox render-process-gone (isolated, no shutdown)' };
+  }
+  if (type === 'webview') {
+    return { role: 'webview', description: 'webview guest render-process-gone (isolated, no shutdown)' };
+  }
+  if (isRsbNativePopupWebContentsId(id)) {
+    return { role: 'native-popup', description: 'native popup render-process-gone (isolated, no shutdown)' };
+  }
   if (isResourceUsageWebContentsId(id) || isRemoteDesktopViewer(id) || isDeviceTerminalWindow(id) || isCloudLoginWindow(id)) {
-    return 'resource usage render-process-gone (isolated, no shutdown)';
+    return { role: 'resource-usage', description: 'resource usage render-process-gone (isolated, no shutdown)' };
   }
-  if (isRsbWindowWebContentsId(id)) return 'right sidebar render-process-gone (isolated, no shutdown)';
-  if (isReviewArtifactConfirmWebContentsId(id)) return 'Review artifact consent render-process-gone (isolated, access denied)';
+  if (isRsbWindowWebContentsId(id)) {
+    return { role: 'right-sidebar', description: 'right sidebar render-process-gone (isolated, no shutdown)' };
+  }
+  if (isReviewArtifactConfirmWebContentsId(id)) {
+    return { role: 'review-artifact-consent', description: 'Review artifact consent render-process-gone (isolated, access denied)' };
+  }
 }
 
 function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
   if (_disposeStarted) return _disposeStarted;
   _isDisposing = true;
+  const main = currentMainRenderer?.deref();
+  if (main) {
+    clearMainRendererExternalKillRecovery(main);
+    clearPendingMainRendererCrashReload(main);
+    clearPendingMainRendererOomRecovery(main);
+  }
   armShutdownHardKillWatchdog();
   log.info(`beginShutdown timeoutMs=${timeoutMs} reason=${reason}`);
   noteShutdownBegin(reason);
@@ -589,6 +1035,10 @@ export function installQuitHandler(timeoutMs = 2000): void {
       }
       return;
     }
+    if (isMacConnectAddressUnavailable(err)) {
+      broadcastTransientNetworkErrorTip({ code: 'EADDRNOTAVAIL' });
+      return;
+    }
     if (isTransientNetworkError(err)) {
       log.error('ignored transient network error (no shutdown)', err);
       broadcastTransientNetworkErrorTip(err);
@@ -618,12 +1068,28 @@ export function installQuitHandler(timeoutMs = 2000): void {
   app.on('render-process-gone', (_event, webContents, details) => {
     const isolated = isolatedRendererDescription(webContents);
     if (isolated) {
-      log.warn(`${isolated}: reason=${details.reason} exitCode=${details.exitCode}`);
+      log.warn(
+        `${isolated.description}: reason=${details.reason} exitCode=${details.exitCode}` +
+          renderProcessGoneDiagnosticsSuffix(webContents, isolated.role),
+      );
       return;
     }
+    const role =
+      currentMainRenderer?.deref() === webContents
+        ? 'main'
+        : findLiveSecondaryWindowByContents(webContents)
+          ? 'secondary'
+          : 'unregistered';
     if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
+    if (details.reason === 'killed' && !_isDisposing && retireSecondaryWindowAfterExternalKill(webContents)) return;
+    if (details.reason === 'crashed' && !_isDisposing && recoverMainRendererAfterCrash(webContents, details)) return;
+    if (details.reason === 'oom' && !_isDisposing && recoverMainRendererAfterOom(webContents)) return;
+    if (details.reason !== 'oom' && !_isDisposing && retireSecondaryWindowAfterRendererGone(webContents, details)) return;
     armShutdownHardKillWatchdog();
-    log.error(`render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`);
+    log.error(
+      `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +
+        renderProcessGoneDiagnosticsSuffix(webContents, role),
+    );
     if (_isDisposing) {
       flushMainLogSync({ enterSyncMode: true });
       return;

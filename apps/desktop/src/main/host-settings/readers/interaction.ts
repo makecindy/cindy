@@ -88,8 +88,12 @@ export function inspectInteractionSettings(options: InteractionInspectionOptions
     put('voice.asrProviderChain', value.asrProviderChain, chainSource === 'default' && source('asrProvider', 'XDT_VOICE_INPUT_ASR_PROVIDER') !== 'default' ? 'unknown' : chainSource);
     const customSource = source('customAsr');
     put('voice.customAsrConfigured', Boolean(value.customAsr), customSource);
-    put('voice.customAsr.protocol', value.customAsr?.protocol ?? null, customSource);
-    put('voice.customAsr.endpointConfigured', Boolean(value.customAsr?.websocketUrl), customSource);
+    if (value.customAsr?.protocol === 'openai-http-batch') {
+      fields['voice.customAsr.protocol'] = { status: 'unsupported' };
+    } else {
+      put('voice.customAsr.protocol', value.customAsr?.protocol ?? null, customSource);
+    }
+    put('voice.customAsr.endpointConfigured', Boolean(value.customAsr?.websocketUrl || value.customAsr?.providerId), customSource);
     put('voice.customAsr.modelConfigured', Boolean(value.customAsr?.model), customSource);
     for (const warning of state.value.warnings) {
       const id = warning.field === 'customAsr' ? 'voice.customAsrConfigured' : `voice.${warning.field}`;

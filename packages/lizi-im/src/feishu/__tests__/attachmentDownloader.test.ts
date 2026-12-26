@@ -250,6 +250,22 @@ describe('downloadAttachments: 文件 → host 暂存, 音视频 → 媒体总�
     });
   });
 
+  it('stops an oversized video stream before buffering the rest or writing the cache', async () => {
+    const media = makeMedia();
+    wireHost({ media });
+    const chunk = Buffer.alloc(1024 * 1024);
+    const { client, get } = makeClient(chunk, 'video/mp4');
+    const stream = Readable.from(Array(MAX_FILE_SIZE / chunk.byteLength + 5).fill(chunk));
+    get.mockResolvedValueOnce({ getReadableStream: () => stream, headers: { 'content-type': 'video/mp4' } });
+    const result = await downloadAttachments(client, 'om_clip', [videoRef]);
+    expect(get).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: 'om_clip', file_key: 'file_v' }, params: { type: 'file' },
+    });
+    expect(result.unsupported[0]?.type).toBe('oversize');
+    expect(stream.readableEnded).toBe(false);
+    expect(media.cacheMedia).not.toHaveBeenCalled();
+  });
+
   it('视频消息(video ref)入 cacheMedia; 非视频 content-type 归一为 video/mp4', async () => {
     const media = makeMedia();
     const files = makeFiles();

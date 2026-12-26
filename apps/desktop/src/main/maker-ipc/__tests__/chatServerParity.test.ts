@@ -107,7 +107,7 @@ import { withChatRoomAuthority, withChatServer } from '../chatServer.js';
 import * as chatThreadIndexCache from '../chatThreadIndexCache.js';
 import { createHostGroupEntry } from '../../../../../host/src/agent/group-entry.js';
 import { BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
-import { buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
+import { buildBotGroupThreadShareCard, formatBotGroupSelectionQuotes } from '../../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 
 describe('server group feature parity', () => {
@@ -826,6 +826,21 @@ describe('server group feature parity', () => {
     expect(posted.deferExecution).toBe(shouldPlan);
     expect(posted.mentions).toEqual(name === '@all teammates' ? [botId, secondBotId] : []);
     expect(posted.mentionAudience).toBe(name === 'ordinary request' ? undefined : name === '@all teammates' ? 'bots' : 'humans');
+  });
+  it('keeps people named inside a quoted fragment out of the recipients and the written steps', async () => {
+    arrange();
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, data) => {
+      const result = base(route, method, data);
+      return route === '/me' ? { ...result, body: { ...result.body,
+        capabilities: { ...result.body.capabilities, groupSingleSpeaker: 1 } } } : result;
+    });
+    const text = formatBotGroupSelectionQuotes([{ authorName: 'Bot', text: '@Bot take this, then @' }], '@Peer make a draft');
+    expect((await send({ text, division: true, mentions: { all: false, botIds: [secondBotId] } })).ok).toBe(true); await flush();
+    const posted = fixture.handle.mock.calls.find(([route, method]) => route.endsWith('/messages') && method === 'POST')![2];
+    expect(posted.mentions).toEqual([secondBotId]);
+    expect(deps.decidePlan).not.toHaveBeenCalled();
+    expect(planPosts()[0]?.[2].steps).toEqual([expect.objectContaining({ botId: secondBotId, task: 'make a draft' })]);
   });
   it('gives an explicit 安排分工 the 引用回复 it quotes, in the decision and the stored request', async () => {
     const quotedId = '80000000-0000-4000-8000-000000000001';

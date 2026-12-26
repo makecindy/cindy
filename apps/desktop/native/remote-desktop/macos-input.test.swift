@@ -157,6 +157,22 @@ do {
   precondition(!confineHit(target, point, primaryHeight: 900) { _ in 0 }, "An unknown recipient must block input")
 }
 do {
+  let target = HandoffConfine(window: 71, pid: 20)
+  let bounds = CGRect(x: -400, y: 100, width: 201, height: 101)
+  let center = CGPoint(x: -300, y: 150)
+  func editable(_ x: Double = 0.5, _ y: Double = 0.5, frame: CGRect? = bounds,
+                owned: Bool = true, field: Bool = true) -> Bool {
+    confinedEditableAt(target, x, y, frame: { _ in frame },
+                       owns: { $0.window == 71 && $1 == center && owned },
+                       editable: { $0.pid == 20 && $1 == center && field })
+  }
+  precondition(editable(), "A field is looked up where the window is, not where the display starts")
+  precondition(!editable(field: false))
+  precondition(!editable(owned: false), "A field in a window on top is never reported")
+  precondition(!editable(frame: nil), "No window, no field")
+  precondition(!editable(1.2, 0.5) && !editable(.nan, 0.5), "Points outside the window are refused")
+}
+do {
   let absent = HandoffConfine(window: 0xFFFF_FFF0, pid: 99_999_999)
   keys = []; buttons = []; location = CGPoint(x: 40, y: 50)
   precondition(confined(["kind": "move", "x": 0.5, "y": 0.5], absent) == nil, "No window, no pointer")
@@ -520,3 +536,30 @@ do {
   }
 }
 print("native privacy gesture guard passed")
+
+do {
+  var gate = ViewerShortcutGate()
+  precondition(gate.handle(keyCode: 0, down: true, flags: [], frontmostMatchesCaller: true) == .pass)
+  precondition(gate.handle(keyCode: 8, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .pass)
+  precondition(gate.handle(keyCode: 48, down: true, flags: [.maskCommand], frontmostMatchesCaller: false) == .pass)
+  precondition(gate.handle(keyCode: 48, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "Tab", down: true))
+  precondition(gate.handle(keyCode: 48, down: false, flags: [], frontmostMatchesCaller: false) == .forward(code: "Tab", down: false))
+  precondition(gate.handle(keyCode: 49, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "Space", down: true))
+  precondition(gate.handle(keyCode: 49, down: false, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "Space", down: false))
+  precondition(gate.handle(keyCode: 49, down: true, flags: [.maskControl], frontmostMatchesCaller: true) == .forward(code: "Space", down: true))
+  precondition(gate.handle(keyCode: 49, down: false, flags: [.maskControl], frontmostMatchesCaller: true) == .forward(code: "Space", down: false))
+  precondition(gate.handle(keyCode: 126, down: true, flags: [.maskControl], frontmostMatchesCaller: true) == .forward(code: "ArrowUp", down: true))
+  precondition(gate.handle(keyCode: 126, down: false, flags: [.maskControl], frontmostMatchesCaller: true) == .forward(code: "ArrowUp", down: false))
+  precondition(gate.handle(keyCode: 4, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "KeyH", down: true))
+  precondition(gate.handle(keyCode: 4, down: false, flags: [.maskCommand], frontmostMatchesCaller: true) == .forward(code: "KeyH", down: false))
+  precondition(gate.handle(keyCode: 53, down: true, flags: [.maskCommand, .maskAlternate], frontmostMatchesCaller: true) == .forward(code: "Escape", down: true))
+  precondition(gate.handle(keyCode: 53, down: false, flags: [.maskCommand, .maskAlternate], frontmostMatchesCaller: true) == .forward(code: "Escape", down: false))
+  precondition(gate.handle(keyCode: 103, down: true, flags: [], frontmostMatchesCaller: true) == .forward(code: "F11", down: true))
+  precondition(gate.handle(keyCode: 103, down: false, flags: [], frontmostMatchesCaller: true) == .forward(code: "F11", down: false))
+  precondition(gate.handle(keyCode: 53, down: true, flags: [.maskControl, .maskAlternate], frontmostMatchesCaller: true) == .escape)
+  precondition(!gate.active)
+  precondition(gate.handle(keyCode: 48, down: true, flags: [.maskCommand], frontmostMatchesCaller: true) == .pass)
+  let encoded = viewerShortcutLine(code: "Tab", down: true, flags: [.maskCommand, .maskShift], isRepeat: false)
+  precondition(encoded != nil && encoded!.contains("\"Tab\"") && encoded!.contains("\"meta\":true") && encoded!.contains("\"shift\":true"))
+}
+print("native viewer shortcut gate passed")

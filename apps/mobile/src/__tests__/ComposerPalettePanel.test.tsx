@@ -3,8 +3,11 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
-import { readSlashCommandCache } from '@/session/composerPaletteCache';
+import { AT_RESOURCE_QUERY_DEBOUNCE_MS, buildComposerPaletteCacheKey, readAtResourceScanCache, readSlashCommandCache, resetComposerPaletteCache } from '@/session/composerPaletteCache';
 import { loadSlashPalette, startSlashPaletteLoad } from '@/session/loadSlashPalette';
+import { useAtResourcePalette } from '@/session/useAtResourcePalette';
+import { filterAtResources } from '@/session/composerPalette';
+import type { MobileAtResourceScanResult, MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -30,7 +33,92 @@ beforeEach(() => {
   host = document.createElement('div');
   root = createRoot(host);
 });
-afterEach(() => act(() => root.unmount()));
+afterEach(() => {
+  act(() => root.unmount());
+  resetComposerPaletteCache();
+  vi.useRealTimers();
+});
+
+const denied = { success: false, items: [], truncated: false, error: 'Register this project directory to scan resources' };
+const listed = { success: true, items: [{ type: 'file' as const, name: 'file.md', relPath: 'file.md' }] };
+
+function atPalette() {
+  vi.useFakeTimers();
+  const maker = { scanAtResources: vi.fn<MobileMakerTransport['scanAtResources']>() };
+  const openLink = vi.fn(async (_deviceId: string) => {});
+  const select = vi.fn();
+  function Palette({ workingDir, query }: { workingDir: string; query?: string }) {
+    const palette = useAtResourcePalette({ deviceId: 'device', agentKind: 'pi', workingDir, query, maker, openLink });
+    return <ComposerPalettePanel testID="at" emptyText="empty" onRetry={palette.retry} loading={palette.loading} failure={palette.failure}>
+      {filterAtResources(palette.items, query ?? '').map(item =>
+        <button key={item.relPath} onClick={() => select(item.relPath)}>{item.name}</button>)}
+    </ComposerPalettePanel>;
+  }
+  const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(AT_RESOURCE_QUERY_DEBOUNCE_MS); });
+  const show = async (workingDir: string, query?: string) => {
+    await act(async () => root.render(<Palette workingDir={workingDir} query={query} />));
+    await flush();
+  };
+  return { scan: maker.scanAtResources, show, flush, select, openLink };
+}
+
+it('explains repeated directory refusals without retry and recovers when the folder becomes available', async () => {
+  const { scan, show } = atPalette();
+  scan.mockResolvedValueOnce(denied).mockResolvedValueOnce(denied).mockResolvedValueOnce(listed);
+  for (const query of ['', 'file']) {
+    await show('/task', query);
+    expect(host.textContent).toBe('session.recovery.projectFolderRequired');
+    expect(host.querySelector('button')).toBeNull();
+  }
+  expect(scan).toHaveBeenCalledTimes(2);
+  await show('/task');
+  await show('/task', '');
+  expect(host.textContent).toBe('file.md');
+  await show('/task', 'missing');
+  expect(host.textContent).toBe('empty');
+  expect(scan).toHaveBeenCalledTimes(3);
+});
+
+it('keeps retry for an unknown failure and reconnects through a transient disconnect', async () => {
+  const { scan, show, openLink, flush } = atPalette();
+  scan.mockResolvedValueOnce({ success: false, error: denied.error + ': private' }).mockResolvedValueOnce(listed);
+  await show('/project', '');
+  expect(host.textContent).toBe('session.recovery.listFailedsession.screen.retry');
+  openLink.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' }));
+  await act(async () => host.querySelector('button')!.click());
+  await flush();
+  expect(openLink).toHaveBeenCalledTimes(3);
+  expect(host.textContent).toBe('file.md');
+});
+
+it('keeps selectable first-page items when the narrower scan is refused', async () => {
+  const { scan, show, select } = atPalette();
+  scan.mockResolvedValueOnce({ ...listed, truncated: true }).mockResolvedValueOnce(denied);
+  await show('/project', 'file');
+  expect(scan).toHaveBeenLastCalledWith('pi', { workingDir: '/project', cap: 2000, query: 'file' });
+  expect(host.textContent).toBe('session.recovery.projectFolderRequiredfile.md');
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+  host.querySelector('button')!.click();
+  expect(select).toHaveBeenCalledWith('file.md');
+});
+
+it('ignores a late narrower scan and cancelled scans across folders', async () => {
+  const { scan, show } = atPalette();
+  const followup = Promise.withResolvers<MobileAtResourceScanResult>();
+  const initial = Promise.withResolvers<MobileAtResourceScanResult>();
+  scan.mockResolvedValueOnce({ ...listed, truncated: true }).mockReturnValueOnce(followup.promise)
+    .mockReturnValueOnce(initial.promise).mockResolvedValueOnce({ success: true, items: [] });
+  await show('/first', 'file');
+  await show('/second', '');
+  expect(host.textContent).toBe('session.common.paletteLoading');
+  await show('/third', '');
+  await act(async () => {
+    followup.resolve(denied);
+    initial.resolve(listed);
+  });
+  expect(host.textContent).toBe('empty');
+  expect(readAtResourceScanCache(buildComposerPaletteCacheKey('device', 'pi', '/second'))).toBeNull();
+});
 
 it('keeps working commands usable when other sources fail and removes the notice on recovery', async () => {
   const retry = vi.fn();
@@ -45,7 +133,7 @@ it('keeps working commands usable when other sources fail and removes the notice
         return { success: true, commands: [] };
       },
     });
-    await act(async () => root.render(<ComposerPalettePanel failed={incomplete} loading={false} onRetry={retry} testID="slash" emptyText="empty">
+    await act(async () => root.render(<ComposerPalettePanel failure={incomplete ? 'retryable' : null} loading={false} onRetry={retry} testID="slash" emptyText="empty">
       {items.map(item => <button key={item.name} onClick={() => select(item.name)}>{item.name}</button>)}
     </ComposerPalettePanel>));
   };
@@ -64,7 +152,7 @@ it('keeps working commands usable when other sources fail and removes the notice
 
 it('distinguishes a failed lookup from a successful empty result and hides retry while loading', async () => {
   const show = (loading: boolean, failed: boolean) => act(async () => root.render(
-    <ComposerPalettePanel testID="at" emptyText="empty" onRetry={vi.fn()} loading={loading} failed={failed}>{[]}</ComposerPalettePanel>,
+    <ComposerPalettePanel testID="at" emptyText="empty" onRetry={vi.fn()} loading={loading} failure={failed ? 'retryable' : null}>{[]}</ComposerPalettePanel>,
   ));
   await show(false, true);
   expect(host.textContent).toContain('session.recovery.listFailed');

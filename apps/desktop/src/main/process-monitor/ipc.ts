@@ -8,8 +8,14 @@ import {
   PROCESS_MONITOR_UNSUBSCRIBE_CHANNEL,
   type ProcessMonitorSample,
 } from '../../shared/processMonitor.js';
+import { engineRoot } from '../agent-binaries/managed-root.js';
 import { registerUserDataMarkers } from '../agent-process-priority.js';
-import { killProcessTree } from '../claude-orphan-reaper.js';
+import {
+  killPinnedWindowsProcessTree,
+  killPinnedWindowsProcessTreeAsync,
+  killProcessTree,
+  type PinnedWindowsKillResult,
+} from '../claude-orphan-reaper.js';
 import { createLogger } from '../logger';
 import {
   assertTrustedAppRendererEvent,
@@ -18,6 +24,7 @@ import {
 import {
   classifyMonitoredAgentCommandLine,
   isElectronNodeUtilityCommandLine,
+  registerEngineRootMarkers,
   registerPiUserDataMarkers,
   scanOsProcesses,
   scanOsProcessesSync,
@@ -27,8 +34,9 @@ import {
 import {
   resolveAgentProcessRegistration,
   type AgentProcessRegistration,
+  type RegisteredProcessIdentity,
 } from './codex-process-registry.js';
-import { createAgentProcessTermination } from './terminateAgentCore.js';
+import { createAgentProcessTermination, createAsyncWindowsAgentProcessTermination } from './terminateAgentCore.js';
 import {
   createProcessMonitorSampler,
   type ProcessMonitorSampler,
@@ -50,7 +58,11 @@ export interface ProcessMonitorIpcOptions {
   classify?: (cmdLineLower: string) => MonitoredAgentKind | null;
   isAcpHarnessCommandLine?: (cmdLineLower: string) => boolean;
   resolveAgentProcessRegistration?: (pid: number) => AgentProcessRegistration | null;
-  killProcessTree?: (pid: number, childrenByParent: Map<number, number[]>) => boolean;
+  killProcessTree?: (
+    pid: number,
+    childrenByParent: Map<number, number[]>,
+    original?: RegisteredProcessIdentity,
+  ) => boolean | PinnedWindowsKillResult;
   signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
   platform?: NodeJS.Platform;
   selfPid?: number;
@@ -72,13 +84,18 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     opts.resolveAgentProcessRegistration ?? resolveAgentProcessRegistration;
   const sampleScan = opts.scanOsProcesses ?? scanOsProcesses;
   const ownershipScanSync = opts.scanOsProcessesSync ?? scanOsProcessesSync;
-  const killTree = opts.killProcessTree ?? killProcessTree;
+  const platform = opts.platform ?? process.platform;
+  const killTree: NonNullable<ProcessMonitorIpcOptions['killProcessTree']> =
+    opts.killProcessTree ??
+    ((pid, childrenByParent, original) =>
+      platform === 'win32' && original
+        ? killPinnedWindowsProcessTree(pid, original)
+        : killProcessTree(pid, childrenByParent, original));
   const signalProcess =
     opts.signalProcess ??
     ((pid: number, signal: NodeJS.Signals) => {
       process.kill(pid, signal);
     });
-  const platform = opts.platform ?? process.platform;
   const sampleIntervalMs = opts.sampleIntervalMs ?? SAMPLE_INTERVAL_MS;
   let windowsScanSourceLogged = false;
   const sampleScanWithSource = (): Promise<OsProcessSnapshot> => {
@@ -96,6 +113,11 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       const userData = app.getPath('userData');
       registerUserDataMarkers(userData);
       registerPiUserDataMarkers(userData);
+      try {
+        registerEngineRootMarkers(engineRoot());
+      } catch {
+        registerEngineRootMarkers('');
+      }
     } catch (err) {
       log.warn('userData marker registration failed; static brand markers only', {
         error: err instanceof Error ? err.message : String(err),
@@ -208,9 +230,23 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     dropSubscriber(event.sender);
   });
 
-  const terminate = createAgentProcessTermination({
-    selfPid, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScanSync, killTree, signalProcess, platform, log,
-  });
+  const useAsyncWindowsTerminate = platform === 'win32' && !opts.scanOsProcessesSync && !opts.killProcessTree;
+  const terminate = useAsyncWindowsTerminate
+    ? createAsyncWindowsAgentProcessTermination({
+        selfPid,
+        classify,
+        isAcpHarnessCmd,
+        resolveAgentRegistration,
+        ownershipScan: sampleScan,
+        killTreeAsync: (pid, original) =>
+          original
+            ? killPinnedWindowsProcessTreeAsync(pid, original)
+            : Promise.resolve(killProcessTree(pid, new Map())),
+        log,
+      })
+    : createAgentProcessTermination({
+        selfPid, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScanSync, killTree, signalProcess, platform, log,
+      });
   ipcMain.handle(PROCESS_MONITOR_TERMINATE_CHANNEL, (event, rawRequest: unknown) => {
     assertTrustedAppRendererEvent(event);
     return terminate(rawRequest);

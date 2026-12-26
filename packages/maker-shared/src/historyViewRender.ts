@@ -1,4 +1,4 @@
-import { historyViewLeaves, historyWorkSummaries, type HistoryFileArtifact, type HistoryMessageSource, type HistoryWorkSummary, type DeferredHistoryWork } from './historyView.js';
+import { historyDetailRevision, historyViewLeaves, historyWorkSummaries, type HistoryFileArtifact, type HistoryMessageSource, type HistoryWorkSummary, type DeferredHistoryWork } from './historyView.js';
 import type { HistoryViewController, HistoryViewSnapshot } from './historyViewController.js';
 import { liveContentWithHistoryOrder } from './historyViewHandoff.js';
 
@@ -49,7 +49,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     if (current.expanded.has(preview.key)) return true;
     const cached = current.details.get(preview.key);
     return (summary.isStreaming || summary.hasRunningTools === true) && !hasAuthoritativeLines(summary)
-      && cached?.complete === true && cached.revision === preview.revision;
+      && cached?.complete === true && cached.revision === historyDetailRevision(preview);
   };
   const rows: T[] = [];
   const seen = new Set<string>();
@@ -93,7 +93,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     }
     const summary = item.summary;
     const full = snapshot.details.get(summary.key);
-    const preview = !(full?.complete && full.revision === summary.revision)
+    const preview = !(full?.complete && full.revision === historyDetailRevision(summary))
       && readsPreview(summary, snapshot);
     const range = preview ? summary.preview! : summary;
     const state = snapshot.details.get(range.key);
@@ -112,7 +112,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     }
     references.set(placeholder.clientId, summary);
     const partial = !summary.isStreaming && last < first
-      && !(state?.complete && state.revision === range.revision);
+      && !(state?.complete && state.revision === historyDetailRevision(range));
     for (const row of body) {
       rows.push(row);
       references.set(row.clientId, summary);
@@ -225,7 +225,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
           : []));
     return structure.rebuild(item, next, {
       owner: view, key: summaries.map((summary) => summary.key).join('|'), expanded,
-      revision: summaries.map((summary) => summary.revision).join('|'),
+      revision: summaries.map(historyDetailRevision).join('|'),
       timelineBoundaries: summaries,
       previewComplete: summaries.every((summary) => summary.preview?.firstMessageId === summary.firstMessageId),
       ...(lines ? { lines } : {}),

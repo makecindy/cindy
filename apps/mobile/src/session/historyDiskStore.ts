@@ -89,60 +89,6 @@ export interface HistoryDiskIO {
 }
 type Entry = { file: string; bytes: number; accessed: number };
 
-function hashCharRange(
-  text: string,
-  start: number,
-  end: number,
-  step: number,
-  state: [number, number, number, number],
-): void {
-  let [h1, h2, h3, h4] = state;
-  for (let i = start; i < end; i += step) {
-    const code = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ code, 0x01000193);
-    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b);
-    h3 = Math.imul(((h3 << 5) - h3 + code) | 0, 0x27d4eb2f);
-    h4 = Math.imul(h4 ^ ((code << 7) | (code >>> 9)), 0x165667b1);
-  }
-  state[0] = h1;
-  state[1] = h2;
-  state[2] = h3;
-  state[3] = h4;
-}
-
-function contentDigest(text: string, bytes: number): string {
-  const len = text.length;
-  const state: [number, number, number, number] = [
-    0x811c9dc5 | 0,
-    0x9e3779b1 | 0,
-    0x85ebca77 | 0,
-    0xc2b2ae3d | 0,
-  ];
-  hashCharRange(text, 0, len, 1, state);
-  return `${bytes}:${len}:${(state[0] >>> 0).toString(16)}:${(state[1] >>> 0).toString(16)}:${(state[2] >>> 0).toString(16)}:${(state[3] >>> 0).toString(16)}`;
-}
-
-function measureUtf8Bytes(text: string): number {
-  let extra = 0;
-  const len = text.length;
-  for (let i = 0; i < len; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 0x80) {
-      if (code < 0x800) {
-        extra += 1;
-      } else if ((code & 0xfc00) !== 0xdc00 || i === 0 || (text.charCodeAt(i - 1) & 0xfc00) !== 0xd800) {
-        extra += 2;
-      }
-    }
-  }
-  return len + extra;
-}
-
-export function measureAndDigestUtf8(text: string): { bytes: number; digest: string } {
-  const bytes = measureUtf8Bytes(text);
-  return { bytes, digest: contentDigest(text, bytes) };
-}
-
 export class HistoryDiskStore {
   private entries: Record<string, Entry> | null = null;
   private writtenDigests = new Map<string, Promise<string | null>>();

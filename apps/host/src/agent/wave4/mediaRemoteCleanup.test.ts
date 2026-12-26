@@ -416,7 +416,7 @@ async function fixture(t: TestContext, separate = false, production = false) {
     } };
   }
   const identity = { id: 'peer', pid: peer?.pid ?? process.pid };
-  return { scans, bridge, identity, send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
+  return { ports, scans, bridge, identity, send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
 }
 
 const cycle = ['begin', 'clear', 'finish', 'clear', 'delete'];
@@ -812,6 +812,24 @@ test('recovery copies, late send intents and unbound event streams invalidate th
   f.item.exists(false);
 });
 
+test('completed group send journals do not block media cleanup', async t => {
+  const f = await fixture(t, false, true);
+  const endpoint = path.join(path.dirname(f.queue), 'chat-send-journal', 'a'.repeat(64));
+  const journal = path.join(endpoint, 'b'.repeat(64) + '.json');
+  fs.mkdirSync(endpoint, { recursive: true });
+  fs.writeFileSync(journal, JSON.stringify({ version: 1, signature: 'c'.repeat(64), intent: { attachments: [{ url: f.item.url }] }, roomId: 'g' }));
+  const pending = await f.a.call();
+  assert.equal(pending.status, 200);
+  assert.equal(pending.body.result.cacheEvicted.deleted, 0);
+  f.item.exists(true);
+  fs.writeFileSync(journal, JSON.stringify({ version: 1, signature: 'c'.repeat(64), receipt: 'message-1' }));
+  const reply = await f.a.call();
+  assert.equal(reply.status, 200);
+  assert.equal(reply.body.result.protectionComplete, true);
+  assert.equal(reply.body.result.cacheEvicted.deleted, 1);
+  f.item.exists(false);
+});
+
 test('Desktop process disconnect during pause preserves the ledger and unblocks local caching', async t => {
   const f = await fixture(t, true);
   await f.send('mode', { mode: 'disconnect' });
@@ -1011,4 +1029,14 @@ test('the reboot witness, profile lock files and the ledger manifest stay outsid
   assert.equal(reply.body.result.cacheEvicted.deleted, 1);
   f.item.exists(false);
   for (const name of names) assert.ok(fs.existsSync(path.join(f.profile, name)), name);
+});
+
+test('remote cleanup stays complete after releasing a drained traffic pause before removal', async t => {
+  const f = await fixture(t);
+  f.ports.base.beginRemoteMediaCacheCleanup = () => remoteMediaTraffic.pause();
+  const reply = await f.a.call();
+  assert.equal(reply.status, 200);
+  assert.equal(reply.body.result.protectionComplete, true);
+  assert.equal(reply.body.result.cacheEvicted.deleted, 1);
+  f.item.exists(false);
 });

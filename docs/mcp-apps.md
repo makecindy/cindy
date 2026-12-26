@@ -96,7 +96,7 @@ CSP 域名不得超出 `network.hosts`。旧 Host 保留 v3 顶层未知 `mcpApp
 
 ### 桌面插件定位群消息
 
-在用户点击时调用 `app.openLink`。群 ID、消息 ID 和话题根 ID 均使用带连字符的 UUID。
+在交互视图中调用 `app.openLink`，沿用与 `cindy://session/`、`cindy://settings-link/` 相同的单次链接授权与回执链路。群 ID、消息 ID 和话题根 ID 均使用带连字符的 UUID。
 
 ```js
 function messageLink(groupId, messageId, threadRootId) {
@@ -115,7 +115,7 @@ replyButton.onclick = () => app.openLink({ url: messageLink(groupId, replyId, ro
 `<a data-ghost-link="${messageLink(groupId, replyId, rootId)}">查看回复</a>`。
 
 桌面端按当前账号的群访问权限打开。调用成功只表示已发起导航，不返回消息内容或访问结果。
-同账号远程查看时，执行端和查看端都需支持该链接。移动端和共享任务访客不支持此跳转。
+同账号远程查看时，查看端需在打开上下文中声明 `cindy/open-chat-message-link: true`；未声明该能力的旧桌面端或移动端打开视图时，执行端仅拒绝该次链接调用，不中断交互视图。移动端和共享任务访客不支持此跳转。
 
 ### 页面尺寸与操作确认
 
@@ -229,6 +229,9 @@ iOS 另保留显式顶层请求拦截；可信 proxy 同时检查实际 `event.o
 使用 JS mock/VM，不是原生存储、内联 slot、异步 teardown 或系统返回手势的真机证据。
 手机卡片只在消息列表项可见或被定位时打开 View，离屏释放并保留高度占位，重新进入时
 重新读取；打开期间离屏会取消加载并回收晚到的 View，不重放 App 工具调用。
+页面未声明 `initialHeight` 且没有已记录高度时，手机先显示 80 px 的加载提示，页面视口仍按 320 px 布局，
+收到实际尺寸后展开；页面就绪 1.5 秒仍未上报尺寸则展开为 320 px。重新打开同一页面时复用内存中的 HTML，
+协商与兼容规则见[协议兼容](./dev-rules/protocol-compatibility.md#交互视图页面复用)。
 
 ## 接入
 

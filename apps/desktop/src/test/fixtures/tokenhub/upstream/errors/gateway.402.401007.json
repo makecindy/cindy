@@ -1,0 +1,9 @@
+{
+  "error": {
+    "message": "No free trial quota is available for the service and postpaid billing is not enabled, so the service cannot be accessed. Please go to Console > Online Inference Service to enable postpaid billing. See: https://console.cloud.tencent.com/tokenhub/inference",
+    "message_zh": "服务无可用免费体验额度，且未开启后付费，无法正常访问。请前往控制台 > 在线推理服务开启后付费，查看链接：https://console.cloud.tencent.com/tokenhub/inference",
+    "code": "401007",
+    "type": "gateway_error",
+    "request_id": "00000000-0000-4000-8000-000000000014"
+  }
+}

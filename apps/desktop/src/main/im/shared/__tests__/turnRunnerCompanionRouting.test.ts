@@ -55,13 +55,17 @@ const mocks = vi.hoisted(() => ({
   dbSelect: vi.fn(),
   readRemotePluginEngines: vi.fn(),
   listPluginEngineViews: vi.fn(),
+  listPluginEngineViewsForAdmission: vi.fn(),
 }));
 
 vi.mock('../../../remote-agent/controller/deviceCatalog.desktop.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog.desktop.js')>()),
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 }));
-vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({ listPluginEngineViews: mocks.listPluginEngineViews }));
+vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({
+  listPluginEngineViews: mocks.listPluginEngineViews,
+  listPluginEngineViewsForAdmission: mocks.listPluginEngineViewsForAdmission,
+}));
 vi.mock('../../../logger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('../../../maker-host', () => ({ getMaker: mocks.getMaker }));
 vi.mock('../../../maker-host/createDesktopProviderService', () => ({
@@ -114,6 +118,7 @@ bindImRuntimeFixture({
   readGatewayKey: readXdGatewayApiKey,
   pendingHandoff: { peek: async () => null, consume: () => undefined },
   listPluginEngineViews: mocks.listPluginEngineViews as never,
+  listPluginEngineViewsForAdmission: mocks.listPluginEngineViewsForAdmission as never,
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 });
 
@@ -352,7 +357,7 @@ describe('turnRunner: plugin engine permission modes', () => {
   it.each([true, false])('uses the execution computer for a cold task (reachable: %s)', async (reachable) => {
     const providerId = 'acp-plugin:test:engine';
     const remoteMode = { id: 'plan', displayName: 'Plan' };
-    mocks.listPluginEngineViews.mockReturnValue([{ providerId, permissionModes: [{ id: 'ask', displayName: 'Local ask' }] }]);
+    mocks.listPluginEngineViewsForAdmission.mockResolvedValue([{ providerId, permissionModes: [{ id: 'ask', displayName: 'Local ask' }] }]);
     if (reachable) {
       mocks.readRemotePluginEngines.mockResolvedValueOnce([{ providerId, permissionModes: [remoteMode] }]);
     } else {
@@ -362,8 +367,8 @@ describe('turnRunner: plugin engine permission modes', () => {
     const modes = await runner.getPermissionModes('acp', { sessionId: 'cold', providerId, agentDeviceId: 'other-computer' });
 
     expect(modes).toEqual(reachable ? [remoteMode] : []);
-    expect(mocks.readRemotePluginEngines).toHaveBeenCalledExactlyOnceWith('other-computer');
-    expect(mocks.listPluginEngineViews).not.toHaveBeenCalled();
+    expect(mocks.readRemotePluginEngines).toHaveBeenCalledExactlyOnceWith('other-computer', true);
+    expect(mocks.listPluginEngineViewsForAdmission).not.toHaveBeenCalled();
   });
 });
 
@@ -762,6 +767,121 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(mocks.im.startStreamingText).not.toHaveBeenCalled();
   });
 
+  it('stamps imessageDirectReply only for canonical iMessage owner DMs in accepted and early persistence', async () => {
+    const id = 'mimi-main';
+    const h = makeSessionHarness(id);
+    harnesses.set(id, h);
+    const commitFinal = vi.fn(async () => undefined);
+    const imessageIm = {
+      ...mocks.im,
+      connectedOrigin: 'http://127.0.0.1:1234',
+    } as unknown as ChannelIM;
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        im: imessageIm,
+        output: { kind: 'chunked-text', im: imessageIm, commitFinal },
+        companionLane: (userId) => {
+          if (userId.startsWith('g/')) return { kind: 'group', chatId: userId, threadId: '' };
+          return userId === OWNER ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
+        },
+      },
+      fakeRepo,
+      fakeCards,
+      { companion: companion as unknown as ImCompanionRouteDeps },
+    );
+
+    await runTurn(OWNER, 'owner-task');
+    expect(mocks.persistUserMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: id,
+        source: expect.objectContaining({
+          im: 'imessage',
+          imessageDirectReply: {
+            botContextId: BOT_CONTEXT,
+            companionId: 'bot-mimi',
+            userId: OWNER,
+            origin: 'http://127.0.0.1:1234',
+          },
+        }),
+      }),
+    );
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      userMessageId: 'non-owner-canonical',
+      text: 'spoofed',
+      attachments: [],
+      requesterIsOwner: false,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(2));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.runAgentTurn({
+      botContextId: BOT_CONTEXT,
+      userId: 'g/-100123',
+      userMessageId: 'group-msg',
+      text: 'group task',
+      attachments: [],
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+    const groupSessionId = mocks.persistUserMessage.mock.calls[0]![0].sessionId as string;
+    harnesses.get(groupSessionId)!.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(3));
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      text: 'early owner task',
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: id,
+        source: expect.objectContaining({
+          im: 'imessage',
+          imessageDirectReply: {
+            botContextId: BOT_CONTEXT,
+            companionId: 'bot-mimi',
+            userId: OWNER,
+            origin: 'http://127.0.0.1:1234',
+          },
+        }),
+      }),
+    );
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: OWNER,
+      text: 'early non-owner',
+      requesterIsOwner: false,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+
+    mocks.persistUserMessage.mockClear();
+    await runner.persistInboundUserMessageEarly!({
+      botContextId: BOT_CONTEXT,
+      userId: 'g/-100123',
+      text: 'early group',
+      requesterIsOwner: true,
+    });
+    expect(mocks.persistUserMessage).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage.mock.calls[0]![0].source.imessageDirectReply).toBeUndefined();
+  });
+
   it.each([
     { userId: OWNER, warm: false },
     { userId: 'g/-100123', warm: false },
@@ -1110,8 +1230,8 @@ describe('turnRunner: connection handed to a companion bot', () => {
     { route: 'companion', owner: true, optIn: true, forced: false },
     { route: 'companion', owner: false, optIn: true, forced: true },
     { route: 'companion', owner: undefined, optIn: true, forced: true },
-    { route: 'companion', owner: true, optIn: false, forced: true },
-    { route: 'unbound', owner: true, optIn: true, forced: true },
+    { route: 'companion', owner: true, optIn: false, forced: false },
+    { route: 'unbound', owner: true, optIn: true, forced: false },
   ])('keeps the resolved-route permission boundary: %j', async ({ route, owner, optIn, forced }) => {
     if (route === 'unbound') binding = null;
     const policy: TurnPermissionPolicy = {

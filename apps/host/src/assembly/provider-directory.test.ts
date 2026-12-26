@@ -30,7 +30,7 @@ import {
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
-import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
+import { createDeviceLinkSettingsStore, getRemoteControlAccountForSession } from '../../../desktop/src/main/device-link/settings-store.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
@@ -47,7 +47,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { providerDirectoryFamily } from './provider-directory.js';
 
-import { wireProviderDirectory, type ProviderDirectoryServices } from './wiring/provider-directory.js';
+import { readHostRemoteContextWindowCatalog, wireProviderDirectory, type ProviderDirectoryServices } from './wiring/provider-directory.js';
 import { createHostServerApi } from '../server-api.js';
 import { hostOutbound } from '../outbound.mjs';
 import { parityRow, PARITY_ENDPOINT } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
@@ -314,6 +314,7 @@ async function fixture(context: TestContext, alias = false) {
   });
   const desktopSettings = createDeviceLinkSettingsStore({
     getUserDataDir: () => profile,
+    getRemoteControlAccount: getRemoteControlAccountForSession,
     ...createAvailabilityPolicy(async () => {}),
     preserveUnreadable: false,
   });
@@ -558,13 +559,35 @@ async function fixture(context: TestContext, alias = false) {
     get scrubbed() { return scrubbed; },
     set blocked(id: string) { blocked = id; },
     set realm(v: typeof region) { region = v; },
-    desktopSettings, sharePeer, host, peer, window, prefs, saved, requested, tmp,
+    desktopSettings, sharePeer, host, services, peer, window, prefs, saved, requested, tmp,
     get calls() { return calls; }, set away(v: boolean) { away = v; }, set home(v: boolean) { home = v; },
     set extra(v: boolean) { extra = v; }, set fault(v: boolean) { fault = v; }, set missing(v: boolean) { missing = v; },
     set revoked(v: boolean) { revoked = v; }, set localMember(v: string) { localMember = v; },
     hold() { holdGen++; }, detach() { hostRef.current = null; }, resume() { hostRef.current = host; },
   };
 }
+
+test('Host context window catalog reads the received share through the scoped link', async t => {
+  const { desktopSettings, host, services, sharePeer, peer } = await fixture(t);
+  sharePeer.state.reply = { ok: true, result: { providers: [{
+    id: 'anthropic', name: 'Claude', connected: true, remoteInvocationEnabled: true,
+    agents: ['claude-code'],
+    models: { 'claude-code': [{
+      id: 'shared-claude', contextWindow: 400_000, contextWindowMax: 1_000_000,
+      contextWindowVerified: true,
+    }] },
+  }] } };
+  const catalog = await readHostRemoteContextWindowCatalog(services, host, 'share:share-a');
+  assert.equal(catalog.views[0]?.models['claude-code']?.[0]?.contextWindowMax, 1_000_000);
+  assert.equal(sharePeer.invoked.length, 1);
+  assert.equal(peer.invoked.length, 0);
+
+  await assert.rejects(readHostRemoteContextWindowCatalog(services, host, 'share:missing'));
+  await desktopSettings.setDeviceControlEnabled('share:share-a', false);
+  await assert.rejects(readHostRemoteContextWindowCatalog(services, host, 'share:share-a'));
+  assert.equal(sharePeer.invoked.length, 1);
+  assert.equal(peer.invoked.length, 0);
+});
 
 test('the share host admits only anonymous provider relay link opens', async t => {
   const { raw, sharePeer } = await fixture(t);

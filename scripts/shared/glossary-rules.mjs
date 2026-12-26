@@ -26,13 +26,19 @@ export function stripNonProse(text) {
     .replace(SLASH_COMMAND_TOKEN, ' ');
 }
 
+export function normalizeApostrophes(text) {
+  return text.replace(/\u2019/g, "'");
+}
+
 export function occursIn(text, term) {
   if (!term) return false;
-  if (/^[\x20-\x7e]+$/.test(term)) {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(?<![${WORD_BOUNDARY}])${escaped}s?(?![${WORD_BOUNDARY}])`).test(text);
+  const normalizedText = normalizeApostrophes(text);
+  const normalizedTerm = normalizeApostrophes(term);
+  if (/^[\x20-\x7e]+$/.test(normalizedTerm)) {
+    const escaped = normalizedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![${WORD_BOUNDARY}])${escaped}s?(?![${WORD_BOUNDARY}])`).test(normalizedText);
   }
-  return text.includes(term);
+  return normalizedText.includes(normalizedTerm);
 }
 
 export function makeSourceTermMatcher(word) {
@@ -63,21 +69,23 @@ export function caseStandardFor(term, locale) {
 
 export function countOccurrences(text, term, { caseInsensitive = false } = {}) {
   if (!term) return 0;
-  if (/^[\x20-\x7e]+$/.test(term)) {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const normalizedText = normalizeApostrophes(text);
+  const normalizedTerm = normalizeApostrophes(term);
+  if (/^[\x20-\x7e]+$/.test(normalizedTerm)) {
+    const escaped = normalizedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(
       `(?<![${WORD_BOUNDARY}])${escaped}s?(?![${WORD_BOUNDARY}])`,
       caseInsensitive ? 'gi' : 'g',
     );
-    return [...text.matchAll(re)].length;
+    return [...normalizedText.matchAll(re)].length;
   }
   let n = 0;
   let from = 0;
   for (;;) {
-    const i = text.indexOf(term, from);
+    const i = normalizedText.indexOf(normalizedTerm, from);
     if (i < 0) return n;
     n += 1;
-    from = i + term.length;
+    from = i + normalizedTerm.length;
   }
 }
 

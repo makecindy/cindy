@@ -1,5 +1,4 @@
 import { mcpAppSandboxCommand, mcpAppSandboxPetNotice, mcpAppSandboxNotice } from '../../shared/mcpAppSandboxNotifications.js';
-import { PLUGIN_CHAT_MESSAGE_PREFIX } from '../../shared/pluginChatMessageLink.js';
 
 export const MCP_APP_RETENTION_INTERACTION_SCRIPT = `<script data-cindy-retention-interaction>
 (()=>{
@@ -26,8 +25,6 @@ const localNotice=method=>window.parent.postMessage({jsonrpc:'2.0',method},'*');
 // No request details leave the wrapper. A POST receipt is not the RPC response.
 let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling,pollBackoff,resumeVersion=0;
-const canOpenLink=url=>typeof url==='string'&&(!url.startsWith(${encode(PLUGIN_CHAT_MESSAGE_PREFIX)})||
- (!windowPaused&&navigator.userActivation?.isActive));
 let pendingVisibleContext,pendingTeardown;
 let closingRetained=false,teardownId,finalSaveId;
 const toolActivity=active=>{
@@ -147,10 +144,6 @@ window.addEventListener('message',event=>{
   }
   return;
  }
- if(message.method==='ui/open-link'&&!canOpenLink(message.params?.url)){
-  frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_LINK_NOT_AUTHORIZED'}},resourceOrigin);
-  return;
- }
  if(message.method==='ui/initialize'&&initialized){
   generation++;pendingVisibleContext=pendingTeardown=undefined;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;
@@ -202,9 +195,7 @@ async function poll(){
    }
    if(event.openLink){
     let success=false;
-    if(canOpenLink(event.openLink.url)){
-     try{await invoke({op:'open-link',linkId:event.openLink.id,url:event.openLink.url});success=true;}catch{}
-    }
+    try{await invoke({op:'open-link',linkId:event.openLink.id,url:event.openLink.url});success=true;}catch{}
     if(event.generation!==undefined&&event.generation!==generation)continue;
     await invoke({op:'link-result',linkId:event.openLink.id,success});
   }else{

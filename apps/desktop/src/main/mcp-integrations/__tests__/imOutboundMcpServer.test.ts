@@ -95,7 +95,7 @@ describe('cindy_im caller authorization policy', () => {
           channelScope: null,
           accountScopedInput: true,
         }),
-      ).toEqual({ allowed: true, scope: 'peer_only' });
+      ).toEqual({ allowed: true, scope: 'full' });
     }
 
     expect(
@@ -104,7 +104,7 @@ describe('cindy_im caller authorization policy', () => {
         channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: true },
         accountScopedInput: false,
       }),
-    ).toEqual({ allowed: true, scope: 'peer_only' });
+    ).toEqual({ allowed: true, scope: 'full' });
   });
 
   it('fails closed on non-users, guest companion turns, shared guests, unscoped non-channel turns, and X/shared/bot sessions', () => {
@@ -175,7 +175,7 @@ describe('cindy_im caller authorization policy', () => {
       }),
     ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
 
-    for (const source of ['shared', 'x', 'bot']) {
+    for (const source of ['shared', 'x']) {
       expect(
         evaluateImOutboundCallerPolicy({
           sessionRow: { source, status: 'active', botId: null },
@@ -192,6 +192,42 @@ describe('cindy_im caller authorization policy', () => {
         accountScopedInput: true,
       }),
     ).toMatchObject({ allowed: false, code: 'CALLER_UNAVAILABLE' });
+
+    const pluginHash = 'e'.repeat(64);
+    for (const deniedRow of [
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:chat:1' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:tools:1:policy:ro' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:tools:1:mask:u1:policy:auto' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'channel', botRouteKey: `im:plugin:abcdef123456:guest:${pluginHash}` },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: 1700000000000 },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null, botStatus: 'paused' },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null, botStatus: 'deleted' },
+      { source: 'future-external-source', status: 'active', botId: null },
+      { source: 'review', status: 'active', botId: null },
+      { source: 'cindy-make-merge', status: 'active', botId: null },
+    ]) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: deniedRow,
+          channelScope: null,
+          accountScopedInput: true,
+        }),
+      ).toMatchObject({ allowed: false, code: 'PERMISSION_DENIED' });
+    }
+
+    for (const allowedRow of [
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'canonical', botRouteKey: null, botArchivedAt: null },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'group', botRouteKey: 'group:g1:access:owner:2:thread:t1', botArchivedAt: null },
+      { source: 'bot', status: 'active', botId: 'bot-1', botRole: 'channel', botRouteKey: `im:plugin:abcdef123456:owner:${pluginHash}`, botArchivedAt: null },
+    ]) {
+      expect(
+        evaluateImOutboundCallerPolicy({
+          sessionRow: allowedRow,
+          channelScope: null,
+          accountScopedInput: true,
+        }),
+      ).toEqual({ allowed: true, scope: 'full' });
+    }
   });
 });
 
@@ -382,7 +418,7 @@ describe('cindy_im caller authorizer lifecycle', () => {
       channelScope: { companion: true, chatKind: 'direct', requesterIsOwner: true },
       accountScopedInput: false,
     });
-    await expect(companionTurn.authorize()).resolves.toMatchObject({ scope: 'peer_only' });
+    await expect(companionTurn.authorize()).resolves.toMatchObject({ scope: 'full' });
 
     const companionGuestTurn = createAuthorizerHarness({
       source: 'wechat',

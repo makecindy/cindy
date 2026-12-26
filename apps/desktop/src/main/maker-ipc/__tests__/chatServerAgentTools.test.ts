@@ -12,6 +12,7 @@ import { createChatGroupProjection, type ChatRequest, type Member, type Message,
 import { createChatServerAgentTools } from '../chatServerAgentTools.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
+import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 
 const SELF_ID = '10000000-0000-4000-8000-000000000001';
 const PEER_HUMAN_ID = '10000000-0000-4000-8000-000000000002';
@@ -1242,6 +1243,56 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       thread_root_id: root.id, created_new_thread: false,
       mentioned_teammate_actor_ids: [peerId], teammate_execution_status: 'unconfirmed',
       note: expect.stringContaining('无法确认'),
+    });
+  });
+
+  it('follows the group-thread reply hint as the teammate and mentions the sender actor', async () => {
+    const groupId = '20000000-0000-4000-8000-000000000092';
+    const senderActorId = '10000000-0000-4000-8000-000000000006';
+    const root = makeMessage({ id: MSG_MAIN_USER, seq: '10', authorId: PEER_HUMAN_ID });
+    delete root.replyCount;
+    const room = { ...makeRoom(groupId, 'Release'), response_mode: 'mentioned' as const };
+    const harness = createHarness({
+      extraRooms: [room],
+      extraMembers: [{ ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!, id: senderActorId, name: 'A', displayName: 'A' }],
+    });
+    harness.messagesByRoom.set(groupId, [
+      root,
+      makeMessage({ id: MSG_THREAD_REPLY_1, seq: '12', authorId: PEER_HUMAN_ID, threadRootId: root.id }),
+    ]);
+    const note = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'group-lane-a', senderSessionTitle: '群话题 A',
+      senderBotId: 'bot-a', senderBotName: 'A',
+      groupThread: { groupId, groupName: 'Release', speakerId: senderActorId, speakerName: 'A',
+        threadRootId: root.id, replyAsTeammate: true },
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(note).toContain('reply_group_thread');
+    expect(note).not.toContain('send_to_session');
+    const groupMatch = /group_id="([^"]+)"/.exec(note ?? '');
+    const targetMatch = /target_message_id="([^"]+)"/.exec(note ?? '');
+    const actorMatch = /mention_actor_ids=\["([^"]+)"\]/.exec(note ?? '');
+    expect(groupMatch?.[1]).toBe(groupId);
+    expect(targetMatch?.[1]).toBe(root.id);
+    expect(actorMatch?.[1]).toBe(senderActorId);
+    const result = await harness.callbacks.replyThread({
+      callerSessionId: 'bot-private',
+      groupId: groupMatch![1]!,
+      targetMessageId: targetMatch![1]!,
+      asTeammate: true,
+      text: '发布检查完成',
+      mentionActorIds: [actorMatch![1]!],
+    });
+    expect(harness.requests.filter(request => request.method === 'POST')).toEqual([
+      expect.objectContaining({
+        route: `/conversations/${groupId}/messages`,
+        actorId: BOT_ACTOR_ID,
+        body: expect.objectContaining({ threadRootId: root.id, mentions: [senderActorId] }),
+      }),
+    ]);
+    expect(result).toMatchObject({
+      ok: true, group_id: groupId, thread_root_id: root.id, author_actor_id: BOT_ACTOR_ID,
+      created_new_thread: false, mentioned_teammate_actor_ids: [senderActorId],
+      teammate_execution_status: 'unconfirmed', note: expect.stringContaining('无法确认'),
     });
   });
 

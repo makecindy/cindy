@@ -880,6 +880,25 @@ describe('message render shared model', () => {
       .toEqual(expected);
   });
 
+  it('marks only the tail work group as streaming when steer rows split a running turn without assistant text', () => {
+    const steer = (id: string, text: string, seconds: number) => message({
+      kind: 'user',
+      source: { ...source(id, text, seconds), role: 'user', delivery: 'steer' },
+      body: text,
+      label: 'user',
+    });
+    const items = buildMessageRenderItems([
+      message({ kind: 'user', source: source('user', 'go', 1), body: 'go', label: 'user' }),
+      message({ kind: 'tool', source: source('read', { toolName: 'Read', input: {} }, 2), body: 'Read', label: 'Read' }),
+      steer('steer-1', '补充一', 3),
+      message({ kind: 'tool', source: source('grep', { toolName: 'Grep', input: {} }, 4), body: 'Grep', label: 'Grep' }),
+      steer('steer-2', '补充二', 5),
+      message({ kind: 'tool', source: source('bash', { toolName: 'Bash', input: {} }, 6), body: 'Bash', label: 'Bash' }),
+    ], { isSessionStreaming: true });
+    const groups = items.filter((item) => item.type === 'work_group');
+    expect(groups.map((group) => group.isStreaming)).toEqual([false, false, true]);
+  });
+
   it('uses a compact system card as an idempotent activity boundary inside a running turn', () => {
     const items = buildMessageRenderItems([
       message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),

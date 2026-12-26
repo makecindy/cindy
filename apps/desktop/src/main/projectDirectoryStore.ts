@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { withCrossProcessLock } from './device-link/crossProcessLock.js';
-import { captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { captureProjectRoot, resolvePersistedProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import {
   parseProjectDirectories,
   type ProjectDirectory,
@@ -170,10 +170,29 @@ export async function forgetProjectRoot(dir: string, check: () => void): Promise
   }, { assertWritable: check });
 }
 
+export async function hasStaleProjectRoot(dir: string): Promise<boolean> {
+  const root = store.readStrict().roots[rootKey(dir)];
+  if (!root) return false;
+  return resolvePersistedProjectRoot(root).then(() => false, () => true);
+}
+
+export async function refreshProjectRoot(
+  identity: ProjectRootIdentity,
+  assertCurrent: () => void,
+): Promise<ProjectRootIdentity | null> {
+  const key = rootKey(identity.path);
+  let previous: ProjectRootIdentity | null = null;
+  await store.updateAtomic(current => {
+    previous = current.value.roots[key] ?? null;
+    return { roots: { ...current.value.roots, [key]: identity } };
+  }, { assertWritable: assertCurrent });
+  return previous;
+}
+
 export async function resolveAtResourceRoot(projects: string[], requested: string, check: () => void) {
   const key = rootKey(requested);
   const existing = readAtResourceRootIdentities(projects).find(root => rootKey(root.path) === key);
-  if (existing) return [existing];
+  if (existing) return [await resolvePersistedProjectRoot(existing).catch(() => existing)];
   const registered = new Set(projects.map(rootKey));
   const primary = projects.find(dir => rootKey(dir) === key);
   const includesPath = (entries: readonly ProjectDirectory[]) => entries.some(entry => rootKey(entry.path) === key);

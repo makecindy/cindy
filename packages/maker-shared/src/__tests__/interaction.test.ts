@@ -182,6 +182,26 @@ describe('interaction shared model', () => {
       { text: '。' },
     ]);
   });
+
+  it('keeps spaced UNC and file URL paths whole and recognizes UNC absolute references', () => {
+    const spacedUnc = String.raw`\\nas\team\My Folder\report.pdf`;
+    const chineseUnc = String.raw`\\nas\team\共享 文档\报告.pdf`;
+    expect(splitQuestionReferences(`请确认 ${spacedUnc} 与 ${chineseUnc} 是否正确`)).toEqual([
+      { text: `请确认 ${spacedUnc} 与 ${chineseUnc} 是否正确` },
+    ]);
+    const spacedFileUrl = 'file:///Users/alice/My Folder/report.pdf';
+    expect(splitQuestionReferences(`请确认 ${spacedFileUrl} 是否正确`)).toEqual([
+      { text: `请确认 ${spacedFileUrl} 是否正确` },
+    ]);
+    const uncDirectory = String.raw`\\nas\team\共享目录`;
+    expect(splitQuestionReferences(uncDirectory)).toEqual([{ text: uncDirectory, href: uncDirectory }]);
+    expect(splitQuestionReferences('`' + uncDirectory + '`')).toEqual([{ text: uncDirectory, href: uncDirectory }]);
+    const uncFile = String.raw`\\nas\share\a.txt`;
+    expect(splitQuestionReferences(`/tmp/foo ${uncFile}`)).toEqual([
+      { text: '/tmp/foo', href: '/tmp/foo' }, { text: ' ' },
+      { text: uncFile, href: uncFile },
+    ]);
+  });
   it('keeps original questions attached to late answers without including skipped questions', () => {
     expect(formatAsyncQuestionSupplement([{ question: 'Scope?\nDetails?', header: 'Scope' }, { question: 'Skipped?' }],
       { Scope: 'Mobile too', 'Skipped?': '' })).toBe('> Scope?\n> Details?\n\nMobile too');
@@ -1464,5 +1484,118 @@ describe('interaction shared model', () => {
     expect(isPluginInstallAlwaysAllowForge([{ ...PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, destination: 'session' }])).toBe(false);
     expect(isPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(false);
     expect(hasPluginInstallAlwaysAllowForge([{ type: 'pluginInstallAlwaysAllowForge', destination: 'session' }])).toBe(false);
+  });
+
+  it('includes remote device name in ghost_call permission summary and title while keeping local calls unchanged', () => {
+    const remoteAction = describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'feishu',
+      device: 'dev-work',
+      tool: 'read_messages',
+      args: { limit: 5 },
+    });
+    expect(remoteAction).toMatchObject({ kind: 'plugin', subject: 'feishu', device: 'dev-work' });
+
+    const localAction = describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'feishu',
+      device: 'local',
+      tool: 'read_messages',
+    });
+    expect(localAction.device).toBeUndefined();
+
+    expect(permissionTitle(
+      { toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'feishu', device: 'dev-work', tool: 'read_messages' } },
+      { resolveDeviceName: (id) => (id === 'dev-work' ? '公司电脑' : undefined) },
+    )).toBe('允许在「公司电脑」上使用插件「feishu」？');
+
+    expect(permissionTitle(
+      { toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'feishu', device: 'dev-unknown', tool: 'read_messages' } },
+    )).toBe('允许在「dev-unknown」上使用插件「feishu」？');
+
+    const codexRemote = describePermissionAction('cindy', {
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages', args: { limit: 5 } },
+    });
+    expect(codexRemote).toEqual({
+      kind: 'plugin',
+      subject: 'feishu',
+      device: 'dev-work',
+      preview: 'read_messages {"limit":5}',
+    });
+    expect(permissionTitle(
+      {
+        toolName: 'mcp:cindy',
+        input: {
+          serverName: 'cindy',
+          toolName: 'ghost_call',
+          toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
+        },
+      },
+      { resolveDeviceName: (id) => (id === 'dev-work' ? '公司电脑' : undefined) },
+    )).toBe('允许在「公司电脑」上使用插件「feishu」？');
+
+    expect(describePermissionAction('mcp__other__run', {
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
+    })).toMatchObject({ kind: 'mcp', subject: 'other' });
+  });
+
+  it('unwraps strict Codex Cindy call_tool envelopes for plugin and MCP permission summaries', () => {
+    const wrappedGhost = describePermissionAction('mcp:cindy', {
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: {
+        name: 'ghost_call',
+        args: { ghost_id: 'feishu', device: 'dev-work', tool: 'read_messages', args: { limit: 5 } },
+      },
+    });
+    expect(wrappedGhost).toEqual({ kind: 'plugin', subject: 'feishu', device: 'dev-work', preview: 'read_messages {"limit":5}' });
+    expect(permissionTitle({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'feishu', device: 'dev-work' } } } })).toContain('dev-work');
+
+    expect(describePermissionAction('mcp:cindy', {
+      serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_market_install', args: { slug: 'demo' } },
+    })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'ghost_market_install {"slug":"demo"}' });
+    expect(describePermissionAction('mcp:cindy:call_tool', { name: 'deliver_files', args: { path: '/tmp/a' } })).toMatchObject({ kind: 'mcp', subject: 'cindy' });
+    expect(describePermissionAction('mcp__cindy__call_tool', { name: 'media', args: {} })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'media' });
+  });
+
+  it('does not unwrap malformed Cindy call_tool envelopes', () => {
+    for (const input of [
+      { name: 'ghost_call', args: {}, extra: true },
+      { name: ' ghost_call', args: {} },
+      { name: 'call_tool', args: {} },
+      { name: 'list_tools', args: {} },
+      { name: 'ghost_start_demo', args: {} },
+      { name: 'deliver_files', args: [] },
+    ]) {
+      expect(describePermissionAction('mcp:cindy:call_tool', input)).toEqual({ kind: 'mcp', subject: 'cindy', preview: `call_tool ${JSON.stringify(input)}` });
+    }
+  });
+
+  it('unwraps strict cindy_orca call_tool envelopes and keeps malformed payloads raw', () => {
+    expect(describePermissionAction('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolName: 'call_tool',
+      toolParams: { name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } },
+    })).toEqual({ kind: 'mcp', subject: 'cindy_orca', preview: 'send_to_worker {"target_session_id":"w-1","message":"hi"}' });
+    expect(describePermissionAction('mcp__cindy_orca__call_tool', { name: 'list_workers', args: {} })).toEqual({
+      kind: 'mcp',
+      subject: 'cindy_orca',
+      preview: 'list_workers',
+    });
+    for (const input of [
+      { name: 'list_workers', args: {}, extra: true },
+      { name: ' list_workers', args: {} },
+      { name: 'call_tool', args: {} },
+      { name: 'list_tools', args: {} },
+      { name: 'create_workers', args: [] },
+    ]) {
+      expect(describePermissionAction('mcp:cindy_orca:call_tool', input)).toEqual({
+        kind: 'mcp',
+        subject: 'cindy_orca',
+        preview: `call_tool ${JSON.stringify(input)}`,
+      });
+    }
   });
 });

@@ -285,6 +285,91 @@ export interface RemoteDesktopCapabilities {
   liveScreens?: boolean;
   extendedKeys?: boolean;
   switchInputSource?: boolean;
+  sessionControl?: boolean;
+  standaloneLock?: boolean;
+}
+export type RemoteDesktopSessionKind = "desktop" | "handoff" | "screen";
+export interface RemoteDesktopActiveSession {
+  peerDeviceId: string;
+  displayIds: string[];
+  controlling: boolean;
+  privacyActive?: true;
+  kind: RemoteDesktopSessionKind;
+}
+export interface RemoteDesktopSessionsReply {
+  sessions: RemoteDesktopActiveSession[];
+}
+export interface RemoteDesktopForceStopReply {
+  stopped: number;
+  locked?: boolean;
+}
+export interface RemoteDesktopStandaloneLockReply {
+  locked: true;
+}
+export function parseRemoteDesktopSessionsReply(
+  value: unknown,
+): RemoteDesktopSessionsReply | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const rawSessions = (value as { sessions?: unknown }).sessions;
+  if (!Array.isArray(rawSessions)) return null;
+  const sessions: RemoteDesktopActiveSession[] = [];
+  for (const item of rawSessions) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    if (
+      typeof row.peerDeviceId !== "string" ||
+      !row.peerDeviceId.trim() ||
+      row.peerDeviceId.trim().length > 256
+    )
+      continue;
+    if (typeof row.controlling !== "boolean") continue;
+    const kind =
+      row.kind === "desktop" || row.kind === "handoff" || row.kind === "screen"
+        ? row.kind
+        : null;
+    if (!kind) continue;
+    const displayIds = Array.isArray(row.displayIds)
+      ? [
+          ...new Set(
+            row.displayIds.filter(
+              (id): id is string =>
+                typeof id === "string" && id.length > 0 && id.length <= 128,
+            ),
+          ),
+        ]
+      : [];
+    sessions.push({
+      peerDeviceId: row.peerDeviceId.trim(),
+      displayIds,
+      controlling: row.controlling,
+      ...(row.privacyActive === true ? { privacyActive: true as const } : {}),
+      kind,
+    });
+  }
+  return { sessions };
+}
+export function parseRemoteDesktopForceStopReply(
+  value: unknown,
+): RemoteDesktopForceStopReply | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (
+    typeof row.stopped !== "number" ||
+    !Number.isSafeInteger(row.stopped) ||
+    row.stopped < 0
+  )
+    return null;
+  return {
+    stopped: row.stopped,
+    ...(typeof row.locked === "boolean" ? { locked: row.locked } : {}),
+  };
+}
+export function parseRemoteDesktopStandaloneLockReply(
+  value: unknown,
+): RemoteDesktopStandaloneLockReply | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  return row.locked === true ? { locked: true } : null;
 }
 export type LiveScreenPlatform =
   "ios" | "ipados" | "tvos" | "visionos" | "android";
@@ -432,6 +517,9 @@ export type RemoteDesktopRequest =
   | DesktopFileRequest
   | { op: "capabilities" }
   | { op: "screens" }
+  | { op: "sessions" }
+  | { op: "forceStop"; peerDeviceId?: string; lockScreen?: boolean }
+  | { op: "lockScreen" }
   | { op: "permissions"; action: "check" | "guide" }
   | {
       op: "start";
@@ -521,7 +609,31 @@ export function parseRemoteDesktopRequest(
       throw new Error("INVALID_REQUEST");
     return v.control === true ? { control: true as const } : {};
   };
-  if (v.op === "capabilities" || v.op === "screens") return { op: v.op };
+  if (
+    v.op === "capabilities" ||
+    v.op === "screens" ||
+    v.op === "sessions" ||
+    v.op === "lockScreen"
+  )
+    return { op: v.op };
+  if (v.op === "forceStop") {
+    if (
+      v.peerDeviceId !== undefined &&
+      (typeof v.peerDeviceId !== "string" ||
+        !v.peerDeviceId.trim() ||
+        v.peerDeviceId.trim().length > 256)
+    )
+      throw new Error("INVALID_REQUEST");
+    if (v.lockScreen !== undefined && typeof v.lockScreen !== "boolean")
+      throw new Error("INVALID_REQUEST");
+    return {
+      op: "forceStop",
+      ...(typeof v.peerDeviceId === "string"
+        ? { peerDeviceId: v.peerDeviceId.trim() }
+        : {}),
+      ...(v.lockScreen === true ? { lockScreen: true } : {}),
+    };
+  }
   if (v.op === "permissions" && (v.action === "check" || v.action === "guide"))
     return { op: v.op, action: v.action };
   if (

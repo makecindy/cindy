@@ -32,6 +32,72 @@ function parsesOf(calls: readonly unknown[][], texts: ReadonlySet<unknown>): num
 }
 
 describe('normalizeRemoteMessages', () => {
+  it('keeps sequential repeated tool IDs attached to their own ordinary step', () => {
+    const use = (id: string, name: string) => message({
+      id, role: 'tool_use', toolUseId: 'call_1', content: { toolName: name, input: {} },
+    });
+    const receipt = (id: string, content: string) => message({
+      id, role: 'tool_result', toolUseId: 'call_1', content,
+    });
+    const a = use('a', 'Read'), ra = receipt('ra', 'first result'), b = use('b', 'Lookup'), rb = receipt('rb', 'second result');
+    const summarize = (rows: RemoteMessage[]) => normalizeRemoteMessages(rows, { preserveSourceOrder: true })
+      .filter(row => row.kind === 'tool').map(row => [row.key, row.secondaryBody, row.toolSettled]);
+    expect(summarize([a, ra, b])).toEqual([['a', 'first result', true], ['b', undefined, false]]);
+    expect(summarize([a, ra, b, rb])).toEqual([['a', 'first result', true], ['b', 'second result', true]]);
+    expect(summarize([a, b, rb])).toEqual([['a', undefined, false], ['b', undefined, false]]);
+    const user = message({ id: 'u2', role: 'user', content: 'next turn' });
+    expect(summarize([ra, user, b])).toEqual([['b', undefined, false]]);
+    expect(summarize([ra, user, b, rb])).toEqual([['b', 'second result', true]]);
+    const c = use('c', 'Search');
+    expect(summarize([a, b, ra, rb, user, c, receipt('rc', 'ambiguous')])).toEqual([
+      ['a', undefined, false], ['b', undefined, false], ['c', undefined, false],
+    ]);
+    const child = (row: RemoteMessage, parentUuid: string) => ({ ...row, agentMeta: { parentUuid } });
+    expect(summarize([child(a, 'A'), child(b, 'B'), child(ra, 'A'), child(rb, 'B')])).toEqual([
+      ['a', 'first result', true], ['b', 'second result', true],
+    ]);
+  });
+
+  it('retains per-step visible receipts independently from its final acknowledgment time', () => {
+    const use = (id: string) => message({ id, role: 'tool_use', toolUseId: 'x', content: { toolName: 'send_to_lead' } });
+    const receipt = (id: string, content: string) => message({
+      id, role: 'tool_result', toolUseId: 'x', content, createdAt: '2026-01-01T00:00:0' + id + '.000Z',
+    });
+    const last = receipt('3', '{"ok":true}');
+    const rows = normalizeRemoteMessages([use('a'), receipt('1', 'one'), use('b'), receipt('2', 'two'), last], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.secondaryBody, row.toolSettled])).toEqual([['one', true], ['two', true]]);
+    expect(rows[1].settledAt).toBe(last.createdAt);
+  });
+
+  it('keeps explicit result status with the receipt for each repeated tool ID', () => {
+    const use = (id: string) => message({ id, role: 'tool_use', toolUseId: 'x', content: { toolName: 'Read' } });
+    const receipt = (id: string, content: string, toolResultIsError: boolean) => message({
+      id, role: 'tool_result', toolUseId: 'x', content, agentMeta: { toolResultIsError },
+    });
+    const rows = normalizeRemoteMessages([
+      use('a'), receipt('ra', '<tool_use_error>', false),
+      use('b'), receipt('rb', 'second result', true),
+      use('c'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.secondaryBody, row.toolResultIsError])).toEqual([
+      ['<tool_use_error>', false], ['second result', true], [undefined, undefined],
+    ]);
+  });
+
+  it('preserves adjacent merged results when the secondary ID recurs in different batches', () => {
+    const call = (id: string, toolUseId: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName: 'Read' } });
+    const result = (id: string, toolUseId: string) => message({ id, role: 'tool_result', toolUseId, content: id });
+    const rows = normalizeRemoteMessages([
+      call('d', 'd'), call('a', 'x'), result('first', 'd'),
+      call('e', 'e'), call('b', 'x'), result('second', 'e'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.secondaryBody, row.toolSettled])).toEqual([
+      ['first', true], ['first', true], ['second', true], ['second', true],
+    ]);
+    expect(rows[1].settledAt).toBeUndefined();
+    expect(rows[3].settledAt).toBeUndefined();
+  });
+
   it('localizes reasoning usage in persisted output-limit messages', () => {
     const items = normalizeRemoteMessages([message({ id: 'limited', role: 'error', content: JSON.stringify({
       message: 'limit', reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens: 131064 },
@@ -911,6 +977,33 @@ describe('normalizeRemoteMessages', () => {
     }
   });
 
+  it('does not give a reused-ID step the result of a different tool next to it', () => {
+    const call = (id: string, toolUseId: string, toolName: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName } });
+    const result = (id: string, toolUseId: string) => message({ id, role: 'tool_result', toolUseId, content: id });
+    const rows = normalizeRemoteMessages([
+      call('a', 'x', 'Read'), result('image one', 'x'),
+      call('bash', 'b', 'Bash'), call('b', 'x', 'Read'), result('exit code 0', 'b'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.key, row.secondaryBody, row.toolSettled])).toEqual([
+      ['a', 'image one', true], ['bash', 'exit code 0', true], ['b', undefined, false],
+    ]);
+  });
+
+  it('does not reuse an earlier-turn image unless the caller preserves the receipt after its call', () => {
+    const url = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+    const rows = [
+      message({ id: 'user', role: 'user', content: 'draw', createdAt: '2026-01-01T00:00:01.000Z' }),
+      message({ id: 'call', role: 'tool_use', toolUseId: 'call_1',
+        content: { toolName: 'image_generate' }, createdAt: '2026-01-01T00:00:02.000Z' }),
+      message({ id: 'receipt', role: 'tool_result', toolUseId: 'call_1',
+        content: JSON.stringify({ xdt_image_url: url }), createdAt: '2026-01-01T00:00:00.000Z' }),
+    ];
+    const tool = (preserveSourceOrder: boolean) => normalizeRemoteMessages(rows, { preserveSourceOrder })
+      .find(row => row.kind === 'tool');
+    expect(tool(false)).toMatchObject({ toolSettled: false, media: [] });
+    expect(tool(true)).toMatchObject({ toolSettled: true, media: [{ url }] });
+  });
+
   it('collects assistant inline URLs once a tool result in the turn gains an image', () => {
     const inlineUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
     const keptUrl = `cindy-media://blobs/${'e'.repeat(64)}.png`;
@@ -918,6 +1011,7 @@ describe('normalizeRemoteMessages', () => {
       id: 'result-late-image',
       role: 'tool_result',
       toolUseId: 'tu-late-image',
+      createdAt: '2026-01-01T00:00:03.000Z',
       content: JSON.stringify({ ok: true, text: 'still rendering' }),
     });
     const rows = [

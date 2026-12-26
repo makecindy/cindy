@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, expect, it, vi } from 'vitest';
 import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import { InlineHtmlPreview } from '../InlineHtmlPreview';
+import { projectLiveView } from '@/lib/liveProjection';
 
 const chat = vi.hoisted(() => ({ getSnapshot: vi.fn(), subscribe: vi.fn(() => () => {}) }));
 const closeTab = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -200,4 +201,130 @@ it('handles throwing guest reload safely during deferred and direct reloads', ()
   expect(() => fireEvent(guest, new Event('did-finish-load'))).not.toThrow();
   expect(() => triggerEdit('edit-after-ready')).not.toThrow();
   expect(reload).toHaveBeenCalledTimes(2);
+});
+
+const previewBase = 'http://127.0.0.1:1234';
+
+function stubPreview(previewHtml = vi.fn().mockResolvedValue({ url: `${previewBase}/token/` })) {
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { previewHtml, cancelHtmlPreview: vi.fn().mockResolvedValue({ ok: true }) },
+    onRsbBrowserCommand: () => () => {},
+  });
+  return previewHtml;
+}
+const remoteProps = { ...tab, workdir: '/docs', relPath: 'index.html', deviceId: 'source' };
+async function mountPreview() {
+  const view = render(<InlineHtmlPreview {...remoteProps} />);
+  const guest = document.querySelector('webview')!;
+  await waitFor(() => expect(guest.getAttribute('src')).toBeTruthy());
+  return { view, guest };
+}
+function navigate(guest: Element, httpResponseCode: number | undefined,
+  url = `${previewBase}/index.html`, isMainFrame = true) {
+  act(() => {
+    fireEvent(guest, Object.assign(new Event('did-frame-navigate'), { url, httpResponseCode, isMainFrame }));
+  });
+}
+function finishLoad(guest: Element) {
+  act(() => { fireEvent(guest, new Event('did-finish-load')); });
+}
+const statusText = (view: ReturnType<typeof render>) => view.queryByRole('status')?.textContent ?? null;
+
+it.each([400, 404, 502])('keeps the failure notice for a preview %s after finish-load', async (code) => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  navigate(guest, code);
+  finishLoad(guest);
+  expect(statusText(view)).toContain('openFailed');
+});
+
+it('clears the failure notice after a later successful main-frame navigation', async () => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  expect(statusText(view)).toContain('treeLoading');
+  navigate(guest, 200);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
+  navigate(guest, 502);
+  finishLoad(guest);
+  expect(statusText(view)).toContain('openFailed');
+  navigate(guest, 200);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
+});
+
+it.each([
+  ['blank successful page', 200, `${previewBase}/index.html`, true],
+  ['failed subframe', 404, `${previewBase}/frame.html`, false],
+  ['error page from another site', 404, 'https://example.invalid/missing', true],
+  ['non-HTTP navigation', -1, 'file:///docs/index.html', true],
+  ['navigation without a status', undefined, `${previewBase}/index.html`, true],
+])('does not cover a %s', async (_name, code, url, isMainFrame) => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  finishLoad(guest);
+  navigate(guest, code, url, isMainFrame);
+  expect(statusText(view)).toBeNull();
+});
+
+it('does not carry a failure to a new address in the reused guest', async () => {
+  const previewHtml = stubPreview();
+  const { view, guest } = await mountPreview();
+  navigate(guest, 404);
+  let resolve!: (value: { url: string }) => void;
+  previewHtml.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  view.rerender(<InlineHtmlPreview {...remoteProps} relPath="other.html" />);
+  expect(document.querySelector('webview')).toBe(guest);
+  expect(statusText(view)).toContain('treeLoading');
+  navigate(guest, 502);
+  expect(statusText(view)).toContain('treeLoading');
+  await act(async () => { resolve({ url: 'http://127.0.0.1:5678/token/' }); });
+  navigate(guest, 502);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
+});
+
+it('mirrors the preview screenshot into the live projection while visible', async () => {
+  const rect = {
+    left: 10,
+    top: 20,
+    right: 410,
+    bottom: 320,
+    width: 400,
+    height: 300,
+    x: 10,
+    y: 20,
+    toJSON: () => ({}),
+  } as DOMRect;
+  const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect);
+  const bitmap = { width: 640, height: 360, close: vi.fn() };
+  const drawImage = vi.fn();
+  const capture = vi.fn(async () => ({ ok: true as const, data: new Uint8Array([137, 80, 78, 71]) }));
+  const decode = vi.fn(async () => bitmap);
+  vi.stubGlobal('createImageBitmap', decode);
+  vi.stubGlobal('electronAPI', {
+    onRsbBrowserCommand: () => () => {},
+    rsbBrowserBridge: { captureScreenshotData: capture },
+  });
+  render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
+  expect(document.querySelector('[data-pool-tab-id="files"]')?.getAttribute('data-pool-presentation')).toBe('visible');
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  Object.assign(frame.contentWindow!, { createImageBitmap: decode });
+  const contextSpy = vi
+    .spyOn(Object.getPrototypeOf(frame.contentDocument!.createElement('canvas')), 'getContext')
+    .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  const stop = projectLiveView(document, frame.contentDocument!);
+  try {
+    await vi.waitFor(() => {
+      expect(frame.contentDocument!.querySelector('[data-browser-tab-slot="files"] canvas')).not.toBeNull();
+      expect(drawImage).toHaveBeenCalled();
+    });
+    expect(capture).toHaveBeenCalledWith({ tabId: 'files' });
+  } finally {
+    stop();
+    frame.remove();
+    rectSpy.mockRestore();
+    contextSpy.mockRestore();
+  }
 });

@@ -62,9 +62,13 @@ vi.mock('@/hooks/useDevicesProviders', spyModule(['useDevicesProviders']));
 vi.mock('@/components/settings/SubscriptionPlacement', spyModule(['useSubscriptionPlacementTargets']));
 
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import { providersSettings } from '@/components/settings/ProvidersSection.settings-search';
+import { toast } from '@/lib/toast';
 import { modelGroupSourceKey } from '../../../../shared/modelGroups';
+import { PLUGIN_ENGINE_SETTINGS_PARAM, type PluginEngineView } from '../../../../shared/pluginEngines';
 import {
   LOCAL_ONLY_PROVIDERS_PAGE_FEATURES,
+  localProvidersPageSource,
   ProvidersPageSourceProvider,
   SOURCE_PROVIDERS_PAGE_FEATURES,
   type ProvidersPageFeature,
@@ -323,6 +327,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete (window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__;
+  vi.useRealTimers();
   cleanup();
   vi.clearAllMocks();
 });
@@ -455,5 +461,290 @@ describe('providers page capabilities', () => {
     ]));
     expect(reads['the local Ollama runtime']).toContain('maker.localModelStatus');
     expect(reads['a provider with account usage']).toContain('useProviderAccountUsage');
+  });
+
+  it('hides unsupported ordering, subscription reads, rail footer, share entry, and empty menus on standalone host web', async () => {
+    (window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__ = true;
+    const setProviderOrder = vi.fn(async () => {
+      throw new Error('HOST_CHANNEL_UNSUPPORTED: maker.setProviderOrder');
+    });
+    const subscriptionCommand = vi.fn(async () => {
+      throw new Error('HOST_CHANNEL_UNSUPPORTED: subscriptionAccounts.command');
+    });
+    const providerGroupCommand = vi.fn(async () => {
+      throw new Error('HOST_CHANNEL_UNSUPPORTED: providerGroup.command');
+    });
+    const source = testSource([openai, usageReader, ollama], true, [], ['opencode-go', 'openai']);
+    source.can = localProvidersPageSource.can;
+    source.api = new Proxy(source.api, {
+      get: (api, key) => {
+        if (key === 'maker') {
+          return new Proxy(api.maker, {
+            get: (maker, makerKey) =>
+              makerKey === 'setProviderOrder' ? setProviderOrder : Reflect.get(maker, makerKey),
+          });
+        }
+        if (key === 'subscriptionAccounts') {
+          return { command: subscriptionCommand, onChanged: () => () => {} };
+        }
+        if (key === 'providerGroup') {
+          return { command: providerGroupCommand, onChanged: () => () => {} };
+        }
+        return Reflect.get(api, key);
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=opencode-go']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={source}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    await Promise.resolve();
+
+    expect(localProvidersPageSource.can('order')).toBe(false);
+    expect(localProvidersPageSource.can('subscriptionAccounts')).toBe(false);
+    expect(localProvidersPageSource.can('accountGroups')).toBe(false);
+    expect(localProvidersPageSource.can('modelSettings')).toBe(true);
+    expect(localProvidersPageSource.can('modelPanel')).toBe(true);
+    expect(localProvidersPageSource.can('smartRouting')).toBe(true);
+    expect(localProvidersPageSource.can('cindyAccess')).toBe(true);
+    expect(localProvidersPageSource.can('pluginEngines')).toBe(true);
+
+    expect(setProviderOrder).not.toHaveBeenCalled();
+    expect(subscriptionCommand).not.toHaveBeenCalled();
+    expect(providerGroupCommand).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('.provider-order-handle')).toHaveLength(0);
+    expect(screen.queryByText('settings.providers.order.hint')).toBeNull();
+    expect(document.getElementById(providersSettings.addProvider.targetId)).toBeNull();
+    expect(screen.queryByTestId('provider-share-paste-button')).toBeNull();
+    expect(screen.queryByTestId('subscription-accounts')).toBeNull();
+    expect(document.querySelector('[data-provider-tasks-overflow-trigger]')).toBeNull();
+
+    const listedIds = Array.from(document.querySelectorAll('[data-listed-source]')).map((el) =>
+      el.getAttribute('data-listed-source'),
+    );
+    expect(listedIds).toEqual(['local:opencode-go', 'local:openai', `local:${MANAGED_OLLAMA_PROVIDER_ID}`]);
+
+    const opencodeRow = document.querySelector('[data-listed-source="local:opencode-go"] button');
+    expect(opencodeRow).toBeTruthy();
+    fireEvent.doubleClick(opencodeRow!);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('stops plugin-engine subscription polling and hides dead menu actions on standalone host web', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    (window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__ = true;
+    const subscriptionCommand = vi.fn(async () => {
+      throw new Error('HOST_CHANNEL_UNSUPPORTED: subscriptionAccounts.command');
+    });
+    const demoEngine: PluginEngineView = {
+      key: 'demo-engine',
+      providerId: 'acp-plugin:demo-engine',
+      ghostId: 'demo-ghost',
+      harnessId: 'demo',
+      name: 'Demo Engine',
+      availability: { state: 'available' },
+      models: [],
+      permissionModes: [],
+      defaultPermissionMode: 'default',
+      accounts: { methods: [{ id: 'oauth', label: 'Sign in', kind: 'browser' }] },
+    };
+    const demoEngines = [demoEngine];
+    const source = testSource([openai], true, []);
+    source.can = localProvidersPageSource.can;
+    source.hooks.usePluginEngines = vi.fn(() => demoEngines);
+    source.api = new Proxy(source.api, {
+      get: (api, key) =>
+        key === 'subscriptionAccounts'
+          ? { command: subscriptionCommand, onChanged: () => () => {} }
+          : Reflect.get(api, key),
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/settings?tab=providers&${PLUGIN_ENGINE_SETTINGS_PARAM}=demo-engine`]}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={source}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('plugin-engine-provider-detail');
+    vi.advanceTimersByTime(65_000);
+    await Promise.resolve();
+
+    expect(screen.getByRole('button', { name: 'settings.providers.plugin.openPlugin' })).toBeTruthy();
+    expect(screen.queryByTestId('subscription-accounts')).toBeNull();
+    expect(document.querySelector('[data-provider-tasks-overflow-trigger]')).toBeNull();
+    expect(subscriptionCommand).not.toHaveBeenCalled();
+  });
+
+  it('keeps Codex login working on standalone host web while hiding broken disconnect, system-shared app recovery, and Cindy AI key rotation', async () => {
+    (window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__ = true;
+    const triggerLogin = vi.fn(async () => 'authenticated' as const);
+    const disconnectedOpenAi = { ...openai, connected: false, removed: false } as ProviderView;
+    const source = testSource([disconnectedOpenAi], true, []);
+    source.can = localProvidersPageSource.can;
+    source.hooks.useCodexAuth = () => ({
+      state: { kind: 'unauthenticated' },
+      reconnectCredentialScope: undefined,
+      recoveryCheck: 'idle',
+      refresh: vi.fn(async () => undefined),
+      triggerLogin,
+      cancelLogin: vi.fn(async () => undefined),
+      logout: vi.fn(async () => undefined),
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=openai']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={source}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    const connectBtn = screen.getByRole('button', { name: 'settings.providers.openai.connect' });
+    fireEvent.click(connectBtn);
+    await waitFor(() => expect(triggerLogin).toHaveBeenCalledWith('local'));
+
+    cleanup();
+    const sharedSource = testSource([disconnectedOpenAi], true, []);
+    sharedSource.can = localProvidersPageSource.can;
+    sharedSource.hooks.useCodexAuth = () => ({
+      state: { kind: 'reconnect-required', reason: 'expired', credentialScope: 'system-shared' },
+      reconnectCredentialScope: 'system-shared',
+      recoveryCheck: 'idle',
+      refresh: vi.fn(async () => undefined),
+      triggerLogin,
+      cancelLogin: vi.fn(async () => undefined),
+      logout: vi.fn(async () => undefined),
+    });
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=openai']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={sharedSource}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.openApp' })).toBeNull();
+
+    cleanup();
+    const connectedSource = testSource([openai], true, []);
+    connectedSource.can = localProvidersPageSource.can;
+    connectedSource.hooks.useCodexAuth = () => ({
+      state: { kind: 'authenticated' },
+      reconnectCredentialScope: undefined,
+      recoveryCheck: 'idle',
+      refresh: vi.fn(async () => undefined),
+      triggerLogin,
+      cancelLogin: vi.fn(async () => undefined),
+      logout: vi.fn(async () => undefined),
+    });
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=openai']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={connectedSource}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    expect(screen.queryByRole('button', { name: 'settings.providers.button.disconnect' })).toBeNull();
+
+    cleanup();
+    const xdSource = testSource([xd], true, []);
+    xdSource.can = localProvidersPageSource.can;
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=xd']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={xdSource}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    const trigger = document.querySelector<HTMLButtonElement>('[data-provider-tasks-overflow-trigger]');
+    expect(trigger).toBeTruthy();
+    fireEvent.pointerDown(trigger!, { button: 0, ctrlKey: false });
+    expect(await screen.findByText('settings.providers.xd.sync.refresh')).toBeTruthy();
+    expect(screen.queryByText('settings.providers.xd.sync.rotate')).toBeNull();
+  });
+
+  it('keeps desktop behavior and remote device gating unchanged and guards reorder writes when order becomes unavailable', async () => {
+    const allFeatures: readonly ProvidersPageFeature[] = [
+      ...LOCAL_ONLY_PROVIDERS_PAGE_FEATURES,
+      ...SOURCE_PROVIDERS_PAGE_FEATURES,
+    ];
+    expect(allFeatures.every((feature) => localProvidersPageSource.can(feature))).toBe(true);
+
+    const setProviderOrder = vi.fn(async () => undefined);
+    const source = testSource([openai, usageReader, ollama], true, [], ['opencode-go', 'openai']);
+    source.can = localProvidersPageSource.can;
+    source.api = new Proxy(source.api, {
+      get: (api, key) =>
+        key === 'maker'
+          ? new Proxy(api.maker, {
+              get: (maker, makerKey) =>
+                makerKey === 'setProviderOrder' ? setProviderOrder : Reflect.get(maker, makerKey),
+            })
+          : Reflect.get(api, key),
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=opencode-go']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={source}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+
+    await waitFor(() =>
+      expect(setProviderOrder).toHaveBeenCalledWith('account-1', 1, [MANAGED_OLLAMA_PROVIDER_ID]),
+    );
+    const handles = document.querySelectorAll('.provider-order-handle');
+    expect(handles).toHaveLength(3);
+    expect(screen.getByText('settings.providers.order.hint')).toBeTruthy();
+    expect(document.getElementById(providersSettings.addProvider.targetId)).toBeTruthy();
+    expect(screen.getByTestId('provider-share-paste-button')).toBeTruthy();
+    expect(document.querySelector('[data-provider-tasks-overflow-trigger]')).toBeTruthy();
+
+    setProviderOrder.mockClear();
+    (window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__ = true;
+    fireEvent.keyDown(handles[0]!, { key: 'ArrowDown' });
+    await Promise.resolve();
+    expect(setProviderOrder).not.toHaveBeenCalled();
+
+    cleanup();
+    const remoteSource: ProvidersPageSource = {
+      ...testSource([{ ...openai, connected: false, removed: false } as ProviderView], false, []),
+      target: { kind: 'remote', deviceId: 'dev-1', deviceName: 'Remote Mac' },
+    };
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=providers&connect=openai']}>
+        <ModelSettingsSourceContext.Provider value={modelSettings([])}>
+          <ProvidersPageSourceProvider source={remoteSource}>
+            <ProvidersSection onRoutingChange={vi.fn()} />
+          </ProvidersPageSourceProvider>
+        </ModelSettingsSourceContext.Provider>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    expect(screen.queryByRole('button', { name: 'settings.providers.openai.connect' })).toBeNull();
   });
 });

@@ -37,7 +37,7 @@ interface Snapshot {
   guestAccess(controller: string): OwnedShareGuestAccessCheck;
   onChanged(listener: () => void): Unsubscribe;
   revision(): number;
-  markActive(): void;
+  markActive(durationMs?: number): void;
   applyLinkRevocation(linkId: string): void;
   applyRequestDecision(requestId: string): void;
   applyMemberChange(memberId: string, status: MemberStatus, proof?: ProviderShareMemberCommit): void;
@@ -45,13 +45,16 @@ interface Snapshot {
   stop(): void;
 }
 
+export type ShareUsageReader = Pick<ProviderShareUsageStore, 'preload' | 'query' | 'history' | 'memberTokenSnapshot'>;
+
 export interface ShareOwnerHandle {
   running(): boolean;
   refresh(reason: string): Promise<void>;
   complete(): readonly ProviderShareOwned[] | null;
   captureMemberWrite(memberId: string, providerId: string): () => void;
   captureMemberCommit(memberId: string, route?: AgentNetSharingRoute | null): (status: MemberStatus) => ProviderShareMemberCommit;
-  markActive(): void;
+  markActive(durationMs?: number): void;
+  usage(): ShareUsageReader | null;
   applyLinkRevocation(linkId: string): void;
   applyRequestDecision(requestId: string): void;
   applyMemberChange(memberId: string, status: MemberStatus, proof?: ProviderShareMemberCommit): void;
@@ -348,7 +351,20 @@ export function createShareLifecycleCore(input: ShareLifecycleSources & {
         return captureMemberWrite(memberId, providerId);
       },
       captureMemberCommit: (memberId, route) => bound()?.captureMemberCommit?.(memberId, route ?? null) ?? unbound(),
-      markActive: () => bound()?.markActive(),
+      markActive: durationMs => bound()?.markActive(durationMs),
+      usage() {
+        const store = live === rt && rt.current() ? rt.membership.usage() : null;
+        if (!store) return null;
+        const check = () => {
+          if (live !== rt || !rt.current()) throw new Error('Share usage expired');
+        };
+        return {
+          async preload() { check(); await store.preload(); check(); },
+          query(shareIds, range) { check(); return store.query(shareIds, range); },
+          history(shareIds, options) { check(); return store.history(shareIds, options); },
+          memberTokenSnapshot(...args) { check(); return store.memberTokenSnapshot(...args); },
+        };
+      },
       applyLinkRevocation: linkId => bound()?.applyLinkRevocation(linkId),
       applyRequestDecision: requestId => bound()?.applyRequestDecision(requestId),
       applyMemberChange: (memberId, status, proof) => bound()?.applyMemberChange(memberId, status, proof),

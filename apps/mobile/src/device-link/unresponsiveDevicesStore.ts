@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { DeviceLinkError, type DeviceLinkErrorCode } from '@cindy/device-link';
+import { DeviceLinkError, isAwaitingPeerAckError, type DeviceLinkErrorCode } from '@cindy/device-link';
 import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
@@ -96,10 +96,21 @@ export function createDeviceSendCohort(deviceId: string): number {
   return breaker.createCohort(deviceId);
 }
 
+const DEFAULT_SEND_TIMEOUT_MS = 30_000;
+const CLOCK_JUMP_TOLERANCE_MS = 15_000;
+const SUSPEND_OVERSHOOT_FLOOR_MS = 60_000;
+const SUSPEND_OVERSHOOT_MARGIN_MS = 30_000;
+
 let appActive = true;
 let appLifecycleEpoch = 0;
+const peerAckFailureCohorts = new WeakMap<object, number>();
 const slotLifecycle = new WeakMap<BreakerSendSlot, {
-  startedAt: number; epoch: number; active: boolean; network: ReturnType<typeof localNetworkStore.getSnapshot>;
+  startedAt: number;
+  startedMono: number;
+  epoch: number;
+  active: boolean;
+  network: ReturnType<typeof localNetworkStore.getSnapshot>;
+  timeoutMs?: number;
 }>();
 
 export function noteAppLifecycleState(state: string): void {
@@ -109,37 +120,81 @@ export function noteAppLifecycleState(state: string): void {
   appLifecycleEpoch += 1;
 }
 
+export function noteLocalLifecycleInterruption(): void {
+  appLifecycleEpoch += 1;
+}
+
+function suspendOvershootThresholdMs(timeoutMs?: number): number {
+  const effectiveTimeoutMs = timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : DEFAULT_SEND_TIMEOUT_MS;
+  return Math.max(SUSPEND_OVERSHOOT_FLOOR_MS, effectiveTimeoutMs * 2 + SUSPEND_OVERSHOOT_MARGIN_MS);
+}
+
 function spansLocalInterruption(slot: BreakerSendSlot): boolean {
   const issued = slotLifecycle.get(slot);
-  return issued !== undefined && (!issued.active || issued.epoch !== appLifecycleEpoch
-    || issued.network.status === 'unavailable' || issued.network !== localNetworkStore.getSnapshot());
+  if (issued === undefined) return false;
+  if (
+    !issued.active
+    || issued.epoch !== appLifecycleEpoch
+    || issued.network.status === 'unavailable'
+    || issued.network !== localNetworkStore.getSnapshot()
+  ) {
+    return true;
+  }
+  const wallElapsed = Date.now() - issued.startedAt;
+  const monoElapsed = Math.max(0, performance.now() - issued.startedMono);
+  if (wallElapsed < -CLOCK_JUMP_TOLERANCE_MS || Math.abs(wallElapsed - monoElapsed) >= CLOCK_JUMP_TOLERANCE_MS) {
+    return true;
+  }
+  return Math.max(wallElapsed, monoElapsed) >= suspendOvershootThresholdMs(issued.timeoutMs);
 }
 
 export function acquireDeviceSendSlot(
   deviceId: string,
   cohort?: number,
-  options?: { allowProbe?: boolean },
+  options?: { allowProbe?: boolean; timeoutMs?: number },
 ): BreakerSendSlot {
   const slot = breaker.acquire(deviceId, cohort, options);
   if (slot.decision === 'reject') throw createDeviceUnresponsiveError(deviceId);
-  slotLifecycle.set(slot, { startedAt: Date.now(), epoch: appLifecycleEpoch, active: appActive, network: localNetworkStore.getSnapshot() });
+  slotLifecycle.set(slot, {
+    startedAt: Date.now(),
+    startedMono: performance.now(),
+    epoch: appLifecycleEpoch,
+    active: appActive,
+    network: localNetworkStore.getSnapshot(),
+    timeoutMs: options?.timeoutMs,
+  });
   return slot;
+}
+
+function slotForFailure(
+  slot: BreakerSendSlot,
+  outcome: BreakerSettleOutcome,
+  error: unknown,
+): BreakerSendSlot {
+  if (outcome !== 'timeout' || !(error instanceof DeviceLinkError) || !isAwaitingPeerAckError(error)) return slot;
+  const failure = error.sharedFailure ?? error;
+  const cohort = peerAckFailureCohorts.get(failure) ?? slot.cohort;
+  peerAckFailureCohorts.set(failure, cohort);
+  return { ...slot, cohort };
 }
 
 export function settleDeviceSend(
   deviceId: string,
   slot: BreakerSendSlot,
   outcome: BreakerSettleOutcome,
+  error?: unknown,
 ): void {
   const effective = outcome === 'timeout'
     && (revokedDevicesStore.has(deviceId) || spansLocalInterruption(slot))
     ? 'inconclusive'
     : outcome;
-  breaker.settle(deviceId, slot, effective);
+  breaker.settle(deviceId, slotForFailure(slot, effective, error), effective);
   if (effective === 'timeout') {
     const issued = slotLifecycle.get(slot);
     if (issued) {
-      const durationMs = Math.max(0, Date.now() - issued.startedAt);
+      const durationMs = Math.round(Math.max(0, performance.now() - issued.startedMono));
       if (durationMs >= 10_000 || unresponsiveDevicesStore.has(deviceId)) {
         recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs });
       }
@@ -152,7 +207,10 @@ export function clearDeviceResponsivenessTrackingFor(deviceId: string): void {
 }
 
 export function classifyDeviceSendFailure(error: unknown): BreakerSettleOutcome {
-  return error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT'
+  return error instanceof DeviceLinkError && (
+    (error.code === 'INVOKE_TIMEOUT' && !error.expiredBeforeDelivery)
+    || isAwaitingPeerAckError(error)
+  )
     ? 'timeout'
     : 'inconclusive';
 }

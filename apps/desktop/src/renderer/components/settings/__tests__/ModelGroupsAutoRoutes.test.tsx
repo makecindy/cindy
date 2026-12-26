@@ -186,6 +186,72 @@ it.each([false, true])('uses the local pool for this computer in a remote group 
   }
 });
 
+it.each(['remote invocation off', 'disconnected provider', 'alias provider'])('leaves a remote group member out of the group usage when it is not usable (%s)', async scenario => {
+  const providers = h.providers;
+  const previous = window.electronAPI;
+  const hostId = 'usage-host';
+  const peerId = 'usage-peer';
+  const openai = { ...providers[0], id: 'openai', auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true };
+  const peer = {
+    ...openai,
+    connected: scenario !== 'disconnected provider',
+    remoteInvocationEnabled: scenario !== 'remote invocation off',
+    subscriptionPoolAlias: scenario === 'alias provider',
+  };
+  const group = { strategy: 'expiring', autoSwitch: true, members: [
+    { kind: 'local' },
+    { kind: 'device', agentDeviceId: peerId, providerId: 'openai' },
+  ] };
+  const now = Date.now();
+  const account = (accountKey: string, usedPercent: number) => ({
+    id: 'default', accountKey, directory: '/fixture/subscription', status: 'ready',
+    identity: 'demo@example.com', plan: 'Plus', paused: false, limit: 4, weight: 1, running: 0,
+    usage: { codex: {
+      buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: now,
+        primary: { usedPercent, windowMinutes: 300, resetsAt: Math.floor(now / 1000) + 3600 },
+        secondary: { usedPercent, windowMinutes: 10_080, resetsAt: Math.floor(now / 1000) + 3 * 86_400 } } },
+      credits: null,
+    } },
+  });
+  const pool = (accountKey: string, usedPercent: number) => ({
+    providerId: 'openai', kind: 'openai', configured: true, strategy: 'expiring',
+    accounts: [account(accountKey, usedPercent)],
+  });
+  const invoke = vi.fn(async (deviceId: string) => deviceId === hostId ? pool('openai:host', 90) : pool('openai:peer', 0));
+  const source = { providerId: 'openai', agentDeviceId: hostId };
+  try {
+    h.providers = [openai];
+    h.routeDevices = [{ deviceId: hostId, name: 'Host' }, { deviceId: peerId, name: 'Peer' }];
+    h.remoteCatalogs = new Map([
+      [hostId, { providers: [{ ...openai, group }] }],
+      [peerId, { providers: [peer] }],
+    ]);
+    setCurrentAuthDeviceId('usage-self');
+    Object.assign(window, { electronAPI: {
+      subscriptionAccounts: { command: vi.fn(), onChanged: () => () => {} },
+      deviceLink: { invoke },
+    } });
+    const { result } = renderHook(() => useSourceOptions([], [source]));
+    const option = () => result.current.options.find(item => item.agentDeviceId === hostId);
+    await waitFor(() => expect(invoke.mock.calls.length).toBeGreaterThan(0));
+    const startedReads = invoke.mock.calls.length;
+    await waitFor(() => expect(option()?.remoteGroupAccounts).toHaveLength(startedReads));
+    expect(option()?.remoteGroupAccounts?.map(item => item.accountKey)).toEqual(['openai:host']);
+    const rendered = render(<SourceRouteDetail route={{ id: 'auto:usage', name: 'Group', strategy: 'order', auto: true, sources: [source] }}
+      config={{ routes: [] }} options={result.current.options} save={async () => true} onBack={() => undefined} />);
+    const row = rendered.container.querySelector('[data-source-route-member]')!;
+    expect(row.querySelector('[data-source-quota-percent]')?.textContent).toBe('10%');
+  } finally {
+    cleanup();
+    Object.assign(window, { electronAPI: previous });
+    h.providers = providers;
+    h.routeDevices = [];
+    h.remoteCatalogs = new Map();
+    setCurrentAuthDeviceId(null);
+    resetSharedQuotaReadsForTest();
+  }
+});
+
 it.each([
   { scenario: '3 effective accounts', expected: 3 },
   { scenario: 'duplicate account keys', expected: 2 },
@@ -1379,6 +1445,60 @@ it('lets users rename an automatic smart provider inline and restore its default
   expect(changes).toHaveLength(2);
   expect(changes[1]!.autoName).toEqual({});
   expect(normalizeModelGroupsConfig(changes[1]!).autoName).toBeUndefined();
+});
+
+it('lets users set and clear the default reasoning effort of an automatic provider route', async () => {
+  const changes: ModelGroupsConfig[] = [];
+  let current: ModelGroupsConfig = {
+    routes: [],
+    sourceRoutes: [{
+      id: 'auto:openai',
+      name: 'OpenAI',
+      strategy: 'expiring',
+      auto: true,
+      sources: [{ providerId: 'openai' }, { providerId: 'openai-2' }],
+    }],
+  };
+  const save = async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+    current = change(current);
+    changes.push(current);
+    return true;
+  };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey({ providerId: 'openai' }), providerId: 'openai', label: 'OpenAI', usable: true },
+    { key: modelGroupSourceKey({ providerId: 'openai-2' }), providerId: 'openai-2', label: 'OpenAI 2', usable: true },
+  ];
+  const view = render(
+    <SourceRouteDetail route={current.sourceRoutes![0]!} config={current} options={options} save={save} onBack={() => undefined} />,
+  );
+  const effortSelect = view.getByRole('combobox', { name: 'modelGroups.settings.effort' });
+  expect(effortSelect.textContent).toContain('modelGroups.settings.autoEffortFollow');
+  fireEvent.click(effortSelect);
+  const optionsShown = await screen.findAllByRole('option');
+  expect(optionsShown.map((option) => option.textContent)).toEqual([
+    'modelGroups.settings.autoEffortFollow',
+    'effortLevels.low',
+    'effortLevels.medium',
+    'effortLevels.high',
+    'effortLevels.xhigh',
+    'effortLevels.max',
+  ]);
+  fireEvent.click(optionsShown.find((option) => option.textContent === 'effortLevels.max')!);
+  await waitFor(() => expect(changes).toHaveLength(1));
+  expect(changes[0]!.autoEffort).toEqual({ 'auto:openai': 'max' });
+  expect(changes[0]!.sourceRoutes?.[0]?.effort).toBeUndefined();
+
+  const savedRoute: ModelGroupSourceRoute = { ...current.sourceRoutes![0]!, effort: 'max' };
+  view.rerender(
+    <SourceRouteDetail route={savedRoute} config={{ ...current, sourceRoutes: [savedRoute] }} options={options} save={save} onBack={() => undefined} />,
+  );
+  const savedSelect = view.getByRole('combobox', { name: 'modelGroups.settings.effort' });
+  expect(savedSelect.textContent).toContain('effortLevels.max');
+  fireEvent.click(savedSelect);
+  fireEvent.click(await screen.findByRole('option', { name: 'modelGroups.settings.autoEffortFollow' }));
+  await waitFor(() => expect(changes).toHaveLength(2));
+  expect(changes[1]!.autoEffort).toEqual({});
+  expect(normalizeModelGroupsConfig(changes[1]!).autoEffort).toBeUndefined();
 });
 
 it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider members on disk after a settings %s', async (edit) => {

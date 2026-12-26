@@ -344,6 +344,16 @@ describe('sanitizeGhostCardHtml · 交互卡按钮(v2,data-ghost-action)', () =>
     expect(out).not.toContain('class=');
   });
 
+  it('data-ghost-restore-workspace 只在有合法动作的 button 上保留,值一律清空', () => {
+    expect(ok('<button data-ghost-action="play" data-ghost-restore-workspace="x">玩</button>'))
+      .toBe('<button data-ghost-action="play" data-ghost-restore-workspace="" type="button">玩</button>');
+    for (const html of [
+      '<div data-ghost-action="play" data-ghost-restore-workspace="">玩</div>',
+      '<button data-ghost-restore-workspace="">玩</button>',
+      '<button data-ghost-action="bad id" data-ghost-restore-workspace="">玩</button>',
+    ]) expect(ok(html), html).not.toContain('data-ghost-restore-workspace');
+  });
+
   it('普通 data-* 属性仍被剥(只放行 data-ghost-action)', () => {
     const out = ok('<div data-foo="bar" data-ghost-action="ok">x</div>');
     expect(out).toContain('data-ghost-action="ok"');
@@ -641,4 +651,86 @@ it('retains the legacy action and validates the optional native task entry', () 
     expect(ok(`<button data-ghost-action="open" data-ghost-session-link="${url}">Open</button>`))
       .toBe('<button data-ghost-action="open" type="button">Open</button>');
   }
+});
+
+describe('sanitizeGhostCardHtml · raw-text and <style> closing boundary hardening', () => {
+  it('blocks nested and comment/control-char reconstructed </style> breakouts', () => {
+    const payloads = [
+      '<style></st</styleyle><img src=x onerror=alert(1)></style><p>safe</p>',
+      '<style></st/*x*/yle><img src=x onerror=alert(1)></style><p>safe</p>',
+      '<style></st\x00yle><img src=x onerror=alert(1)></style><p>safe</p>',
+      '<style>a{color:red}<!--</style><img src=x onerror=alert(1)><p>safe</p>',
+      '<style>a{content:"<img src=x onerror=1>"}</style><p>safe</p>',
+    ];
+    for (const payload of payloads) {
+      const out = ok(payload);
+      expect(out, payload).toBe('<p>safe</p>');
+      expect(out, payload).not.toMatch(/onerror|<img|<style/i);
+    }
+  });
+
+  it('closes <style> on HTML5 raw-text end tags with slash, attributes, or whitespace', () => {
+    const payloads = [
+      '<style>.a{color:red}</style/x><img src=x onerror=alert(1)><p>ok</p>',
+      '<style>.a{color:red}</style foo="bar"><img src=x onerror=alert(1)><p>ok</p>',
+      '<style>.a{color:red}</STYLE\t\n\f><script>alert(1)</script><p>ok</p>',
+      '<style>.a{color:red}</style x=">"><img src=x onerror=alert(1)><p>ok</p>',
+      '<style>.a{content:"</style><img src=x onerror=1>"}</style><p>ok</p>',
+    ];
+    for (const payload of payloads) {
+      const out = ok(payload);
+      expect(out, payload).toContain('<style>');
+      expect(out, payload).toContain('<p>ok</p>');
+      expect(out, payload).not.toMatch(/onerror|<img|<script/i);
+    }
+  });
+
+  it('prevents <style> breakouts in animatedHtml and blocks @keyframes token fusion', () => {
+    const animatedBreakout = sanitizeGhostCardHtml(
+      '<style>@keyframes bob{from{opacity:0}to{opacity:1}} </st</styleyle><img src=x onerror=1></style>' +
+        '<div style="animation:bob 1s">x</div>',
+    );
+    expect(animatedBreakout.ok).toBe(true);
+    if (animatedBreakout.ok) {
+      expect(animatedBreakout.html).not.toMatch(/onerror|<img|<style/i);
+      expect(animatedBreakout.animatedHtml).toBeUndefined();
+    }
+
+    const slashBreakout = sanitizeGhostCardHtml(
+      '<style>@keyframes bob{from{opacity:0}to{opacity:1}}</style/x><img src=x onerror=1>' +
+        '<div style="animation:bob 1s">x</div>',
+    );
+    expect(slashBreakout.ok).toBe(true);
+    if (slashBreakout.ok) {
+      expect(slashBreakout.html).not.toMatch(/onerror|<img/i);
+      expect(slashBreakout.animatedHtml ?? '').not.toMatch(/onerror|<img/i);
+    }
+
+    const fusedImport = ok(
+      '<style>@imp@keyframes x{from{opacity:0}}ort "https://evil.example/a.css";</style><p>ok</p>',
+    );
+    expect(fusedImport).not.toMatch(/@import/i);
+  });
+
+  it('drops content of non-self-closing raw-text/script tags even when written with trailing slash', () => {
+    expect(ok('<script/>alert(1)</script><p>ok</p>')).toBe('<p>ok</p>');
+    expect(ok('<textarea/>secret</textarea><p>ok</p>')).toBe('<p>ok</p>');
+    expect(ok('<iframe src="https://evil.example"/>fallback</iframe><p>ok</p>')).toBe('<p>ok</p>');
+    expect(ok('<svg/><p>ok</p>')).toBe('<p>ok</p>');
+  });
+
+  it('allows valid plugin chat-message links on anchors and drops malformed chat-message links', () => {
+    const [groupId, messageId, threadRootId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678905${n}`);
+    const timeline = `cindy://chat-message/${groupId}/${messageId}`;
+    const reply = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}`;
+    expect(ok(`<a href="${timeline}">定位消息</a>`)).toBe(`<a data-ghost-link="${timeline}">定位消息</a>`);
+    expect(ok(`<a href="${reply}">查看回复</a>`)).toBe(`<a data-ghost-link="${reply}">查看回复</a>`);
+    for (const bad of [
+      `cindy://chat-message/${groupId}/${messageId}?device=desk`,
+      `cindy://chat-message/${groupId}/${messageId}#frag`,
+      `cindy://chat-message/bad/${messageId}`,
+    ]) {
+      expect(ok(`<a href="${bad}">无效</a>`), bad).toBe('<a>无效</a>');
+    }
+  });
 });

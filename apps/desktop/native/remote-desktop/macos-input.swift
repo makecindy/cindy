@@ -299,6 +299,10 @@ func confineHit(_ c: HandoffConfine, _ point: CGPoint,
   let cocoaPoint = CGPoint(x: point.x, y: primaryHeight - point.y)
   return hitTest(cocoaPoint) == Int(c.window)
 }
+func confinePoint(_ frame: CGRect, _ x: Double, _ y: Double) -> CGPoint {
+  CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
+          y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
+}
 func confineFocusedPid() -> Int32? {
   let system = AXUIElementCreateSystemWide()
   AXUIElementSetMessagingTimeout(system, 0.3)
@@ -327,8 +331,7 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
       return up ? event.merging(["x": Double(location.x), "y": Double(location.y)]) { $1 } : nil
     }
     guard let x = event["x"] as? Double, let y = event["y"] as? Double, x.isFinite, y.isFinite else { return nil }
-    let point = CGPoint(x: frame.minX + min(max(x, 0), 1) * (frame.width - 1),
-                        y: frame.minY + min(max(y, 0), 1) * (frame.height - 1))
+    let point = confinePoint(frame, x, y)
     let result = event.merging(["x": Double(point.x), "y": Double(point.y)]) { $1 }
     if up || (event["kind"] as? String == "move" && !buttons.isEmpty) { return result }
     return confineHit(c, point) ? result : nil
@@ -1415,8 +1418,9 @@ func desktopEditableHit(
   }
   return false
 }
-func desktopEditableAt(_ x: Float, _ y: Float) -> Bool {
-  guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else { return false }
+func desktopEditableAt(_ x: Float, _ y: Float, in target: HandoffConfine? = nil) -> Bool {
+  guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0,
+    target == nil || target?.pid == pid else { return false }
   let app = AXUIElementCreateApplication(pid)
   AXUIElementSetMessagingTimeout(app, 0.15)
   guard handoffString(app, kAXRoleAttribute) == kAXApplicationRole else { return false }
@@ -1432,6 +1436,16 @@ func desktopEditableAt(_ x: Float, _ y: Float) -> Bool {
     if let result = desktopEditableHit(hit, in: app) { return result }
   }
   return false
+}
+func confinedEditableAt(_ target: HandoffConfine, _ x: Double, _ y: Double,
+                        frame: (HandoffConfine) -> CGRect? = confineFrame,
+                        owns: (HandoffConfine, CGPoint) -> Bool = { confineHit($0, $1) },
+                        editable: (HandoffConfine, CGPoint) -> Bool = {
+                          desktopEditableAt(Float($1.x), Float($1.y), in: $0)
+                        }) -> Bool {
+  guard x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y), let bounds = frame(target) else { return false }
+  let point = confinePoint(bounds, x, y)
+  return owns(target, point) && editable(target, point) && owns(target, point)
 }
 func handoffPid(_ request: [String: Any]) -> Int32? {
   request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) })
@@ -1584,6 +1598,75 @@ func appControlAllowed(_ bundleId: String?) -> Bool? {
     key as String: (bundleId ?? allApps as String)] as CFDictionary
   return AXIsProcessTrustedWithOptions(options)
 }
+let macViewerKeyCodeNames: [CGKeyCode: String] = Dictionary(uniqueKeysWithValues: keyCodes.map { ($0.value, $0.key) })
+
+enum ViewerShortcutDecision: Equatable {
+  case pass
+  case escape
+  case forward(code: String, down: Bool)
+}
+
+struct ViewerShortcutGate {
+  var active = true
+  var intercepted = Set<CGKeyCode>()
+
+  static func isSystemShortcut(keyCode: CGKeyCode, flags: CGEventFlags) -> Bool {
+    let cmd = flags.contains(.maskCommand)
+    let ctrl = flags.contains(.maskControl)
+    let alt = flags.contains(.maskAlternate)
+    if cmd && [48, 49, 50, 4, 46, 12].contains(keyCode) { return true }
+    if cmd && alt && keyCode == 53 { return true }
+    if ctrl && [49, 123, 124, 125, 126].contains(keyCode) { return true }
+    if keyCode == 103 && !cmd && !ctrl && !alt { return true }
+    return false
+  }
+
+  mutating func handle(
+    keyCode: CGKeyCode,
+    down: Bool,
+    flags: CGEventFlags,
+    frontmostMatchesCaller: Bool
+  ) -> ViewerShortcutDecision {
+    if !active { return .pass }
+    if !down && intercepted.remove(keyCode) != nil {
+      guard let name = macViewerKeyCodeNames[keyCode] else { return .pass }
+      return .forward(code: name, down: false)
+    }
+    guard frontmostMatchesCaller else { return .pass }
+    if down && keyCode == 53 && flags.contains(.maskControl) && flags.contains(.maskAlternate) {
+      active = false
+      intercepted.removeAll()
+      return .escape
+    }
+    if down && Self.isSystemShortcut(keyCode: keyCode, flags: flags) {
+      guard let name = macViewerKeyCodeNames[keyCode] else { return .pass }
+      intercepted.insert(keyCode)
+      return .forward(code: name, down: true)
+    }
+    return .pass
+  }
+}
+
+func viewerShortcutLine(
+  code: String,
+  down: Bool,
+  flags: CGEventFlags,
+  isRepeat: Bool
+) -> String? {
+  let payload: [String: Any] = [
+    "type": "key",
+    "code": code,
+    "down": down,
+    "ctrl": flags.contains(.maskControl),
+    "alt": flags.contains(.maskAlternate),
+    "shift": flags.contains(.maskShift),
+    "meta": flags.contains(.maskCommand),
+    "repeat": isRepeat,
+  ]
+  guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+  return String(data: data, encoding: .utf8)
+}
+
 func controlsAllApps() -> Bool? { appControlAllowed(nil) }
 
 #if !DESKTOP_INPUT_TEST
@@ -1823,6 +1906,14 @@ if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--editable-a
     x.isFinite, y.isFinite else { exit(2) }
   print(desktopEditableAt(x, y) ? "editable" : "other"); exit(0)
 }
+if CommandLine.arguments.count == 6 && CommandLine.arguments[1] == "--editable-in-window" {
+  guard let session = ownedConsoleSession(), !(session["CGSSessionScreenIsLocked"] as? Bool ?? false),
+    let window = UInt32(CommandLine.arguments[2]), window > 0,
+    let pid = Int32(CommandLine.arguments[3]), pid > 0,
+    let x = Double(CommandLine.arguments[4]), let y = Double(CommandLine.arguments[5]) else { exit(2) }
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  print(confinedEditableAt(HandoffConfine(window: window, pid: pid), x, y) ? "editable" : "other"); exit(0)
+}
 if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   var bytes: [UInt8] = []
   while bytes.count <= 65536 {
@@ -1848,6 +1939,86 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   case "exposePage": handoffRespond(handoffExposePage(request))
   default: handoffRespond(["error": "invalid"])
   }
+}
+if CommandLine.arguments == [CommandLine.arguments[0], "--viewer-shortcuts"] {
+  guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
+  final class ViewerShortcutContext {
+    var tap: CFMachPort?
+    var gate = ViewerShortcutGate()
+    let callerPid: pid_t = getppid()
+    let selfPid: pid_t = getpid()
+  }
+  var heartbeat = ProcessInfo.processInfo.systemUptime
+  let context = ViewerShortcutContext()
+  let mask = (CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue))
+    | (CGEventMask(1) << CGEventMask(CGEventType.keyUp.rawValue))
+  guard let tap = CGEvent.tapCreate(
+    tap: .cgSessionEventTap,
+    place: .headInsertEventTap,
+    options: .defaultTap,
+    eventsOfInterest: mask,
+    callback: { _, type, event, info in
+      let ctx = Unmanaged<ViewerShortcutContext>.fromOpaque(info!).takeUnretainedValue()
+      if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let tap = ctx.tap {
+          CGEvent.tapEnable(tap: tap, enable: true)
+          if CGEvent.tapIsEnabled(tap: tap) { return Unmanaged.passUnretained(event) }
+        }
+        print("error"); fflush(stdout); exit(2)
+      }
+      guard type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
+      let sourcePid = pid_t(event.getIntegerValueField(.eventSourceUnixProcessID))
+      if sourcePid == ctx.selfPid { return Unmanaged.passUnretained(event) }
+      let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+      let down = type == .keyDown
+      let isRepeat = down && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+      let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == ctx.callerPid
+      switch ctx.gate.handle(
+        keyCode: keyCode,
+        down: down,
+        flags: event.flags,
+        frontmostMatchesCaller: frontmost
+      ) {
+      case .pass:
+        return Unmanaged.passUnretained(event)
+      case .escape:
+        if let tap = ctx.tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        print("{\"type\":\"escape\"}"); fflush(stdout)
+        DispatchQueue.main.async { exit(0) }
+        return nil
+      case .forward(let code, let isDown):
+        if let line = viewerShortcutLine(code: code, down: isDown, flags: event.flags, isRepeat: isRepeat) {
+          print(line); fflush(stdout)
+        }
+        return nil
+      }
+    },
+    userInfo: Unmanaged.passUnretained(context).toOpaque()
+  ), let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
+    print("error"); fflush(stdout); exit(2)
+  }
+  context.tap = tap
+  CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
+  CGEvent.tapEnable(tap: tap, enable: true)
+  print("ready"); fflush(stdout)
+  DispatchQueue.global().async {
+    while let command = readLine() {
+      guard command == "ping" else { exit(2) }
+      DispatchQueue.main.async {
+        heartbeat = ProcessInfo.processInfo.systemUptime
+      }
+    }
+    exit(0)
+  }
+  let timer = DispatchSource.makeTimerSource(queue: .main)
+  timer.schedule(deadline: .now() + 1, repeating: 1)
+  timer.setEventHandler {
+    if ProcessInfo.processInfo.systemUptime - heartbeat > 4 || inputCaller.code() == nil
+      || !AXIsProcessTrusted() { exit(2) }
+  }
+  timer.resume()
+  CFRunLoopRun()
+  exit(0)
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--privacy-input"] {
   var heartbeat = ProcessInfo.processInfo.systemUptime

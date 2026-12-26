@@ -302,6 +302,7 @@ export async function readCachedSessionList(isActive?: () => boolean): Promise<C
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingCollect: (() => readonly CachedDeviceSessionsSnapshot[]) | null = null;
+let lastPersistedSessionListKey: string | null = null;
 
 export function scheduleSessionListPersist(
   collect: () => readonly CachedDeviceSessionsSnapshot[],
@@ -332,23 +333,34 @@ function writeSessionListNow(
 ): void {
   const api = bridge();
   if (!api) return;
+  const payload = devices.map((device) => ({
+    deviceId: device.deviceId,
+    deviceName: device.deviceName,
+    projectAliases: device.projectAliases,
+    sessions: device.sessions as unknown as Record<string, unknown>[],
+  }));
+  let key: string | null = null;
+  try {
+    key = `${expectedOwnerToken ?? ''}\0${expectedAccountCounter ?? ''}\0${JSON.stringify(payload)}`;
+  } catch {
+    key = null;
+  }
+  if (key !== null && key === lastPersistedSessionListKey) return;
+  lastPersistedSessionListKey = key;
   void api
-    .putSessionList(
-      devices.map((device) => ({
-        deviceId: device.deviceId,
-        deviceName: device.deviceName,
-        projectAliases: device.projectAliases,
-        sessions: device.sessions as unknown as Record<string, unknown>[],
-      })),
-      expectedOwnerToken,
-      expectedAccountCounter,
-    )
-    .catch((err: unknown) => log.debug('persist session list failed', err));
+    .putSessionList(payload, expectedOwnerToken, expectedAccountCounter)
+    .catch((err: unknown) => {
+      if (key !== null && lastPersistedSessionListKey === key) {
+        lastPersistedSessionListKey = null;
+      }
+      log.debug('persist session list failed', err);
+    });
 }
 
 export function clearCachedDevice(deviceId: string): void {
   const api = bridge();
   if (!api || !deviceId) return;
+  lastPersistedSessionListKey = null;
   void api.clear(deviceId).catch((err: unknown) => log.debug('clear device cache failed', err));
 }
 
@@ -364,6 +376,7 @@ export function clearMirrorCacheAccountState(): void {
   knownAccountCounter.clear();
   knownSessionListOwnerToken = undefined;
   knownSessionListAccountCounter = undefined;
+  lastPersistedSessionListKey = null;
   pendingProtectedRead.clear();
   pendingMessageClears.clear();
 }

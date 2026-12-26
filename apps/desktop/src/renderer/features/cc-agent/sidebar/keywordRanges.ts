@@ -1,12 +1,14 @@
-import { parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+import {
+  foldConversationSearchCase,
+  parseConversationSearchQuery,
+} from '@cindy/maker-shared/conversation-search';
+
+import { extractCompoundSearchTokens } from '../../../../shared/conversationSearch';
 
 export interface KeywordRange {
   start: number;
   end: number;
 }
-
-const KEYWORD_TOKEN_RUN_RE = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_]*/gu;
-const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
 
 function origEndLen(text: string, pos: number): number {
   const ch = text.codePointAt(pos) ?? 0;
@@ -17,13 +19,13 @@ function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16:
   const foldOffsetToOrig16: number[] = [];
   let orig16 = 0;
   for (const ch of text) {
-    const foldedLen = ch.toLowerCase().length;
+    const foldedLen = foldConversationSearchCase(ch).length;
     for (let k = 0; k < foldedLen; k += 1) {
       foldOffsetToOrig16.push(orig16);
     }
     orig16 += ch.length;
   }
-  return { lowerText: text.toLowerCase(), foldOffsetToOrig16 };
+  return { lowerText: foldConversationSearchCase(text), foldOffsetToOrig16 };
 }
 
 function rangesOverlap(a: KeywordRange, b: KeywordRange): boolean {
@@ -36,9 +38,7 @@ function extractHighlightTokens(query: string): string[] {
     return [...new Set(parsed.terms.map((term) => term.text).filter((text) => text.length > 0))]
       .sort((a, b) => b.length - a.length);
   }
-  const baseTokens = [...new Set(query.match(KEYWORD_TOKEN_RUN_RE) ?? [])]
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0 && HAS_LETTER_OR_NUMBER_RE.test(token));
+  const baseTokens = extractCompoundSearchTokens(query);
   if (baseTokens.length === 0) return [];
   const trimmed = query.trim();
   const tokens = trimmed && !baseTokens.includes(trimmed)
@@ -54,7 +54,7 @@ export function keywordRanges(text: string, query: string, maxMergedRanges?: num
   const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: KeywordRange[] = [];
   for (const token of tokens) {
-    const lowerToken = token.toLowerCase();
+    const lowerToken = foldConversationSearchCase(token);
     if (!lowerToken) continue;
     let index = lowerText.indexOf(lowerToken);
     while (index >= 0) {

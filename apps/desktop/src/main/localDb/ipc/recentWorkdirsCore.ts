@@ -6,6 +6,8 @@ import { tx as runMemberTransaction } from '../worker/opHandlers/tx.js';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
+import { getDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import type { WorkdirReadStage } from '../../device-link/remoteInvokeTiming.js';
 import type { DbClient } from '../client/DbClient.js';
 import { drizzleForWrite } from '../client/drizzleProxy.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, peekCommittedAppSession } from '../../appSessionState.js';
@@ -194,8 +196,12 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient(), hidde
   const hiddenProjects = new Set(hiddenKeys
     .map(key => projectKeyComparisonKey(key, process.platform)));
   const db = client.drizzle;
-  const rows = await db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));
-  const sessionRows = await db
+  const timing = getDeviceLinkInvokeContext()?.workdirTiming;
+  const measure = <T>(stage: WorkdirReadStage, read: () => Promise<T>) =>
+    timing ? timing.measure(stage, read) : read();
+  const rows = await measure('workdirRows', () =>
+    db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt)));
+  const sessionRows = await measure('workdirSessions', () => db
     .selectDistinct({
       workingDir: sessions.workingDir,
       projectDir: sessions.projectDir,
@@ -210,7 +216,7 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient(), hidde
         or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
         isNull(sessions.orcaRemoteLead),
       ),
-    );
+    ));
   const knownKindsByPath = new Map<string, Set<string>>();
   for (const session of sessionRows) {
     if (!session.workingDir) continue;
@@ -223,7 +229,7 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient(), hidde
     kinds.add(session.agentKind ?? 'cc');
     knownKindsByPath.set(identity, kinds);
   }
-  const exists = await Promise.all(rows.map((r) => dirExists(r.path)));
+  const exists = await measure('workdirStat', () => Promise.all(rows.map((r) => dirExists(r.path))));
   return rows.map((r, i) => {
     const identity = recentWorkdirProjectIdentity(r.path, process.platform);
     return {

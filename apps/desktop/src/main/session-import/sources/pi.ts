@@ -33,7 +33,8 @@ function piSessionRoots(homeDir = os.homedir()): string[] {
   try {
     const settings = JSON.parse(readFileSync(path.join(agentDir, 'settings.json'), 'utf-8')) as unknown;
     if (isRecord(settings) && typeof settings.sessionDir === 'string' && settings.sessionDir) {
-      roots.add(path.resolve(agentDir, settings.sessionDir.replace(/^~(?=$|\/)/, homeDir)));
+      const tilde = process.platform === 'win32' ? /^~(?=$|[/\\])/ : /^~(?=$|\/)/;
+      roots.add(path.resolve(agentDir, settings.sessionDir.replace(tilde, () => homeDir)));
     }
   } catch { }
   return [...roots];

@@ -1,5 +1,6 @@
 export interface SingleFlightFlusherOptions {
-  throttleMs: number;
+  throttleMs: number | (() => number);
+  isHeld?: () => boolean;
   unrefTimer?: boolean;
   bind?: <A extends unknown[], R>(fn: (...args: A) => R) => (...args: A) => R;
   isActive: () => boolean;
@@ -31,12 +32,16 @@ export function createSingleFlightFlusher(
 
   const canRun = (): boolean => !cancelled && options.isActive();
 
+  const isHeld = (): boolean => options.isHeld?.() === true;
+
   const schedule = (): void => {
     if (cancelled || pending || flushing || inFlight) return;
+    const delayMs =
+      typeof options.throttleMs === 'function' ? options.throttleMs() : options.throttleMs;
     pending = setTimeout(() => {
       pending = null;
       void runOnce();
-    }, options.throttleMs);
+    }, delayMs);
     if (options.unrefTimer) {
       pending.unref?.();
     }
@@ -84,7 +89,6 @@ export function createSingleFlightFlusher(
 
   const flushImpl = async (): Promise<void> => {
     if (!canRun()) return;
-    clearPending();
     if (!flushing && !inFlight && options.hasChanges()) {
       dirty = true;
     }
@@ -96,6 +100,10 @@ export function createSingleFlightFlusher(
       if (flushing) {
         await Promise.resolve();
         continue;
+      }
+      if (isHeld()) {
+        rescheduleIfDirty();
+        return;
       }
       clearPending();
       if (!dirty) return;

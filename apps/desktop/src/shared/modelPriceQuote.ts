@@ -284,7 +284,7 @@ interface ReferencePriceOptions {
 
 export function modelCostQuote(
   providerId: string,
-  model: CatalogModel,
+  model: Pick<CatalogModel, 'id' | 'cost'>,
 ): ModelPriceQuote | undefined {
   const cost = model.cost;
   if (cost?.input === undefined || cost.output === undefined) return undefined;

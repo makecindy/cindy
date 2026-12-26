@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { setMainLocale } from '../../../i18n.desktop';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import {
@@ -429,7 +430,7 @@ describe('createChannelModelGroupOverloadFallback', () => {
       forceContinuation: false,
     });
 
-    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost']) {
+    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost', 'remote_agent_restarted']) {
       const decision = decideChannelFallbackRecovery({
         errorData: { reason, message: 'stalled after accept' },
         sameSourceAttempt: 0,
@@ -442,6 +443,21 @@ describe('createChannelModelGroupOverloadFallback', () => {
       if (decision.action !== 'stop') {
         expect(decision.forceContinuation).toBe(true);
       }
+    }
+
+    for (const [reason, modelGroupAutoSwitch] of [
+      [REMOTE_RUN_MANUAL_RECOVERY_REASON, true],
+      [REMOTE_RUN_ENDED_REASON, true],
+      ['remote_agent_restarted', false],
+    ] as const) {
+      expect(decideChannelFallbackRecovery({
+        errorData: { reason, message: '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended.' },
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch,
+      })).toEqual({ action: 'stop' });
     }
 
     const unconfirmedErr = Object.assign(new Error('Pi prompt acceptance timed out'), {

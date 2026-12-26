@@ -213,4 +213,112 @@ describe('LocalDbGate guest adoption', () => {
     }
     expect(screen.getByTestId('main-content')).toBeTruthy();
   });
+
+  it('preserves a skip decision across transient IPC retries instead of resuming adoption', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'fixture failure' } })
+      .mockRejectedValueOnce(new Error('transient ipc failure'))
+      .mockResolvedValueOnce({ ready: true });
+    renderGate();
+    await flushAsync();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.skip' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1', undefined, { accept: false });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1', undefined, { accept: false });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
+
+  it('keeps a submitted skip when startup returns a failure so the in-place retry cannot resume the carry', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'fixture failure' } })
+      .mockResolvedValueOnce({ ready: false, error: { code: 'DB_SCHEMA_LOCKED', message: 'lease busy' } })
+      .mockResolvedValueOnce({ ready: true });
+    renderGate();
+    await flushAsync();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.skip' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1', undefined, { accept: false });
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbFatal.schemaLease.retry' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1', undefined, { accept: false });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+  });
+
+  it('preserves an accept selection across transient retries and clears it when the owner generation changes', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, guestAdoption: OFFER })
+      .mockRejectedValueOnce(new Error('transient ipc failure'))
+      .mockResolvedValueOnce({ ready: true });
+    renderGate();
+    await flushAsync();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.accept' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1', undefined, { accept: true, selection: EVERYTHING });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1', undefined, { accept: true, selection: EVERYTHING });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+
+    cleanup();
+    authState.current = { ...authState.current, dataOwnerGeneration: 1 };
+    const switched = stubElectronApi();
+    switched.api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'fixture failure' } })
+      .mockRejectedValueOnce(new Error('transient ipc failure'))
+      .mockResolvedValueOnce({ ready: true });
+    const view = renderGate();
+    await flushAsync();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.skip' }));
+    await flushAsync();
+    expect(switched.api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1', undefined, { accept: false });
+
+    authState.current = { ...authState.current, dataOwnerGeneration: 2 };
+    view.rerender(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route element={<LocalDbGate />}>
+            <Route index element={<div data-testid="main-content" />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    await flushAsync();
+    expect(switched.api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1');
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+  });
+
+  it('re-inspects on retry after an inspect failure and lets skip enter the app cleanly', async () => {
+    const { api } = stubElectronApi();
+    api.localDb.ensureReady
+      .mockResolvedValueOnce({ ready: false, error: { code: 'GUEST_ADOPTION_FAILED', message: 'fixture inspect failure' } })
+      .mockResolvedValueOnce({ ready: false, guestAdoption: OFFER })
+      .mockResolvedValueOnce({ ready: true });
+    renderGate();
+    await flushAsync();
+
+    expect(screen.getByText('localDbGate.guestAdoption.failedTitle')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.retry' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(2, 'user-1');
+    expect(screen.getByRole('button', { name: 'localDbGate.guestAdoption.accept' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'localDbGate.guestAdoption.decline' }));
+    await flushAsync();
+    expect(api.localDb.ensureReady).toHaveBeenNthCalledWith(3, 'user-1', undefined, { accept: false });
+    expect(screen.getByTestId('main-content')).toBeTruthy();
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
 });

@@ -1,0 +1,18 @@
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible:
+      id: "devices.title"
+    timeout: 15000
+- tapOn:
+    id: "devices.title"
+- extendedWaitUntil:
+    visible:
+      id: "${XDT_MOBILE_E2E_HOST_DEVICE_CHIP_ID}"
+    timeout: 10000
+- tapOn:
+    id: "${XDT_MOBILE_E2E_HOST_DEVICE_CHIP_ID}"
+- runFlow:
+    file: open_project_tasks.yaml
+    env:
+      PROJECT_NAME: xdt-maker-mobile-visual

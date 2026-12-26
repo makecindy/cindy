@@ -83,6 +83,7 @@ import type {
   PiModelApi,
   ProviderView,
 } from '@cindy/model-providers';
+import { recognizedModelFamily } from '@cindy/model-providers/model-identity';
 
 import { isLocalRuntimeBetaProviderId, isManagedSidecarProviderId, MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { MANAGED_LLAMACPP_PROVIDER_ID, supportsLlamaCppMillionContext, llamaCppMaxContextSize } from '../../../shared/llamaCpp';
@@ -375,6 +376,17 @@ export function ModelAdvancedDrawer({
     : planDetails ? planDetails.contextWindowMax ?? 0
       : (contextModel ?? primaryModel)?.contextWindowMax
       ?? (primaryModel?.contextWindowVerified === true ? primaryModel.contextWindow : 0);
+  const savedWindowsDiffer = ctx.mixed && !isLocalRuntimeBetaProviderId(provider.id) && (() => {
+    if (!chatAgents.some((agent) => row!.byAgent[agent]!.contextWindowOverride !== undefined)) return false;
+    if (chatAgents.some((agent) => subscriptionPlanModelDetails(provider, agent, row!.byAgent[agent]!) !== undefined)) return false;
+    const windows = chatAgents.flatMap((agent) => {
+      const model = row!.byAgent[agent]!;
+      if (agent === 'codex' && model.contextWindowOverride === undefined) return [];
+      const window = model.contextWindowOverride ?? model.contextWindow;
+      return Number.isFinite(window) && window > 0 ? [window] : [];
+    });
+    return new Set(windows).size > 1;
+  })();
   const engineWindowReference = routeWindow > 0 ? routeWindow : defaultWindow;
   const effectiveLimit = ctx.limit ?? (defaultWindow > 0 ? defaultWindow : null);
   useEffect(() => {
@@ -618,7 +630,10 @@ export function ModelAdvancedDrawer({
         : classifyVisionCapability(primaryModel.id);
   const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
     const details = subscriptionPlanModelDetails(provider, agent, candidate);
-    if (details) return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    if (details) {
+      if (!ignoreOverride && details.imageInputBaseline !== undefined) return details.imageInputBaseline;
+      return details.imageInput ?? details.modalities?.input.includes('image') ?? null;
+    }
     return modelImageInputDefault(ignoreOverride ? { ...candidate, imageInputDefault: undefined } : candidate, row.id);
   };
   const imageInputDefault = imageDefaultFor(primaryModel, primaryAgent);
@@ -639,6 +654,8 @@ export function ModelAdvancedDrawer({
       })).size > 1
     : !imageInputOverride.error && imageInputOverride.value === null && new Set(imageInputTargetDefaults).size > 1;
 
+  const primaryBrand = modelBrand(provider.byokMediaModels?.some(model => model.id === primaryModel.id)
+    ? { id: primaryModel.id.slice(primaryModel.id.indexOf('/') + 1) } : primaryModel);
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
@@ -825,7 +842,9 @@ export function ModelAdvancedDrawer({
                           const engineFast = details ? details.fast : model.supportsFastMode;
                           if (!supportsMillionContext && (ctx.limit === null || ctx.mixed) &&
                               engineWindow > 0 && (ctx.mixed || engineWindow !== engineWindowReference)) {
-                            notes.push(approxTokens(engineWindow));
+                            const approx = approxTokens(engineWindow);
+                            notes.push(savedWindowsDiffer && parseContextTokenInput(approx) !== engineWindow
+                              ? formatExactTokens(engineWindow, locale) : approx);
                           }
                           if (
                             engineFast === false && fastSupport === true
@@ -1020,13 +1039,13 @@ export function ModelAdvancedDrawer({
                     const contextLimitPresets = !supportsMillionContext && presetDefaultWindow > 0 && routeWindow > 0
                       ? buildContextWindowBudgetOptions({ defaultWindow: presetDefaultWindow, maxWindow: routeWindow })
                       : [];
-                    const isGptContextHint = /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?gpt-/.test(primaryModel.id)
+                    const isGptContextHint = recognizedModelFamily(primaryModel.id) === 'openai' && /^gpt-/.test(primaryModel.id.split('/').at(-1)!)
                       && provider.source !== 'user'
                       && ['openai', 'xd'].includes(provider.id);
                     const isClaudeContextHint = !isGptContextHint
                       && presetDefaultWindow > 0
                       && routeWindow > presetDefaultWindow
-                      && (primaryModel.group === 'anthropic' || /^(?:anthropic\/)?claude-/i.test(primaryModel.id));
+                      && (primaryModel.group === 'anthropic' || recognizedModelFamily(primaryModel.id) === 'anthropic');
                     return (
                     <Section
                       id={providersSettings.modelContextLimit.targetId}
@@ -1145,7 +1164,7 @@ export function ModelAdvancedDrawer({
                               )}
                             >
                               {planDetails && displayedLimit === null ? '-' : t('settings.providers.models.advanced.contextLimitRoute', {
-                                tokens: formatExactTokens(
+                                tokens: savedWindowsDiffer && (!ctxDirtyRef.current || ctxInvalid) ? '—' : formatExactTokens(
                                   !ctxInvalid ? (displayedLimit ?? 0) : (effectiveLimit ?? 0),
                                   locale,
                                 ),
@@ -1170,6 +1189,7 @@ export function ModelAdvancedDrawer({
                       )}
                       {ctx.compaction && (
                         <ModelCompactionSettings policy={ctx.compaction}
+                          includesCodex={chatAgents.includes('codex')}
                           disabled={paymentRequired || localConfigurationBlocked}
                           onChange={ctx.setCompaction} />
                       )}
@@ -1407,9 +1427,9 @@ export function ModelAdvancedDrawer({
                     <Row label={t('settings.providers.models.advanced.modelId')}>
                       <code className="select-text break-all text-12">{primaryModel.id}</code>
                     </Row>
-                    {modelBrand(primaryModel) && (
+                    {primaryBrand && (
                       <Row label={t('settings.providers.models.management.brand')} muted>
-                        {localizedBrandName(modelBrand(primaryModel)!, t)}
+                        {localizedBrandName(primaryBrand, t)}
                       </Row>
                     )}
                     {!planDetails && primaryModel.status && primaryModel.status !== 'active' && (

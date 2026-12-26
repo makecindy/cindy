@@ -5,6 +5,18 @@ import { getDbClient } from './client/current.js';
 import { dialogueWorkspaceRoots } from './dialogueWorkspace.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:\//;
+
+const isWindowsDrivePath = (dir: string): boolean =>
+  process.platform === 'win32' && WINDOWS_DRIVE_PATH_RE.test(dir);
+
+export function historyWorkingDirKey(raw: string | null | undefined): string | null {
+  const normalized = normalizeWorkingDirForStorage(raw);
+  return normalized && isWindowsDrivePath(normalized)
+    ? normalized.replace(/[^/]+/g, (segment) => `${segment.toLowerCase()}\0${segment.toUpperCase()}`)
+    : normalized;
+}
+
 export function normalizeHistoryWorkingDir(raw: string | null | undefined): string | null {
   return normalizeWorkingDirForStorage(raw);
 }
@@ -26,9 +38,11 @@ function managedRootLikePatterns(rawRoot: string): string[] {
 }
 
 function isUnderManagedDialogueRoot(normalizedDir: string): boolean {
+  const targetKey = historyWorkingDirKey(normalizedDir);
+  if (!targetKey) return false;
   return dialogueWorkspaceRoots().some((root) => {
-    const normRoot = (normalizeWorkingDirForStorage(root) ?? '').replace(/\\/g, '/');
-    return !!normRoot && (normalizedDir === normRoot || normalizedDir.startsWith(`${normRoot}/`));
+    const rootKey = historyWorkingDirKey(root);
+    return !!rootKey && targetKey.startsWith(`${rootKey}/`);
   });
 }
 
@@ -59,10 +73,11 @@ export async function resolveStoredWorkingDirCandidates(
         ${exclusions.map(() => "AND working_dir NOT LIKE ? ESCAPE '!'").join('\n        ')}`,
     exclusions,
   );
+  const targetKey = historyWorkingDirKey(target);
   const out = new Set<string>();
   for (const row of rows) {
     const stored = row.workingDir;
-    if (typeof stored === 'string' && normalizeWorkingDirForStorage(stored) === target) {
+    if (typeof stored === 'string' && historyWorkingDirKey(stored) === targetKey) {
       out.add(stored);
     }
   }

@@ -1,13 +1,14 @@
 import { resolveFallbackSpeechLocale } from '@cindy/voice-input-core';
+import type { LateVoiceRefinement } from './lateVoiceRefinement';
 
 export type HoldToTalkFailureReason = 'micDenied' | 'micUnavailable' | 'unsupported' | 'recognition' | 'rateLimited';
 
-export type HoldToTalkExternalActionKind = 'send' | 'edit' | 'cancel' | 'interrupted' | 'limitReached';
+export type HoldToTalkExternalActionKind = 'send' | 'edit' | 'cancel' | 'interrupted';
 
 export type HoldToTalkOverlayAction = HoldToTalkExternalActionKind | 'minimize';
 
 export type HoldToTalkOutcome =
-  | { kind: 'send'; text: string }
+  | { kind: 'send'; text: string; lateRefinement?: LateVoiceRefinement }
   | { kind: 'edit'; text: string }
   | { kind: 'interrupted'; text: string }
   | { kind: 'cancelled' }
@@ -17,7 +18,7 @@ export type HoldToTalkOutcome =
 export type HoldToTalkNotice = 'micDenied' | 'unsupported' | 'failed' | 'rateLimited';
 
 export type HoldToTalkAction =
-  | { type: 'send'; text: string }
+  | { type: 'send'; text: string; lateRefinement?: LateVoiceRefinement }
   | { type: 'edit'; text: string }
   | { type: 'restore'; text: string }
   | { type: 'notice'; notice: HoldToTalkNotice }
@@ -62,7 +63,9 @@ export function resolveHoldToTalkAction(outcome: HoldToTalkOutcome): HoldToTalkA
     case 'interrupted': {
       const text = outcome.text.trim();
       if (!text) return { type: 'none' };
-      if (outcome.kind === 'send') return { type: 'send', text };
+      if (outcome.kind === 'send') {
+        return { type: 'send', text, ...(outcome.lateRefinement ? { lateRefinement: outcome.lateRefinement } : {}) };
+      }
       if (outcome.kind === 'edit') return { type: 'edit', text };
       return { type: 'restore', text };
     }
@@ -99,7 +102,6 @@ export function parseHoldToTalkExternalAction(payload: unknown): HoldToTalkOverl
     || kind === 'edit'
     || kind === 'cancel'
     || kind === 'interrupted'
-    || kind === 'limitReached'
     || kind === 'minimize'
   ) {
     return kind;

@@ -58,6 +58,7 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock('react-native', () => ({
+  Platform: { OS: 'android' },
   View: ({ children }: any) => children,
   AppState: {
     currentState: 'active',

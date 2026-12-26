@@ -3,6 +3,7 @@ import {
   DL_VOICE_CALL_CHANNEL,
   type RemoteVoiceCallPushPayload,
 } from '@cindy/device-link';
+import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 import {
   MobileVoiceCallController,
   type MobileVoiceCallControllerDeps,
@@ -970,5 +971,136 @@ describe('MobileVoiceCallController', () => {
       position: { itemId: 'item-2', playedMs: 520 },
     });
     await h.controller.end();
+  });
+
+  describe('dropped call diagnostics', () => {
+    const sink = vi.fn();
+
+    beforeEach(() => {
+      sink.mockClear();
+      setStructuredDiagnosticSink(sink);
+    });
+
+    afterEach(() => {
+      setStructuredDiagnosticSink(null);
+    });
+
+    it('reports a call that broke down once, with how long it had lasted', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await vi.advanceTimersByTimeAsync(65_000);
+      h.emitPush({ callId: 'call-1', event: { type: 'error', text: 'private words' } });
+      h.controller.handleHostDisconnected();
+      expect(sink).toHaveBeenCalledOnce();
+      expect(sink.mock.calls[0]?.[0]).toMatchObject({
+        code: 'MOBILE_VOICE_CALL_DROPPED',
+        meta: { action: 'connection', phase: 'listening', durationMs: 65_000 },
+      });
+      expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|call-1|host-1|bot-1|sess-1/);
+    });
+
+    const configChanged = () => new Error('Realtime audio route configuration changed.');
+    const droppedMeta = () => {
+      expect(sink).toHaveBeenCalledOnce();
+      return sink.mock.calls[0]?.[0].meta;
+    };
+
+    it('names the first and last failure once microphone recovery runs out', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.getAudioCallbacks()!.onError(configChanged());
+      await vi.advanceTimersByTimeAsync(60);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.startAudioImpl.mockRejectedValueOnce(new Error('Failed to configure audio session: private words'));
+      h.getAudioCallbacks()!.onError(new Error('Realtime audio playback failed.'));
+      await vi.advanceTimersByTimeAsync(60);
+      expect(droppedMeta()).toEqual({
+        action: 'microphone', phase: 'listening', durationMs: expect.any(Number), stage: 'recovery_exhausted',
+        reason: 'audio_session_failed', source: 'engine_configuration_changed', capturedAudioMs: 0,
+      });
+      expect(JSON.stringify(sink.mock.calls)).not.toContain('private words');
+    });
+
+    it('counts only the audio the last capture delivered, muted or not', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      await h.controller.toggleMute();
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.getAudioCallbacks()!.onError(new Error('Realtime voice input was interrupted by the system.'), { canRetry: false });
+      expect(droppedMeta()).toMatchObject({
+        stage: 'not_resumable', reason: 'system_interruption', source: 'system_interruption', capturedAudioMs: 160,
+      });
+    });
+
+    it('tells a rejected first start from a start that never settles', async () => {
+      const rejected = makeHarness();
+      rejected.startAudioImpl.mockRejectedValueOnce(new Error('Failed to start realtime audio engine: private words'));
+      await rejected.controller.start();
+      expect(droppedMeta()).toMatchObject({
+        phase: 'microphone', stage: 'start_failed', reason: 'audio_engine_failed', capturedAudioMs: 0,
+      });
+
+      sink.mockClear();
+      const hung = makeHarness();
+      hung.startAudioImpl.mockReturnValueOnce(new Promise(() => {}));
+      void hung.controller.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(droppedMeta()).toEqual({
+        action: 'microphone', phase: 'microphone', durationMs: 60_000, stage: 'startup_timeout', capturedAudioMs: 0,
+      });
+    });
+
+    it('starts a fresh failure series after capture stayed healthy', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onError(new Error('Realtime audio playback failed.'), { canRetry: true, playbackFailed: true });
+      await vi.advanceTimersByTimeAsync(60);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      await vi.advanceTimersByTimeAsync(10_000);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.getAudioCallbacks()!.onError(new Error('Realtime voice input was interrupted by the system.'), { canRetry: false });
+      expect(droppedMeta()).toMatchObject({ stage: 'not_resumable', reason: 'system_interruption', source: 'system_interruption' });
+    });
+
+    it('adds no microphone fields when the connection ended the call', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onError(configChanged());
+      h.controller.handleHostDisconnected();
+      expect(droppedMeta()).toEqual({ action: 'host_offline', phase: 'listening', durationMs: 0 });
+    });
+
+    it('separates a call lost while reconnecting from one that never connected', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.emitPush({ callId: 'call-1', event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 } });
+      h.controller.handleHostDisconnected();
+      expect(sink.mock.calls[0]?.[0].meta).toMatchObject({ action: 'host_offline', phase: 'reconnecting' });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const offline = makeHarness({ invoke: vi.fn(async () => { throw new Error('DEVICE_OFFLINE'); }) });
+      await offline.controller.start();
+      expect(sink).toHaveBeenCalledTimes(2);
+      expect(sink.mock.calls[1]?.[0].meta).toMatchObject({ action: 'host_offline', phase: 'connecting' });
+    });
+
+    it('stays silent when the user hangs up, leaves the app or denies the microphone', async () => {
+      const ended = makeHarness();
+      await ended.controller.start();
+      await ended.controller.end();
+      ended.controller.handleHostDisconnected();
+
+      const paused = makeHarness();
+      await paused.controller.start();
+      await paused.controller.pauseForBackground();
+      paused.controller.handleHostDisconnected();
+      expect(paused.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'host_offline' });
+
+      await makeHarness({ requestMicPermission: async () => 'denied' }).controller.start();
+      await makeHarness({ isAudioSupported: () => false }).controller.start();
+      expect(sink).not.toHaveBeenCalled();
+    });
   });
 });

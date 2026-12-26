@@ -47,6 +47,21 @@ const mentionRoot = { ...root, authorKind: 'user' as const, isSelf: false, autho
 const mentionReplies = [
   { ...root, id: 'reply-bot', sequence: 2, content: '我这边确认没问题，随时可以开始。' },
 ];
+const renameTopicRoot = {
+  ...root,
+  authorKind: 'user' as const,
+  isSelf: false,
+  authorBotId: 'peer-1',
+  authorName: '林安',
+  title: '临时合同名',
+  entryMode: 'topic' as const,
+  canRenameTopic: true,
+  canLock: true,
+  content: '请法务同事核对付款条款与违约责任，确认后定稿。',
+};
+const renameTopicReplies = [
+  { ...root, id: 'reply-contract-1', sequence: 2, threadRootId: root.id, content: '已核对第 4 条付款节点，建议把验收期改为 15 个工作日。' },
+];
 const quoteReplies = [
   { ...root, id: 'first', sequence: 2, threadRootId: root.id, content: '桌面版今天可以试用。' },
   { ...root, id: 'second', sequence: 3, threadRootId: root.id, content: '手机版也已准备好，周五开放试用。' },
@@ -74,10 +89,12 @@ function AttachmentComposer() {
 function Scenario({ kind }: { kind: string }) {
   const [closed, setClosed] = useState(false);
   const [wallpaperEnabled, setWallpaperEnabled] = useState(false);
+  const [topicTitle, setTopicTitle] = useState(renameTopicRoot.title);
   useWallpaperBackground({
     background: wallpaperEnabled ? `url("${wallpaper}")` : undefined,
     visibility: 0.65, blur: 0, reducedMotion: true,
   });
+  const activeRenameRoot = { ...renameTopicRoot, title: topicTitle };
   return <div className="flex h-screen" data-ui-page-subject>
     <div className="min-w-0 flex-1 p-4">
       <button type="button" aria-pressed={wallpaperEnabled} data-ui-page-control
@@ -86,12 +103,27 @@ function Scenario({ kind }: { kind: string }) {
         <button type="button" onClick={() => setClosed(false)} data-ui-page-control>Reopen thread</button> : null}
     </div>
     {closed ? <span data-closed="" /> : kind.startsWith('group') ? <ChatThreadPanel
-      group={{ id: 'fixture-group', chatMode: kind === 'group-quote-topic' ? 'topic' : 'standard', members: kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionMembers : [], supportsMessageReaders: kind === 'group-narrow',
-        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root] } as unknown as BotGroupDetail}
-      rootId="root" onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined} canOpenBotChat={member => member?.botId === bot.id} onClose={() => setClosed(true)} /> : <BotDmThreadPanel
+      group={{
+        id: 'fixture-group',
+        chatMode: kind === 'group-quote-topic' || kind === 'group-topic-rename' ? 'topic' : 'standard',
+        supportsTopicMode: kind === 'group-topic-rename',
+        supportsTopicRename: kind === 'group-topic-rename',
+        members: kind === 'group-member-mention' || kind === 'group-topic-rename' || kind.startsWith('group-quote') ? mentionMembers : [],
+        supportsMessageReaders: kind === 'group-narrow',
+        messages: [kind === 'group-topic-rename' ? activeRenameRoot : kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' || kind.startsWith('group-quote') ? mentionRoot : root],
+      } as unknown as BotGroupDetail}
+      rootId="root"
+      onRenameTopic={kind === 'group-topic-rename' ? async (_message, nextTitle) => {
+        setTopicTitle(nextTitle);
+        (window as unknown as { __renamedTopicTitle?: string }).__renamedTopicTitle = nextTitle;
+        return true;
+      } : undefined}
+      onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined}
+      canOpenBotChat={member => member?.botId === bot.id}
+      onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
       state={kind === 'unavailable' ? { kind: 'unavailable' } : kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
-      mentions={[]} lastAssistantAt={null} onRetry={() => undefined} onClose={() => setClosed(true)} />}
+      mentions={[]} onRetry={() => undefined} onClose={() => setClosed(true)} />}
   </div>;
 }
 
@@ -109,6 +141,7 @@ void mountPage({
         prewarm: async () => ({ ok: true }),
         start: forbid('voiceInput.start'),
       },
+      onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
       getFilePath: (file: File) => `/fixture/${file.name}`,
       localDb: {
         sessionShare: {
@@ -128,8 +161,10 @@ void mountPage({
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],
         } }),
         thread: async () => ({ ok: true,
-          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' || ctx.case.startsWith('group-quote') ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
-          replies: ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
+          root: ctx.case === 'group-topic-rename'
+            ? { ...renameTopicRoot, title: (window as unknown as { __renamedTopicTitle?: string }).__renamedTopicTitle ?? renameTopicRoot.title }
+            : ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' || ctx.case.startsWith('group-quote') ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
+          replies: ctx.case === 'group-topic-rename' ? renameTopicReplies : ctx.case.startsWith('group-quote') ? quoteReplies : ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
         reply: async (input: unknown) => { sends.push(input); return { ok: true, messageId: 'fixture-image-reply' }; },
         followThread: async (input: { following: boolean }) => {
           following = input.following;

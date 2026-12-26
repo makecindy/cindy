@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
+import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
 import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
 
@@ -18,6 +18,7 @@ interface Bucket {
   peer: string;
   operation: Operation;
   channel: string;
+  kind?: string;
   code: string;
   completed: number;
 }
@@ -29,6 +30,7 @@ const MAX_OK_CHANNELS = 8;
 export interface DeviceLinkIpcFailure {
   operation: Operation;
   channel: string;
+  kind?: string;
   code: string;
   peer: string;
   rawError?: string;
@@ -38,6 +40,7 @@ function recordStructuredSyncFailure(failure: DeviceLinkIpcFailure): void {
   recordSyncDiagnostic({
     operation: failure.operation,
     channel: failure.channel,
+    kind: failure.kind,
     code: failure.code,
     rawError: failure.rawError,
     peerId: failure.peer,
@@ -117,6 +120,7 @@ export function createDeviceLinkIpcDiagnostics(
     channel: string,
     code: string,
     rawError?: string,
+    args?: unknown[],
   ): void {
     if (!timer) {
       startedAt = Date.now();
@@ -130,7 +134,9 @@ export function createDeviceLinkIpcDiagnostics(
           ? channel
           : 'UNKNOWN'
         : operation;
-    const key = JSON.stringify([windowId, peer, operation, safeChannel, code]);
+    const kind = code !== 'OK' && operation === 'invoke' && args
+      ? diagnosticResourceCollection({ channel: safeChannel, args }) : undefined;
+    const key = JSON.stringify([windowId, peer, operation, safeChannel, kind, code]);
     const existing = buckets.get(key);
     if (existing) {
       existing.completed++;
@@ -141,11 +147,11 @@ export function createDeviceLinkIpcDiagnostics(
       if (code !== 'OK') overflowFailures++;
       return;
     }
-    const bucket: Bucket = { windowId, peer, operation, channel: safeChannel, code, completed: 1 };
+    const bucket: Bucket = { windowId, peer, operation, channel: safeChannel, ...(kind ? { kind } : {}), code, completed: 1 };
     buckets.set(key, bucket);
     if (code !== 'OK') {
       safeEmit('transport first failure', { ...bucket });
-      notifyFailure({ operation, channel: safeChannel, code, peer, rawError });
+      notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError });
     }
   }
 
@@ -163,6 +169,7 @@ export function createDeviceLinkIpcDiagnostics(
     operation: Operation,
     channel: string,
     call: () => Promise<T>,
+    args?: unknown[],
   ): Promise<T> {
     let code = 'OK';
     let rawError: string | undefined;
@@ -180,7 +187,7 @@ export function createDeviceLinkIpcDiagnostics(
       throw error;
     } finally {
       try {
-        record(windowId, deviceId, operation, channel, code, rawError);
+        record(windowId, deviceId, operation, channel, code, rawError, args);
       } catch {
       }
     }
@@ -193,7 +200,7 @@ export function createDeviceLinkIpcDiagnostics(
         ...deps,
         openLink: (peer) => observe(windowId, peer, 'open-link', '', () => deps.openLink(peer)),
         invoke: (peer, channel, args, options) =>
-          observe(windowId, peer, 'invoke', channel, () => deps.invoke(peer, channel, args, { ...options, diagnosticSource: 'renderer' })),
+          observe(windowId, peer, 'invoke', channel, () => deps.invoke(peer, channel, args, { ...options, diagnosticSource: 'renderer' }), args),
         subscribe: (peer, topics) =>
           observe(windowId, peer, 'subscribe', '', () => deps.subscribe(peer, topics)),
         unsubscribe: (peer, topics) =>

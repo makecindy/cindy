@@ -3,18 +3,26 @@ import WidgetKit
 
 struct ComputerEntity: AppEntity {
   static let autoID = "auto"
-  static let automatic = ComputerEntity(id: autoID, name: "")
+  static var automatic: ComputerEntity { automatic(in: WidgetStore.load()) }
+
+  static func automatic(in store: WidgetStore?) -> ComputerEntity {
+    ComputerEntity(id: autoID, name: store?.automaticName ?? "", standsInFor: store?.automaticStandsInFor)
+  }
 
   let id: String
   let name: String
+  var standsInFor: String? = nil
 
   static var typeDisplayRepresentation: TypeDisplayRepresentation = "Computer"
   static var defaultQuery = ComputerQuery()
 
   var displayRepresentation: DisplayRepresentation {
-    id == Self.autoID
-      ? DisplayRepresentation(title: "Automatic", subtitle: "The computer that answered last")
-      : DisplayRepresentation(title: "\(name)")
+    guard id == Self.autoID else { return DisplayRepresentation(title: "\(name)") }
+    let title: LocalizedStringResource = name.isEmpty ? "Automatic" : "Automatic · \(name)"
+    if let standsInFor {
+      return DisplayRepresentation(title: title, subtitle: "Can't reach \(standsInFor) right now")
+    }
+    return DisplayRepresentation(title: title, subtitle: "The computer you use most")
   }
 }
 
@@ -32,7 +40,8 @@ struct ComputerQuery: EntityQuery {
   }
 
   private func all() -> [ComputerEntity] {
-    [.automatic] + (WidgetStore.load()?.computers.map { ComputerEntity(id: $0.id, name: $0.name) } ?? [])
+    let store = WidgetStore.load()
+    return [.automatic(in: store)] + (store?.computers.map { ComputerEntity(id: $0.id, name: $0.name) } ?? [])
   }
 }
 
@@ -124,6 +133,7 @@ protocol UsageWidgetConfiguration: WidgetConfigurationIntent {
   var computerID: String? { get }
   var pinnedAccounts: [String]? { get }
   var hiddenAccounts: [String]? { get }
+  var allSubscriptions: Bool { get }
 }
 
 struct SelectComputerIntent: UsageWidgetConfiguration {
@@ -140,13 +150,14 @@ struct SelectComputerIntent: UsageWidgetConfiguration {
   #endif
   var pinnedAccounts: [String]? { nil }
   var hiddenAccounts: [String]? { nil }
+  var allSubscriptions: Bool { false }
 }
 
 struct QuotaWidgetIntent: UsageWidgetConfiguration {
   #if os(iOS)
   static var title: LocalizedStringResource = "Data source"
   static var description = IntentDescription(
-    "Choose which computer this widget shows, which accounts come first and which to hide. Other accounts, including ones added later, follow in that computer's order."
+    "Choose which computer this widget shows, which accounts come first and which to hide, and whether to list every subscription instead of the combined summary. Other accounts, including ones added later, follow in that computer's order."
   )
 
   @Parameter(title: "Computer")
@@ -174,6 +185,9 @@ struct QuotaWidgetIntent: UsageWidgetConfiguration {
 
   @Parameter(title: "Hidden accounts")
   var hidden: [AccountEntity]?
+
+  @Parameter(title: "All subscriptions", default: false)
+  var allSubscriptions: Bool
 
   var pinnedAccounts: [String]? { pinned?.map(\.id) }
   var hiddenAccounts: [String]? { hidden?.map(\.id) }

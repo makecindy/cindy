@@ -9,10 +9,12 @@ const log = createLogger('session-flag-registry');
 let owner: DbClient | null = null;
 let hiddenIds = new Set<string>();
 let mutedIds = new Set<string>();
+let orcaWorkerIds = new Set<string>();
 let loaded = false;
 let loading: Promise<void> | null = null;
 let touchedHiddenDuringLoad = new Set<string>();
 let touchedMutedDuringLoad = new Set<string>();
+let touchedWorkersDuringLoad = new Set<string>();
 const RETRY_AFTER_FAILURE_MS = 30_000;
 let failedAt = 0;
 
@@ -29,10 +31,12 @@ function adopt(client: DbClient): void {
   owner = client;
   hiddenIds = new Set();
   mutedIds = new Set();
+  orcaWorkerIds = new Set();
   loaded = false;
   loading = null;
   touchedHiddenDuringLoad = new Set<string>();
   touchedMutedDuringLoad = new Set<string>();
+  touchedWorkersDuringLoad = new Set<string>();
   failedAt = 0;
 }
 
@@ -51,17 +55,28 @@ export function ensureSessionFlagRegistryLoaded(): Promise<void> {
           id: sessions.id,
           hiddenAt: sessions.hiddenAt,
           notificationsMuted: sessions.notificationsMuted,
+          orcaRole: sessions.orcaRole,
+          orcaRemoteLead: sessions.orcaRemoteLead,
         })
         .from(sessions)
-        .where(or(isNotNull(sessions.hiddenAt), eq(sessions.notificationsMuted, true)));
+        .where(or(
+          isNotNull(sessions.hiddenAt),
+          eq(sessions.notificationsMuted, true),
+          eq(sessions.orcaRole, 'worker'),
+          isNotNull(sessions.orcaRemoteLead),
+        ));
       if (owner !== client) return;
       for (const row of rows) {
+        if (!touchedWorkersDuringLoad.has(row.id) && (row.orcaRole === 'worker' || row.orcaRemoteLead)) {
+          orcaWorkerIds.add(row.id);
+        }
         if (!touchedHiddenDuringLoad.has(row.id) && row.hiddenAt != null) hiddenIds.add(row.id);
         if (!touchedMutedDuringLoad.has(row.id) && row.notificationsMuted) mutedIds.add(row.id);
       }
       loaded = true;
       touchedHiddenDuringLoad = new Set<string>();
       touchedMutedDuringLoad = new Set<string>();
+      touchedWorkersDuringLoad = new Set<string>();
     } catch (error) {
       if (owner === client) failedAt = Date.now();
       log.warn('load session flags failed', {
@@ -87,6 +102,22 @@ export function isSessionNotificationsMutedSync(sessionId: string): boolean {
   if (!client) return false;
   if (owner !== client || !loaded) void ensureSessionFlagRegistryLoaded();
   return owner === client && mutedIds.has(sessionId);
+}
+
+export function isPersistedOrcaWorkerSessionSync(sessionId: string): boolean {
+  const client = currentClient();
+  if (!client) return false;
+  if (owner !== client || !loaded) void ensureSessionFlagRegistryLoaded();
+  return owner === client && orcaWorkerIds.has(sessionId);
+}
+
+export function notePersistedOrcaWorkerSession(sessionId: string, worker: boolean, client: DbClient): void {
+  if (client !== currentClient()) return;
+  adopt(client);
+  if (!loaded) touchedWorkersDuringLoad.add(sessionId);
+  if (worker) orcaWorkerIds.add(sessionId);
+  else orcaWorkerIds.delete(sessionId);
+  if (!loaded) void ensureSessionFlagRegistryLoaded();
 }
 
 export function noteSessionHidden(sessionId: string, hidden: boolean, client = currentClient()): void {
@@ -115,9 +146,11 @@ export function resetSessionFlagRegistryForTesting(): void {
   owner = null;
   hiddenIds = new Set();
   mutedIds = new Set();
+  orcaWorkerIds = new Set();
   loaded = false;
   loading = null;
   touchedHiddenDuringLoad = new Set<string>();
   touchedMutedDuringLoad = new Set<string>();
+  touchedWorkersDuringLoad = new Set<string>();
   failedAt = 0;
 }

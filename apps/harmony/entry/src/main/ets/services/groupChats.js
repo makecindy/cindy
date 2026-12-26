@@ -1,6 +1,6 @@
 import { feedbackError } from './interfaceFeedback';
 import { REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES, botGroupResourceRef, resolveRemoteText,
-  hasBotGroupCollection, botGroupMemberLinks, botGroupChatDataFromResource, botGroupMessageSummaryText, readBotGroupTaskCard,
+  hasBotGroupCollection, botGroupMemberLinks, botGroupChatDataFromResource, botGroupMessageSummaryText, readBotGroupTaskCard, readBotGroupQuoteCard,
   createConversationListState, botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName, chatGroupOwnerName, BOT_GROUP_ASSISTANT_AVATAR } from './protocol.generated';
 
 import { messageTimestamp } from './taskModel';
@@ -59,6 +59,9 @@ export async function hostGroupHistory(call, id, locale) {
     running: group.round?.status === 'running', writable: !group.archived && !group.dissolvedAt, attachments: group.supportsAttachments === true } };
 }
 
+export const hostGroupSend = (call, id, input, locale) => call('maker:remote-resources:invoke', [{
+  client: client(locale), collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(id), input }]);
+
 export function cloudMessageBody(message) {
   return (Array.isArray(message.content) ? message.content : []).flatMap(block => {
     if (!block) return [];
@@ -71,6 +74,33 @@ export function cloudMessageBody(message) {
 function lastGroupPost(messages) {
   return botGroupListMessage(messages.filter(message => chatCursor(message?.seq) && Array.isArray(message.content)
     && message.content.every(block => block && typeof block === 'object')));
+}
+
+export function topicReplies(messages, names) {
+  const latest = new Map();
+  for (const message of messages) {
+    if (!message?.threadRootId || message.deleted || message.origin === 'system' || !chatCursor(message.seq)) continue;
+    const content = Array.isArray(message.content) ? message.content.filter(block => !readBotGroupQuoteCard(block)) : [];
+    const text = singleLinePreview(cloudMessageBody({ ...message, content }));
+    if (!text) continue;
+    const list = latest.get(message.threadRootId) || [];
+    list.push({ seq: BigInt(message.seq), id: message.id, authorId: message.authorId, author: names.get(message.authorId) || message.author?.name || '',
+      createdAt: messageTimestamp(message.createdAt), text });
+    list.sort((a, b) => a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0);
+    if (list.length > 2) list.shift();
+    latest.set(message.threadRootId, list);
+  }
+  return new Map([...latest].map(([root, list]) => [root, list.map(({ seq, ...reply }) => reply)]));
+}
+
+export function compareTopicRoots(group, messages) {
+  for (const message of messages) {
+    if (!message?.id || message.threadRootId) continue;
+    const { id, replyCount = 0, revision } = message, previous = group.topicRoots.get(id);
+    if (previous && (previous.replyCount !== replyCount ||
+      (previous.revision !== undefined && revision !== undefined && previous.revision !== revision))) group.topicReplies.delete(id);
+    group.topicRoots.set(id, { replyCount, revision });
+  }
 }
 
 export function unreadSequences(snapshot, self) {
@@ -205,6 +235,9 @@ export class ServerGroups {
               allowBots: me.capabilities?.groupMentionAudiences === 1 && snapshot.room.allow_mention_all_bots === true,
               description: snapshot.room.description, writable: !snapshot.room.archived && !snapshot.room.dissolved_at, attachments: true, members: roster };
             row.memberNames = new Map(roster.map(member => [member.id, member.title]));
+            row.topicReplies = snapshot.room.chat_mode === 'topic' ? topicReplies(snapshot.messages, row.memberNames) : undefined;
+            row.topicRoots = new Map();
+            if (row.topicReplies) compareTopicRoots(row, snapshot.messages.filter(m => m?.replyCount !== undefined));
             row.searchText = roster.map(member => member.title).join('\n');
             row.faces = roster.slice(0, 5);
             row.head = previewReady ? room.head : undefined;
@@ -215,6 +248,7 @@ export class ServerGroups {
               continue;
             }
             delete row.profile;
+            delete row.topicReplies;
             partial = true;
           }
         }

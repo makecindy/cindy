@@ -443,7 +443,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           pending.payload = terminal.outcome === 'error' ? { detail: botGroupRuntimeFailureDetail(terminal.failureCode ?? 'RUNTIME_ERROR') }
             : { ...(!hasPublicContent ? {} : {
               ...(() => {
-                const named = !noReplyText && run.mentionable?.length ? resolveBotGroupMentions(contentText, { members: run.mentionable, allLabels: [] }).botIds.filter(target => target !== run.execution.bot_id) : [];
+                const roster = run.mentionable;
+                const named = !noReplyText && roster ? resolveBotGroupMentions(contentText, { members: roster.members, allLabels: [] })
+                  .botIds.filter(target => roster.teammateIds.has(target)) : [];
                 return named.length ? { mentions: named } : {};
               })(),
               content: [...textBlocks, ...files, ...taskBlocks, processBlock] }),
@@ -476,6 +478,11 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!pending.settled) {
           const response = await settleRun(run, action, pending);
           pending.settled = { response };
+          if (action === 'complete' && pending.payload && !('content' in pending.payload) && run.noReplyReason) {
+            deps.log?.info?.('Group execution completed without a reply', {
+              stage: 'settlement', reason: run.noReplyReason,
+            });
+          }
           if (action === 'complete' && run.attachedTasks) run.attachedTasks.completeReceipt = pending.settled;
         }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
@@ -484,6 +491,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (run.attachedTasks) await attachPublicTasks(run, pending, run.attachedTasks);
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
+        if (action === 'complete' && run.assistant && run.sessionId) {
+          void Promise.resolve(deps.onGroupAssistantReplyDelivered?.(run.sessionId)).catch(() => undefined);
+        }
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
         else if (run.textProgress) {
           const runtime = laneContext(run.sessionId);

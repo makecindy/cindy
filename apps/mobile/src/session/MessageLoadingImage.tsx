@@ -30,6 +30,9 @@ import {
 registerChatServerNativeImageCacheClearer(() => {
   void ExpoImage.clearMemoryCache?.()?.catch?.(() => undefined);
   void ExpoImage.clearDiskCache?.()?.catch?.(() => undefined);
+  void import("@/chat/chatServerFileCache")
+    .then(({ clearChatServerFiles }) => clearChatServerFiles())
+    .catch(() => undefined);
 });
 const PURGED_ROOMS_KEY = "cindy.chat-media.purged-rooms.v1";
 registerChatServerPurgedRoomStore({
