@@ -77,6 +77,21 @@ describe('rewriteTerms', () => {
     ).toBe('Skip claude-code-cli, @anthropic-ai/claude-code, $CLAUDE, and ${CLAUDE}.');
   });
 
+  it('keeps package versions and dollar suffixes intact while rewriting Codex in prose', () => {
+    expect(rewriteTerms('Install codex@latest, keep codex$HOME and @codex, then ask Codex.', 'to-claude'))
+      .toBe('Install codex@latest, keep codex$HOME and @codex, then ask Claude code.');
+  });
+
+  it('keeps email addresses and complete Claude variants intact while rewriting Claude in prose', () => {
+    expect(rewriteTerms('Ask Claude about claude@example.com, Claude Code@latest and Claude Code$.', 'to-codex'))
+      .toBe('Ask Codex about claude@example.com, Claude Code@latest and Claude Code$.');
+  });
+
+  it('protects both slash directions after a drive name without blocking a prose colon', () => {
+    expect(rewriteTerms('Codex: open Codex:/docs or Codex:\\docs.', 'to-claude'))
+      .toBe('Claude code: open Codex:/docs or Codex:\\docs.');
+  });
+
   it('keeps commands in Markdown code and rewrites the prose around them', () => {
     expect(rewriteTerms('Codex: run `codex exec`.\n\n```sh\ncodex exec "hi"\n```\n\nAsk Codex.', 'to-claude'))
       .toBe('Claude code: run `codex exec`.\n\n```sh\ncodex exec "hi"\n```\n\nAsk Claude code.');

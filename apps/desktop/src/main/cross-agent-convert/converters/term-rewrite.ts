@@ -2,8 +2,8 @@ import type { MigrationDirection } from '../types.js';
 
 const LEFT_BLOCKER = /[A-Za-z0-9_.\-/\\@$]/;
 const WORD_CHAR = /[A-Za-z0-9_]/;
-const RIGHT_BLOCKER = /[-/\\]/;
-const DOT_OR_COLON_CONTINUATION = /[A-Za-z0-9_/-]/;
+const RIGHT_BLOCKER = /[-/\\@$]/;
+const DOT_OR_COLON_CONTINUATION = /[A-Za-z0-9_/\\-]/;
 const MARKDOWN_CODE = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]+`/g;
 
 const CLAUDE_VARIANTS = ['claude code', 'claude-code', 'claude_code', 'claudecode', 'claude'];
