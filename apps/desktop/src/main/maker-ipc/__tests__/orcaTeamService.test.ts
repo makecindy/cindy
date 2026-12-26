@@ -2107,6 +2107,163 @@ describe('OrcaTeamService', () => {
     expect(leadMessages).toEqual([]);
   });
 
+  it('durably queues a worker auto-bridge report when model group candidates are below reserve', async () => {
+    const { runModelGroupBeforeSend } = await import('../../model-groups/applyTurnRouting.js');
+    const bindings = await import('../../model-groups/sessionBindings.js');
+    const detached = vi.spyOn(bindings, 'isModelGroupSessionDetachedForDispatch').mockResolvedValue(false);
+    try {
+      let counter = 0;
+      const queued: AgentInputQueuedMessage[] = [];
+      const sent: string[] = [];
+      const outcomes: unknown[] = [];
+      const createDbMessage = vi.fn();
+      const route = vi.fn(async (id: string) => runModelGroupBeforeSend({
+        readSession: async () => ({ source: 'desktop', agentKind: 'codex', providerId: 'p', model: 'gpt-5.4' }),
+        commitRoutePick: vi.fn(), applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(),
+        evaluateTurnRouting: async () => ({
+          action: 'block', reason: 'below-reserve', groupName: 'Daily', reasons: ['belowReserve'],
+        }),
+      }, id));
+      const dispatcher = createOrcaInterAgentDispatcher({
+        planOrcaRosterNote: async () => null, createId: () => 'msg-' + (++counter),
+        getSessionMeta: async () => ({}),
+        getSessionRowSnapshot: async () => ({ title: 'Lead', status: 'active', userSendAt: null }),
+        getLiveSession: () => ({
+          id: 'lead-1', agentKind: 'codex', isTurnRunning: () => false,
+          send: async (message, opts) => {
+            await opts?.onAccepted?.();
+            sent.push(JSON.stringify(message));
+            return { accepted: true };
+          },
+        }),
+        shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+        hasLiveModelGroupRoute: async () => true, prepareLiveModelGroupRoute: route,
+        resolveWorkerSessionLink: async () => ({ leadSessionId: 'lead-1', workerSessionId: 'worker-session-1' }),
+        buildCreateOptsForQueuedSession: async () => ({ agentKind: 'codex', model: 'gpt-5.4', workingDir: '/fixture' }),
+        enqueueQueuedMessage: (_id, item, owned) => { queued.push(item); owned?.(); },
+        reserveNextQueuedMessage: vi.fn(), sendToSessionInternal: vi.fn(), createDbMessage,
+        beginDirectTurnChangeSet: vi.fn(), abortDirectTurnChangeSet: vi.fn(),
+        resolveWorkerSenderLabel: async (_id, fallback) => fallback, isSessionRunningError: () => false,
+      });
+      const dispatch = dispatcher.dispatchOrEnqueueOrcaInterAgentMessage;
+      const meta = { source: 'maker-ipc/auto-bridge', context: 'worker_auto_bridge/lead-1/worker-1' };
+      const { service, getWorker } = createDeps({
+        sendAutoBridgeToLead: async (targetSessionId, rawContent, workerId, _report, reportClientId, senderMessageClientId) => {
+          const result = await dispatch({
+            targetSessionId, rawContent, workerId, reportClientId, senderMessageClientId,
+            source: 'worker', senderLabel: 'Worker', autoBridge: true, meta,
+          });
+          outcomes.push(result);
+          return { accepted: result.ok };
+        },
+      });
+      await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: 'task' });
+      const terminal = { sessionId: 'worker-session-1', status: 'done' as const, finalText: 'worker-marker' };
+      await service.handleWorkerTerminalTurn(terminal);
+      expect(getWorker().status).toBe('done');
+      expect(outcomes).toEqual([expect.objectContaining({ ok: true, mode: 'queued' })]);
+      expect(route).toHaveBeenCalledOnce();
+      expect(sent).toEqual([]);
+      expect(createDbMessage).not.toHaveBeenCalled();
+      expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
+      expect(queued).toHaveLength(1);
+      expect(queued[0]).toMatchObject({
+        durableDelivery: true, orcaReportDelivery: { workerId: 'worker-1' },
+        origin: expect.objectContaining({
+          kind: 'orca', senderSessionId: 'worker-session-1', autoBridge: true,
+        }),
+      });
+      expect(queued[0]!.text).toContain(terminal.finalText);
+      await service.handleWorkerTerminalTurn(terminal);
+      expect(queued).toHaveLength(1);
+      expect(route).toHaveBeenCalledOnce();
+      expect(outcomes).toHaveLength(1);
+      expect(sent).toEqual([]);
+    } finally {
+      detached.mockRestore();
+    }
+  });
+
+  it.each(['healthy', 'busy', 'explicit-id'] as const)('keeps %s worker auto-bridge delivery behavior', async mode => {
+    const { runModelGroupBeforeSend } = await import('../../model-groups/applyTurnRouting.js');
+    const bindings = await import('../../model-groups/sessionBindings.js');
+    const detached = vi.spyOn(bindings, 'isModelGroupSessionDetachedForDispatch').mockResolvedValue(false);
+    try {
+      let counter = 0;
+      const queued: AgentInputQueuedMessage[] = [];
+      const sent: string[] = [];
+      const outcomes: unknown[] = [];
+      const createDbMessage = vi.fn();
+      const route = vi.fn(async (id: string) => runModelGroupBeforeSend({
+        readSession: async () => ({ source: 'desktop', agentKind: 'codex', providerId: 'p', model: 'gpt-5.4' }),
+        commitRoutePick: vi.fn(), applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(),
+        evaluateTurnRouting: async () => ({ action: 'keep', reason: 'current-optimal' }),
+      }, id));
+      const dispatcher = createOrcaInterAgentDispatcher({
+        planOrcaRosterNote: async () => null, createId: () => 'msg-' + (++counter),
+        getSessionMeta: async () => ({}),
+        getSessionRowSnapshot: async () => ({ title: 'Lead', status: 'active', userSendAt: null }),
+        getLiveSession: () => ({
+          id: 'lead-1', agentKind: 'codex', isTurnRunning: () => mode === 'busy',
+          send: async (message, opts) => {
+            await opts?.onAccepted?.();
+            sent.push(JSON.stringify(message));
+            return { accepted: true };
+          },
+        }),
+        shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+        hasLiveModelGroupRoute: async () => true, prepareLiveModelGroupRoute: route,
+        resolveWorkerSessionLink: async () => ({ leadSessionId: 'lead-1', workerSessionId: 'worker-session-1' }),
+        buildCreateOptsForQueuedSession: async () => ({ agentKind: 'codex', model: 'gpt-5.4', workingDir: '/fixture' }),
+        enqueueQueuedMessage: (_id, item, owned) => { queued.push(item); owned?.(); },
+        reserveNextQueuedMessage: vi.fn(), sendToSessionInternal: vi.fn(), createDbMessage,
+        beginDirectTurnChangeSet: vi.fn(), abortDirectTurnChangeSet: vi.fn(),
+        resolveWorkerSenderLabel: async (_id, fallback) => fallback, isSessionRunningError: () => false,
+      });
+      const dispatch = dispatcher.dispatchOrEnqueueOrcaInterAgentMessage;
+      const meta = { source: 'maker-ipc/auto-bridge', context: 'worker_auto_bridge/lead-1/worker-1' };
+      const { service } = createDeps({
+        sendAutoBridgeToLead: async (targetSessionId, rawContent, workerId, _report, reportClientId, senderMessageClientId) => {
+          const result = await dispatch({
+            targetSessionId, rawContent, workerId, reportClientId, senderMessageClientId,
+            source: 'worker', senderLabel: 'Worker', autoBridge: true, meta,
+          });
+          outcomes.push(result);
+          return { accepted: result.ok };
+        },
+      });
+      if (mode === 'explicit-id') {
+        expect(await dispatch({
+          targetSessionId: 'lead-1', rawContent: 'explicit', workerId: 'worker-1',
+          reportClientId: 'explicit', source: 'worker', senderLabel: 'Worker', meta,
+        })).toMatchObject({ ok: true, mode: 'queued' });
+        expect(queued[0]).toMatchObject({ durableDelivery: true, clientId: 'explicit' });
+        expect(route).not.toHaveBeenCalled();
+        return;
+      }
+      await service.sendToWorker({ callerLeadSessionId: 'lead-1', targetSessionId: 'worker-session-1', message: 'task' });
+      const terminal = { sessionId: 'worker-session-1', status: 'done' as const, finalText: 'worker-marker' };
+      await service.handleWorkerTerminalTurn(terminal);
+      if (mode === 'healthy') {
+        expect(outcomes).toEqual([expect.objectContaining({ ok: true, mode: 'dispatched' })]);
+        expect(route).toHaveBeenCalledOnce();
+        expect(sent[0]).toContain(terminal.finalText);
+        expect(queued).toEqual([]);
+        expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
+        return;
+      }
+      expect(outcomes).toEqual([expect.objectContaining({ ok: true, mode: 'queued' })]);
+      expect(route).not.toHaveBeenCalled();
+      expect(sent).toEqual([]);
+      expect(queued[0]).toMatchObject({
+        durableDelivery: true, orcaReportDelivery: { workerId: 'worker-1' },
+      });
+      expect(queued[0]!.text).toContain(terminal.finalText);
+    } finally {
+      detached.mockRestore();
+    }
+  });
+
   it('keeps pending auto-bridge state when lead delivery is not accepted', async () => {
     const leadMessages: string[] = [];
     const sendAutoBridgeToLead = vi.fn(async (_leadSessionId: string, message: string) => {

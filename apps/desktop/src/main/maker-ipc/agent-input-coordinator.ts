@@ -2599,6 +2599,9 @@ export class AgentInputCoordinator {
     const queuesBehindQuotaReopen = state.activeTurn?.reopenQuotaOfferCaptured === true && !isUiContinuationItem(item);
     const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
     const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
+    const reportsWereStopped = state.orcaReportsStopped === true;
+    const yieldsToUserInput = !automaticOrigin && !schedulerOrigin && !item.sourcePlugin
+      && item.origin?.kind !== 'orca' && item.origin?.kind !== 'scheduler' && item.origin?.kind !== 'session';
     if (!automaticOrigin) state.orcaReportsStopped = false;
     const existingRecovery = state.recovery;
     const recoveringReport = existingRecovery?.kind === 'queue-head'
@@ -2635,7 +2638,8 @@ export class AgentInputCoordinator {
         this.deps.onOwnerMessage?.(sessionId, item);
       }
     }
-    if (opts?.resumeRestorePausedQueue && state.queuePaused && state.queuePausedByRestore) {
+    const wasRestorePaused = state.queuePaused && state.queuePausedByRestore;
+    if (opts?.resumeRestorePausedQueue && wasRestorePaused) {
       state.queuePaused = false;
       state.queuePausedByRestore = false;
       log.info('crash-restored paused queue released by explicit user input', {
@@ -2655,6 +2659,7 @@ export class AgentInputCoordinator {
     }
     if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
     const currentQueueHeadRecovery = state.recovery;
+    let deferredReportHead: AgentInputQueuedMessage | undefined;
     if (currentQueueHeadRecovery?.kind === 'queue-head' && !automaticOrigin &&
       (!this.queueHeadWaits.has(currentQueueHeadRecovery) || uiContinuation)) {
       const abandonedClientId = currentQueueHeadRecovery.clientId;
@@ -2675,7 +2680,35 @@ export class AgentInputCoordinator {
         this.scheduleDrain(sessionId, 'ui-continue-queue-head-unlock');
         return this.getProjection(sessionId);
       }
-      this.retireFailedQueueHead(sessionId, state, abandonedClientId);
+      if (yieldsToUserInput && !reportsWereStopped
+        && this.undispatchedQueueHeadRecoveries.has(currentQueueHeadRecovery)) {
+        deferredReportHead = this.takeQueuedOrcaReportHead(state, abandonedClientId);
+      }
+      if (!deferredReportHead) this.retireFailedQueueHead(sessionId, state, abandonedClientId);
+      if (!deferredReportHead && yieldsToUserInput && !reportsWereStopped) {
+        const nextHead = this.queueDispatchHead(state);
+        if (nextHead?.orcaReportDelivery) deferredReportHead = this.takeQueuedOrcaReportHead(state, nextHead.clientId);
+      }
+    }
+    if (currentQueueHeadRecovery?.kind === 'queue-head' && (automaticOrigin || schedulerOrigin)
+      && state.error?.startsWith('[MODEL_SELECTION_UNAVAILABLE]')
+      && this.undispatchedQueueHeadRecoveries.has(currentQueueHeadRecovery)) {
+      const head = this.drainRowAtFront(sessionId, state, currentQueueHeadRecovery.clientId);
+      if (head?.orcaReportDelivery
+        && this.explainDrainBlockGate(sessionId, state, currentQueueHeadRecovery, head) === null) {
+        state.error = null;
+        clearErrorProjectionSignals(state);
+        state.stickyError = null;
+        state.recovery = null;
+        log.info('automatic input retries quota-blocked report head', { sessionId, clientId: head.clientId });
+      }
+    }
+    if (!deferredReportHead && wasRestorePaused && opts?.resumeRestorePausedQueue
+      && yieldsToUserInput && !reportsWereStopped) {
+      const restoredHead = this.queueDispatchHead(state);
+      if (restoredHead?.orcaReportDelivery) {
+        deferredReportHead = this.takeQueuedOrcaReportHead(state, restoredHead.clientId);
+      }
     }
     if (retryCodexSharedLink) {
       this.codexSharedLinkRetryItems.add(item);
@@ -2689,6 +2722,13 @@ export class AgentInputCoordinator {
       ) {
         this.clearCredentialSwitchWait(state);
       }
+    } else if (deferredReportHead) {
+      const queuedReports: AgentInputQueuedMessage[] = [];
+      const queuedNonReports: AgentInputQueuedMessage[] = [];
+      for (const queued of state.pendingQueue) {
+        (queued.orcaReportDelivery ? queuedReports : queuedNonReports).push(queued);
+      }
+      state.pendingQueue = [...queuedNonReports, item, deferredReportHead, ...queuedReports];
     } else {
       state.pendingQueue.push(item);
     }
@@ -4766,6 +4806,24 @@ export class AgentInputCoordinator {
       hop: 'unobserved', ...remote, queueStage: active.dispatchLifecycle,
       clientRef: sendDiagnosticRef(item.clientId), generation: active.generation,
     }));
+  }
+
+  private takeQueuedOrcaReportHead(
+    state: SessionInputState,
+    clientId: string,
+  ): AgentInputQueuedMessage | undefined {
+    const head = state.pendingQueue.find(item => item.clientId === clientId);
+    if (!head?.orcaReportDelivery) return undefined;
+    this.ownerManualCompanionFailoverItems.delete(head);
+    state.pendingQueue = state.pendingQueue.filter(item => item !== head);
+    this.removePendingCompactWaitClientId(state, clientId);
+    state.queueEditLocks.delete(clientId);
+    state.error = null;
+    clearErrorProjectionSignals(state);
+    state.stickyError = null;
+    state.recovery = null;
+    this.failedQueueHeads.delete(head);
+    return head;
   }
 
   private retireFailedQueueHead(sessionId: string, state: SessionInputState, clientId: string): void {
