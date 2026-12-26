@@ -262,6 +262,7 @@ interface CachedAccessToken {
 export class GhostOauthAccountManager {
   private readonly deps: GhostOauthAccountManagerDeps;
   private readonly tokenCache = new Map<string, CachedAccessToken>();
+  private readonly connectionMarkers = new Map<string, symbol>();
   private readonly refreshInflight = new Map<string, Promise<GhostOauthAccessTokenResult>>();
   private readonly ghostGenerations = new Map<string, number>();
 
@@ -902,6 +903,7 @@ export class GhostOauthAccountManager {
     if (read(instanceKey, tokenKey) !== null) return false;
     this.deps.vault.remove(instanceKey, avatarKey(secretKey, accountId));
     this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
+    this.connectionMarkers.delete(this.cacheKey(instanceKey, secretKey, accountId));
     return this.deps.vault.store(
       instanceKey,
       accountsKey(secretKey),
@@ -928,6 +930,9 @@ export class GhostOauthAccountManager {
     const prefix = instanceKey + ' ';
     for (const key of this.tokenCache.keys()) {
       if (key.startsWith(prefix)) this.tokenCache.delete(key);
+    }
+    for (const key of this.connectionMarkers.keys()) {
+      if (key.startsWith(prefix)) this.connectionMarkers.delete(key);
     }
     for (const key of this.refreshInflight.keys()) {
       if (key.startsWith(prefix)) this.refreshInflight.delete(key);
@@ -1130,10 +1135,7 @@ export class GhostOauthAccountManager {
         if (avatar !== null) {
           this.deps.vault.store(instanceKey, avatarKey(secretKey, existing.id), avatar);
         }
-        this.tokenCache.set(this.cacheKey(instanceKey, secretKey, existing.id), {
-          accessToken: flow.bundle.accessToken,
-          expiresAt: flow.bundle.expiresAt,
-        });
+        this.activateConnection(this.cacheKey(instanceKey, secretKey, existing.id), flow.bundle);
         this.deps.logger?.info('ghost oauth 账号已重连(同身份合并)', { ghostId: instanceKey,
           secretKey,
           accountId: existing.id,
@@ -1188,10 +1190,7 @@ export class GhostOauthAccountManager {
         this.deps.vault.store(instanceKey, avatarKey(secretKey, account.id), avatar);
       }
 
-      this.tokenCache.set(this.cacheKey(instanceKey, secretKey, account.id), {
-        accessToken: flow.bundle.accessToken,
-        expiresAt: flow.bundle.expiresAt,
-      });
+      this.activateConnection(this.cacheKey(instanceKey, secretKey, account.id), flow.bundle);
       this.deps.logger?.info('ghost oauth 账号已连接', { ghostId: instanceKey,
         secretKey,
         accountId: account.id,
@@ -1203,6 +1202,11 @@ export class GhostOauthAccountManager {
         account: toView(account, nextManifest.defaultAccountId, avatar, decl.scopes),
       };
     });
+  }
+
+  private activateConnection(cacheKey: string, token: CachedAccessToken): void {
+    this.tokenCache.set(cacheKey, { accessToken: token.accessToken, expiresAt: token.expiresAt });
+    this.connectionMarkers.set(cacheKey, Symbol('connection'));
   }
 
   private withMutationLock<T>(instanceKey: string, task: () => Promise<T> | T): Promise<T> {
@@ -1303,16 +1307,22 @@ export class GhostOauthAccountManager {
     cacheKey: string,
     generation: number,
   ): Promise<GhostOauthAccessTokenResult> {
+    const startMarker = this.connectionMarkers.get(cacheKey);
+    const reconnected = (): boolean => {
+      const marker = this.connectionMarkers.get(cacheKey);
+      return marker !== undefined && marker !== startMarker;
+    };
     const initial = this.readRefreshClientConfig(instanceKey, secretKey, decl);
     if (!initial.ok) return { ok: false, error: 'REFRESH_FAILED' };
     const config = initial.config;
     if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
-    const clientUnchanged = (): boolean => {
+    const connectionUnchanged = (): boolean => {
+      if (reconnected()) return false;
       const current = this.readRefreshClientConfig(instanceKey, secretKey, decl);
       return current.ok && current.config !== null && sameOauthClient(current.config, config);
     };
     let refreshToken = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
-    if (!clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
+    if (!connectionUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
     if (!refreshToken) {
       const replaced = await this.expireUnlessReplaced(
         instanceKey,
@@ -1321,7 +1331,7 @@ export class GhostOauthAccountManager {
         accountId,
         generation,
         null,
-        clientUnchanged,
+        connectionUnchanged,
       );
       if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
       return { ok: false, error: 'AUTH_EXPIRED' };
@@ -1333,7 +1343,7 @@ export class GhostOauthAccountManager {
         return { ok: false, error: 'AUTH_EXPIRED' };
       }
       if (attempt > 0) {
-        if (!clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
+        if (!connectionUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
         this.deps.logger?.info(
           'ghost oauth invalid_grant 后检测到 refresh token 已被其它实例轮换,用新令牌重试',
           { ghostId: instanceKey, secretKey, accountId },
@@ -1348,14 +1358,15 @@ export class GhostOauthAccountManager {
       });
       if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
       if (result.ok) {
-        const committed = await this.withMutationLock(instanceKey, () => {
-          if (this.ghostGeneration(instanceKey) !== generation) return false;
-          if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return false;
+        const outcome = await this.withMutationLock(instanceKey, () => {
+          if (this.ghostGeneration(instanceKey) !== generation) return 'stale';
+          if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return 'stale';
+          const superseded = reconnected();
           const currentRefreshToken = this.deps.vault.read(
             instanceKey,
             refreshTokenKey(secretKey, accountId),
           );
-          if (currentRefreshToken !== refreshToken) return false;
+          if (currentRefreshToken !== refreshToken) return superseded ? 'superseded' : 'stale';
           if (result.bundle.refreshToken !== null && result.bundle.refreshToken !== refreshToken) {
             if (
               !this.deps.vault.store(
@@ -1370,14 +1381,16 @@ export class GhostOauthAccountManager {
               );
             }
           }
+          if (superseded) return 'superseded';
           this.tokenCache.set(cacheKey, {
             accessToken: result.bundle.accessToken,
             expiresAt: result.bundle.expiresAt,
           });
           this.markConnected(instanceKey, secretKey, accountId);
-          return true;
+          return 'committed';
         });
-        if (!committed || this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
+        if (outcome === 'stale' || this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
+        if (outcome === 'superseded') return { ok: false, error: 'REFRESH_FAILED' };
         void this.backfillIdentityExtras(
           instanceKey,
           secretKey,
@@ -1385,6 +1398,7 @@ export class GhostOauthAccountManager {
           accountId,
           result.bundle.accessToken,
           generation,
+          reconnected,
         );
         return { ok: true, accessToken: result.bundle.accessToken, accountId };
       }
@@ -1417,7 +1431,7 @@ export class GhostOauthAccountManager {
         accountId,
         generation,
         refreshToken,
-        clientUnchanged,
+        connectionUnchanged,
       );
       if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
       return { ok: false, error: 'AUTH_EXPIRED', detail: result.detail };
@@ -1430,7 +1444,7 @@ export class GhostOauthAccountManager {
     accountId: string,
     generation: number,
     rejectedRefreshToken: string | null,
-    clientUnchanged: () => boolean,
+    connectionUnchanged: () => boolean,
   ): Promise<boolean> {
     return this.withMutationLock(instanceKey, () => {
       if (this.ghostGeneration(instanceKey) !== generation) return false;
@@ -1444,7 +1458,7 @@ export class GhostOauthAccountManager {
         );
         return true;
       }
-      if (!clientUnchanged()) return true;
+      if (!connectionUnchanged()) return true;
       this.markExpired(instanceKey, secretKey, accountId);
       if (rejectedRefreshToken !== null) {
         if (current === rejectedRefreshToken) this.deps.vault.remove(instanceKey, key);
@@ -1479,6 +1493,7 @@ export class GhostOauthAccountManager {
     accountId: string,
     accessToken: string,
     generation: number,
+    reconnected: () => boolean,
   ): Promise<void> {
     try {
       if (this.ghostGeneration(instanceKey) !== generation) return;
@@ -1505,7 +1520,7 @@ export class GhostOauthAccountManager {
       if (this.ghostGeneration(instanceKey) !== generation) return;
       if (needDisplay && identity.display !== null) {
         await this.withMutationLock(instanceKey, () => {
-          if (this.ghostGeneration(instanceKey) !== generation) return;
+          if (this.ghostGeneration(instanceKey) !== generation || reconnected()) return;
           if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
           this.patchAccount(instanceKey, secretKey, accountId, (fresh) => {
             if (fresh.displayLabel !== null) return false;
@@ -1524,7 +1539,7 @@ export class GhostOauthAccountManager {
         });
         if (avatar !== null) {
           await this.withMutationLock(instanceKey, () => {
-            if (this.ghostGeneration(instanceKey) !== generation) return;
+            if (this.ghostGeneration(instanceKey) !== generation || reconnected()) return;
             if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
             const fresh = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
             if (fresh.accounts.some((a) => a.id === accountId)) {
