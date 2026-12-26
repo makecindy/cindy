@@ -285,6 +285,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setSearchTotal(0);
     setSearchTruncated(false);
     editorRef.current?.search.clear();
+    searchRunRef.current = null;
     lastJumpKeyRef.current = null;
     setMenuPos(null);
     lastInitRelPathRef.current = null;
@@ -681,7 +682,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, [barVisible, closeSearch, ownsDocumentFind]);
 
   useEffect(() => {
-    if (!relPath || content.kind !== 'text' || !jumpQuery) return;
+    if (!jumpQuery) {
+      lastJumpKeyRef.current = null;
+      return;
+    }
+    if (!relPath || content.kind !== 'text') return;
     const jumpKey = `${relPath}|${jumpQuery}|${jumpLine ?? ''}`;
     if (lastJumpKeyRef.current === jumpKey) return;
     setSvgSource(true);
