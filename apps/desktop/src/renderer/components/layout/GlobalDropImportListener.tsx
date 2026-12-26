@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { isSessionLinkDropTarget } from '@/lib/sessionLinkDrop';
 import { importCindyFile } from '@/cindy-brain/importCindyFile';
-import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   classifyGlobalDropPath,
   markGlobalDropIntercepted,
@@ -30,6 +30,9 @@ export function GlobalDropImportListener({
   const dragDepthRef = useRef(0);
   const interceptRef = useRef(false);
   const navigate = useNavigate();
+  const { key: locationKey } = useLocation();
+  const dropRevision = useRef(0);
+  useLayoutEffect(() => () => { dropRevision.current += 1; }, [locationKey]);
   const { t } = useTranslation();
   const openPluginPanel = useCallback(
     (ghostId: string) => navigate(`/plugins?panel=${encodeURIComponent(ghostId)}`),
@@ -113,10 +116,26 @@ export function GlobalDropImportListener({
       e.stopPropagation();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
     };
+    const classifyDrop = (path: string, allowDirectory: boolean) => {
+      const revision = dropRevision.current;
+      const owner = getDataOwnerGeneration();
+      void window.electronAPI.localDb.sessionShare
+        .classifyPath({ path })
+        .then((res) => {
+          if (revision !== dropRevision.current || !isDataOwnerGenerationCurrent(owner)) return;
+          if (res.kind === 'share') {
+            onOpenShareImport(path);
+          } else if (allowDirectory && res.kind === 'directory') {
+            openNewTaskInProject(navigate, { deviceId: null, workingDir: path });
+          }
+        })
+        .catch((err) => log.warn('classify dropped path failed', err));
+    };
     const onDropCapture = (e: DragEvent) => {
       if (routeComposerDrag(e)) return;
       resetDragState();
       const files = e.dataTransfer?.files;
+      if (files?.length) dropRevision.current += 1;
       if (!files || files.length !== 1) return;
       let path = '';
       try {
@@ -137,12 +156,7 @@ export function GlobalDropImportListener({
         });
         return;
       }
-      void window.electronAPI.localDb.sessionShare
-        .classifyPath({ path })
-        .then((res) => {
-          if (res.kind === 'share') onOpenShareImport(path);
-        })
-        .catch((err) => log.warn('classify dropped share file failed', err));
+      classifyDrop(path, false);
     };
     const onDragOver = (e: DragEvent) => {
       if (e.defaultPrevented) return;
@@ -161,16 +175,7 @@ export function GlobalDropImportListener({
       }
       if (!path) return;
       if (path.toLowerCase().endsWith('.cindy')) return;
-      void window.electronAPI.localDb.sessionShare
-        .classifyPath({ path })
-        .then((res) => {
-          if (res.kind === 'share') {
-            onOpenShareImport(path);
-          } else if (res.kind === 'directory') {
-            openNewTaskInProject(navigate, { deviceId: null, workingDir: path });
-          }
-        })
-        .catch((err) => log.warn('classify dropped path failed', err));
+      classifyDrop(path, true);
     };
     window.addEventListener('dragenter', onDragEnterCapture, true);
     window.addEventListener('dragleave', onDragLeaveCapture, true);
