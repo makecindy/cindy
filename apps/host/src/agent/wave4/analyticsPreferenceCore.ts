@@ -11,7 +11,7 @@ import { readLedger } from '../../../../desktop/src/main/product-token-usage/led
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../../../desktop/src/main/utils/atomicWriteFile.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { requireHostWindowBinding } from '../../ipc/document-lifetime.js';
+import { requireHostWindowDocument } from '../../ipc/document-lifetime.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
 import { internalAnalyticsWrite } from './analyticsWriterCore.js';
 import type { Wave4Scope } from './runtimeOwners.js';
@@ -29,7 +29,7 @@ interface Reporting {
 }
 interface Session {
   next: Exclude<Step, 'drain'>;
-  document: Wave4Scope['document'];
+  document: Wave4Scope['document'] | AbortSignal;
   generation: number;
   ticket: string;
   expires: number;
@@ -50,28 +50,31 @@ function parse(raw: unknown, reset: boolean) {
 }
 
 export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, reset: boolean, raw: unknown,
-  profile: string, authority: HostTaskWriteAdmissionDeps, capture: () => Wave4Scope | undefined, reporter: Reporting) {
+  profile: string, authority: HostTaskWriteAdmissionDeps, captureHandover: (() => Wave4Scope | undefined) | undefined, reporter: Reporting) {
   const membershipId = ctx.owner.dataOwnerId ?? refuse();
   if (!membershipId || !ctx.registerReplyCheck || ctx.caller !== 'local' || getDeviceLinkInvokeContext()) refuse();
   const { step, ticket, reporting, enabled } = parse(raw, reset);
   const realm = reporter.realm();
   if (reporting && !realm) refuse();
-  const { connectionGeneration } = requireHostWindowBinding(ctx);
-  const scope = capture() ?? refuse();
+  const window = requireHostWindowDocument(ctx);
+  const handover = captureHandover ? captureHandover() ?? refuse() : undefined;
+  const document = handover?.document ?? window.signal;
+  const signal = handover?.signal ?? AbortSignal.any([ctx.signal, window.signal]);
   const db = getCurrentDbClientSnapshot() ?? refuse();
   if (db.userId !== membershipId) refuse();
   const dir = captureProfileDirectory(profile);
   const owner = realm && reportingAccountKey(realm, membershipId);
-  const action = JSON.stringify([reset, reporting, enabled, owner, connectionGeneration]);
+  const action = JSON.stringify([reset, reporting, enabled, owner, window.connectionGeneration]);
   const generation = authority.profileHoldGeneration();
   const writable = captureHostTaskWriteAdmission(authority, ctx);
   const deliver = () => {
-    scope.assertCurrent();
-    if (requireHostWindowBinding(ctx).connectionGeneration !== connectionGeneration ||
+    signal.throwIfAborted();
+    handover?.assertCurrent();
+    if (requireHostWindowDocument(ctx).signal !== window.signal ||
         realm !== reporter.realm() || db !== getCurrentDbClientSnapshot() || db.userId !== ctx.owner.dataOwnerId ||
         captureProfileDirectory(profile).identity !== dir.identity) refuse();
   };
-  const check = () => { deliver(); scope.assertBeforeCommit(); writable(); };
+  const check = () => { deliver(); handover?.assertBeforeCommit(); writable(); };
   ctx.registerReplyCheck!(() => {
     try {
       if (step === 'batch') check();
@@ -84,7 +87,7 @@ export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, rese
   const grants = (): Record<string, Participation> => JSON.parse(readAtomicFileSync(file, { repair: false }) ?? '{}');
   const save = (rows: Record<string, Participation>) =>
     atomicWriteFileSync(file, JSON.stringify(rows), { beforeWrite: check });
-  return internalAnalyticsWrite(scope.signal, check, async () => {
+  return internalAnalyticsWrite(signal, check, async () => {
     check();
     const before = store.inspect();
     if (before.status !== 'ready') return refuse();
@@ -92,7 +95,7 @@ export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, rese
     const result = (next: Session['next'] | null, state = before, pending?: Session['pending']) => {
       const nonce = randomUUID();
       if (next) sessions.set(db, {
-        next, document: scope.document, generation, ticket: nonce, action, profile: dir.identity,
+        next, document, generation, ticket: nonce, action, profile: dir.identity,
         revision: state.revision, expires: next === 'batch' ? Infinity : Date.now() + 30_000, pending,
       });
       return { step, ticket: nonce, enabled: state.value.analyticsEnabled, consent: state.value.privacyConsentAccepted,
@@ -103,7 +106,7 @@ export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, rese
       return result('apply');
     }
     if (!previous || previous.next !== step || previous.action !== action || previous.ticket !== ticket ||
-        previous.document !== scope.document || previous.generation !== generation || previous.expires <= Date.now() ||
+        previous.document !== document || previous.generation !== generation || previous.expires <= Date.now() ||
         previous.profile !== dir.identity || before.revision !== previous.revision) return refuse();
     sessions.delete(db);
     if (step === 'apply') return result('finish');
@@ -146,7 +149,7 @@ export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, rese
         if (store.inspect().revision !== previous.revision || JSON.stringify(grants()[owner]) !== pending.source) refuse();
       };
       authorize();
-      await reporter.dispatch(realm, pending.body, scope.signal, authorize);
+      await reporter.dispatch(realm, pending.body, signal, authorize);
       authorize();
       pending.acknowledge(grant);
       save(records);

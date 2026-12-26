@@ -141,6 +141,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
   const confirmations = ports.bindConfirmations(createHostConfirmations({
     current: ports.current,
     onRegistered: (registration, endorsement) => {
+      if (!ports.lease()) return;
       registerWindow(registration, endorsement);
       recordLocalAgentWindow(registration, endorsement);
     },
