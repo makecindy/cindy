@@ -167,16 +167,16 @@ async function hydrateInternal(deps: SentAttachmentThumbFsDeps): Promise<void> {
   cachedDocDir = await deps.documentDirectory().catch(() => null);
   const raw = await AsyncStorage.getItem(STORAGE_KEY).catch(() => undefined);
   const retrying = indexUnread;
-  indexUnread = raw === undefined || (retrying && raw === null);
-  const recent: Array<[string, ThumbEntry]> = [...entries].map(([k, e]) => [(JSON.parse(k) as [string, string])[1], e]);
+  const unreadable = raw === undefined || (retrying && raw === null);
+  if (unreadable) indexUnread = true;
   const dir = thumbDir();
-  if (indexUnread && (retrying || !dir)) return;
+  if (unreadable && (retrying || !dir)) return;
 
-  const primary = indexUnread ? [] : parseStoredEntries(raw ?? null);
+  const primary = unreadable ? [] : parseStoredEntries(raw ?? null);
   const keptPrimary = new Set(primary.map(([, entry]) => entry.file));
-  const names = dir && !retrying ? await deps.readDirectory(dir).catch(() => null) : null;
-  if (indexUnread && !names) return;
-  if (names) queueResidualOverflowSweep(names, keptPrimary);
+  const names = dir ? await deps.readDirectory(dir).catch(() => null) : null;
+  if (unreadable && !names) return;
+  if (names && !retrying) queueResidualOverflowSweep(names, keptPrimary);
 
   const overflowRecords: Array<[string, ThumbEntry]> = [];
   const unreadableOverflow = new Set<string>();
@@ -192,23 +192,25 @@ async function hydrateInternal(deps: SentAttachmentThumbFsDeps): Promise<void> {
         else if (itemRaw !== null) staleOverflow.push(file);
       }));
   }
-  if (indexUnread && overflowRecords.length === 0) { queueOverflowRemove(staleOverflow); return; }
+  if (unreadable && overflowRecords.length === 0) { queueOverflowRemove(staleOverflow); return; }
 
+  const recent: Array<[string, ThumbEntry]> = [...entries].map(([k, e]) => [(JSON.parse(k) as [string, string])[1], e]);
+  indexUnread = unreadable;
   applyMergedEntries(primary, overflowRecords, recent);
   const kept = new Set([...entries.values()].map((entry) => entry.file));
   for (const [, entry] of overflowRecords) {
     if (kept.has(entry.file)) pendingOverflowFiles.add(entry.file);
     else {
       staleOverflow.push(entry.file);
-      if (indexUnread && dir) void deps.remove(`${dir}/${entry.file}`).catch(() => undefined);
+      if ((unreadable || retrying) && dir) void deps.remove(`${dir}/${entry.file}`).catch(() => undefined);
     }
   }
-  if (!indexUnread && dir && names) {
+  if (!unreadable && !retrying && dir && names) {
     for (const name of names) {
       if (!kept.has(name) && !unreadableOverflow.has(name)) void deps.remove(`${dir}/${name}`).catch(() => undefined);
     }
   }
-  if (!indexUnread && pendingOverflowFiles.size > 0) schedulePersist();
+  if (!unreadable && pendingOverflowFiles.size > 0) schedulePersist();
   queueOverflowRemove(staleOverflow);
   bump();
 }
