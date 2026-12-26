@@ -455,6 +455,7 @@ test('a late rejection of a token the slot no longer uses leaves the newer login
     assert.equal((await f.read('openai'))?.authenticated, true, by);
     f.source.rejectCredential('openai', 'slot', by === 'token' ? { owner: 'owner-a', token: 'fake-token-old' }
       : { owner: 'owner-a', credential: subscriptionCredentialFingerprint('fake-token-old') });
+    assert.notEqual(f.source.known('openai', 'slot')?.authenticated, false, `${by}: what is known of the newer login never turns into signed out`);
     assert.equal((await f.source.facts('openai', 'slot', ok))?.authenticated, true, `${by}: the newer login is not marked signed out`);
     f.source.rejectCredential('openai', 'slot', { owner: 'owner-a', credential: subscriptionCredentialFingerprint('fake-token-new') });
     assert.equal((await f.source.facts('openai', 'slot', ok))?.authenticated, false, `${by}: rejecting the token in use still signs it out`);
