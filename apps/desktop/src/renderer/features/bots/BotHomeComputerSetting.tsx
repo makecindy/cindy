@@ -77,7 +77,8 @@ async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<
     const cloud = getCompanionCloudSnapshot();
     const actor = cloud.actors.find(actor => actor.externalId === botId);
     if (actor?.profileFailure) return actor.profileFailure;
-    if (actor?.needsModelSetup && cloud.selfDeviceId && actor.homeDeviceId === cloud.selfDeviceId) return 'MODEL_UNAVAILABLE';
+    if (cloud.enabled && cloud.selfDeviceId && actor?.homeDeviceId === cloud.selfDeviceId
+      && cloud.demotedBotIds.includes(botId) && actor.needsModelSetup) return 'MODEL_UNAVAILABLE';
     if (companionArrivedHere(cloud, botId, local)) return true;
     refreshCompanionCloud();
     await new Promise((resolve) => setTimeout(resolve, ARRIVAL_POLL_MS));
@@ -182,7 +183,8 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         const arrival = await waitForArrival(bot.id, current);
         if (!current()) return;
         if (arrival === 'MODEL_UNAVAILABLE') {
-          report(t(SWITCH_ERROR_KEYS.MODEL_UNAVAILABLE), modelSettingsAction());
+          // Publishing the new home can unmount the remote settings drawer before arrival.
+          toast.error(t(SWITCH_ERROR_KEYS.MODEL_UNAVAILABLE), { action: modelSettingsAction() });
           return;
         }
         if (typeof arrival === 'object') {

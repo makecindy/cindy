@@ -865,29 +865,42 @@ describe('BotHomeComputerSetting', () => {
     expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', 'desk', undefined);
   });
 
-  it('offers model settings when an online handover succeeds but local recovery needs a model', async () => {
+  it.each(['drawer closed', 'already active', 'sync disabled'])('handles model setup after online handover (%s)', async scenario => {
     maker.getCompanionHomeChoices.mockResolvedValue({ homeDeviceId: 'laptop', mode: 'remote', targets: [thisComputer] });
-    maker.switchCompanionHome.mockResolvedValue({ ok: true });
     const waiting = snapshot('desk');
-    waiting.demotedBotIds = ['mia'];
+    waiting.enabled = scenario !== 'sync disabled';
+    waiting.demotedBotIds = scenario === 'already active' ? [] : ['mia'];
     waiting.actors[0]!.needsModelSetup = true;
-    show(snapshot('laptop'));
+    const drawer = show(snapshot('laptop'));
+    maker.switchCompanionHome.mockImplementation(async () => {
+      resetCompanionCloudStoreForTests(waiting);
+      if (scenario === 'drawer closed') drawer.unmount();
+      return { ok: true };
+    });
     openMenu();
     fireEvent.click(await screen.findByText('bots.cloud.switchHere'));
     const confirm = await screen.findByRole('button', { name: 'bots.cloud.switchAction:{"device":"bots.cloud.thisComputer"}' });
     vi.useFakeTimers();
     try {
-      h.ensureLoaded.mockImplementation(async () => {
-        resetCompanionCloudStoreForTests(waiting);
-        return [];
-      });
+      h.ensureLoaded.mockResolvedValue([{ id: 'mia', status: 'active' }]);
       maker.getCompanionCloudState.mockResolvedValue(waiting);
       fireEvent.click(confirm);
       await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      if (scenario === 'sync disabled') {
+        expect(h.toast).toHaveBeenCalledWith(expect.stringContaining('bots.cloud.arrivingLater'));
+        expect(h.navigate).not.toHaveBeenCalled();
+        return;
+      }
       expect(h.toast).not.toHaveBeenCalledWith(expect.stringContaining('bots.cloud.arrivingLater'));
       expect(h.ensureLoaded).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole('alert').textContent).toContain('bots.cloud.modelSetupHint');
-      fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+      if (scenario === 'already active') {
+        expect(h.navigate).toHaveBeenCalledWith('/bots/mia');
+        return;
+      }
+      expect(h.toast).toHaveBeenCalledWith('bots.cloud.modelSetupHint', {
+        action: { label: 'bots.model.openSettings', onClick: expect.any(Function) },
+      });
+      h.toast.mock.calls.at(-1)?.[1].action.onClick();
       expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
     } finally { vi.useRealTimers(); }
   });
