@@ -1646,6 +1646,59 @@ describe('composerDraftsCore', () => {
 
   it.each([
     ['untouched', true],
+    ['restarted', true],
+    ['deleted', false],
+    ['same-time-as-deletion', false],
+    ['newer-than-deletion', true],
+    ['cleared', false],
+  ] as const)('imports legacy text after removing the sole attachment: %s', async (mode, recover) => {
+    const store = makeStore();
+    const local = { caller: 'local' } as const;
+    const sessionKey = 'removed-only-attachment';
+    const savedAt = clock;
+    clock += 100;
+    await store.mutate({
+      op: 'addAttachment', sessionKey,
+      attachment: {
+        id: 'first', name: 'a.png', mimeType: 'image/png', size: 128,
+        ext: '.png', category: 'image', mediaUrl: BLOB_A,
+      },
+    }, local);
+    let textClearedAt = 0;
+    if (mode === 'deleted' || mode === 'same-time-as-deletion' || mode === 'newer-than-deletion') {
+      textClearedAt = clock;
+      await store.mutate({ op: 'setText', sessionKey, text: 'other' }, local);
+      await store.mutate({ op: 'setText', sessionKey, text: '' }, local);
+    }
+    let updatedAt = savedAt;
+    if (mode === 'same-time-as-deletion') updatedAt = clock;
+    if (mode === 'newer-than-deletion') updatedAt = clock + 1;
+    clock += 100;
+    await store.mutate({ op: 'removeAttachment', sessionKey, attachmentId: 'first' }, local);
+    if (mode === 'cleared') {
+      const clear = await store.mutate({ op: 'clear', sessionKey, reason: 'manual' }, local);
+      textClearedAt = clear.clearedAt!;
+    }
+    const host = mode === 'untouched' ? store : makeStore();
+    const beforeImport = await host.list();
+    expect(beforeImport.drafts).toEqual([]);
+    expect(beforeImport.clearedBySessionKey?.[sessionKey]).toBe(textClearedAt);
+    const result = await host.mutate({
+      op: 'importLegacy', entries: [{ sessionKey, text: 'deferred body', updatedAt }],
+    }, local);
+    expect(result.applied).toBe(recover);
+    const listed = await makeStore().list();
+    if (recover) {
+      expect(listed.drafts).toEqual([expect.objectContaining({ sessionKey, text: 'deferred body', attachments: [] })]);
+      expect(listed.clearedBySessionKey?.[sessionKey]).toBeUndefined();
+    } else {
+      expect(listed.drafts).toEqual([]);
+      expect(listed.clearedBySessionKey?.[sessionKey]).toBeDefined();
+    }
+  });
+
+  it.each([
+    ['untouched', true],
     ['deleted', false],
     ['newer-than-deletion', true],
     ['cleared', false],

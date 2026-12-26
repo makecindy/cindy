@@ -451,11 +451,19 @@ async function readDraftFile(target: DraftScope, nowMs: number) {
   return { ...normalizePersistedFile(raw, nowMs), file };
 }
 
+function textClearedAt(state: PersistedDraftFile, sessionKey: string): number | undefined {
+  return state.clearedTextCursor[sessionKey]?.updatedAt ?? state.clearedAt[sessionKey];
+}
+
 function projectList(state: PersistedDraftFile): ComposerDraftListResult {
+  const clearedBySessionKey = { ...state.clearedAt };
+  for (const key of Object.keys(state.clearedTextCursor)) {
+    clearedBySessionKey[key] = textClearedAt(state, key)!;
+  }
   return {
     drafts: Object.values(state.drafts).sort((a, b) => b.updatedAt - a.updatedAt).map(cloneRecord),
     revision: Math.max(0, state.nextRevision - 1),
-    clearedBySessionKey: { ...state.clearedAt },
+    clearedBySessionKey,
   };
 }
 
@@ -1017,7 +1025,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           if (currentNow - entry.updatedAt > COMPOSER_DRAFT_TTL_MS) continue;
           if (entry.text.trim().length === 0) continue;
           if (state.drafts[entry.sessionKey]) continue;
-          const clearedTs = state.clearedAt[entry.sessionKey];
+          const clearedTs = textClearedAt(state, entry.sessionKey);
           if (clearedTs !== undefined && clearedTs >= entry.updatedAt) continue;
           const revision = state.nextRevision++;
           state.drafts[entry.sessionKey] = {
@@ -1029,7 +1037,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             updatedAt: entry.updatedAt,
             ...(effectiveSourceDeviceId ? { sourceDeviceId: effectiveSourceDeviceId } : {}),
           };
-          delete state.clearedTextCursor[entry.sessionKey];
+          if (state.clearedTextCursor[entry.sessionKey]) {
+            delete state.clearedAt[entry.sessionKey];
+            delete state.clearedTextCursor[entry.sessionKey];
+          }
           lastTextWriteByScopeSession.delete(clearEpochKey(target.scope, entry.sessionKey));
           changed = true;
         }
