@@ -34,6 +34,7 @@ import {
   BOT_GROUP_CLIENT_ID,
   BOT_GROUP_MESSAGE_MAX_CHARS,
   BOT_GROUP_PAGE_SIZE,
+  botGroupOwnWords,
   isBotGroupNoReplyText,
   isBotGroupPlanOpen,
   type BotGroupAttachment,
@@ -95,6 +96,7 @@ export interface BotGroupLaneTerminal {
   resultMessageClientId?: string | null;
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
+  capabilityNotice?: import('../../shared/botGroupChat.js').BotGroupCapabilityNoticeCode;
   undispatched?: boolean;
   workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
@@ -2019,7 +2021,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
           mentions,
           parallelFirstCircle: isParallelBroadcast(group, mentions, responders),
           scope,
-          subject: stripLeadingBotGroupMentions(text, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
+          subject: stripLeadingBotGroupMentions(botGroupOwnWords(text), { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
         });
         if (!division && ((mentions.all && !mentions.botIds.length) || (group.replyMode === 'mentioned' && !mentions.botIds.length))) {
           return { ok: true, messageId: appended.id } as const;

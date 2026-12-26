@@ -8,7 +8,8 @@ import {
   type SshAccessSessionCleanup,
   type SshDeviceHostView,
 } from '../../../../shared/sshAccess';
-import { SSHD_INSTALL_COMMAND, SshAccessSetting } from '../SshAccessSetting';
+import { SshAccessSetting } from '../SshAccessSetting';
+import { SSHD_INSTALL_COMMAND } from '../useSshAccess';
 import { SshDeviceHostRow, useSshDeviceHosts } from '../SshDeviceHostRow';
 
 const { t, toast } = vi.hoisted(() => ({
