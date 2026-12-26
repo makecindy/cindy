@@ -1838,7 +1838,10 @@ export class AgentInputCoordinator {
       && (!state.recovery || (state.recovery.kind === 'queue-head' && state.recovery.clientId === head.clientId))
       && !this.isQueueHeadWaitingRecovery(state) && !this.isDispatchBoundaryBusy(sessionId, state)
       && !this.isSharedReconnectPending(sessionId);
-    if (eligible && previous?.head === head) return previous;
+    if (eligible && previous && previous.head.clientId === head.clientId) {
+      previous.head = head;
+      return previous;
+    }
     if (previous?.timer) clearTimeout(previous.timer);
     this.idleHeads.delete(state);
     if (!eligible) return;
@@ -5085,6 +5088,7 @@ export class AgentInputCoordinator {
     const deliveryIds = [...new Set([...(current.mergedDeliveryClientIds ?? []), ...(replacement.mergedDeliveryClientIds ?? [])])];
     if (deliveryIds.length) replacement.mergedDeliveryClientIds = deliveryIds;
     if (current.clientId === replacement.clientId) {
+      if (this.freshSessionInputs.has(current)) this.freshSessionInputs.add(replacement);
       this.preserveCodexAccountReadRetry(current, replacement);
       const batchPhase = this.orcaBatchDispatch.get(current);
       if (batchPhase) {
