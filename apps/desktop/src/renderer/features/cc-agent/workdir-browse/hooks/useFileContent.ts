@@ -240,6 +240,12 @@ export function useFileContent(
     const stale = () => cancelled || epoch !== readEpoch.current;
     const retainedPreview = resumingFile && (isVideoPath(relPath) || isPdfPath(relPath))
       && (previous.content.kind === 'binary' || previous.content.kind === 'cached') ? previous.content : null;
+    const retainOfflinePdf = () => {
+      if (!(remoteHostId || deviceId) || retainedPreview?.kind !== 'cached' || !isPdfPath(relPath)) return false;
+      // Keep the last verified size and mtime so PdfPreview doesn't reopen the same copy.
+      setState({ workdir, relPath, content: { ...retainedPreview, stale: true } });
+      return true;
+    };
     if (!retainedPreview) setState({ workdir, relPath, content: { kind: 'loading' } });
     const loadToken = { workdir, relPath, epoch };
     initialReadRef.current = loadToken;
@@ -326,11 +332,12 @@ export function useFileContent(
             }
             setState({ workdir, relPath, content: { kind: 'binary', stat } });
           } catch (err) {
-            if (!stale())
+            if (!stale() && !retainOfflinePdf())
               setState({ workdir, relPath, content: { kind: 'error', message: String(err) } });
           }
           return;
         }
+        if (result.code === 'READ_FAILED' && retainOfflinePdf()) return;
         setState({
           workdir,
           relPath,
@@ -341,7 +348,7 @@ export function useFileContent(
         });
       } catch (err) {
         log.warn('readFile threw', err);
-        if (stale()) return;
+        if (stale() || retainOfflinePdf()) return;
         if (remoteHostId || deviceId) {
           try {
             const res = await window.electronAPI.fileBrowser.fetchRemote({

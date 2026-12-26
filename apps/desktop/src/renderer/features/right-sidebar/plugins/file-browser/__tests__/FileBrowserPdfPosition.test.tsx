@@ -287,82 +287,111 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
     view.unmount();
   });
 
-  it('preserves reading position for an unchanged remote PDF across tab switches and failed recheck', async () => {
-    let mtimeMs = 10;
-    const readFileBytes = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]) }));
-    const fetchRemote = vi.fn(async () => ({ ok: true, cachePath: '/cache/remote-a.pdf', stale: false }));
-    vi.stubGlobal('electronAPI', {
-      readFileBytes,
-      fileBrowser: {
-        listDir: async () => [],
-        startWatch: vi.fn(),
-        stopWatch: vi.fn(),
-        onEvent: () => () => {},
-        onTransferProgress: () => () => {},
-        readFile: async () => ({ ok: false, code: 'BINARY_FILE' }),
-        stat: async ({ relPath }: { relPath: string }) => ({
-          relPath,
-          type: 'file' as const,
-          size: 4096,
-          mtimeMs,
-        }),
-        fetchRemote,
-        cachePut: vi.fn(),
-      },
-      search: { onEvent: () => () => {} },
-      onSelectionContextMenuAddToChat: () => () => {},
-    });
+  it.each(['fetchRemote', 'readFile rejection', 'READ_FAILED', 'stat'])(
+    'preserves remote PDF position through %s failure and recovery', async (failure) => {
+      let mtimeMs = 10;
+      const readFileBytes = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]) }));
+      const fetchRemote = vi.fn(async () => ({ ok: true, cachePath: '/cache/remote-a.pdf', stale: false }));
+      const readFile = vi.fn(async () => ({ ok: false, code: 'BINARY_FILE' }));
+      const stat = vi.fn(async ({ relPath }: { relPath: string }) => ({
+        relPath, type: 'file' as const, size: 4096, mtimeMs,
+      }));
+      vi.stubGlobal('electronAPI', {
+        readFileBytes,
+        fileBrowser: {
+          listDir: async () => [],
+          startWatch: vi.fn(),
+          stopWatch: vi.fn(),
+          onEvent: () => () => {},
+          onTransferProgress: () => () => {},
+          readFile,
+          stat,
+          fetchRemote,
+          cachePut: vi.fn(),
+        },
+        search: { onEvent: () => () => {} },
+        onSelectionContextMenuAddToChat: () => () => {},
+      });
 
-    const ctx = {
-      sessionId: 's1',
-      tabId: 'pdf-remote',
-      remoteHostId: 'ssh',
-      deviceLinkDeviceId: null,
-      workdir: '/remote-pdf-keep',
-      patchState: vi.fn(),
-      onVisibilityChange: vi.fn(),
-      setCloseInterceptor: () => () => {},
-    };
-    const state: FileBrowserState = { selectedFilePath: 'docs/a.pdf' };
+      const ctx = {
+        sessionId: 's1',
+        tabId: 'pdf-remote',
+        remoteHostId: 'ssh',
+        deviceLinkDeviceId: null,
+        workdir: '/remote-pdf-keep',
+        patchState: vi.fn(),
+        onVisibilityChange: vi.fn(),
+        setCloseInterceptor: () => () => {},
+      };
+      const state: FileBrowserState = { selectedFilePath: 'docs/a.pdf' };
 
-    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
-    await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5));
-    const scroller = installPageGeometry(view.container)!;
-    scroller.scrollTop = 1800;
-    fireEvent.scroll(scroller);
-    await waitFor(() =>
-      expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3'),
-    );
+      const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+      await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5));
+      const scroller = installPageGeometry(view.container)!;
+      fireEvent.click(view.getByRole('button', { name: i18n.t('attachmentPreview.zoomIn') }));
+      const zoom = view.container.querySelector('span.w-12')?.textContent;
+      scroller.scrollTop = 1800;
+      fireEvent.scroll(scroller);
+      await waitFor(() =>
+        expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3'),
+      );
 
-    await act(async () => {
-      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
-    });
-    await act(async () => {
-      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
-    });
+      await act(async () => {
+        view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+      });
+      await act(async () => {
+        view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+      });
 
-    expect(view.container.querySelector<HTMLElement>('.overflow-auto')).toBe(scroller);
-    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
-    expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
-    expect(scroller.scrollTop).toBe(1800);
+      expect(view.container.querySelector<HTMLElement>('.overflow-auto')).toBe(scroller);
+      expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+      expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
+      expect(scroller.scrollTop).toBe(1800);
 
-    fetchRemote.mockRejectedValueOnce(new Error('offline'));
-    mtimeMs = 11;
-    await act(async () => {
-      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
-    });
-    await act(async () => {
-      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
-    });
+      if (failure === 'fetchRemote') {
+        fetchRemote.mockRejectedValueOnce(new Error('offline'));
+        mtimeMs = 11;
+      } else if (failure === 'readFile rejection') {
+        readFile.mockRejectedValueOnce(new Error('offline'));
+        fetchRemote.mockResolvedValueOnce({ ok: true, cachePath: '/cache/remote-a.pdf', stale: true });
+      } else if (failure === 'READ_FAILED') {
+        readFile.mockResolvedValueOnce({ ok: false, code: 'READ_FAILED' });
+      } else {
+        stat.mockRejectedValueOnce(new Error('offline'));
+      }
+      await act(async () => {
+        view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+      });
+      await act(async () => {
+        view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+      });
 
-    await waitFor(() =>
-      expect(view.getByText(i18n.t('ccAgent.workdirBrowse.fileBody.cachedStaleNotice'))).toBeTruthy(),
-    );
-    expect(view.container.querySelector<HTMLElement>('.overflow-auto')).toBe(scroller);
-    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
-    expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
-    view.unmount();
-  });
+      await waitFor(() =>
+        expect(view.getByText(i18n.t('ccAgent.workdirBrowse.fileBody.cachedStaleNotice'))).toBeTruthy(),
+      );
+      expect(view.container.querySelector<HTMLElement>('.overflow-auto')).toBe(scroller);
+      expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+      expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
+      expect(scroller.scrollTop).toBe(1800);
+      expect(view.container.querySelector('span.w-12')?.textContent).toBe(zoom);
+
+      fetchRemote.mockReset();
+      mtimeMs = 10;
+      await act(async () => {
+        view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+      });
+      await act(async () => {
+        view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+      });
+      expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.fileBody.cachedStaleNotice'))).toBeNull();
+      expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+      expect(view.container.querySelector<HTMLElement>('.overflow-auto')).toBe(scroller);
+      expect(scroller.scrollTop).toBe(1800);
+      expect(view.container.querySelector('span.w-12')?.textContent).toBe(zoom);
+      expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
+      view.unmount();
+    },
+  );
 
   it('reloads a remote PDF when a new cached copy arrives after the file changes', async () => {
     let mtimeMs = 10;
