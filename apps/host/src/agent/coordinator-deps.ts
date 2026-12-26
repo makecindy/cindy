@@ -1,7 +1,7 @@
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
-import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.js';
+import { AcceptedCallbackDispatchCancelled, AcceptedInputRejected } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
@@ -375,7 +375,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         const execution = liveSession?.instanceId && typeof generation === 'number'
           ? { instanceId: liveSession.instanceId, generation } : null;
         const accepted = hooks?.onTargetAccepted && execution ? hooks.onTargetAccepted(id, item, execution) : Promise.reject();
-        await accepted.catch(() => {
+        await accepted.catch((error: unknown) => {
+          if (error instanceof AcceptedInputRejected) throw error;
           throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized');
         });
       }

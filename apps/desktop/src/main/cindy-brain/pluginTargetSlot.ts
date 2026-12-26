@@ -84,9 +84,17 @@ export interface PluginTargetAdapter {
   acceptInvocation?(pluginId: string, id: string): void;
   scheduleAutoTitle?(pluginId: string, taskId: string, text: string, placeholderText: string): void;
 }
-const fail = (code: string): never => {
-  throw Object.assign(new Error(code), { code });
+const fail = (code: string, reason?: string): never => {
+  throw Object.assign(new Error(code), { code, ...(reason ? { reason } : {}) });
 };
+export function pluginTargetRejectionMessage(source: { pluginId: string; name?: string } | undefined, error: unknown): string {
+  const { code, reason } = (error ?? {}) as { code?: unknown; reason?: unknown };
+  const detail = typeof reason === 'string' ? reason
+    : code === 'TARGET_UNAVAILABLE' ? 'the target is no longer available'
+      : 'its authorization could not be verified';
+  const name = source ? ` "${source.name ?? source.pluginId}"` : '';
+  return `Message from plugin${name} was not delivered: ${detail}`;
+}
 const keyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200 && !value.includes('\0');
 const validTaskScope = (task: unknown): task is string =>
@@ -112,11 +120,15 @@ export class PluginTargetSlot {
     const store = adapter.store();
     const receipt = await store.getById(clientId);
     const assertReceipt = (current: PluginTargetReceipt | undefined) => {
-      if (!receipt?.target || !current || current.status === 'cancelled' || current.taskId !== taskId ||
-        current.hash !== receipt.hash || !current.approvalRevision ||
-        adapter.approvalRevision(current.pluginId) !== current.approvalRevision ||
-        (current.delegation && (current.delegation.version !== 1 || !validTaskScope(current.delegation.task) || current.target?.kind !== 'bot' ||
-          !this.supportsDelegationExecution() || adapter.delegationRevision?.(current.pluginId) !== current.approvalRevision))) fail('PERMISSION_DENIED');
+      if (!receipt?.target || !current || current.taskId !== taskId || current.hash !== receipt.hash) return fail('PERMISSION_DENIED');
+      if (current.status === 'cancelled') fail('PERMISSION_DENIED', 'the delivery was withdrawn');
+      const revision = current.approvalRevision ? adapter.approvalRevision(current.pluginId) : null;
+      if (!revision) fail('PERMISSION_DENIED', 'the plugin is no longer enabled or allowed to send it');
+      if (revision !== current.approvalRevision)
+        fail('PERMISSION_DENIED', 'the plugin was updated or re-approved after it was queued');
+      if (current.delegation && (current.delegation.version !== 1 || !validTaskScope(current.delegation.task) || current.target?.kind !== 'bot' ||
+        !this.supportsDelegationExecution() || adapter.delegationRevision?.(current.pluginId) !== current.approvalRevision))
+        fail('PERMISSION_DENIED', 'its delegated execution is no longer authorized');
     };
     assertReceipt(receipt);
     const target = receipt!.target!;

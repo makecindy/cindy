@@ -15,6 +15,7 @@ import {
 } from '../botCompactRuntimeRefresh.js';
 import { createSessionActivityReader } from '../sessionActivityReader.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
+import { AcceptedInputRejected } from '../acceptedCallbackRunner.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
 import * as sendDiagnostics from '../../remote-agent/sendDiagnostics.js';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy.js';
@@ -19227,6 +19228,78 @@ describe('AgentInputCoordinator scheduler 排队心跳(review 反馈回归)', ()
       expect(latestProjection(h.projections).errorCanContinue === true).toBe(path !== 'interactive');
     },
   );
+
+  it.each([
+    ['cancel-result', false],
+    ['cancel-throw', false],
+    ['cancel-result', true],
+  ])('discards the persisted row and names the reason when acceptance rejects the input (%s, rewindFails=%s)', async (path, rewindFails) => {
+    const h = createHarness();
+    const sid = 'accept-rejected';
+    const reason = 'Message from plugin "Notes" was not delivered: the delivery was withdrawn';
+    if (rewindFails) h.rewindPersistedUserMessageAfterClear.mockRejectedValueOnce(
+      Object.assign(new Error('rollback failed'), { cause: Object.assign(new Error('disk unavailable'), { code: 'SQLITE_IOERR' }) }));
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _opts, sendOpts) => {
+      try {
+        await persistQueuedUserMessage(sessionId, sendOpts);
+      } catch (error) {
+        if (path === 'cancel-throw') throw new Error('[SEND_CANCELLED_BEFORE_DISPATCH] cancelled');
+        return { kind: 'session-dispatch', source: 'test', dispatched: false, reason: 'cancelled-before-dispatch' } as never;
+      }
+      return { kind: 'session-dispatch', dispatched: true } as never;
+    });
+    h.onAcceptedQueuedMessage.mockImplementationOnce(() => {
+      throw new AcceptedInputRejected(reason);
+    });
+    h.coordinator.enqueue(sid, makeItem('rejected-row', 'from plugin'));
+    await flush();
+
+    expect(h.rewindPersistedUserMessageAfterClear).toHaveBeenCalledExactlyOnceWith(sid, 'rejected-row', { discard: true });
+    expect(latestProjection(h.projections).error === reason).toBe(!rewindFails);
+    if (rewindFails) {
+      expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('rejected input rollback failed'),
+        expect.objectContaining({ error: 'rollback failed <- disk unavailable (SQLITE_IOERR)' }));
+    }
+    if (!rewindFails) {
+      expect(latestProjection(h.projections).recovery).toBeNull();
+      expect(latestProjection(h.projections).errorCanContinue).not.toBe(true);
+      expect(h.persistTerminalSendError).toHaveBeenCalledExactlyOnceWith(sid, reason);
+      expect(h.coordinator.hasQueuedItemWhere(sid, item => item.clientId === 'rejected-row')).toBe(false);
+      h.coordinator.enqueue(sid, makeItem('next-row', 'next'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('keeps a lasting failure entry when another message is queued behind a rejected input', async () => {
+    const h = createHarness();
+    const sid = 'accept-rejected-busy';
+    const reason = 'Message from plugin "Notes" was not delivered: the delivery was withdrawn';
+    h.sendToAgent.mockImplementation(async (sessionId, _message, _opts, sendOpts) => {
+      try {
+        await persistQueuedUserMessage(sessionId, sendOpts);
+      } catch {
+        return { kind: 'session-dispatch', source: 'test', dispatched: false, reason: 'cancelled-before-dispatch' } as never;
+      }
+      return { kind: 'session-dispatch', dispatched: true } as never;
+    });
+    h.onAcceptedQueuedMessage.mockImplementationOnce(() => {
+      throw new AcceptedInputRejected(reason);
+    });
+    h.coordinator.enqueue(sid, makeItem('rejected-row', 'from plugin'));
+    h.coordinator.enqueue(sid, makeItem('next-row', 'next'));
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.persistTerminalSendError).toHaveBeenCalledExactlyOnceWith(sid, reason);
+    expect(h.rewindPersistedUserMessageAfterClear).toHaveBeenCalledExactlyOnceWith(sid, 'rejected-row', { discard: true });
+    expect(h.persistTerminalSendError.mock.invocationCallOrder[0])
+      .toBeGreaterThan(h.rewindPersistedUserMessageAfterClear.mock.invocationCallOrder[0]!);
+    expect(h.persistTerminalSendError.mock.invocationCallOrder[0])
+      .toBeLessThan(h.sendToAgent.mock.invocationCallOrder[1]!);
+    expect(latestProjection(h.projections).recovery).toBeNull();
+    expect(h.coordinator.hasQueuedItemWhere(sid, item => item.clientId === 'rejected-row')).toBe(false);
+  });
 
   it('onAccepted 抛错取消 scheduler 项:放掉 activeTurn 并唤醒队列(不把会话钉死)', async () => {
     const h = createHarness();
