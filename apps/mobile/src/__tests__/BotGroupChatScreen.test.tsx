@@ -3512,6 +3512,27 @@ describe('group settings', () => {
     expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
   });
 
+  it('stops a missing mention jump when the latest page is exhausted in a merged unread window', async () => {
+    const rows = (start: number, count: number) => Array.from({ length: count }, (_, i) =>
+      message('msg' + (start + i), start + i, { serverSequence: String(start + i) }));
+    const mention = { messageId: 'gone', sequence: '1', authorName: 'Nana', text: '@我' };
+    h.chat.act.mockImplementation(async () => ({ result: { mentions: [mention], hasMore: false } }));
+    const loadOlder = vi.fn(() => new Promise<void>(() => {}));
+    Object.assign(h.chat, { server: true, verified: true, loadingOlder: true, loadOlder, markRead: vi.fn(),
+      threadMeta: { shares: {}, readSeq: '6' },
+      loadReadingPage: vi.fn().mockResolvedValue({ messages: rows(7, 50), plans: [], next: '56' }) });
+    const base = group({ id: 'merged-mention', serverBacked: true, supportsPersonalMask: true, messages: rows(37, 100), hasMoreBefore: true, pageOldestSequence: 37 });
+    await render(base, 'ready', undefined, 'mac', 'merged-mention');
+    expect(byId('botGroup.row.msg7')).not.toBeNull();
+    expect(byId('botGroup.row.msg136')).not.toBeNull();
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.gone');
+    h.chat.loadingOlder = false;
+    await render({ ...base, hasMoreBefore: false }, 'ready', undefined, 'mac', 'merged-mention');
+    expect(loadOlder).not.toHaveBeenCalled();
+    expect(h.alert.mock.lastCall?.[0]).toBe('groupChat.quote.unavailable');
+  });
+
   it('still caps non-mention quote jumps at five history pages', async () => {
     h.platform.OS = 'ios';
     h.chat.server = true; h.chat.verified = true;
