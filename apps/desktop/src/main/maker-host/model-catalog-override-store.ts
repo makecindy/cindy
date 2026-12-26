@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
@@ -76,6 +77,48 @@ export function readModelCatalogOverrides(): ModelCatalogOverrides {
 
 const keyOf = (target: ModelPriceOverrideTarget) =>
   `${encodeURIComponent(target.providerId)}:${target.modelId}`;
+
+export function stageProviderModelCapabilitiesClear(providerId: string): () => boolean {
+  const file = ownerScopedUserDataPath('model-catalog-overrides.json');
+  const pinned = createStore(() => file);
+  const previous = pinned.readStrict().patches;
+  const patches = { ...previous };
+  const prefix = `${encodeURIComponent(providerId)}:`;
+  const changed: string[] = [];
+  for (const [key, original] of Object.entries(previous)) {
+    if (!key.startsWith(prefix)) continue;
+    const entry = structuredClone(original);
+    const fields = [entry.base, ...Object.values(entry.perAgent ?? {})];
+    if (!fields.some(f => f?.supportsImageInput !== undefined || f?.reasoningOverride !== undefined)) continue;
+    for (const field of fields) {
+      delete field?.supportsImageInput;
+      delete field?.reasoningOverride;
+    }
+    if (entry.base && !Object.keys(entry.base).length) delete entry.base;
+    if (entry.perAgent) {
+      entry.perAgent = Object.fromEntries(Object.entries(entry.perAgent).filter(([, f]) => Object.keys(f).length));
+      if (!Object.keys(entry.perAgent).length) delete entry.perAgent;
+    }
+    if (entry.agents || entry.base || entry.perAgent) patches[key] = entry;
+    else delete patches[key];
+    changed.push(key);
+  }
+  if (!changed.length) return () => true;
+  pinned.writePatch({ patches });
+  return () => {
+    try {
+      const current = { ...pinned.readStrict().patches };
+      for (const key of changed) {
+        if (isDeepStrictEqual(current[key], patches[key])) current[key] = previous[key]!;
+      }
+      pinned.writePatch({ patches: current });
+      return true;
+    } catch {
+      log.warn('restore provider model capabilities failed');
+      return false;
+    }
+  };
+}
 
 export function readModelImageInputOverride(target: ModelPriceOverrideTarget): boolean | null {
   const patch = readModelCatalogOverrides().patches[keyOf(target)];

@@ -1785,7 +1785,7 @@ import { registerStopAgentTaskHandler } from './stopAgentTaskHandler.js';
 import { createPiSubagentControl } from './piSubagentControlCore.js';
 import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgroundTasksHandler.js';
 import { registerProviderHandlers } from './providerHandlers.js';
-import { readModelImageInputOverride, writeModelImageInputOverride, writeModelReasoningOverride } from '../maker-host/model-catalog-override-store.js';
+import { readModelImageInputOverride, stageProviderModelCapabilitiesClear, writeModelImageInputOverride, writeModelReasoningOverride } from '../maker-host/model-catalog-override-store.js';
 import { createLocalCliScanDeps, scanLocalCliAuth } from './localCliDetect.js';
 import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcp-integrations/mcpOAuth.desktop.js';
 import { registerMcpHandlers } from './mcpHandlers.js';
@@ -1830,6 +1830,7 @@ import {
   readModelContextLimit,
   readModelContextLimits,
   readModelCompactionPct,
+  stageProviderContextLimitsClear,
   stageProviderModelCompactionClear,
   resolveModelCompactionPct,
   writeModelCompactionWithRefresh,
@@ -10321,6 +10322,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       setModelPriceOverride(target, desired, getActiveCatalog().modelRegistry, displayPricingProvider(target.providerId)),
     clearModelPriceOverride,
     stageClearProviderModelPriceOverrides: stageProviderModelPriceOverridesClear,
+    stageClearProviderContextLimits: stageProviderContextLimitsClear,
+    stageClearProviderModelCapabilities: id => stageProviderModelCapabilitiesClear(id),
     stageClearProviderModelCompaction: stageProviderModelCompactionClear,
     broadcastPricingChanged: broadcastReferenceModelPricing,
     readCodexContextWindowInfo: async (target, sessionId) => {

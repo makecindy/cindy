@@ -118,6 +118,8 @@ export interface ProviderMutationDeps {
   cancelCodexCustomProviderHostChange?(): void;
   hasAppliedCodexCustomProviderImageGeneration?(providerId: string): boolean;
   listBusyLocalCodexSessionIds?(): string[];
+  stageClearProviderContextLimits(providerId: string, remainingProviderIds: readonly string[]): () => boolean;
+  stageClearProviderModelCapabilities(providerId: string): () => boolean;
   stageClearProviderOrder(providerId: string): () => boolean;
   listPresets(): ProviderPreset[];
   getModelCatalog(): Pick<Catalog, 'modelRegistry' | 'presets'> & Partial<Pick<Catalog, 'providers'>>;
@@ -154,7 +156,7 @@ export interface ProviderMutationDeps {
 
 export interface ProviderMutationEnvironment {
   store: Pick<typeof CustomProviderStore,
-    'customProviderExists' | 'createCustomProvider' | 'deleteCustomProvider' | 'getCustomProvider'
+    'customProviderExists' | 'createCustomProvider' | 'deleteCustomProvider' | 'getCustomProvider' | 'listCustomProviders'
     | 'updateCustomProvider' | 'updateCustomProviderIfUnchanged'>;
   customProviderRuntimeAgents: readonly AgentKind[];
   splitCustomProviderHeaders(config: CustomProviderConfig): { config: CustomProviderConfig; headers: CustomProviderHeaderSecrets };
@@ -1177,9 +1179,13 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           let restoreOAuthCredentials: (() => boolean) | null = null;
           let restoreDisableOverrides: (() => boolean) | null = null;
           let restorePriceOverrides: (() => boolean) | null = null;
+          let restoreContextLimits: (() => boolean) | null = null;
+          let restoreCapabilities: (() => boolean) | null = null;
           let restoreOrder: (() => boolean) | null = null;
           let restoreCompactionOverrides: (() => boolean) | null = null;
           await enqueueDisableWrite(async () => {
+            assertProviderMutationOwner(ownerAtIngress);
+            const customProviders = previous ? await store.listCustomProviders().catch(() => null) : null;
             if (assertActionCurrent) await assertActionCurrent();
             assertProviderMutationOwner(ownerAtIngress);
             const commitDeletion = async () => {
@@ -1205,7 +1211,16 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
                 restoreCompactionOverrides =
                   deps.stageClearProviderModelCompaction?.(runtimeProviderId) ?? null;
                 assertProviderMutationOwner(ownerAtIngress);
-                if (previous) restoreOrder = deps.stageClearProviderOrder(runtimeProviderId);
+                if (previous) {
+                  if (customProviders) {
+                    restoreContextLimits = deps.stageClearProviderContextLimits(runtimeProviderId, [
+                      ...customProviders.map(provider => runtimeCustomProviderId(provider.id)),
+                      ...(deps.getModelCatalog().providers ?? []).map(provider => provider.id),
+                    ]);
+                  }
+                  restoreCapabilities = deps.stageClearProviderModelCapabilities(runtimeProviderId);
+                  restoreOrder = deps.stageClearProviderOrder(runtimeProviderId);
+                }
                 restoreOAuthCredentials = deps.removeOAuthCredentials(providerId);
                 if (!restoreOAuthCredentials) {
                   throwIpcError('INTERNAL', 'failed to remove existing OAuth credentials');
@@ -1217,12 +1232,15 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
               } catch (err) {
                 const orderRestored = !restoreOrder || restoreOrder();
                 assertProviderMutationOwner(ownerAtIngress);
+                const capabilitiesRestored = !restoreCapabilities || restoreCapabilities();
+                const limitsRestored = !restoreContextLimits || restoreContextLimits();
                 const overridesRestored = !restoreDisableOverrides || restoreDisableOverrides();
                 const pricesRestored = !restorePriceOverrides || restorePriceOverrides();
                 const compactionRestored = !restoreCompactionOverrides || restoreCompactionOverrides();
                 const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
                 const credentialsRestored = restoreProviderCredentials(providerId, credentialSnapshots);
-                if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
+                if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored ||
+                    !capabilitiesRestored || !limitsRestored || !orderRestored) {
                   commitRouteMutation();
                   throwIpcError(
                     'INTERNAL',
