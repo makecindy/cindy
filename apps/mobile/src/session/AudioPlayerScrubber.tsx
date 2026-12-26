@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import { radius, useThemedStyles, type ThemeColors } from '@/theme';
 
 export type AudioPlayerScrubberProps = {
   enabled: boolean;
+  seekability?: { canSeek(): boolean; cancelScrub: Ref<() => void> };
   time: number;
   duration: number;
   label: string;
@@ -14,9 +15,16 @@ export type AudioPlayerScrubberProps = {
 
 const THUMB_SIZE = 12;
 
-export function AudioPlayerScrubber({ enabled, time, duration, label, valueText, onPreview, onSeek }: AudioPlayerScrubberProps) {
+export function AudioPlayerScrubber({ enabled, seekability, time, duration, label, valueText, onPreview, onSeek }: AudioPlayerScrubberProps) {
   const styles = useThemedStyles(makeStyles);
   const [width, setWidth] = useState(0);
+  const dragging = useRef(false);
+  const cancel = useCallback(() => { dragging.current = false; }, []);
+  useImperativeHandle(seekability?.cancelScrub, () => cancel, [cancel]);
+  useLayoutEffect(() => {
+    if (!enabled) cancel();
+  }, [cancel, enabled]);
+  const canScrub = () => enabled && (seekability?.canSeek() ?? true);
   const length = Math.max(0, width - THUMB_SIZE);
   const position = duration > 0 ? (time / duration) * length : 0;
   const clampTime = (value: number) => Math.max(0, Math.min(value, duration));
@@ -30,20 +38,28 @@ export function AudioPlayerScrubber({ enabled, time, duration, label, valueText,
       accessibilityValue={{ text: valueText }}
       accessibilityActions={enabled ? [{ name: 'increment' }, { name: 'decrement' }] : undefined}
       onAccessibilityAction={({ nativeEvent: { actionName } }) => {
-        if (!enabled || (actionName !== 'increment' && actionName !== 'decrement')) return;
+        if (!canScrub() || (actionName !== 'increment' && actionName !== 'decrement')) return;
         const step = Math.min(10, duration / 10);
         onSeek(clampTime(time + (actionName === 'increment' ? step : -step)));
       }}
       onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
-      onStartShouldSetResponder={() => enabled && length > 0}
+      onStartShouldSetResponder={() => canScrub() && length > 0}
       onResponderTerminationRequest={() => false}
-      onResponderGrant={(event) => onPreview(timeAtTouch(event))}
-      onResponderMove={(event) => onPreview(timeAtTouch(event))}
-      onResponderRelease={(event) => {
-        onPreview(null);
-        if (enabled && length > 0) onSeek(timeAtTouch(event));
+      onResponderGrant={(event) => {
+        if (!canScrub() || length <= 0) return;
+        dragging.current = true;
+        onPreview(timeAtTouch(event));
       }}
-      onResponderTerminate={() => onPreview(null)}
+      onResponderMove={(event) => {
+        if (dragging.current && canScrub()) onPreview(timeAtTouch(event));
+      }}
+      onResponderRelease={(event) => {
+        const shouldSeek = dragging.current && canScrub() && length > 0;
+        cancel();
+        onPreview(null);
+        if (shouldSeek) onSeek(timeAtTouch(event));
+      }}
+      onResponderTerminate={() => { cancel(); onPreview(null); }}
       style={styles.track}
       testID="message.audioProgress"
     >

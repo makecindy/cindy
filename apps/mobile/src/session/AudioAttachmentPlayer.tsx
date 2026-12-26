@@ -23,6 +23,10 @@ import { SEEK_PREVIEW_TIMEOUT_MS, settleSeekPreview } from './mediaPlayerSeekPre
 
 const SKIP_SECONDS = 10;
 
+function statusAllowsSeeking(status: MobileMediaPlayerStatus | null): boolean {
+  return status?.state !== 'error' && status?.canSeek === true && (status.duration ?? 0) > 0;
+}
+
 export function AudioAttachmentPlayer({
   name,
   source,
@@ -42,6 +46,8 @@ export function AudioAttachmentPlayer({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const controls = useRef<AudioPlaybackControls>(null);
+  const latestStatus = useRef<MobileMediaPlayerStatus | null>(null);
+  const cancelScrub = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<MobileMediaPlayerStatus | null>(null);
   const [dragTime, setDragTime] = useState<number | null>(null);
   const [pendingSeek, setPendingSeek] = useState<{ target: number; sentAt: number } | null>(null);
@@ -49,7 +55,7 @@ export function AudioAttachmentPlayer({
   const playing = status?.state === 'playing' || (status?.state === 'waiting' && status.paused === false);
   const loading = !status || (status.state === 'waiting' && !playing && !status.canStart);
   const duration = status?.duration ?? 0;
-  const canSeek = !failed && status?.canSeek === true && duration > 0;
+  const canSeek = !failed && statusAllowsSeeking(status);
   const clampTime = (seconds: number) => Math.max(0, Math.min(seconds, duration));
   const currentTime = status?.currentTime ?? 0;
   const time = duration > 0 ? clampTime((canSeek ? dragTime : null) ?? pendingSeek?.target ?? currentTime) : currentTime;
@@ -123,6 +129,7 @@ export function AudioAttachmentPlayer({
               <View style={styles.timeline}>
                 <AudioPlayerScrubber
                   enabled={canSeek}
+                  seekability={{ canSeek: () => statusAllowsSeeking(latestStatus.current), cancelScrub }}
                   time={time}
                   duration={duration}
                   label={progressLabel}
@@ -208,9 +215,14 @@ export function AudioAttachmentPlayer({
                 testID="message.attachmentAudioPlayer"
                 style={StyleSheet.absoluteFill}
                 onStatusChange={(next) => {
-                  setStatus((previous) => previous?.state === 'error' ? previous : next);
-                  if (!next.canSeek) setDragTime(null);
-                  if (pendingSeek && (!next.canSeek || settleSeekPreview(pendingSeek.target, next, pendingSeek.sentAt))) {
+                  if (latestStatus.current?.state !== 'error') latestStatus.current = next;
+                  setStatus(latestStatus.current);
+                  const nextCanSeek = statusAllowsSeeking(latestStatus.current);
+                  if (!nextCanSeek) {
+                    cancelScrub.current?.();
+                    setDragTime(null);
+                    setPendingSeek(null);
+                  } else if (pendingSeek && settleSeekPreview(pendingSeek.target, next, pendingSeek.sentAt)) {
                     setPendingSeek(null);
                   }
                   onStatusChange(next);
