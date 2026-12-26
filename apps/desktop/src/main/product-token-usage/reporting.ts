@@ -170,7 +170,6 @@ function storeEnrollment(owner: string, value: TokenEnrollment, beforeWrite?: ()
 
 export function prepareTokenReporting() {
   if (delegated || tasks.closed()) return;
-  // A settings change can request a fresh baseline while the old window is being deleted.
   if (cleanupRequired) {
     cleanupRequired.prepareRevision = revision;
     return;
