@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import matter from 'gray-matter';
+import { DEFAULT_SCHEMA, load, Type } from 'js-yaml';
 
 import {
   CURATED_MEMORY_TYPES,
@@ -881,11 +882,29 @@ function yamlDateToText(value: unknown): unknown {
   return value instanceof Date ? value.toISOString().replace(/T00:00:00\.000Z$/, '') : value;
 }
 
+const timestampTag = 'tag:yaml.org,2002:timestamp';
+const titleSchema = DEFAULT_SCHEMA.extend({
+  implicit: [new Type(timestampTag, { kind: 'scalar', resolve: () => false })],
+  explicit: [new Type(timestampTag, { kind: 'scalar' })],
+});
+
+function readDateTitle(source: string, date: Date): string {
+  try {
+    const data = load(source, { schema: titleSchema }) as { title?: unknown };
+    return typeof data?.title === 'string' ? data.title : date.toISOString();
+  } catch {
+    return date.toISOString();
+  }
+}
+
 function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
-  const parsed = matter(raw);
+  const parsed = matter(raw, { language: 'yaml' });
   const data: Partial<MemoryFrontmatter> = Object.fromEntries(
     Object.entries(parsed.data).map(([key, value]) => [key, yamlDateToText(value)]),
   );
+  if (parsed.data.title instanceof Date && /^ya?ml$/i.test(parsed.language)) {
+    data.title = readDateTitle(parsed.matter, parsed.data.title);
+  }
   if (!data.title || !data.description || !isMemoryType(data.type)) {
     throw new MemoryError(
       'invalid-frontmatter',
