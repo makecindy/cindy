@@ -76,6 +76,10 @@ describe('Windows background shell cleanup', () => {
   });
 
   afterEach(() => {
+    if (shellChild.exitCode === null && shellChild.signalCode === null) {
+      shellChild.exitCode = 0;
+      shellChild.emit('exit', 0);
+    }
     vi.restoreAllMocks();
     spawnMock.mockReset();
     if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
@@ -148,8 +152,26 @@ describe('Windows background shell cleanup', () => {
     const session = makeSession();
     backgroundId(await session.startBackground('echo work', project));
     await session.close();
+    shellChild.exitCode = 0;
+    shellChild.emit('exit', 0);
     expect(groupKillCalls()).toHaveLength(1);
     expect(groupTaskkill()?.args).toEqual(['/T', '/F', '/pid', '9001', '/pid', String(LEADER_WINPID), '/pid', String(DESCENDANT_WINPID)]);
     expect(groupKillCalls()[0].args).toEqual(['-9', '--', `-${MSYS_PGID}`]);
+  });
+
+  it('re-terminates an unexited background child on close after timeout cleanup has finished', async () => {
+    const session = makeSession({ backgroundWorkTimeoutMs: 20 });
+    const id = backgroundId(await session.startBackground('echo work', project));
+    await vi.waitFor(() => {
+      expect(groupKillCalls()).toHaveLength(1);
+    }, { timeout: 1_500 });
+    // Wait until the timeout MSYS cleanup has settled and finalized, leaving the child unexited.
+    await vi.waitFor(async () => {
+      expect((await session.readBackground(id)).text).toContain('<status>timed_out</status>');
+    }, { timeout: 4_000 });
+    const taskkillsBeforeClose = calls.filter((call) => call.file === 'taskkill').length;
+    await session.close();
+    expect(calls.filter((call) => call.file === 'taskkill').length).toBeGreaterThan(taskkillsBeforeClose);
+    expect(groupKillCalls()).toHaveLength(1);
   });
 });

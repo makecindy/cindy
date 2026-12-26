@@ -457,6 +457,7 @@ interface BackgroundJob {
   file: ScriptFile;
   shell: ExecutorShell;
   stopCleanup?: Promise<void>;
+  stopCleanupDone?: boolean;
   exitCode: number | null;
   done: boolean;
   exited: boolean;
@@ -479,6 +480,7 @@ function stopBackgroundChild(job: BackgroundJob): Promise<void> {
       job.stopCleanup = cleanupWindowsMsysGroup(job.child, job.file, job.shell, KILL_GRACE_MS + 500)
         .catch(() => false)
         .finally(() => {
+          job.stopCleanupDone = true;
           if (job.child.exitCode === null && job.child.signalCode === null) terminate(job.child);
         })
         .then(() => undefined, () => undefined);
@@ -942,8 +944,12 @@ export class ShellSession {
       if (!job.done && !job.killed) {
         this.emitBackgroundTaskUpdate(job, 'stopped');
       }
-      if (!job.exited) stopping.push(stopBackgroundChild(job));
-      else if (job.stopCleanup) stopping.push(job.stopCleanup);
+      if (!job.exited) {
+        if (job.stopCleanupDone) terminate(job.child);
+        else stopping.push(stopBackgroundChild(job));
+      } else if (job.stopCleanup) {
+        stopping.push(job.stopCleanup);
+      }
     }
     await Promise.all(stopping);
     for (const job of this.jobs.values()) {
