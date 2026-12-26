@@ -1516,7 +1516,7 @@ function XaiHeader({
     <DetailHeader
       children={children}
       detail={
-        !connected && (!loggingIn || deviceLogin) ? (
+        can('setup') && !connected && (!loggingIn || deviceLogin) ? (
           deviceLogin ? (
             <OAuthDeviceCodeCard deviceCode={deviceCode} />
           ) : (
@@ -1674,7 +1674,8 @@ function GenericOAuthHeader({
           disabled: busy,
         };
   const detail =
-    loggingIn && (deviceFlow || xaiDeviceLogin) ? (
+    !can('setup') ? undefined
+    : loggingIn && (deviceFlow || xaiDeviceLogin) ? (
       <OAuthDeviceCodeCard deviceCode={deviceCode} />
     ) : loggingIn && browserUrl ? (
       <OAuthBrowserLink url={browserUrl} />

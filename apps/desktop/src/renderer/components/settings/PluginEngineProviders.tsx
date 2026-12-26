@@ -144,6 +144,7 @@ export function PluginEngineProviderRows({
   selectedKey: string | null;
   onSelect: (key: string) => void;
 }) {
+  const { can } = useProvidersPageSource();
   const { t } = useTranslation();
   const rename = usePluginEngineRename();
   if (engines.length === 0) return null;
@@ -162,7 +163,7 @@ export function PluginEngineProviderRows({
               aria-current={selected}
               aria-label={label}
               onClick={() => onSelect(engine.key)}
-              onDoubleClick={() => void rename(engine)}
+              onDoubleClick={can('rename') ? () => void rename(engine) : undefined}
               className={cn(
                 'flex w-full items-center gap-2.5 rounded-lg py-2 pl-3 pr-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
                 selected
@@ -319,6 +320,7 @@ function ModelRow({
   enabled,
   busy,
   advanced,
+  editable,
   triggerId,
   onOpenAdvanced,
   onToggle,
@@ -327,6 +329,7 @@ function ModelRow({
   enabled: boolean;
   busy: boolean;
   advanced: boolean;
+  editable: boolean;
   triggerId: string;
   onOpenAdvanced: () => void;
   onToggle: (enabled: boolean) => void;
@@ -347,7 +350,7 @@ function ModelRow({
           </span>
         )}
       </span>
-      <Tip text={t('settings.providers.models.advanced.open')}>
+      {editable && <Tip text={t('settings.providers.models.advanced.open')}>
         <button type="button" id={triggerId}
           data-settings-search-action="Open advanced settings for this plugin model"
           aria-label={t('settings.providers.models.advanced.openAria', { name })}
@@ -358,20 +361,21 @@ function ModelRow({
         >
           <SlidersHorizontal size={14} aria-hidden />
         </button>
-      </Tip>
-      <Switch
+      </Tip>}
+      {editable && <Switch
         data-setting-id={providersSettings.pluginProviders.id}
         checked={enabled}
         disabled={busy}
         aria-label={t('settings.providers.plugin.modelSwitchAria', { model: name })}
         onCheckedChange={onToggle}
-      />
+      />}
     </li>
   );
 }
 
 function EngineModels({ engine }: { engine: PluginEngineView }) {
-  const pageApi = useProvidersPageApi();
+  const { api: pageApi, can } = useProvidersPageSource();
+  const editable = can('disable');
   const { t } = useTranslation();
   const off = engine.disabledModels ?? [];
   const total = engine.models.length + off.length;
@@ -406,6 +410,7 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
         enabled={enabled}
         busy={pendingIds.includes(model.id)}
         advanced={activeId === model.id}
+        editable={editable}
         triggerId={triggerIdFor(model.id)}
         onOpenAdvanced={() => setOpened({ owner, key: engine.key, modelId: model.id })}
         onToggle={next => setModelEnabled(model.id, next)}
