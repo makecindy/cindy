@@ -105,6 +105,7 @@ const UNDELIVERED_REASONS = new Set([
   'no_interaction_route',
   'interaction_handler_failed',
   'duplicate_request_id',
+  'hidden_session_interaction_unavailable',
 ]);
 const MARKER_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 

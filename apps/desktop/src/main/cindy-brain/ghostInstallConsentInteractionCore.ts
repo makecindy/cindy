@@ -210,6 +210,7 @@ const INSTALL_CONSENT_UNDELIVERED_REASONS = new Set([
   'no_interaction_route',
   'interaction_handler_failed',
   'duplicate_request_id',
+  'hidden_session_interaction_unavailable',
 ]);
 
 export function createTaskInstallConsentPromptWithTranslator(

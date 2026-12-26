@@ -24,6 +24,12 @@ import {
   noteUnattendedPermissionBlocked,
   noteUnattendedPlanReviewDeclined,
 } from '../mcp-integrations/unattendedTurn.js';
+import {
+  isSessionHiddenSync,
+  onSessionHiddenChange,
+} from '../localDb/sessionFlagRegistry.js';
+
+export const HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON = 'hidden_session_interaction_unavailable';
 
 function isUnattendedPermissionBlockReason(reason: unknown): boolean {
   if (typeof reason !== 'string' || reason.length === 0) return false;
@@ -33,6 +39,7 @@ function isUnattendedPermissionBlockReason(reason: unknown): boolean {
     || reason === 'no_interaction_route'
     || reason === 'headless_interaction_unavailable'
     || reason === 'unattended_permission_blocked'
+    || reason === HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON
   );
 }
 
@@ -95,6 +102,7 @@ type ActiveRoute = RouteRegistration & {
 interface PendingRequest {
   shared?: SharedPermission;
   cancelOnDesktop: boolean;
+  desktopOnly: boolean;
   routeToken: symbol | null;
   request: InteractionRequest;
   cancel(decision: InteractionDecision): void;
@@ -225,6 +233,19 @@ class SessionInteractionRouter {
     if (pending?.request.kind === 'permission' && pending.request.metadata?.mcpApp) pending.allowPage();
   }
 
+  cancelDesktopOnlyPending(reason: string): void {
+    for (const [requestId, pending] of this.pending) {
+      if (!pending.desktopOnly) continue;
+      const decision = safeDecision(pending.request, reason);
+      callSafely(() => this.desktopCancel?.(requestId, decision));
+      pending.cancel(decision);
+    }
+  }
+
+  get sessionId(): string {
+    return this.session.id;
+  }
+
   async dispatch(request: InteractionRequest, signal?: AbortSignal): Promise<InteractionDecision> {
     if (signal?.aborted) return safeDecision(request, 'session_aborted');
     if (this.pending.has(request.requestId)) {
@@ -253,6 +274,14 @@ class SessionInteractionRouter {
     }
     const active = questionPresentation && request.kind === 'ask_user_question' && request.delivery === 'async'
       ? null : channelRoute;
+    const hiddenSession = isSessionHiddenSync(this.session.id);
+    const desktopOnlySurface = !questionPresentation && (!active || active.route.interactionSurface === 'desktop');
+    if (hiddenSession && desktopOnlySurface) {
+      if (unattended && request.kind === 'permission') {
+        noteUnattendedPermissionBlocked(this.session.id, request.toolName);
+      }
+      return safeDecision(request, HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON);
+    }
     if (request.kind === 'permission' && active?.route.sourceDescription) {
       request = { ...request,
         metadata: { ...request.metadata, imSourceDescription: active.route.sourceDescription },
@@ -303,6 +332,7 @@ class SessionInteractionRouter {
     this.pending.set(request.requestId, {
       shared,
       cancelOnDesktop,
+      desktopOnly: desktopOnlySurface,
       routeToken: active?.token ?? null,
       request,
       cancel,
@@ -312,6 +342,7 @@ class SessionInteractionRouter {
         callSafely(() => this.desktopDecide?.(request.requestId, decision));
       },
     });
+    trackPendingRouter(this);
     const abort = () => {
       const decision = isForgeRecheckPermissionAbort(request, signal)
         ? ({ kind: 'permission', behavior: 'allow', reason: 'forge_always_allow_recheck' } as const)
@@ -351,7 +382,7 @@ class SessionInteractionRouter {
     try {
       let handled: Promise<InteractionDecision>;
       if (shared) {
-        const surfaces = this.desktopHandler ? [this.desktopHandler, handler] : [handler];
+        const surfaces = this.desktopHandler && !hiddenSession ? [this.desktopHandler, handler] : [handler];
         let failed = 0;
         const fail = () => {
           if (++failed === surfaces.length) shared.decide(safeDecision(request, 'interaction_handler_failed'));
@@ -401,12 +432,39 @@ class SessionInteractionRouter {
       signal?.removeEventListener('abort', abort);
       if (timeout) clearTimeout(timeout);
       this.pending.delete(request.requestId);
+      if (this.pending.size === 0) untrackPendingRouter(this);
       this.notifyLifecycle('onEnd', request, active?.route);
     }
   }
 }
 
 const routers = new WeakMap<object, SessionInteractionRouter>();
+const pendingRoutersBySession = new Map<string, Set<SessionInteractionRouter>>();
+
+function trackPendingRouter(router: SessionInteractionRouter): void {
+  let set = pendingRoutersBySession.get(router.sessionId);
+  if (!set) {
+    set = new Set();
+    pendingRoutersBySession.set(router.sessionId, set);
+  }
+  set.add(router);
+}
+
+function untrackPendingRouter(router: SessionInteractionRouter): void {
+  const set = pendingRoutersBySession.get(router.sessionId);
+  if (!set) return;
+  set.delete(router);
+  if (set.size === 0) pendingRoutersBySession.delete(router.sessionId);
+}
+
+onSessionHiddenChange((sessionId, hidden) => {
+  if (!hidden) return;
+  const activeRouters = pendingRoutersBySession.get(sessionId);
+  if (!activeRouters) return;
+  for (const router of [...activeRouters]) {
+    router.cancelDesktopOnlyPending(HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON);
+  }
+});
 
 function routerFor(session: InteractionSession): SessionInteractionRouter {
   const key = session as object;
