@@ -569,6 +569,60 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.saved.session).toBeNull();
   });
 
+  it('keeps lock recovery visible until the credential store fallback can commit', async () => {
+    const h = setup();
+    h.setCredentialEncryptionUnavailable(true);
+    h.deps.reconcileDesktopActiveAuthSession.mockRejectedValue(
+      new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'unavailable'),
+    );
+    const busy = Object.assign(new Error('boundary busy'), { localSessionBlock: 'other-instance' });
+    h.deps.onStartupFallback.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+    const blocked = { localSessionBlock: 'other-instance', recoveringSession: true };
+    await expect(h.start()).resolves.toMatchObject(blocked);
+    await expect(h.reset()).resolves.toMatchObject({ success: false, code: 'AUTH_SERVICE_UNAVAILABLE' });
+    expect(h.state()).toMatchObject(blocked);
+    await expect(h.reset()).resolves.toMatchObject({ success: false, code: 'CREDENTIAL_STORE_UNAVAILABLE' });
+    expect(h.state().localSessionBlock).toBeUndefined();
+    expect(h.loadProviders).not.toHaveBeenCalled();
+  });
+
+  it.each(['local', 'first-use', 'revoked', 'guest', 'foreign'])('rechecks the blocked %s boundary on reset', async (mode) => {
+    const h = setup();
+    if (mode === 'foreign') {
+      h.request.mockResolvedValue({ ok: false, status: 401, data: { error: { code: 'DEVICE_MISMATCH' } } });
+    } else if (mode === 'revoked') {
+      h.request.mockResolvedValue({
+        ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } },
+      });
+      h.clear.mockImplementation(async () => { h.saved.session = null; });
+    } else {
+      h.saved.session = null;
+    }
+    if (mode === 'local') {
+      h.deps.getActiveAppSession.mockReturnValue({ mode: 'local', dataOwnerId: 'test-local' });
+    }
+    if (mode === 'guest') h.deps.readCloudGuest.mockResolvedValue({ requestId: 'pilot-order' });
+    const block = mode === 'first-use' ? 'unavailable' : 'other-instance';
+    const busy = Object.assign(new Error('boundary busy'), { localSessionBlock: block });
+    h.deps.onStartupFallback.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+    const blocked = { localSessionBlock: block, recoveringSession: true };
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(startup).resolves.toMatchObject(blocked);
+    if (mode === 'guest') expect(h.deps.watchCloudGuestReconnect.mock.calls[0][5].prepare()).toBeNull();
+    expect(h.state()).toMatchObject(blocked);
+    expect(h.deps.cloudGuestAuthorization).not.toHaveBeenCalled();
+    h.deps.readCloudGuest.mockResolvedValue(null);
+    await expect(h.reset()).resolves.toMatchObject({ success: false });
+    expect(h.state()).toMatchObject(blocked);
+    expect(h.deps.onStartupFallback).toHaveBeenCalledTimes(2);
+    expect(h.loadProviders).not.toHaveBeenCalled();
+    await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'identifier' } });
+    expect(h.deps.onStartupFallback).toHaveBeenCalledTimes(3);
+    expect(h.state().localSessionBlock).toBeUndefined();
+    expect(h.state().recoveringSession).toBe(false);
+  });
+
   it.each([false, true])('keeps a blocked saved login retryable (timeout=%s)', async (timeout) => {
     const h = setup();
     const busy = Object.assign(new Error('Ghost skill projection boundary lock is busy or unavailable'), {

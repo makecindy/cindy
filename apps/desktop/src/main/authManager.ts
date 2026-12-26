@@ -2747,8 +2747,13 @@ async function recoverAccountFreeOwnerAtStartup(
   mode: Extract<AppSessionMode, 'signed-out' | 'local'>,
   reason: string,
   credentialStoreUnavailable = false,
-  opts: { coldStartTimeoutRecovery?: boolean; preserveResourceRefreshUncertainty?: boolean } = {},
+  opts: {
+    coldStartTimeoutRecovery?: boolean;
+    preserveResourceRefreshUncertainty?: boolean;
+    captureLocalBlock?: boolean;
+  } = {},
 ): Promise<void> {
+  if (opts.captureLocalBlock) localSessionBlock = undefined;
   const startEpoch = authStateEpoch;
   const timeoutStillCurrent = opts.coldStartTimeoutRecovery
     ? () =>
@@ -2783,6 +2788,14 @@ async function recoverAccountFreeOwnerAtStartup(
     coldStartTimeoutRecovery: opts.coldStartTimeoutRecovery,
     preserveResourceRefreshUncertainty: opts.preserveResourceRefreshUncertainty,
   }).catch((error: unknown) => {
+    const block = error instanceof Error && 'localSessionBlock' in error && error.localSessionBlock;
+    if (opts.captureLocalBlock && (block === 'other-instance' || block === 'unavailable')) {
+      if (!coldStartRecoveryStopped && !accessToken && !currentUser) {
+        localSessionBlock = block;
+        if (!coldStartGateTimedOut) notifyRenderer();
+      }
+      return;
+    }
     if (
       timeoutStillCurrent &&
       !timeoutStillCurrent() &&
@@ -2994,9 +3007,11 @@ async function finishColdStartSignedOut(
   credentialStoreUnavailable = false,
   opts: { preserveResourceRefreshUncertainty?: boolean } = {},
 ): Promise<AuthState> {
-  localSessionBlock = undefined;
   coldStartRecoveryActive = false;
-  await recoverAccountFreeOwnerAtStartup('signed-out', reason, credentialStoreUnavailable, opts);
+  await recoverAccountFreeOwnerAtStartup('signed-out', reason, credentialStoreUnavailable, {
+    ...opts,
+    captureLocalBlock: true,
+  });
   return snapshotLoggedOutAuthState();
 }
 
@@ -3381,10 +3396,10 @@ let coldStartRetryWait: ((cancel?: boolean) => void) | null = null;
 
 function isRecoveringSavedSession(): boolean {
   return (
-    (localSessionBlock !== undefined || (coldStartRecoveryActive && coldStartAuthInFlight !== null)) &&
     accessToken === null &&
     !coldStartRecoveryStopped &&
-    !credentialStoreHealth.unavailable
+    (localSessionBlock !== undefined ||
+      (coldStartRecoveryActive && coldStartAuthInFlight !== null && !credentialStoreHealth.unavailable))
   );
 }
 
@@ -5041,7 +5056,7 @@ function cloudGuestStore() {
 }
 
 function cloudGuestSignedOut(): boolean {
-  return !currentUser && !accessToken && !pendingAuthRealm && !enterpriseGuestSignIn && !coldStartAuthInFlight &&
+  return !localSessionBlock && !currentUser && !accessToken && !pendingAuthRealm && !enterpriseGuestSignIn && !coldStartAuthInFlight &&
     !isAuthFlowBusy() && !isOwnerChangeShellPending() && !credentialStoreHealth.unavailable &&
     getActiveAppSession().mode !== 'local' &&
     isPersistedSecretAbsent(AUTH_SESSION_KEY) && isPersistedSecretAbsent(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
@@ -5144,7 +5159,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
   }
 
   if (getActiveAppSession().mode === 'local') {
-    await recoverAccountFreeOwnerAtStartup('local', 'cold-start-local-recovery');
+    await recoverAccountFreeOwnerAtStartup('local', 'cold-start-local-recovery', false, { captureLocalBlock: true });
     logInitializeReturn();
     return snapshotAuthState();
   }
@@ -5190,6 +5205,11 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     return snapshotLoggedOutAuthState();
   }
   if (foreignDeviceLocalSignOut) {
+    if (localSessionBlock) {
+      const state = await finishColdStartSignedOut('cold-start-refresh-foreign-device');
+      logInitializeReturn();
+      return state;
+    }
     log.info('foreign-device instance stays signed out locally (tombstone)');
     commitVolatileAppSession('signed-out');
     logInitializeReturn();
@@ -5403,7 +5423,8 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           return snapshotAuthState();
         }
         enterpriseGuestSignIn ??= (async () => {
-          await finishColdStartSignedOut('cold-start-cloud-guest');
+          const state = await finishColdStartSignedOut('cold-start-cloud-guest');
+          if (state.localSessionBlock) return state;
           if (coldStartRecoveryStopped || pendingAuthRealm || currentUser) return snapshotAuthState();
           const epoch = loginFlowEpoch;
           const authEpoch = authStateEpoch;
@@ -6304,10 +6325,11 @@ async function runLoginAction(
         ) {
           coldStartRetryState.backoff.release(0);
         }
+        const boundaryEpoch = localSessionBlock ? authStateEpoch : undefined;
         coldStartRetryWait?.();
         await initialize();
         if (coldStartRecoveryStopped) assertLoginFlowCurrent(actionLoginFlowEpoch);
-        if (!accessToken && credentialStoreHealth.unavailable) return getLoginState();
+        if (!accessToken && !localSessionBlock && credentialStoreHealth.unavailable) return getLoginState();
         if (!accessToken && (coldStartAuthInFlight || localSessionBlock)) {
           notifyRenderer();
           return {
@@ -6315,6 +6337,15 @@ async function runLoginAction(
             code: 'AUTH_SERVICE_UNAVAILABLE',
             state: loginPreparingErrorState(),
           };
+        }
+        // A successful account-free commit clears auth and advances both epochs.
+        if (
+          boundaryEpoch !== undefined &&
+          authStateEpoch === boundaryEpoch + 1 &&
+          loginFlowEpoch === actionLoginFlowEpoch + 1 &&
+          !accessToken && !coldStartRecoveryStopped && !loginFlowState
+        ) {
+          return getLoginState();
         }
         assertLoginFlowCurrent(actionLoginFlowEpoch);
         if (accessToken && loginFlowState?.step === 'completed') {
