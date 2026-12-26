@@ -542,7 +542,7 @@ async function aclCommand(command: 'getfacl' | 'setfacl' | 'ls', args: string[])
       const known = typeof code === 'number' || (typeof code === 'string'
         && ['EACCES', 'EPERM', 'EIO', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE', 'E2BIG', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(code));
       log.warn('ACL helper failed', { command, code: known ? code : 'UNKNOWN' });
-      throw aclError();
+      throw Object.assign(aclError(), { aclFailureLogged: true });
     }
   }
 }
@@ -577,7 +577,7 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
               const code = error.code;
               const known = code && ['EPERM', 'EACCES', 'EIO', 'EROFS', 'EINVAL', 'EBADF', 'ENOMEM'].includes(code);
               log.warn('ACL ownership restore failed', { code: known ? code : 'UNKNOWN' });
-              throw aclError();
+              throw Object.assign(aclError(), { aclFailureLogged: true });
             });
           } else {
             await handle.chown(original.uid, original.gid)

@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { mkdtemp, readFile as fsReadFile, realpath, rm, symlink, writeFile as fsWriteFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -30,6 +31,7 @@ const fake = vi.hoisted(() => {
 });
 
 const spies = vi.hoisted(() => ({
+  warn: vi.fn(),
   assertTrusted: vi.fn(),
   remoteInvoke: vi.fn(),
   invalidated: vi.fn(),
@@ -50,7 +52,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => fake.window, getAllWindows: () => [] },
 }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: spies.warn, error: vi.fn() }),
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: (event: unknown) => spies.assertTrusted(event),
@@ -200,6 +202,30 @@ afterEach(async () => {
 });
 
 describe('file browser in host client mode', () => {
+  it('logs a failed ACL helper once and still warns for unlogged ACL errors', async () => {
+    runClientBranch();
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const exec = vi.spyOn(childProcess, 'execFile');
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      exec.mockImplementationOnce(((_bin: string, _args: string[], done: (err: Error) => void) => {
+        done(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      }) as never).mockImplementationOnce(((_bin: string, _args: string[], done: (err: null, stdout: string) => void) => {
+        done(null, 'invalid');
+      }) as never);
+      const save = () => invoke(FILE_BROWSER_INVOKE.WRITE_FILE, { workdir, relPath: 'a.txt', content: 'edit' });
+      const failure = { ok: false, message: expect.stringContaining('FILE_ACCESS_ACL') };
+      await expect(save()).resolves.toMatchObject(failure);
+      expect(spies.warn.mock.calls).toEqual([['ACL helper failed', { command: 'getfacl', code: 'EACCES' }]]);
+      await expect(save()).resolves.toMatchObject(failure);
+      expect(spies.warn).toHaveBeenCalledTimes(2);
+      expect(spies.warn).toHaveBeenLastCalledWith('write-file failed', expect.anything());
+    } finally {
+      exec.mockRestore();
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('registers the fourteen tree channels from the client branch, and local browsing and editing work', async () => {
     const consoleError = vi.fn();
     expect(runClientBranch(consoleError)).toBe(true);
