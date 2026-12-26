@@ -15,11 +15,10 @@ export function localWindowsAgentKind(
   const identity = registration.osIdentity;
   if (identity) {
     if (!matchesWindowsLocalExecutable(entry.executablePath, identity.executable, '')) return null;
-    // CIM reports creation time in microseconds, native FILETIME in 100 ns ticks.
     const start = row.startIdentity;
-    if (start !== identity.start && !(start && /^\d+0$/.test(start) && start.slice(0, -1) === identity.start.slice(0, -1))) {
-      return null;
-    }
+    const matchesAtCimMicrosecondPrecision =
+      start && /^\d+0$/.test(start) && start.slice(0, -1) === identity.start.slice(0, -1);
+    if (start !== identity.start && !matchesAtCimMicrosecondPrecision) return null;
   }
   return registration.kind;
 }
