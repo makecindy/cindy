@@ -41,10 +41,17 @@ async function fixture() {
   const registry = new Map<string, string | null>(KEYS.map(key => [key, null]));
   const calls: string[][] = [];
   let readFailure: 'throw' | 'invalid' | 'fallback' | null = null;
+  type PowerShellFailure = 'command' | 'timeout' | 'malformed' | 'invalid-shape' | 'incomplete' | null;
+  let powerShellFailure: PowerShellFailure = null;
 
   const run = vi.fn(async (_file: string, args: string[]) => {
     calls.push(args);
     if (_file.endsWith('powershell.exe')) {
+      if (powerShellFailure === 'command') throw new Error('command failed');
+      if (powerShellFailure === 'timeout') throw Object.assign(new Error('deadline'), { killed: true });
+      if (powerShellFailure === 'malformed') return { stdout: 'not json' };
+      if (powerShellFailure === 'invalid-shape') return { stdout: JSON.stringify({ marker: 'unexpected-shape' }) };
+      if (powerShellFailure === 'incomplete') return { stdout: JSON.stringify([{ value: 'incomplete-shape-marker' }]) };
       return { stdout: JSON.stringify(KEYS.map(key => ({ value: registry.get(key) }))) };
     }
     if (args[0] === 'ADD') {
@@ -86,6 +93,9 @@ async function fixture() {
     failRead(mode: 'throw' | 'invalid' | 'fallback') {
       readFailure = mode;
     },
+    failPowerShell(mode: Exclude<PowerShellFailure, null>) {
+      powerShellFailure = mode;
+    },
   };
 }
 
@@ -95,6 +105,11 @@ function deleteCalls(calls: string[][]): string[][] {
 
 function warningText(): string {
   return warnings.flat().map(String).join(' ');
+}
+
+function warningMeta(): Record<string, unknown> | undefined {
+  return warnings[0]?.find((arg): arg is Record<string, unknown> =>
+    typeof arg === 'object' && arg !== null) as Record<string, unknown> | undefined;
 }
 
 describe('native-binding · Windows unregister ownership', () => {
@@ -134,10 +149,15 @@ describe('native-binding · Windows unregister ownership', () => {
       for (const key of KEYS) expect(h.registry.get(key)).toBe(h.registrationFile);
       expect(deleteCalls(h.calls)).toEqual([]);
       expect(warnings).toHaveLength(1);
+      expect(warningMeta()).toEqual({
+        stage: 'registry-read',
+        code: mode === 'throw' ? 'REGISTRY_READ_FAILED' : 'REGISTRY_READ_INVALID',
+      });
       const text = warningText();
       expect(text).not.toContain(h.root);
       expect(text).not.toContain(h.registrationFile);
       expect(text).not.toContain('HKCU\\');
+      expect(text).not.toContain('registry read failed');
       await expect(fs.access(h.registrationFile)).resolves.toBeUndefined();
     },
   );
@@ -156,9 +176,40 @@ describe('native-binding · Windows unregister ownership', () => {
     expect(KEYS.map(key => h.registry.get(key))).toEqual([h.registrationFile, '', h.registrationFile]);
     await expect(fs.access(h.registrationFile)).resolves.toBeUndefined();
     expect(warnings).toHaveLength(1);
+    expect(warningMeta()).toEqual({ stage: 'registry-read', code: 'REGISTRY_READ_EMPTY' });
     expect(warningText()).not.toContain(h.root);
     expect(warningText()).not.toContain('HKCU\\');
   });
+
+  it.each([
+    ['command failure', 'command', 'REGISTRY_READ_FAILED', 'command failed'],
+    ['timeout', 'timeout', 'REGISTRY_READ_TIMEOUT', 'deadline'],
+    ['unparsable output', 'malformed', 'REGISTRY_READ_PARSE_FAILED', 'not json'],
+    ['invalid output shape', 'invalid-shape', 'REGISTRY_READ_INVALID', 'unexpected-shape'],
+    ['incomplete output', 'incomplete', 'REGISTRY_READ_INCOMPLETE', 'incomplete-shape-marker'],
+  ] as const)(
+    'keeps entries and records a controlled diagnostic when the registry read fails (%s)',
+    async (_label, failure, code, raw) => {
+      const h = await fixture();
+      expect(await h.binding.install(19007, [EXT])).toEqual({ ok: true });
+      h.failRead('fallback');
+      h.failPowerShell(failure);
+      h.calls.length = 0;
+
+      await h.binding.close();
+
+      for (const key of KEYS) expect(h.registry.get(key)).toBe(h.registrationFile);
+      expect(deleteCalls(h.calls)).toEqual([]);
+      expect(warnings).toHaveLength(1);
+      expect(warningMeta()).toEqual({ stage: 'registry-read', code });
+      const text = warningText();
+      expect(text).not.toContain(h.root);
+      expect(text).not.toContain(h.registrationFile);
+      expect(text).not.toContain('HKCU\\');
+      expect(text).not.toContain(raw);
+      await expect(fs.access(h.registrationFile)).resolves.toBeUndefined();
+    },
+  );
 
   it('treats the same manifest path in another case or slash style as its own and can install again', async () => {
     const h = await fixture();
@@ -186,6 +237,9 @@ describe('native-binding · Windows unregister ownership', () => {
     expect(h.registry.has(KEYS[1])).toBe(false);
     expect(h.registry.has(KEYS[2])).toBe(false);
     expect(warnings).toHaveLength(1);
+    expect(warningMeta()).toEqual({ stage: 'registry-delete', code: 'REGISTRY_DELETE_FAILED' });
+    expect(warningText()).not.toContain('access denied');
+    expect(warningText()).not.toContain('HKCU\\');
     await expect(fs.access(h.registrationFile)).resolves.toBeUndefined();
     expect(await h.binding.install(19005, [EXT])).toEqual({ ok: true });
   });
