@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const logger = {
@@ -395,6 +398,42 @@ describe('reapHistoricalClaudeOrphans', () => {
     vi.doUnmock('../logger');
     vi.doUnmock('node:child_process');
     restorePlatform();
+  });
+
+  it('重启只清理身份仍匹配的本机 Claude，保留独立进程和复用的 PID', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'claude-reap-'));
+    const kill = vi.fn(() => ({ status: 'terminated' }));
+    const cmdLine = 'D:\\Tools\\claude.exe --print';
+    const owner = process.pid;
+    const pidDescriptor = Object.getOwnPropertyDescriptor(process, 'pid')!;
+    try {
+      const { reapHistoricalClaudeOrphans } = await importReaper({
+        platform: 'win32', nativePinnedKill: kill,
+        nativeScanner: () => [501, 502, 503, 504].map(pid => ({ pid, ppid: owner, cmdLine })),
+      });
+      const probe = await import('../utils/win32NativeProbe.js');
+      const read = vi.spyOn(probe, 'readWin32ProcessIdentityNative');
+      const identity = {
+        status: 'ok' as const, creationTimeTicks: '123', executablePath: 'D:\\Tools\\claude.exe',
+        commandLine: cmdLine,
+      };
+      read.mockReturnValue(identity);
+      vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(name => path.join(dir, name));
+      const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+      registerAgentProcess(501, 'claude', 'task-host');
+      registerAgentProcess(502, 'claude', 'task-host');
+      registerAgentProcess(504, 'claude', 'task-host')();
+      read.mockImplementation(pid => pid === 502 ? { ...identity, creationTimeTicks: '456' } : identity);
+      Object.defineProperty(process, 'pid', { value: owner + 10000 });
+      vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(), { code: 'ESRCH' }); });
+      expect((await reapHistoricalClaudeOrphans()).killedHistoricalOrphans).toBe(1);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledWith(501, expect.objectContaining({ start: '123' }));
+    } finally {
+      Object.defineProperty(process, 'pid', pidDescriptor);
+      vi.doUnmock('../utils/win32NativeProbe.js');
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each([

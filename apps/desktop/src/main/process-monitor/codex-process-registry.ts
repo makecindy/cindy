@@ -1,3 +1,4 @@
+import { rememberClaudeProcess } from './windows-claude-ownership.js';
 import { ChildProcess, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -190,7 +191,11 @@ export function registerAgentProcess(
   label?: string | null,
 ): () => void {
   const identity = Symbol(`${kind}-process-${pid}`);
-  const osIdentity = role === 'task-host' ? readInitialTaskHostIdentity(pid) : null;
+  const windowsService = process.platform === 'win32' && kind === 'codex' && role === 'control-plane-service';
+  const osIdentity = role === 'task-host' || windowsService ? readInitialTaskHostIdentity(pid) : null;
+  const forgetClaude = process.platform === 'win32' && kind === 'claude' && osIdentity
+    ? rememberClaudeProcess(pid, osIdentity)
+    : undefined;
   registrations.set(pid, {
     kind,
     role,
@@ -205,6 +210,7 @@ export function registerAgentProcess(
   return () => {
     if (disposed) return;
     disposed = true;
+    forgetClaude?.();
     if (registrations.get(pid)?.identity === identity) registrations.delete(pid);
   };
 }

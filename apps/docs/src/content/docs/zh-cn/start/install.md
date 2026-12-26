@@ -4,6 +4,8 @@ description: "选择对应系统和芯片的安装包，并完成第一次启动
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/agent-binaries/windows-local.ts"
+  - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/scripts/package-desktop.mjs"
   - "docs/linux.md"
   - "apps/desktop/src/renderer/components/sidebar/UpdateBanner.tsx"

@@ -4,6 +4,8 @@ description: "Choose the desktop installer for your system and processor and ope
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/agent-binaries/windows-local.ts"
+  - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/scripts/package-desktop.mjs"
   - "docs/linux.md"
   - "apps/desktop/src/renderer/components/sidebar/UpdateBanner.tsx"

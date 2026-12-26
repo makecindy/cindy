@@ -1,3 +1,5 @@
+import { historicalClaudeProcesses } from './process-monitor/windows-claude-ownership.js';
+import { readInitialTaskHostIdentity } from './process-monitor/codex-process-registry.js';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -808,7 +810,28 @@ export async function reapHistoricalClaudeOrphans(): Promise<ReaperResult> {
   }
 
   let killedHistoricalOrphans = 0;
+  const registered = new Set<number>();
+  if (process.platform === 'win32') {
+    for (const entry of historicalClaudeProcesses()) {
+      const { pid, owner } = entry;
+      if (pid === process.pid || isParentAlive(owner)) continue;
+      const identity = readInitialTaskHostIdentity(pid);
+      if (!identity) {
+        if (!isParentAlive(pid)) entry.forget();
+        continue;
+      }
+      if (!entry.matches(identity)) {
+        entry.forget();
+        continue;
+      }
+      registered.add(pid);
+      const result = await killPinnedWindowsProcessTreeAsync(pid, identity);
+      if (result.status === 'terminated') killedHistoricalOrphans += 1;
+      if (result.status !== 'failed' && result.status !== 'timeout') entry.forget();
+    }
+  }
   for (const proc of scan.rows) {
+    if (registered.has(proc.pid)) continue;
     if (proc.pid === process.pid || proc.ppid === process.pid) continue;
     if (hasXdtClaudeMarker(proc.cmdLine) && !isParentAlive(proc.ppid)) {
       if (await killProcessTreeAsync(proc.pid, scan.childrenByParent)) killedHistoricalOrphans += 1;
