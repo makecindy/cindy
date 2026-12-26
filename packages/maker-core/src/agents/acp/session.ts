@@ -30,6 +30,7 @@ import {
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
   ACP_ACTION_REQUIRED_REASON,
+  ACP_MCP_SETUP_FAILED_CODE,
   isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
@@ -550,7 +551,7 @@ function mcpSetupError(error: unknown, servers: readonly AcpMcpServer[], opts: O
     : 'Retry after the tool connection is available, or choose another engine.';
   opts.logger?.warn('acp: MCP session setup failed', { code: error.code, reason: 'mcp-setup-failed' });
   return new AcpRpcError(error.method, error.code,
-    `MCP server "${label}" could not initialize or sync tools, so this task did not start. ${guidance}`);
+    `[${ACP_MCP_SETUP_FAILED_CODE}] MCP server "${label}" could not initialize or sync tools, so this task did not start. ${guidance}`);
 }
 
 class AcpRouter {

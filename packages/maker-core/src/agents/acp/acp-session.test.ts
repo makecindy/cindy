@@ -715,6 +715,22 @@ describe('openAcpSession handshake', () => {
     expect(agent.methods()).toEqual(['initialize', 'session/new']);
   });
 
+  it.each(['AWS CodePipeline', 'Tools 503', 'ENOTFOUND', 'authentication failed'])('keeps MCP setup labels out of network recovery (%s)', async (displayName) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'MCP server "custom_docs": connection failed' },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+      mcpServerDisplayNames: new Map([['custom_docs', displayName]]),
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ name: 'AcpRpcError', code: -32603 });
+    expect((failure as Error).message).toContain(`MCP server "${displayName}"`);
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(false);
+  });
+
   it.each([
     undefined, null, {}, 'Unknown model custom_docs',
     'MCP client: Unknown model custom_docs',

@@ -301,6 +301,12 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
 
 export const ACP_SOURCE_UNAVAILABLE_MESSAGE = 'The current model source is unavailable.';
 
+export const ACP_MCP_SETUP_FAILED_CODE = 'ACP_MCP_SETUP_FAILED';
+
+export function isAcpMcpSetupErrorMessage(message: string): boolean {
+  return /(?:^|: Error: )(?:(?:Error|AcpRpcError):\s*)?(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|agent-start-failed):\s*)?(?:AcpRpcError:\s*)?ACP session\/new failed \(-32603\): \[ACP_MCP_SETUP_FAILED\] MCP server "/.test(message);
+}
+
 export function isAcpSourceUnavailableError(message: string, reason?: unknown): boolean {
   return reason === 'provider_auth_or_access' && message.trim() === ACP_SOURCE_UNAVAILABLE_MESSAGE;
 }

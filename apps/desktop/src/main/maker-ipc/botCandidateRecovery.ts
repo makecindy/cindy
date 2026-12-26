@@ -4,6 +4,7 @@ import {
   extractNonSecretErrorSignals,
   isAccountUsageLimitReachedText,
   isAcpSourceUnavailableError,
+  isAcpMcpSetupErrorMessage,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
   parseAgentErrorCode,
@@ -102,6 +103,7 @@ export function isRemoteLocationUnavailableError(signals: InterruptedTurnErrorSi
 }
 
 export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
   if (signals.codexErrorInfo === 'sessionBudgetExceeded') return false;
   return signals.errorStatus === 402 || isBillingDepletionError(signals) ||
     /\binsufficient_quota\b|insufficient[_ -](?:balance|credits?|funds)|credit balance (?:is )?too low|402 payment required|billing[_ -](?:hard[_ -])?limit|spend(?:ing)?[_ -]limit|out of credits?|no remaining credits?|exceeded your current quota|余额不足|欠费/i.test(signals.message ?? '');
@@ -110,6 +112,7 @@ export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorS
 const CONNECTION_UNREACHABLE_TEXT = /\[CODEX_ACCOUNT_SERVICE_UNREACHABLE\]|\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ConnectTimeoutError)\b|connect ETIMEDOUT|TLS handshake timeout|account\/rateLimits\/read timed out/i;
 
 export function isConnectionUnreachableError(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
   const reason = signals.reason ?? '';
   if (reason === TLS_CERTIFICATE_ERROR_REASON) return true;
   if (reason && !MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) {
@@ -154,6 +157,7 @@ const CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE =
   /^(ACP session\/prompt failed \(-?\d+\): (?:agent executor error: generating and executing: )?resolving message\[)\d+(?=\] media: mediaresolve: request inline media budget exceeded: request media exceeds limit \d+)/;
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
   if (signals.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(signals)) return false;
   if (isAcpUnreadableMediaError(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
@@ -270,6 +274,7 @@ function withoutCoolingDetails(signals: InterruptedTurnErrorSignals): Interrupte
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (isAcpMcpSetupErrorMessage(input.message ?? '')) return null;
   if (input.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(input)) return null;
   if (isAcpUnreadableMediaError(input)) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
@@ -336,6 +341,7 @@ export function modelGroupFailureCooldown(
   raw: InterruptedTurnErrorSignals,
   scope: ModelGroupFailureScope | null = modelGroupFailureScope(raw),
 ): { kind: ModelGroupFailureCooldownKind; providerWide?: boolean } | null {
+  if (isAcpMcpSetupErrorMessage(raw.message ?? '')) return null;
   const signals = withoutCoolingDetails(raw);
   if (isLocalModelWindowGateCode(remoteAgentCodeOf(signals)) || extractLocalModelWindowGateCode(signals.message)) return null;
   if (isRemoteLocationUnavailableError(signals)) return { kind: 'device' };
@@ -381,6 +387,7 @@ export interface ModelGroupRecovery {
 export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
 export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
+  if (isAcpMcpSetupErrorMessage(raw.message ?? '')) return 'failed';
   const signals = withoutCoolingDetails(raw);
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
