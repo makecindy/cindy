@@ -408,6 +408,10 @@ test('bundling rejects unrelated, split, overwritten and ambiguous Desktop relea
   await assert.rejects(f.stage(), /Desktop release pin/);
   assert.equal(fs.existsSync(f.installed), false);
   const decoy = 'const unrelated = ' + JSON.stringify(f.build.pin) + ';';
+  const extraArg = code.replace(/(\.record)\)/, '$1,0)');
+  const fewerParams = code.replace(/function ([\w$]+)\(([\w$]+,[\w$]+,[\w$]+),[\w$]+\)/, 'function $1($2)');
+  assert.notEqual(extraArg, code);
+  assert.notEqual(fewerParams, code);
   for (const bad of [
     decoy, 'throw Error("never run"); //' + sha256,
     code.replace(sha256, '0'.repeat(64)) + decoy,
@@ -418,6 +422,8 @@ test('bundling rejects unrelated, split, overwritten and ambiguous Desktop relea
     code.replace('sha256:', 'other:0,sha256:'),
     code.replace('.sourceCommit===', '.unrelated==='),
     code.replace(/([\w$]+)=\{sha256:[^}]*}/, '$&;$1.commit="changed";'),
+    extraArg,
+    fewerParams,
     'const a="' + sha256 + '",b="' + commit + '",c="' + modules + '";',
   ]) {
     await assert.rejects(stageManagedHost(f.build, f.resources, f.target, () => Buffer.from(bad)), /Desktop release pin/);
