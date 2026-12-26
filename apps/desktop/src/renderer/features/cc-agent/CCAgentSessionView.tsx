@@ -2015,6 +2015,7 @@ function CCAgentSessionContent({
     askUserDraft,
     setAskUserDraft,
     pendingPlanReview,
+    setPlanReviewAnnotations,
     respondToPlanReview,
     cancelPlanReview,
     planViewerState,
@@ -7688,6 +7689,7 @@ function CCAgentSessionContent({
         <DiffPanelContainer
           className="wallpaper-message-viewport relative min-h-0 flex-1"
           data-plugin-ui-element="messages"
+          data-plugin-ui-selection-task={viewVisible && localTaskComposer ? confirmedSessionId : undefined}
         >
           {import.meta.env.DEV ? (
             <Profiler id="message-stream" onRender={onStreamProfile}>
@@ -7853,6 +7855,7 @@ function CCAgentSessionContent({
                 ) : pendingPlanReview ? (
                   <PlanReviewCards
                     pending={pendingPlanReview}
+                    onAnnotationsChange={setPlanReviewAnnotations}
                     viewerState={planViewerState}
                     workingDir={session?.workingDir ?? ''}
                     lastExpandedState={lastExpandedPlanViewerState}

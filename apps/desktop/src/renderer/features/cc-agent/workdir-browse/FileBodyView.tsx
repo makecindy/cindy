@@ -96,6 +96,7 @@ function PdfPreview(props: ComponentProps<typeof LazyPdfPreview>) {
 }
 
 const MARKDOWN_AUTOSAVE_DELAY_MS = 900;
+const MARKDOWN_AUTOSAVE_PAUSED_BADGE_DELAY_MS = 1_500;
 const CONTEXT_MENU_VIEWPORT_PADDING = 8;
 const CONTEXT_MENU_ESTIMATED_WIDTH = 168;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 40;
@@ -325,6 +326,21 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const isMarkdown =
     relPath !== null && detectRenderable(relPath).kind === 'markdown';
   const alwaysEdit = canEdit;
+  const markdownAutosavePausedWithEdits = isMarkdown && canEdit && dirty && !autosaveReady;
+  const markdownBadgeScope = `${workdir}\0${remoteHostId ?? ''}\0${deviceId ?? ''}\0${relPath ?? ''}`;
+  const [markdownBadgeShownScope, setMarkdownBadgeShownScope] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMarkdownBadgeShownScope(null);
+    if (!markdownAutosavePausedWithEdits) return;
+    const timer = window.setTimeout(() => {
+      setMarkdownBadgeShownScope(markdownBadgeScope);
+    }, MARKDOWN_AUTOSAVE_PAUSED_BADGE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [markdownAutosavePausedWithEdits, markdownBadgeScope]);
+
+  const showMarkdownPausedUnsaved =
+    markdownAutosavePausedWithEdits && markdownBadgeShownScope === markdownBadgeScope;
 
   const markdownOutlineSource =
     isMarkdown && content.kind === 'text' ? (markdownDraft ?? content.content) : '';
@@ -918,9 +934,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           isCsv ? 'top-[52px]' : 'top-[14px]',
         )}
       >
-        {!barVisible && canEdit && !isMarkdown && (alwaysEdit ? dirty || saving : editMode) && (
-          <EditingChip dirty={dirty} compact={alwaysEdit} saving={saving} />
-        )}
+        {!barVisible &&
+          canEdit &&
+          (isMarkdown ? showMarkdownPausedUnsaved : alwaysEdit ? dirty || saving : editMode) && (
+            <EditingChip dirty={dirty} compact={alwaysEdit} saving={saving} />
+          )}
         {showOutlineToggle &&
           (isWideForOutline ? (
             <Tip text={t('ccAgent.workdirBrowse.fileBody.outline.showTooltip')}>

@@ -127,27 +127,28 @@ export function resolveSharedProviderId(
   providerId: string | null | undefined,
   context: { runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>; actualModel?: string } = {},
 ): string | null {
-  if (context.runtimeAxes) {
-    const candidates = views.filter(view => (!providerId || view.id === providerId) && isAllowed(view.id));
-    const selected = effectiveSourceIdForModel(candidates, providerId, model, kind);
-    if (selected) {
-      const offered = findCatalogModel(candidates.find(view => view.id === selected), model, kind, { exact: true });
-      if (!offered) return null;
-      if (context.actualModel !== undefined && context.actualModel !== offered.id &&
-          context.actualModel !== offered.selectedInterface?.wireModelId) return null;
-      const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
-      if (!axes.ok) {
-        throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);
-      }
-    }
-    return selected;
-  }
-  if (providerId) {
+  if (providerId && !context.runtimeAxes) {
     return isAllowed(providerId) && views.some((view) => view.id === providerId) ? providerId : null;
   }
-  const shared = views.filter((view) => isAllowed(view.id));
-  return effectiveSourceIdForModel(shared, null, model, kind)
-    ?? actualSourceIdForModel(shared, null, model, kind);
+  let candidates = views.filter(view => !providerId || view.id === providerId);
+  const select = () => effectiveSourceIdForModel(candidates, providerId, model, kind)
+    ?? (context.runtimeAxes ? null : actualSourceIdForModel(candidates, null, model, kind));
+  let selected = select();
+  while (selected && !isAllowed(selected)) {
+    candidates = candidates.filter(view => view.id !== selected);
+    selected = select();
+  }
+  if (context.runtimeAxes && selected) {
+    const offered = findCatalogModel(candidates.find((view) => view.id === selected), model, kind, { exact: true });
+    if (!offered) return null;
+    if (context.actualModel !== undefined && context.actualModel !== offered.id &&
+        context.actualModel !== offered.selectedInterface?.wireModelId) return null;
+    const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
+    if (!axes.ok) {
+      throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);
+    }
+  }
+  return selected;
 }
 
 export function resolveGuestProviderId(

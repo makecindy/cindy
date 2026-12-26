@@ -251,6 +251,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
   let holdOnWriteArmed = 0;
   const preparedSql = [];
   const publishedEvents = [];
+  const eventWaiters = new Set();
   const observedSqlite = new Proxy(sqlite, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -354,7 +355,11 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: unusable }),
     logger: {},
-    publish: event => { publishedEvents.push(event); },
+    scriptBroker: {},
+    publish: event => {
+      publishedEvents.push(event);
+      for (const notify of eventWaiters) notify(event);
+    },
     onSessionCreated: () => {},
     broadcastSessionPatched: () => {},
     createMessage: unusable,
@@ -400,6 +405,14 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     preparedSql: () => [...preparedSql],
     clearPreparedSql: () => { preparedSql.length = 0; },
     events: () => [...publishedEvents],
+    nextEvent: matches => new Promise(resolve => {
+      const notify = event => {
+        if (!matches(event)) return;
+        eventWaiters.delete(notify);
+        resolve(event);
+      };
+      eventWaiters.add(notify);
+    }),
     clearEvents: () => { publishedEvents.length = 0; },
     armHoldOnNextSelect: () => { holdOnSelect = false; selectArmed = true; holdCalls = 0; holdFrom = Number.POSITIVE_INFINITY; },
     armHoldOnNextWrite: () => {
@@ -799,6 +812,34 @@ test('Feishu status refuses an authorized HTTP reply after only its local grant 
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test('maker-schedule: a saved automation with desktop alerts keeps its schedule, runs once per due time and keeps that choice', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const script = path.join(production.profileDir, 'complete.mjs');
+  fs.writeFileSync(script, `console.log('{"protocol":"cindy-script/1","type":"complete","resultText":"done"}');`);
+  const due = Math.floor(Date.now() / 60_000) * 60_000;
+  const dueAt = new Date(due);
+  const saved = await createGuardSchedule(production, { name: 'Saved on Desktop', prompt: '', manual: false,
+    cronExpr: `${dueAt.getUTCMinutes()} ${dueAt.getUTCHours()} * * *`, executionMode: 'script', scriptConfig: { command: `"${process.execPath}" "${script}"`, capabilities: [] } });
+  await production.runtime.stop();
+  production.sqlite.prepare('UPDATE schedules SET next_fire_at = ?, notify_desktop = 1 WHERE id = ?').run(due, saved.id);
+  const runs = () => production.sqlite.prepare('SELECT status FROM schedule_runs WHERE schedule_id = ?').all(saved.id).map(run => run.status);
+  const settled = () => production.nextEvent(event => ['completed', 'failed'].includes(event.type) && event.scheduleId === saved.id);
+  const onTime = settled();
+  await production.restart();
+  await onTime;
+  assert.deepEqual(runs(), ['success']);
+  await production.restart();
+  const manual = settled();
+  await production.runtime.localWriteOperations['maker:schedule:run-now'](saved.id);
+  await manual;
+  assert.deepEqual(runs(), ['success', 'success']);
+  await production.runtime.localWriteOperations['maker:schedule:update'](saved.id, { name: 'Renamed' });
+  const row = production.sqlite.prepare('SELECT name, notify_desktop, next_fire_at FROM schedules WHERE id = ?').get(saved.id);
+  assert.deepEqual([row.name, row.notify_desktop, row.next_fire_at > Date.now()], ['Renamed', 1, true]);
+  await assert.rejects(production.runtime.operations['maker:schedule:create']({ ...CREATE_INPUT, workingDir: production.profileDir }),
+    /SCHEDULE_UNSUPPORTED:desktop-notifications/);
 });
 
 test('maker-schedule: production localWriteOperations stops a delete that crosses a profileHold', { timeout: TEST_TIMEOUT_MS }, async t => {

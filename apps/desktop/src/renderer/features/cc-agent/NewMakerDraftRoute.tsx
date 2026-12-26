@@ -380,6 +380,7 @@ import {
   DEFAULT_DRAFT_SESSION_TITLE,
   deriveOptimisticSessionTitle,
   normalizeAutoTitle,
+  titleRepeatsInput,
 } from '@cindy/maker-shared/session-title';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -4252,7 +4253,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       return;
     }
     handledDialogueTargetRequestRef.current = dialogueTargetRequest.requestId;
-    if (!alternateModel?.agentDevice) setAlternateModel(null);
+    if (dialogueTargetRequest.keepSelectedModel) setAlternateModel(null, { forgetRemote: true });
+    else if (!alternateModel?.agentDevice) setAlternateModel(null);
     modePickerSelectionSeqRef.current += 1;
     const currentDraft = getDraft();
     const sameDevice = isSameNewMakerDevice(dialogueTargetRequest.deviceId, currentDraft);
@@ -4293,11 +4295,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ) {
       applyDraftTarget({ deviceId: null, deviceName: null, workingDir: defaultDir }, false);
     }
+    if (dialogueTargetRequest.keepSelectedModel) clearPendingLocalWorkdirModelRestore();
     navigate(`${location.pathname}${location.search}${location.hash}`, {
       replace: true,
       state: consumeNewMakerDialogueTargetRequest(location.state),
     });
-  }, [applyDraftTarget, dataOwnerId, dialogueTargetRequest, location, navigate, visibleWorkingDir]);
+  }, [applyDraftTarget, clearPendingLocalWorkdirModelRestore, dataOwnerId, dialogueTargetRequest, location, navigate, visibleWorkingDir]);
 
   const applyWorkspaceTarget = useStableCallback((request: NewMakerWorkspaceTargetRequest) => {
     if (!alternateModel?.agentDevice) setAlternateModel(null);
@@ -9519,7 +9522,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 await window.electronAPI.deviceLink.invoke(
                   deviceId,
                   'local-db:sessions:patch-meta',
-                  [remoteSessionId, { title: placeholderTitle }],
+                  [remoteSessionId, { title: placeholderTitle }, { titleRepeatsInput: true }],
                 );
               } catch {
               }
@@ -9546,6 +9549,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:patch-meta', [
                 remoteSessionId,
                 { title },
+                { titleRepeatsInput: titleRepeatsInput(title, objective) },
               ]);
             } catch {
             }

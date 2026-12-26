@@ -3164,7 +3164,7 @@ const DANGEROUS_GIT_LONG_OPTS = [
 ] as const;
 
 const GIT_BRANCH_MUTATING_LONG_FLAGS: readonly string[] = [
-  '--delete', '--move', '--copy', '--force', '--edit-description', '--create-reflog',
+  '--delete', '--delete-merged', '--move', '--copy', '--force', '--edit-description', '--create-reflog',
   '--set-upstream-to', '--unset-upstream', '--track', '--no-track', '--recurse-submodules',
 ];
 

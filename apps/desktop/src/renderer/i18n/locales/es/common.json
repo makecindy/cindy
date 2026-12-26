@@ -623,6 +623,7 @@
       "modelUnavailable": "Modelo no disponible"
     },
     "memberTokenLimit": {
+      "repairOwner": "No se pudo leer el límite guardado. Introduce un nuevo límite o desmarca la casilla para quitarlo y guarda los cambios.",
       "menuItem": "Límite de uso",
       "title": "Límite de uso",
       "description": "Define el límite máximo de tokens para {{name}} en los últimos 30 días naturales. Sin límite por defecto. Solo cuenta tokens de entrada y salida (sin caché), no afecta tu propio uso y también aplica a llamadas recompartidas por esta persona.",
@@ -7139,7 +7140,9 @@
         "lowest": "Mínima"
       },
       "capThreads": "Limitar paralelismo de herramientas",
-      "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben."
+      "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben.",
+      "delegationDepth": "Límite de profundidad de delegación",
+      "delegationDepthHint": "Número máximo de delegaciones anidadas de tareas a lo largo de la cadena de origen. Por defecto 4; 0 desactiva la comprobación de profundidad (los límites de concurrencia y frecuencia siguen aplicando). Los cambios surten efecto de inmediato."
     },
     "piPackages": {
       "title": "Extensiones Pi",
@@ -11324,7 +11327,8 @@
             "composer_completion": "autocompletado de entrada",
             "composer_attachment": "acciones de adjuntos",
             "sidebar_section": "sección lateral",
-            "window_titlebar": "barra de título de la ventana"
+            "window_titlebar": "barra de título de la ventana",
+            "message_selection": "selección en una respuesta de IA"
           },
           "kinds": {
             "button": "botón",
@@ -14975,7 +14979,7 @@
   },
   "update": {
     "banner": {
-      "title": "Actualizado a {{version}}",
+      "title": "Versión {{version}} lista",
       "subtitle": "Reiniciar para aplicar",
       "nativeBuildTitle": "Versión para Apple silicon lista",
       "nativeBuildSubtitle": "Reinicia para cambiar; tus tareas y ajustes se conservan",
@@ -18231,6 +18235,7 @@
           "previewTruncated": "…(truncado)",
           "choiceReceived": "Recibimos tu elección.",
           "allowedSession": "✅ Permitido (esta tarea)",
+          "allowedAlways": "✅ Permitido (siempre)",
           "allowedOnce": "✅ Permitido (solo esta vez)",
           "expired": "⌛ Esta confirmación caducó",
           "denied": "❌ Denegado",
@@ -21793,6 +21798,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "El ordenador que ejecuta el modelo no puede reanudar esta tarea. Crea una nueva tarea desde la lista de tareas y copia el contenido que necesites para continuar. La tarea original y los mensajes en cola se conservan.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "El límite de uso de 30 días de este proveedor ha pausado las solicitudes remotas. Revisa el uso en «Remoto y compartido», aumenta o desactiva el límite y vuelve a enviar el mensaje.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Este modelo ha alcanzado el límite de participación de modelo establecido por su propietario. Elige otro modelo disponible para continuar.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Este proveedor compartido alcanzó el límite de uso de 30 días fijado por quien comparte. Cambia a otro proveedor o pide que ajuste el límite.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Esa computadora no te ha dado acceso a este proveedor o al modelo seleccionado. Si es tu propia computadora, activa «Permitir uso remoto» en ese proveedor. Si alguien te lo compartió, pídele que ajuste el acceso en Remoto y compartido. También puedes elegir otro modelo.",
       "REMOTE_AGENT_FORK_FAILED": "La computadora que ejecuta el Agent no pudo iniciar una nueva tarea desde aquí. Inténtalo de nuevo o prueba con un mensaje diferente.",
       "REMOTE_AGENT_SHARE_PAUSED": "El propietario pausó este recurso compartido para ti, así que no puedes usar estos modelos hasta que lo reanude. Cambia a otro modelo para continuar.",
