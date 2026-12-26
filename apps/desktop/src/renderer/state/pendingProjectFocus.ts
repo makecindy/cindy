@@ -64,7 +64,7 @@ function watchImplicitSession(nonce: number, sessionId: string): void {
     }
     const deviceId = resolveImplicitSessionDeviceId(sessionId);
     if (deviceId === undefined) return;
-    pending = { ...pending, deviceId };
+    pending = { sessionId, deviceId, workingDir: pending.workingDir, nonce: pending.nonce };
     pendingImplicitSession = null;
     stopWatchingImplicitSession();
     emit();
