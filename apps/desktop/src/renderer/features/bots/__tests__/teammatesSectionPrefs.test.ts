@@ -9,11 +9,13 @@ import {
   readHiddenRemoteBotKeys,
   readPinnedBotGroups,
   readTeammatesSectionCollapsed,
+  readTeammatesShowAllChats,
   readTeammatesViewMode,
   writeCollapsedTeammateAvatars,
   writeHiddenRemoteBotKeys,
   writePinnedBotGroups,
   writeTeammatesSectionCollapsed,
+  writeTeammatesShowAllChats,
   writeTeammatesViewMode,
 } from '../teammatesSectionPrefs';
 
@@ -39,6 +41,21 @@ describe('teammates section collapse preference', () => {
     localStorage.setItem('sidebar.teammatesSection.v1.owner.owner-a', 'sideways');
     expect(readTeammatesSectionCollapsed('owner-a')).toBe(false);
   });
+});
+
+it('defaults show-all off and stores the explicit choice per account', () => {
+  expect(readTeammatesShowAllChats('owner-a')).toBe(false);
+  writeTeammatesShowAllChats('owner-a', true);
+  expect(readTeammatesShowAllChats('owner-a')).toBe(true);
+  expect(readTeammatesShowAllChats('owner-b')).toBe(false);
+  writeTeammatesSectionCollapsed('owner-a', true);
+  expect(readTeammatesShowAllChats('owner-a')).toBe(true);
+  writeTeammatesShowAllChats('owner-a', false);
+  expect(readTeammatesShowAllChats('owner-a')).toBe(false);
+  writeTeammatesShowAllChats(null, true);
+  expect(readTeammatesShowAllChats(null)).toBe(false);
+  localStorage.setItem('sidebar.teammatesShowAll.v1.owner.owner-a', 'sideways');
+  expect(readTeammatesShowAllChats('owner-a')).toBe(false);
 });
 
 it('stores icon mode independently from collapse and other accounts', () => {

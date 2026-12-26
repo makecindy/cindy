@@ -5,6 +5,10 @@ import {
   type MainViewHistory,
   type MainViewKey,
 } from '@/contexts/MainViewHistoryContext';
+import {
+  markAutomaticSessionRouteRestore,
+  ordinarySessionTargetFromRoute,
+} from '@/state/pendingProjectFocus';
 
 export type { MainViewKey } from '@/contexts/MainViewHistoryContext';
 
@@ -75,7 +79,11 @@ export function useActiveMainView() {
       ) {
         return;
       }
-      navigate(history.current.paths[key] ?? view.to);
+      const target = history.current.paths[key] ?? view.to;
+      if (ordinarySessionTargetFromRoute(target)) {
+        markAutomaticSessionRouteRestore(target);
+      }
+      navigate(target);
     },
     [history, location.pathname, navigate],
   );

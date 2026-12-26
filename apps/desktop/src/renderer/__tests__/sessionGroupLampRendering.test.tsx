@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStartingSessionIds, markSessionStarting, resetSessionStartingStoreForTests, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
+import { sessionsStore } from '@/lib/sessionsStore';
 import { groupSessions } from '@/features/cc-agent/lib/projectGrouping';
 import {
   applyRemoteSessionActivity,
@@ -17,6 +18,9 @@ import { useConversationSearch } from '../features/cc-agent/sidebar/Conversation
 import { SidebarInlineSearch } from '../features/cc-agent/sidebar/SidebarInlineSearch';
 import { ConfirmDialogProvider, useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { consumePendingProjectFocus, markProjectLocated, requestProjectFocus } from '@/state/pendingProjectFocus';
+
+const mockListSessions = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/sessionService', () => ({ list: mockListSessions }));
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -97,7 +101,7 @@ beforeEach(() => {
     value: { platform: 'darwin' } as unknown as Window['electronAPI'],
   });
 });
-afterEach(() => { remoteProjectsStore.__resetPinnedOriginsForTest(); cleanup(); resetSessionStartingStoreForTests(); vi.useRealTimers(); clearRemoteSessionActivity(); localStorage.clear(); });
+afterEach(() => { remoteProjectsStore.__resetPinnedOriginsForTest(); cleanup(); resetSessionStartingStoreForTests(); sessionsStore.reset(); mockListSessions.mockReset(); vi.useRealTimers(); clearRemoteSessionActivity(); localStorage.clear(); });
 
 const phases = ['running', 'needs-interaction', 'error', 'completed'] as const;
 
@@ -582,6 +586,33 @@ describe('Dialogue groups across devices', () => {
     view.rerender(<ProjectsSection {...p} collapsed={new Set()} />);
     expectLamp(projectHeader(), null);
     expect(screen.getByTestId('row-lit')).toBeTruthy();
+  });
+
+  it('reveals the local device section after a pre-hydration locate retargets from a cached remote row', async () => {
+    const id = 'shared-reveal';
+    const remoteRow = { ...remoteSessions()[0], id, workingDir: '/remote/project' };
+    remoteProjectsStore.setDeviceSessions('remote', 'Remote device', [remoteRow]);
+    const p = props(true);
+    p.dialogues = remoteProjectsStore.getVisibleMergedRemoteSessions();
+    p.locateLoaded = false;
+    localStorage.setItem('cc-agent.sidebar.deviceGroupCollapsed', JSON.stringify(['local']));
+    requestProjectFocus('', { sessionId: id });
+    const view = render(<ProjectsSection {...p} />);
+    try {
+      expect(deviceHeader('ccAgent.sidebar.deviceGroup.local').getAttribute('aria-expanded')).toBe('false');
+      const localRow = { ...remoteSessions()[0], id, title: 'local shared', workingDir: '/local/project', deviceLinkDeviceId: undefined };
+      mockListSessions.mockResolvedValue([localRow]);
+      await act(async () => {
+        await sessionsStore.ensureByFilter('active');
+      });
+      view.rerender(<ProjectsSection {...p} dialogues={[localRow]} locateLoaded />);
+      expect(deviceHeader('ccAgent.sidebar.deviceGroup.local').getAttribute('aria-expanded')).toBe('true');
+    } finally {
+      act(() => {
+        consumePendingProjectFocus();
+        remoteProjectsStore.removeDevice('remote');
+      });
+    }
   });
 
   it('reveals a folded device section for a locate request and its task', () => {

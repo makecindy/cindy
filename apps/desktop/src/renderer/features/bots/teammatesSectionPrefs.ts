@@ -14,6 +14,16 @@ export function writeTeammatesSectionCollapsed(ownerId: string | null, collapsed
   writeSidebarOwnerStorage(KEY, ownerId, collapsed ? 'collapsed' : 'expanded');
 }
 
+const SHOW_ALL_KEY = 'sidebar.teammatesShowAll.v1';
+
+export function readTeammatesShowAllChats(ownerId: string | null): boolean {
+  return readSidebarOwnerStorage(SHOW_ALL_KEY, ownerId) === 'true';
+}
+
+export function writeTeammatesShowAllChats(ownerId: string | null, showAll: boolean): void {
+  writeSidebarOwnerStorage(SHOW_ALL_KEY, ownerId, String(showAll));
+}
+
 export type TeammatesViewMode = 'icons' | 'list';
 const VIEW_KEY = 'sidebar.teammatesView.v1';
 

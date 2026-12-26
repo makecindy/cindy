@@ -108,6 +108,9 @@ import { tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import { AutomationOriginBadge } from '../AutomationOriginBadge';
 import { MessageSourceLabels } from '../MessageSourceLabels';
 import { SessionHandoffCard } from '../SessionHandoffCard';
+import {
+  consumeSessionLinkActivation,
+} from '@/state/pendingProjectFocus';
 import { SessionLinkChip } from '../SessionLinkChip';
 import { BotStartedTasks, BotStartedTasksFooter, BotTaskLetterOpen, resolveLinkedTaskStatus } from '../BotStartedTasks';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -541,6 +544,20 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.merge.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.resolveSessionRoute.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('marks an explicit same-session message link navigation for sidebar reveal', async () => {
+    const { container } = render(
+      <SessionLinkChip href="cindy://session/session-a?message=message-1" label="Session A" />,
+    );
+    const link = container.querySelector('button[data-session-message-link]');
+    expect(link).not.toBeNull();
+    fireEvent.click(link!);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith(
+      '/cc-agent/session-a',
+      expect.objectContaining({ state: expect.objectContaining({ searchJump: expect.any(Object) }) }),
+    ));
+    expect(consumeSessionLinkActivation('/cc-agent/session-a')).toBe(true);
   });
 
   it('keeps a link to this computer local', async () => {

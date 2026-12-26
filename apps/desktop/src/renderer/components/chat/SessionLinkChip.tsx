@@ -25,6 +25,7 @@ import {
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
 import { toast } from '@/lib/toast';
+import { markSessionLinkActivation } from '@/state/pendingProjectFocus';
 import { useLinkContextMenu } from './useLinkContextMenu';
 import { activateInlineLinkFromKeyboard, isSeparateLinkActivation } from './linkInteraction';
 
@@ -131,6 +132,7 @@ export function useSessionLinkTarget(href: string) {
     await resolveTargetRoute().then((route) => {
       if (!route || !active()) return;
       reportSessionNavigation?.(sessionId, getSessionRouteOwnerId(route) ?? sessionId);
+      markSessionLinkActivation(route);
       navigate(
         route,
         target.messageClientId

@@ -144,6 +144,7 @@ import {
   readLocallyHiddenBotGroupIds,
   readPinnedBotGroups,
   readTeammatesSectionCollapsed,
+  readTeammatesShowAllChats,
   readTeammatesViewMode,
   type TeammatesViewMode,
   unpinBotGroup,
@@ -152,6 +153,7 @@ import {
   writeLocallyHiddenBotGroupIds,
   writePinnedBotGroups,
   writeTeammatesSectionCollapsed,
+  writeTeammatesShowAllChats,
   writeTeammatesViewMode,
 } from './teammatesSectionPrefs';
 import { toast } from '@/lib/toast';
@@ -401,7 +403,11 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     setViewMode(mode);
     writeTeammatesViewMode(dataOwnerId, mode);
   };
-  const [showAllChats, setShowAllChats] = useState(false);
+  const [showAllChats, setShowAllChats] = useState(() => readTeammatesShowAllChats(dataOwnerId));
+  const changeShowAllChats = (next: boolean) => {
+    setShowAllChats(next);
+    writeTeammatesShowAllChats(dataOwnerId, next);
+  };
   const [hiddenRemoteState, setHiddenRemoteState] = useState<{ ownerId: string | null; keys: string[] }>(() => ({
     ownerId: dataOwnerId,
     keys: readHiddenRemoteBotKeys(dataOwnerId),
@@ -435,7 +441,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     setPinnedGroupsState({ ownerId: dataOwnerId, map: readPinnedBotGroups(dataOwnerId) });
     setLocallyHiddenGroupsState({ ownerId: dataOwnerId, ids: readLocallyHiddenBotGroupIds(dataOwnerId) });
     setShowHidden(false);
-    setShowAllChats(false);
+    setShowAllChats(readTeammatesShowAllChats(dataOwnerId));
     setIconTasksState({ ownerId: dataOwnerId, expanded: false });
     setNestedExpandState({ ownerId: dataOwnerId, map: {} });
   }, [dataOwnerId, setShowAllChats]);
@@ -462,7 +468,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const next = !collapsed;
     setCollapsed(next);
     if (next) {
-      setShowAllChats(false);
+      changeShowAllChats(false);
       setKeepSelectedChat(Boolean(selectedChat && needsAttention(selectedChat)));
       setIconTasksExpanded(false);
       setNestedExpandState({ ownerId: dataOwnerId, map: {} });
@@ -2041,7 +2047,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   <Tip text={moreLabel} side="bottom">
                     <button
                       type="button"
-                      onClick={() => { if (collapsed) toggleCollapsed(); changeViewMode('list'); setShowAllChats(true); }}
+                      onClick={() => { if (collapsed) toggleCollapsed(); changeViewMode('list'); changeShowAllChats(true); }}
                       aria-label={moreLabel}
                       className="group/overflow flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-11 font-medium tabular-nums text-[var(--sidebar-nav-text)] outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
@@ -2476,7 +2482,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               <button
                 type="button"
                 aria-expanded={showAllChats}
-                onClick={() => setShowAllChats(value => !value)}
+                onClick={() => changeShowAllChats(!showAllChats)}
                 className={cn(
                   'flex h-6 w-full items-center justify-center rounded-full px-2 text-xs font-normal',
                   'text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-foreground',

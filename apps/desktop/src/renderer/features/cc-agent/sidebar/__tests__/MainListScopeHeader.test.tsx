@@ -142,6 +142,44 @@ describe('MainListScopeHeader actions visibility', () => {
   });
 });
 
+describe('MainListScopeHeader section toggle', () => {
+  function renderWithSectionToggle(collapsed: boolean, onClick: () => void) {
+    render(
+      <MemoryRouter>
+        <MainListScopeHeader
+          filter={{
+            status: 'active', projects: 'all', vendor: 'all', lastActivity: 'all', creators: 'all',
+            hideAutomations: false, hideTaskCreated: false,
+          } as UseSidebarFilterReturn}
+          allKnownProjects={[]}
+          hasRemoteDevices={false}
+          sectionToggle={{ collapsed, label: 'section-toggle', onClick }}
+        />
+      </MemoryRouter>,
+    );
+  }
+
+  it('shows a visible toggle with the expanded state and fires on click', () => {
+    const onClick = vi.fn();
+    renderWithSectionToggle(false, onClick);
+    const toggle = screen.getByRole('button', { name: 'section-toggle' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(hiddenUntilHover(toggle)).toBe(false);
+    fireEvent.click(toggle);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the collapsed state to assistive technology', () => {
+    renderWithSectionToggle(true, vi.fn());
+    expect(screen.getByRole('button', { name: 'section-toggle' }).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('omits the toggle when the caller does not pass one', () => {
+    renderScopeHeader();
+    expect(screen.queryByRole('button', { name: 'section-toggle' })).toBeNull();
+  });
+});
+
 describe('MainListScopeHeader locate action', () => {
   it('shows a keyboard reachable locate button and calls its handler', () => {
     const onLocateSession = vi.fn();
@@ -160,7 +198,6 @@ describe('MainListScopeHeader locate action', () => {
     expect(screen.queryByRole('button', { name: 'ccAgent.sidebar.locateCurrentSession' })).toBeNull();
   });
 });
-
 function device(deviceId: string, patch: Partial<SwitcherDevice> = {}): SwitcherDevice {
   return { deviceId, name: deviceId, status: 'connected', online: true, ...patch };
 }
