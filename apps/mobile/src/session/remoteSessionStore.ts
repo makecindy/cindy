@@ -4344,8 +4344,17 @@ export const remoteSessionStore = {
     homeListSettlesAt = Date.now() + HOME_LIST_RESUME_SETTLE_MS;
   },
 
-  flushHomeList(): void {
-    if (homeListPublishTimer !== null) publishHomeList();
+  flushHomeList(): boolean {
+    if (runningActivityEmitTimer !== null
+      || terminalActivityEmitTimer !== null
+      || sessionPatchEmitTimer !== null) {
+      const publishedStatusVersionBefore = publishedHomeStatusVersion;
+      emitNow();
+      if (publishedHomeStatusVersion !== publishedStatusVersionBefore) return true;
+    }
+    if (homeListPublishTimer === null) return false;
+    publishHomeList();
+    return true;
   },
 
   setPendingTitlePreview(sessionId: string, title: string): void {
