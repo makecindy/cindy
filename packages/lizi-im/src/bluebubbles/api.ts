@@ -213,11 +213,13 @@ export class BlueBubblesApi {
     else await this.request('DELETE', path, undefined, false, 5_000, true);
     return true;
   }
-  async react(chatGuid: string, selectedMessageGuid: string, reaction: BlueBubblesReaction, remove = false): Promise<boolean> {
+  async react(chatGuid: string, selectedMessageGuid: string, reaction: BlueBubblesReaction, remove = false,
+    onSent?: (guid: string) => void): Promise<boolean> {
     if (!this.capabilities.enhanced || !BLUEBUBBLES_REACTIONS.includes(reaction)) return false;
-    await this.request('POST', '/api/v1/message/react', {
+    const result = await this.request<{ guid?: unknown } | null>('POST', '/api/v1/message/react', {
       chatGuid, selectedMessageGuid, reaction: remove ? `-${reaction}` : reaction,
     });
+    if (typeof result?.guid === 'string' && result.guid) onSent?.(result.guid);
     return true;
   }
   sendFile(chatGuid: string, data: Blob | Uint8Array, name: string, tempGuid: string): Promise<{ guid: string }> {

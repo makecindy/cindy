@@ -1854,9 +1854,9 @@ describe('BlueBubbles local ingress', () => {
     await f.im.setTyping(f.chat.guid, false);
     expect(setTyping).toHaveBeenLastCalledWith(f.chat.guid, false);
     await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(true);
-    expect(react).toHaveBeenLastCalledWith(f.chat.guid, 'target', 'like', false);
+    expect(react).toHaveBeenLastCalledWith(f.chat.guid, 'target', 'like', false, expect.any(Function));
     await expect(f.im.react(f.chat.guid, 'target', 'like', true)).resolves.toBe(true);
-    expect(react).toHaveBeenLastCalledWith(f.chat.guid, 'target', 'like', true);
+    expect(react).toHaveBeenLastCalledWith(f.chat.guid, 'target', 'like', true, expect.any(Function));
     f.send.mockClear();
     await f.im.sendText(f.chat.guid, 'hello', { replyToMessageId: 'target' });
     expect(f.send).toHaveBeenLastCalledWith(f.chat.guid, 'hello', expect.any(String), { selectedMessageGuid: 'target' });
@@ -1982,6 +1982,107 @@ describe('BlueBubbles local ingress', () => {
     expect(f.received.every(event => event.text.includes('target'))).toBe(true);
     expect(f.state().inbox['reaction-add']?.state).toBe('accepted');
     expect(f.state().inbox['reaction-remove']?.state).toBe('accepted');
+  });
+
+  it('ignores echoed own tapbacks in self-account chats while keeping user tapbacks', async () => {
+    const f = await fixture();
+    const config = f.im.getEditableConfig();
+    await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+    f.message('target', { text: 'hello' });
+    await f.im.reconcile();
+    await vi.waitFor(() => expect(f.received).toHaveLength(1));
+    f.received.length = 0;
+
+    const request = vi.spyOn(f.api, 'request')
+      .mockResolvedValueOnce({ guid: 'own-tapback' })
+      .mockResolvedValueOnce({ guid: 'own-remove-tapback' });
+    await expect(f.im.react(f.chat.guid, 'target', 'like')).resolves.toBe(true);
+    f.message('own-tapback', {
+      isFromMe: true, handle: undefined, associatedMessageType: 2001, associatedMessageGuid: 'p:0/target',
+    });
+    f.message('user-tapback', {
+      isFromMe: true, handle: undefined, associatedMessageType: 2000, associatedMessageGuid: 'p:0/target',
+    });
+    await f.im.reconcile();
+    expect(f.state().inbox['own-tapback']?.state).toBe('ignored');
+    expect(f.state().inbox['user-tapback']?.state).toBe('accepted');
+    expect(f.received).toHaveLength(1);
+    expect(f.received[0]).toMatchObject({
+      messageId: 'user-tapback',
+      ambient: true,
+      invoked: false,
+      speaker: { id: config.ownerAddress, isOwner: true },
+      imessageReaction: { targetMessageId: 'target', reaction: 'love', emoji: '❤️', removed: false },
+    });
+    expect(f.im.health().uncertainSends).toBe(0);
+
+    f.received.length = 0;
+    await expect(f.im.react(f.chat.guid, 'target', 'like', true)).resolves.toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+    await f.im.dispose();
+    await f.im.init();
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    f.message('own-remove-tapback', {
+      isFromMe: true, handle: undefined, associatedMessageType: 3001, associatedMessageGuid: 'p:0/target',
+    });
+    await f.im.reconcile();
+    expect(f.state().inbox['own-remove-tapback']?.state).toBe('ignored');
+    expect(f.received).toHaveLength(0);
+    expect(f.im.health().uncertainSends).toBe(0);
+  });
+
+  it('parks a matching in-flight tapback echo until react settles and does not block unrelated self input', async () => {
+    const f = await fixture();
+    const config = f.im.getEditableConfig();
+    await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+
+    let resolveReact!: (value: { guid: string }) => void;
+    vi.spyOn(f.api, 'request').mockImplementationOnce(() => new Promise(resolve => { resolveReact = resolve; }));
+    const reacting = f.im.react(f.chat.guid, 'target', 'like');
+    f.message('own-tapback', {
+      isFromMe: true, handle: undefined, associatedMessageType: 2001, associatedMessageGuid: 'p:0/target',
+    });
+    f.message('other-reaction', {
+      isFromMe: true, handle: undefined, associatedMessageType: 2000, associatedMessageGuid: 'p:0/target',
+    });
+    await f.im.reconcile();
+    await vi.waitFor(() => expect(f.received.map(event => event.messageId)).toEqual(['other-reaction']));
+    f.message('manual-text', { isFromMe: true, handle: undefined, text: 'still works' });
+    await f.im.reconcile();
+    await vi.waitFor(() => expect(f.received.map(event => event.messageId)).toEqual(['other-reaction', 'manual-text']));
+    expect(f.state().inbox['own-tapback']?.state).toBe('pending');
+
+    resolveReact({ guid: 'own-tapback' });
+    await expect(reacting).resolves.toBe(true);
+    await vi.waitFor(() => expect(f.state().inbox['own-tapback']?.state).toBe('ignored'));
+    expect(f.received.map(event => event.messageId)).toEqual(['other-reaction', 'manual-text']);
+  });
+
+  it('releases a parked matching tapback if the in-flight react request fails', async () => {
+    const f = await fixture();
+    const config = f.im.getEditableConfig();
+    await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
+    vi.mocked(f.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await f.im.reconcile();
+
+    let rejectReact!: (error: Error) => void;
+    vi.spyOn(f.api, 'request').mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReact = reject; }));
+    const reacting = f.im.react(f.chat.guid, 'target', 'like');
+    f.message('user-like', {
+      isFromMe: true, handle: undefined, associatedMessageType: 2001, associatedMessageGuid: 'p:0/target',
+    });
+    await f.im.reconcile();
+    expect(f.received).toHaveLength(0);
+
+    rejectReact(new Error('network error'));
+    await expect(reacting).rejects.toThrow('network error');
+    await vi.waitFor(() => expect(f.state().inbox['user-like']?.state).toBe('accepted'));
+    expect(f.received.map(event => event.messageId)).toEqual(['user-like']);
+    expect(f.im.health().uncertainSends).toBe(0);
   });
 });
 

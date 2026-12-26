@@ -76,9 +76,15 @@ function reactionType(message: BlueBubblesMessage): number | undefined {
   const value = typeof raw === 'string' ? TAPBACK_TYPES.get(raw.trim()) ?? Number(raw) : raw ?? NaN;
   return Number.isInteger(value) && value >= 2000 ? value : undefined;
 }
+function normalizeAssociatedGuid(raw: string): string {
+  return raw.replace(/^(?:bp:|p:\d+\/)/, '');
+}
+function reactionEchoKey(chatId: string, targetMessageId: string, reaction: string, removed: boolean): string {
+  return JSON.stringify([chatId, normalizeAssociatedGuid(targetMessageId), reaction, removed]);
+}
 function inboundReaction(message: BlueBubblesMessage, type: number | undefined): InboundReaction | undefined {
   if (type === undefined || typeof message.associatedMessageGuid !== 'string') return undefined;
-  const target = message.associatedMessageGuid.replace(/^(?:bp:|p:\d+\/)/, '');
+  const target = normalizeAssociatedGuid(message.associatedMessageGuid);
   if (!/^[A-Za-z0-9_-]{1,256}$/.test(target)) return undefined;
   const known = TAPBACKS[type];
   return known
@@ -198,6 +204,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   private lastWebhookAt: number | null = null;
   private readonly activeDispatches = new Set<string>();
   private readonly activeSends = new Set<string>();
+  private readonly activeReactions = new Map<string, number>();
   private readonly typingChats = new Set<string>();
   private readonly typingStates = new Map<string, TypingState>();
   private readonly deferredEvents = new Map<string, IMMessageEvent>();
@@ -464,6 +471,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     this.partialCleanup = new Map();
     await Promise.allSettled([...cleanup.keys()].map(guid => this.discardPartial(cleanup, guid)));
     this.activeDispatches.clear(); this.activeSends.clear();
+    this.activeReactions.clear();
     this.deferredEvents.clear();
     this.pendingInputs.clear();
     for (const pending of this.pendingReplies.values()) pending.cancel();
@@ -700,7 +708,10 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
             || (associatedType !== undefined && !reaction)) {
             receipts.mark(guid, 'ignored'); this.pendingInputs.delete(guid); this.retryAt.delete(guid); continue;
           }
-          if (selfAddress && !message.tempGuid && associations.some(item => receipts.mayBeUnconfirmedEcho(item.guid, message))) {
+          if (selfAddress && !message.tempGuid && (
+            (reaction && associations.some(item => this.activeReactions.has(reactionEchoKey(item.guid, reaction.targetMessageId, reaction.reaction, reaction.removed))))
+            || associations.some(item => receipts.mayBeUnconfirmedEcho(item.guid, message))
+          )) {
             this.retryAt.delete(guid);
             this.awaitingSend.set(guid, associations.map(item => item.guid));
             continue;
@@ -1216,9 +1227,24 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   }
   async react(chatId: string, messageId: string, reaction: BlueBubblesReaction, remove = false): Promise<boolean> {
     if (!BLUEBUBBLES_REACTIONS.includes(reaction)) throw new Error('BLUEBUBBLES_INVALID_REACTION');
-    const { api } = this.target(chatId);
+    const { api, receipts, generation } = this.target(chatId);
     if (!api.capabilities?.enhanced) return false;
-    return api.react(chatId, messageId, reaction, remove);
+    const key = reactionEchoKey(chatId, messageId, reaction, remove);
+    this.activeReactions.set(key, (this.activeReactions.get(key) ?? 0) + 1);
+    try {
+      return await api.react(chatId, messageId, reaction, remove, guid => {
+        if (this.live(generation) && this.receipts === receipts) {
+          receipts.outgoing(`react:${guid}`, { chatId, state: 'sent', messageId: guid });
+        }
+      });
+    } finally {
+      if (this.generation === generation) {
+        const remaining = (this.activeReactions.get(key) ?? 1) - 1;
+        if (remaining <= 0) this.activeReactions.delete(key);
+        else this.activeReactions.set(key, remaining);
+      }
+      if (this.live(generation)) this.wakeSendWaiters(chatId, generation);
+    }
   }
   sendDirectDelivery(chatId: string, text: string, requestId: string): Promise<{ messageId: string }> {
     if (!/^(?:iMessage|any);-;/.test(chatId) || this.isGroup(chatId)) {
