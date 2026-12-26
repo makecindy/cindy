@@ -462,6 +462,33 @@ describe('RightSidebarShell empty state', () => {
     );
   });
 
+  it('selects an adjacent global tab after closing the active task tab', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const plugin = addGlobalPluginTab('alpha')!;
+    const sessionId = 'global-close';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'files',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar: true,
+    }));
+    const strip = await screen.findByTestId('right-sidebar-tab-strip');
+    const order = () => Array.from(strip.querySelectorAll<HTMLElement>('[data-tab-pill]'), (el) => el.dataset.tabPill);
+    await waitFor(() => expect(order()).toEqual([plugin.id, 'files', 'browser']));
+    fireEvent.contextMenu(strip.querySelector('[data-tab-pill="browser"]')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    expect(order()).toEqual(['browser', plugin.id, 'files']);
+    fireEvent.click(strip.querySelector('[data-tab-pill="files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(getActiveGlobalTabId()).toBe(plugin.id));
+    expect(getBucket(sessionId).activeTabId).toBeNull();
+  });
+
   it('skips tabs in other groups and windows when choosing a neighbor beside a pin', async () => {
     const sessionId = 'pin-close-group';
     tabsIpc.list.mockResolvedValueOnce({

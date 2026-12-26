@@ -13,6 +13,7 @@ import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, getTabGroupAssignments, setTabGroup, tabGroupOf, type TabGroupId } from './tabGroups';
+import { getGlobalTabs, isGlobalTabId, setActiveGlobalTabId } from './globalTabs';
 import { tabStripOrder } from './tabPins';
 import type { TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
@@ -835,11 +836,16 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   }
 }
 
-function activeNeighborAfterClose(sessionId: string, tabs: readonly TabState[], tabId: string) {
+function activeNeighborAfterClose(
+  sessionId: string,
+  tabs: readonly TabState[],
+  tabId: string,
+  includeGlobalTabs = false,
+) {
   const groups = getTabGroupAssignments();
   const group = tabGroupOf(groups, tabId);
   const solo = isSidebarTabWindow();
-  const ordered = tabStripOrder(sessionId, tabs, []);
+  const ordered = tabStripOrder(sessionId, tabs, includeGlobalTabs ? getGlobalTabs() : []);
   const hosted = ordered.filter((tab) => tab.id === tabId || isTabHostedHere(tab.id));
   const local = solo ? hosted : hosted.filter((tab) => tabGroupOf(groups, tab.id) === group);
   const strip = local.length > 1 ? local : hosted;
@@ -897,7 +903,13 @@ export async function closeTab(
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
     if (tabId === prev.activeTabId) {
-      nextActiveId = activeNeighborAfterClose(sessionId, prev.tabs, tabId);
+      const neighborId = activeNeighborAfterClose(sessionId, prev.tabs, tabId, true);
+      if (neighborId && isGlobalTabId(neighborId)) {
+        nextActiveId = null;
+        setActiveGlobalTabId(neighborId);
+      } else {
+        nextActiveId = neighborId;
+      }
     }
 
     setBucket(sessionId, { tabs: nextTabs, activeTabId: nextActiveId });
