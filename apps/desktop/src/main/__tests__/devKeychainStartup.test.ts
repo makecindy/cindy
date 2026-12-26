@@ -45,6 +45,7 @@ describe('isolated profile identity at Desktop startup', () => {
       expect(result.logDir).toBe(mode === 'client' ? path.join(sandbox, 'logs') : path.join(root, 'logs'));
       expect(existsSync(path.join(sandbox, 'logs'))).toBe(true);
       expect(result.appName).toBe(existing ? 'Cindy' : 'CindyDev');
+      expect(result.v8Flags).toEqual(['--flush-baseline-code']);
       const marker = path.join(sandbox, 'keychain-identity');
       if (existing) expect(existsSync(marker)).toBe(false);
       else expect(readFileSync(marker, 'utf8')).toBe('CindyDev\n');

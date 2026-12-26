@@ -9,6 +9,7 @@ if (scenario) Object.defineProperty(process, 'platform', { value: 'darwin' });
 let userData = defaultDir;
 let appName = 'Cindy';
 let admitted;
+const v8Flags = [];
 const noop = () => {};
 const app = {
   isPackaged: !!scenario, commandLine: { appendSwitch: noop },
@@ -17,7 +18,7 @@ const app = {
   setPath: (key, dir) => { assert.equal(key, 'userData'); assert.equal(dir, admitted); userData = dir; },
   getAppPath() {
     const { getLogDir } = require(path.join(path.dirname(entry), 'logger.ts'));
-    writeFileSync(receipt, JSON.stringify({ appName, userData, logDir: getLogDir() }), { flag: 'wx' });
+    writeFileSync(receipt, JSON.stringify({ appName, userData, logDir: getLogDir(), v8Flags }), { flag: 'wx' });
     process.exit(0);
   },
 };
@@ -104,6 +105,7 @@ Module._load = function (id, parent, isMain) {
 delete process.env.XDT_REGEXP_NATIVE;
 require('node:v8').setFlagsFromString = flags => {
   assert.doesNotMatch(flags, /regexp[-_]interpret[-_]all|regexp[-_]tier[-_]up/);
+  v8Flags.push(flags);
 };
 if (scenario === 'open-url') {
   const { EventEmitter } = require('node:events');
