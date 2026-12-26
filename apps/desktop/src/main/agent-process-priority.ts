@@ -6,7 +6,7 @@ import { app } from 'electron';
 
 import { engineRoot } from './agent-binaries/managed-root.js';
 import type { RegisteredLocalAgentProcess } from './process-monitor/codex-process-registry.js';
-import { normalizeWin32ExecutablePath } from './utils/win32NativeProbe.js';
+import { matchesWindowsLocalExecutable } from './process-monitor/localWindowsAgent.js';
 import {
   classifyAgentCommandLine,
   registerEngineRootMarkers,
@@ -188,34 +188,6 @@ function normalizeRegisteredLocalProcesses(
     }
   }
   return [...out.values()];
-}
-
-function matchesWindowsLocalExecutable(
-  expected: string,
-  executablePath: string,
-  commandLine: string,
-): boolean {
-  const normalizedExpected = normalizeWin32ExecutablePath(expected);
-  if (!normalizedExpected) return false;
-  const trimmedExe = executablePath.trim();
-  if (trimmedExe) {
-    return normalizeWin32ExecutablePath(trimmedExe) === normalizedExpected;
-  }
-  const trimmedCmd = commandLine.trim();
-  if (!trimmedCmd) return false;
-  const candidate = trimmedCmd.startsWith('"')
-    ? trimmedCmd.slice(1, trimmedCmd.indexOf('"', 1) === -1 ? undefined : trimmedCmd.indexOf('"', 1))
-    : trimmedCmd.split(/\s+/, 1)[0] ?? '';
-  if (candidate && normalizeWin32ExecutablePath(candidate) === normalizedExpected) {
-    return true;
-  }
-  const normalizedCmd = trimmedCmd.replace(/\//g, '\\').toLowerCase();
-  return (
-    normalizedCmd === normalizedExpected ||
-    normalizedCmd.startsWith(`${normalizedExpected} `) ||
-    normalizedCmd === `"${normalizedExpected}"` ||
-    normalizedCmd.startsWith(`"${normalizedExpected}" `)
-  );
 }
 
 export function buildWindowsScanScript(

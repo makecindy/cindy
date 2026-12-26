@@ -4789,6 +4789,7 @@ registerAwayGuardIpc({
 });
 
 registerProcessMonitorIpc({
+  listLocalAgentProcesses: listLocalWindowsAgentProcesses,
   allowsSampling: (sender) => resourceUsageWindowController.allowsProcessMonitorSampling(sender),
   resolveSessionLabel: async (sessionId) =>
     (await getSessionRowSnapshot(sessionId))?.title ?? null,

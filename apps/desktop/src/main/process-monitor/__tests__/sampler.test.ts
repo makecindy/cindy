@@ -91,6 +91,26 @@ function entryByPid(sample: ProcessMonitorSample, pid: number) {
 }
 
 describe('createProcessMonitorSampler', () => {
+  it('按登记的本机路径采样，排除已复用的 PID 和仅参数中匹配的路径', async () => {
+    const executable = 'D:\\My Tools\\codex.exe';
+    const row = osRow({ pid: 301, ppid: SELF_PID, cmdLineLower: '"d:\\my tools\\codex.exe" app-server', memoryKb: 123 });
+    const { sampler } = makeHarness({
+      snapshot: snapshotOf([row, { ...row, pid: 302, startIdentity: 'other' },
+        { ...row, pid: 303, cmdLineLower: 'other.exe ' + row.cmdLineLower }, { ...row, pid: 304 }]),
+      deps: {
+        listLocalAgentProcesses: () => [301, 302, 303, 304].map(pid => ({ pid, kind: 'codex' as const, executablePath: executable })),
+        resolveAgentProcessRegistration: pid => ({
+          kind: 'codex', role: 'task-host', sessionId: null, instanceId: 'local',
+          osIdentity: pid === 304 ? null : { start: 'start:301', executable, commandHash: 'hash' },
+        }),
+      },
+    });
+    expect((await sampler.sample()).entries).toMatchObject([
+      { pid: 301, kind: 'agent-codex', memoryKb: 123, terminable: true, processInstanceId: 'local' },
+      { pid: 304, kind: 'agent-codex', terminable: false },
+    ]);
+  });
+
   it('Chromium 指标映射 kind 与标签;renderer 走注入的标签查询', async () => {
     const { sampler } = makeHarness({
       metrics: [
