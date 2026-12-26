@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   killProcessTree: vi.fn(),
   withCrossProcessLock: vi.fn(),
   listWin32ProcessesNative: vi.fn(() => null as unknown),
+  createWin32ProcessJob: vi.fn(() => null as unknown),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -23,6 +24,7 @@ vi.mock('../../device-link/crossProcessLock', () => ({
 }));
 vi.mock('../../utils/win32NativeProbe', () => ({
   listWin32ProcessesNative: mocks.listWin32ProcessesNative,
+  createWin32ProcessJob: mocks.createWin32ProcessJob,
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => mocks.logger,
@@ -178,6 +180,7 @@ beforeEach(() => {
   });
   mocks.killProcessTree.mockReset();
   mocks.withCrossProcessLock.mockReset();
+  mocks.createWin32ProcessJob.mockReset().mockReturnValue(null);
   mocks.logger.debug.mockReset();
   mocks.logger.info.mockReset();
   mocks.logger.warn.mockReset();
@@ -1020,6 +1023,34 @@ describe('gitExec timeoutMs', () => {
     expect(write).not.toHaveBeenCalled();
     await enqueueGitRepoWrite('/independent-snapshot', write);
     expect(write).toHaveBeenCalledOnce();
+  });
+
+  it('releases a quarantined repository after the Windows job confirms cleanup', async () => {
+    setPlatform('win32');
+    const state = installExecFileMock();
+    const job = {
+      active: true,
+      close: vi.fn(),
+      isEmpty: vi.fn(() => !job.active),
+    };
+    mocks.createWin32ProcessJob.mockReturnValue(job);
+    mocks.killProcessTree.mockImplementation((_pid, _child, done) => done?.());
+    const budget = new OperationBudget(50);
+    const pending = budget.run(() => enqueueGitRepoWrite('/recoverable-snapshot', () => gitExec(['status'], '/recoverable-snapshot')));
+    probe(pending);
+    await vi.advanceTimersByTimeAsync(50);
+    state.gitCb!(new Error('killed'), '', '');
+    const firstResult = await pending.catch((error) => error);
+    expect(firstResult.message).toContain('deadline');
+
+    const write = vi.fn(async () => {});
+    await expect(enqueueGitRepoWrite('/recoverable-snapshot', write)).rejects.toThrow('cleanup unconfirmed');
+    expect(write).not.toHaveBeenCalled();
+
+    job.active = false;
+    await enqueueGitRepoWrite('/recoverable-snapshot', write);
+    expect(write).toHaveBeenCalledOnce();
+    expect(job.close).toHaveBeenCalledOnce();
   });
   it('keeps advancing Git progress alive beyond the idle budget, but repeated progress still times out', async () => {
     setPlatform('win32');

@@ -6,6 +6,7 @@ import { createLogger } from '../logger.js';
 import { describeErrorChain } from './errorChain.js';
 
 export const FILETIME_TO_DOTNET_TICKS_OFFSET = 504_911_232_000_000_000n;
+export const PROCESS_SET_QUOTA = 0x0100;
 export const TH32CS_SNAPPROCESS = 0x00000002;
 export const PROCESS_TERMINATE = 0x0001;
 export const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -167,6 +168,11 @@ export interface Win32NativeProcessInfo {
   cpuTime100ns: number | null;
 }
 
+export interface Win32ProcessJob {
+  isEmpty(): boolean | null;
+  close(): void;
+}
+
 export interface ListWin32ProcessesOptions {
   includeMemory?: boolean;
   includeCommandLine?: boolean;
@@ -200,6 +206,7 @@ export type Win32NativePinnedKillResult =
 export interface Win32NativeProbe {
   listLogicalDriveRoots(): string[] | null;
   listProcesses(options?: ListWin32ProcessesOptions): Win32NativeProcessInfo[] | null;
+  createProcessJob(pid: number): Win32ProcessJob | null;
   readProcessIdentity(pid: number): Win32NativeProcessIdentityResult;
   terminatePinnedProcessTree(
     pid: number,
@@ -216,6 +223,10 @@ interface LoadedWin32Api {
   createToolhelp32Snapshot: Win32NativeCall;
   process32FirstW: Win32NativeCall;
   process32NextW: Win32NativeCall;
+  createJobObject: Win32NativeCall | null;
+  setInformationJobObject: Win32NativeCall | null;
+  assignProcessToJobObject: Win32NativeCall | null;
+  queryInformationJobObject: Win32NativeCall | null;
   openProcess: Win32NativeCall;
   getLastError: Win32NativeCall;
   setLastError: Win32NativeCall;
@@ -308,6 +319,15 @@ const STRUCT_LAYOUTS_32: Win32StructLayouts = {
     inheritedFromUniqueProcessIdOffset: 20,
   },
 };
+
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9;
+const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_BYTES = 48;
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_BYTES_32 = 104;
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_BYTES_64 = 128;
+const JOB_OBJECT_LIMIT_FLAGS_OFFSET = 16;
+const JOB_OBJECT_ACTIVE_PROCESSES_OFFSET = 40;
 
 export function getWin32StructLayouts(pointerSize: 4 | 8): Win32StructLayouts {
   return pointerSize === 8 ? STRUCT_LAYOUTS_64 : STRUCT_LAYOUTS_32;
@@ -423,6 +443,25 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
   }
   const pointerSize: 4 | 8 = rawPointerSize;
   const kernel32 = ffi.load('kernel32.dll');
+  let createJobObject: Win32NativeCall | null = null;
+  let setInformationJobObject: Win32NativeCall | null = null;
+  let assignProcessToJobObject: Win32NativeCall | null = null;
+  let queryInformationJobObject: Win32NativeCall | null = null;
+  try {
+    createJobObject = kernel32.func('intptr_t CreateJobObjectW(intptr_t, void *)');
+    setInformationJobObject = kernel32.func(
+      'int SetInformationJobObject(intptr_t, int, void *, uint32_t)',
+    );
+    assignProcessToJobObject = kernel32.func('int AssignProcessToJobObject(intptr_t, intptr_t)');
+    queryInformationJobObject = kernel32.func(
+      'int QueryInformationJobObject(intptr_t, int, void *, uint32_t, void *)',
+    );
+  } catch {
+    createJobObject = null;
+    setInformationJobObject = null;
+    assignProcessToJobObject = null;
+    queryInformationJobObject = null;
+  }
   let getProcessMemoryInfo: Win32NativeCall | null = null;
   try {
     getProcessMemoryInfo = kernel32.func('int K32GetProcessMemoryInfo(intptr_t, void *, uint32_t)');
@@ -471,6 +510,10 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     ),
     process32FirstW: kernel32.func('int Process32FirstW(intptr_t, void *)'),
     process32NextW: kernel32.func('int Process32NextW(intptr_t, void *)'),
+    createJobObject,
+    setInformationJobObject,
+    assignProcessToJobObject,
+    queryInformationJobObject,
     openProcess: kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)'),
     getLastError: kernel32.func('uint32_t GetLastError()'),
     setLastError: kernel32.func('void SetLastError(uint32_t)'),
@@ -1376,6 +1419,108 @@ export function createWin32NativeProbe(
         reportHandleCleanupIssues(log, 'terminatePinnedProcessTree', pid, cleanup);
       }
     },
+
+    createProcessJob(pid: number): Win32ProcessJob | null {
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_WINDOWS_PID) return null;
+      const native = getApi();
+      if (
+        !native ||
+        !native.createJobObject ||
+        !native.setInformationJobObject ||
+        !native.assignProcessToJobObject ||
+        !native.queryInformationJobObject
+      ) return null;
+      const createJobObject = native.createJobObject;
+      const setInformationJobObject = native.setInformationJobObject;
+      const assignProcessToJobObject = native.assignProcessToJobObject;
+      const queryInformationJobObject = native.queryInformationJobObject;
+
+      const closeHandle = (handle: Win32Handle): void => {
+        try {
+          native.closeHandle(handle);
+        } catch {
+          return;
+        }
+      };
+      let job: Win32Handle;
+      try {
+        job = createJobObject(0, 0);
+      } catch {
+        return null;
+      }
+      if (isInvalidHandle(job)) return null;
+
+      let processHandle: Win32Handle;
+      try {
+        processHandle = native.openProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+      } catch {
+        native.closeHandle(job);
+        return null;
+      }
+      if (isInvalidHandle(processHandle)) {
+        native.closeHandle(job);
+        return null;
+      }
+
+      try {
+        const limits = Buffer.alloc(
+          native.pointerSize === 8
+            ? JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_BYTES_64
+            : JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_BYTES_32,
+        );
+        limits.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_FLAGS_OFFSET);
+        if (
+          Number(
+            setInformationJobObject(
+              job,
+              JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+              limits,
+              limits.length,
+            ),
+          ) === 0 ||
+          Number(assignProcessToJobObject(job, processHandle)) === 0
+        ) {
+          native.closeHandle(job);
+          return null;
+        }
+      } catch {
+        native.closeHandle(job);
+        return null;
+      } finally {
+        closeHandle(processHandle);
+      }
+
+      let closed = false;
+      return {
+        isEmpty(): boolean | null {
+          if (closed) return true;
+          const accounting = Buffer.alloc(JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_BYTES);
+          try {
+            if (
+              Number(
+                queryInformationJobObject(
+                  job,
+                  JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                  accounting,
+                  accounting.length,
+                  0,
+                ),
+              ) === 0
+            ) {
+              return null;
+            }
+            return accounting.readUInt32LE(JOB_OBJECT_ACTIVE_PROCESSES_OFFSET) === 0;
+          } catch {
+            return null;
+          }
+        },
+        close(): void {
+          if (closed) return;
+          closed = true;
+          closeHandle(job);
+        },
+      };
+    },
   };
 }
 
@@ -1389,6 +1534,10 @@ export function listWin32ProcessesNative(
   options?: ListWin32ProcessesOptions,
 ): Win32NativeProcessInfo[] | null {
   return defaultWin32NativeProbe.listProcesses(options);
+}
+
+export function createWin32ProcessJob(pid: number): Win32ProcessJob | null {
+  return defaultWin32NativeProbe.createProcessJob(pid);
 }
 
 export function readWin32ProcessIdentityNative(pid: number): Win32NativeProcessIdentityResult {
