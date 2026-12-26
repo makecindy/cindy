@@ -93,6 +93,7 @@ import {
   resolveScheduledModelSelection,
 } from '../../maker-ipc/scheduledModelSelection';
 import { applyScheduledRuntimeModelSelection } from '../../maker-ipc/scheduledRuntimeModelSelection.js';
+import { PiModelWindowConfirmationRequiredError } from '../../maker-ipc/sessionRuntimeSelectionApply.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { Scheduler, type ScheduleStorage } from '@cindy/maker-scheduler';
 
@@ -107,6 +108,7 @@ interface FakeSessionHarness {
   send: ReturnType<typeof vi.fn<SendImpl>>;
   setModel: ReturnType<typeof vi.fn>;
   setEffort: ReturnType<typeof vi.fn>;
+  compactSession: ReturnType<typeof vi.fn>;
   emit(event: AgentEvent): void;
 }
 
@@ -122,6 +124,7 @@ function createSessionHarness(): FakeSessionHarness {
     async (_m: string, _opts?: { providerId?: string | null }): Promise<void> => {},
   );
   const setEffort = vi.fn(async () => undefined);
+  const compactSession = vi.fn(async () => ({ tokensBefore: 949_851, estimatedTokensAfter: 47_818 }));
   const session = {
     id: 'scheduler-session',
     agentKind: 'claude-code',
@@ -132,6 +135,7 @@ function createSessionHarness(): FakeSessionHarness {
     send,
     setModel,
     setEffort,
+    compactSession,
     getStatus: () => 'active',
     hasStartedClosing: () => false,
     manageAsyncUserQuestions: () => ({ questions: [] }),
@@ -154,6 +158,7 @@ function createSessionHarness(): FakeSessionHarness {
     send,
     setModel,
     setEffort,
+    compactSession,
     emit(event: AgentEvent) {
       for (const listener of [...listeners]) listener(event);
     },
@@ -3444,6 +3449,57 @@ describe('MakerScheduleRunner model selection', () => {
       ).rejects.toThrow('schedule Pi route sync failed before dispatch');
       expect(h.send).not.toHaveBeenCalled();
       expect(mocks.setSessionProvider).not.toHaveBeenCalled();
+    });
+
+    it('heartbeat 复用 Pi 跟随任务路由时，窗口确认要求会先压缩会话再重试路由同步', async () => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'byom-a' });
+      mocks.getSessionProvider.mockReturnValue('byom-a');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'gpt-5.6-sol' });
+      const applyPiModelSelectionUnderLock = vi.fn()
+        .mockRejectedValueOnce(new PiModelWindowConfirmationRequiredError())
+        .mockResolvedValueOnce({ status: 'applied' as const });
+      const harness = createRunnerHarness(
+        h,
+        { model: 'gpt-5.6-sol', workDir: '/work', sdkSessionId: 'sdk-pi-1' },
+        { sessionAlive: true, applyPiModelSelectionUnderLock },
+      );
+
+      await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'pi',
+        targetSessionId: 'scheduler-session',
+      }));
+
+      expect(h.compactSession).toHaveBeenCalledTimes(1);
+      expect(applyPiModelSelectionUnderLock).toHaveBeenCalledTimes(2);
+      expect(h.compactSession.mock.invocationCallOrder[0]).toBeLessThan(
+        applyPiModelSelectionUnderLock.mock.invocationCallOrder[1],
+      );
+      expect(h.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('heartbeat 复用 Pi 跟随任务路由时，压缩后仍要求窗口确认就继续在 send 前失败', async () => {
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', providerId: 'byom-a' });
+      mocks.getSessionProvider.mockReturnValue('byom-a');
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentKind: 'pi', model: 'gpt-5.6-sol' });
+      const applyPiModelSelectionUnderLock = vi.fn()
+        .mockRejectedValue(new PiModelWindowConfirmationRequiredError());
+      const harness = createRunnerHarness(
+        h,
+        { model: 'gpt-5.6-sol', workDir: '/work', sdkSessionId: 'sdk-pi-1' },
+        { sessionAlive: true, applyPiModelSelectionUnderLock },
+      );
+
+      await expect(
+        harness.runner.fire(
+          baseSchedule({ agentKind: 'pi', targetSessionId: 'scheduler-session' }),
+          createFireContext(),
+        ),
+      ).rejects.toThrow('schedule Pi route sync failed before dispatch');
+      expect(h.compactSession).toHaveBeenCalledTimes(1);
+      expect(applyPiModelSelectionUnderLock).toHaveBeenCalledTimes(2);
+      expect(h.send).not.toHaveBeenCalled();
     });
 
     it('heartbeat 复用本地 Codex 且跨 credential family → 先关闭再按新来源重建', async () => {

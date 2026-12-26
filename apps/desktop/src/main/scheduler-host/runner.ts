@@ -26,7 +26,10 @@ import {
   type ScheduledModelSelectionLease,
 } from '../maker-ipc/scheduledModelSelection';
 import { ScheduledOwnerChangedError } from '../maker-ipc/scheduledSessionBootstrap.js';
-import type { PiModelSelectionOptions } from '../maker-ipc/sessionRuntimeSelectionApply.js';
+import {
+  isPiModelWindowConfirmationRequiredError,
+  type PiModelSelectionOptions,
+} from '../maker-ipc/sessionRuntimeSelectionApply.js';
 import { getSessionRuntimeControlSnapshot } from '../maker-ipc/sessionRuntimeControl.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
@@ -2945,14 +2948,40 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if ((heartbeatModelChanged && effectiveAgentKind !== 'pi') || mustSyncReusedPiRoute) {
       try {
         if (mustSyncReusedPiRoute) {
-          if (!this.deps.applyPiModelSelectionUnderLock) {
+          const applyPiModelSelection = this.deps.applyPiModelSelectionUnderLock;
+          if (!applyPiModelSelection) {
             throw new Error('Scheduled Pi model selection is not available');
           }
-          const applied = await this.deps.applyPiModelSelectionUnderLock(
+          const syncReusedPiRoute = () => applyPiModelSelection(
             session.id, model, reusedPiRouteProviderId,
             { model: session.model, providerId: getSessionProvider(session.id) ?? heartbeatProviderId },
             scheduledPiModelSelectionOptions(schedule),
           );
+          let applied: Awaited<ReturnType<NonNullable<typeof applyPiModelSelection>>>;
+          try {
+            applied = await syncReusedPiRoute();
+          } catch (err) {
+            if (
+              !isPiModelWindowConfirmationRequiredError(err)
+              || typeof session.compactSession !== 'function'
+              || ctx.signal?.aborted
+            ) {
+              throw err;
+            }
+            this.deps.logger.info?.('[runner] compacting Pi session before retrying scheduled route sync', {
+              scheduleId: schedule.id,
+              sessionId: session.id,
+              model,
+              providerId: reusedPiRouteProviderId,
+            });
+            await session.compactSession();
+            throwIfFireAborted(ctx.signal, 'scheduled Pi route sync compaction');
+            holder.assertOwner?.();
+            if (this.deps.maker.getSession(session.id) !== session) {
+              throw new Error('Pi session changed during scheduled context compaction');
+            }
+            applied = await syncReusedPiRoute();
+          }
           if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
           if (this.deps.maker.getSession(session.id) !== session) {
             const latest = await this.deps.maker.getSessionMeta(session.id);

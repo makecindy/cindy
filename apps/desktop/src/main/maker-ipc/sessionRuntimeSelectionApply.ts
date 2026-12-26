@@ -118,6 +118,24 @@ export function piModelSelectionUnderLockOptions(
   };
 }
 
+export const PI_MODEL_WINDOW_CONFIRMATION_REQUIRED_CODE = 'PI_MODEL_WINDOW_CONFIRMATION_REQUIRED';
+
+export class PiModelWindowConfirmationRequiredError extends Error {
+  readonly code = PI_MODEL_WINDOW_CONFIRMATION_REQUIRED_CODE;
+
+  constructor() {
+    super('Pi model selection needs confirmation for its smaller context window');
+    this.name = 'PiModelWindowConfirmationRequiredError';
+  }
+}
+
+export function isPiModelWindowConfirmationRequiredError(error: unknown): boolean {
+  return error instanceof PiModelWindowConfirmationRequiredError || (
+    typeof error === 'object' && error !== null
+    && (error as { code?: unknown }).code === PI_MODEL_WINDOW_CONFIRMATION_REQUIRED_CODE
+  );
+}
+
 export type ApplySessionRuntimeSelection = (
   sessionId: string,
   model: string,
