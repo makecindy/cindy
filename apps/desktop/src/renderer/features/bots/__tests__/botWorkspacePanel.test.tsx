@@ -1628,6 +1628,47 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     }
   });
 
+  it('skips disabled companion tabs on restore, click and keyboard navigation, including after visibility changes', () => {
+    const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue(
+      [companionHostGhost(undefined, 'test-ext')] as unknown as ReturnType<typeof roster.useInstalledGhosts>,
+    );
+    const controls = vi.spyOn(pluginControls, 'usePluginUiControlStates').mockReturnValue([
+      { visible: false }, { disabled: true, title: 'Loading' },
+    ]);
+    const pluginView = vi.spyOn(pluginUi, 'PluginUiView').mockImplementation(() => <div data-testid="extension-view" />);
+    try {
+      const panel = () => <BotGlanceTabBody state={{ botId: 'one', activeSubTab: 'plugin:test-ext:b' }} ctx={ctx} />;
+      const view = render(panel());
+      const tab = screen.getByTestId('bot-glance-subtab-plugin:test-ext:b');
+      expect(tab.hasAttribute('disabled')).toBe(true);
+      expect(tab.textContent).toBe('Loading');
+      expect(pluginView).not.toHaveBeenCalled();
+      const overview = screen.getByTestId('bot-glance-subtab-overview');
+      const channels = screen.getByTestId('bot-glance-subtab-channels');
+      expect(overview.tabIndex).toBe(0);
+      h.patchState.mockClear();
+      fireEvent.click(tab);
+      expect(h.patchState).not.toHaveBeenCalled();
+      fireEvent.keyDown(overview, { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(channels);
+      expect(h.patchState).toHaveBeenLastCalledWith(expect.objectContaining({ activeSubTab: 'channels' }));
+      fireEvent.keyDown(channels, { key: 'ArrowLeft' });
+      expect(document.activeElement).toBe(overview);
+      expect(h.patchState).toHaveBeenLastCalledWith(expect.objectContaining({ activeSubTab: 'overview' }));
+      controls.mockReturnValue([]);
+      view.rerender(panel());
+      expect(screen.getByTestId('extension-view')).toBeTruthy();
+      controls.mockReturnValue([{ disabled: true }, { disabled: true }]);
+      view.rerender(panel());
+      expect(screen.queryByTestId('extension-view')).toBeNull();
+      expect(screen.getByTestId('bot-glance-subtab-overview').getAttribute('aria-selected')).toBe('true');
+    } finally {
+      controls.mockRestore();
+      installed.mockRestore();
+      pluginView.mockRestore();
+    }
+  });
+
   it('tracks hidden companion entries by installation and session even while their views are unmounted', () => {
     const instanceKey = '_ns__local__test-ext';
     const ghost = companionHostGhost(instanceKey, 'test-ext');

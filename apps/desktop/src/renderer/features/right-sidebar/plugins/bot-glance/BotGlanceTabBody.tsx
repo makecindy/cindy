@@ -437,6 +437,7 @@ function BotGlanceTabBodyInner({
     id: BotGlanceSubTab;
     label: string;
     icon: ReactNode;
+    disabled?: boolean;
     badge?: number;
     badgeAccent?: boolean;
   }> = [
@@ -467,23 +468,24 @@ function BotGlanceTabBodyInner({
       aria-label={t('bots.glance.tabTitle')}
       className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-[var(--border-default)] px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      {subTabs.map((tab, index) => {
+      {subTabs.map((tab) => {
         const isCurrent = activeSubTab === tab.id;
         return (
           <button
             key={tab.id}
             type="button"
             role="tab"
+            disabled={tab.disabled}
             tabIndex={isCurrent ? 0 : -1}
             aria-selected={isCurrent}
             data-testid={`bot-glance-subtab-${tab.id}`}
             onClick={() => switchSubTab(tab.id)}
             onKeyDown={(event) => {
-              if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+              if (tab.disabled || (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft')) return;
               event.preventDefault();
               const delta = event.key === 'ArrowRight' ? 1 : -1;
-              const nextIndex = (index + delta + subTabs.length) % subTabs.length;
-              const nextTab = subTabs[nextIndex];
+              const enabled = subTabs.filter(item => !item.disabled);
+              const nextTab = enabled[(enabled.indexOf(tab) + delta + enabled.length) % enabled.length];
               if (!nextTab) return;
               switchSubTab(nextTab.id);
               const listEl = event.currentTarget.parentElement;
@@ -493,7 +495,7 @@ function BotGlanceTabBodyInner({
               'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               isCurrent
                 ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
+                : 'text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50',
             )}
           >
             <span className="shrink-0">{tab.icon}</span>

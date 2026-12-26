@@ -79,13 +79,15 @@ export function useCompanionTabs(
   })), [candidates, ctx.sessionId]);
   const states = usePluginUiControlStates(interests, local && viewVisible);
   const tabs = useMemo(
-    () => candidates.filter((tab, index) => states[index]?.visible ?? tab.visible).map(tab => {
+    () => candidates.flatMap((tab, index) => {
+      const state = states[index];
+      if (!(state?.visible ?? tab.visible)) return [];
       const Icon = (tab.icon && icons[tab.icon]) || Blocks;
-      return { ...tab, icon: <Icon size={13} aria-hidden /> };
+      return [{ ...tab, label: state?.title ?? tab.label, disabled: state?.disabled, icon: <Icon size={13} aria-hidden /> }];
     }),
     [candidates, states],
   );
-  const selected = tabs.find((tab) => tab.id === requested);
+  const selected = tabs.find((tab) => tab.id === requested && !tab.disabled);
   const activeSubTab = requested.startsWith('plugin:') && !selected ? 'overview' : requested;
   if (!local && requested.startsWith('plugin:')) {
     return {
