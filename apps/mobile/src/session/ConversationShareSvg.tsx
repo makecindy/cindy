@@ -87,7 +87,7 @@ interface ConversationShareSvgProps {
 interface ConversationShareSvgPreviewState {
   imageKeysByUri: ReadonlyMap<string, string[]>;
   avatarPresetKeys: ReadonlyMap<ConversationShareAvatarPreset, string[]>;
-  diagramKeys: ReadonlyMap<string, string>;
+  diagramKeys: ReadonlyMap<string, string[]>;
   initialPreview: (ConversationShareSvgProps & { layout: ConversationShareSvgLayout }) | null;
   readyAssets: ReadonlySet<string> | null;
   diagrams: ReadonlyMap<string, ConversationShareImage | null>;
@@ -105,18 +105,22 @@ export const ConversationShareSvg = forwardRef<
     { imageKeysByUri, avatarPresetKeys, diagramKeys, initialPreview, readyAssets, diagrams },
     setPreview,
   ] = useState<ConversationShareSvgPreviewState>(() => {
-    const diagramKeys = new Map<string, string>();
+    const diagramKeys = new Map<string, string[]>();
+    let diagramIndex = 0;
     const original = buildConversationShareSvgLayout({
       allShareableIds,
       colors,
       messages,
       width,
-      resolveMermaid: Platform.OS === "android" ? (source) => {
-        if (!diagramKeys.has(source)) {
-          diagramKeys.set(source, `diagram-${diagramKeys.size}`);
+      resolveMermaid: (source) => {
+        if (Platform.OS !== "android" && Platform.OS !== "ios") return undefined;
+        const keys = diagramKeys.get(source) ?? [];
+        if (Platform.OS === "ios" || !keys.length) {
+          keys.push(`diagram-${diagramIndex++}`);
+          diagramKeys.set(source, keys);
         }
         return undefined;
-      } : undefined,
+      },
     });
     const keys = new Map<string, string[]>();
     original.images.forEach((image, index) => {
@@ -162,11 +166,12 @@ export const ConversationShareSvg = forwardRef<
       ? { ...current, initialPreview: null }
       : current);
   }, [initialPreview, reusableLayout]);
+  const [renderDiagrams, setRenderDiagrams] = useState(Platform.OS === "android");
   const nextDiagram = Array.from(diagramKeys.keys()).find((source) => !diagrams.has(source));
   const onSnapshot = useCallback((source: string, image: ConversationShareImage | null) => {
-    const key = diagramKeys.get(source);
-    if (!key) return;
-    if (!image) assetGate.markFailed(key);
+    const keys = diagramKeys.get(source);
+    if (!keys) return;
+    if (!image) keys.forEach(assetGate.markFailed);
     setPreview((current) => current.diagrams.has(source) ? current : {
       ...current,
       initialPreview: null,
@@ -192,12 +197,12 @@ export const ConversationShareSvg = forwardRef<
   const layoutDiagrams = useMemo(() => {
     if (
       !readyAssets
-      || Array.from(diagramKeys.values()).every((key) => readyAssets.has(key))
+      || Array.from(diagramKeys.values()).every((keys) => keys.every((key) => readyAssets.has(key)))
     ) {
       return diagrams;
     }
     return new Map(
-      [...diagrams].filter(([source]) => readyAssets.has(diagramKeys.get(source)!)),
+      [...diagrams].filter(([source]) => diagramKeys.get(source)!.every((key) => readyAssets.has(key))),
     );
   }, [diagrams, diagramKeys, readyAssets]);
   const layout = useMemo(
@@ -213,9 +218,15 @@ export const ConversationShareSvg = forwardRef<
   );
   const { keyedImages, keyedAvatars } = useMemo(() => {
     const occurrences = new Map<string, number>();
+    const diagramOccurrences = new Map<string, number>();
     const nextImages = layout.images.map((image, index) => {
       if (image.mermaidSource !== undefined) {
-        return { ...image, key: `${diagramKeys.get(image.mermaidSource)}-${index}` };
+        const source = image.mermaidSource;
+        const keys = diagramKeys.get(source)!;
+        if (Platform.OS === "android") return { ...image, key: `${keys[0]}-${index}` };
+        const occurrence = diagramOccurrences.get(source) ?? 0;
+        diagramOccurrences.set(source, occurrence + 1);
+        return { ...image, key: keys[occurrence]! };
       }
       const occurrence = occurrences.get(image.uri) ?? 0;
       occurrences.set(image.uri, occurrence + 1);
@@ -276,6 +287,7 @@ export const ConversationShareSvg = forwardRef<
             new Error("conversation share content is too large"),
           );
         }
+        if (Platform.OS === "ios" && diagramKeys.size) setRenderDiagrams(true);
         let capture = (_sourceTooLarge: boolean) => {};
         let cancel = () => {};
         const promise = new Promise<string>((resolve, reject) => {
@@ -349,7 +361,7 @@ export const ConversationShareSvg = forwardRef<
         return promise;
       },
     }),
-    [assetGate, renderSize.sourceTooLarge],
+    [assetGate, diagramKeys, renderSize.sourceTooLarge],
   );
 
   return (
@@ -362,7 +374,7 @@ export const ConversationShareSvg = forwardRef<
         { height: renderSize.height, width: renderSize.width },
       ]}
     >
-      {!readyAssets && !renderSize.sourceTooLarge && nextDiagram !== undefined && (
+      {renderDiagrams && !readyAssets && !renderSize.sourceTooLarge && nextDiagram !== undefined && (
         <View style={styles.diagramProbe}>
           <MermaidDiagramWebView key={nextDiagram} source={nextDiagram} bare onSnapshot={onSnapshot} />
         </View>
@@ -377,7 +389,7 @@ export const ConversationShareSvg = forwardRef<
               bundled: true,
             })),
             ...Array.from(diagrams).flatMap(([source, image]) =>
-              image ? [{ source: { uri: image.uri }, keys: [diagramKeys.get(source)!], bundled: false }] : [],
+              image ? [{ source: { uri: image.uri }, keys: diagramKeys.get(source)!, bundled: false }] : [],
             ),
             ...Array.from(imageKeysByUri, ([uri, keys]) => ({
               source: { uri },
@@ -550,7 +562,7 @@ function conversationShareAssetKeys({
   return [
     "character",
     "logo",
-    ...diagramKeys.values(),
+    ...Array.from(diagramKeys.values()).flat(),
     ...Array.from(imageKeysByUri.values()).flat(),
     ...Array.from(avatarPresetKeys.values()).flat(),
   ];
