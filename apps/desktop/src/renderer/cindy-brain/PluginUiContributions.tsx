@@ -297,8 +297,7 @@ function PluginUiSelectionAction({ entry, sessionId, selection, onDone }: {
         setPending(false);
         onDone();
       } catch {
-        if (!mounted.current) return;
-        setPending(false);
+        if (mounted.current) setPending(false);
         toast.error(t('pluginUi.actionFailed'));
       }
     }}>

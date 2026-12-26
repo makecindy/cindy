@@ -15,6 +15,8 @@ import type { InstalledGhost } from '../../shared/ghost';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 
 const openPluginUiView = vi.hoisted(() => vi.fn(async () => {}));
+const toastError = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/toast', () => ({ toast: { error: toastError } }));
 vi.mock('@/features/right-sidebar/lib/openPluginUiView', () => ({ openPluginUiView }));
 
 const outsideSelectionCase = vi.hoisted(() => () => {
@@ -120,6 +122,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
   __resetInstalledGhostsStoreForTest();
   openPluginUiView.mockReset();
+  toastError.mockClear();
   openPluginUiView.mockResolvedValue(undefined);
   invoke = vi.fn(async (_session: unknown, input: { op: string }) =>
     input.op === 'native-interest' ? { updates: [] } : {});
@@ -229,6 +232,20 @@ describe('message.selection plugin actions in SelectionQuoteButton', () => {
     }]);
     expect(openPluginUiView).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Annotate selection' })).toBeNull());
+  });
+
+  it('reports a tool failure after scrolling dismisses the selection toolbar', async () => {
+    await renderStream();
+    let rejectAction!: (error: Error) => void;
+    const action = new Promise<never>((_, reject) => { rejectAction = reject; });
+    invoke.mockImplementation(async (_, input) => input.op === 'plugin-action' ? action : { updates: [] });
+    selectText(screen.getByText(reply));
+    fireEvent.click(screen.getByRole('button', { name: 'Annotate selection' }));
+    await waitFor(() => expect(pluginActionCalls()).toHaveLength(1));
+    fireEvent.scroll(document);
+    expect(screen.queryByRole('button', { name: 'Annotate selection' })).toBeNull();
+    await act(async () => { rejectAction(new Error('tool failed')); });
+    expect(toastError).toHaveBeenCalledExactlyOnceWith('pluginUi.actionFailed');
   });
 
   it('updates the snapshot when the user selects different text in the same AI reply', async () => {
