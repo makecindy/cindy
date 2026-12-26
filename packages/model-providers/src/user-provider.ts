@@ -692,7 +692,6 @@ export function buildUserProvider(
             miniMaxPlanModelMetadata(m.id, oauth, candidate.route))
         : m.selectedInterface;
       const interfaceDefaults = metadataInterface?.defaults;
-      // Codex OAuth 改走 Anthropic 后，原路由发布的上限可能只保留在种子里。
       const planContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax
         ?? m.contextWindowMax ?? m.discoveredMetadata?.contextWindowMax;
       const planFallback = planMetadata?.contextWindow !== undefined &&
