@@ -625,6 +625,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     identity: id => { const ghost = getGhost(id); return current() && !pausedReason() && !suspended.has(id) && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => {
+      changeChecks.cancelFor(id);
       pipeQueries.cancelMediaPreferences(id);
       options.invalidateFileConfirmations(id);
       options.pluginWindowPrompts?.invalidatePlugin(id);
@@ -1142,6 +1143,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     onStateChanged: (id, state) => {
       cardDelivery.stateChanged(id, state);
       if (state !== 'running' && state !== 'starting') {
+        changeChecks.cancelFor(id);
         pipeQueries.cancelMediaPreferences(id);
         disposeRuntimeHostServices(id);
       }

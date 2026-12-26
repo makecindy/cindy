@@ -40,7 +40,7 @@ describe('instance retirement', () => {
     };
     const taskOrigins = { reset: vi.fn<(enabled: boolean) => void>() };
     const resumeHeldDeliveries = vi.fn();
-    const changeChecks = { dispose: vi.fn(() => { order.push('changeChecks.dispose'); }) };
+    const changeChecks = { dispose: vi.fn(() => { order.push('changeChecks.dispose'); }), cancelFor: vi.fn() };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const pluginPipe = {
       pause: vi.fn(() => {
@@ -107,6 +107,7 @@ describe('instance retirement', () => {
     old.release();
     await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith(undefined, 3_000));
     expect(cancelMediaPreferences).toHaveBeenCalledWith('anonymous');
+    expect(changeChecks.cancelFor).toHaveBeenCalledWith('anonymous');
     if (scenario !== 'owner-changed') {
       expect(resumeSettled).toBe(false);
     }
@@ -145,7 +146,7 @@ describe('instance retirement', () => {
       pause: vi.fn(),
       drain: vi.fn(async () => false),
     };
-    const changeChecks = { dispose: vi.fn() };
+    const changeChecks = { dispose: vi.fn(), cancelFor: vi.fn() };
     const deviceSync = { refresh: vi.fn(), invalidate: vi.fn() };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
@@ -203,6 +204,7 @@ describe('instance retirement', () => {
     let revision = 'r1';
     const pipeDrain = deferred();
     const cancelMediaPreferences = vi.fn();
+    const cancelChangeChecks = vi.fn();
     const order: string[] = [];
     const sandbox = {
       revokeStale: vi.fn(async () => {
@@ -231,6 +233,7 @@ describe('instance retirement', () => {
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox, pluginPipe, deviceSync,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
+      changeChecks: { cancelFor: cancelChangeChecks },
       log: { warn() {} },
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
@@ -242,6 +245,8 @@ describe('instance retirement', () => {
     expect(deviceSync.refresh).not.toHaveBeenCalled();
     expect(cancelMediaPreferences).toHaveBeenCalledWith('anonymous');
     expect(cancelMediaPreferences).toHaveBeenCalledBefore(pluginPipe.drain);
+    expect(cancelChangeChecks).toHaveBeenCalledWith('anonymous');
+    expect(cancelChangeChecks).toHaveBeenCalledBefore(pluginPipe.drain);
     expect(stopSettled).toBe(false);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
     expect(fixture.retirement.admit('anonymous')).not.toBeNull();
