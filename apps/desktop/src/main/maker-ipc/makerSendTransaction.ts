@@ -2542,6 +2542,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const imSession = getImMaker().getSession(sessionId);
             if (!imSession || imSession !== sess) throw new Error('CARD_SESSION_UNAVAILABLE');
             const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
+            if (!policy) throw new Error('FEISHU_GUEST_POLICY_UNAVAILABLE');
             return withImTurnPermissions({ session: imSession, policy }, dispatch);
           }
           if (persistUserMessage?.sharedTaskAuthor) {

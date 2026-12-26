@@ -1,9 +1,6 @@
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
 
-import {
-  resolveImBotTurnPermissionPolicy,
-  resolveLegacyOwnerCompatTurnPermissionPolicy,
-} from '../../policy/executionPolicyBridgeCore.js';
+import { resolveImBotTurnPermissionPolicy } from '../../policy/executionPolicyBridgeCore.js';
 
 export const WECHAT_TURN_PERMISSION_POLICY_UNSUPPORTED =
   'TURN_PERMISSION_POLICY_UNSUPPORTED';
@@ -16,8 +13,8 @@ export function createWechatTurnPermissionPolicy(
     isOwner?: boolean;
     onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   },
-): TurnPermissionPolicy {
-  const unified = resolveImBotTurnPermissionPolicy({
+): TurnPermissionPolicy | undefined {
+  return resolveImBotTurnPermissionPolicy({
     channel: 'wechat',
     isOwner: options?.isOwner,
     chatKind: 'direct',
@@ -25,14 +22,4 @@ export function createWechatTurnPermissionPolicy(
     onInteractionStateChange: options?.onInteractionStateChange,
     origin: { kind: 'im', channel: 'wechat', taskId },
   });
-  return (
-    unified ??
-    resolveLegacyOwnerCompatTurnPermissionPolicy({
-      origin: { kind: 'im', channel: 'wechat', taskId },
-      source: 'direct',
-      scope: 'destructive',
-      confirmationTimeoutMs: WECHAT_INTERACTION_CONFIRM_TIMEOUT_MS,
-      onInteractionStateChange: options?.onInteractionStateChange,
-    })
-  );
 }
