@@ -208,7 +208,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       if (!entry.delivering && !claim.settlement) {
         const sessionId = local?.sessions[messageId];
         const pending = sessionId ? await ports.hasPendingInput(sessionId, messageId, claim.clientId) : false;
-        if (disposed || local?.claims[messageId] !== claim || !handlesClaimHere(messageId)) return;
+        if (disposed || active.get(messageId) !== entry || local?.claims[messageId] !== claim || !handlesClaimHere(messageId)) return;
         if (!pending) {
           if (entry.missing) await settle(messageId, { kind: 'failed' }, claim.clientId);
           entry.missing = true;
@@ -428,6 +428,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       }
     }
     try {
+      for (const [id, entry] of active) {
+        if (!handlesClaimHere(id)) stopClaim(id, entry.epoch);
+      }
       if (canProcessHere() && !disposed) {
         const state = await localState();
         await Promise.all(Object.entries(state.claims).filter(([id, claim]) => claim.settlement && handlesClaimHere(id))

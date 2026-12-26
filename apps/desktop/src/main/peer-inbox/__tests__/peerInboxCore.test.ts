@@ -136,7 +136,7 @@ function harness(options: { thisDevice?: string | null; deviceId?: string | null
     warn: () => {},
   });
   return {
-    inbox, rows, calls, deliveries, add, usable,
+    inbox, rows, calls, deliveries, add, usable, settings,
     local: () => local,
     preference: () => normalizePeerInboxPreferences(preference),
     changed: () => changed,
@@ -589,6 +589,19 @@ describe('Cindy message inbox', () => {
       sessionId: 'bot-session-1',
       continuation: true,
     })]);
+  });
+
+  it('stops tracking an active claim when another computer takes over', async () => {
+    const h = harness();
+    const message = h.add(LIN, 'handle here');
+    await h.inbox.sync();
+    await h.inbox.act({ kind: 'handle', messageId: message.id });
+    expect(h.inbox.snapshot().processing).toEqual([message.id]);
+
+    h.settings.deviceId = 'office';
+    message.claimed = false;
+    await h.inbox.sync();
+    expect(h.inbox.snapshot().processing).toEqual([]);
   });
 
   it('does not renew or flush a saved claim after another computer becomes the handler', async () => {
