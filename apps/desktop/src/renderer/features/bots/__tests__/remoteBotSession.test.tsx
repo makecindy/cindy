@@ -1099,6 +1099,162 @@ it.each(['recovers', 'stays unresponsive'])('keeps a validated cloud task chat d
   }
 });
 
+it('keeps a validated cloud task chat during grace when the recovery read times out and recovers on retry', async () => {
+  h.requestedSessionId = 'new-canonical';
+  h.rosterSessionId = 'new-canonical';
+  h.online = true;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  render(<RemoteBotSessionView />);
+  const conversation = await screen.findByText('remote-conversation');
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+  const defaultInvoke = h.invoke.getMockImplementation()!;
+  let resourceAttempts = 0;
+  h.invoke.mockImplementation((device, channel, args) => {
+    if (channel === 'maker:remote-resources:get') {
+      resourceAttempts += 1;
+      if (resourceAttempts === 1) return Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+    }
+    return defaultInvoke(device, channel, args);
+  });
+  vi.useFakeTimers();
+  try {
+    act(() => { unresponsiveDevicesStore.apply('home', true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(screen.getByText('remote-conversation')).toBe(conversation);
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true }));
+    expect(h.navigate).not.toHaveBeenCalled();
+
+    act(() => { unresponsiveDevicesStore.apply('home', false); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(resourceAttempts).toBe(1);
+    expect(screen.getByText('remote-conversation')).toBe(conversation);
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true }));
+    expect(h.navigate).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(resourceAttempts).toBe(2);
+    expect(screen.getByText('remote-conversation')).toBe(conversation);
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.cloudView).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps a validated cloud task chat during grace when the home turns unresponsive again mid-recovery and redirects at the original deadline', async () => {
+  h.requestedSessionId = 'new-canonical';
+  h.rosterSessionId = 'new-canonical';
+  h.online = true;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  render(<RemoteBotSessionView />);
+  const conversation = await screen.findByText('remote-conversation');
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+  h.invoke.mockImplementation(() => new Promise(() => undefined));
+  vi.useFakeTimers();
+  try {
+    act(() => { unresponsiveDevicesStore.apply('home', true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(screen.getByText('remote-conversation')).toBe(conversation);
+    expect(h.navigate).not.toHaveBeenCalled();
+
+    act(() => { unresponsiveDevicesStore.apply('home', false); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    act(() => { unresponsiveDevicesStore.apply('home', true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText('remote-conversation')).toBe(conversation);
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true }));
+    expect(h.navigate).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(CLOUD_HOME_GRACE_MS - 4_001); });
+    expect(screen.getByText('remote-conversation')).toBe(conversation);
+    expect(h.navigate).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByText('original-task')).toBeTruthy();
+    expect(h.navigate).toHaveBeenLastCalledWith({
+      to: '/cc-agent/new-canonical?keep=1&device=home',
+      state: { searchJump: { messageClientId: 'reply' } }, replace: true,
+    });
+    expect(h.cloudView).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('redirects a validated cloud task chat at the original grace deadline when recovery reads keep timing out', async () => {
+  h.requestedSessionId = 'new-canonical';
+  h.rosterSessionId = 'new-canonical';
+  h.online = true;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  render(<RemoteBotSessionView />);
+  const conversation = await screen.findByText('remote-conversation');
+  h.invoke.mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] timed out'));
+  vi.useFakeTimers();
+  try {
+    act(() => { unresponsiveDevicesStore.apply('home', true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    act(() => { unresponsiveDevicesStore.apply('home', false); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(CLOUD_HOME_GRACE_MS - 3_001); });
+    expect(screen.getByText('remote-conversation')).toBe(conversation);
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true }));
+    expect(h.navigate).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByText('original-task')).toBeTruthy();
+    expect(h.navigate).toHaveBeenLastCalledWith({
+      to: '/cc-agent/new-canonical?keep=1&device=home',
+      state: { searchJump: { messageClientId: 'reply' } }, replace: true,
+    });
+    expect(h.cloudView).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['offline', 'revoked'])('redirects a validated cloud task chat immediately when the home becomes %s during grace', async reason => {
+  h.requestedSessionId = 'new-canonical';
+  h.rosterSessionId = 'new-canonical';
+  h.online = true;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  const { rerender } = render(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  vi.useFakeTimers();
+  try {
+    act(() => { unresponsiveDevicesStore.apply('home', true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(screen.getByText('remote-conversation')).toBeTruthy();
+    expect(h.navigate).not.toHaveBeenCalled();
+
+    if (reason === 'offline') {
+      h.online = false;
+      rerender(<RemoteBotSessionView />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    } else {
+      h.invoke.mockRejectedValueOnce(Object.assign(new Error('revoked'), { code: 'ACCESS_REVOKED' }));
+      act(() => { unresponsiveDevicesStore.apply('home', false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    }
+
+    expect(screen.getByText('original-task')).toBeTruthy();
+    expect(h.navigate).toHaveBeenLastCalledWith({
+      to: '/cc-agent/new-canonical?keep=1&device=home',
+      state: { searchJump: { messageClientId: 'reply' } }, replace: true,
+    });
+    expect(h.cloudView).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('waits for an in-flight unreachable retry to settle before scheduling the next retry', async () => {
   h.online = true;
   h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
