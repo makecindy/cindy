@@ -1548,6 +1548,59 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       groupId: ROOM_ALPHA,
       actorId: ASSISTANT_ID,
     });
+
+    const botOnly = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : '',
+      text: '每日汇总：请 @Nova 跟进',
+      operationId: 'sched-run-bot-only',
+    });
+    expect(botOnly).toMatchObject({ messageId: expect.any(String) });
+    const botOnlyPost = h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1);
+    expect(botOnlyPost?.body).toMatchObject({
+      operationId: 'sched-run-bot-only',
+      threadRootId: MSG_MAIN_USER,
+      mentions: [BOT_ACTOR_ID],
+      content: [{ type: 'text', text: '每日汇总：请 @Nova 跟进' }, { type: 'card', namespace: 'cindy.schedule-delivery' }],
+    });
+    await expect(h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : '',
+      text: '每日汇总：请 @Nova 跟进',
+      operationId: 'sched-run-bot-only',
+    })).resolves.toMatchObject({ messageId: expect.any(String) });
+    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1)?.body).toMatchObject({
+      operationId: 'sched-run-bot-only',
+      mentions: [BOT_ACTOR_ID],
+    });
+    const unknown = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : '',
+      text: '每日汇总：请 @Unknown 跟进',
+      operationId: 'sched-run-unknown',
+    });
+    expect(unknown).toMatchObject({ messageId: expect.any(String) });
+    expect(h.requests.filter(r => r.method === 'POST' && r.route.endsWith('/messages')).at(-1)?.body).toMatchObject({
+      operationId: 'sched-run-unknown',
+      mentions: [],
+    });
+
+    const mailed = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: assistantTarget.ok ? assistantTarget.actorId : "",
+      text: "汇总已发送至 alice@example.com",
+      operationId: "sched-run-mail",
+    });
+    expect(mailed).toMatchObject({ messageId: expect.any(String) });
+    expect(h.requests.filter(r => r.method === "POST" && r.route.endsWith("/messages")).at(-1)?.body).toMatchObject({
+      operationId: "sched-run-mail",
+      mentions: [SELF_ID],
+    });
+
     const scheduledAssistant = await h.service.postScheduledGroupMessage({
       groupId: ROOM_ALPHA,
       threadRootId: MSG_MAIN_USER,
@@ -1564,7 +1617,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(assistantPost?.body).toMatchObject({
       operationId: 'sched-run-1',
       threadRootId: MSG_MAIN_USER,
-      mentions: [PEER_HUMAN_ID],
+      mentions: [PEER_HUMAN_ID, BOT_ACTOR_ID],
     });
 
     const botTarget = await h.service.resolveGroupActorTarget({
@@ -1593,7 +1646,102 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(scheduledPost?.body).toMatchObject({
       mentions: [SELF_ID],
       independentReplies: true,
-      content: [{ type: 'text', text: '内容'.repeat(8_000) }],
+      content: [{ type: 'text', text: '内容'.repeat(8_000) }, { type: 'card', namespace: 'cindy.schedule-delivery' }],
     });
+  });
+
+  it('does not bind an ambiguous scheduled teammate name', async () => {
+    const h = createHarness({ extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: '10000000-0000-4000-8000-000000000099',
+      name: 'Nova',
+      displayName: 'Nova',
+    }] });
+    const posted = await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: ASSISTANT_ID,
+      text: '请 @Nova 跟进',
+      operationId: 'sched-run-ambiguous',
+    });
+    expect(posted.messageId).toEqual(expect.any(String));
+    const body = h.requests.at(-1)?.body as { mentions?: string[] };
+    expect(body.mentions).toEqual([]);
+  });
+
+  it.each([false, true])('does not misroute scheduled mentions (disabled assistant: %s)', async disabled => {
+    const room = { ...makeRoom('20000000-0000-4000-8000-000000000099', 'Review'), assistant: !disabled };
+    const h = createHarness({ extraRooms: [room], extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: '10000000-0000-4000-8000-000000000099', ownerActorId: PEER_HUMAN_ID, ownerName: 'Alice',
+    }] });
+    h.messagesByRoom.set(room.id, []);
+    await h.service.postScheduledGroupMessage({
+      groupId: room.id, actorId: BOT_ACTOR_ID, botId: 'bot-nova',
+      text: disabled ? '@Cindy follow up' : '@Nova follow up', operationId: 'sched-run-candidates',
+    });
+    expect(h.requests.at(-1)?.body).toMatchObject({ mentions: [] });
+  });
+
+  it.each(['Pine', 'Nova (Dash)'])('keeps a qualified scheduled mention from binding %s', async name => {
+    const h = createHarness({ extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: '10000000-0000-4000-8000-000000000099', name, displayName: 'Nova (Dash)',
+    }] });
+    await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA, threadRootId: MSG_MAIN_USER, actorId: ASSISTANT_ID,
+      text: '@Nova (Dash) follow up', operationId: 'sched-run-qualified',
+    });
+    expect(h.requests.at(-1)?.body).toMatchObject({ mentions: [BOT_ACTOR_ID] });
+  });
+
+  it.each([
+    ['@Nova (Alice Wang)', []],
+    ['@Nova (Unknown)', []],
+    ['@Nova (Dash)', [BOT_ACTOR_ID]],
+    ['@Nova', [BOT_ACTOR_ID]],
+  ])('resolves scheduled point names as a whole: %s', async (label, mentions) => {
+    const h = createHarness({ extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: '10000000-0000-4000-8000-000000000099', state: 'left',
+      ownerActorId: PEER_HUMAN_ID, ownerName: 'Alice Wang',
+    }] });
+    await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA, threadRootId: MSG_MAIN_USER, actorId: ASSISTANT_ID,
+      text: label + ' follow up', operationId: 'sched-run-qualified-complete',
+    });
+    expect(h.requests.at(-1)?.body).toMatchObject({ mentions });
+  });
+
+  it.each(['Pine', 'Ann · Studio'])('preserves organization-qualified human aliases against companion %s', async name => {
+    const annId = '10000000-0000-4000-8000-000000000098';
+    const h = createHarness({
+      extraMembers: [
+        {
+          ...MEMBERS.find(member => member.id === PEER_HUMAN_ID)!,
+          id: annId,
+          name: 'Ann',
+          displayName: 'Ann',
+          ownerActorId: annId,
+          ownerName: 'Ann',
+          orgName: 'Studio',
+          showOrgName: true,
+        },
+        {
+          ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+          id: '10000000-0000-4000-8000-000000000099',
+          name,
+          displayName: 'Ann · Studio',
+        },
+      ],
+    });
+    await h.service.postScheduledGroupMessage({
+      groupId: ROOM_ALPHA,
+      threadRootId: MSG_MAIN_USER,
+      actorId: ASSISTANT_ID,
+      text: '@Ann · Studio follow up',
+      operationId: 'sched-run-org-human',
+    });
+    expect(h.requests.at(-1)?.body).toMatchObject({ mentions: [annId] });
   });
 });
