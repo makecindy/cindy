@@ -46,6 +46,7 @@ export interface StandbyRemoteDesktopRouterDeps {
   readDesktopLockState?: () => Promise<StandbyDesktopLockState>;
   isAuthorized: (peer: string) => boolean;
   getStandbyService: () => StandbyRemoteDesktopService | null;
+  windowsLockScreenReady?: () => Promise<boolean>;
   hasEmbeddedState: () => boolean;
   embeddedPeer: () => string | null;
   hasEmbeddedLease: (lease: string) => boolean;
@@ -382,6 +383,18 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     return !(await windowsDesktopLocked(access));
   }
 
+  async function canStartOnStandby(
+    service: StandbyRemoteDesktopService,
+    displayId?: string,
+  ): Promise<boolean> {
+    if (deps.platform() !== 'win32' || !deps.windowsLockScreenReady) return standbyPermissionsReady(service);
+    if (activeDaemonSession(service)) return true;
+    if (displayId && /^win:[A-Za-z0-9_-]{1,48}$/.test(displayId)) return standbyPermissionsReady(service);
+    if (displayId && /^-?\d+$/.test(displayId)) return false;
+    if (await deps.windowsLockScreenReady()) return Boolean(await resolveActiveDaemonSession(service));
+    return standbyPermissionsReady(service);
+  }
+
   async function stopDaemonForTakeover(
     service: StandbyRemoteDesktopService,
     active: { lease: string; peer: string; leases?: string[] },
@@ -675,7 +688,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         deps.hasEmbeddedState() &&
         embeddedSessionKind !== 'handoff' &&
         embeddedSessionKind !== 'screen';
-      if (service?.isDesktopStandby && !embeddedBlocksDaemon && (await standbyPermissionsReady(service))) {
+      if (service?.isDesktopStandby && !embeddedBlocksDaemon && (await canStartOnStandby(service, parsed.displayId))) {
         const caps = await service.requestDesktop(peer, value);
         const merged = mergeStandbyCapabilities(caps, deps.platform());
         if (merged && typeof merged === 'object') {
@@ -740,7 +753,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
               if (!parsed.takeover || !embeddedIsSpecial) {
                 return await startEmbedded(token, peer, value, source, 'desktop', isResume);
               }
-              if (await standbyPermissionsReady(service)) {
+              if (await canStartOnStandby(service, parsed.displayId)) {
                 assertStartCurrent(token);
                 const daemonCaps = await service.requestDesktop(peer, { op: 'capabilities' });
                 assertStartCurrent(token);
@@ -772,7 +785,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
             }
             const activeBefore = await resolveActiveDaemonSession(service);
             assertStartCurrent(token);
-            if (activeBefore || (await standbyPermissionsReady(service))) {
+            if (activeBefore || (await canStartOnStandby(service, parsed.displayId))) {
               assertStartCurrent(token);
               if (token.protectedDisplay !== undefined) {
                 const caps = await service.requestDesktop(peer, { op: 'capabilities' });

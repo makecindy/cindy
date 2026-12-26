@@ -515,7 +515,7 @@ export type RemoteDesktopRequest =
   | RemoteDesktopIceRequest
   | ClipboardContentRequest
   | DesktopFileRequest
-  | { op: "capabilities" }
+  | { op: "capabilities"; displayId?: string }
   | { op: "screens" }
   | { op: "sessions" }
   | { op: "forceStop"; peerDeviceId?: string; lockScreen?: boolean }
@@ -609,6 +609,11 @@ export function parseRemoteDesktopRequest(
       throw new Error("INVALID_REQUEST");
     return v.control === true ? { control: true as const } : {};
   };
+  if (v.op === "capabilities" && v.displayId !== undefined) {
+    if (typeof v.displayId !== "string" || !v.displayId.length || v.displayId.length > 128)
+      throw new Error("INVALID_REQUEST");
+    return { op: v.op, displayId: v.displayId };
+  }
   if (
     v.op === "capabilities" ||
     v.op === "screens" ||

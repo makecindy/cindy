@@ -152,7 +152,12 @@ export class RemoteDesktopViewerSession {
     };
     check();
     let caps = await this.request<RemoteDesktopCapabilities>(
-      { op: "capabilities" },
+      {
+        op: "capabilities",
+        ...(options.displayId && options.displayId.length <= 128 && !options.screen && !options.handoff
+          ? { displayId: options.displayId }
+          : {}),
+      },
       check,
     );
     check();
