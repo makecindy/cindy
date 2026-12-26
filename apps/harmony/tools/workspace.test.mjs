@@ -18,7 +18,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -4776,6 +4776,137 @@ test('keep a home result in Pending at the same place while an automatic follow-
   assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now }, undefined, { orcaRole: 'lead' })['inbox-working'], ['second']);
 });
 
+test('hold a home result in Working until its next automatic run is overdue', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, inboxGroups, scheduleInboxRefresh } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#auto-run-hold');
+  const host = 'mac-auto-hold';
+  const delivered = Date.parse('2026-12-24T12:00:00.000Z');
+  const nextFireAt = delivered + 5 * 60_000;
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.directoryReady = true;
+  app.state.homeDisplay = { ...app.state.homeDisplay, inbox: true };
+  app.state.devices = [{ id: host, title: 'Mac' }];
+  app.cache = { read: async () => undefined, write: async () => {}, draftTasks: async () => new Set() };
+  app.client = {
+    openLink: async () => ({ capabilities: [] }),
+    closeLink() {},
+    async invoke(_host, { channel, args }, _timeout, options) {
+      options?.beforeDispatch?.();
+      if (channel === 'local-db:sessions:list') {
+        const rows = [{
+          id: 'held', title: 'Watched task', status: 'active', workingDir: '/repo', inboxHandledAt: null,
+          lastActivityAt: new Date(delivered).toISOString(), userSendAt: new Date(delivered - 60_000).toISOString(),
+          createdAt: new Date(delivered - 3_600_000).toISOString(), updatedAt: new Date(delivered).toISOString(),
+        }];
+        return { ok: true, result: rows.filter(row => args[1] === 'all' || row.status === args[1]).slice(0, args[0]) };
+      }
+      if (channel === 'maker:list-active') {
+        return { ok: true, result: { format: 'active-sessions-v2', sessions: [] } };
+      }
+      if (channel === 'maker:schedule:list') {
+        return { ok: true, result: [{
+          id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'held',
+          cronExpr: '*/5 * * * *', manual: false, recurring: true, nextFireAt, summaryOnly: true,
+        }] };
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        return { ok: true, result: { runs: [{
+          scheduleId: 'watch', scheduleName: 'Watch', scheduleStatus: 'active', nextFireAt,
+          runId: 'r-1', sessionId: 'held', status: 'success', firedAt: delivered, readAt: null,
+        }] } };
+      }
+      if (channel === 'sidebar-settings:get-project-aliases') {
+        return { ok: true, result: { aliases: [], mutedProjects: [], platform: 'darwin', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } } };
+      }
+      return { ok: true, result: [] };
+    },
+  };
+  app.show({ relay: 'online' });
+  await app.home.sync(true, true);
+  await until(() => app.state.homeIndex.find(row => row.id === 'held')?.scheduleNextFireAt === nextFireAt);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: delivered });
+  let groups;
+  const refresh = () => {
+    const now = Date.now();
+    groups = inboxGroups(app.state.homeIndex, now);
+    scheduleInboxRefresh(app.state.homeIndex, now, refresh);
+  };
+  refresh();
+  const ids = key => groups.find(section => section.key === key).rows.map(row => row.id);
+  assert.deepEqual(ids('inbox-working'), ['held']);
+  assert.deepEqual(ids('inbox-inbox'), []);
+  t.mock.timers.tick(6 * 60_000 - 1);
+  assert.deepEqual(ids('inbox-working'), ['held']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(ids('inbox-working'), []);
+  assert.deepEqual(ids('inbox-inbox'), ['held']);
+});
+
+test('put a home result in Pending when a bound schedule failed even if another will run again soon', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#auto-run-failed');
+  const host = 'mac-auto-failed';
+  const delivered = Date.parse('2026-12-24T12:00:00.000Z');
+  const nextFireAt = delivered + 5 * 60_000;
+  const failedAt = delivered - 10 * 60_000;
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.directoryReady = true;
+  app.state.homeDisplay = { ...app.state.homeDisplay, inbox: true };
+  app.state.devices = [{ id: host, title: 'Mac' }];
+  app.cache = { read: async () => undefined, write: async () => {}, draftTasks: async () => new Set() };
+  app.client = {
+    openLink: async () => ({ capabilities: [] }),
+    closeLink() {},
+    async invoke(_host, { channel, args }, _timeout, options) {
+      options?.beforeDispatch?.();
+      if (channel === 'local-db:sessions:list') {
+        const rows = [{
+          id: 'held', title: 'Watched task', status: 'active', workingDir: '/repo', inboxHandledAt: null,
+          lastActivityAt: new Date(delivered).toISOString(), userSendAt: new Date(delivered - 60_000).toISOString(),
+          createdAt: new Date(delivered - 3_600_000).toISOString(), updatedAt: new Date(delivered).toISOString(),
+        }];
+        return { ok: true, result: rows.filter(row => args[1] === 'all' || row.status === args[1]).slice(0, args[0]) };
+      }
+      if (channel === 'maker:list-active') {
+        return { ok: true, result: { format: 'active-sessions-v2', sessions: [] } };
+      }
+      if (channel === 'maker:schedule:list') {
+        return { ok: true, result: [
+          { id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'held',
+            cronExpr: '*/5 * * * *', manual: false, recurring: true, nextFireAt, summaryOnly: true },
+          { id: 'flaky', name: 'Flaky', status: 'active', targetSessionId: 'held',
+            cronExpr: '0 * * * *', manual: false, recurring: true, nextFireAt: delivered + 3_600_000, summaryOnly: true },
+        ] };
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        return { ok: true, result: { runs: [
+          { scheduleId: 'watch', scheduleName: 'Watch', scheduleStatus: 'active', nextFireAt,
+            runId: 'r-1', sessionId: 'held', status: 'success', firedAt: delivered, readAt: null },
+          { scheduleId: 'flaky', scheduleName: 'Flaky', scheduleStatus: 'active', nextFireAt: delivered + 3_600_000,
+            runId: 'r-2', sessionId: 'held', status: 'failed', firedAt: failedAt, readAt: failedAt + 60_000, errorMsg: 'failed' },
+        ] } };
+      }
+      if (channel === 'sidebar-settings:get-project-aliases') {
+        return { ok: true, result: { aliases: [], mutedProjects: [], platform: 'darwin', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } } };
+      }
+      return { ok: true, result: [] };
+    },
+  };
+  app.show({ relay: 'online' });
+  await app.home.sync(true, true);
+  await until(() => app.state.homeIndex.find(row => row.id === 'held')?.scheduleNextFireAt === nextFireAt);
+  const held = app.state.homeIndex.find(row => row.id === 'held');
+  assert.equal(held.rightStatus, 'done');
+  assert.equal(held.scheduleHasUnreadFailedRun, undefined);
+  const ids = (key, now) => inboxGroups(app.state.homeIndex, now).find(section => section.key === key).rows.map(row => row.id);
+  assert.deepEqual(ids('inbox-inbox', delivered), ['held']);
+  assert.deepEqual(ids('inbox-working', delivered), []);
+});
+
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -6936,6 +7067,60 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   assert.equal(taskPlugins[0].toolCount, 0);
   assert.equal(taskPlugins[1].id, 'cindy-browser');
   assert.equal(taskPlugins[1].enabled, false);
+});
+
+test('Harmony market plugin installs send the market list attribution source', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#plugin-install-source');
+  const app = new Workspace(() => {});
+  const host = 'mac-plugins-attribution';
+  app.session = { id: 'acct-attribution' };
+  app.directoryReady = true;
+  app.show({
+    account: 'acct-attribution', relay: 'online', linked: true, device: host,
+    devices: [{ id: host, title: 'Mac Attribution', offline: false }],
+  });
+  const marketItem = {
+    pluginId: 'market/demo', ghostId: 'demo', releaseId: 'demo@1', name: 'Demo', version: '1.0.0',
+    description: null, author: null, organizationId: null, scope: 'public', defaultInstall: false,
+    publishedAt: '', installState: 'not-installed', sourceType: 'server', sourceMarketName: null,
+    enabled: null, icon: null,
+  };
+  const detail = { ...marketItem, manifest: { schemaVersion: 3, id: 'demo', name: 'Demo', version: '1.0.0' } };
+  const begins = [];
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel, args }) => {
+      if (channel === 'maker:remote-resources:manifest') {
+        return { ok: true, result: { collections: [{ id: 'plugins', actions: [{ id: 'management:snapshot' }] }] } };
+      }
+      if (channel === 'maker:remote-resources:invoke') {
+        const request = args[0];
+        if (request.actionId === 'management:snapshot') {
+          return { ok: true, result: { result: {
+            version: 1, ghosts: [], installSource: true,
+            market: { items: [marketItem], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] },
+          } } };
+        }
+        if (request.actionId === 'management:market-detail') return { ok: true, result: { result: detail } };
+        if (request.actionId === 'management:begin') {
+          begins.push(request.input);
+          return { ok: true, result: { result: { operationId: request.input.operationId, phase: 'succeeded' } } };
+        }
+      }
+      throw new Error('Unexpected request ' + channel);
+    },
+  };
+  const view = app.management.open('plugins', host);
+  const rows = await view.list();
+  assert.deepEqual(rows.map(row => row.id), ['market:market/demo']);
+  assert.deepEqual(rows[0].actions, ['install']);
+  await view.plugin('install', 'market:market/demo', async () => false);
+  assert.equal(begins.length, 1);
+  assert.equal(begins[0].kind, 'install');
+  assert.equal(begins[0].installSource, 'market_list');
+  view.close();
 });
 
 test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail falls back to manifest permissions', async t => {

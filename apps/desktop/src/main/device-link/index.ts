@@ -191,6 +191,7 @@ import {
   setOrdinaryPeerLinkAcceptedListener,
   setRemoteInvokeBusyChangedListener,
   dropAllControllers,
+  disconnectController,
   dropControllersBeforeRevocation,
   getTrackedControllerIds,
   isControllerLinkBeforeRevocation,
@@ -3371,6 +3372,10 @@ export function getControllerName(deviceId: string): string | undefined {
 
 export function disconnectAllControllers(): void {
   if (client) dropAllControllers(client, 'user');
+}
+
+export function disconnectOneController(deviceId: string): void {
+  if (client) disconnectController(client, deviceId);
 }
 
 export async function revokeController(deviceId: string): Promise<void | string> {

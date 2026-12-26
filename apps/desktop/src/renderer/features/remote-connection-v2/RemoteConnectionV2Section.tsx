@@ -20,7 +20,8 @@ import { untrustedTransportDevicesStore } from '@/features/device-link/untrusted
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 
-import { remoteSwitchStore, startRemoteSwitch, type RemoteSwitchTarget } from './agentNetRemoteSwitch';
+import { remoteSwitchStore } from './agentNetRemoteSwitch';
+import { usePeerProtocolSwitch } from './usePeerProtocolSwitch';
 import { startPeerUpdate, type PeerUpdateConfirmTarget } from './peerAppUpdate';
 import { RemoteConnectionTopology } from './RemoteConnectionTopology';
 import { ConnectionTraffic } from './ConnectionTraffic';
@@ -91,19 +92,15 @@ export function RemoteConnectionV2Section({
   relay,
   deepLink,
   peerLinks,
-  showProviderTab = true,
-  showRecentActivity = true,
 }: {
   s: DeviceLinkSettings;
   relay: SelfHostedRelayController;
   deepLink: RemoteDevicesDeepLink;
   peerLinks: PeerLinksState;
-  showProviderTab?: boolean;
-  showRecentActivity?: boolean;
 }) {
   const { t } = useTranslation();
   const { requestDelete, dialog } = useDeleteDeviceDialog(s.remove);
-  const recent = useRecentPresence(showRecentActivity);
+  const recent = useRecentPresence(true);
   const unresponsive = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
@@ -123,7 +120,7 @@ export function RemoteConnectionV2Section({
     remoteSwitchStore.getSnapshot,
     remoteSwitchStore.getSnapshot,
   );
-  const providerTabEnabled = showProviderTab && peerLinks.relayProtocol !== 'device-link';
+  const providerTabEnabled = peerLinks.relayProtocol !== 'device-link';
   const effectiveTab = providerTabEnabled ? activeTab : 'devices';
 
   const relayName =
@@ -172,16 +169,7 @@ export function RemoteConnectionV2Section({
     handleRemoteDesktopById(node.id, node.name);
   }, [handleRemoteDesktopById]);
 
-  const onSwitch = useCallback((node: TopologyNode, target: RemoteSwitchTarget) => {
-    void startRemoteSwitch(node.id, target).then((result) => {
-      const name = { name: node.name };
-      if (result === 'done') {
-        toast.success(t(target === 'agent-net' ? 'settings.remoteControl.v2.peerSwitch.toast.toAgentNet' : 'settings.remoteControl.v2.peerSwitch.toast.toDeviceLink', name));
-      } else {
-        toast.error(t(`settings.remoteControl.v2.peerSwitch.toast.${result}`, name));
-      }
-    });
-  }, [t]);
+  const onSwitch = usePeerProtocolSwitch();
 
   const handlePathPreferenceById = useCallback(async (deviceId: string, preference: 'auto' | 'direct' | 'relay') => {
     const setPref = window.electronAPI?.deviceLink?.setPeerPathPreference;
@@ -285,7 +273,7 @@ export function RemoteConnectionV2Section({
       >
         {linkStatusText}
       </span>
-      {showRecentActivity ? <RecentActivity events={recent} /> : null}
+      <RecentActivity events={recent} />
     </span>
   );
 

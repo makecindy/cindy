@@ -7,19 +7,28 @@ import {
   applyConfirmedAppUpdateForAgent,
   checkAppUpdateForAgent,
   readAutoUpdatePolicyForPeer,
+  readIdleInstallBlockReasonForPeer,
   writeAutoUpdatePolicyForPeer,
 } from '../updateService.js';
 import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
 } from './broadcast-tap.js';
-import { createPeerAppUpdateHandler, type PeerAppUpdateHandler } from './peerAppUpdate.js';
+import {
+  SELF_REQUESTER_ID,
+  createPeerAppUpdateHandler,
+  peerIdleWait,
+  type PeerAppUpdateHandler,
+} from './peerAppUpdate.js';
+import { readDeviceLinkSettings } from './settings-store.desktop.js';
 
 const log = createLogger('peer-app-update');
 
 let instance: PeerAppUpdateHandler | null = null;
 
-export function getDesktopPeerAppUpdateHandler(): PeerAppUpdateHandler {
+export function getDesktopPeerAppUpdateHandler(options: {
+  remotelyUsed(ignoredViewerDeviceId?: string): boolean;
+}): PeerAppUpdateHandler {
   instance ??= createPeerAppUpdateHandler({
     platform: process.platform,
     runtimeKind: 'desktop',
@@ -28,6 +37,18 @@ export function getDesktopPeerAppUpdateHandler(): PeerAppUpdateHandler {
     apply: applyConfirmedAppUpdateForAgent,
     isBusy: async () => (await readRelaunchBlockingActivity()).busy,
     readActivity: readRelaunchActivityStatus,
+    readIdleWait: async (requesterDeviceId) => {
+      const viewer = requesterDeviceId === SELF_REQUESTER_ID ? undefined : requesterDeviceId;
+      return peerIdleWait(await readIdleInstallBlockReasonForPeer(viewer), {
+        tasksRunning: async () => (await readRelaunchBlockingActivity()).busy,
+        remotelyUsed: () => options.remotelyUsed(viewer),
+      });
+    },
+    allowsRequester: (requesterDeviceId) => {
+      if (requesterDeviceId === SELF_REQUESTER_ID) return true;
+      const settings = readDeviceLinkSettings();
+      return settings.remoteControlEnabled && !settings.revokedControllers.includes(requesterDeviceId);
+    },
     readPolicy: readAutoUpdatePolicyForPeer,
     writePolicy: writeAutoUpdatePolicyForPeer,
     captureScope: () => {
