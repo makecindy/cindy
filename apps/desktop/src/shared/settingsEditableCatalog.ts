@@ -59,7 +59,7 @@ export const additionalSettingsSchemas = {
   providerNames: z.strictObject({ entries: z.array(z.strictObject({ providerId: routeId, name: z.string().trim().min(1).max(128) })).max(256) }),
   modelPrices: z.strictObject({ entries: z.array(modelTarget.extend({ currency: z.enum(['USD', 'CNY']), inputPerMtok: z.number().finite().min(0), outputPerMtok: z.number().finite().min(0), cacheReadPerMtok: z.number().finite().min(0).nullable(), cacheCreatePerMtok: z.number().finite().min(0).nullable(), timeOfUse: z.strictObject({ schedule: z.literal('deepseek-official'), offPeak: z.strictObject({ inputPerMtok: z.number().finite().min(0), outputPerMtok: z.number().finite().min(0), cacheReadPerMtok: z.number().finite().min(0).nullable().optional(), cacheCreatePerMtok: z.number().finite().min(0).nullable().optional() }) }).optional() }).strict()).max(256) }),
   collaboration: z.strictObject({ workerSoftLimit: int(1, 20), workerHardLimit: int(1, 20), workerIdleReleaseMinutes: int(0, 120) }),
-  agentResource: z.strictObject({ maxConcurrentCommands: int(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool }),
+  agentResource: z.strictObject({ maxConcurrentCommands: int(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool, maxDelegationDepth: int(0, 16) }),
   gitSafety: z.strictObject({ autoSnapshotEnabled: bool }),
   gitSafetyMode: z.strictObject({ mode: z.enum(['off', 'existing-git', 'all-projects']) }),
   memory: z.strictObject({ maker: bool, claudeCode: bool, codex: bool, pi: bool.optional() }),
