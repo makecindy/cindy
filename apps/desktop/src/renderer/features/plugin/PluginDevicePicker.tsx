@@ -38,28 +38,47 @@ export function usePluginDeviceDirectory(selected: { deviceId: string; name: str
     revokedDevicesStore.getSnapshot,
   );
   const [relayOnline, setRelayOnline] = useState(false);
+  const [directDataDeviceIds, setDirectDataDeviceIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     let disposed = false,
       revision = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const off = window.electronAPI.deviceLink.onStatusChanged((state) => {
       revision++;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       setRelayOnline(state.status === 'online');
+      setDirectDataDeviceIds(new Set(state.directDataDeviceIds ?? []));
     });
-    const start = revision;
-    void window.electronAPI.deviceLink
-      .getState()
-      .then((state) => {
-        if (!disposed && revision === start) setRelayOnline(state.linkStatus === 'online');
-      })
-      .catch(() => {});
+    const loadState = (attempt: number) => {
+      const start = revision;
+      void window.electronAPI.deviceLink
+        .getState()
+        .then((state) => {
+          if (disposed || revision !== start) return;
+          setRelayOnline(state.linkStatus === 'online');
+          setDirectDataDeviceIds(new Set(state.directDataDeviceIds ?? []));
+        })
+        .catch(() => {
+          if (disposed || revision !== start || attempt >= 3) return;
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (!disposed && revision === start) loadState(attempt + 1);
+          }, 500 * 2 ** attempt);
+        });
+    };
+    loadState(0);
     return () => {
       disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
       off();
     };
   }, []);
   const candidates = eligiblePluginDevices(devices ?? [], revoked);
   const target = candidates.find((d) => d.deviceId === selected?.deviceId);
-  const online = !!target?.online && relayOnline;
+  const online = !!target?.online && (relayOnline || directDataDeviceIds.has(target.deviceId));
   return { candidates, target, online: !selected || online, relayOnline };
 }
 

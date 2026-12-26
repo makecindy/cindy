@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupConfig, ProviderGroupView } from '../../../../shared/providerGroup';
@@ -19,10 +19,14 @@ vi.mock('../../provider-share/providerShareNames', () => ({
   providerShareComputerName: (_t: unknown, name: string | null) => name ?? 'share',
   useProviderShareOwnerNameOf: () => () => null,
 }));
-vi.mock('../GroupMemberQuota', () => ({
-  GroupMemberQuota: () => null,
-  groupMemberQuotaTarget: () => null,
+vi.mock('../GroupMemberQuota', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../GroupMemberQuota')>()),
+  GroupMemberQuota: () => <div data-testid="member-quota" />,
 }));
+
+let catalogs = new Map<string, { providers: Array<{ id: string; subscriptionAccountKeys?: string[] }> }>();
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
+vi.mock('@/hooks/useDevicesProviders', () => ({ useDevicesProviders: () => catalogs }));
 
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children?: unknown }) => children,
@@ -39,7 +43,8 @@ vi.mock('@/components/status/usageCardModel', async (importOriginal) => ({
   formatQuotaResetAt: () => 'reset',
 }));
 
-vi.mock('@cindy/device-link', () => ({
+vi.mock('@cindy/device-link', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@cindy/device-link')>()),
   readProviderMetadataContinuity: () => undefined,
 }));
 
@@ -112,7 +117,10 @@ async function flushAsync(): Promise<void> {
   });
 }
 
-beforeEach(() => setDataOwnerGeneration('owner-a', 1));
+beforeEach(() => {
+  catalogs = new Map();
+  setDataOwnerGeneration('owner-a', 1);
+});
 
 afterEach(() => {
   cleanup();
@@ -120,6 +128,57 @@ afterEach(() => {
 });
 
 describe('RemoteProviderGroupMembers', () => {
+  it.each([
+    { accountKeys: ['a', 'b'], expanded: true },
+    { accountKeys: ['a', 'b', 'c', 'd'], expanded: false },
+  ])('uses the remote catalog total to determine the initial expansion ($expanded)', async ({ accountKeys, expanded }) => {
+    const peer = { ...VM, agentDeviceId: 'peer', key: 'device:peer:anthropic', label: 'Peer' };
+    const config = { ...CONFIG, members: [VM, peer] };
+    catalogs = new Map([
+      ['vm', { providers: [{ id: 'anthropic', subscriptionAccountKeys: accountKeys }] }],
+      ['peer', { providers: [{ id: 'anthropic' }] }],
+    ]);
+    mountWith({}, { config });
+    await flushAsync();
+    expect(screen.getAllByRole('button', { expanded })).toHaveLength(2);
+    expect(screen.queryAllByTestId('member-quota')).toHaveLength(expanded ? 2 : 0);
+  });
+
+  it('keeps the expanded row mounted through a missing catalog and preserves a manual collapse until the group changes', async () => {
+    const peer = { ...VM, agentDeviceId: 'peer', key: 'device:peer:anthropic', label: 'Peer' };
+    const config = { ...CONFIG, members: [VM, peer] };
+    const ready = new Map([
+      ['vm', { providers: [{ id: 'anthropic' }] }],
+      ['peer', { providers: [{ id: 'anthropic' }] }],
+    ]);
+    const { rerender } = mountWith({}, { config });
+    await flushAsync();
+    expect(screen.getAllByRole('button', { expanded: false })).toHaveLength(2);
+
+    const refresh = (deviceId: string) => rerender(
+      <RemoteProviderGroupMembers deviceId={deviceId} providerId="anthropic" config={config} />,
+    );
+    catalogs = ready;
+    refresh('mini');
+    const [first, second] = screen.getAllByTestId('remote-provider-group-member');
+    fireEvent.click(within(first).getByRole('button', { expanded: true }));
+    const quota = within(second).getByTestId('member-quota');
+    catalogs = new Map();
+    refresh('mini');
+    expect(within(first).getByRole('button', { expanded: false })).toBeTruthy();
+    expect(within(second).getByTestId('member-quota')).toBe(quota);
+    catalogs = ready;
+    refresh('mini');
+    expect(within(first).queryByTestId('member-quota')).toBeNull();
+    refresh('other');
+    await flushAsync();
+    expect(screen.getAllByRole('button', { expanded: true })).toHaveLength(2);
+
+    fireEvent.click(screen.getAllByRole('button', { expanded: true })[0]);
+    act(() => setDataOwnerGeneration('owner-b', 2));
+    expect(screen.getAllByRole('button', { expanded: true })).toHaveLength(2);
+  });
+
   it('pauses member dispatch on native hide and refreshes once when shown', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const pending = deferred<ProviderGroupView>();
@@ -231,7 +290,7 @@ describe('RemoteProviderGroupMembers', () => {
     const pending = deferred<DeviceVersions>();
     mountWith({}, { readDevices: () => pending.promise });
     await screen.findByText('providerGroup.member.runningCount:{"count":2}');
-    setDataOwnerGeneration('owner-b', 2);
+    act(() => setDataOwnerGeneration('owner-b', 2));
     await act(async () => pending.resolve({ devices: [{ deviceId: 'vm', appVersion: '0.1.103' }] }));
     expect(screen.queryByText('v0.1.103')).toBeNull();
   });

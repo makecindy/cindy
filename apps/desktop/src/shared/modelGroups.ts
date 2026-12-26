@@ -1,5 +1,8 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { clampEffortToSupported, nearestSupportedEffort, type Effort as CatalogEffort } from '@cindy/model-providers';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
+import type { ProviderShareQuotaAccount } from './providerShareInsights.js';
+import { isProviderShareAgentDeviceId } from './providerShare.js';
 import { ROUTE_STRATEGIES, type RouteStrategy } from './routeStrategy.js';
 
 export const MODEL_GROUPS_IPC = {
@@ -44,9 +47,17 @@ export interface ModelGroupBindSessionRequest {
   taskEffort?: boolean;
   taskEffortLevel?: string;
   deferSelection?: ModelGroupDeferredChoice;
+  confirmBinding?: true;
 }
 
-export type ModelGroupBindSessionResult = { deferred: true } | void;
+export type ModelGroupBindSessionResult = { deferred: true } | void | {
+  deferred: false;
+  sessionId: string;
+  selection: ModelGroupSelection;
+  pickedKey: string;
+  taskEffort?: true;
+  taskEffortLevel?: string;
+};
 
 export interface ModelGroupGetOptions {
   includeSourceRoutes?: boolean;
@@ -60,7 +71,9 @@ export interface ModelGroupSessionBindingView {
   isSourceRoute?: boolean;
   autoSwitch: boolean;
   pendingSwitch?: boolean;
-  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
+  currentSelection?: ModelGroupSelection;
+  pendingAccountId?: string;
+  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId' | 'agentDeviceId'>;
   currentAccountId?: string;
   taskEffort?: true;
   taskEffortLevel?: string;
@@ -68,14 +81,57 @@ export interface ModelGroupSessionBindingView {
   deferredFastMode?: boolean | 'ultrafast';
 }
 
+export interface ModelGroupSessionListBindingView {
+  modelGroupBinding: ModelGroupSessionBindingView | null;
+  modelGroupCurrentBinding: {
+    currentSelection: ModelGroupSelection;
+    parentId?: string;
+    currentAccountId?: string;
+  } | null;
+}
+
+export type ModelGroupAlignmentActivityWindow = '1' | '3' | '7';
+
 export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;
   unassigned: number;
-  sources: { key: string; actual: number; target: number | null; projected: number }[];
+  sources: { key: string; actual: number; target: number | null; projected: number; retiring?: true }[];
   aligned: boolean | null;
   moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
-  blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'recently-aligned' | 'pending')[];
+  blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'pending')[];
+  details?: ModelGroupAlignmentDetails;
+}
+
+export type ModelGroupAlignmentStayReason = 'running' | 'at-target' | 'pending' | 'unassigned' | 'context' | 'unavailable' | 'engine' | 'not-needed';
+export type ModelGroupAlignmentMoveReason = 'cache-expired' | 'shorter' | 'account-only' | 'recently-aligned';
+
+export interface ModelGroupAlignmentTaskView {
+  sessionId: string;
+  title: string;
+  model: string;
+  agentKind: ModelGroupAgentKind;
+  activeAt: number;
+  running: boolean;
+  providerId?: string;
+  source?: string;
+  destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
+  reasons?: ModelGroupAlignmentMoveReason[];
+  fromDisabledSource?: true;
+  stayReason?: ModelGroupAlignmentStayReason;
+}
+
+export interface ModelGroupAlignmentDetails {
+  older: number;
+  otherComputers?: number;
+  retiringSources?: { key: string; count: number }[];
+  actualRatio: number[];
+  targetRatio: number[];
+  pending: (ModelGroupAlignmentTaskView & { planId: string })[];
+  proposed: ModelGroupAlignmentTaskView[];
+  unchanged: ModelGroupAlignmentTaskView[];
+  unchangedCounts: { reason: ModelGroupAlignmentStayReason; count: number }[];
+  sources: ModelGroupAlignmentPlanView['sources'];
 }
 
 export interface ModelGroupAlignmentPendingView {
@@ -236,8 +292,17 @@ export interface ModelGroupCandidate {
   tier?: ModelGroupTier;
   effort?: string;
   allowCredits?: true;
+  reservePercent?: number;
   merged?: { id: string; model: string };
-  via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number; tier?: ModelGroupTier; reservePercent?: number };
+  via?: {
+    key: string;
+    sourceRouteId?: string;
+    strategy: ModelGroupStrategy;
+    name: string;
+    weight?: number;
+    tier?: ModelGroupTier;
+    reservePercent?: number;
+  };
 }
 
 export type ModelGroupException =
@@ -318,6 +383,7 @@ export interface ModelGroupsConfig {
   autoStrategy?: Record<string, ModelGroupStrategy>;
   autoSwitchOff?: string[];
   autoReservePercent?: Record<string, number>;
+  autoEffort?: Record<string, ModelGroupEffort>;
   autoSources?: Record<string, ModelGroupSource[]>;
   autoExceptions?: Record<string, ModelGroupException[]>;
   autoModelPriorities?: Record<string, number>;
@@ -369,12 +435,13 @@ export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
-export const MODEL_GROUP_RESERVE_PERCENTS = [10, 15, 20, 25, 30] as const;
+export const MAX_MODEL_GROUP_RESERVE_PERCENT = 99;
+export const MODEL_GROUP_RESERVE_PERCENTS = [10, 20, 30, 50] as const;
 export const RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT = 10;
 
 export function sanitizeModelGroupReservePercent(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isInteger(value)) return undefined;
-  return value >= 1 && value <= 99 ? value : undefined;
+  return value >= 1 && value <= MAX_MODEL_GROUP_RESERVE_PERCENT ? value : undefined;
 }
 
 export const MODEL_GROUP_SOURCE_PREFERENCE_LIMIT = 512;
@@ -452,6 +519,7 @@ export interface ModelGroupAppliedException {
 }
 
 export type ModelGroupResolveResult = {
+  sharedQuotaAccounts?: Record<string, Pick<ProviderShareQuotaAccount, 'state' | 'windows' | 'capacityTier'>[]>;
   decisionId?: string;
   supportsDeferredSessionSelection?: true;
 } & (
@@ -536,6 +604,10 @@ function agentKind(value: unknown): ModelGroupAgentKind | null {
   return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp' ? value : null;
 }
 
+function canConfigureSourceCredits(deviceId: string | undefined): boolean {
+  return !isProviderShareAgentDeviceId(deviceId) && !isSharedTaskPeer(deviceId);
+}
+
 function candidate(raw: unknown): ModelGroupCandidate | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
@@ -570,7 +642,7 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     ...(weight !== 1 ? { weight } : {}),
     ...(tier ? { tier } : {}),
     ...(effort ? { effort } : {}),
-    ...(!agentDeviceId && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
+    ...(canConfigureSourceCredits(agentDeviceId) && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
   };
 }
 
@@ -586,6 +658,10 @@ const KNOWN_CATALOG_EFFORTS_MAP: Record<CatalogEffort, true> = {
 };
 const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(Object.keys(KNOWN_CATALOG_EFFORTS_MAP));
 const CUSTOM_MODEL_GROUP_EFFORTS: ReadonlySet<string> = new Set(MODEL_GROUP_EFFORTS);
+
+export function isModelGroupTaskEffort(value: unknown): value is CatalogEffort {
+  return typeof value === 'string' && KNOWN_CATALOG_EFFORTS.has(value);
+}
 
 export function sanitizeModelGroupRouteEffort(value: string | null | undefined): ModelGroupEffort | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';
@@ -685,6 +761,10 @@ export function resolveModelGroupCandidateEffort(
     .find((value) => supportedEfforts.includes(value));
 }
 
+export function modelGroupUsesAlignment(strategy: ModelGroupStrategy): boolean {
+  return strategy === 'weighted' || strategy === 'rotate';
+}
+
 export function modelGroupWeight(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
   return Math.min(MODEL_GROUP_LIMITS.weight, Math.max(1, Math.round(value)));
@@ -730,6 +810,14 @@ export function modelGroupCandidateRowKey(candidate: ModelGroupCandidate): strin
 export function modelGroupCandidateAccountId(key: string): string | undefined {
   const marker = key.indexOf(CANDIDATE_ACCOUNT_MARKER);
   return marker >= 0 ? key.slice(marker + CANDIDATE_ACCOUNT_MARKER.length) || undefined : undefined;
+}
+
+export function modelGroupMergedSourceId(key: string): string | undefined {
+  if (!key.startsWith(CANDIDATE_MERGED_MARKER)) return undefined;
+  const rest = key.slice(CANDIDATE_MERGED_MARKER.length);
+  const sep = rest.indexOf('\u0000');
+  const id = sep >= 0 ? rest.slice(0, sep) : rest;
+  return id || undefined;
 }
 
 function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
@@ -827,7 +915,7 @@ function normalizeSources(raw: unknown): ModelGroupSource[] {
       ...(entry.off === true ? { off: true } : {}),
       ...(weight !== 1 ? { weight } : {}),
       ...(tier ? { tier } : {}),
-      ...(!location && entry.allowCredits === true ? { allowCredits: true as const } : {}),
+      ...(canConfigureSourceCredits(location) && entry.allowCredits === true ? { allowCredits: true as const } : {}),
       ...(entry.sameModelsOnly === true ? { sameModelsOnly: true as const } : {}),
     }];
   }).slice(0, MODEL_GROUP_LIMITS.candidates);
@@ -985,6 +1073,11 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     .map(([id, percent]) => [id, sanitizeModelGroupReservePercent(percent)] as const)
     .filter((entry): entry is readonly [string, number] => entry[1] !== undefined)
     .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, number>;
+  const autoEffort = Object.fromEntries(Object.entries(value.autoEffort && typeof value.autoEffort === 'object' ? value.autoEffort : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, effort]) => [id, typeof effort === 'string' ? effort.trim() : ''] as const)
+    .filter((entry): entry is readonly [string, ModelGroupEffort] => (MODEL_GROUP_EFFORTS as readonly string[]).includes(entry[1]))
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupEffort>;
   const autoSources = Object.fromEntries(Object.entries(value.autoSources && typeof value.autoSources === 'object' ? value.autoSources : {})
     .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
     .map(([id, sources]) => [id, normalizeSources(sources)] as const)
@@ -1007,6 +1100,7 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     ...(Object.keys(autoName).length > 0 ? { autoName } : {}),
     ...(autoSwitchOff.length > 0 ? { autoSwitchOff } : {}),
     ...(Object.keys(autoReservePercent).length > 0 ? { autoReservePercent } : {}),
+    ...(Object.keys(autoEffort).length > 0 ? { autoEffort } : {}),
     ...(Object.keys(autoStrategy).length > 0 ? { autoStrategy } : {}),
     ...(Object.keys(autoSources).length > 0 ? { autoSources } : {}),
     ...(Object.keys(autoExceptions).length > 0 ? { autoExceptions } : {}),
@@ -1057,7 +1151,7 @@ export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGr
       continue;
     }
     const via = {
-      key: modelGroupCandidateKey(candidate), strategy: child.strategy, name: owner.name,
+      key: modelGroupCandidateKey(candidate), sourceRouteId: owner.id, strategy: child.strategy, name: owner.name,
       ...(row.weight !== undefined ? { weight: row.weight } : {}),
       ...(row.tier !== undefined ? { tier: row.tier } : {}),
       ...(child.reservePercent !== undefined ? { reservePercent: child.reservePercent } : {}),

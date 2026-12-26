@@ -1,4 +1,6 @@
 import { resolveResumeSource } from '@/session/mobileSessionResume';
+import { subscribeHomeViewPreferences } from '@/session/homeViewPreferenceStore';
+import { homeNavigationOwner } from '@/session/useHomeMode';
 import { NotificationReconciliationBridge } from './NotificationReconciliationBridge';
 import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef } from 'react';
@@ -20,6 +22,7 @@ import {
   isPushSupported,
   readPushEnabled,
   retryPendingUnregister,
+  setPushTaskBadgePreferenceOwner,
   syncPushRegistration,
 } from './pushNotifications';
 
@@ -31,6 +34,7 @@ type NotificationResponse = Parameters<
 export function PushNotificationsBridge() {
   const auth = useAuth();
   const pushAccountId = auth.user?.id;
+  const preferenceOwner = homeNavigationOwner(auth.user ?? null);
   const previousProfile = useRef(auth.user);
   const onProfileRefresh = useRef<(() => void) | null>(null);
   const { i18n: { language } } = useTranslation();
@@ -70,7 +74,11 @@ export function PushNotificationsBridge() {
 
   useEffect(() => {
     if (!isPushSupported()) return;
-    if (!auth.initialized || !auth.isAuthenticated || !pushAccountId) return;
+    if (!auth.initialized || !auth.isAuthenticated || !pushAccountId) {
+      setPushTaskBadgePreferenceOwner?.('');
+      return;
+    }
+    setPushTaskBadgePreferenceOwner?.(preferenceOwner);
     let cancelled = false;
     let running = false;
     let replay = false;
@@ -105,6 +113,9 @@ export function PushNotificationsBridge() {
       if (cancelled || !mobileAgentNetPushScope()) return;
       void reconcile(true);
     }, { reconcilesRegistration: true });
+    const unsubscribePreferences = subscribeHomeViewPreferences(preferenceOwner, () => {
+      if (!cancelled) void reconcile(true);
+    });
     const foreground = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
       profileRetryAvailable = true;
@@ -114,10 +125,12 @@ export function PushNotificationsBridge() {
     return () => {
       cancelled = true;
       onProfileRefresh.current = null;
+      setPushTaskBadgePreferenceOwner?.('');
       unsubscribeScope();
+      unsubscribePreferences();
       foreground.remove();
     };
-  }, [auth.accountGeneration, auth.initialized, auth.isAuthenticated, pushAccountId, selfHostedRelay, agentNetPreferences.generation]);
+  }, [auth.accountGeneration, auth.initialized, auth.isAuthenticated, pushAccountId, preferenceOwner, selfHostedRelay, agentNetPreferences.generation]);
 
   useEffect(() => {
     if (previousProfile.current?.id === auth.user?.id && previousProfile.current !== auth.user) {

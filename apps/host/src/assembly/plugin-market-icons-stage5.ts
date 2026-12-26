@@ -24,7 +24,7 @@ function fields(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid();
   return raw as Record<string, unknown>;
 }
-function serverRequest(raw: unknown) {
+export function parseServerIconRequest(raw: unknown) {
   const { sha256, variant, url, fetch } = fields(raw);
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256) ||
       (variant !== 'thumb' && variant !== 'full') ||
@@ -45,8 +45,10 @@ function localRequests(raw: unknown): PluginMarketLocalIconRequest[] {
 export function assemblePluginMarketIcons(options: {
   profile: string;
   current(): IconOwner;
-  storage(owner: string): Storage;
-  guardedFetch: GuardedImageFetch;
+  storage?(owner: string): Storage;
+  guardedFetch?: GuardedImageFetch;
+  publicationComplete?(): boolean;
+  canPublish?(storage: Storage): boolean;
 }) {
   const gate = new LocalIconRequestGate();
   const requests = new AsyncLocalStorage<Request>();
@@ -65,45 +67,59 @@ export function assemblePluginMarketIcons(options: {
       const { check } = active();
       return fetchPublicImageBytes(url, PLUGIN_MARKET_ICON_MAX_BYTES, input => {
         check();
+        if (!options.guardedFetch) throwIpcError('UNSUPPORTED_CAPABILITY', 'Icon download unavailable');
         return options.guardedFetch(input);
       }, { timeoutMs: 15_000 });
     },
     sniff: sniffMediaMime,
   });
-  return function bind(document: { assertCurrent(): void }, lease: DomainAdmissionLease,
-    localIcons: (icons: PluginMarketLocalIconRequest[]) => Promise<PluginMarketLocalIconResult[]>) {
+  return function bind(document: { assertCurrent(): void; registerReplyCheck?(check: () => boolean): void },
+    lease: DomainAdmissionLease & { assertDeliveryCurrent?(): void },
+    localIcons?: (icons: PluginMarketLocalIconRequest[]) => Promise<PluginMarketLocalIconResult[]>) {
     const admission = captureDomainAdmission(options.profile, lease);
     const original = { ...options.current() };
-    function check() {
-      admission();
+    function check(delivering = false) {
+      if (delivering && typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+      else admission();
       document.assertCurrent();
       const now = options.current();
       if (!original.owner || now.owner !== original.owner || now.ownerGeneration !== original.ownerGeneration ||
-          now.holdGeneration !== original.holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Icon request authorization expired');
+          ((!delivering || !lease.assertDeliveryCurrent) && now.holdGeneration !== original.holdGeneration)) throwIpcError('PRECONDITION_FAILED', 'Icon request authorization expired');
     }
     check();
+    const register = (verify: () => void) => document.registerReplyCheck?.(() => {
+      try { verify(); return true; } catch { return false; }
+    });
     return {
       async 'plugin-market:cached-server-icon'(raw: unknown) {
         check();
-        const input = serverRequest(raw);
-        const storage = options.storage(original.owner);
+        const input = parseServerIconRequest(raw);
+        const source = options.storage;
+        if (!source || (input.fetch && !options.guardedFetch)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Server icons unavailable');
+        const storage = source(original.owner);
         if (storage.owner !== original.owner || storage.profile !== options.profile) throwIpcError('PRECONDITION_FAILED', 'Icon cache partition changed');
+        if (input.fetch && options.canPublish && !options.canPublish(storage))
+          throwIpcError('UNSUPPORTED_CAPABILITY', 'Private icon writer unavailable');
         const key = JSON.stringify([original.owner, original.ownerGeneration, original.holdGeneration, storage.identity]);
-        function checkStorage() {
-          check();
+        function checkStorage(delivering = false) {
+          check(delivering || options.publicationComplete?.() === true);
+          if (source?.(original.owner) !== storage) throwIpcError('PRECONDITION_FAILED', 'Icon cache retired');
           storage.assertCurrent();
         }
         const result = await requests.run({ storage, key, check: checkStorage }, () => cache.resolve(input));
-        checkStorage();
+        checkStorage(result !== null || !input.fetch);
+        register(() => checkStorage(true));
         return result;
       },
       async 'plugin-market:local-icons'(raw: unknown) {
         check();
         const input = localRequests(raw);
+        if (!localIcons) throwIpcError('UNSUPPORTED_CAPABILITY', 'Local icons unavailable');
         const pending = gate.tryRun(() => localIcons(input));
         if (!pending) throwIpcError('PRECONDITION_FAILED', 'Too many local Plugin icon requests');
         const results = await pending;
-        check();
+        check(true);
+        register(() => check(true));
         return results;
       },
     };

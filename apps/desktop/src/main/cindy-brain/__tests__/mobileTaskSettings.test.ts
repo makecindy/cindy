@@ -177,6 +177,24 @@ describe('native mobile task preferences', () => {
     expect(local.config).toEqual({ ...route, agentDeviceId: null, permissionMode: 'auto' });
   });
 
+  it('validates the local host catalog before saving plugin task models', async () => {
+    const h = setup(undefined, [{
+      key: 'engine:test', providerId: 'acp-plugin:engine:test', availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] }, models: [],
+    }]);
+    const expectedRevision = h.service.read('plugin', 'installed-1').revision;
+    const model = { ...route, agentKind: 'acp', providerId: 'acp-plugin:engine:test@selected', fastMode: false };
+    const save = (input: typeof model & { agentDeviceId?: string }) =>
+      h.service.update('plugin', 'installed-1', { expectedRevision, model: input }, () => {});
+    h.providers.mockResolvedValueOnce([]);
+    await expect(save(model)).rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
+    await expect(save({ ...model, model: 'deleted' })).rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
+    await expect(save({ ...model, agentDeviceId: 'mac-2' })).rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
+    expect(h.write).not.toHaveBeenCalled();
+    expect((await save(model)).config).toMatchObject(model);
+    expect(h.providers).toHaveBeenCalledTimes(3);
+  });
+
   it('saves validated plugin-engine (acp) routes and rejects invalid fastMode or provider prefix', async () => {
     const validate = vi.fn(async () => {});
     const h = setup(validate, [{
@@ -201,6 +219,7 @@ describe('native mobile task preferences', () => {
     const saved = await h.service.update('plugin', 'installed-1',
       { expectedRevision: before.revision, model: acp }, () => {});
     expect(saved.config).toEqual({ ...acp, permissionMode: 'plan' });
+    expect(h.providers).not.toHaveBeenCalled();
     const grouped = await h.service.update('plugin', 'installed-1',
       { expectedRevision: saved.revision, model: { ...acp, modelGroup: 'dashen' } }, () => {});
     expect(grouped.config).toEqual({ ...acp, modelGroup: 'dashen', permissionMode: 'plan' });

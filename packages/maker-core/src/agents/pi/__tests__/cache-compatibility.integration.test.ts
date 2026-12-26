@@ -520,12 +520,16 @@ export default function(pi) {
         }
         const full = piExtraDirsPrompt([], [], undefined, true) + '\n\n';
         const cleared = 'The following extra directory grants replace all earlier extra directory grants.\n\n' + full;
-        const users = received.map(payload => (payload.messages as { role: string; content: { text: string }[] }[])
-          .filter(message => message.role === 'user').map(message => message.content.map(part => part.text).join('')));
+        const users = received.map(payload => (payload.messages as { role: string; content: { type: string; text: string }[] }[])
+          .filter(message => message.role === 'user').map(message => message.content));
         expect(JSON.stringify(received[0])).toContain('No extra folder grant is needed');
         const order = ['Reply OK', cleared + 'Reply OK to the inserted steer', expect.stringContaining('- ' + grant), cleared + 'Ordinary one', 'Ordinary two'];
-        expect(users).toEqual(order.map((_, index) => order.slice(0, index + 1)));
-        expect(users[2][2]).toMatch(/<\/cindy-extra-reference-directories>\n\nReply OK to the queued message$/);
+        const turns = order.map(text => [
+          { type: 'text', text },
+          { type: 'text', text: expect.stringMatching(/^Current local time at the start of this turn: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/) },
+        ]);
+        expect(users).toEqual(turns.map((_, index) => turns.slice(0, index + 1)));
+        expect(users[2][2][0].text).toMatch(/<\/cindy-extra-reference-directories>\n\nReply OK to the queued message$/);
         return;
       }
       expect(received).toHaveLength(mode === 'supported' ? 1 : mode === 'queued' ? 3 : mode === 'mixed' ? 4 : 2);

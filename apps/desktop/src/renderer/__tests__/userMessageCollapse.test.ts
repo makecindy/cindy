@@ -40,6 +40,21 @@ describe('shouldAutoCollapseUserMessageContent (首帧估算)', () => {
     expect(shouldAutoCollapseUserMessageContent('x'.repeat(841))).toBe(true);
   });
 
+  it('allows a CRLF between each pair of full lines at the collapse threshold', () => {
+    const fullLines = Array.from(
+      { length: LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD },
+      () => 'x'.repeat(60),
+    ).join('\r\n');
+
+    expect(shouldAutoCollapseUserMessageContent(fullLines)).toBe(false);
+    expect(shouldAutoCollapseUserMessageContent(fullLines + 'x')).toBe(true);
+  });
+
+  it('counts wide characters at fractional line thresholds', () => {
+    expect(shouldAutoCollapseUserMessageContent('改'.repeat(60), 2.5)).toBe(false);
+    expect(shouldAutoCollapseUserMessageContent('改'.repeat(61), 2.5)).toBe(true);
+  });
+
   it('collapses CJK-dense prompts with few newlines (scheduler heartbeat regression)', () => {
     const lines = Array.from(
       { length: 9 },
@@ -90,6 +105,20 @@ describe('mayExceedVisualLineThreshold (镜像测量粗筛)', () => {
     expect(mayExceedVisualLineThreshold('x'.repeat(100))).toBe(false);
   });
 
+  it('counts logical lines when one line plus wrapping exactly matches the threshold', () => {
+    expect(mayExceedVisualLineThreshold('x'.repeat(18), 2.5)).toBe(false);
+    expect(mayExceedVisualLineThreshold('x'.repeat(19), 2.5)).toBe(true);
+    expect(mayExceedVisualLineThreshold('x'.repeat(16) + '\rx', 2.5)).toBe(true);
+  });
+
+  it('ignores long runs of whitespace before estimating either threshold', () => {
+    const padding = '\r\n \t'.repeat(20_000);
+    expect(shouldAutoCollapseUserMessageContent(padding)).toBe(false);
+    expect(mayExceedVisualLineThreshold(padding)).toBe(false);
+    expect(shouldAutoCollapseUserMessageContent(padding + 'ok')).toBe(false);
+    expect(mayExceedVisualLineThreshold(padding + 'ok')).toBe(false);
+  });
+
   it('keeps measuring candidates that only overflow when the bubble is narrow (review P2 regression)', () => {
     const narrowOnlyCandidate = '改'.repeat(200);
     expect(shouldAutoCollapseUserMessageContent(narrowOnlyCandidate)).toBe(false);
@@ -100,6 +129,7 @@ describe('mayExceedVisualLineThreshold (镜像测量粗筛)', () => {
     const samples = [
       'x'.repeat(841),
       '改'.repeat(450),
+      'log entry\r\n'.repeat(20_000),
       Array.from({ length: 15 }, (_, index) => `line ${index + 1}`).join('\n'),
       Array.from({ length: 9 }, () => '按规则处理并回复'.repeat(16)).join('\n'),
     ];

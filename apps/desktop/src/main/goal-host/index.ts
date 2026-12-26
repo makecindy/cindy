@@ -7,6 +7,7 @@ import { accountUsageLimitFromExhaustedResets } from '../../shared/accountUsageL
 import { isOpenCodeGoProvider, opencodeGoUsageEndpoint } from '../../shared/opencodeGoUsage.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { readOpenCodeGoAccountUsage } from '../maker-host/provider-account-usage.js';
+import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
 import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
@@ -123,6 +124,10 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       const row = await getSessionRowSnapshot(sessionId);
       const { providerId, modelId } = resolveSessionRuntimeRoute(sessionId, agentKind, row);
       const provider = providerId && getActiveCatalog().providers.find(p => p.id === providerId);
+      if (turnError !== undefined && providerId && provider && row && !sessionUsesOtherMachineAccount(row)) {
+        const plan = await readZhipuLimitAfterError(sessionId, agentKind, providerId, modelId);
+        if (plan?.limited) return plan;
+      }
       if (provider && isOpenCodeGoProvider(provider, agentKind)) {
         if (turnError === undefined || !row || sessionUsesOtherMachineAccount(row)) return null;
         const route = providerRoutingForModel(provider, agentKind, modelId ?? undefined);

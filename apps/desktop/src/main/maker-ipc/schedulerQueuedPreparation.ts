@@ -14,12 +14,13 @@ export async function runSchedulerQueuedPreparation(
   clientId: string | undefined,
   preparations: Map<string, SchedulerQueuedPreparation>,
   onFailure: () => void,
-): Promise<void> {
+): Promise<boolean> {
   const preparation = clientId ? preparations.get(clientId) : undefined;
-  if (!preparation) return;
+  if (!preparation) return false;
   preparations.delete(clientId!);
   try {
     await preparation.onPreparing();
+    return true;
   } catch (error) {
     onFailure();
     try { preparation.onPreparationFailed?.(error); } catch { }

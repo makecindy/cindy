@@ -3,12 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
-import { isAgentIslandSoundId, type AgentIslandSoundChoice } from '../../shared/agentIsland.js';
+import {
+  DEFAULT_AGENT_ISLAND_SOUND_VOLUME,
+  isAgentIslandSoundId,
+  normalizeAgentIslandSoundVolume,
+  type AgentIslandSoundChoice,
+} from '../../shared/agentIsland.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('agent-island:sound');
-
-const VOLUME = '0.58';
 
 function builtinSoundPath(id: string): string {
   const base = app.isPackaged
@@ -17,13 +20,18 @@ function builtinSoundPath(id: string): string {
   return path.join(base, 'sounds', `${id}.mp3`);
 }
 
-export function playAgentIslandSoundWithAfplay(sound: AgentIslandSoundChoice): void {
+export function playAgentIslandSoundWithAfplay(
+  sound: AgentIslandSoundChoice,
+  volume: number = DEFAULT_AGENT_ISLAND_SOUND_VOLUME,
+): void {
   const file = sound.type === 'builtin'
     ? (isAgentIslandSoundId(sound.id) ? builtinSoundPath(sound.id) : null)
     : sound.path;
   if (!file || !fs.existsSync(file)) return;
+  const normalizedVolume = normalizeAgentIslandSoundVolume(volume);
+  if (normalizedVolume <= 0) return;
   try {
-    const child = spawn('/usr/bin/afplay', ['-v', VOLUME, file], { stdio: 'ignore' });
+    const child = spawn('/usr/bin/afplay', ['-v', String(normalizedVolume), file], { stdio: 'ignore' });
     child.on('error', (error) => log.warn('afplay failed', error));
     child.unref();
   } catch (error) {

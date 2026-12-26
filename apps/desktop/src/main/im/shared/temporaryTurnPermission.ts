@@ -1,62 +1,87 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { Session } from '@cindy/maker-core';
+import { TurnPermissionPolicyUnsupportedError, type Session } from '@cindy/maker-core';
 
-interface DingTalkPermissionAttempt {
+interface ImPermissionAttempt {
   session: Session;
   active: boolean;
-  autoGeneration?: number;
+  temporary?: {
+    previous: string;
+    mode: string;
+    generation: number;
+    isCurrent?: () => boolean;
+  };
 }
 
-const dingTalkPermissionAttempt = new AsyncLocalStorage<DingTalkPermissionAttempt>();
+const imPermissionAttempt = new AsyncLocalStorage<ImPermissionAttempt>();
 
-export async function withDingTalkPermissionAttempt<T>(session: Session, send: () => Promise<T>): Promise<T> {
-  const attempt: DingTalkPermissionAttempt = { session, active: true };
+export async function withImPermissionAttempt<T>(session: Session, send: () => Promise<T>): Promise<T> {
+  const attempt: ImPermissionAttempt = { session, active: true };
   try {
-    return await dingTalkPermissionAttempt.run(attempt, send);
+    return await imPermissionAttempt.run(attempt, send);
   } finally {
     attempt.active = false;
   }
 }
 
-function currentDingTalkAttempt(session: Session): DingTalkPermissionAttempt | undefined {
-  const attempt = dingTalkPermissionAttempt.getStore();
+function currentImPermissionAttempt(session: Session): ImPermissionAttempt | undefined {
+  const attempt = imPermissionAttempt.getStore();
   return attempt?.active && attempt.session === session ? attempt : undefined;
 }
 
-export function dingTalkTemporaryAutoGeneration(session: Session): number | undefined {
-  return currentDingTalkAttempt(session)?.autoGeneration;
+export function temporaryImPermissionForDispatch(session: Session) {
+  return currentImPermissionAttempt(session)?.temporary;
 }
 
 export async function beginTemporaryImPermission(
   session: Session,
   setCleanup: (cleanup: () => void) => void,
   warn: (error: unknown) => void,
+  limit?: { mode?: 'ask' | 'auto'; enforceTurnPolicy: boolean; isCurrent(): boolean },
 ): Promise<void> {
   const previous = session.stablePermissionModeState;
-  if (previous?.mode !== 'bypassPermissions' ||
-      !session.capabilities.setPermissionModeMidSession?.supported ||
-      !session.capabilities.permissionModes?.some(mode => mode.id === 'auto') ||
-      !session.capabilities.turnPermissionPolicy?.supported?.supported ||
-      session.capabilities.turnPermissionPolicy.unsupportedPermissionModes?.includes('auto')) return;
+  const mode = limit ? limit.mode : 'auto';
+  if (limit && !limit.isCurrent()) throw new Error('IM group permissions changed before dispatch');
+  if (previous?.mode && (!mode || previous.mode === mode || previous.mode === 'ask' ||
+      (mode === 'auto' && previous.mode !== 'bypassPermissions'))) {
+    const attempt = limit && currentImPermissionAttempt(session);
+    if (attempt) attempt.temporary = {
+      previous: previous.mode, mode: previous.mode, generation: previous.generation, isCurrent: limit.isCurrent,
+    };
+    return;
+  }
+  if (!mode || (!limit && previous?.mode !== 'bypassPermissions')) return;
+  const unsupported = () => new TurnPermissionPolicyUnsupportedError(session.agentKind, mode);
+  if (!previous?.mode || !session.capabilities.setPermissionModeMidSession?.supported ||
+      !session.capabilities.permissionModes?.some(candidate => candidate.id === mode) ||
+      ((limit?.enforceTurnPolicy ?? true) &&
+        (!session.capabilities.turnPermissionPolicy?.supported?.supported ||
+          session.capabilities.turnPermissionPolicy.unsupportedPermissionModes?.includes(mode)))) {
+    if (limit) throw unsupported();
+    return;
+  }
 
   const originalMode = previous.mode;
   const release = session.acquireTurnLease();
-  const switching = session.setPermissionModeIfUnchanged(previous, 'auto');
+  const switching = session.setPermissionModeIfUnchanged(previous, mode);
   let released = false;
   const cleanup = () => {
     if (released) return;
     released = true;
     void switching.then(async changed => {
       if (changed) await session.setPermissionModeIfUnchanged(
-        { mode: 'auto', generation: previous.generation + 1 }, originalMode,
+        { mode, generation: previous.generation + 1 }, originalMode,
       );
     }).catch(warn).finally(release);
   };
   setCleanup(cleanup);
   try {
     if (await switching) {
-      const attempt = currentDingTalkAttempt(session);
-      if (attempt) attempt.autoGeneration = previous.generation + 1;
+      const attempt = currentImPermissionAttempt(session);
+      if (attempt) attempt.temporary = {
+        previous: originalMode, mode, generation: previous.generation + 1, isCurrent: limit?.isCurrent,
+      };
+    } else if (limit) {
+      throw new Error('IM group permissions changed before dispatch');
     }
   }
   catch (error) { cleanup(); throw error; }

@@ -11,7 +11,7 @@ export async function createRemoteBuddy(deviceId: string, locale: string, input:
   const { resource, panels } = await readRemoteBotSettings(deviceId, 'create', locale);
   const editor = panels.find(panel => panel.id === 'create');
   const action = editor?.action;
-  if (!action || action.disabled) throw new Error('Buddy creation unavailable');
+  if (!action || action.disabled) throw createIpcError('UNSUPPORTED_CAPABILITY', 'Buddy creation unavailable');
   if (!retryPending && editor?.creationModelAvailable === false)
     throw createIpcError('BOT_CREATION_MODEL_UNAVAILABLE', 'Model route unavailable');
   beforeSubmit();

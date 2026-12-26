@@ -27,6 +27,23 @@ let environmentQueue = Promise.resolve();
 
 const MIN_TURN_STALL_MS = 1_000;
 const HEADLESS_CLEANUP_RESERVE_MS = 10_000;
+const CLOSE_DEADLINE_MS = 5_000;
+
+export async function closeSessionWithDeadline(session: { close(): Promise<void> }): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      session.close(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, CLOSE_DEADLINE_MS);
+      }),
+    ]);
+  } catch {
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function deriveTurnStallMs(timeoutMs: number): number {
   const beforeDeadline = Math.max(MIN_TURN_STALL_MS, timeoutMs - HEADLESS_CLEANUP_RESERVE_MS);
@@ -587,8 +604,7 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   } finally {
     if (timer) clearTimeout(timer);
   }
-  const CLOSE_DEADLINE_MS = 5_000;
-  try { await Promise.race([session?.close(), new Promise((_, reject) => setTimeout(() => reject(new Error('CLOSE_TIMEOUT')), CLOSE_DEADLINE_MS))]); } catch { }
+  if (session) await closeSessionWithDeadline(session);
   const usage = session?.getUsageSnapshot() ?? { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   const providerUsage = extractProviderUsage(events, profile.agentBackend);
   if (providerUsage.normalizedUsage.costUsd === 0 && usage.costUsd > 0) providerUsage.normalizedUsage.costUsd = usage.costUsd;

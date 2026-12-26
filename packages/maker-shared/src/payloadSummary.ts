@@ -444,6 +444,24 @@ export function parseToolResultPayload(text: string): Record<string, unknown> | 
   return outer ? projectToolResultPresentation(outer) : null;
 }
 
+export function questionToolImageRefs(content: unknown): string[] {
+  const raw = typeof content === 'string' ? content : JSON.stringify(content ?? '');
+  const payload = parseToolResultPayload(raw);
+  if (!payload || payload._xdt_render_image === false) return [];
+  const refs: string[] = [];
+  if (Array.isArray(payload.xdt_media_produced)) {
+    for (const url of payload.xdt_media_produced) {
+      if (typeof url === 'string' && url.trim()) refs.push(url.trim());
+    }
+  }
+  if (Array.isArray(payload.cindy_process_media)) {
+    for (const entry of payload.cindy_process_media) {
+      if (entry?.kind === 'image' && typeof entry.url === 'string' && entry.url.trim()) refs.push(entry.url.trim());
+    }
+  }
+  return refs;
+}
+
 export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' | null {
   if (typeof url !== 'string') return null;
   if (url.startsWith('xdt-image://')) return 'image';
@@ -476,7 +494,48 @@ export function extractPayloadTurnEndCardIds(text: string): string[] {
     && parsed.xdt_card_id.length > 0 && parsed.xdt_card_id.length <= 128 ? [parsed.xdt_card_id] : [];
 }
 
-export interface PayloadToolFile { url: string; title: string }
+export interface PayloadToolFile {
+  url: string;
+  title: string;
+  name?: string;
+  size?: number;
+  delivery?: 'explicit' | 'saved' | 'document';
+}
+
+export function toolFileUrl(path: string): string {
+  return 'xdt-file://open?path=' + encodeURIComponent(path).replace(/[()!'*]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+}
+
+export function isDeliveryTool(name: string): boolean {
+  return /^(?:(?:mcp[:.]|mcp__)?cindy(?:__|:|\.))?deliver_files$/.test(name);
+}
+
+export function extractTurnFiles(toolName: string, text: string): (PayloadToolFile & { path: string; name: string })[] {
+  const explicit = isDeliveryTool(toolName);
+  const document = /^(?:(?:mcp[:.]|mcp__)?cindy_docs(?:__|:|\.))?(?:make_docx|make_xlsx|make_pptx|render_pdf)$/.test(toolName);
+  if (!text || (!explicit && !document && !text.includes('xdt_saved_files'))) return [];
+  if (!explicit && !document && !/^(?:(?:mcp[:.]|mcp__)?cindy(?:__|:|\.))?ghost_call$/.test(toolName)) return [];
+  const result = parseToolResultPayload(text);
+  if (!result || result.ok !== true || result.isError === true || result.success === false) return [];
+  const records = document && typeof result.path === 'string'
+    ? [{ url: toolFileUrl(result.path), size: result.bytes }]
+    : result[explicit ? 'xdt_delivered_files' : 'xdt_saved_files'];
+  if (!Array.isArray(records)) return [];
+  return records.slice(0, 20).flatMap((item) => {
+    const file = readPayloadRecord(item);
+    if (!file || typeof file.url !== 'string' || !file.url.startsWith('xdt-file://')) return [];
+    const path = absoluteToolFilePath(file.url);
+    if (!path || /^(?:[\\/]{2}|[\\/]\?\?[\\/])|[\0\r\n]/.test(path)) return [];
+    const name = path.split(/[\\/]/).pop();
+    if (!name || name === '.' || name === '..') return [];
+    return [{
+      path, name, url: file.url,
+      title: typeof file.title === 'string' && file.title.trim() ? file.title.trim() : name,
+      size: typeof file.size === 'number' && Number.isSafeInteger(file.size) && file.size > 0 ? file.size : undefined,
+      delivery: explicit ? 'explicit' as const : document ? 'document' as const : 'saved' as const,
+    }];
+  });
+}
 
 const TOOL_FILE_URL_RE = /xdt-file:\/\/[^\s"<>\\)]+/g;
 

@@ -41,12 +41,59 @@ export type GhostComposerEntry = z.infer<typeof ghostComposerEntrySchema>;
 
 export type GhostCommandSource = Pick<GhostComposerEntry, 'manifest' | 'enabled' | 'iconDataUrl' | 'namespace' | 'instanceKey'>;
 
+export interface GhostComposerOrderHints {
+  recentIds?: readonly string[];
+  updatedAtById?: Readonly<Record<string, number>> | ReadonlyMap<string, number>;
+}
+
+function readTimestampHint(
+  updatedAtById: GhostComposerOrderHints['updatedAtById'],
+  id: string,
+): number {
+  if (!updatedAtById) return 0;
+  const raw = updatedAtById instanceof Map
+    ? updatedAtById.get(id)
+    : (updatedAtById as Readonly<Record<string, number>>)[id];
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+export function sortGhostComposerEntries<
+  T extends Pick<GhostComposerEntry, 'manifest' | 'namespace' | 'instanceKey'>,
+>(
+  entries: readonly T[],
+  order?: GhostComposerOrderHints,
+): T[] {
+  if (!order) return entries.slice();
+  const recentIndex = new Map((order.recentIds ?? []).map((id, index) => [id, index]));
+  return entries
+    .map((entry, index) => ({
+      entry,
+      index,
+      id: installedGhostStoragePart(entry),
+    }))
+    .sort((a, b) => {
+      const aRecent = recentIndex.get(a.id);
+      const bRecent = recentIndex.get(b.id);
+      if (aRecent !== undefined || bRecent !== undefined) {
+        if (aRecent === undefined) return 1;
+        if (bRecent === undefined) return -1;
+        if (aRecent !== bRecent) return aRecent - bRecent;
+      }
+      const aUpdated = readTimestampHint(order.updatedAtById, a.id);
+      const bUpdated = readTimestampHint(order.updatedAtById, b.id);
+      if (aUpdated !== bUpdated) return bUpdated - aUpdated;
+      return a.index - b.index;
+    })
+    .map(({ entry }) => entry);
+}
+
 export function projectGhostComposerEntries(
   ghosts: readonly InstalledGhost[],
   disabledIds: readonly string[] = [],
+  order?: GhostComposerOrderHints,
 ): GhostComposerEntry[] {
   const disabled = new Set(disabledIds);
-  return ghosts
+  const projected = ghosts
     .filter(
       (ghost) =>
         !ghost.retirement &&
@@ -78,4 +125,5 @@ export function projectGhostComposerEntries(
         ...(iconDataUrl ? { iconDataUrl } : {}),
       };
     });
+  return order ? sortGhostComposerEntries(projected, order) : projected;
 }

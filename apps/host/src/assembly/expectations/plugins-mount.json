@@ -1,0 +1,12 @@
+{
+  "replyChannels": [
+    "ghosts:legacy-recovery-status",
+    "ghosts:restore-builtin",
+    "ghosts:retry-legacy-recovery",
+    "ghosts:uninstall",
+    "plugin-market:add-source",
+    "plugin-market:refresh-source",
+    "plugin-market:remove-source",
+    "plugin-market:uninstall"
+  ]
+}

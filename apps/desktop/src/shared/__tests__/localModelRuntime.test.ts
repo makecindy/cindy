@@ -117,6 +117,21 @@ describe('localModelRuntime', () => {
     expect(classifyOllamaPullError(message)).toBe(expected);
   });
 
+  it.each([
+    ['write blobs/sha256-abc-partial: There is not enough space on the disk.', 'disk-full'],
+    ['write blobs/sha256-abc-partial: The disk is full.', 'disk-full'],
+    ['write blobs/sha256-abc-partial: disk quota exceeded', 'disk-full'],
+    ['open blobs/sha256-abc-partial: Access is denied.', 'permission-denied'],
+    ['rename blobs/sha256-abc-partial: The process cannot access the file because it is being used by another process.', 'permission-denied'],
+    ['read ECONNRESET', 'refused'],
+    ['ollama pull interrupted', 'refused'],
+    ['Get https://registry.example/v2/blobs: read: connection reset by peer', 'generic'],
+    ['Get "https://registry.example/v2/blobs": dial tcp: connect: connection refused', 'generic'],
+    ['read tcp 10.0.0.5:443: read: connection reset by peer', 'generic'],
+  ] as const)('classifies storage and connection failure %s as %s', (message, expected) => {
+    expect(classifyOllamaPullError(new Error(message))).toBe(expected);
+  });
+
   it('picks mlx then mxfp8 by unified memory', () => {
     expect(
       recommendForHost({ platform: 'darwin', arch: 'arm64', totalmemBytes: 36 * 1024 ** 3 }).primary

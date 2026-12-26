@@ -90,8 +90,17 @@ describe('group runtime failure diagnostics', () => {
     [{ reason: 'pi-prompt-timeout', message: '[REDACTED]' }, 'RUNTIME_TIMEOUT'],
     [{ sdkError: 'pi rpc timeout after 60000ms: prompt' }, 'RUNTIME_TIMEOUT'],
     [{ code: 'unknown', message: 'private prompt' }, 'RUNTIME_ERROR'],
+    [{ reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' }, 'RUNTIME_ERROR'],
+    [{ reason: 'provider_auth_or_access', message: 'The current model source is unavailable' }, 'AUTH_REQUIRED'],
+    [{ reason: 'provider_auth_or_access', message: 'Invalid access token' }, 'AUTH_REQUIRED'],
   ])('classifies structured terminal diagnostics %j', (error, code) => {
     expect(botGroupRuntimeFailureCode(error)).toBe(code);
+  });
+
+  it('uses the generic runtime failure for the fixed ACP source-unavailable notice', () => {
+    const notice = Object.assign(new Error('The current model source is unavailable.'), { reason: 'provider_auth_or_access' });
+    expect(botGroupRuntimeFailureCode(notice)).toBe('RUNTIME_ERROR');
+    expect(botGroupRuntimeFailureCode({ code: 'provider_auth_or_access', message: 'The current model source is unavailable.' })).toBe('AUTH_REQUIRED');
   });
 
   it('accepts only exact public codes from stored failure details', () => {
@@ -115,6 +124,19 @@ describe('group runtime failure diagnostics', () => {
     }));
     expect(await settleUndispatchedBotGroupTurn(service, 'lane', 'stopped-input', 'cancelled', 'private details')).toBe(false);
     expect(service.settleLaneTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('recognizes the workdir marker after the send failure flattened the error', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(
+      service, 'lane', 'cold-input', 'failed',
+      'LAZY_CREATE_FAILED: [BOT_GROUP_WORKDIR_UNAVAILABLE] 分工的工作目录不可用',
+    );
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ workdirUnavailable: true }),
+    );
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: rehydrate failed');
+    expect(service.settleLaneTurn).toHaveBeenLastCalledWith(expect.objectContaining({ workdirUnavailable: false }));
   });
 
   it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {

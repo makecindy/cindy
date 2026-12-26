@@ -141,6 +141,28 @@ describe('markSharedGuestSteer', () => {
     expect(mock.listenerCount()).toBe(0);
   });
 
+  it('withdraws only the failed steer, even if it was first and cleanup repeats', () => {
+    const mock = createSession('overlapping-steers');
+    const first = markSharedGuestSteer(mock.session);
+    const second = markSharedGuestSteer(mock.session);
+    first();
+    first();
+    expect(isSharedGuestTurnActive(mock.session.id)).toBe(true);
+    expect(mock.listenerCount()).toBe(2);
+    second();
+    expect(isSharedGuestTurnActive(mock.session.id)).toBe(false);
+    expect(mock.listenerCount()).toBe(0);
+  });
+
+  it.each(['finishTurn', 'close'] as const)('cleans up all outstanding marks on %s', (end) => {
+    const mock = createSession('end-steers-' + end);
+    markSharedGuestSteer(mock.session);
+    markSharedGuestSteer(mock.session);
+    mock[end]();
+    expect(isSharedGuestTurnActive(mock.session.id)).toBe(false);
+    expect(mock.listenerCount()).toBe(0);
+  });
+
   it('withdraws the mark when the steer is not delivered', () => {
     const mock = createSession('owner-turn-steer-failed');
 

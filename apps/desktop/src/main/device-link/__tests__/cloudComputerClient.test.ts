@@ -22,6 +22,31 @@ function createMockFetch(impl: (path: string, options: ApiFetchOptions) => Promi
 }
 
 describe('createCloudComputerClient', () => {
+  it('locates a unique restored device privately in fresh owner receipts', async () => {
+    const digest = '0edf7b53d8b2e069a181abc44ac9e66e168eb932488e99b0b131751894db260d';
+    const machine = { id: OP_UUID, computerId: COMPUTER_UUID, monthlyPrice: 1, status: 'linked',
+      deviceId: 'replacement', modelSourceHashes: [digest] };
+    const { spy, fetchApi } = createMockFetch(async () => ({ machines: [machine] }));
+    const client = createCloudComputerClient({ fetchApi });
+    expect(await client.restoredModel('retired')).toEqual({ deviceId: 'replacement' });
+    expect(spy).toHaveBeenCalledWith('/api/model-access/personal/cloud-computer/requests',
+      expect.objectContaining({ cache: 'no-store' }));
+    expect(JSON.stringify(spy.mock.calls)).not.toContain(digest);
+    expect(JSON.stringify(spy.mock.calls)).not.toContain('retired');
+    const ordinary = await client.list();
+    expect(await client.restoredModel('share:other')).toEqual({ deviceId: null });
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(ordinary.machines[0]).not.toHaveProperty('modelSourceHashes');
+    for (const machines of [
+      [machine, machine], [{ ...machine, status: 'retired' }], [{ ...machine, deviceId: 'share:abc' }],
+      [{ ...machine, modelSourceHashes: [digest, 1] }], [{ ...machine, modelSourceHashes: undefined }],
+      [{ ...machine, computerId: undefined }], [{ ...machine, modelSourceHashes: ['b'.repeat(64)] }],
+    ]) {
+      spy.mockResolvedValueOnce({ machines });
+      expect(await client.restoredModel('retired')).toEqual({ deviceId: null });
+    }
+  });
+
   it('parses active cloud computers and filters deleted/cancelled entries', async () => {
     const { fetchApi } = createMockFetch(async () => ({
       maxComputers: 3,
@@ -177,6 +202,8 @@ describe('cloud Host update', () => {
         operation: { id: OP_UUID, status: 'exploded' },
       }),
     ).toEqual({ supported: true, available: false, reason: null, latest: null, operation: null });
+    expect(parseCloudHostUpdateStatusResponse({ available: false, reason: 'host_outdated', latest: null, operation: null }))
+      .toEqual({ supported: true, available: false, reason: 'host_outdated', latest: null, operation: null });
     expect(parseCloudHostUpdateStatusResponse({ reason: 'not_running' })).toBeNull();
     expect(parseCloudHostUpdateStatusResponse(null)).toBeNull();
 

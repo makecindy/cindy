@@ -1,5 +1,6 @@
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string;
 declare const MAIN_WINDOW_VITE_NAME: string;
+declare const __CINDY_MANAGED_RELEASE__: import('./src/main/releaseHandoverCore.js').ReleasePin | null;
 
 declare module 'electron-squirrel-startup' {
   const started: boolean;

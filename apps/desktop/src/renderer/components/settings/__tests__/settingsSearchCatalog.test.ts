@@ -43,6 +43,47 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('only indexes the official WeCom card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialWecomVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialWecomVisible,
+        });
+        const results = searchSettings(documents, '企业微信组织');
+        if (mode === 'cloud' && officialWecomVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-wecom']);
+        } else {
+          expect(results).toEqual([]);
+        }
+        expect(searchSettings(documents, '企业微信').map(({ entry }) => entry.id)).toContain('imBot.wecom');
+      }
+    }
+  });
+  it('only indexes the official DingTalk card for a cloud account with a visible card', () => {
+    for (const mode of ['cloud', 'local', 'signed-out'] as const) {
+      for (const officialDingtalkVisible of [undefined, false, true]) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, ['im-bot'], {
+          ...searchContext, mode, officialDingtalkVisible,
+        });
+        const results = searchSettings(documents, '钉钉组织');
+        if (mode === 'cloud' && officialDingtalkVisible) {
+          expect(results.map(({ entry }) => entry.targetId)).toEqual(['cindy-im-dingtalk']);
+        } else {
+          expect(results).toEqual([]);
+        }
+      }
+    }
+  });
+  it.each(['linux', 'darwin'])('indexes the privacy screen description shown on %s', (platform) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, ['general'], { ...searchContext, platform });
+    const found = (key: string, lng: string) =>
+      searchSettings(documents, searchI18n.t(key, { lng }))
+        .some(({ entry }) => entry.id === 'settings.windowBehavior.awayGuard.label');
+    for (const lng of ['zh-CN', 'en']) {
+      expect(found('settings.windowBehavior.awayGuard.hint', lng)).toBe(platform === 'darwin');
+      expect(found('settings.windowBehavior.awayGuard.hintLinux', lng)).toBe(platform === 'linux');
+    }
+  });
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -57,6 +98,24 @@ describe('settings discoverability regressions', () => {
       const query = searchI18n.t('settings.providers.custom.keySync.title', { lng });
       expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers.connectionKeys')?.entry)
         .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+    }
+  });
+  it('advertises the task editor only on local macOS', () => {
+    const idsFor = (platform: string, hostClientMode?: boolean) => new Set(
+      buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform, hostClientMode })
+        .map(({ entry }) => entry.id),
+    );
+
+    expect(idsFor('darwin').has('general.taskEditor')).toBe(true);
+    expect(idsFor('darwin', true).has('general.taskEditor')).toBe(false);
+    expect(idsFor('win32').has('general.taskEditor')).toBe(false);
+  });
+  it('finds Add Provider from the localized first-use Pi notice before opening the dialog', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.providers.connection.piOnlyHint', { lng }).split(/[。.]/)[0]!;
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'settings.providers.addProvider')?.entry)
+        .toMatchObject({ tab: 'providers', targetId: 'settings-search-settings-providers-addProvider' });
     }
   });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
@@ -427,6 +486,117 @@ describe('settings discoverability regressions', () => {
     const result = searchSettings(documents, shortcut).find(({ entry }) => entry.id === 'settings.composer.sendShortcut.label');
     expect(result?.title).toBe(searchI18n.t('settings.composer.sendShortcut.label', { shortcut }));
   });
+
+  it('indexes Wayland portal vs unavailable copy accurately for voice and screenshot shortcuts', () => {
+    const portalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true },
+    });
+    const noPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: false },
+    });
+    const hyprlandPortalDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: { isWayland: true, portalAvailable: true, isHyprland: true },
+    });
+    const appIdRequiredDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'app-id-required',
+      },
+    });
+    const helperDependencyMissingDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      linuxX11: false,
+      voiceGlobalShortcutSupported: false,
+      waylandGlobalShortcuts: {
+        isWayland: true,
+        portalAvailable: false,
+        unavailableReason: 'helper-dependency-missing',
+      },
+    });
+
+    for (const lng of ['zh-CN', 'en']) {
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHyprlandAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          hyprlandPortalDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAvailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.linuxUnsupported', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(noPortalDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalAppIdRequired', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(appIdRequiredDocs, searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(
+          helperDependencyMissingDocs,
+          searchI18n.t('settings.voiceInput.shortcut.waylandPortalUnavailable', { lng }),
+        ).map(({ entry }) => entry.id),
+      ).not.toContain('settings.voiceInput.shortcut.label');
+      expect(
+        searchSettings(portalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('shortcuts.region-screenshot');
+      expect(
+        searchSettings(noPortalDocs, searchI18n.t('settings.shortcuts.waylandScreenshotUnavailable', { lng }))
+          .map(({ entry }) => entry.id),
+      ).toContain('shortcuts.region-screenshot');
+      const screenshotDesc = searchI18n
+        .t('settings.shortcuts.items.region-screenshot.description', { lng })
+        .replace(/\{\{[^}]+\}\}/g, '');
+      expect(
+        searchSettings(portalDocs, screenshotDesc).map(({ entry }) => entry.id),
+      ).not.toContain('shortcuts.region-screenshot');
+    }
+  });
 });
 
 describe('settings search catalog', () => {
@@ -537,6 +707,20 @@ describe('settings search catalog', () => {
     expect(searchSettings(documents, 'remote host')[0]?.entry.id).toBe('remoteControl.ssh');
   });
 
+  it('indexes the SSH host restriction only in client mode', () => {
+    const client = buildSettingsSearchDocuments(searchI18n.t, ['remote-control'], {
+      ...searchContext, hostClientMode: true,
+    });
+    const standalone = buildSettingsSearchDocuments(searchI18n.t, ['remote-control'], {
+      ...searchContext, hostClientMode: false,
+    });
+    for (const lng of ['zh-CN', 'en']) {
+      const hint = searchI18n.t('settings.remote.clientModeHint', { lng });
+      expect(searchSettings(client, hint)[0]?.entry.id).toBe('remoteControl.ssh');
+      expect(searchSettings(standalone, hint)).toEqual([]);
+    }
+  });
+
   it('finds the Windows tray hover card switch by the wording users search for', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of ['托盘弹窗', '悬停弹窗', '托盘自动弹出']) {
@@ -600,6 +784,8 @@ describe('settings search catalog', () => {
         mode: 'cloud',
         membershipKind: 'personal',
         canAccessCloudInstances: true,
+        officialWecomVisible: true,
+        officialDingtalkVisible: true,
       });
       for (const query of ['领取', 'claim']) {
         expect(searchSettings(documents, query).some(
@@ -646,24 +832,34 @@ describe('settings search catalog', () => {
     expect(ids()).not.toContain('imBot.cindy');
   });
 
-  it('hides app behavior entries in a managed cloud instance', () => {
+  it.each(['linux', 'win32', 'darwin'])('hides app behavior and away sections on managed %s instances', (platform) => {
     const ids = (managedCloudInstance?: boolean) =>
       buildSettingsSearchDocuments(t, TAB_IDS, {
-        platform: 'linux',
-        region: 'cn',
-        mode: 'cloud',
-        membershipKind: 'personal',
+        ...searchContext,
+        platform,
+        osRelease: '24.0.0',
+        linuxTrayCardAvailable: true,
         managedCloudInstance,
-      }).map(({ entry }) => entry.id);
-    for (const id of [
+      })
+        .filter(({ entry }) => ['settings-window-behavior', 'settings-away-from-computer'].includes(entry.fallbackTargetId ?? entry.targetId))
+        .map(({ entry }) => entry.id);
+    const desktop = ids(false);
+    expect(ids()).toEqual(desktop);
+    expect(desktop).toEqual(expect.arrayContaining([
+      'general.windowBehavior',
+      'general.awayFromComputer',
       'settings.devices.keepAwake',
-      'settings.windowBehavior.closeBehavior.label',
+      'settings.windowBehavior.loginItem.label',
       'settings.windowBehavior.swallowActivationClickLabel',
-    ]) {
-      expect(ids()).toContain(id);
-      expect(ids(false)).toContain(id);
-      expect(ids(true)).not.toContain(id);
-    }
+      ...(platform === 'darwin'
+        ? ['settings.windowBehavior.menubar.label', 'settings.windowBehavior.awayGuard.shortcut.label']
+        : ['settings.windowBehavior.closeBehavior.label']),
+      ...(platform === 'win32'
+        ? ['settings.windowBehavior.trayCard.label']
+        : ['settings.awayFromComputer.mode.system', 'settings.windowBehavior.awayGuard.label', 'settings.windowBehavior.awayGuard.delay.label']),
+      ...(platform === 'linux' ? ['settings.windowBehavior.linuxTrayCard.label'] : []),
+    ]));
+    expect(ids(true)).toEqual([]);
   });
 
   it('indexes linuxTrayCardLabel only when linuxTrayCardAvailable is true on Linux', () => {

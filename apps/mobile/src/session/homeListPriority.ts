@@ -2,6 +2,11 @@ import {
   LIVE_TASK_PRIORITY,
   liveTaskPriorityRank,
 } from '@cindy/maker-shared/live-task-priority';
+import {
+  inboxAttentionSignals,
+  type OfflineInboxSignalIndex,
+  type OfflineInboxSignals,
+} from './offlineInboxSignals';
 import type { RemoteSessionListItem } from './sessionList';
 
 export type HomeListSortBy = 'recency' | 'priority' | 'created';
@@ -13,6 +18,7 @@ export interface HomeListPriorityContext {
   waitingSessionIds: ReadonlySet<string>;
   heldPriorityRanks?: ReadonlyMap<string, number>;
   recentlyViewedAtMs?: ReadonlyMap<string, number>;
+  offlineSignals?: OfflineInboxSignalIndex;
 }
 
 export interface ViewedPriorityHoldState {
@@ -119,39 +125,46 @@ export function activityMsFromIso(value: string | undefined): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function homePrioritySignals(item: RemoteSessionListItem): { waiting: boolean; unread: boolean } {
-  const liveAttention = item.liveActivity?.attention === true;
-  const livePhase = item.liveActivity?.phase;
-  const isError = liveAttention && livePhase === 'error';
-  const isAwaiting = item.pendingInteractionCount > 0
-    || (liveAttention && livePhase === 'needs-interaction');
-  const isUnread = (item.scheduleInfo?.unreadCount ?? 0) > 0
-    || (liveAttention && livePhase === 'completed');
-  return { waiting: isError || isAwaiting, unread: isUnread };
+function homePrioritySignals(
+  item: RemoteSessionListItem,
+  offline: OfflineInboxSignals | undefined,
+): { waiting: boolean; unread: boolean } {
+  const live = inboxAttentionSignals(item.liveActivity, item.pendingInteractionCount);
+  return {
+    waiting: live.waiting || offline?.waiting === true,
+    unread: live.unread || offline?.unread === true || (item.scheduleInfo?.unreadCount ?? 0) > 0,
+  };
 }
 
 export function collectHomePriorityContext(
   items: readonly RemoteSessionListItem[],
   runningSessionIds: ReadonlySet<string>,
   hold: ViewedPriorityHoldState,
+  offlineSignals?: OfflineInboxSignalIndex,
 ): HomeListPriorityContext {
   const unreadSessionIds = new Set<string>();
   const waitingSessionIds = new Set<string>();
+  const offlineRunningIds = new Set<string>();
+  const collect = (item: RemoteSessionListItem, rowSessionId: string) => {
+    const offline = offlineSignals?.get(item.session.id);
+    const signals = homePrioritySignals(item, offline);
+    if (signals.waiting) waitingSessionIds.add(rowSessionId);
+    if (signals.unread) unreadSessionIds.add(rowSessionId);
+    if (offline?.running || item.scheduleInfo?.runningBeforeOffline) offlineRunningIds.add(item.session.id);
+  };
   for (const item of items) {
     for (const member of item.automationGroup?.items ?? []) {
-      if (member === item) continue;
-      const signals = homePrioritySignals(member);
-      if (signals.waiting) waitingSessionIds.add(item.session.id);
-      if (signals.unread) unreadSessionIds.add(item.session.id);
+      if (member !== item) collect(member, item.session.id);
     }
-    const signals = homePrioritySignals(item);
-    if (signals.waiting) waitingSessionIds.add(item.session.id);
-    if (signals.unread) unreadSessionIds.add(item.session.id);
+    collect(item, item.session.id);
   }
   return {
     heldPriorityRanks: hold.heldPriorityRanks,
     recentlyViewedAtMs: hold.recentlyViewedAtMs,
-    runningSessionIds,
+    offlineSignals,
+    runningSessionIds: offlineRunningIds.size > 0
+      ? new Set([...runningSessionIds, ...offlineRunningIds])
+      : runningSessionIds,
     unreadSessionIds,
     waitingSessionIds,
   };
@@ -161,11 +174,13 @@ export function collectInboxHomePriorityContext(
   items: readonly RemoteSessionListItem[],
   runningSessionIds: ReadonlySet<string>,
   hold: ViewedPriorityHoldState,
+  offlineSignals?: OfflineInboxSignalIndex,
 ): HomeListPriorityContext {
   return collectHomePriorityContext(
     items.flatMap(item => item.automationGroup?.items ?? [item]),
     runningSessionIds,
     hold,
+    offlineSignals,
   );
 }
 

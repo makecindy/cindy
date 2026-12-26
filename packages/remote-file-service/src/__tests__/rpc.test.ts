@@ -80,6 +80,61 @@ describe('remote-file-service RPC end-to-end', () => {
     } finally { fetcher.mockRestore(); }
   });
 
+  it('streams Slack files above 100 MiB and enforces the 1 GB boundary before uploading', async () => {
+    await client.connect();
+    const input = { workdir, file: 'blob.bin' };
+    const file = path.join(workdir, input.file);
+    await fs.truncate(file, 1_000_000_001);
+    await expect(client.request('inspectSlackFile', input)).rejects.toThrow('FILE_EMPTY_OR_TOO_LARGE');
+    await fs.truncate(file, 1_000_000_000);
+    expect((await client.request('inspectSlackFile', input)).length).toBe(1_000_000_000);
+    const size = 100 * 1024 * 1024 + 1;
+    await fs.truncate(file, size);
+    const snapshot = await client.request('inspectSlackFile', input);
+    let received = 0;
+    let largest = 0;
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      const reader = (init?.body as ReadableStream<Uint8Array>).getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        received += value.byteLength;
+        largest = Math.max(largest, value.byteLength);
+      }
+      return new Response(null);
+    });
+    try {
+      const request = { ...input, snapshot, url: 'https://files.slack.com/upload/large' };
+      expect(await client.request('postSlackFile', request)).toEqual({ uploaded: true });
+      expect(fetcher.mock.calls[0][1]).toMatchObject({
+        headers: { 'Content-Length': String(size) }, duplex: 'half', redirect: 'error',
+      });
+      expect(received).toBe(size);
+      expect(largest).toBeLessThanOrEqual(1024 * 1024);
+    } finally { fetcher.mockRestore(); }
+  });
+
+  it('stops a Slack stream if the source changes after the first chunk', async () => {
+    await client.connect();
+    const input = { workdir, file: 'blob.bin' };
+    const file = path.join(workdir, input.file);
+    await fs.truncate(file, 2 * 1024 * 1024);
+    const snapshot = await client.request('inspectSlackFile', input);
+    let firstChunk = 0;
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      const reader = (init?.body as ReadableStream<Uint8Array>).getReader();
+      firstChunk = (await reader.read()).value?.length ?? 0;
+      await fs.appendFile(file, 'changed');
+      await reader.read();
+      return new Response(null);
+    });
+    try {
+      const request = { ...input, snapshot, url: 'https://files.slack.com/upload/changed' };
+      await expect(client.request('postSlackFile', request)).rejects.toThrow('Slack file upload did not complete');
+      expect(firstChunk).toBeGreaterThan(0);
+    } finally { fetcher.mockRestore(); }
+  });
+
   it('handshake reports matching schema version', async () => {
     const info = await client.connect();
     expect(info.schemaVersion).toBe(FILE_SERVICE_SCHEMA_VERSION);
@@ -150,6 +205,17 @@ describe('remote-file-service RPC end-to-end', () => {
     await expect(
       client.request('readFile', { workdir, relPath: '../outside.txt' }),
     ).rejects.toMatchObject({ code: 'OPERATION_FAILED' });
+  });
+
+  it('refuses over RPC to save text over a non-UTF-8 file, leaving its bytes unchanged', async () => {
+    await client.connect();
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
+    await fsWriteFile(path.join(workdir, 'gbk.txt'), gbk);
+    const data = await client.request('readFile', { workdir, relPath: 'gbk.txt' });
+    const error = await client.request('writeFile', { workdir, relPath: 'gbk.txt',
+      content: `${data.content}edited\n` }).then(() => null, (reason: unknown) => reason);
+    expect(await fsReadFile(path.join(workdir, 'gbk.txt'))).toEqual(gbk);
+    expect(String(error)).toContain('FILE_NOT_UTF8');
   });
 
   it('write path: writeFile / createFile / createFolder / renameEntry / deleteEntry', async () => {

@@ -21,13 +21,18 @@ export interface UserBrowserPageControl {
 export interface UserBrowserLauncher {
   startBrowser?(): Promise<void>;
   isBrowserRunning?(): Promise<boolean>;
-  inspectBrowserState?(): Promise<{ running: boolean; hasWindow?: boolean }>;
+  inspectBrowserState?(): Promise<{
+    running: boolean;
+    hasWindow?: boolean;
+    hasVisibleWindow?: boolean;
+  }>;
 }
 
 export interface UserBrowserBackendOptions extends UserBrowserLauncher {
   getLauncher?(control: UserBrowserPageControl): UserBrowserLauncher;
   getPageControl(): UserBrowserPageControl | null;
   getUnavailableReason?(): 'plugin-missing' | 'plugin-updating' | 'plugin-selection-required';
+  getDeviceName?(): string | undefined;
   resolveUploadRoots?(sessionId: string): Promise<string[]>;
   logger: {
     info(message: string, meta?: unknown): void;
@@ -264,11 +269,33 @@ export class UserBrowserBackend implements BrowserBackend {
     }
   }
 
-  private async checkBrowserState(launcher: UserBrowserLauncher): Promise<{ running: boolean; hasWindow?: boolean }> {
+  private hostDeviceName(): string | undefined {
+    try {
+      const name = this.opts.getDeviceName?.()?.trim();
+      return name || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private withHostContext(message: string): string {
+    const device = this.hostDeviceName();
+    return device ? `当前任务电脑（${device}）：${message}` : message;
+  }
+
+  private async checkBrowserState(launcher: UserBrowserLauncher): Promise<{
+    running: boolean;
+    hasWindow?: boolean;
+    hasVisibleWindow?: boolean;
+  }> {
     if (launcher.inspectBrowserState) {
       try {
         const state = await launcher.inspectBrowserState();
-        return { running: Boolean(state?.running), hasWindow: state?.hasWindow };
+        return {
+          running: Boolean(state?.running),
+          hasWindow: state?.hasWindow,
+          hasVisibleWindow: state?.hasVisibleWindow,
+        };
       } catch {
         return { running: false };
       }
@@ -292,10 +319,18 @@ export class UserBrowserBackend implements BrowserBackend {
       };
       const now = this.opts.now ?? Date.now;
       const stillCurrent = () => !this.disposed && this.opts.getPageControl()?.bridge === control.bridge;
-      const isRunningWithWindow = (s: { running: boolean; hasWindow?: boolean }) =>
-        s.running && s.hasWindow !== false;
       const isRunningWithoutWindow = (s: { running: boolean; hasWindow?: boolean }) =>
         s.running && s.hasWindow === false;
+      const canWakeRunningBrowser = (s: {
+        running: boolean;
+        hasWindow?: boolean;
+        hasVisibleWindow?: boolean;
+      }) => s.running && (s.hasWindow === false || s.hasVisibleWindow === false);
+      const isRunningWithWindow = (s: {
+        running: boolean;
+        hasWindow?: boolean;
+        hasVisibleWindow?: boolean;
+      }) => s.running && !canWakeRunningBrowser(s);
       const prepare = async (): Promise<string | undefined> => {
         const startupWaitMs = this.opts.startupWaitMs ?? 35_000;
         const readConnection = async () => {
@@ -321,8 +356,8 @@ export class UserBrowserBackend implements BrowserBackend {
           return connection;
         };
         const connectionMessage = {
-          'pairing-required': UNPAIRED_MESSAGE,
-          authenticating: AUTHENTICATION_TIMEOUT_MESSAGE,
+          'pairing-required': this.withHostContext(UNPAIRED_MESSAGE),
+          authenticating: this.withHostContext(AUTHENTICATION_TIMEOUT_MESSAGE),
           connected: undefined,
           disconnected: undefined,
           unavailable: undefined,
@@ -351,8 +386,12 @@ export class UserBrowserBackend implements BrowserBackend {
         }
 
         if (isRunningWithWindow(browserState)) {
-          this.opts.logger.info('user-browser already running while extension disconnected; skipping launch');
-          return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
+          this.opts.logger.info('user-browser already running while extension disconnected; skipping launch', {
+            hasWindow: browserState.hasWindow,
+            hasVisibleWindow: browserState.hasVisibleWindow,
+            hadConnected,
+          });
+          return this.withHostContext(BROWSER_RUNNING_DISCONNECTED_MESSAGE);
         }
         if (!launcher.startBrowser) return undefined;
 
@@ -364,7 +403,7 @@ export class UserBrowserBackend implements BrowserBackend {
           now() - this.lastFailedLaunchAt < cooldownMs
         ) {
           this.opts.logger.info('user-browser launch skipped during post-timeout cooldown');
-          return LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE;
+          return this.withHostContext(LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE);
         }
 
         let launched = false;
@@ -375,17 +414,22 @@ export class UserBrowserBackend implements BrowserBackend {
           if (!stillCurrent() || this.connectedClients(control).length > 0) return;
           if (isRunningWithWindow(currentState)) {
             skippedBecauseRunning = true;
-            this.opts.logger.info('user-browser detected running before delayed launch; skipping launch');
+            this.opts.logger.info('user-browser detected running before delayed launch; skipping launch', {
+              hasWindow: currentState.hasWindow,
+              hasVisibleWindow: currentState.hasVisibleWindow,
+            });
             return;
           }
           if (isRunningWithoutWindow(currentState)) {
             this.opts.logger.info('user-browser running with 0 windows; waking browser profile');
+          } else if (currentState.running && currentState.hasVisibleWindow === false) {
+            this.opts.logger.info('user-browser running with no visible windows; waking browser in background');
           }
           launched = true;
           await launcher.startBrowser!();
         };
         await launchIfWanted();
-        if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
+        if (skippedBecauseRunning) return this.withHostContext(BROWSER_RUNNING_DISCONNECTED_MESSAGE);
 
         const deadline = now() + startupWaitMs;
         while (stillCurrent() && this.connectedClients(control).length === 0 && now() < deadline) {
@@ -396,7 +440,7 @@ export class UserBrowserBackend implements BrowserBackend {
           if (connection.state !== 'disconnected') return connectionMessage[connection.state];
           if (now() < deadline) {
             await launchIfWanted();
-            if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
+            if (skippedBecauseRunning) return this.withHostContext(BROWSER_RUNNING_DISCONNECTED_MESSAGE);
           }
         }
         if (!stillCurrent() || this.connectedClients(control).length > 0) return undefined;
@@ -659,13 +703,17 @@ export class UserBrowserBackend implements BrowserBackend {
     action: BackendRequest['action'],
     control: UserBrowserPageControl,
     profile: string | undefined,
-    disconnectedMessage: string = DISCONNECTED_MESSAGE,
+    disconnectedMessage?: string,
   ): { ok: true; clientId: string } | { ok: false; result: BackendResult } {
     const clients = this.connectedClients(control);
     if (clients.length === 0)
       return {
         ok: false,
-        result: actionFailed(action, disconnectedMessage, 'BROWSER_RUNTIME_UNAVAILABLE'),
+        result: actionFailed(
+          action,
+          disconnectedMessage ?? this.withHostContext(DISCONNECTED_MESSAGE),
+          'BROWSER_RUNTIME_UNAVAILABLE',
+        ),
       };
     if (profile) {
       const matches = matchProfile(clients, profile);
@@ -917,6 +965,7 @@ export class UserBrowserBackend implements BrowserBackend {
       }));
     const outdatedClients = clients.filter((c) => !c.fullFeatures);
     const unpaired = clientConnectionState(status.clients) === 'pairing-required';
+    const deviceName = this.hostDeviceName();
     return actionOk(req.action, {
       ready: clients.length > 0,
       running: clients.length > 0,
@@ -925,8 +974,11 @@ export class UserBrowserBackend implements BrowserBackend {
       plugin: control.ghostId,
       pluginName: control.pluginName,
       connected: clients.length > 0,
+      ...(deviceName ? { deviceName } : {}),
       clients,
-      ...(clients.length === 0 ? { message: unpaired ? UNPAIRED_MESSAGE : DISCONNECTED_MESSAGE } : {}),
+      ...(clients.length === 0
+        ? { message: this.withHostContext(unpaired ? UNPAIRED_MESSAGE : DISCONNECTED_MESSAGE) }
+        : {}),
       ...(unpaired ? { reason: 'pairing-required' } : {}),
       ...(outdatedClients.length
         ? {
@@ -948,7 +1000,7 @@ export class UserBrowserBackend implements BrowserBackend {
 
   private async handleStart(
     req: BackendRequest,
-    disconnectedMessage: string = DISCONNECTED_MESSAGE,
+    disconnectedMessage?: string,
   ): Promise<BackendResult> {
     if (req.proxyServer !== undefined || req.proxyAllowedHostnames !== undefined) {
       return actionFailed(
@@ -961,7 +1013,11 @@ export class UserBrowserBackend implements BrowserBackend {
     if (!gate.ok) return gate.result;
     const clients = this.connectedClients(gate.control);
     if (clients.length === 0)
-      return actionFailed(req.action, disconnectedMessage, 'BROWSER_RUNTIME_UNAVAILABLE');
+      return actionFailed(
+        req.action,
+        disconnectedMessage ?? this.withHostContext(DISCONNECTED_MESSAGE),
+        'BROWSER_RUNTIME_UNAVAILABLE',
+      );
     return actionOk(req.action, { ready: true, backend: this.kind, connected: true });
   }
 
@@ -984,7 +1040,7 @@ export class UserBrowserBackend implements BrowserBackend {
 
   private async handleTabs(
     req: BackendRequest,
-    disconnectedMessage: string = DISCONNECTED_MESSAGE,
+    disconnectedMessage?: string,
   ): Promise<BackendResult> {
     const gate = this.control(req.action);
     if (!gate.ok) return gate.result;
@@ -1003,7 +1059,11 @@ export class UserBrowserBackend implements BrowserBackend {
         'BROWSER_RUNTIME_INVALID_REQUEST',
       );
     if (clients.length === 0)
-      return actionFailed(req.action, disconnectedMessage, 'BROWSER_RUNTIME_UNAVAILABLE');
+      return actionFailed(
+        req.action,
+        disconnectedMessage ?? this.withHostContext(DISCONNECTED_MESSAGE),
+        'BROWSER_RUNTIME_UNAVAILABLE',
+      );
     const tabs: Array<Record<string, unknown>> = [];
     const seen = new Set<string>();
     const complete = new Set<string>();

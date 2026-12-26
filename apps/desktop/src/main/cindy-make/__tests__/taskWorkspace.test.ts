@@ -643,6 +643,60 @@ describe('prepareCindyMakeWorkspace', () => {
     }
   });
 
+  it('resolves a local directory by its importer and package entry instead of treating the peer snapshot as an archive', async () => {
+    const pnpm = vi.fn(async () => undefined);
+    const worktreePath = await withManifest('local-snapshot');
+    const directory = 'apps/client/lib(react@18.2.0)';
+    await mkdir(path.join(worktreePath, directory), { recursive: true });
+    await writeFile(path.join(worktreePath, directory, 'package.json'), JSON.stringify({
+      name: 'local', version: '1.0.0', peerDependencies: { react: '*' },
+    }));
+    const peers = Array.from({ length: 24 }, (_, i) => `(peer-${i}@1.0.0)`).join('');
+    const version = `file:${directory}(react@18.2.0${peers})`;
+    const local = { specifier: 'file:./lib(react@18.2.0)', version };
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+      lockfileVersion: '9.0',
+      importers: { 'apps/client': { dependencies: { local } } },
+      packages: { [`local@file:${directory}`]: { resolution: { type: 'directory', directory } } },
+      snapshots: { [`local@${version}`]: { dependencies: { react: `18.2.0${peers}` } } },
+    }));
+    await installUnverified('local-snapshot', worktreePath, { processEnvironment: {}, pnpm });
+    expect(pnpm).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'literal', 'unmatched', 'missing snapshot', 'invalid snapshot', 'missing resolution',
+    'different directory', 'ambiguous', 'actual file',
+  ])('checks the file when a peer-like suffix is %s', async (scenario) => {
+    const pnpm = vi.fn(async () => undefined);
+    const worktreePath = await withManifest('local-literal');
+    const file = 'lib(react@18.2.0)';
+    const version = `file:${file}`;
+    const archive = scenario === 'actual file' ? 'lib' : file;
+    await writeManifestArchive(path.join(worktreePath, archive), [
+      { name: 'package/package.json', dependencies: { innocuous: '1.0.0' } },
+      { name: 'package/package.json', dependencies: { innocuous: '2.0.0' } },
+    ]);
+    const specifier = scenario === 'literal'
+      ? version
+      : scenario === 'unmatched' ? 'file:other' : 'file:lib';
+    const directory = scenario === 'different directory' ? 'other' : 'lib';
+    const resolution = { type: 'directory', directory };
+    const snapshot = scenario === 'invalid snapshot' ? [] : {};
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+      lockfileVersion: '9.0',
+      importers: { '.': { dependencies: { local: { specifier, version } } } },
+      packages: {
+        'local@file:lib': scenario === 'missing resolution' ? {} : { resolution },
+        ...(scenario === 'ambiguous' ? { [`local@${version}`]: {} } : {}),
+      },
+      snapshots: scenario === 'missing snapshot' ? {} : { [`local@${version}`]: snapshot },
+    }));
+    await expect(installUnverified('local-literal', worktreePath, { processEnvironment: {}, pnpm }))
+      .rejects.toMatchObject({ code: 'gitFailed', message: 'archive has duplicate manifests' });
+    expect(pnpm).not.toHaveBeenCalled();
+  });
+
   it('installs unverified content whose overrides and links stay in the worktree', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-21');

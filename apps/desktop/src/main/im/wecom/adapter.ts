@@ -15,7 +15,7 @@ import {
 } from '../shared/channelGroupWindow';
 import { buildImReplyContextBlock } from '../shared/replyContext';
 import { createLogger } from '../../logger';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import { ui } from './uiText';
 import type { WecomTextInteractions } from './textInteractions';
 

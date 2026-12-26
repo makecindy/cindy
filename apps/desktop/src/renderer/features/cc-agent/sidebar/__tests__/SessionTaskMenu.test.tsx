@@ -2,6 +2,7 @@
 import { Profiler, useRef, useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
@@ -90,6 +91,7 @@ function Harness({
   target = session,
   blocked = false,
   snooze = false,
+  contextMenu = false,
   allowSnoozeWhenWriteBlocked = false,
   allowUnarchiveWhenWriteBlocked = false,
   teammateTask = false,
@@ -99,6 +101,7 @@ function Harness({
   target?: Session;
   blocked?: boolean;
   snooze?: boolean;
+  contextMenu?: boolean;
   allowSnoozeWhenWriteBlocked?: boolean;
   allowUnarchiveWhenWriteBlocked?: boolean;
   teammateTask?: boolean;
@@ -107,11 +110,17 @@ function Harness({
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
   const slot = (text: string) => <DropdownMenuItem>{text}</DropdownMenuItem>;
   return (
     <MemoryRouter><div onClick={state.rowClick}>
       <DropdownMenu open={open} onOpenChange={setOpen}>
-        <DropdownMenuTrigger ref={trigger}>More</DropdownMenuTrigger>
+        {contextMenu ? (
+          <>
+            <div role="button" tabIndex={0} ref={row} onContextMenu={() => setOpen(true)}>Task row</div>
+            <DropdownMenuTrigger asChild><span aria-hidden /></DropdownMenuTrigger>
+          </>
+        ) : <DropdownMenuTrigger ref={trigger}>More</DropdownMenuTrigger>}
         <SessionTaskMenu
           session={target}
           open={open}
@@ -122,7 +131,8 @@ function Harness({
           snoozeAction={snooze ? { snooze: async () => {}, saving: false } : undefined}
           allowSnoozeWhenWriteBlocked={allowSnoozeWhenWriteBlocked}
           allowUnarchiveWhenWriteBlocked={allowUnarchiveWhenWriteBlocked}
-          returnFocus={() => trigger.current?.focus()}
+          returnFocus={() => (contextMenu ? row.current : trigger.current)?.focus()}
+          restoreFocusOnEscape={contextMenu}
           onRename={state.rename}
           onPin={state.pin}
           onArchive={vi.fn()}
@@ -180,6 +190,47 @@ beforeEach(() => {
 afterEach(() => {
   clearSessionAttention(session.id, { intent: 'explicit' });
   cleanup();
+});
+
+it('closes the task context menu on Escape and restores the row instead of the positioning anchor', async () => {
+  render(<Harness contextMenu />);
+  const row = screen.getByRole('button', { name: 'Task row' });
+  await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+  const menu = screen.getByRole('menu');
+  expect(document.activeElement).toBe(menu);
+  fireEvent.keyDown(menu, { key: 'Escape' });
+  await waitFor(() => {
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(row);
+  });
+});
+
+it('restores the task row when Escape dismisses the move submenu and its context menu', async () => {
+  render(<Harness contextMenu />);
+  const row = screen.getByRole('button', { name: 'Task row' });
+  await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'moveToProject' }), { key: 'ArrowRight' });
+  const submenu = await screen.findByRole('menu', { name: 'moveToProject' });
+  fireEvent.keyDown(submenu, { key: 'Escape' });
+  await waitFor(() => {
+    expect(screen.queryAllByRole('menu')).toHaveLength(0);
+    expect(document.activeElement).toBe(row);
+  });
+});
+
+it('dismisses on an outside click without restoring the task row', async () => {
+  const user = userEvent.setup();
+  render(<><button>Outside control</button><Harness contextMenu /></>);
+  const row = screen.getByRole('button', { name: 'Task row' });
+  await act(async () => { fireEvent.contextMenu(row, { button: 2 }); });
+  const menu = screen.getByRole('menu');
+  const outside = screen.getByRole('button', { name: 'Outside control' });
+  expect(document.activeElement).toBe(menu);
+  await user.click(outside);
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(document.activeElement).toBe(document.body);
+  await user.click(outside);
+  expect(document.activeElement).toBe(outside);
 });
 
 it('marks an archived plugin task read through the native Session receipt', async () => {
@@ -278,6 +329,35 @@ it('offers moving a task whose agent runs on another computer to another project
   openMenu();
   expect(labels()).toContain('moveToProject');
   expect(labels()).toContain('openInNewWindow');
+});
+
+it('shows selectable computers for a local-agent task and explains why moving is unavailable once its agent runs on another computer', async () => {
+  const listDevices = vi.fn().mockResolvedValue({
+    devices: [
+      { deviceId: 'device-a', name: 'Mac A', online: true, isSelf: true, platform: 'darwin' },
+      { deviceId: 'device-b', name: 'Mac B', online: true, isSelf: false, platform: 'darwin' },
+    ],
+  });
+  Object.assign(window.electronAPI.deviceLink, { listDevices });
+
+  const localView = render(<Harness target={{ ...session, workspaceKind: 'project', workingDir: '/repo' } as Session} />);
+  openMenu();
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'moveToProject' }), { key: 'ArrowRight' });
+  expect(await screen.findByRole('menuitem', { name: /toComputer/ })).toBeTruthy();
+  expect(screen.getByText('otherComputers')).toBeTruthy();
+  expect(screen.queryByText('remoteAgentUnavailable')).toBeNull();
+  expect(listDevices).toHaveBeenCalledTimes(1);
+  localView.unmount();
+
+  listDevices.mockClear();
+  render(<Harness target={{ ...session, workspaceKind: 'project', workingDir: '/repo', agentDeviceId: 'device-b' } as Session} />);
+  openMenu();
+  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'moveToProject' }), { key: 'ArrowRight' });
+  expect(await screen.findByText('otherComputers')).toBeTruthy();
+  expect(screen.getByText('remoteAgentUnavailable')).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'move' })).toBeTruthy();
+  expect(screen.queryByRole('menuitem', { name: /toComputer/ })).toBeNull();
+  expect(listDevices).not.toHaveBeenCalled();
 });
 
 it('mutes and unmutes one task from the menu', async () => {

@@ -6,12 +6,24 @@ import { sanitizeSourceName, type MessageSourceDevice } from '@cindy/maker-share
 
 import { isDesktopPlatform, isMobilePlatform } from './controllerPlatform';
 import * as subscriptions from './subscriptions.js';
+import type { RemoteInvokeTiming } from './remoteInvokeTiming.js';
 import type { SharedTaskPeerCapture } from './sharedTaskDispatch.js';
+
+export interface MobileBoundByokSelection {
+  providerId?: unknown;
+  model?: unknown;
+  effort?: unknown;
+  agentDeviceId?: unknown;
+  remoteHostId?: unknown;
+}
 
 export interface DeviceLinkInvokeContext {
   controllerDeviceId: string;
   channel: string;
+  workdirTiming?: RemoteInvokeTiming;
   providerPicker?: 'available' | ProviderPickerModel;
+  assertMobileBoundByokSelection?: () => void;
+  admitMobileBoundByokSelection?: (target: MobileBoundByokSelection) => 'low' | 'medium' | 'high' | 'xhigh' | 'max' | '' | undefined;
   sharedTask?: SharedTaskPeerCapture;
   sharedTaskSetting?: { admitted: boolean };
   controllerPlatform?: string;
@@ -26,6 +38,8 @@ export interface DeviceLinkInvokeContext {
   prepareMemberReply?: (prepare: () => Promise<() => void>) => void;
   memberNotification?: { scope: DataOwnerBroadcastScope; current(): boolean };
   assertOrcaMemberAccess?: () => void;
+  assertOwnedWorkerAccess?: () => void;
+  assertOwnedWorkerProject?: (directory: string) => Promise<void>;
   assertWorkerPreferenceAccess?: () => void;
   assertGithubPluginWriteAccess?: () => void;
 }

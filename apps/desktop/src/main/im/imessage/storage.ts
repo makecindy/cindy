@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { BlueBubblesState, BlueBubblesStateStorage, BlueBubblesReceiptUpdate } from '@cindy/im';
 import { applyBlueBubblesReceiptUpdate } from '@cindy/im';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWriteFile';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 
 export function blueBubblesStateStorage(connectionId: string): BlueBubblesStateStorage {
   if (!/^[a-f0-9]{12}$/.test(connectionId)) throw new Error('Invalid iMessage connection');

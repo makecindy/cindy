@@ -1,3 +1,4 @@
+import { remoteMediaTraffic } from './remoteMediaDrainCore.js';
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import { validFileVersion, type DeviceFileResult } from '@cindy/device-link';
@@ -49,7 +50,7 @@ export function remoteFileVersionCache(
     if (!isDataOwnerBroadcastScopeCurrent(owner)) throw new Error('FILE_PEER_CANCELLED');
     assertRetained();
   };
-  return {
+  const access = {
     async invalidate(): Promise<void> {
       assertCurrent();
       if (!media) return removeVersionedRemoteFile(source, version);
@@ -150,5 +151,11 @@ export function remoteFileVersionCache(
         db,
       );
     },
+  };
+  if (!retained) return access;
+  return {
+    invalidate: () => remoteMediaTraffic.track(assertCurrent, access.invalidate),
+    get: () => remoteMediaTraffic.track(assertCurrent, access.get),
+    put: (source: string | Buffer) => remoteMediaTraffic.track(assertCurrent, () => access.put(source)),
   };
 }

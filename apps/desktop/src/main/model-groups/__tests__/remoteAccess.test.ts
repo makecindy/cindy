@@ -41,23 +41,34 @@ function ports(overrides: Partial<ModelGroupRouteNotePorts> = {}) {
 describe('acceptModelGroupRouteNote', () => {
   it('writes one note right after the first user message once it lands', async () => {
     const { value, created } = ports();
-    await expect(acceptModelGroupRouteNote(value, 's1', note)).resolves.toBe(true);
+    await expect(acceptModelGroupRouteNote(value, 's1', note, () => true)).resolves.toBe(true);
     await vi.waitFor(() => expect(created).toHaveLength(1));
     expect(created[0]).toEqual({ sessionId: 's1', clientId: 'model-group-route:s1', createdAt: 1_001, note });
   });
 
   it('rejects a session that does not exist on this computer and writes nothing', async () => {
     const { value, created } = ports({ sessionExists: async () => false });
-    await expect(acceptModelGroupRouteNote(value, 'missing', note)).resolves.toBe(false);
+    await expect(acceptModelGroupRouteNote(value, 'missing', note, () => true)).resolves.toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(created).toHaveLength(0);
   });
 
   it('still writes the note when the first message never shows up', async () => {
     const { value, created } = ports({ firstUserMessageAt: async () => null });
-    await acceptModelGroupRouteNote(value, 's2', note);
+    await acceptModelGroupRouteNote(value, 's2', note, () => true);
     await vi.waitFor(() => expect(created).toHaveLength(1));
     expect(created[0]?.createdAt).toBeUndefined();
+  });
+
+  it('drops a delayed note if the account changes while reading the first message', async () => {
+    let current = true;
+    const { value, created } = ports({
+      firstUserMessageAt: async () => { current = false; return 1_000; },
+    });
+    await acceptModelGroupRouteNote(value, 's1', note, () => current);
+    await Promise.resolve();
+    expect(current).toBe(false);
+    expect(created).toEqual([]);
   });
 });
 

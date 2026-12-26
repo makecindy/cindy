@@ -432,6 +432,7 @@ export function PlainUnifiedDiff({
       <div
         ref={parentRef}
         data-virtualized-diff="true"
+        data-wallpaper-opaque="true"
         className={cn(
           'max-h-[70vh] max-w-full min-w-0 select-text rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)]',
           wordWrap || viewMode === 'split' ? 'overflow-y-auto overflow-x-hidden' : 'overflow-auto',
@@ -463,6 +464,7 @@ export function PlainUnifiedDiff({
   return (
     <div
       ref={parentRef}
+      data-wallpaper-opaque="true"
       className={cn(
         'max-w-full min-w-0 select-text rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)]',
         wordWrap || viewMode === 'split' ? 'overflow-x-hidden' : 'overflow-x-auto',

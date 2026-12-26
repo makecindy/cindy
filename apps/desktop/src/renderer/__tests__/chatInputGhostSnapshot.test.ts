@@ -32,10 +32,9 @@ describe('ChatInput Ghost snapshot contract', () => {
 
   it('does not expose controller-local plugin rows in device-link sessions', () => {
     expect(source).toContain('useInstalledGhosts(deviceLinkDeviceId === null)');
+    expect(source).toContain('useGhostRecentUsageIds(deviceLinkDeviceId === null)');
     expect(source).toContain('? remoteComposerGhosts.ghosts');
-    expect(source).toContain(
-      '[deviceLinkDeviceId, pluginsForMenu, pluginAvailableIds, remoteHostId, t]',
-    );
+    expect(source).toContain('}, [pluginsForMenu, pluginAvailableIds]);');
   });
 
   it('uses serialized text for the local plan-mode command', () => {

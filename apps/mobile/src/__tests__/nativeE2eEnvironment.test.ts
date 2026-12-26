@@ -240,7 +240,7 @@ function mockHost(platform: 'darwin' | 'win32' = 'darwin') {
   };
   const send = vi.fn();
   const context = {
-    state, sessionId: 'session', path: posix, revokedControllers: new Set(),
+    state, sessionId: 'session', path: posix, revokedControllers: new Set(), byokFixture: false,
     broadcast: send, push: send, send, debug: false, console,
     process: { platform, env: { HOME: '/fixture-home', APPDATA: '/fixture-appdata' } },
     fs: { readdirSync: () => ['xdt-maker-test.db', 'unrelated.txt'], statSync: () => ({ mtimeMs: 1 }) },

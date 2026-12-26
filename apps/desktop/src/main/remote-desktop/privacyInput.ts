@@ -1,9 +1,10 @@
 import { app } from 'electron';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { constants } from 'node:fs';
+import { closeSync, constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { openMacAwaySignal, type MacAwaySignal } from '../macosDesktopBlur';
 import { resolveDesktopInputBinary } from './inputHost';
 import { isX11Desktop } from './linuxInput';
 import { holdSystemLockShortcut } from './systemLockShortcut';
@@ -65,6 +66,8 @@ export function readLinuxX11PrivacyInputSupport(
 }
 
 export interface PrivacyInputMonitor {
+  watchLock?(handle: Buffer): boolean;
+  verifyCoverage?(handles: readonly Buffer[]): Promise<boolean>;
   confirm(): Promise<void>;
   resume(): Promise<void>;
   stop(): Promise<void>;
@@ -105,29 +108,36 @@ export async function watchPrivacyInput(
   const child = effectiveRuntime.spawn(await effectiveRuntime.resolveBinary());
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
   let stopped = false;
+  let watching = false;
   let buffer = '';
   let pending: { expected: string; done(error?: Error): void } | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
-  const stop = () => {
+  let coverageDeadline: ReturnType<typeof setTimeout> | undefined;
+  const stop = (error = new Error('DESKTOP_PRIVACY_UNAVAILABLE')) => {
     if (stopped) return closed;
     stopped = true;
     clearInterval(heartbeat);
-    pending?.done(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+    clearTimeout(coverageDeadline);
+    pending?.done(error);
     child.stdin.end();
     const timer = setTimeout(() => child.kill(), 1000);
     timer.unref();
     child.once('exit', () => clearTimeout(timer));
     return closed;
   };
-  const fail = () => {
+  const fail = (error = new Error('DESKTOP_PRIVACY_UNAVAILABLE')) => {
     if (stopped) return;
-    stop();
-    failed();
+    stop(error);
+    if (watching) failed();
   };
   const wait = (expected: string, command?: string): Promise<void> =>
     new Promise((resolve, reject) => {
       if (stopped || pending) return reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
-      const timer = setTimeout(fail, 5000);
+      const opening = process.platform === 'win32' && (!command || expected === 'covered');
+      const timer = setTimeout(
+        () => fail(opening ? new Error('DESKTOP_PRIVACY_TIMEOUT') : undefined),
+        5000,
+      );
       pending = {
         expected,
         done(error) {
@@ -138,11 +148,32 @@ export async function watchPrivacyInput(
       };
       if (command) child.stdin.write(`${command}\n`);
     });
+  const renewCoverage = () => {
+    clearTimeout(coverageDeadline);
+    coverageDeadline = setTimeout(() => fail(), 2500);
+    coverageDeadline.unref();
+  };
+  const verifyCoverage = async (handles: readonly Buffer[]) => {
+    if (!handles.length || handles.length > 32 || coverageDeadline) return false;
+    const ids = handles.map((handle) => {
+      if (handle.length === 8) return handle.readBigUInt64LE();
+      if (handle.length === 4) return BigInt(handle.readUInt32LE());
+      return 0n;
+    });
+    if (ids.includes(0n) || new Set(ids).size !== ids.length) return false;
+    await wait('covered', `cover ${process.pid} ${ids.join(',')}`);
+    return !stopped;
+  };
   const ready = wait('ready');
   child.stderr.resume();
-  child.on('error', fail);
-  child.on('exit', fail);
-  child.stdin.on('error', fail);
+  child.on('error', () => fail());
+  child.on('exit', () => fail());
+  if (process.platform === 'win32') {
+    child.on('close', () => fail());
+    child.stdout.on('end', () => fail());
+    child.stdout.on('error', () => fail());
+  }
+  child.stdin.on('error', () => fail());
   child.stdout.on('data', (data: Buffer) => {
     if (stopped) return;
     buffer += data.toString();
@@ -151,9 +182,13 @@ export async function watchPrivacyInput(
     while ((end = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, end).trim();
       buffer = buffer.slice(end + 1);
-      if (line === pending?.expected) pending.done();
+      if (line === pending?.expected) {
+        if (line === 'covered') renewCoverage();
+        pending.done();
+      } else if (line === 'guarded' && coverageDeadline) renewCoverage();
       else if (line === 'local-input') localInput();
       else if (line === 'pointer') pointer();
+      else if (line === 'permission') return fail(new Error('DESKTOP_ACCESSIBILITY_REQUIRED'));
       else return fail();
     }
   });
@@ -163,10 +198,13 @@ export async function watchPrivacyInput(
   }, 1000);
   try {
     await ready;
+    if (stopped) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    watching = true;
     return {
+      ...(process.platform === 'win32' ? { verifyCoverage } : {}),
       confirm: () => wait('confirmed', 'confirm'),
       resume: () => wait('ready', 'resume'),
-      stop,
+      stop: () => stop(),
     };
   } catch (error) {
     stop();
@@ -182,21 +220,33 @@ export interface AwayGuardInputMonitor extends PrivacyInputMonitor {
 export async function watchAwayGuardInput(
   ended: (locked: boolean, failure?: string) => void,
   lockingBecause: (reason: string) => void = () => {},
-  runtime = {
+  runtime: {
+    resolveBinary(): Promise<string>;
+    openSignal?(): MacAwaySignal | null;
+    spawn(binary: string, writeFd?: number): ChildProcessWithoutNullStreams;
+  } = {
     resolveBinary: resolveDesktopInputBinary,
-    spawn: (binary: string): ChildProcessWithoutNullStreams =>
-      spawn(binary, ['--away-guard'], { stdio: 'pipe', windowsHide: true }),
+    openSignal: openMacAwaySignal,
+    spawn: (binary, writeFd) => writeFd === undefined
+      ? spawn(binary, ['--away-guard'], { stdio: 'pipe', windowsHide: true })
+      : spawn(binary, ['--away-guard', '--lock-signal'], {
+          stdio: ['pipe', 'pipe', 'pipe', writeFd],
+        }) as ChildProcessWithoutNullStreams,
   },
   pointer: () => void = () => {},
 ): Promise<AwayGuardInputMonitor> {
   const binary = await runtime.resolveBinary();
   const releaseLockShortcut = process.platform === 'darwin' ? holdSystemLockShortcut() : null;
   let child: ChildProcessWithoutNullStreams;
+  let signal: MacAwaySignal | null | undefined;
   try {
-    child = runtime.spawn(binary);
+    if (process.platform === 'darwin') signal = runtime.openSignal?.();
+    child = runtime.spawn(binary, signal?.writeFd);
   } catch (error) {
     releaseLockShortcut?.();
     throw error;
+  } finally {
+    if (signal) closeSync(signal.writeFd);
   }
   let finished = false;
   const closed = new Promise<void>((resolve) => child.once('close', () => {
@@ -300,6 +350,7 @@ export async function watchAwayGuardInput(
   }
   watching = true;
   return {
+    ...(signal && { watchLock: signal.watchLock }),
     confirm: () => Promise.reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE')),
     resume: () => Promise.reject(new Error('DESKTOP_PRIVACY_UNAVAILABLE')),
     stop: () => finish('release', 2000),

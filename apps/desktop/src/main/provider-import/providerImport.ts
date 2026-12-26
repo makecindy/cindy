@@ -1141,6 +1141,12 @@ export function createLocalProviderImport(
 export function isLocalProviderImport(id: unknown): boolean {
   return typeof id === 'string' && !!drafts.get(id)?.local;
 }
+export function pendingProviderDestination(id: string, scope: ProviderImportScope): string | undefined {
+  const record = requireRecord(id);
+  if (!record.scope || !sameScope(record.scope, scope)) fail('the active account changed');
+  return record.local?.needsDestinationConsent ? new URL(record.local.entry.endpoints[0].baseUrl).href : undefined;
+}
+
 export function needsLocalProviderDestinationConsent(id: unknown): boolean {
   const local = typeof id === 'string' ? drafts.get(id)?.local : undefined;
   return local?.needsDestinationConsent === true && !local.completed;

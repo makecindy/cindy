@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -133,6 +134,14 @@ export function mobileClientBundleProcessEnv({
 } = {}) {
   const bundleEnv = mobileClientBundleEnv({ authRegion, repoRoot });
   const env = { ...baseEnv, ...bundleEnv, NODE_ENV: 'production', BABEL_ENV: 'production' };
+  const cwd = repoRoot ?? REPO_ROOT;
+  const revision = fs.existsSync(path.join(cwd, '.git'))
+    ? spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd, encoding: 'utf8', timeout: 3_000 }).stdout?.trim()
+    : undefined;
+  const commit = [revision, baseEnv.EXPO_PUBLIC_XDT_GIT_COMMIT, baseEnv.EAS_BUILD_GIT_COMMIT_HASH]
+    .find(value => typeof value === 'string' && /^[a-f0-9]{7,40}$/i.test(value));
+  if (commit) env.EXPO_PUBLIC_XDT_GIT_COMMIT = commit;
+  else delete env.EXPO_PUBLIC_XDT_GIT_COMMIT;
   if (bundleEnv.EXPO_PUBLIC_CINDY_AUTH_REGION !== 'dev') {
     delete env.EXPO_PUBLIC_CINDY_DEV_RELEASE_ENDPOINT_MANIFEST_BASE_URL;
   }

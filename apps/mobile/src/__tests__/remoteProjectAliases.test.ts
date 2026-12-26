@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   acceptRemoteProjectAliasesChanged,
+  applyRemoteProjectAliases,
+  nextRemoteProjectAliasesWriteSequence,
   refreshRemoteProjectAliases,
   remoteProjectAliasesSnapshot,
   removeRemoteProjectAliases,
@@ -130,5 +132,80 @@ describe('mobile project alias ownership', () => {
     finish(snapshot('后台迟到名称'));
     await backgroundRead;
     expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('回前台后的名称');
+  });
+
+  it('applies save snapshots immediately even when all 6 read slots are occupied and invalidates earlier reads', async () => {
+    let finishOldRead!: (value: unknown) => void;
+    const oldRead = refreshRemoteProjectAliases(
+      'desktop',
+      () => new Promise((resolve) => { finishOldRead = resolve; }),
+    );
+    await vi.waitFor(() => expect(finishOldRead).toBeTypeOf('function'));
+
+    const blockers: Array<(value: unknown) => void> = [];
+    const slotReads = Array.from({ length: 6 }, (_, index) =>
+      refreshRemoteProjectAliases(
+        `slot-${index}`,
+        () => new Promise((resolve) => { blockers.push(resolve); }),
+      ),
+    );
+    await vi.waitFor(() => expect(blockers.length).toBeGreaterThanOrEqual(5));
+
+    const seq = nextRemoteProjectAliasesWriteSequence();
+    expect(applyRemoteProjectAliases('desktop', snapshot('保存直写'), () => true, seq)).toBe('applied');
+    expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('保存直写');
+
+    finishOldRead(snapshot('更早读取'));
+    await oldRead;
+    expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('保存直写');
+
+    for (const resolve of blockers) resolve(snapshot('slot-done'));
+    await Promise.all(slotReads);
+  });
+
+  it('enforces ownership, owner generation, and monotonic write sequence in applyRemoteProjectAliases', async () => {
+    await refreshRemoteProjectAliases('desktop', async () => snapshot('初始名称', 'user-a', 2));
+
+    expect(applyRemoteProjectAliases('desktop', {})).toBe('refresh');
+    expect(applyRemoteProjectAliases('desktop', { aliases: [{ projectKey: 'local:/repo/app', alias: '缺戳' }], platform: 'darwin' })).toBe('refresh');
+    expect(applyRemoteProjectAliases('desktop', snapshot('旧代', 'user-a', 1))).toBe('refresh');
+    expect(applyRemoteProjectAliases('desktop', snapshot('他号', 'user-b', 2))).toBe('ignored');
+    expect(applyRemoteProjectAliases('desktop', snapshot('失活', 'user-a', 2), () => false)).toBe('ignored');
+
+    const seq1 = nextRemoteProjectAliasesWriteSequence();
+    const seq2 = nextRemoteProjectAliasesWriteSequence();
+    expect(applyRemoteProjectAliases('desktop', snapshot('第二次保存', 'user-a', 2), () => true, seq2)).toBe('applied');
+    expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('第二次保存');
+    expect(applyRemoteProjectAliases('desktop', snapshot('第一次晚到', 'user-a', 2), () => true, seq1)).toBe('refresh');
+    expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('第二次保存');
+
+    const seq3 = nextRemoteProjectAliasesWriteSequence();
+    expect(applyRemoteProjectAliases('desktop', snapshot('第三次保存', 'user-a', 2), () => true, seq3)).toBe('applied');
+    expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('第三次保存');
+
+    const staleBeforeRemove = nextRemoteProjectAliasesWriteSequence();
+    removeRemoteProjectAliases('desktop');
+    expect(applyRemoteProjectAliases('desktop', snapshot('移除前晚到', 'user-a', 2), () => true, staleBeforeRemove)).toBe('refresh');
+    expect(remoteProjectAliasesSnapshot().has('desktop')).toBe(false);
+
+    setRemoteProjectAliasesAccount(null, ++generation);
+    expect(applyRemoteProjectAliases('desktop-b', snapshot('未登录', 'user-a', 1))).toBe('ignored');
+  });
+
+  it('applies a new save after a removed device reconnects while rejecting a late pre-removal save', async () => {
+    await refreshRemoteProjectAliases('desktop', async () => snapshot('移除前', 'user-a', 2));
+    const preRemovalSeq = nextRemoteProjectAliasesWriteSequence();
+    removeRemoteProjectAliases('desktop');
+    expect(remoteProjectAliasesSnapshot().has('desktop')).toBe(false);
+
+    await refreshRemoteProjectAliases('desktop', async () => snapshot('重连后初始', 'user-a', 2));
+    expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('重连后初始');
+
+    expect(applyRemoteProjectAliases('desktop', snapshot('移除前旧保存', 'user-a', 2), () => true, preRemovalSeq)).toBe('refresh');
+    expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('重连后初始');
+
+    const postReconnectSeq = nextRemoteProjectAliasesWriteSequence();
+    expect(applyRemoteProjectAliases('desktop', snapshot('重连后新保存', 'user-a', 2), () => true, postReconnectSeq)).toBe('applied');
+    expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('重连后新保存');
   });
 });

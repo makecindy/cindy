@@ -2374,6 +2374,44 @@ describe('AppServerHost oversized notifications', () => {
     await host.shutdown();
   });
 
+  it('omits a timestamped oversized file change once and keeps both threads live', async () => {
+    const { transport, host, handlers, subscription } = await startWithSubscriber();
+    const other = { itemOmitted: vi.fn(), turnCompleted: vi.fn(), hostForcedRetire: vi.fn() };
+    const second = host.subscribeThread('other-thread', other);
+
+    transport.emit({
+      method: 'item/started',
+      params: {
+        item: { id: 'patch-1', type: 'fileChange', changes: [{ path: 'data.json', diff: bulk }] },
+        threadId: 'root-thread',
+        turnId: 'turn-1',
+        startedAtMs: 50,
+      },
+      emittedAtMs: 60,
+    });
+    for (const [threadId, id] of [['other-thread', 'turn-2'], ['root-thread', 'turn-1']]) {
+      transport.emit({ method: 'turn/completed', params: { threadId, turn: { id, status: 'completed' } } });
+    }
+
+    expect(handlers.itemOmitted).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'root-thread',
+      turnId: 'turn-1',
+      phase: 'started',
+      item: { id: 'patch-1', type: 'fileChange' },
+    });
+    expect(other.itemOmitted).not.toHaveBeenCalled();
+    expect(other.turnCompleted).toHaveBeenCalledExactlyOnceWith({
+      threadId: 'other-thread', turn: { id: 'turn-2', status: 'completed' },
+    });
+    expect(handlers.turnCompleted).toHaveBeenCalledTimes(1);
+    expect(handlers.hostForcedRetire).not.toHaveBeenCalled();
+    expect(other.hostForcedRetire).not.toHaveBeenCalled();
+
+    await second.release();
+    await subscription.release();
+    await host.shutdown();
+  });
+
   it('still retires the host when an oversized item cannot be routed to its turn', async () => {
     const { transport, handlers } = await startWithSubscriber();
 

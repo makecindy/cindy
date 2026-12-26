@@ -4,8 +4,14 @@ const platform = vi.hoisted(() => ({ os: 'android' }));
 const mediaLibrary = vi.hoisted(() => ({
   getAlbumAsync: vi.fn(),
   getAssetInfoAsync: vi.fn(),
-  getAssetsAsync: vi.fn(),
   getPermissionsAsync: vi.fn(),
+}));
+const photoQuery = vi.hoisted(() => ({
+  contains: vi.fn(),
+  eq: vi.fn(),
+  exeForMetadata: vi.fn(),
+  limit: vi.fn(),
+  orderBy: vi.fn(),
 }));
 const imageManipulator = vi.hoisted(() => ({
   manipulate: vi.fn(),
@@ -19,13 +25,22 @@ vi.mock('react-native', () => ({
   Linking: { openSettings: vi.fn() },
   Platform: { get OS() { return platform.os; } },
 }));
+vi.mock('expo-media-library', () => ({
+  AssetField: { CREATION_TIME: 'creationTime', MEDIA_SUBTYPES: 'mediaSubtypes', MEDIA_TYPE: 'mediaType' },
+  MediaSubtype: { SCREENSHOT: 'screenshot' },
+  MediaType: { IMAGE: 'image' },
+  Query: class {
+    contains(...args: unknown[]) { photoQuery.contains(...args); return this; }
+    eq(...args: unknown[]) { photoQuery.eq(...args); return this; }
+    limit(...args: unknown[]) { photoQuery.limit(...args); return this; }
+    orderBy(...args: unknown[]) { photoQuery.orderBy(...args); return this; }
+    exeForMetadata() { return photoQuery.exeForMetadata(); }
+  },
+}));
 vi.mock('expo-media-library/legacy', () => ({
   getAlbumAsync: mediaLibrary.getAlbumAsync,
   getAssetInfoAsync: mediaLibrary.getAssetInfoAsync,
-  getAssetsAsync: mediaLibrary.getAssetsAsync,
   getPermissionsAsync: mediaLibrary.getPermissionsAsync,
-  MediaType: { photo: 'photo' },
-  SortBy: { creationTime: 'creationTime' },
 }));
 vi.mock('expo-image-manipulator', () => ({
   ImageManipulator: { manipulate: imageManipulator.manipulate },
@@ -65,7 +80,7 @@ beforeEach(() => {
   platform.os = 'android';
   mediaLibrary.getAlbumAsync.mockReset();
   mediaLibrary.getAssetInfoAsync.mockReset();
-  mediaLibrary.getAssetsAsync.mockReset();
+  for (const call of Object.values(photoQuery)) call.mockReset();
   mediaLibrary.getPermissionsAsync.mockReset();
   imageManipulator.manipulate.mockReset();
   fileSystem.getInfoAsync.mockReset();
@@ -81,7 +96,7 @@ describe('prefetchContextSheetMediaAssets', () => {
     await prefetchContextSheetMediaAssets('recent');
 
     expect(mediaLibrary.getPermissionsAsync).not.toHaveBeenCalled();
-    expect(mediaLibrary.getAssetsAsync).not.toHaveBeenCalled();
+    expect(photoQuery.exeForMetadata).not.toHaveBeenCalled();
   });
 
   it('iOS 受限照片权限不在页面预取时读取资产,避免每次冷启动弹系统提醒', async () => {
@@ -94,23 +109,27 @@ describe('prefetchContextSheetMediaAssets', () => {
     await prefetchContextSheetMediaAssets('recent');
 
     expect(mediaLibrary.getPermissionsAsync).toHaveBeenCalledWith(false, ['photo']);
-    expect(mediaLibrary.getAssetsAsync).not.toHaveBeenCalled();
+    expect(photoQuery.exeForMetadata).not.toHaveBeenCalled();
   });
 
-  it('iOS 完全照片权限仍可静默预取资产', async () => {
+  it.each([
+    ['recent', 24],
+    ['screenshots', 60],
+  ] as const)('iOS 完全照片权限静默预取 %s 时把 %i 张的上限交给系统查询', async (kind, limit) => {
     platform.os = 'ios';
     mediaLibrary.getPermissionsAsync.mockResolvedValue({
       accessPrivileges: 'all',
       granted: true,
     });
-    mediaLibrary.getAssetsAsync.mockResolvedValue({ assets: [] });
+    photoQuery.exeForMetadata.mockResolvedValue([]);
 
-    await prefetchContextSheetMediaAssets('screenshots');
+    await prefetchContextSheetMediaAssets(kind);
 
-    expect(mediaLibrary.getAssetsAsync).toHaveBeenCalledWith(expect.objectContaining({
-      first: 60,
-      mediaSubtypes: ['screenshot'],
-    }));
+    expect(photoQuery.eq).toHaveBeenCalledWith('mediaType', 'image');
+    expect(photoQuery.orderBy).toHaveBeenCalledWith({ key: 'creationTime', ascending: false });
+    expect(photoQuery.limit).toHaveBeenCalledWith(limit);
+    expect(photoQuery.contains.mock.calls).toEqual(kind === 'screenshots' ? [['mediaSubtypes', 'screenshot']] : []);
+    expect(photoQuery.exeForMetadata).toHaveBeenCalledOnce();
   });
 });
 
@@ -207,6 +226,36 @@ describe('contextSheetMediaUploadCandidates', () => {
     }
     expect(mock.releaseImage).toHaveBeenCalledTimes(1);
     expect(mock.releaseContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('Android 最近照片 HEIC 渲染失败释放上下文，下一张继续转换', async () => {
+    vi.stubEnv('EXPO_OS', 'android');
+    try {
+      mediaLibrary.getAssetInfoAsync.mockImplementation(async (id: string) => ({ localUri: `file:///photos/${id}.heic` }));
+      const release = vi.fn();
+      let fail!: (error: Error) => void;
+      const rendering = new Promise<never>((_, reject) => { fail = reject; });
+      imageManipulator.manipulate.mockReturnValueOnce({
+        release, resize: vi.fn(), renderAsync: () => rendering,
+      });
+      mockManipulatorResult('file:///cache/next.jpg');
+      const [first, second] = contextSheetMediaUploadCandidates([
+        asset({ id: 'first', filename: 'first.heic' }), asset({ id: 'second', filename: 'second.heic' }),
+      ]);
+      const firstResult = first.resolve!();
+      await vi.waitFor(() => expect(imageManipulator.manipulate).toHaveBeenCalledOnce());
+      const settled = Promise.allSettled([firstResult, second.resolve!()]);
+      await vi.waitFor(() => expect(fileSystem.getInfoAsync).toHaveBeenCalledTimes(2));
+      expect(imageManipulator.manipulate).toHaveBeenCalledOnce();
+      fail(new Error('decode'));
+      const results = await settled;
+      expect(results[0]).toMatchObject({ status: 'rejected', reason: new Error('decode') });
+      expect(release).toHaveBeenCalledOnce();
+      expect(results[1]).toMatchObject({ status: 'fulfilled', value: { uri: 'file:///cache/next.jpg', skipPreprocess: true } });
+      expect(release.mock.invocationCallOrder[0]).toBeLessThan(imageManipulator.manipulate.mock.invocationCallOrder[1]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('HEIC 已在资产解析阶段转码后不再二次转换,白名单 PNG 直接放行', async () => {

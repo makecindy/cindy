@@ -1,4 +1,6 @@
+import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { MobileAtResourceItem, MobileSlashCommand } from '@/device-link/mobileMakerTransport';
+import { subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 
 export interface CachedAtResourceScan {
   items: readonly MobileAtResourceItem[];
@@ -42,12 +44,24 @@ export function readAtResourceScanCache(
   return { result: entry.result, fresh: now - entry.cachedAtMs < AT_RESOURCE_SCAN_TTL_MS };
 }
 
+const MAX_PALETTE_CACHE_ENTRIES = 32;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_PALETTE_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 export function writeAtResourceScanCache(
   key: string,
   result: CachedAtResourceScan,
   now = Date.now(),
 ): void {
-  atScanCache.set(key, { result, cachedAtMs: now });
+  setBounded(atScanCache, key, { result, cachedAtMs: now });
 }
 
 export function readSlashCommandCache(key: string): readonly MobileSlashCommand[] | null {
@@ -68,7 +82,7 @@ export function writeSlashCommandCache(
   commands: readonly MobileSlashCommand[],
   now = Date.now(),
 ): void {
-  slashCache.set(key, { commands, cachedAtMs: now });
+  setBounded(slashCache, key, { commands, cachedAtMs: now });
 }
 
 export function evictComposerPaletteCacheForDevice(deviceId: string): void {
@@ -85,3 +99,11 @@ export function resetComposerPaletteCache(): void {
   atScanCache.clear();
   slashCache.clear();
 }
+
+subscribeMobileAuthOwner(() => {
+  resetComposerPaletteCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  resetComposerPaletteCache();
+});

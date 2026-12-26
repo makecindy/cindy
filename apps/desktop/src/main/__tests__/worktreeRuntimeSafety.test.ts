@@ -533,7 +533,23 @@ describe('worktree runtime evidence and physical locks', () => {
       await expect(fs.stat(blocked.file)).resolves.toBeDefined();
     });
 
-    it('falls back to the boot time for an unsupported instance only when its identity is unavailable', async () => {
+    it('ignores a registration with a reused Cindy Renderer PID only if it predates this boot', async () => {
+      Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'darwin' });
+      const uptime = vi.spyOn(os, 'uptime').mockReturnValue(60);
+      vi.spyOn(process, 'kill').mockReturnValue(true);
+      const now = Date.now();
+      await fs.writeFile(path.join(state.root, '.dev-instances', '4242.json'),
+        JSON.stringify({ pid: 4242, startedAtMs: now - hourMs }));
+      readIdentity.mockResolvedValue({
+        startedAtMs: now - 10_000,
+        executablePath: '/Applications/Cindy.app/Contents/Frameworks/Cindy Helper (Renderer).app/Contents/MacOS/Cindy Helper (Renderer)',
+      });
+      expect(await readWorktreeRuntimePaths()).toEqual(new Set());
+      uptime.mockReturnValue(2 * hourMs / 1000);
+      expect(await readWorktreeRuntimePaths()).toBeNull();
+    });
+
+    it('keeps a pre-boot registration protective when the process identity contradicts the boot time', async () => {
       vi.spyOn(os, 'uptime').mockReturnValue(60);
       await fs.writeFile(path.join(state.root, '.dev-instances', '4242.json'),
         JSON.stringify({ pid: 4242, startedAtMs: Date.now() - hourMs, state: 'failed' }));

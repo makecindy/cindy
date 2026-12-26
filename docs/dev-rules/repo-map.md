@@ -7,6 +7,7 @@
 
 - `apps/desktop`：Electron 桌面主应用。`src/main/` 为主进程（IPC、本地 SQLite `localDb/`、插件宿主、Agent/Orca 运行时、Device Link），`src/preload/` 为受控 bridge，`src/renderer/` 为 React UI，`src/shared/` 为主/渲染共享类型；`native/` 含 macOS/Windows/Linux 原生模块（`agent-island`、`desktop-widgets`、`menubar`、`remote-desktop` 等）。
 - `apps/mobile`：React Native / Expo 移动端应用。`app/` 为路由页面，`src/session/` 为首页/对话/消息渲染，`src/components/` 为通用 UI，`src/theme/tokens.ts` 为语义 token 与动效常量，`src/device-link/` 为跨设备连接。
+- `apps/harmony`：原生鸿蒙手机控制端（Stage / ArkUI，`ets/pages` 为页面，`ets/services/workspace.js` 为账号与 Device Link 生命周期；入口与构建见 `apps/harmony/AGENTS.md` 与 [harmony-development.md](harmony-development.md)）。
 - `apps/host`：无头 Node Host 启动器，与 Desktop 共用 `*Core.ts` 业务主体（会话控制、任务与设备桥接）；修改共享主体端口时须同步更新。
 - `apps/cindy-headless`：无头 CLI / 自动运行入口。
 - `apps/remote-daemon`：远端守护进程。

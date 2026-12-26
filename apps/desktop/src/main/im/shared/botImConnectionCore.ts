@@ -91,6 +91,7 @@ export interface ConnectionRemovalDeps {
   listPayload(): BotImConnectionListPayload;
   log: { info(message: string): void; warn(message: string): void };
   assertCurrent?(): void;
+  assertCommittedOwner?(): void;
 }
 
 export async function removeConnection(deps: ConnectionRemovalDeps, id: string): Promise<BotImConnectionRemoveResult> {
@@ -99,48 +100,54 @@ export async function removeConnection(deps: ConnectionRemovalDeps, id: string):
   deps.assertWritable(record.channel);
   const live = deps.live(id);
   const deliveryDirectory = record.channel === 'imessage' ? deps.directDeliveryDirectory(id) : undefined;
-  let archivedSessionIds: string[] = [];
-  if (record.botContextId) {
-    try {
-      archivedSessionIds = await deps.archiveLanes(companionConnectionRouteKeyPrefix(record.channel, record.botContextId));
-    } catch (err) {
-      deps.log.warn(`bot im connection ${id}: archive lanes failed: ${String(err)}`);
-    }
+  const settle = deps.assertCommittedOwner ?? deps.assertCurrent;
+  if (deps.assertCommittedOwner) {
+    deps.assertCurrent?.();
+    await deps.removeRecord(id);
   }
-  if (live) {
-    const transport = live.transport;
-    try {
+  let archivedSessionIds: string[] = [];
+  try {
+    deps.assertCommittedOwner?.();
+    if (record.botContextId) {
+      try {
+        archivedSessionIds = await deps.archiveLanes(companionConnectionRouteKeyPrefix(record.channel, record.botContextId));
+      } catch (err) {
+        deps.log.warn(`bot im connection ${id}: archive lanes failed: ${String(err)}`);
+      }
+    }
+    if (live) {
+      const transport = live.transport;
       for (const sessionId of archivedSessionIds) {
-        deps.assertCurrent?.();
+        settle?.();
         try {
           await transport.orchestrator.turnRunner.disposeOneSession(sessionId);
         } catch (err) {
           deps.log.warn(`bot im connection ${id}: dispose lane ${sessionId} failed: ${String(err)}`);
         }
       }
-      deps.assertCurrent?.();
+      settle?.();
       try {
         await transport.orchestrator.disposeAllSessions();
       } catch (err) {
         deps.log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
       }
-      deps.assertCurrent?.();
+      settle?.();
       try {
         if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
         else await transport.im.clearCredentials();
       } catch (err) {
         deps.log.warn(`bot im connection ${id}: disconnect failed: ${String(err)}`);
       }
-    } finally {
-      await live.release();
     }
+  } finally {
+    if (live) await live.release();
   }
-  deps.assertCurrent?.();
+  settle?.();
   if (deliveryDirectory) deps.clearDirectDeliveries(deliveryDirectory);
-  deps.assertCurrent?.();
+  settle?.();
   deps.purgeSecrets(record);
-  deps.assertCurrent?.();
-  await deps.removeRecord(id);
+  settle?.();
+  if (!deps.assertCommittedOwner) await deps.removeRecord(id);
   deps.log.info(`bot im connection ${id} (${record.channel}) removed archivedLanes=${archivedSessionIds.length}`);
   deps.broadcastChanged();
   return { ...deps.listPayload(), archivedSessionIds };

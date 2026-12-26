@@ -22,8 +22,11 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
   });
 
   it('深链回落「所有」走 Transient(不落盘),不冲掉用户持久化的机器多选集', () => {
-    expect(sidebarUpperSource).toContain('setSelectedMachineIdTransient(MACHINE_ALL)');
-    expect(sidebarUpperSource).not.toMatch(/[^t]setSelectedMachineId\(MACHINE_ALL\)/);
+    const focusSource = read('features', 'cc-agent', 'hooks', 'useSidebarProjectFocus.ts');
+    expect(sidebarUpperSource).toContain('useSidebarProjectFocus(');
+    expect(focusSource).toContain('setSelectedMachineIdTransient(MACHINE_ALL)');
+    expect(sidebarUpperSource).not.toContain('setSelectedMachineId(MACHINE_ALL)');
+    expect(focusSource).not.toContain('setSelectedMachineId(MACHINE_ALL)');
   });
 
   it('SidebarTopNav 不再渲染 MachineSwitcherMenu(2026-08-13 并入段头标题)', () => {
@@ -347,7 +350,10 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(menuSource).toContain('triggerText');
     expect(menuSource).toContain("t('ccAgent.sidebar.allSessions')");
     expect(menuSource).toContain("t('ccAgent.sidebar.scopeLocalSessions')");
-    expect(menuSource).toMatch(/<span className="truncate[^"]*">\{triggerText\}<\/span>/);
+    expect(menuSource).toMatch(/<DeviceInstanceLabel\s+name=\{triggerText\}/);
+    expect(read('features', 'remote-device', 'DeviceInstanceLabel.tsx')).toContain(
+      '<span className="truncate">{name}</span>',
+    );
     expect(menuSource).toContain('<ChevronDown size={13}');
     expect(menuSource).toContain('SCOPE_TITLE_CLASS');
     expect(menuSource).not.toContain('h-8 w-full');
@@ -423,7 +429,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(menuSource).toContain('useRemoteSessionBootstrapLoading(selectedDeviceId)');
     expect(menuSource).toContain('aria-busy={remoteSessionBootstrapLoading}');
     expect(menuSource).toMatch(
-      /<span className="truncate">\{triggerText\}<\/span>\s*<ChevronDown[\s\S]*?animate-spinner motion-reduce:animate-none/,
+      /<DeviceInstanceLabel\s+name=\{triggerText\}[^>]*\/>\s*<ChevronDown[\s\S]*?animate-spinner motion-reduce:animate-none/,
     );
     expect(menuSource).toContain('<Loader2 size={12} strokeWidth={1.8} />');
   });

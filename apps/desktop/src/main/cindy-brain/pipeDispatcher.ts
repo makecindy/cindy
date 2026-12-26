@@ -10,6 +10,7 @@ import type {
 } from '../../shared/ghost.js';
 import { GHOST_PIPE_CALL_MAX_TOTAL_MS, isGhostPluginErrorCode } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { extractSafeTransportErrorCode, type SafeTransportErrorCode } from '../utils/errorChain.js';
 import type { GhostRuntimeState } from './runtime/GhostRuntime.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import { normalizeGhostModelImages } from './ghostModelImages.js';
@@ -48,6 +49,7 @@ interface PendingBindingClaim {
 export type GhostToolProgress = Pick<GhostPipeToolProgress, 'progress' | 'total' | 'message'> & { progress: number };
 
 interface PendingCall {
+  agentCall: boolean;
   onProgress?: (progress: GhostToolProgress) => void;
   progressHighWater?: number;
   usage?: GhostCallUsageObserver | null;
@@ -121,6 +123,14 @@ export class GhostPipeDispatcher {
     return false;
   }
 
+  hasPendingAgentCallsFor(ghostId: string): boolean {
+    for (const entry of this.pending.values()) {
+      if (entry.ghostId === ghostId && entry.agentCall && !entry.sourceSignal?.aborted &&
+          !entry.lifetime.signal.aborted && isGhostOwnerScopeUsable(this.deps.ownerScope, entry.ownerScopeSnapshot)) return true;
+    }
+    return false;
+  }
+
   pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
     const entry = this.pending.get(callId);
     if (
@@ -178,6 +188,7 @@ export class GhostPipeDispatcher {
 
   private async dispatchCall(request: {
     ghostId: string;
+    agentCall?: boolean;
     namespace?: string | null;
     tool: string;
     args: Record<string, unknown>;
@@ -249,6 +260,7 @@ export class GhostPipeDispatcher {
       const startedAt = Date.now();
       const baseTimeoutMs = this.baseTimeoutMs(request.timeoutMs);
       const entry: PendingCall = {
+        agentCall: request.agentCall === true,
         sessionId: request.sessionId,
         ghostId: storagePart,
         tool,
@@ -276,24 +288,26 @@ export class GhostPipeDispatcher {
         this.settle(callId, this.ownerBoundaryResult());
         return;
       }
-      const delivered = (accepted: boolean) => {
+      const delivered = (accepted: boolean, deliveryErrorCode?: SafeTransportErrorCode) => {
         if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
           this.settle(callId, this.ownerBoundaryResult());
           return;
         }
         if (!accepted) {
-        this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' });
+          this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' }, 'failed', deliveryErrorCode);
         } else {
-        entry.usageAccepted = true;
-        this.observeUsage(() => entry.usage?.accepted(Date.now()));
-        if (entry.usageOutcome) this.observeUsage(() => entry.usage?.settled(entry.usageOutcome!));
+          entry.usageAccepted = true;
+          this.observeUsage(() => entry.usage?.accepted(Date.now()));
+          if (entry.usageOutcome) this.observeUsage(() => entry.usage?.settled(entry.usageOutcome!));
         }
       };
+      const deliveryFailed = (error: unknown) => delivered(false,
+        error instanceof Error && error.name === 'AbortError' ? undefined : extractSafeTransportErrorCode(error));
       try {
         const delivery = this.deps.sendToGhost(storagePart, payload);
         if (typeof delivery === 'boolean') delivered(delivery);
-        else void delivery.then(delivered, () => delivered(false));
-      } catch { delivered(false); }
+        else void delivery.then(delivered, deliveryFailed);
+      } catch (error) { deliveryFailed(error); }
     });
   }
 
@@ -554,7 +568,10 @@ export class GhostPipeDispatcher {
     }
   }
 
-  private settle(callId: string, result: GhostToolCallResult, outcome: PluginUsageOutcome = result.ok ? 'succeeded' : 'failed'): void {
+  private settle(
+    callId: string, result: GhostToolCallResult,
+    outcome: PluginUsageOutcome = result.ok ? 'succeeded' : 'failed', deliveryErrorCode?: SafeTransportErrorCode,
+  ): void {
     const entry = this.pending.get(callId);
     if (!entry) return;
     this.pending.delete(callId);
@@ -563,14 +580,18 @@ export class GhostPipeDispatcher {
     (this.deps.clearTimeoutFn ?? clearTimeout)(entry.timer);
     entry.detachAbort?.();
     entry.lifetime.abort();
-    this.deps.log?.info('ghost tool call completed', {
-      ghostId: entry.ghostId,
-      tool: entry.tool,
-      callId,
-      ok: result.ok,
-      ...(result.ok ? {} : { errorCode: result.errorCode }),
-      totalMs: Date.now() - entry.startedAt,
-    });
+    if (deliveryErrorCode) {
+      this.deps.log?.warn('ghost tool call delivery failed', { code: deliveryErrorCode });
+    } else {
+      this.deps.log?.info('ghost tool call completed', {
+        ghostId: entry.ghostId,
+        tool: entry.tool,
+        callId,
+        ok: result.ok,
+        ...(result.ok ? {} : { errorCode: result.errorCode }),
+        totalMs: Date.now() - entry.startedAt,
+      });
+    }
     entry.resolve(result);
   }
 

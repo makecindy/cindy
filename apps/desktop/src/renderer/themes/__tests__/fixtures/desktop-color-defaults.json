@@ -1,6 +1,6 @@
 {
   "source": "apps/desktop/src/renderer/themes/colors.ts",
-  "count": 631,
+  "count": 634,
   "colors": [
     {
       "id": "surface",
@@ -1096,6 +1096,21 @@
       "id": "bot-unread-fg",
       "light": "#FFFFFF",
       "dark": "#FFFFFF"
+    },
+    {
+      "id": "bot-group-mention-self-bg",
+      "light": "#3463B1",
+      "dark": "#3463B1"
+    },
+    {
+      "id": "bot-group-mention-self-fg",
+      "light": "#FFFFFF",
+      "dark": "#FFFFFF"
+    },
+    {
+      "id": "bot-group-mention-all-fg",
+      "light": "#1D4ED8",
+      "dark": "#93C5FD"
     },
     {
       "id": "chat-input-chip-bg",

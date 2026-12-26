@@ -116,6 +116,30 @@ describe('sidebar multi-selection archive', () => {
     }));
     expect(mocks.confirm.mock.calls[0][0].description).not.toContain('dirtyWorktreeWarning');
   });
+  it('logs refresh failure and still finishes navigation, selection clear, and toast after archive writes succeed', async () => {
+    const logToMain = vi.fn();
+    Object.assign(window.electronAPI, { logToMain });
+    mocks.refresh.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'local-db:sessions:list': Error: db worker RPC timeout"),
+    );
+    const { result } = mount([session('selected')]);
+    await act(async () => { await result.current.archive(); });
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent');
+    expect(result.current.selected.size).toBe(0);
+    expect(result.current.anchor).toBeNull();
+    expect(result.current.pending).toBeNull();
+    expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.bulkSelection.archived');
+    expect(logToMain).toHaveBeenCalledWith(
+      'error',
+      'CCAgentSidebarUpper',
+      expect.stringContaining('[bulk session archive] refresh sessions failed'),
+    );
+    expect(logToMain).toHaveBeenCalledWith(
+      'error',
+      'CCAgentSidebarUpper',
+      expect.stringContaining('db worker RPC timeout'),
+    );
+  });
 });
 
 it('unsupported binding status does not dispatch archive for the local task', async () => {

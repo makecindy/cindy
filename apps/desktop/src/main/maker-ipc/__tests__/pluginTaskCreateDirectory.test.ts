@@ -45,7 +45,8 @@ function fixture(workingDir?: string, afterResolve?: () => void) {
     notifyGhostSessionEvent: vi.fn(), broadcastSessionCreated: vi.fn(),
   };
   const run = new Function(...Object.keys(deps), js)(...Object.values(deps));
-  return { cfg, create, resolve, onPersistenceStarted, switchOwner: () => { owner = {}; }, revoke: () => { authorized = false; }, run: (isolated = false) => run('plugin', 'task', 'title', {}, isolated, undefined, onPersistenceStarted) };
+  type TargetContext = { taskId: string; workingDir?: string; projectDir?: string; worktreePath?: string; assertCurrent(): void };
+  return { cfg, create, resolve, onPersistenceStarted, switchOwner: () => { owner = {}; }, revoke: () => { authorized = false; }, run: (isolated = false, targetContext?: TargetContext) => run('plugin', 'task', 'title', {}, isolated, undefined, onPersistenceStarted, undefined, undefined, targetContext) };
 }
 describe('ordinary plugin task configured-directory admission', () => {
   it('creates in the unchanged real directory', async () => {
@@ -82,6 +83,17 @@ describe('ordinary plugin task configured-directory admission', () => {
     });
     await expect(f.run()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     expect(f.create).not.toHaveBeenCalled();
+  });
+  it('passes the managed worktree path and registered project through to task creation', async () => {
+    const { root, selected } = await directory();
+    const worktree = path.join(root, 'worktree');
+    await mkdir(worktree);
+    const f = fixture();
+    const assertCurrent = vi.fn();
+    await f.run(false, { taskId: 'task', workingDir: worktree, projectDir: selected, worktreePath: worktree, assertCurrent });
+    expect(f.create).toHaveBeenCalledWith(expect.objectContaining({
+      workingDir: worktree, projectDir: selected, worktreePath: worktree,
+    }));
   });
   it('keeps configuration checks in the creator continuation predicate', async () => {
     const { selected } = await directory();

@@ -3,7 +3,7 @@ import dgram from 'node:dgram';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto';
 import { performance as hooks } from 'node:perf_hooks';
 import { createLocalJWKSet, SignJWT } from 'jose';
 import { createAgentNetSharingAuth } from '@cindy/agent-net-relay/sharing-auth';
@@ -1717,4 +1717,127 @@ it('merges port-mapped candidates and exposes sanitized diagnostics in createCor
     await transport.close();
   }
   expect(closedPortMap).toBe(true);
+});
+
+it('shortens long notification bodies before dropping sender.avatar when sealing encrypted Agent-Net pushes', async () => {
+  const f = await network(false, undefined, true); serve(f.host);
+  await f.controller.openLink('a-host', openPayload);
+  const recipientKey = generateIdentity('unit-avatar-notification-key');
+  const plain = { v: 2 as const, networkId: f.bootstrap.networkId, deviceId: f.b.identity.deviceId,
+    encryptionKey: recipientKey.transportKey };
+  await f.b.request('PUT', '/push-token', { token: 'a'.repeat(64), provider: 'apns', appVariant: 'global', apnsEnv: 'sandbox',
+    notificationKey: { ...plain, signature: signature(f.b.identity.signingPrivateKey, notificationKeyPayload(plain)) } });
+  await vi.waitFor(() => expect(f.directories.get('a-host')?.find(view => view.certificate.deviceId === 'b-controller')?.notificationKey).toBeTruthy());
+
+  const openSealed = (ciphertext: string) => {
+    const packet = Buffer.from(ciphertext, 'base64url');
+    const peer = createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: packet.subarray(1, 33).toString('base64url') }, format: 'jwk' });
+    const nonce = packet.subarray(33, 45);
+    const shared = diffieHellman({ privateKey: recipientKey.transportPrivateKey, publicKey: peer });
+    const key = Buffer.from(hkdfSync('sha256', shared, nonce, 'cindy-agent-net/notification/2', 32));
+    const decipher = createDecipheriv('aes-256-gcm', key, nonce);
+    decipher.setAAD(packet.subarray(0, 45));
+    decipher.setAuthTag(packet.subarray(packet.length - 16));
+    const clear = Buffer.concat([decipher.update(packet.subarray(45, packet.length - 16)), decipher.final()]);
+    return (JSON.parse(clear.subarray(0, clear.length - 64).toString('utf8')) as unknown[])[8] as {
+      body: string;
+      sender?: { id: string; avatar?: { kind: string; value: string } };
+    };
+  };
+
+  expect(f.host.sendNotify({
+    category: 'session-done',
+    title: 'Cindy',
+    body: '完'.repeat(240),
+    deepLink: '/sessions/unit?deviceId=a-host&resourceCollectionId=teammates&resourceId=bot-1&resourceKind=bot',
+    collapseId: 'c'.repeat(32),
+    sender: { id: 's'.repeat(64), avatar: { kind: 'jpeg', value: 'A'.repeat(900) } },
+  })).toBe(true);
+  await vi.waitFor(() => expect(f.notifications).toHaveLength(1));
+  const preserved = openSealed(f.notifications[0]!.ciphertext);
+  expect(preserved.sender?.avatar).toEqual({ kind: 'jpeg', value: 'A'.repeat(900) });
+  expect(preserved.body.length).toBeGreaterThan(0);
+  expect(preserved.body.length).toBeLessThan(240);
+
+  expect(f.host.sendNotify({
+    category: 'session-done',
+    title: 'Cindy',
+    body: '完'.repeat(240),
+    deepLink: '/sessions/unit?deviceId=a-host&resourceCollectionId=teammates&resourceId=bot-1&resourceKind=bot',
+    collapseId: 'd'.repeat(32),
+    sender: { id: 's'.repeat(64), avatar: { kind: 'jpeg', value: 'B'.repeat(1800) } },
+  })).toBe(true);
+  await vi.waitFor(() => expect(f.notifications).toHaveLength(2));
+  const stripped = openSealed(f.notifications[1]!.ciphertext);
+  expect(stripped.sender).toEqual({ id: 's'.repeat(64) });
+  expect(stripped.body).toBe('完'.repeat(240));
+});
+
+it('calibrates production node-worker.mjs on cold-start WS 401, syncs offset to main thread, reuses it on renew, and clears on clock recovery', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-socket-'));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  let serverSkewMs = -135_000;
+  const serverNow = () => Date.now() + serverSkewMs;
+  const identity = generateIdentity('worker-skew-host');
+  const { root, bootstrap } = createPrivateNetwork('Worker skew', identity);
+  const certificate = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: bootstrap.ownerCertificate.subject,
+    identity,
+    role: 'owner',
+    now: serverNow(),
+  });
+  const relay = await startAgentNetRelay({ dataDir: dir, bootstrap: { ...bootstrap, ownerCertificate: certificate }, now: serverNow });
+  cleanup.push(() => relay.close());
+  const module = await WebAssembly.compile(await readFile(new URL('../../../agent-net-core/dist/core.wasm', import.meta.url)));
+  const workerFile = new URL('../../dist/node-worker.mjs', import.meta.url);
+  const upgradeStatuses: number[] = [];
+  const trackedCreateWebSocket = (url: string, options: WebSocket.ClientOptions) => {
+    const ws = new WebSocket(url, options);
+    ws.once('unexpected-response', (_req, res) => { upgradeStatuses.push(res.statusCode ?? 0); });
+    ws.once('upgrade', (res) => { upgradeStatuses.push(res.statusCode ?? 101); });
+    return ws;
+  };
+  const firstClient = new AgentNetClient(relay.url, identity, certificate, bootstrap.rootPublicKey, undefined, {
+    createWebSocket: trackedCreateWebSocket,
+  });
+  expect(firstClient.clockOffsetMs()).toBe(0);
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile,
+    client: firstClient,
+    module,
+    userId: certificate.subject,
+    udp: false,
+  });
+  cleanup.push(() => socket.terminate());
+  expect(upgradeStatuses).toEqual([401, 101]);
+  expect(Math.abs(firstClient.clockOffsetMs() + 135_000)).toBeLessThanOrEqual(5_000);
+
+  const renewedCertificate = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: certificate.subject,
+    identity,
+    role: 'owner',
+    now: serverNow(),
+  });
+  const secondClient = new AgentNetClient(relay.url, identity, renewedCertificate, bootstrap.rootPublicKey, undefined, {
+    createWebSocket: trackedCreateWebSocket,
+  });
+  await socket.replaceClient(secondClient);
+  expect(upgradeStatuses).toEqual([401, 101, 101]);
+
+  serverSkewMs = 0;
+  const recoveredCertificate = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: certificate.subject,
+    identity,
+    role: 'owner',
+    now: Date.now(),
+  });
+  const thirdClient = new AgentNetClient(relay.url, identity, recoveredCertificate, bootstrap.rootPublicKey, undefined, {
+    createWebSocket: trackedCreateWebSocket,
+  });
+  await socket.replaceClient(thirdClient);
+  expect(upgradeStatuses).toEqual([401, 101, 101, 401, 101]);
+  expect(thirdClient.clockOffsetMs()).toBe(0);
 });

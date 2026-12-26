@@ -17,6 +17,8 @@ import { createLocalModelService } from '../service.js';
 
 describe('Ollama list refresh convergence', () => {
   let provider: CustomProviderConfig;
+  let thinking: unknown;
+  let showFailed: boolean;
   let toolsSupported: boolean;
   let tagsFail: boolean;
   let offline: boolean;
@@ -43,7 +45,8 @@ describe('Ollama list refresh convergence', () => {
           return new Response(JSON.stringify({ models: [{ name: model, size: 1024 }] }));
         }
         if (String(url).endsWith('/api/show')) {
-          return new Response(JSON.stringify({ capabilities: toolsSupported ? ['tools'] : [] }));
+          if (showFailed) throw new Error('show unavailable');
+          return new Response(JSON.stringify({ thinking, capabilities: toolsSupported ? ['tools'] : [] }));
         }
         return new Response(JSON.stringify({ version: '0.32.14' }));
       },
@@ -57,6 +60,8 @@ describe('Ollama list refresh convergence', () => {
     vi.clearAllMocks();
     provider = buildEmptyManagedOllamaProvider();
     toolsSupported = true;
+    thinking = undefined;
+    showFailed = false;
     tagsFail = false;
     offline = false;
     vi.mocked(getCustomProvider).mockImplementation(async () => provider);
@@ -75,6 +80,21 @@ describe('Ollama list refresh convergence', () => {
       provider = reorder(next) as CustomProviderConfig;
       return provider;
     });
+  });
+
+  it('keeps declared reasoning through a temporary show failure and accepts an explicit removal', async () => {
+    const service = makeService();
+    thinking = { values: ['low', 'high'], default: 'high' };
+    await service.list();
+    expect(provider.runtimes.codex?.models[0]).toMatchObject({ reasoningEfforts: ['low', 'high'], reasoningDefaultEffort: 'high' });
+    showFailed = true;
+    expect((await service.list()).catalogDirty).toBe(false);
+    expect(provider.runtimes.pi?.models[0]?.reasoningEfforts).toEqual(['low', 'high']);
+    showFailed = false;
+    thinking = { values: [false] };
+    await service.list();
+    expect(provider.runtimes.pi?.models[0]?.discoveredMetadata?.supportsReasoning).toBe(false);
+    expect(provider.runtimes.codex?.models[0]?.reasoningEfforts).toBeUndefined();
   });
 
   it('settles after one import instead of broadcasting changes forever', async () => {

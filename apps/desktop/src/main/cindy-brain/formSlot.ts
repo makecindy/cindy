@@ -9,6 +9,7 @@ import {
   type GhostPipeFormResult,
 } from '../../shared/ghostForm.js';
 import { sanitizeGhostNoticeText } from './notifySlot.js';
+import { uiText } from '../uiText.js';
 
 export interface GhostFormShowParams {
   ghostId: string;
@@ -20,6 +21,7 @@ export interface GhostFormShowParams {
 export interface FormSlotDeps {
   beginOperation?(id: string): PluginOperation;
   getGhost(id: string): InstalledGhost | null;
+  isRemoteCallActive?(id: string, callId?: string): boolean;
   hasFocusedWindow(): boolean;
   showForm(params: GhostFormShowParams): Promise<GhostFormAnswer>;
   now?(): number;
@@ -62,6 +64,12 @@ export class GhostFormSlot {
     }
     if (payload && typeof payload === 'object' && 'mobilePageId' in payload) {
       return fail('UNAVAILABLE', '手机上的插件页面暂不支持表单弹窗');
+    }
+    const reqCallId = payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).callId === 'string'
+      ? ((payload as Record<string, unknown>).callId as string)
+      : undefined;
+    if (this.deps.isRemoteCallActive?.(ghostId, reqCallId)) {
+      return fail('UNAVAILABLE', uiText('remotePluginCall.formUiUnsupported', '远程插件调用暂不支持在本机弹出表单，请到插件安装设备操作'));
     }
     const parsed = parseGhostFormRequest(payload, sanitizeGhostNoticeText);
     if (!parsed.ok) return fail('INVALID_REQUEST', parsed.message);

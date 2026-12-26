@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -54,7 +55,7 @@ import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
 import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from '@/session/BotGroupList';
-import { botGroupMemberLinks, orderedBotGroups } from '@/session/botGroupRemote';
+import { botGroupAvatarMembers, orderedBotGroups } from '@/session/botGroupRemote';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { orderedTeammates, teammateResourceRoute } from '@/session/teammateNavigation';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -127,9 +128,7 @@ function IncomingShareGroupTile({
   const styles = useThemedStyles(makeStyles);
   const identityFor = useBotGroupIdentities(row.host.deviceId);
   const name = resolveRemoteText(row.item.display.title, i18n.language);
-  const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>
-    identityFor(member.botId, member.label, row.groupMembers?.find((identity) => identity.botId === member.botId)),
-  );
+  const members = botGroupAvatarMembers(row, i18n.language, identityFor);
   return (
     <Pressable
       accessibilityRole="button"
@@ -229,7 +228,7 @@ export default function IncomingShareScreen() {
           .filter((session) =>
             (session.deviceLinkDeviceId === device.deviceId || (session.source !== 'plugin-page' && session.canonicalDeviceId === device.deviceId))
             && session.status === 'active'
-            && session.source !== 'bot' && session.orcaRole !== 'worker')
+            && session.source !== 'bot' && isTaskListSession(session))
           .map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }))
         : []));
       const publishDirectory = () => {
@@ -240,7 +239,7 @@ export default function IncomingShareScreen() {
       await Promise.all(listed.map(async ({ device, canOpen }, index) => {
         const publish = (sessions: RemoteSession[]) => {
           taskGroups[index] = sessions.filter((session) => session.status === 'active' && session.source !== 'bot'
-            && session.orcaRole !== 'worker').map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
+            && isTaskListSession(session)).map((session) => ({ deviceId: device.deviceId, deviceName: device.name, session }));
           publishDirectory();
         };
         if (!current()) return;

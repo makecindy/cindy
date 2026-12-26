@@ -47,6 +47,15 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  it('keeps a reserved workspace conflict actionable when restoring a task', () => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'worktree-reservation-conflict', message: 'Unable to continue in an isolated checkout.',
+    })] }));
+    expect(state).toMatchObject({
+      kind: 'error-tail', text: expect.stringMatching(/已全部保留.*仍未检出.*隐藏.*保留 \.git.*移出.*重试/), retryable: true,
+    });
+  });
+
   it.each(['', '[IPC_ERROR] '])('guides a buddy without a usable model to settings on its main computer (%s)', (prefix) => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
       message: `${prefix}[PRECONDITION_FAILED] 请先选择已开启的伙伴模型`,
@@ -67,6 +76,22 @@ describe('resolveSessionTailBanner — error-tail', () => {
       ? 'session.tail.acpPluginUpdateInterrupted' : 'session.tail.replyFailed'), retryable: true });
     if (update) expect(state && 'text' in state ? state.text : null)
       .toBe('引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。');
+  });
+
+  it('localizes Antigravity executor missing-tool-step failures on mobile and keeps them retryable', () => {
+    const raw =
+      'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { reason: 'acp-request-failed', message: raw })],
+    }));
+    expect(state).toMatchObject({
+      kind: 'error-tail',
+      reason: 'acp-request-failed',
+      rawError: raw,
+      text: i18n.t('session.tail.acpExecutorStepInterrupted'),
+      retryable: true,
+    });
+    expect(state && 'text' in state ? state.text : null).toContain('插件引擎内部执行状态异常');
   });
   it('preserves a Desktop BYOK binding removal reason and details on mobile', () => {
     const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {

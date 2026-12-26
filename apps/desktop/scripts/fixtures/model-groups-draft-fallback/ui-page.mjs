@@ -9,18 +9,17 @@ const guards = [];
 function visit(node) {
   if (ts.isIfStatement(node)) {
     const expression = node.expression.getText(source);
-    if (expression.includes('isExcludedDraftFallback(providers, sendBaseRoute, modelGroupRoute)')) guards.push(expression);
+    if (expression.includes('modelGroupAtSend') && expression.includes('isExcludedDraftFallback(')) guards.push(expression);
   }
   ts.forEachChild(node, visit);
 }
 visit(source);
 assert.equal(guards.length, 1);
-const browserGuard = `({ providers, sendBaseRoute, modelGroupRoute, isExcludedDraftFallback }) => {
+const browserGuard = `({ providers, sendBaseRoute, modelGroupRoute, isExcludedDraftFallback, catalogDeviceId = null }) => {
   const modelGroupAtSend = true;
   const routedTo = modelGroupRoute.outcome === 'routed' ? modelGroupRoute.route : null;
   const effectiveRemoteHostId = null;
   const modelGroupOwner = null;
-  const catalogDeviceId = null;
   return (${guards[0]});
 }`;
 
@@ -36,15 +35,17 @@ export default {
     'different-provider': { about: 'An available model on another provider still accepts the draft', data: { different: true } },
     'explicit-account': { about: 'The existing explicit account exclusion still blocks the draft', data: { explicitAccount: true } },
     'opted-in': { about: 'An opted-in source still accepts the draft as credits fallback', data: { optedIn: true } },
+    'remote-exhausted': { about: 'An exhausted same-account remote subscription cannot rescue the draft', data: { remote: true } },
+    'remote-ready': { about: 'An ordinary same-account remote subscription with quota can route the draft', data: { remote: true, quotaReady: true } },
   },
   async check(page, ui) {
     await page.evaluate(`window.checkDraftFallback = ${browserGuard}`);
     const editor = page.locator('.ProseMirror[contenteditable="true"]');
     await editor.fill('Fixture message');
     await page.getByRole('button', { name: await ui.t('newChat.sendButton.send'), exact: true }).click();
-    const unavailable = ui.data.explicitAccount || ui.case === 'default' && ui.role !== 'before';
+    const unavailable = ui.data.explicitAccount || ui.case === 'remote-exhausted' || ui.case === 'default' && ui.role !== 'before';
     const expected = unavailable ? await ui.t('newChat.modelSelector.source.emptyTitle')
-      : ui.data.different ? 'spare' : ui.data.optedIn ? 'openai · creditsFallback' : 'openai';
+      : ui.data.different ? 'spare' : ui.data.optedIn ? 'openai · creditsFallback' : ui.data.remote ? 'openai · only' : 'openai';
     const outcome = page.getByTestId('draft-routing-outcome');
     await outcome.getByText(expected, { exact: true }).waitFor();
     if (unavailable) assert.equal(await editor.textContent(), 'Fixture message');

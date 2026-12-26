@@ -60,7 +60,8 @@ it('skips every window and power query after sampling and checks again on a new 
   let now = Date.parse('2026-12-04T23:59:59.999Z');
   let admitted = false;
   const queue = new PluginUsageOperations({
-    scope: () => 'owner', now: () => now, target: () => null, supports: async () => true,
+    scope: () => ({ key: 'owner', organizationId: null }), allowed: () => true,
+    now: () => now, target: () => null, supports: async () => 'legacy', installationPermission: () => null,
     send: async () => ({ format: 'usage-operations-v1', accepted: [], duplicate: [], rejected: [] }),
   });
   const read = vi.fn(async () => ({ identities: [], complete: true }));

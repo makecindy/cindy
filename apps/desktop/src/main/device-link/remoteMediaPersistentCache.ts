@@ -1,3 +1,4 @@
+import { remoteMediaTraffic } from './remoteMediaDrainCore.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -9,25 +10,9 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 
 import { createPersistentImageCache } from './persistentImageCacheCore.js';
 export { REMOTE_MEDIA_INTEGRATION } from './persistentImageCacheCore.js';
-let cacheGeneration = 0;
-let activeCleanups = 0;
-export function invalidateRemoteMediaPersistentWrites(): void {
-  cacheGeneration++;
-}
-export function beginRemoteMediaCacheCleanup(): () => void {
-  activeCleanups++;
-  invalidateRemoteMediaPersistentWrites();
-  let finished = false;
-  return () => {
-    if (finished) return;
-    finished = true;
-    activeCleanups--;
-    invalidateRemoteMediaPersistentWrites();
-  };
-}
-export function remoteMediaCacheGeneration(): number {
-  return cacheGeneration;
-}
+export const invalidateRemoteMediaPersistentWrites = remoteMediaTraffic.invalidate;
+export const beginRemoteMediaCacheCleanup = remoteMediaTraffic.pause;
+export const remoteMediaCacheGeneration = remoteMediaTraffic.generation;
 
 export function captureRemoteMediaOwner(): () => void {
   const owner = captureDataOwnerBroadcastScope();
@@ -38,10 +23,10 @@ export function captureRemoteMediaOwner(): () => void {
 
 export function captureRemoteMediaCacheValidity(): () => void {
   const assertOwner = captureRemoteMediaOwner();
-  const generation = cacheGeneration;
+  const current = remoteMediaTraffic.capture();
   return () => {
     assertOwner();
-    if (activeCleanups > 0 || generation !== cacheGeneration) throw new Error('REMOTE_MEDIA_CACHE_CLEARED');
+    current();
   };
 }
 
@@ -87,6 +72,20 @@ export function remoteMediaPersistentCache(device: string, url: string, guard?: 
   if (!isImmutableRemoteMedia(url)) return null;
   return persistentImageCache([device, url], url.startsWith('cindy-media://')
     ? url.split('/').pop()!.split('.')[0] : undefined, guard);
+}
+
+export function remoteMediaPreviewPersistentCache(
+  device: string,
+  url: string,
+  preview: { maxWidth: number; format: 'webp' },
+  guard?: () => void,
+) {
+  if (!isImmutableRemoteMedia(url)) return null;
+  return persistentImageCache(
+    ['preview', preview.format, String(preview.maxWidth), device, url],
+    undefined,
+    guard,
+  );
 }
 
 export function chatMediaPersistentCache(endpoint: string, roomId: string, mediaId: string, assertValid: () => void) {

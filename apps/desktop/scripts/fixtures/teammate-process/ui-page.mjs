@@ -13,7 +13,7 @@ export default {
     'long-tool-title': { about: 'A title-only ACP command stays compact until inspected' },
     'feishu-columns': { about: 'Saved and incoming Feishu cards align with companion replies and keep quoted context collapsible' },
     'feishu-edit': { about: 'The inline Feishu editor keeps the source card’s responsive column' },
-    'reply-columns': { about: 'Generated media, plan, running task and MCP App share the companion reply column', data: { columns: true } },
+    'reply-columns': { about: 'Generated media, plan, running task and Interactive view share the companion reply column', data: { columns: true } },
     'reply-columns-narrow': { about: 'All four top-level card kinds fit a narrow reply column', data: { columns: true }, viewport: { width: 320, height: 850 } },
     'reply-columns-task': { about: 'Ordinary tasks keep their original unindented card column', data: { columns: true, ordinary: true } },
     'unread-turn': { about: 'NEW precedes the portrait and completed process instead of splitting the answer', data: { unread: true, done: true } },
@@ -285,15 +285,20 @@ export default {
       await journal.getByText('正在核对任务进展。').waitFor();
       await page.evaluate(() => document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).forEach(a => a.finish()));
       const height = (await journal.boundingBox()).height;
+      const title = heading.locator(':scope > span:not([aria-hidden])');
+      const titleX = (await title.boundingBox()).x;
       for (let cycle = 0; cycle < 3; cycle++) {
         await page.getByTestId('refresh-start').click();
         await ui.capture(`refresh-${cycle}`);
         assert.equal((await journal.boundingBox()).height, height, 'Background loading must not change the process height');
         assert.equal(await heading.locator('.animate-spinner').count(), 1, 'Existing heading carries the loading state');
+        assert.equal((await title.boundingBox()).x, titleX, 'Loading details keeps the title in place');
         assert.equal(await journal.getByText(await ui.t('chat.teammateProcess.thinking'), { exact: true }).count(), 0, 'No redundant thinking row after prose');
         await page.getByTestId('refresh-end').click();
         assert.equal((await journal.boundingBox()).height, height);
         assert.equal(await heading.locator('.animate-spinner').count(), ui.data.done ? 0 : 1);
+        assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), ui.data.done ? 1 : 0, 'Completed heading restores the resting icon after refresh');
+        assert.equal((await title.boundingBox()).x, titleX, 'Finishing the refresh keeps the title in place');
       }
       await page.getByTestId('refresh-fail').click();
       await journal.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).click();
@@ -406,7 +411,15 @@ export default {
       const action = journal.locator('[data-teammate-segment] > button');
       assert.match(await action.innerText(), /skills\.md/);
       assert.doesNotMatch(await action.innerText(), /失败|failed|失敗|실패/);
-      assert.equal(await action.evaluate(el => getComputedStyle(el).color), await heading.evaluate(el => getComputedStyle(el).color), 'Prior failures do not turn the current action red');
+      const colors = await action.evaluate(node => {
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--text-secondary)';
+        node.append(probe);
+        const secondary = getComputedStyle(probe).color;
+        probe.remove();
+        return { action: getComputedStyle(node).color, secondary };
+      });
+      assert.equal(colors.action, colors.secondary, 'Prior failures do not turn the current action red');
       await ui.capture('current-action');
       await action.click();
       await journal.getByText('helper', { exact: false }).first().waitFor();
@@ -416,6 +429,8 @@ export default {
     }
     if (definition.data.done) {
       assert.equal(await heading.getAttribute('aria-expanded'), 'false');
+      assert.equal(await heading.locator('.animate-spinner').count(), 0);
+      assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), 1, 'Completed process heading displays the resting icon');
       assert.equal(await journal.getByText('任务与 PR 的进展已整理。未处理完的事项和需要你判断的部分，已分别列出。').count(), 0);
       await ui.capture('collapsed');
       await heading.click();
@@ -430,7 +445,7 @@ export default {
       return { end: Math.abs(rail.bottom - body.bottom), start: Math.abs(rail.top - body.top), indent: Math.abs(title.x - body.x) };
     });
     assert.ok(geometry.end <= 0.5 && geometry.start <= 0.5, `Guide follows content bounds: ${JSON.stringify(geometry)}`);
-    assert.ok(geometry.indent <= 0.5, 'Title and progress share a text origin');
+    assert.ok(geometry.indent <= 0.5, `Title and progress share a text origin: ${JSON.stringify(geometry)}`);
     assert.equal(await journal.getByText('Inspecting task records', { exact: true }).count(), 0, 'Raw reasoning is represented by a phase label');
     const segments = journal.locator('[data-teammate-segment]');
     assert.ok(await segments.count() >= 3, 'Initial thought and both tool segments stay between notes');

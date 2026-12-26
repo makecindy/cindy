@@ -1,7 +1,7 @@
 import { getAccessToken, refresh } from '../authManager.js';
-import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
+import { getDesktopChatServerEndpoint } from '../maker-ipc/chatServerEndpoint.desktop.js';
 import {
   AccountPreferenceError,
   createAccountPreferenceChanges,
@@ -14,7 +14,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const log = createLogger('account-preferences');
 
 async function request(path: string, init: Parameters<AccountPreferenceRequest>[1], retried = false): Promise<unknown> {
-  const base = getClientEndpoint('chatApiBaseUrl');
+  const base = getDesktopChatServerEndpoint();
   if (!base) throw new AccountPreferenceError('UNAVAILABLE');
   const token = getAccessToken();
   if (!token) throw new AccountPreferenceError('AUTH_REQUIRED');
@@ -27,7 +27,7 @@ async function request(path: string, init: Parameters<AccountPreferenceRequest>[
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  }, init.assertCurrent);
   if (res.status === 401 && !retried && (await refresh().catch(() => false))) return request(path, init, true);
   const body = (await res.json().catch(() => null)) as { error?: { code?: unknown } } | null;
   if (!res.ok) {
@@ -35,6 +35,10 @@ async function request(path: string, init: Parameters<AccountPreferenceRequest>[
     throw new AccountPreferenceError(code, res.status);
   }
   return body;
+}
+
+export function requestDesktopChatAccount(path: string, init: Parameters<AccountPreferenceRequest>[1]): Promise<unknown> {
+  return request(path, init);
 }
 
 export function createDesktopAccountPreferences(operationPrefix: string): AccountPreferences {

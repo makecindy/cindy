@@ -1,11 +1,24 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform, type KeyboardMetrics } from 'react-native';
+import { Platform, type KeyboardEvent, type KeyboardMetrics } from 'react-native';
 import { isDockedKeyboard } from '@/auth/loginKeyboardAvoidance';
 
 type Viewport = { width: number; height: number };
 
-export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport): number {
-  if (isImplausibleIPhoneKeyboardFrame(frame, viewport)) return fallbackKeyboardHeight(viewport);
+export function isForeignKeyboardEvent(event: KeyboardEvent): boolean {
+  return Platform.OS === 'ios' && (event as { isEventFromThisApp?: boolean }).isEventFromThisApp === false;
+}
+
+export function isOffscreenOrEmptyKeyboardFrame(frame: KeyboardMetrics, viewport: Viewport, windowOverlap?: number): boolean {
+  return (frame.width <= 0 && frame.height <= 0)
+    || (windowOverlap === undefined && frame.screenY >= viewport.height - 0.5);
+}
+
+export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport, windowOverlap?: number): number {
+  if (isOffscreenOrEmptyKeyboardFrame(frame, viewport, windowOverlap)) return 0;
+  if (frame.screenY >= viewport.height - 0.5 || isImplausibleIPhoneKeyboardFrame(frame, viewport)) {
+    return windowOverlap === undefined ? fallbackKeyboardHeight(viewport)
+      : Math.max(0, Math.min(viewport.height, windowOverlap));
+  }
   const width = Platform.OS === 'ios' && Platform.isPad
     ? Math.max(0, Math.min(viewport.width, frame.screenX + frame.width) - Math.max(0, frame.screenX))
     : frame.width;
@@ -16,8 +29,9 @@ export function iosKeyboardOverlap(frame: KeyboardMetrics, viewport: Viewport): 
 }
 
 export function isImplausibleIPhoneKeyboardFrame(frame: KeyboardMetrics, viewport: Viewport) {
-  return Platform.OS === 'ios' && (Platform as { isPad?: boolean }).isPad !== true
-    && (Math.abs(frame.width - viewport.width) > 1 || frame.screenY + frame.height < viewport.height - 1);
+  if (Platform.OS !== 'ios' || (Platform as { isPad?: boolean }).isPad === true) return false;
+  if (isOffscreenOrEmptyKeyboardFrame(frame, viewport)) return false;
+  return Math.abs(frame.width - viewport.width) > 1 || frame.screenY + frame.height < viewport.height - 1;
 }
 
 const DOCKED_KEYBOARD_HEIGHTS_KEY = 'cindy.mobile.keyboard-docked-height.v2';

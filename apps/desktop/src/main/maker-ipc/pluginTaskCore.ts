@@ -58,13 +58,14 @@ type SessionContextWindowRow = Partial<Pick<typeof sessions.$inferSelect,
 type WorkerSessionRow = Pick<typeof sessions.$inferSelect,
   'createdAt' | 'activeTurnStartedAt' | 'lastTurnEndedAt' | 'totalTokenUsage' | 'totalCostCurrency' |
   'totalCostAmount' | 'totalCostIsApproximate' | 'permissionMode' | 'providerId' | 'fastMode'> &
+  Partial<Pick<typeof sessions.$inferSelect, 'status'>> &
   SessionContextWindowRow;
 
 type SessionCostRow = Pick<typeof sessions.$inferSelect,
   'totalCostCurrency' | 'totalCostAmount' | 'totalCostIsApproximate'>;
 
-type WorkspaceWorker = { session_id: string; status: string };
-type WorkspaceView = { ok: true; workers: readonly WorkspaceWorker[]; workflow?: { workflow_id: string } | null };
+type WorkspaceWorker = { session_id: string; status: string; archived?: boolean };
+type WorkspaceView = { ok: true; workers: readonly WorkspaceWorker[]; workflow?: { workflow_id: string; status?: string } | null };
 
 interface PluginTaskTeamDeps<Workspace extends WorkspaceView> extends PluginTaskAccess {
   inputQueue: {
@@ -461,20 +462,84 @@ function restoreGatewayRowDiscounts(
   });
 }
 
-function hasUncoveredModelUsage(
+function entryUsesGatewayBilling(
+  rawEntry: Record<string, unknown> | undefined,
+  details: Record<string, unknown>,
+): boolean {
+  const hasOwnSource = rawEntry != null && (
+    (typeof rawEntry.billingSource === 'string' && rawEntry.billingSource.trim().length > 0) ||
+    (typeof rawEntry.providerId === 'string' && rawEntry.providerId.trim().length > 0)
+  );
+  return hasOwnSource ? isGatewayBilling(rawEntry) : isGatewayBilling(details);
+}
+
+function supplementalUncoveredModelMoney(
   costRows: readonly UsageCostRow[],
   details: Record<string, unknown> | null,
   registry: ModelRegistry | null | undefined,
-): boolean {
-  if (!details || !Array.isArray(details.perModelTokens) || costRows.length === 0) return false;
-  if (!costRows.every(entry => entry.model.trim().length > 0)) return false;
-  const { entries } = extractTurnTokenEntries(details);
-  const coveredKeys = new Set(costRows.map(entry => catalogReferenceModelKey(entry.model, registry)));
-  return entries.some(entry =>
-    entry.model.trim().length > 0 &&
-    entry.input + entry.output + entry.cacheRead + entry.cacheCreate > 0 &&
-    !coveredKeys.has(catalogReferenceModelKey(entry.model, registry)),
+  at: Date,
+): { rows: UsageCostMoney[]; unpriced: boolean } {
+  if (!details || !Array.isArray(details.perModelTokens) || details.perModelTokens.length === 0 || costRows.length === 0) {
+    return { rows: [], unpriced: false };
+  }
+  if (!costRows.every(entry => entry.model.trim().length > 0)) {
+    return { rows: [], unpriced: false };
+  }
+  const rawPerModel = details.perModelTokens.filter(
+    (item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item),
   );
+  const { entries, complete } = extractTurnTokenEntries(details);
+  const coveredKeys = new Set(costRows.map(entry => catalogReferenceModelKey(entry.model, registry)));
+  const uncovered: Array<{ entry: TurnTokenEntry; raw: Record<string, unknown> | undefined }> = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    if (entry.input + entry.output + entry.cacheRead + entry.cacheCreate <= 0) continue;
+    const model = entry.model.trim();
+    if (!model || !coveredKeys.has(catalogReferenceModelKey(model, registry))) {
+      uncovered.push({ entry, raw: rawPerModel[index] });
+    }
+  }
+  if (uncovered.length === 0) return { rows: [], unpriced: false };
+  if (!complete) return { rows: [], unpriced: true };
+  const inputByModel = new Map<string, number>();
+  for (const { entry } of uncovered) {
+    const model = entry.model.trim();
+    if (!model) return { rows: [], unpriced: true };
+    const key = catalogReferenceModelKey(model, registry);
+    inputByModel.set(key, (inputByModel.get(key) ?? 0) + entry.input + entry.cacheRead + entry.cacheCreate);
+  }
+  const rows: UsageCostMoney[] = [];
+  for (const { entry, raw } of uncovered) {
+    if (entryUsesGatewayBilling(raw, details)) return { rows: [], unpriced: true };
+    const key = catalogReferenceModelKey(entry.model, registry);
+    const price = resolveCatalogModelReferencePrice(entry.model, registry, {
+      at,
+      aggregateInputTokens: inputByModel.get(key) ?? 0,
+      requireNoInteractiveVariants: true,
+    });
+    if (!price) return { rows: [], unpriced: true };
+    if (
+      entry.cacheCreate > 0 &&
+      price.cacheWrite1hPerMtok !== undefined &&
+      price.cacheWrite1hPerMtok !== price.cacheWritePerMtok
+    ) {
+      return { rows: [], unpriced: true };
+    }
+    const money = computeReferencePriceTokensMoney(price, [
+      entry.input,
+      entry.output,
+      entry.cacheRead,
+      entry.cacheCreate,
+    ]);
+    if (!money) return { rows: [], unpriced: true };
+    rows.push({
+      amount: money.amount,
+      currency: money.currency,
+      approximate: true,
+      kind: 'value-estimate',
+    });
+  }
+  return { rows, unpriced: false };
 }
 
 export function summarizePluginSessionMessages(
@@ -529,7 +594,9 @@ export function summarizePluginSessionMessages(
     } else if (row.role === 'assistant' && costRows.length > 0) {
       const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
       if (hasGatewayRow) monies = restoreGatewayRowDiscounts(costRows, details, gatewayPricing, catalogDiscounts);
-      if (hasUncoveredModelUsage(costRows, details, registry) || hasUnattributableGatewayRemainder(costRows, details)) hasUnpricedTurn = true;
+      const supplemental = supplementalUncoveredModelMoney(costRows, details, registry, at);
+      if (supplemental.rows.length > 0) monies = [...monies, ...supplemental.rows];
+      if (supplemental.unpriced || hasUnattributableGatewayRemainder(costRows, details)) hasUnpricedTurn = true;
     }
 
     for (const money of monies) {
@@ -733,8 +800,10 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     readPluginSessionMessageRows(db, sessionIds),
     Promise.resolve(deps.readGatewayPricing?.()).catch(() => null),
   ]);
-  const workers = await Promise.all(team.workers.map(async (worker) => {
+  const workers = (await Promise.all(team.workers.map(async (worker) => {
     const { row, completedAt, failedAt, status } = await deps.readWorkerCompletion(snapshot, worker.session_id, worker.status);
+    if (row?.status === 'deleted') return null;
+    const isArchived = worker.archived === true || row?.status === 'archived';
     const [firstInput] = await db.select({ at: messages.createdAt }).from(messages)
       .where(and(eq(messages.sessionId, worker.session_id), eq(messages.role, 'user'), isNull(messages.rewindAt)))
       .orderBy(asc(messages.createdAt)).limit(1);
@@ -760,13 +829,14 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     const cost = resolvePluginSessionCostUsage(row, msgSummary);
     return {
       ...worker,
+      ...(isArchived ? { archived: true } : {}),
       acceptedAt: firstInput?.at,
       startedAt: firstActivity?.at,
       timingBasis: 'host-message-window',
       createdAt: row?.createdAt,
       lastTurnStartedAt: row?.activeTurnStartedAt,
       lastTurnEndedAt: row?.lastTurnEndedAt,
-      waitingForUser: !!deps.getSession(worker.session_id)?.getTurnControlSnapshot().pendingInteractionCount,
+      waitingForUser: isArchived ? false : !!deps.getSession(worker.session_id)?.getTurnControlSnapshot().pendingInteractionCount,
       usage: {
         scope: 'session-total',
         tokens: resolvePluginSessionTokenUsage(
@@ -786,7 +856,7 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
       completedAt,
       ...(failedAt !== undefined ? { failedAt } : {}),
     };
-  }));
+  }))).filter((worker): worker is NonNullable<typeof worker> => worker !== null);
   assertAccountCurrent();
   await deps.getTask(pluginId, taskId);
   const [leadRow] = await db.select({
@@ -821,14 +891,21 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     },
   );
   const leadCost = resolvePluginSessionCostUsage(leadRow, leadSummary);
-  const reservations = team.workflow ? await db.select({ id: orcaWorkerCreationReservations.id }).from(orcaWorkerCreationReservations)
+  const activeWorkerCount = workers.filter((worker) => worker.archived !== true).length;
+  const isActiveWorkflow =
+    team.workflow != null &&
+    team.workflow.status !== 'completed' &&
+    team.workflow.status !== 'cancelled' &&
+    team.workflow.status !== 'failed';
+  const reservations = team.workflow && isActiveWorkflow ? await db.select({ id: orcaWorkerCreationReservations.id }).from(orcaWorkerCreationReservations)
     .where(and(eq(orcaWorkerCreationReservations.teamId, team.workflow.workflow_id), gte(orcaWorkerCreationReservations.expiresAt, Date.now()))) : [];
   assertAccountCurrent();
   await deps.getTask(pluginId, taskId);
   const live = deps.getSession(taskId);
   return {
     ...team,
-    capacity: { ...deps.readCapacity(workers.length + reservations.length), advisory: true },
+    ...('worker_count' in team ? { worker_count: activeWorkerCount } : {}),
+    capacity: { ...deps.readCapacity(activeWorkerCount + reservations.length), advisory: true },
     coordinatorUsage: {
       scope: 'session-total',
       tokens: resolvePluginSessionTokenUsage(

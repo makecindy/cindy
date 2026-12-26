@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
-import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteCollectionItem, RemoteResourceBlock } from '@cindy/device-link';
+import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteCollectionItem, RemoteResource, RemoteResourceBlock } from '@cindy/device-link';
 import type { RemoteResourceHostContext, RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -18,12 +19,13 @@ import { botRemoteCollectionItemFromSource, botRemoteResourceFromSource, TEAMMAT
   BOT_REMOTE_RESOURCE_KIND, TEAMMATES_TITLE } from '../../../desktop/src/main/localDb/ipc/botRemoteResourceProjection.js';
 import type { BotRemoteResourceSource } from '../../../desktop/src/main/localDb/ipc/bots.js';
 import { botDeleteAction, botDeleteResponse, createBoundBotResourceActions } from '../../../desktop/src/main/localDb/ipc/botRemoteSettingsResource.js';
+import { editorCopy } from '../../../desktop/src/main/localDb/ipc/botRemoteEditors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 interface ChatMe {
   actor: { id: string };
   deviceId?: string | null;
-  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number };
+  capabilities?: { companionHome?: boolean; directRoomClaim?: boolean; companionStore?: number; companionDeleteDisposition?: number };
 }
 
 export interface HostCompanionHome {
@@ -43,6 +45,7 @@ interface HomeSnapshot {
   enabled: boolean;
   directRoomClaim: boolean;
   companionStore: boolean;
+  companionDeleteDisposition?: boolean;
   registeredActors: CompanionRuntimeActor[];
   actors: HomeActors;
 }
@@ -123,7 +126,17 @@ export function createHostCompanionEntry(ports: {
   profileHeld(): boolean;
   projectAutomationRestoreIssues?(botId: string): Readonly<Record<string, CompanionAutomationRestoreIssue>> | undefined;
   now?(): number;
-  deleteCompanion?(botId: string, actorId: string, name: string, assertAccess: () => void): Promise<{ cleanupPending: boolean }>;
+  deleteCompanion?(
+    botId: string,
+    actorId: string,
+    options: { confirmName?: string; keepLocalProject?: boolean },
+    assertAccess: () => void,
+  ): Promise<{ cleanupPending: boolean }>;
+  setPinned?(botId: string, pinned: boolean, assertAccess: () => void): Promise<number | null>;
+  createCompanion?(
+    input: { id: string; name: string; avatarImageBase64: string; locale?: string },
+    assertAccess: () => void,
+  ): Promise<void>;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
   readRegistry(maxAgeMs?: number, signal?: AbortSignal): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
@@ -191,7 +204,8 @@ export function createHostCompanionEntry(ports: {
       if (me.deviceId !== scope.self) throw new CompanionDeviceIdentityMismatch();
       const enabled = me.capabilities?.companionHome === true;
       const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
-        companionStore: enabled && me.capabilities?.companionStore === 1 };
+        companionStore: enabled && me.capabilities?.companionStore === 1,
+        companionDeleteDisposition: enabled && me.capabilities?.companionDeleteDisposition === 1 };
       if (!enabled) return { ...capabilities, humanActorId: me.actor.id, registeredActors: [], actors: new Map() };
       const actors = await raceWithAbort(ports.request<CompanionRuntimeActor[]>('/actors', abort.signal), abort.signal);
       assertCurrent(entry);
@@ -264,6 +278,7 @@ export function createHostCompanionEntry(ports: {
         activityAt: profile.updatedAt, currentVersion: profile.currentVersion, updatedAt: profile.updatedAt,
       } satisfies BotRemoteResourceSource & { actorId: string }];
     }).sort((left, right) => Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
+      || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0)
       || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
   }
   async function projectAutomationBlock(
@@ -303,6 +318,59 @@ export function createHostCompanionEntry(ports: {
     };
   }
 
+  function createEditor(context: RemoteResourceHostContext, request: { ref: RemoteResource['ref']; client: { primitives: readonly string[] } }): RemoteResource {
+    const create = ports.createCompanion;
+    const scope = readScope();
+    if (!create || scope.held || isBlocked(scope) || !request.client.primitives.includes('form'))
+      throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy creation unavailable');
+    const title = editorCopy.create;
+    const resource: RemoteResource = {
+      ref: request.ref, revision: '1', display: { title }, links: [],
+      blocks: [{ id: 'create', title, primitive: 'form', fallbackMarkdown: title.fallback,
+        data: { actionId: 'create', values: { name: '', avatarImageBase64: '' } } }],
+      actions: [{ id: 'create', label: title, fields: [
+        { id: 'name', label: editorCopy.name, kind: 'text', required: true },
+        { id: 'avatarImageBase64', label: editorCopy.avatar, kind: 'text', required: true },
+      ] }],
+    };
+    const assertScope = () => {
+      const current = readScope();
+      if (!sameScope(scope, current) || isBlocked(current)) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+    };
+    return actions.bind(context, resource, async () => assertScope(), async (invoke, assertAccess) => {
+      const input = invoke.input ?? {};
+      const invalid = () => { throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid buddy field'); };
+      if (Object.keys(input).some(key => key !== 'name' && key !== 'avatarImageBase64' && key !== 'requestId')) return invalid();
+      const { requestId, avatarImageBase64 } = input;
+      if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)) return invalid();
+      const name = typeof input.name === 'string' && input.name.length <= 200 ? input.name.trim() : '';
+      if (!name) return invalid();
+      if (typeof avatarImageBase64 !== 'string' || !avatarImageBase64 || avatarImageBase64.length > 60_000) return invalid();
+      const guard = () => { assertAccess(); assertScope(); };
+      const botId = `bot_mobile_${createHash('sha256')
+        .update(JSON.stringify([scope.owner, context.controllerDeviceId, requestId])).digest('hex').slice(0, 40)}`;
+      const [existing] = await scope.db.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
+        .where(eq(botProfiles.id, botId)).limit(1);
+      guard();
+      if (!existing) {
+        const locale = invoke.client?.locale;
+        try {
+          await create!({ id: botId, name, avatarImageBase64, ...(locale ? { locale } : {}) }, guard);
+        } catch (error) {
+          const match = /^\[(INVALID_PARAMS|ALREADY_EXISTS)\]\s*(.*)$/s.exec(error instanceof Error ? error.message : '');
+          if (match) throw new RemoteResourceRegistryError(match[1] as 'INVALID_PARAMS' | 'ALREADY_EXISTS', match[2]);
+          throw error;
+        }
+        guard();
+      }
+      invalidateRegistry();
+      return { effects: [
+        { kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID },
+        { kind: 'navigate', target: { kind: 'resource', ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: botId } } },
+      ] };
+    });
+  }
+
   async function verifyLocalHome(botId: string): Promise<HostCompanionHome | null> {
     const scope = readScope();
     if (!scope.self || scope.held || isBlocked(scope)) return null;
@@ -315,7 +383,8 @@ export function createHostCompanionEntry(ports: {
   }
   return {
     collection: { id: TEAMMATES_REMOTE_COLLECTION_ID, resourceKind: BOT_REMOTE_RESOURCE_KIND,
-      title: TEAMMATES_TITLE, placement: 'home-scope', icon: { name: 'users', fallbackText: '••' } },
+      title: TEAMMATES_TITLE, placement: 'home-scope', icon: { name: 'users', fallbackText: '••' },
+      ...(ports.createCompanion ? { actions: [{ id: 'open-create', label: editorCopy.create }] } : {}) },
     async list(_context, request) {
       const query = request.query?.trim().toLocaleLowerCase() ?? '';
       const sources = await localSources({ allowStale: true });
@@ -326,6 +395,7 @@ export function createHostCompanionEntry(ports: {
       return { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, revision: items.map(item => item.revision).join('|'), items };
     },
     async get(context, request) {
+      if (request.ref.id === 'create') return createEditor(context, request);
       const scope = readScope();
       const version = revision;
       const source = (await localSources()).find(row => row.id === request.ref.id);
@@ -339,7 +409,7 @@ export function createHostCompanionEntry(ports: {
       const remove = ports.deleteCompanion;
       if (!remove || scope.held || !request.client.primitives.includes('action')) return resource;
 
-      const action = botDeleteAction('delete');
+      const action = botDeleteAction('delete', request.client.primitives);
       resource.revision += `:${source.actorId}`;
       resource.actions = [action];
       resource.blocks = [...resource.blocks ?? [], {
@@ -358,9 +428,17 @@ export function createHostCompanionEntry(ports: {
         }
       }, async (request, assertAccess) => {
         const input = request.input ?? {};
-        if (Object.keys(input).length !== 1 || input.confirmName !== source.name)
-          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'The full buddy name is required');
-        const receipt = await remove(source.id, source.actorId, source.name, () => {
+        const keys = Object.keys(input);
+        if (keys.some(key => key !== 'keepLocalProject' && key !== 'confirmName'))
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Unknown buddy field');
+        if ('keepLocalProject' in input && typeof input.keepLocalProject !== 'boolean')
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid delete option');
+        if ('confirmName' in input && (typeof input.confirmName !== 'string' || input.confirmName.length > 200))
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid buddy field');
+        const receipt = await remove(source.id, source.actorId, {
+          ...(typeof input.confirmName === 'string' ? { confirmName: input.confirmName } : {}),
+          keepLocalProject: input.keepLocalProject === true,
+        }, () => {
           assertScope();
           assertAccess();
         });
@@ -368,6 +446,30 @@ export function createHostCompanionEntry(ports: {
       });
     },
     async invokeSettingsAction(context, request, assertAccess) {
+      if (request.actionId === 'pin') {
+        const botId = request.resourceRef?.id;
+        const pinned = request.input?.pinned;
+        if (request.resourceRef?.collectionId !== TEAMMATES_REMOTE_COLLECTION_ID
+          || request.resourceRef.kind !== BOT_REMOTE_RESOURCE_KIND
+          || typeof botId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(botId) || typeof pinned !== 'boolean') {
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid pin request');
+        }
+        const setPinned = ports.setPinned;
+        if (!setPinned) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Buddy pin is unavailable');
+        assertAccess();
+        const scope = readScope();
+        const source = (await localSources()).find(row => row.id === botId);
+        if (!source || !sameScope(scope, readScope())) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+        let pinnedAt: number | null = source.pinnedAt ?? null;
+        if (Boolean(source.pinnedAt) !== pinned) {
+          pinnedAt = await setPinned(botId, pinned, () => {
+            assertAccess();
+            if (!sameScope(scope, readScope())) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+          });
+          if (!sameScope(scope, readScope())) throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
+        }
+        return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID }], pinned, pinnedAt };
+      }
       const result = await actions.invoke(context, request, assertAccess);
       if (!result) throwIpcError('PRECONDITION_FAILED', 'Refresh buddy settings before retrying');
       return result;

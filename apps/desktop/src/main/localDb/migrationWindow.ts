@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron';
 import { HOST_MIGRATION_PROGRESS as route } from '@cindy/maker-shared/host-channel-contract';
 import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL as changed } from '../../shared/localDbMigration.js';
@@ -67,6 +68,7 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
     };
     let bound: [MigrationScope, string] | undefined;
     const valid: MigrationScopeCheck = (scope, instanceId) => {
+      if (abort.signal.aborted) return false;
       bound = [scope, instanceId];
       const status = current(scope, instanceId);
       if (typeof status === 'boolean') {
@@ -81,9 +83,11 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
         invalidate();
         return false;
       }
-      if (!openingResolved && !openingTimer) {
+      if (!openingAttachment) {
         openingAttachment = status;
-        openingAttachment?.addEventListener('abort', invalidate, { once: true });
+        openingAttachment.addEventListener('abort', invalidate, { once: true });
+      }
+      if (!openingResolved && !openingTimer) {
         openingTimer = setTimeout(invalidate, Math.ceil(remaining));
       }
       if (!original()) return false;
@@ -94,10 +98,13 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
       if (!delegatedHostAuth.state || (bound && !valid(...bound))) invalidate();
     });
     const offBoundary = onAppSessionInvalidated(() => { if (bound && !valid(...bound)) invalidate(); });
-    sender.once('destroyed', revoke);
-    sender.once('render-process-gone', revoke);
-    sender.on('did-start-navigation', navigate);
+    let dispose: (() => void) | undefined;
     try {
+      dispose = subscribeWebContentsEvents(sender,
+        ['destroyed', revoke, 'once'],
+        ['render-process-gone', revoke, 'once'],
+        ['did-start-navigation', navigate],
+      );
       if (id === undefined) return await readHostMigration(config, abort.signal, valid).then(snapshot => {
         if (bound && !valid(...bound)) invalidate();
         abort.signal.throwIfAborted();
@@ -120,9 +127,7 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
       unsubscribe();
       offBoundary();
       if (active?.abort === abort) active = undefined;
-      sender.removeListener('destroyed', revoke);
-      sender.removeListener('render-process-gone', revoke);
-      sender.removeListener('did-start-navigation', navigate);
+      dispose?.();
     }
   });
 }

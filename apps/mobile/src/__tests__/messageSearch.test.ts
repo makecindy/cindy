@@ -61,6 +61,27 @@ describe('messageSearch', () => {
     ]);
   });
 
+  it('matches visible attachment metadata without searching inline image bytes', () => {
+    const items = buildMobileMessageRenderItems([
+      message({
+        id: 'photo', role: 'user', createdAt: at(1),
+        content: { text: '请核对结果', images: [{ name: '会议截图.png', mimeType: 'image/png', base64: 'QUJDREVGR0g=' }] },
+      }),
+      message({
+        id: 'reference', role: 'user', createdAt: at(2),
+        content: { text: 'literal data: in the message', images: [{ name: 'reference.png', url: 'https://example.test/sample-name.png' }] },
+      }),
+    ]);
+
+    expect(findMobileMessageSearchHits(items, 'revgr0g')).toEqual([]);
+    expect(findMobileMessageSearchHits(items, 'data:').map(hit => hit.sourceKey)).toEqual(['reference']);
+    expect(findMobileMessageSearchHits(items, 'sample-name.png').map(hit => hit.sourceKey)).toEqual(['reference']);
+    expect(findMobileMessageSearchHits(items, 'image/png').map(hit => hit.sourceKey)).toEqual(['photo', 'reference']);
+    const hit = findMobileMessageSearchHits(items, '会议截图')[0];
+    expect(hit?.sourceKey).toBe('photo');
+    expect(hit?.preview).not.toContain('QUJDREVGR0g');
+  });
+
   it('returns the parent work group key when a folded child matches', () => {
     const items = buildMobileMessageRenderItems([
       message({ id: 'user', role: 'user', content: 'run tests', createdAt: at(1) }),
@@ -185,6 +206,28 @@ describe('messageSearch — 子 agent 卡内可见文本可被搜索(回归)', (
     const group = firstSubagentGroup(items);
     const hits = findMobileMessageSearchHits(items, '子 agent');
     expect(hits.filter((hit) => hit.itemKey === group.key)).toHaveLength(1);
+  });
+
+  it('嵌套卡片首个命中后跳过剩余子树，继续搜索下一条顶层消息', () => {
+    const inner = firstSubagentGroup(buildItemsWithSubagent());
+    let laterReads = 0;
+    const later = {
+      ...inner,
+      key: 'later',
+      get childItems() {
+        laterReads += 1;
+        return inner.childItems;
+      },
+    };
+    const outer = { ...inner, key: 'outer', childItems: [inner, later] };
+    const next = buildMobileMessageRenderItems([
+      message({ id: 'next', role: 'assistant', content: 'Another CHILDTOKEN' }),
+    ]);
+    expect(findMobileMessageSearchHits([outer, ...next], 'CHILDTOKEN')).toMatchObject([
+      { itemKey: 'outer', sourceKey: 'child' },
+      { itemKey: 'message-next', sourceKey: 'next' },
+    ]);
+    expect(laterReads).toBe(0);
   });
 
   it('无匹配返回空', () => {

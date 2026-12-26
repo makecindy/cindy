@@ -635,7 +635,44 @@
     "unmuteNotifications": "알림 켜기",
     "muteNotificationsHint": "이 프로젝트의 작업은 기본적으로 조용히 완료됩니다. 정상 완료 시 알림과 읽지 않음 표시를 띄우지 않으며 대기함에도 들어가지 않습니다. 오류나 확인 요청은 평소대로 알려줍니다.",
     "muteFailed": "프로젝트 알림 설정을 업데이트하지 못했습니다. 다시 시도해 주세요.",
-    "mutedBadge": "알림 꺼짐"
+    "mutedBadge": "알림 꺼짐",
+    "startingClone": "복제 시작 중…",
+    "shallowClone": "얕은 복제",
+    "shallowCloneHint": "최신 커밋만 가져옵니다(--depth 1). 큰 저장소를 더 빠르게 복제합니다.",
+    "importCompletedToast": "프로젝트 {{name}} 준비 완료",
+    "importStatus": {
+      "failed": "실패"
+    },
+    "importActions": {
+      "cancel": "복제 취소",
+      "cancelFailed": "복제를 취소할 수 없습니다",
+      "retry": "다시 시도",
+      "dismiss": "닫기"
+    },
+    "importProgress": {
+      "connecting": "연결 중…",
+      "cancelling": "취소 중…",
+      "phase": {
+        "enumerating": "객체 나열 중",
+        "counting": "객체 계산 중",
+        "compressing": "객체 압축 중",
+        "receiving": "수신 중",
+        "resolving": "델타 처리 중",
+        "checkout": "체크아웃 중",
+        "filtering": "파일 다운로드 중"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "5분 동안 진행이 없어 복제가 중단되었습니다.",
+      "timeout": "복제 시간이 초과되었습니다.",
+      "authFailed": "Git 인증에 실패했습니다. 자격 증명 또는 SSH 키를 확인하세요.",
+      "notFound": "저장소를 찾을 수 없거나 접근 권한이 없습니다.",
+      "networkError": "저장소를 복제하는 중 네트워크 오류가 발생했습니다.",
+      "diskFull": "디스크 공간이 부족해 저장소를 복제할 수 없습니다.",
+      "directoryNotEmpty": "대상 폴더가 이미 존재하며 비어 있지 않습니다.",
+      "tooManyImports": "동시에 실행 중인 복제가 너무 많습니다. 완료되기를 기다리거나 취소하세요.",
+      "unknown": "저장소를 복제할 수 없습니다. URL과 Git 접근 권한을 확인하세요."
+    }
   },
   "navigation": {
     "unavailable": "대상 컴퓨터의 설정을 열 수 없습니다. 온라인 상태이고 원격 제어가 허용되어 있는지 확인하세요. 이전 버전이라면 Cindy를 업데이트하세요."

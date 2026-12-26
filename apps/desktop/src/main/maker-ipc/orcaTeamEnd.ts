@@ -1,5 +1,7 @@
 type AssertCurrent = () => Promise<void>;
 
+export type PendingWorkerArchive = { workerId: string; status: 'archive_pending' };
+
 export interface OrcaTeamEndPorts<RecycleScope> {
   getActiveTeamByLead(id: string): Promise<{ id: string } | null>;
   getSessionOrcaRole(id: string): Promise<'lead' | 'worker' | null>;
@@ -17,6 +19,7 @@ export interface OrcaTeamEndPorts<RecycleScope> {
   markWorkersStatusByTeam(id: string, status: 'done'): Promise<void>;
   archiveWorkersByTeam(id: string, beforeMutation?: AssertCurrent): Promise<string[]>;
   releaseEnded?(ids: string[]): Promise<unknown>;
+  archiveEndedOwnedWorkers?(teamId: string, leadSessionId: string, check?: AssertCurrent): Promise<{ pendingWorkerArchives: PendingWorkerArchive[] }>;
   clearLeadOrcaRoleState(id: string, assertCurrent?: AssertCurrent, persistRole?: boolean): Promise<void>;
   log: { info(message: string, meta: Record<string, unknown>): void; warn(message: string, meta: Record<string, unknown>): void };
 }
@@ -30,7 +33,7 @@ export function createOrcaTeamEnd<RecycleScope>(ports: OrcaTeamEndPorts<RecycleS
   } = ports;
 
   return async function disableOrcaInternal(leadSessionId: string, assertCurrent?: () => Promise<void>,
-    requireWorkerClosed = false): Promise<{ ok: true }> {
+    requireWorkerClosed = false): Promise<{ ok: true; pendingWorkerArchives?: PendingWorkerArchive[] }> {
     const team = await getActiveTeamByLead(leadSessionId);
     await assertCurrent?.();
     if (!team) {
@@ -118,6 +121,7 @@ export function createOrcaTeamEnd<RecycleScope>(ports: OrcaTeamEndPorts<RecycleS
       await endTeam();
     } : assertCurrent);
     void releaseEnded?.(archivedWorkerSessionIds);
+
     await Promise.all(
       archivedWorkerSessionIds.map(async (sessionId) => {
         await assertCurrent?.();
@@ -132,6 +136,7 @@ export function createOrcaTeamEnd<RecycleScope>(ports: OrcaTeamEndPorts<RecycleS
       teamId: team.id,
       archivedCount: activeWorkers.length,
     });
-    return { ok: true };
+    const cleanup = await ports.archiveEndedOwnedWorkers?.(team.id, leadSessionId, assertCurrent);
+    return { ok: true, ...(cleanup?.pendingWorkerArchives.length ? { pendingWorkerArchives: cleanup.pendingWorkerArchives } : {}) };
   };
 }

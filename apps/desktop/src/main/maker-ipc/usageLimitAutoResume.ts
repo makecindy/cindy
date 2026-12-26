@@ -1,8 +1,10 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import type { AutoResumeInfo } from '../../shared/agentInputQueue.js';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../shared/agentInputQueue.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
+import type { AutomaticContinueOptions } from './automaticContinueEligibility.js';
 
 export const USAGE_LIMIT_RESUME_BUFFER_MS = 60_000;
 export const USAGE_LIMIT_RESUME_JITTER_MS = 30_000;
@@ -14,6 +16,8 @@ export type UsageLimitContinueOutcome = 'resumed' | 'superseded' | 'no-progress'
 
 export interface UsageLimitRecoveryOptions {
   accountSwitchChecked?: true;
+  groupResetAtMs?: number;
+  liveAcpResetAt?: number;
 }
 
 export interface UsageLimitAutoResumeDeps {
@@ -21,12 +25,13 @@ export interface UsageLimitAutoResumeDeps {
   random(): number;
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
-  isEligible(sessionId: string): Promise<boolean>;
+  isEligible(sessionId: string, options?: AutomaticContinueOptions): Promise<boolean>;
   resolveResetAt(sessionId: string, signals: InterruptedTurnErrorSignals): Promise<number | null>;
   canSwitchAccount?(sessionId: string): Promise<boolean>;
   arm(sessionId: string, token: number, resumeAt: number): boolean;
   isCurrent(sessionId: string, token: number): boolean;
-  saveWait?(sessionId: string, token: number, resumeAt: number, attempts: number, groupQuota: boolean): Promise<boolean>;
+  saveWait?(sessionId: string, token: number, resumeAt: number, attempts: number, groupQuota: boolean,
+    accountSwitch?: boolean): Promise<boolean>;
   cancel(sessionId: string, token: number): void;
   continueSession(
     sessionId: string,
@@ -37,11 +42,19 @@ export interface UsageLimitAutoResumeDeps {
 }
 
 export function isAccountUsageLimitError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
   return classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals);
 }
 
 export class UsageLimitAutoResume {
-  private readonly timers = new Map<string, { token: number; handle: unknown; groupQuota: boolean; minuteLimit: boolean }>();
+  private readonly timers = new Map<string, {
+    token: number;
+    handle: unknown;
+    groupQuota: boolean;
+    minuteLimit: boolean;
+    liveOnly?: true;
+    accountSwitch?: true;
+  }>();
   private readonly consecutive = new Map<string, number>();
   private readonly generations = new Map<string, number>();
   private disposed = false;
@@ -56,7 +69,7 @@ export class UsageLimitAutoResume {
   ): Promise<boolean> {
     if (this.disposed || !isAccountUsageLimitError(signals)) return false;
     const used = this.consecutive.get(sessionId) ?? 0;
-    const limit = signals.providerGroupUsageLimit ? null : parseGeminiInputRateLimit(signals.message);
+    const limit = signals.providerGroupUsageLimit || options.liveAcpResetAt !== undefined ? null : parseGeminiInputRateLimit(signals.message);
     if (limit && limit.retryDelayMs === null) {
       this.deps.cancel(sessionId, candidateToken);
       return false;
@@ -97,11 +110,21 @@ export class UsageLimitAutoResume {
     options: UsageLimitRecoveryOptions,
     retryAt: number | null,
   ): Promise<boolean> {
-    if (!(await this.deps.isEligible(sessionId))) return false;
-    const switchAccount = retryAt === null && signals.providerGroupUsageLimit === undefined
+    const liveOnly = options.liveAcpResetAt !== undefined;
+    const switchAccount = !liveOnly && retryAt === null && signals.providerGroupUsageLimit === undefined
       && !options.accountSwitchChecked
       && (await this.deps.canSwitchAccount?.(sessionId).catch(() => false) ?? false);
-    const resetAt = retryAt ?? (switchAccount ? null : await this.deps.resolveResetAt(sessionId, signals));
+    if (!(switchAccount
+      ? await this.deps.isEligible(sessionId, { accountSwitch: true })
+      : await this.deps.isEligible(sessionId))) return false;
+    const resolvedResetAt = options.liveAcpResetAt ?? retryAt ?? (switchAccount ? null : await this.deps.resolveResetAt(sessionId, signals));
+    const groupResetAt = retryAt === null && !switchAccount
+      && typeof options.groupResetAtMs === 'number' && Number.isFinite(options.groupResetAtMs)
+      ? options.groupResetAtMs
+      : null;
+    const resetAt = resolvedResetAt !== null && groupResetAt !== null
+      ? Math.min(resolvedResetAt, groupResetAt)
+      : resolvedResetAt ?? groupResetAt;
     if (this.disposed || this.generations.get(sessionId) !== generation) return false;
     const now = this.deps.now();
     if (!switchAccount && (resetAt === null || resetAt - now > USAGE_LIMIT_MAX_WAIT_MS)) {
@@ -117,13 +140,21 @@ export class UsageLimitAutoResume {
         (retryAt === null ? USAGE_LIMIT_RESUME_BUFFER_MS : 0) +
         this.retryJitterMs();
     if (!this.deps.arm(sessionId, token, resumeAt)) return false;
-    if (this.deps.saveWait && !await this.deps.saveWait(sessionId, token, resumeAt, this.consecutive.get(sessionId) ?? 0, signals.providerGroupUsageLimit !== undefined)) return false;
+    const groupQuota = signals.providerGroupUsageLimit !== undefined;
+    if (!liveOnly && this.deps.saveWait) {
+      const attempts = this.consecutive.get(sessionId) ?? 0;
+      const saved = switchAccount
+        ? await this.deps.saveWait(sessionId, token, resumeAt, attempts, groupQuota, true)
+        : await this.deps.saveWait(sessionId, token, resumeAt, attempts, groupQuota);
+      if (!saved) return false;
+    }
     if (this.disposed || this.generations.get(sessionId) !== generation || !this.deps.isCurrent(sessionId, token)) return false;
     this.clear(sessionId);
     const handle = this.deps.setTimer(() => {
       void this.fire(sessionId, token);
     }, Math.max(0, resumeAt - this.deps.now()));
-    this.timers.set(sessionId, { token, handle, groupQuota: signals.providerGroupUsageLimit !== undefined, minuteLimit: retryAt !== null });
+    this.timers.set(sessionId, { token, handle, groupQuota, minuteLimit: retryAt !== null,
+      ...(liveOnly ? { liveOnly: true } : {}), ...(switchAccount ? { accountSwitch: true } : {}) });
     this.deps.log('usage-limit auto-resume scheduled', { sessionId, resumeAt });
     return true;
   }
@@ -133,12 +164,22 @@ export class UsageLimitAutoResume {
     if (pending?.token !== token) return;
     const generation = this.generations.get(sessionId);
     this.timers.delete(sessionId);
-    if (this.disposed || !this.deps.isCurrent(sessionId, token)) return;
-    if (!(await this.deps.isEligible(sessionId))) {
+    if (this.disposed) return;
+    if (!this.deps.isCurrent(sessionId, token)) {
+      if (pending.liveOnly) this.deps.cancel(sessionId, token);
+      return;
+    }
+    if (!(pending.accountSwitch
+      ? await this.deps.isEligible(sessionId, { accountSwitch: true })
+      : await this.deps.isEligible(sessionId))) {
       this.deps.cancel(sessionId, token);
       return;
     }
-    if (this.disposed || this.generations.get(sessionId) !== generation || !this.deps.isCurrent(sessionId, token)) return;
+    if (this.disposed || this.generations.get(sessionId) !== generation) return;
+    if (!this.deps.isCurrent(sessionId, token)) {
+      if (pending.liveOnly) this.deps.cancel(sessionId, token);
+      return;
+    }
     const attempt = (this.consecutive.get(sessionId) ?? 0) + 1;
     this.consecutive.set(sessionId, attempt);
     let outcome: UsageLimitContinueOutcome;
@@ -164,9 +205,14 @@ export class UsageLimitAutoResume {
       const resumeAt = this.deps.now() + USAGE_LIMIT_RESUME_BUFFER_MS;
       if (!this.deps.arm(sessionId, token, resumeAt)) return;
       try {
-        if (this.deps.saveWait && !await this.deps.saveWait(sessionId, token, resumeAt, attempt - 1, pending.groupQuota)) {
-          this.deps.cancel(sessionId, token);
-          return;
+        if (!pending.liveOnly && this.deps.saveWait) {
+          const saved = pending.accountSwitch
+            ? await this.deps.saveWait(sessionId, token, resumeAt, attempt - 1, pending.groupQuota, true)
+            : await this.deps.saveWait(sessionId, token, resumeAt, attempt - 1, pending.groupQuota);
+          if (!saved) {
+            this.deps.cancel(sessionId, token);
+            return;
+          }
         }
       } catch (err) {
         this.deps.log('usage-limit capacity wait save failed', {
@@ -188,17 +234,19 @@ export class UsageLimitAutoResume {
     return Math.floor(this.deps.random() * USAGE_LIMIT_RESUME_JITTER_MS);
   }
 
-  restore(sessionId: string, token: number, resumeAt: number, attempts: number, groupQuota = false, minuteLimit = false): boolean {
+  restore(sessionId: string, token: number, resumeAt: number, attempts: number, groupQuota = false, minuteLimit = false, accountSwitch = false): boolean {
     if (this.disposed || attempts >= (minuteLimit ? 1 : USAGE_LIMIT_MAX_CONSECUTIVE_RESUMES)) return false;
     const now = this.deps.now();
     let due = Math.max(resumeAt, now + USAGE_LIMIT_RESUME_BUFFER_MS);
     if (minuteLimit) due = resumeAt > now ? resumeAt : now + this.retryJitterMs();
+    else if (accountSwitch) due = resumeAt > now ? resumeAt : now + USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS;
     if (!this.deps.arm(sessionId, token, due)) return false;
     this.bumpGeneration(sessionId);
     this.clear(sessionId);
     this.consecutive.set(sessionId, attempts);
     const handle = this.deps.setTimer(() => { void this.fire(sessionId, token); }, due - this.deps.now());
-    this.timers.set(sessionId, { token, handle, groupQuota, minuteLimit });
+    this.timers.set(sessionId, { token, handle, groupQuota, minuteLimit,
+      ...(accountSwitch ? { accountSwitch: true } : {}) });
     return true;
   }
 
@@ -211,7 +259,7 @@ export class UsageLimitAutoResume {
 
   async resumeRestored(matches: (sessionId: string) => Promise<boolean>): Promise<void> {
     for (const [sessionId, pending] of [...this.timers]) {
-      if (pending.groupQuota || pending.minuteLimit) continue;
+      if (pending.groupQuota || pending.minuteLimit || pending.liveOnly) continue;
       if (!await matches(sessionId) || this.timers.get(sessionId) !== pending) continue;
       this.deps.clearTimer(pending.handle);
       await this.fire(sessionId, pending.token);

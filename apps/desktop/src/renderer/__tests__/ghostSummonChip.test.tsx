@@ -15,6 +15,7 @@ import {
 } from '@/cindy-brain/ghostCommand';
 import type { HostCapabilityDirectiveDisplay } from '@/cindy-brain/hostCapabilityInvocation';
 import type { InstalledGhost } from '../../shared/ghost';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { collectGhostCallsByUserTurn } from '@/components/chat/MessageStream';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { UserMessage } from '@/components/chat/UserMessage';
@@ -29,6 +30,7 @@ const { installedGhostsMock } = vi.hoisted(() => ({
 
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => installedGhostsMock(),
+  useInstalledGhostByInstance: (id?: string) => id ? installedGhostsMock().find(ghost => installedGhostStoragePart(ghost) === id) : undefined,
 }));
 
 const commandDirective: GhostDirectiveDisplay = {
@@ -86,8 +88,7 @@ const ROOT_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAAC
 const ORG_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOYbPyKJMQwqmFUw/DVAABSy7AQ0SGg2gAAAABJRU5ErkJggg==';
 
 function directiveToggle() {
-  return screen.getByRole('button', { expanded: false,
-    name: name => name !== i18n.t('settings.ghosts.reviews.open') });
+  return screen.getByRole('button', { expanded: false });
 }
 
 describe('GhostSummonCard(chip 形态)', () => {
@@ -899,5 +900,33 @@ describe('GhostSummonCard(chip 形态)', () => {
     expandCollapsedMessages(clone);
     expect(clone.textContent).toBe('正文');
     expect(clone.querySelector('.border-b')).toBeNull();
+  });
+
+  it('does not render an inline plugin review trigger or editor in chat summon headers', () => {
+    installedGhostsMock.mockReturnValue([
+      {
+        manifest: { id: 'github', name: 'GitHub', version: '2.0.0', command: 'github' },
+        dir: '/tmp/_root/github',
+        instanceKey: '_root__github',
+        namespace: null,
+        publishingSource: { kind: 'public-market', pluginId: 'plugin-github' },
+      } as InstalledGhost,
+    ]);
+    const chip = render(
+      <GhostFulfillmentContext.Provider value={fulfillmentOf('m1', ['_root__github'], false)}>
+        <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__github'] }} messageClientId="m1" />
+      </GhostFulfillmentContext.Provider>,
+    );
+    expect(chip.getAllByRole('button')).toHaveLength(1);
+    expect(chip.queryByRole('form')).toBeNull();
+    chip.unmount();
+
+    const pill = render(
+      <GhostSummonCard
+        directive={{ kind: 'mention', ghosts: [{ name: 'GitHub', ghostId: '_root__github' }], raw: '' }}
+      />,
+    );
+    expect(pill.getAllByRole('button')).toHaveLength(1);
+    expect(pill.queryByRole('form')).toBeNull();
   });
 });

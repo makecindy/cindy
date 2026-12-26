@@ -1,3 +1,5 @@
+import type { Session } from './ccAgent.types';
+import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 import type { ChatMessage } from './makerChatStore';
 
 export function findErrorTailMessage(
@@ -33,4 +35,32 @@ function findLastErrorBoundary(messages: readonly ChatMessage[]): ChatMessage | 
     return message.role === 'error' && !message.diagnosticOnly ? message : null;
   }
   return null;
+}
+
+export function isLocalPiExecution(
+  session: Pick<Session, 'agentKind' | 'remoteHostId' | 'agentDeviceId'> | undefined,
+  deviceLinkDeviceId: string | null | undefined,
+): boolean {
+  return session?.agentKind === 'pi'
+    && deviceLinkDeviceId === null && !session.remoteHostId && !session.agentDeviceId;
+}
+
+export function hasSavedPiInterruptedReply(
+  messages: readonly ChatMessage[],
+  error: ChatMessage | undefined,
+): boolean {
+  if (!error?.id || error.role !== 'error' || error.persistedAgentKind !== 'pi' || !error.replyToClientId) return false;
+  const interrupted = error.errorReason === UPSTREAM_STREAM_INTERRUPTED_REASON
+    || (!error.errorReason && error.content.trim() === 'Stream ended without finish_reason');
+  if (!interrupted) return false;
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (message.systemCardType === 'agent-switch' || message.systemCardType === 'task-move') return false;
+    if (message.role !== 'assistant' || message.systemCardType || message.replyToClientId !== error.replyToClientId) continue;
+    if (message.persistedAgentKind !== 'pi') return false;
+    if (message.id && message.turnCompleted === false && message.content.trim()
+      && (message.rowid === undefined || error.rowid === undefined || message.rowid < error.rowid)) return true;
+  }
+  return false;
 }

@@ -9,6 +9,7 @@ export function projectHostAuthState(input: {
   mode?: 'local' | 'cloud' | 'signed-out';
   generation: number;
   deviceId: string | null;
+  accountDeletionRestored?: boolean;
   unavailable?: HostStartFailureReason | null;
 }) {
   const { account, accountUser, owner } = input;
@@ -20,7 +21,7 @@ export function projectHostAuthState(input: {
     realm: local ? null : account.realm, owner: local || authenticated ? owner : null, dataOwnerId: local || authenticated ? owner : null,
     mode: local ? 'local' : authenticated ? 'cloud' : 'signed-out', canEnterApp: local || authenticated,
     ownerGeneration: input.generation, isCanary: false, deviceId: input.deviceId,
-    hasAccountDeletionReceipt: false, accountDeletionRestored: false,
+    hasAccountDeletionReceipt: false, accountDeletionRestored: authenticated && Boolean(input.accountDeletionRestored),
     credentialStoreUnavailable: !local && Boolean(account.error),
     ...(!local && !authenticated && input.unavailable ? { hostUnavailable: { reason: input.unavailable } } : {}),
   };

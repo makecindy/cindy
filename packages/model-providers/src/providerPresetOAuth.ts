@@ -1,4 +1,5 @@
-import type { OAuthProviderDescriptor, ProviderPreset } from './types.js';
+import type { AgentKind, OAuthProviderDescriptor, ProviderPreset } from './types.js';
+import { isLegacyMiniMaxPlanSeed } from './miniMaxPlanModelMetadata.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 
 export function providerPresetOAuth(id: string): OAuthProviderDescriptor | undefined {
@@ -97,9 +98,20 @@ export function providerPresetOAuthRuntimes(preset: ProviderPreset): ProviderPre
   const source = sourceProviderForPreset(preset.id);
   if (source !== 'minimax' && source !== 'minimax-cn') return Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [agent, runtime && { ...runtime, catalogPresetId: preset.id }]));
   const baseUrl = source === 'minimax-cn' ? 'https://api.minimaxi.com/anthropic' : 'https://api.minimax.io/anthropic';
+  const oauth = providerPresetOAuth(preset.id);
   return Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [agent, runtime && {
     ...runtime, catalogPresetId: preset.id, baseUrl, wireProtocol: 'anthropic-messages', modelsUrl: `${baseUrl}/v1/models`,
-    models: runtime.models.map(({ route: _route, ...model }) => ({ ...model, api: 'anthropic-messages',
-      ...(agent === 'pi' ? { piApi: 'anthropic-messages' } : {}) })),
+    models: runtime.models.map(({ route: _route, ...model }) => {
+      const seeded = {
+        ...model,
+        api: 'anthropic-messages' as const,
+        ...(agent === 'pi' ? { piApi: 'anthropic-messages' as const } : {}),
+      };
+      if (!isLegacyMiniMaxPlanSeed(agent as AgentKind, oauth, {
+        catalogPresetId: preset.id, baseUrl, wireProtocol: 'anthropic-messages', requestPath: runtime.requestPath,
+      }, seeded)) return seeded;
+      const { contextWindow: _contextWindow, supportsImageInput: _supportsImageInput, ...clean } = seeded;
+      return clean;
+    }),
   }]));
 }

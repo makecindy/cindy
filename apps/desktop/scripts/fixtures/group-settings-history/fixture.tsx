@@ -63,7 +63,7 @@ function renderGroupSettingsHistory() {
 
 void mountPage({
   route: '/bots/list',
-  host: { maker: { onBotGroupChanged: subscription('groups'), onCompanionCloudChanged: subscription('companions'),
+  host: { onSelectionContextMenuAddToChat: subscription('selection-context-menu'), maker: { onBotGroupChanged: subscription('groups'), onCompanionCloudChanged: subscription('companions'),
     getPendingInteractions: async () => [], getCompanionCloudState: async () => ({ enabled: false, actors: [], demotedBotIds: [] }),
     chatServer: { ownedBots: async () => ({ ok: true, bots: [] }) } } },
   render: renderGroupSettingsHistory,

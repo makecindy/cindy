@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import type { SharePreparation } from '../../shared/share.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -22,14 +23,13 @@ export function createM7MarketClipboard(window: MarketWindow, ports: {
   const frame = window.mainFrame;
   const token = frame.frameToken;
   const lifetime = new AbortController();
+  let detachWindow: (() => void) | undefined;
   const issued = new Set<string>();
   const retire = () => {
     if (lifetime.signal.aborted) return;
     issued.clear();
     ports.signal.removeEventListener('abort', retire);
-    window.off('did-start-navigation', navigate);
-    window.off('destroyed', retire);
-    window.off('render-process-gone', retire);
+    detachWindow?.();
     lifetime.abort();
   };
   function navigate(details: { isMainFrame?: boolean; isSameDocument?: boolean }, _url: string,
@@ -52,9 +52,11 @@ export function createM7MarketClipboard(window: MarketWindow, ports: {
       throwIpcError('PERMISSION_DENIED', 'Sharing requires the original document');
   }
   assertCurrent();
-  window.on('did-start-navigation', navigate);
-  window.on('destroyed', retire);
-  window.on('render-process-gone', retire);
+  detachWindow = subscribeWebContentsEvents(window,
+    ['did-start-navigation', navigate],
+    ['destroyed', retire],
+    ['render-process-gone', retire],
+  );
   ports.signal.addEventListener('abort', retire, { once: true });
   return {
     registration: { caller, document, signal: lifetime.signal, assertCurrent },

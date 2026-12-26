@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:local-model:delete",
+  "row": "| `maker:local-model:delete` | invoke | contract | — | 0 | `local-model-runtime/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

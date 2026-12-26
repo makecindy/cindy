@@ -1,6 +1,6 @@
 import { isSafeBranchBaseRef } from '../../shared/reviewBranchRef.js';
 import { runGit, GitRunError } from './gitRunner.js';
-import { parseGitDiff, parseGitDiffs } from './diffParser.js';
+import { IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
 import {
   buildCappedDiffData,
   CAPPED_DIFF_HARD_FILE_COUNT_GUARD,
@@ -368,7 +368,11 @@ async function markUpstreamCandidate(
   if (!upstreamRef || isDefaultBranchCandidateRef(upstreamRef, initDefaultBranchName, remoteDefaultRef)) return;
   const existing = map.get(upstreamRef);
   if (existing) {
-    map.set(upstreamRef, { ...existing, kind: 'upstream' });
+    map.set(upstreamRef, {
+      ...existing,
+      kind: 'upstream',
+      ...(existing.kind === 'local' ? { isLocalUpstream: true } : {}),
+    });
     return;
   }
   await addCandidate(repoRoot, map, { refName: upstreamRef, kind: 'upstream' });
@@ -571,7 +575,7 @@ async function readRawBranchDiff(
   const pathspecs = [change.oldPath, change.path]
     .filter((p): p is string => Boolean(p))
     .map(literalPathspec);
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   const { stdout } = await runGit([
     'diff',
     ...whitespaceArgs,
@@ -594,12 +598,13 @@ async function readRawBranchDiffs(
   options: ReviewDiffReadOptions = {},
 ): Promise<string> {
   if (!comparison.mergeBaseOid || !comparison.headOid) return '';
-  const whitespaceArgs = options.ignoreWhitespace ? ['-w'] : [];
+  const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   const { stdout } = await runGit([
     'diff',
     ...whitespaceArgs,
     '--no-ext-diff',
     '--patch-with-raw',
+    '--submodule=short',
     '-z',
     '--no-color',
     '-M',
@@ -611,6 +616,26 @@ async function readRawBranchDiffs(
 
 function rawDiffIsBinary(raw: string): boolean {
   return /\nBinary files .+ differ\n?/.test(raw) || /\nGIT binary patch\n/.test(raw);
+}
+
+export async function indexTreeDiffs(
+  repoRoot: string,
+  changes: readonly BranchChange[],
+  diffs: readonly FileDiff[],
+): Promise<Map<string, FileDiff>> {
+  const byPath = new Map(diffs.map(diff => [diff.path, diff]));
+  const gitlinks = diffs.filter(diff => diff.mode.old === '160000' || diff.mode.new === '160000');
+  if (!gitlinks.length) return byPath;
+  const { stdout } = await runGit(['config', '--get', 'diff.submodule'], { cwd: repoRoot, allowedExitCodes: [0, 1] });
+  if (!['diff', 'log'].includes(stdout.trim())) return byPath;
+  const hasChildren = (path: string) => changes.some(change =>
+    change.path.startsWith(path + '/') || change.oldPath?.startsWith(path + '/'),
+  );
+  for (const { path, oldPath } of gitlinks) {
+    if (hasChildren(path) || (oldPath && hasChildren(oldPath))) continue;
+    byPath.delete(path);
+  }
+  return byPath;
 }
 
 export async function readBranchDiff(
@@ -659,17 +684,16 @@ export async function readBranchDiff(
       warning: comparison.warning,
     };
   }
-  const parsedByPath = new Map<string, FileDiff>();
+  let parsedByPath: Map<string, FileDiff>;
   try {
-    for (const diff of parseGitDiffs(await readRawBranchDiffs(scope.repoRoot, comparison, options), {
+    const parsed = parseGitDiffs(await readRawBranchDiffs(scope.repoRoot, comparison, options), {
       source: 'branch',
       idPrefix: comparison.baseRef,
       kind: 'text',
-    })) {
-      parsedByPath.set(diff.path, diff);
-    }
+    });
+    parsedByPath = await indexTreeDiffs(scope.repoRoot, changes, parsed);
   } catch {
-    parsedByPath.clear();
+    parsedByPath = new Map();
   }
   const diffs: FileDiff[] = [];
   for (const change of changes) {

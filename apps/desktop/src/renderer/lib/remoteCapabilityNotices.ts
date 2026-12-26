@@ -1,6 +1,13 @@
 import { deviceDisplayName } from '@cindy/maker-shared/device-list';
 import { remoteCreateEngineFailureReason } from '@cindy/maker-shared/device-link-contract';
-import { extractIpcError } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
+
+export type GoalActionChannel =
+  | 'maker:goal:set'
+  | 'maker:goal:update'
+  | 'maker:goal:pause'
+  | 'maker:goal:resume'
+  | 'maker:goal:clear';
 
 export function getRemoteCreateEngineErrorMessage(
   error: unknown,
@@ -21,11 +28,43 @@ export function getRemoteCreateEngineErrorMessage(
     : t('logic.errors.remoteEngineMissing');
 }
 
-export function isRemoteGoalUnsupported(error: unknown): boolean {
+export function isRemoteGoalUnsupported(
+  error: unknown,
+  channel: GoalActionChannel = 'maker:goal:set',
+): boolean {
   const ipc = extractIpcError(error);
   if (!ipc) return false;
   if (ipc.code === 'UNSUPPORTED_CAPABILITY') return true;
   const message = ipc.message.replace(/^\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\]\s*/, '').trim();
-  return (ipc.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' && message === "channel 'maker:goal:set' not allowed remotely")
-    || (ipc.code === 'NOT_FOUND' && message === "no local IPC handler for channel 'maker:goal:set'");
+  return (ipc.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' && message === `channel '${channel}' not allowed remotely`)
+    || (ipc.code === 'NOT_FOUND' && message === `no local IPC handler for channel '${channel}'`);
+}
+
+export function resolveGoalIpcErrorMessage(
+  error: unknown,
+  options: {
+    channel: GoalActionChannel;
+    fallbackKey: string;
+    remote?: boolean;
+    preservePlainError?: boolean;
+    t: (key: string) => string;
+    exists: (key: string) => boolean;
+  },
+): string {
+  const { channel, fallbackKey, remote = false, preservePlainError = false, t, exists } = options;
+  if (isRemoteGoalUnsupported(error, channel)) {
+    return t('logic.errors.remoteCapabilityUnavailable');
+  }
+  if (remote) {
+    return t(fallbackKey);
+  }
+  const ipc = extractIpcError(error);
+  if (ipc) {
+    const key = mapIpcErrorToI18nKey(error, { fallback: fallbackKey });
+    return exists(key) ? t(key) : t(fallbackKey);
+  }
+  if (preservePlainError && error instanceof Error) {
+    return error.message;
+  }
+  return t(fallbackKey);
 }

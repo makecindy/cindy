@@ -30,6 +30,7 @@ import {
 import {
   countUnreadRuns,
   displayRunsForMobile,
+  showsExpiredScheduleRetention,
   summarizeRun,
   summarizeSchedule,
 } from '@cindy/maker-shared/schedule-model';
@@ -63,6 +64,7 @@ import {
 } from '@/theme';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import { automationStatusTone, type HostedAutomationItem } from './automationsModel';
+import { MAX_RUNS_LIMIT } from './useAutomationsData';
 
 const PROMPT_COLLAPSED_LINES = 4;
 const PROMPT_COLLAPSE_CHAR_THRESHOLD = 120;
@@ -106,6 +108,7 @@ export interface AutomationDetailProps {
   runsLoadingMore?: boolean;
   hasMoreRuns?: boolean;
   runsError: string | null;
+  runNotice?: string;
   busy: boolean;
   hideHeaderTitle?: boolean;
   onRunNow(): void;
@@ -245,6 +248,7 @@ function AutomationDetailList({
   runsLoadingMore = false,
   hasMoreRuns = false,
   runsError,
+  runNotice,
   busy,
   hideHeaderTitle,
   onRunNow,
@@ -326,6 +330,7 @@ function AutomationDetailList({
   const unreadLabel = t('automations.detail.unread');
   const deleteFallbackLabel = t('automations.actions.delete');
   const hasFooterSlice = Boolean(hasMoreRuns && online && onLoadMoreRuns);
+  const runsCapped = !hasMoreRuns && runs.length >= MAX_RUNS_LIMIT;
 
   const renderRunItem = useCallback(
     ({ item: run, index }: ListRenderItemInfo<RemoteScheduleRun>) => (
@@ -381,10 +386,13 @@ function AutomationDetailList({
               </Text>
             </View>
             <Text style={styles.summaryText}>{summary.subtitle}</Text>
+            {runNotice ? <Text accessibilityLiveRegion="polite" style={styles.summaryText}>{runNotice}</Text> : null}
             {summary.detail ? <Text style={styles.metaText}>{summary.detail}</Text> : null}
           </View>
           {isProjectManaged ? (
             <Text style={styles.footnote}>{t('automations.projectManagedHint')}</Text>
+          ) : showsExpiredScheduleRetention(schedule) ? (
+            <Text style={styles.footnote}>{t('automations.expiredRetention')}</Text>
           ) : null}
         </View>
 
@@ -643,6 +651,7 @@ function AutomationDetailList({
       promptExpanded,
       runNowDisabled,
       runsError,
+      runNotice,
       schedule.groupDelivery,
       schedule.prompt,
       schedule.status,
@@ -676,7 +685,13 @@ function AutomationDetailList({
 
   const listFooter = useMemo(() => {
     const showLoadMore = visibleRuns.length > 0 && hasMoreRuns && online && Boolean(onLoadMoreRuns);
-    if (!showLoadMore) return undefined;
+    if (!showLoadMore) {
+      return runsCapped ? (
+        <Text style={[styles.footnote, styles.runsCappedNote]} testID="automations.detail.runsCapped">
+          {t('automations.detail.runsCapped', { count: runs.length })}
+        </Text>
+      ) : undefined;
+    }
     return (
       <View style={styles.footerContainer}>
         <View style={[styles.runCardSlice, styles.runCardSliceLast]}>
@@ -702,6 +717,8 @@ function AutomationDetailList({
     hasMoreRuns,
     onLoadMoreRuns,
     online,
+    runs.length,
+    runsCapped,
     runsLoadingMore,
     styles,
     t,
@@ -866,6 +883,9 @@ const makeStyles = (c: ThemeColors) =>
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
       paddingHorizontal: spacing.xs,
+    },
+    runsCappedNote: {
+      paddingVertical: spacing.sm,
     },
     runNowCta: {
       alignItems: 'center',

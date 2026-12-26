@@ -55,10 +55,12 @@ export default {
       const top = Math.min(...parts.map(rect => rect.top));
       const bottom = Math.max(...parts.map(rect => rect.bottom));
       const rect = highlight.getBoundingClientRect();
+      const style = getComputedStyle(highlight);
       return { parts: parts.length, top, bottom, viewTop, viewBottom: viewTop + scroller.clientHeight,
         scroll: scroller.scrollTop, maxScroll: scroller.scrollHeight - scroller.clientHeight, height: scroller.scrollHeight,
         topPadding: top - rect.top, bottomPadding: rect.bottom - bottom,
-        shadowVisible: !highlight.hidden && getComputedStyle(highlight).boxShadow !== 'none',
+        highlightVisible: !highlight.hidden && highlight.classList.contains('chat-message-locate-overlay')
+          && style.backgroundColor !== 'rgba(0, 0, 0, 0)' && style.boxShadow === 'none',
         x: parts.at(-1).x, width: parts.at(-1).width };
     });
     const initial = await measure();
@@ -98,28 +100,27 @@ export default {
       return scroller && Math.abs(scroller.scrollTop - expected) <= 2;
     }, expected, { timeout: 1000 });
     const measurement = await measure();
-    assert.ok(measurement.shadowVisible, JSON.stringify(measurement));
+    assert.ok(measurement.highlightVisible, JSON.stringify(measurement));
     assert.ok(Math.abs(measurement.topPadding - 4) <= 1 && Math.abs(measurement.bottomPadding - 4) <= 1, JSON.stringify(measurement));
     assert.ok(Math.abs(measurement.scroll - expected) <= 2, JSON.stringify({ before, expected, measurement }));
     assert.ok(measurement.top >= measurement.viewTop - 2 && measurement.bottom <= measurement.viewBottom + 2, JSON.stringify(measurement));
     assert.equal(measurement.parts, ui.data.single || ui.data.first ? 3 : 1, 'the highlighted region must include the visible author header only when it exists');
     assert.ok(Math.abs(measurement.x - before.x) <= 1 && Math.abs(measurement.width - before.width) <= 1, JSON.stringify({ before, measurement }));
-    assert.equal(measurement.height, before.height, 'the transient shadow must not introduce scrollable space');
+    assert.equal(measurement.height, before.height, 'the transient highlight must not introduce scrollable space');
     await sameGeometry();
     await ui.capture(`nearest-${measurement.parts}-parts`);
     await target.locator('[data-group-locate-highlight]').waitFor({ state: 'hidden' });
     const expired = await measure();
-    assert.equal(expired.shadowVisible, false);
+    assert.equal(expired.highlightVisible, false);
     assert.ok(Math.abs(expired.scroll - measurement.scroll) <= 1
       && Math.abs(expired.top - measurement.top) <= 1 && Math.abs(expired.bottom - measurement.bottom) <= 1,
       JSON.stringify({ measurement, expired }));
     await sameGeometry();
-    await ui.capture('shadow-expired-stable');
+    await ui.capture('highlight-expired-stable');
     if (!ui.data.single) {
       await timeline.evaluate(element => { element.scrollTop = 0; });
-      const original = page.locator('[data-bot-group-message-id="question"]');
       await page.getByTestId('bot-group-quote').evaluate(element => element.click());
-      await page.waitForFunction(() => document.querySelector('[data-bot-group-message-id=question]')?.className.includes('surface-hover'));
+      await page.locator('[data-bot-group-message-id="question"] [data-group-locate-highlight]:not([hidden])').waitFor({ state: 'visible' });
       await sameGeometry();
       await ui.capture('quoted-message-located');
     }

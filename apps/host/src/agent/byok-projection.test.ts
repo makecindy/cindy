@@ -203,3 +203,75 @@ test('polls recover from a locked backend on the same account without a file cha
   assert.equal(status.providers[0]?.state, 'ready');
   await assert.rejects(runtime.sync());
 });
+
+test('shared Host accepts a negotiated media-only Desktop snapshot without creating engine routes', async () => {
+  const snapshot = JSON.parse(record());
+  snapshot.capabilities = ['byok_media_passthrough'];
+  Object.assign(snapshot.catalog, { schemaVersion: 3, capabilities: snapshot.capabilities });
+  Object.assign(snapshot.catalog.providers[0], { models: [], mediaModels: [{
+    id: 'byok-a/clip', name: 'Video', nativeApi: 'tokenhub-vega-videos',
+    mode: 'video_generation', modalities: { input: ['text'], output: ['video'] },
+  }] });
+  const runtime = createByokProjection('member-a', {
+    readSnapshot: async () => JSON.stringify(snapshot),
+    observeSnapshot: () => () => {},
+  });
+  runtime.setOwner('member-a', 'cn', 'org-a', 1);
+  assert.deepEqual(await runtime.getStatus(), { state: 'idle', providers: [{ providerId: 'byok-a', state: 'ready' }] });
+  const [display] = await runtime.getDisplayProviders();
+  assert.deepEqual(display?.agents, []);
+  assert.deepEqual(display?.models, {});
+  assert.deepEqual(display?.byokMediaModels?.map(model => model.id), ['byok-a/clip']);
+});
+
+test('media reads keep only ready media connections and close with the account, snapshot or expiry', async () => {
+  let now = Date.now();
+  const media = { id: 'byok-a/clip', name: 'Video', nativeApi: 'tokenhub-vega-videos',
+    mode: 'video_generation', modalities: { input: ['text'], output: ['video'] } };
+  const build = (apiKey: string) => {
+    const snapshot = JSON.parse(record());
+    snapshot.savedAt = now;
+    snapshot.capabilities = ['byok_media_passthrough'];
+    Object.assign(snapshot.catalog, { schemaVersion: 3, capabilities: snapshot.capabilities });
+    snapshot.catalog.providers[0].mediaModels = [media];
+    snapshot.catalog.providers.push({ id: 'byok-b', name: 'Pending', connectionRevision: 1, models: [],
+      mediaModels: [{ ...media, id: 'byok-b/clip' }] });
+    snapshot.credentials.credentials[0].apiKey = apiKey;
+    snapshot.credentials.credentials.push({ providerId: 'byok-b', connectionRevision: 1, status: 'pending' });
+    return JSON.stringify(snapshot);
+  };
+  let stored: string | null = build('first-fixture-key');
+  let reads = 0;
+  const runtime = createByokProjection('member-a', {
+    readSnapshot: async () => { reads += 1; return stored; },
+    observeSnapshot: () => () => {},
+  }, () => now);
+  assert.equal(runtime.readMedia(), null);
+  runtime.setOwner('member-a', 'cn', 'org-a', 1);
+  await runtime.getStatus();
+  const first = runtime.readMedia();
+  assert.equal(first?.organizationId, 'org-a');
+  assert.deepEqual(first?.connections.map(entry => [entry.provider.id, entry.credential.apiKey]), [['byok-a', 'first-fixture-key']]);
+  assert.deepEqual((await runtime.getDisplayProviders()).map(view => view.byokMediaModels?.map(model => model.id)),
+    [['byok-a/clip'], ['byok-b/clip']]);
+
+  stored = build('rotated-fixture-key');
+  await runtime.refreshMedia();
+  assert.equal(reads, 2);
+  assert.equal(runtime.readMedia()?.connections[0]?.credential.apiKey, 'rotated-fixture-key');
+
+  now += 86_400_001;
+  assert.equal(runtime.readMedia(), null, 'an expired snapshot no longer lends its key');
+  now -= 86_400_001;
+  runtime.setOwner('member-a', 'cn', 'org-b', 1);
+  assert.equal(runtime.readMedia(), null);
+  runtime.setOwner('member-a', 'cn', 'org-a', 2);
+  await runtime.getStatus();
+  assert.equal(runtime.readMedia()?.connections.length, 1);
+  stored = null;
+  await runtime.refreshMedia();
+  assert.equal(runtime.readMedia(), null);
+  runtime.setOwner(null, null, null, 0);
+  await runtime.refreshMedia();
+  assert.equal(runtime.readMedia(), null);
+});

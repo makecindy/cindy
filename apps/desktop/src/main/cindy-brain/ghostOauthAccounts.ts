@@ -17,12 +17,15 @@ import {
 import { tokenBrokerIssuesClientId } from './ghostOauthBroker.js';
 import {
   changedBuiltinOauthClientSecretKeys,
-  ghostNetworkHostPatternWithinCap,
+  ghostSecretInjectHosts,
+  ghostSecretInjectionsWithinCap,
   type GhostManifest,
   type GhostSecretOauthDecl,
 } from '../../shared/ghost.js';
 
 export const GHOST_OAUTH_MAX_ACCOUNTS = 8;
+
+const sameHeaderName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export const GHOST_OAUTH_INVALID_GRANT_RECHECK_DELAY_MS = 2000;
 
@@ -245,6 +248,10 @@ function sameScopeFace(left: readonly string[], right: readonly string[]): boole
   return expected.size === new Set(right).size && right.every((scope) => expected.has(scope));
 }
 
+function sameOauthClient(left: GhostOauthClientConfig, right: GhostOauthClientConfig): boolean {
+  return left.clientId === right.clientId && left.clientSecret === right.clientSecret;
+}
+
 interface CachedAccessToken {
   accessToken: string;
   expiresAt: number | null;
@@ -255,6 +262,10 @@ export class GhostOauthAccountManager {
   private readonly tokenCache = new Map<string, CachedAccessToken>();
   private readonly refreshInflight = new Map<string, Promise<GhostOauthAccessTokenResult>>();
   private readonly ghostGenerations = new Map<string, number>();
+
+  activeCount(): number {
+    return this.refreshInflight.size;
+  }
 
   constructor(deps: GhostOauthAccountManagerDeps) {
     this.deps = deps;
@@ -281,11 +292,20 @@ export class GhostOauthAccountManager {
     clientId: string,
     clientSecret?: string,
   ): boolean {
-    if (!this.deps.vault.store(instanceKey, clientIdKey(secretKey), clientId)) return false;
-    if (clientSecret !== undefined && clientSecret.length > 0) {
-      if (!this.deps.vault.store(instanceKey, clientSecretKey(secretKey), clientSecret)) return false;
-    } else {
-      this.deps.vault.remove(instanceKey, clientSecretKey(secretKey));
+    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
+    const secretKeyName = clientSecretKey(secretKey);
+    const needsSecretRemoval = clientSecret === undefined || clientSecret.length === 0;
+    const previousSecret = needsSecretRemoval ? this.deps.vault.read(instanceKey, secretKeyName) : null;
+    if (needsSecretRemoval) {
+      this.deps.vault.remove(instanceKey, secretKeyName);
+      if (read(instanceKey, secretKeyName) !== null) return false;
+    }
+    if (!this.deps.vault.store(instanceKey, clientIdKey(secretKey), clientId)) {
+      if (previousSecret !== null) this.deps.vault.store(instanceKey, secretKeyName, previousSecret);
+      return false;
+    }
+    if (!needsSecretRemoval && clientSecret !== undefined) {
+      if (!this.deps.vault.store(instanceKey, secretKeyName, clientSecret)) return false;
     }
     for (const key of this.tokenCache.keys()) {
       if (key.startsWith(`${instanceKey} ${secretKey} `)) this.tokenCache.delete(key);
@@ -294,8 +314,11 @@ export class GhostOauthAccountManager {
   }
 
   clearClientConfig(instanceKey: string, secretKey: string): void {
-    this.deps.vault.remove(instanceKey, clientIdKey(secretKey));
-    this.deps.vault.remove(instanceKey, clientSecretKey(secretKey));
+    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
+    for (const keyName of [clientSecretKey(secretKey), clientIdKey(secretKey)]) {
+      this.deps.vault.remove(instanceKey, keyName);
+      if (read(instanceKey, keyName) !== null) throw new Error('VAULT_WRITE_FAILED');
+    }
     for (const key of this.tokenCache.keys()) {
       if (key.startsWith(`${instanceKey} ${secretKey} `)) this.tokenCache.delete(key);
     }
@@ -557,14 +580,44 @@ export class GhostOauthAccountManager {
     ).length;
   }
 
+  projectSecretStates(
+    instanceKey: string,
+    runtimeManifest: GhostManifest,
+  ): { expiredAccountCount: number; oauthScopeStale?: { secretKey: string; missingScopeCount: number } } {
+    let expiredAccountCount = 0;
+    let oauthScopeStale: { secretKey: string; missingScopeCount: number } | undefined;
+    for (const secret of runtimeManifest.network?.secrets ?? []) {
+      if (secret.source !== 'oauth' || !secret.oauth) continue;
+      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secret.key)));
+      for (const account of manifest.accounts) {
+        if (account.status === 'expired' && account.expiredReason === 'oauth_client_changed') {
+          expiredAccountCount += 1;
+        }
+      }
+      if (oauthScopeStale !== undefined) continue;
+      const defaultRow = manifest.accounts.find((account) => account.id === manifest.defaultAccountId);
+      if (!defaultRow) continue;
+      const defaultExpired = defaultRow.reused
+        ? this.resolveReusableAccount(instanceKey, secret.key, secret.oauth, defaultRow.reused) === null
+        : defaultRow.status === 'expired';
+      if (defaultExpired) continue;
+      const missing = accountMissingScopes(secret.oauth.scopes ?? [], defaultRow);
+      if (missing.length > 0) {
+        oauthScopeStale = { secretKey: secret.key, missingScopeCount: missing.length };
+      }
+    }
+    return { expiredAccountCount, oauthScopeStale };
+  }
+
   private readClientConfig(instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
     clientIdOverride?: string,
+    read: GhostOauthVault['read'] = (instance, key) => this.deps.vault.read(instance, key),
   ): GhostOauthClientConfig | null {
     const customId = decl.tokenBroker
       ? null
-      : this.deps.vault.read(instanceKey, clientIdKey(secretKey));
+      : read(instanceKey, clientIdKey(secretKey));
     let clientId: string | null;
     let clientSecret: string | null | undefined;
     if (clientIdOverride !== undefined) {
@@ -572,7 +625,7 @@ export class GhostOauthAccountManager {
       clientSecret = decl.clientSecret;
     } else if (customId) {
       clientId = customId;
-      clientSecret = this.deps.vault.read(instanceKey, clientSecretKey(secretKey));
+      clientSecret = read(instanceKey, clientSecretKey(secretKey));
     } else {
       clientId = decl.clientId ?? null;
       clientSecret = decl.clientSecret;
@@ -599,6 +652,28 @@ export class GhostOauthAccountManager {
       ...(publicRedirectUri !== null ? { publicRedirectUri } : {}),
       ...(decl.brokerBounce !== undefined ? { callbackPath: decl.brokerBounce.callbackPath } : {}),
     };
+  }
+
+  private readRefreshClientConfig(
+    instanceKey: string,
+    secretKey: string,
+    decl: GhostOauthDecl,
+  ): { ok: true; config: GhostOauthClientConfig | null } | { ok: false } {
+    const { vault } = this.deps;
+    let code = 'CLIENT_ID_UNREADABLE';
+    try {
+      const config = this.readClientConfig(instanceKey, secretKey, decl, undefined, (instance, key) => {
+        if (key === clientSecretKey(secretKey)) code = 'CLIENT_SECRET_UNREADABLE';
+        return vault.readStrict ? vault.readStrict(instance, key) : vault.read(instance, key);
+      });
+      return { ok: true, config };
+    } catch {
+      this.deps.logger?.warn('ghost oauth 续期读取客户端配置失败,保留账号状态,等下次调用续期', {
+        stage: 'client-config-read',
+        code,
+      });
+      return { ok: false };
+    }
   }
 
   listAccounts(instanceKey: string, secretKey: string, decl?: GhostOauthDecl): GhostOauthAccountView[] {
@@ -629,13 +704,12 @@ export class GhostOauthAccountManager {
     const target = this.connectionSecret(instanceKey, secretKey);
     const source = this.connectionSecret(ref.instanceKey, ref.secretKey);
     if (!target || !source || !isDeepStrictEqual(target.secret.oauth, decl) ||
-        decl.authorizeUrl !== source.secret.oauth.authorizeUrl || decl.tokenUrl !== source.secret.oauth.tokenUrl ||
-        target.secret.inject.header.toLowerCase() !== source.secret.inject.header.toLowerCase() || target.secret.inject.format !== source.secret.inject.format) return null;
+        decl.authorizeUrl !== source.secret.oauth.authorizeUrl || decl.tokenUrl !== source.secret.oauth.tokenUrl) return null;
     if ((decl.tokenBroker && !this.isTokenBrokerAuthorized(instanceKey, decl.tokenBroker)) ||
         (source.secret.oauth.tokenBroker && !this.isTokenBrokerAuthorized(ref.instanceKey, source.secret.oauth.tokenBroker))) return null;
-    const targetHosts = target.secret.inject.hosts ?? target.source.manifest.network!.hosts.filter(host => !host.includes('://'));
-    const sourceHosts = source.secret.inject.hosts ?? source.source.manifest.network!.hosts.filter(host => !host.includes('://'));
-    if (!targetHosts.length || !targetHosts.every(host => sourceHosts.some(cap => ghostNetworkHostPatternWithinCap(host, cap)))) return null;
+    const targetHosts = ghostSecretInjectHosts(target.secret.inject, target.source.manifest.network!.hosts);
+    if (!targetHosts.length || !ghostSecretInjectionsWithinCap(target.secret.inject, target.source.manifest.network!.hosts,
+      source.secret.inject, source.source.manifest.network!.hosts, sameHeaderName)) return null;
     const row = parseManifest(this.deps.vault.read(ref.instanceKey, accountsKey(ref.secretKey))).accounts.find(item => item.id === ref.accountId);
     if (!row || row.reused || row.status !== 'connected') return null;
     const scopes = row.authScopes ?? source.secret.oauth.scopes ?? [];
@@ -758,7 +832,10 @@ export class GhostOauthAccountManager {
   disconnectAccount(instanceKey: string, secretKey: string, accountId: string): boolean {
     const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const remaining = manifest.accounts.filter((a) => a.id !== accountId);
-    this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, accountId));
+    const tokenKey = refreshTokenKey(secretKey, accountId);
+    this.deps.vault.remove(instanceKey, tokenKey);
+    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
+    if (read(instanceKey, tokenKey) !== null) return false;
     this.deps.vault.remove(instanceKey, avatarKey(secretKey, accountId));
     this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
     return this.deps.vault.store(
@@ -1150,20 +1227,42 @@ export class GhostOauthAccountManager {
     cacheKey: string,
     generation: number,
   ): Promise<GhostOauthAccessTokenResult> {
-    const config = this.readClientConfig(instanceKey, secretKey, decl);
+    const initial = this.readRefreshClientConfig(instanceKey, secretKey, decl);
+    if (!initial.ok) return { ok: false, error: 'REFRESH_FAILED' };
+    const config = initial.config;
     if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
+    const clientUnchanged = (): boolean => {
+      const current = this.readRefreshClientConfig(instanceKey, secretKey, decl);
+      return current.ok && current.config !== null && sameOauthClient(current.config, config);
+    };
     let refreshToken = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
+    if (!clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
     if (!refreshToken) {
-      await this.withMutationLock(instanceKey, () => {
-        if (this.ghostGeneration(instanceKey) !== generation) return;
-        if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
-        this.markExpired(instanceKey, secretKey, accountId);
-      });
+      const replaced = await this.expireUnlessReplaced(
+        instanceKey,
+        secretKey,
+        decl,
+        accountId,
+        generation,
+        null,
+        clientUnchanged,
+      );
+      if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
       return { ok: false, error: 'AUTH_EXPIRED' };
     }
 
     for (let attempt = 0; ; attempt += 1) {
       if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
+      if (attempt > 0 && this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) {
+        return { ok: false, error: 'AUTH_EXPIRED' };
+      }
+      if (attempt > 0) {
+        if (!clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
+        this.deps.logger?.info(
+          'ghost oauth invalid_grant 后检测到 refresh token 已被其它实例轮换,用新令牌重试',
+          { ghostId: instanceKey, secretKey, accountId },
+        );
+      }
       const result = await refreshGhostOauthToken({
         config,
         refreshToken,
@@ -1230,27 +1329,53 @@ export class GhostOauthAccountManager {
           generation,
         );
         if (rotated !== null) {
-          this.deps.logger?.info(
-            'ghost oauth invalid_grant 后检测到 refresh token 已被其它实例轮换,用新令牌重试',
-            { ghostId: instanceKey, secretKey, accountId },
-          );
           refreshToken = rotated;
           continue;
         }
       }
 
-      await this.withMutationLock(instanceKey, () => {
-        if (this.ghostGeneration(instanceKey) !== generation) return;
-        if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
-        this.markExpired(instanceKey, secretKey, accountId);
-        const current = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
-        if (current === refreshToken) {
-          this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, accountId));
-        }
-        this.tokenCache.delete(cacheKey);
-      });
+      const replaced = await this.expireUnlessReplaced(
+        instanceKey,
+        secretKey,
+        decl,
+        accountId,
+        generation,
+        refreshToken,
+        clientUnchanged,
+      );
+      if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
       return { ok: false, error: 'AUTH_EXPIRED', detail: result.detail };
     }
+  }
+
+  private expireUnlessReplaced(instanceKey: string,
+    secretKey: string,
+    decl: GhostOauthDecl,
+    accountId: string,
+    generation: number,
+    rejectedRefreshToken: string | null,
+    clientUnchanged: () => boolean,
+  ): Promise<boolean> {
+    return this.withMutationLock(instanceKey, () => {
+      if (this.ghostGeneration(instanceKey) !== generation) return false;
+      if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return false;
+      const key = refreshTokenKey(secretKey, accountId);
+      const current = this.deps.vault.read(instanceKey, key);
+      if (current && current !== rejectedRefreshToken) {
+        this.deps.logger?.info(
+          'ghost oauth 标记过期前检测到 refresh token 已被替换,保留账号状态,等下次调用续期',
+          { ghostId: instanceKey, secretKey, accountId },
+        );
+        return true;
+      }
+      if (!clientUnchanged()) return true;
+      this.markExpired(instanceKey, secretKey, accountId);
+      if (rejectedRefreshToken !== null) {
+        if (current === rejectedRefreshToken) this.deps.vault.remove(instanceKey, key);
+        this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
+      }
+      return false;
+    });
   }
 
   private async readRotatedRefreshToken(instanceKey: string,

@@ -14,6 +14,8 @@ import { withWorktreeRestoreMutation } from '../../../desktop/src/main/worktree/
 import { createCredentialStore } from '../credentials/store.mjs';
 import { readHostWorktreeRestorePlan } from './worktree-restore-status.js';
 
+import { isHeldProfileSingleton } from './profile-coexistence.js';
+
 type ReadScope = Parameters<typeof readHostWorktreeRestorePlan>[2];
 
 export async function isPackagedWorktreeClient(
@@ -46,6 +48,25 @@ export async function isPackagedWorktreeClient(
   }
 }
 
+export async function withWindowsWorktreeGuard<T>(profile: string, current: () => boolean,
+  task: (held: () => boolean) => Promise<T>, acquire = acquireWindowsPackagedInstanceBarrier,
+  owns = isHeldProfileSingleton, registered = isPackagedWorktreeClient): Promise<T> {
+  let helper: number | undefined;
+  const lease = await acquire({
+    userDataDir: profile, programName: BRAND_IDENTITY.executableName,
+    async verifyClientOwner(pid) {
+      if (!owns(pid, profile)) return registered(profile, pid);
+      helper = pid;
+      return true;
+    },
+  });
+  const held = () => current() && lease.isHeld() && (helper === undefined || owns(helper, profile));
+  try {
+    if (!held()) throw new Error('Worktree recovery lost write admission');
+    return await task(held);
+  } finally { await lease.release(); }
+}
+
 export async function restoreHostWorktree(
   profile: string, sessionId: string, ownerId: string, scopeForRequest: () => Promise<ReadScope>,
   assertCurrent: () => void,
@@ -74,11 +95,7 @@ export async function restoreHostWorktree(
     async withRuntimeGuard(task) {
       const check = () => { assertCurrent(); return true; };
       if (process.platform !== 'win32') return task(check);
-      const lease = await acquireWindowsPackagedInstanceBarrier({
-        userDataDir: profile, programName: BRAND_IDENTITY.executableName,
-        verifyClientOwner: pid => isPackagedWorktreeClient(profile, pid),
-      });
-      try { assertCurrent(); return await task(() => check() && lease.isHeld()); } finally { await lease.release(); }
+      return withWindowsWorktreeGuard(profile, check, task);
     },
   });
   return withWorktreeRestoreMutation(sessionId, async () => {

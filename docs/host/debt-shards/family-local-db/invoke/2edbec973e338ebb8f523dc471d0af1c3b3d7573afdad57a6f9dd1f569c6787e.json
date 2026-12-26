@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:maintenance:choose-backup-directory",
+  "row": "| `local-db:maintenance:choose-backup-directory` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

@@ -9,7 +9,7 @@ import {
 } from "../xdt-helper/_history_devices.js";
 import type { XdtHelperHistoryDeps } from "../xdt-helper/_history_types.js";
 
-function setup() {
+function setup(opts: { remote?: boolean } = {}) {
   const registry = new XdtHelperToolRegistry();
   const remoteQuery = vi.fn(async () => ({
     ok: true,
@@ -82,7 +82,7 @@ function setup() {
         poolCapped: false,
       },
     })),
-    remote: { listDevices, query: remoteQuery, captureAccess: () => () => {} },
+    ...(opts.remote === false ? {} : { remote: { listDevices, query: remoteQuery, captureAccess: () => () => {} } }),
   };
   registerListSessionsTool(registry, { history });
   registerSearchChatHistoryTool(registry, { history });
@@ -297,6 +297,66 @@ describe("history device discovery and queries", () => {
       ).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
     }
     expect(s.remoteQuery).not.toHaveBeenCalled();
+  });
+  it("explains missing initiator support for discovery and queries while keeping authorization and local paths", async () => {
+    const s = setup({ remote: false });
+    for (const [name, args] of [
+      ["list_history_devices", {}],
+      ["list_sessions", { device: "all" }],
+      ["list_sessions", { device: "mac" }],
+      ["search_chat_history", { device: "mac", query: "topic" }],
+    ] as const) {
+      const result = await s.call(name, args);
+      expect(result).toMatchObject({ ok: false, errorCode: "REMOTE_UNSUPPORTED" });
+      expect(result.data.hint).toContain("当前宿主尚不支持");
+      expect(result.data.hint).toContain("重连");
+      expect(result.data.hint).toContain("无效");
+    }
+    const devicesTool = s.registry.list("history").find((tool) => tool.name === "list_history_devices")!;
+    expect(devicesTool.description).toContain("does not support cross-device history discovery");
+    const wired = setup().registry;
+    for (const name of ["list_sessions", "search_chat_history"]) {
+      const text = (registry: typeof wired) => {
+        const tool = registry.get(name)!;
+        return `${tool.description} ${(tool.inputShape.device as { description?: string }).description}`;
+      };
+      expect(text(s.registry)).toContain("does not support cross-device history queries as an initiator");
+      expect(text(s.registry)).not.toMatch(/device="all"|device=all|list_history_devices/);
+      expect(text(wired)).toContain('Use device="all" to discover/query local and online authorized computers');
+      expect(text(wired)).not.toContain("does not support");
+    }
+    expect(await s.call("list_sessions")).toMatchObject({
+      ok: true,
+      sessions: [{ id: "same" }],
+    });
+    s.history.resolveSessionScope = async () => ({ ok: true, sessionIds: [] });
+    expect(await s.call("list_history_devices")).toMatchObject({ ok: false, errorCode: "HISTORY_SCOPE_DENIED" });
+    expect(await s.call("list_sessions", { device: "all" })).toMatchObject({ ok: false, errorCode: "HISTORY_SCOPE_DENIED" });
+  });
+  it("preserves a peer REMOTE_UNSUPPORTED rejection when remote is wired", async () => {
+    const s = setup();
+    s.listDevices.mockResolvedValueOnce([
+      { deviceId: "local", deviceName: "This computer", local: true, available: true },
+      { deviceId: "old", deviceName: "Old computer", local: false, available: false, unavailableReason: "REMOTE_UNSUPPORTED" },
+    ]);
+    expect(await s.call("list_history_devices")).toMatchObject({
+      ok: true,
+      devices: expect.arrayContaining([
+        expect.objectContaining({ deviceId: "old", available: false, unavailableReason: "REMOTE_UNSUPPORTED" }),
+      ]),
+    });
+    s.listDevices.mockResolvedValueOnce([
+      { deviceId: "old", deviceName: "Old computer", local: false, available: true },
+    ]);
+    s.remoteQuery.mockResolvedValueOnce({ ok: false, errorCode: "REMOTE_UNSUPPORTED", message: "目标电脑的版本较旧" } as any);
+    expect(await s.call("list_sessions", { device: "old" })).toMatchObject({
+      ok: true,
+      partial: true,
+      groups: [
+        expect.objectContaining({ deviceId: "old", ok: false, errorCode: "REMOTE_UNSUPPORTED", message: "目标电脑的版本较旧" }),
+      ],
+    });
+    expect(s.remoteQuery).toHaveBeenCalledWith("old", "list_sessions", expect.objectContaining({ device: "local" }));
   });
   it("discards all results if the owner changes during a query", async () => {
     const s = setup();

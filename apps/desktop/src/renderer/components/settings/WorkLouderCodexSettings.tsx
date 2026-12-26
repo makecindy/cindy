@@ -1,8 +1,10 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Slider } from '@/components/ui/slider';
+import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import {
   useEffect,
+  useId,
   useMemo,
   useState,
   type Dispatch,
@@ -19,7 +21,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { Select, type SelectProps } from '@/components/ui/select';
-import { SETTINGS_ROW_LABEL_CLASS, SettingsCard, SettingsPageHeader, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SETTINGS_ROW_LABEL_CLASS, SettingsBlock, SettingsCard, SettingsPageHeader, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { useCodexMicroGuard } from '@/hooks/useCodexMicroGuard';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
@@ -211,6 +213,7 @@ export function WorkLouderCodexSettings({
     recover: recoverGuard,
   } = useCodexMicroGuard();
   const { skills, bootstrapped, refresh: refreshSkills } = useSkillhub();
+  const brightnessHintId = useId();
   const [brightnessDraft, setBrightnessDraft] = useState(100);
   const [editingSlot, setEditingSlot] = useState<
     WorkLouderCodexCommandSlot | WorkLouderCreatorProgrammableKey | null
@@ -978,29 +981,27 @@ export function WorkLouderCodexSettings({
 
           <SettingsSection title={t('settings.shortcuts.workLouderCodex.lighting.title')}>
             <SettingsCard>
-              <SettingsRow
-                wrap
-                title={t('settings.shortcuts.workLouderCodex.lighting.brightness.label')}
-                hint={t('settings.shortcuts.workLouderCodex.lighting.brightness.description')}
-                trailing={
-                  <div className="flex min-w-[220px] items-center gap-3">
-                    <Slider
-                      min={0}
-                      max={100}
-                      step={10}
-                      value={[brightnessDraft]}
-                      disabled={!state || saving}
-                      onValueChange={([brightness]) => setBrightnessDraft(brightness)}
-                      onValueCommit={commitBrightness}
-                      className="flex-1"
-                      aria-label={t('settings.shortcuts.workLouderCodex.lighting.brightness.aria')}
-                    />
-                    <span className="w-10 text-right text-12 tabular-nums text-[var(--text-secondary)]">
-                      {brightnessDraft}%
-                    </span>
-                  </div>
-                }
-              />
+              <SettingsBlock>
+                <TrackbarRow
+                  label={t('settings.shortcuts.workLouderCodex.lighting.brightness.label')}
+                  description={t('settings.shortcuts.workLouderCodex.lighting.brightness.description')}
+                  descriptionId={brightnessHintId}
+                  value={`${brightnessDraft}%`}
+                >
+                  <Slider
+                    data-settings-search-action="Adjust device lighting brightness"
+                    min={0}
+                    max={100}
+                    step={10}
+                    value={[brightnessDraft]}
+                    disabled={!state || saving}
+                    onValueChange={([brightness]) => setBrightnessDraft(brightness)}
+                    onValueCommit={commitBrightness}
+                    aria-label={t('settings.shortcuts.workLouderCodex.lighting.brightness.aria')}
+                    aria-describedby={brightnessHintId}
+                  />
+                </TrackbarRow>
+              </SettingsBlock>
               <SettingsRow
                 wrap
                 title={t('settings.shortcuts.workLouderCodex.lighting.autoDim.label')}

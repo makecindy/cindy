@@ -38,11 +38,15 @@ export function registerCreateTeammateTool(
       identity_source?: string;
       welcome_message?: string;
     }) => {
-      const callerSessionId = deps.getSessionContext().sessionId;
-      if (!callerSessionId) {
-        return errorPayload('NOT_A_BOT_SESSION', '当前调用未绑定 Cindy 伙伴任务。');
+      const context = deps.getSessionContext();
+      if (context.remoteHostId) {
+        return errorPayload('LOCAL_SESSION_REQUIRED', '创建伙伴仅支持在本机 Cindy 任务中调用，不支持 SSH 远端任务。');
       }
-      const callerSessionInstanceId = deps.getSessionContext().sessionInstanceId;
+      const callerSessionId = context.sessionId;
+      if (!callerSessionId) {
+        return errorPayload('NOT_A_BOT_SESSION', '当前调用未绑定 Cindy 任务。');
+      }
+      const callerSessionInstanceId = context.sessionInstanceId;
       const result = await deps.callbacks.create({
         callerSessionId,
         ...(callerSessionInstanceId ? { callerSessionInstanceId } : {}),

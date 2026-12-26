@@ -2,13 +2,14 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
+import type { Matcher } from '@cindy/file-browser-core';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
 const h = vi.hoisted(() => ({
-  matcherIgnores: vi.fn((_rel: string, _isDir: boolean) => false),
+  matcherIgnores: vi.fn<Matcher['ignores']>(() => false),
 }));
 
 vi.mock('@cindy/file-browser-core', async (importOriginal) => {
@@ -232,6 +233,27 @@ describe('WatcherManager stop 宽限期', () => {
     expect(calls[0].ignore).toContain('**/[lL][iI][bB][rR][aA][rR][yY]/**/*');
     expect(calls[0].ignore).not.toContain('**/node_modules/**');
     expect(calls[0].ignore).not.toContain(path.join('D:/repo', 'node_modules'));
+  });
+
+  it('在原生订阅前排除隐藏目录的子树，显示忽略目录时恢复监听', async () => {
+    const { manager, calls } = setup();
+    const win = makeWindow();
+    const workdir = path.resolve('repo');
+    await manager.start(win, workdir, {}, vi.fn());
+    await manager.start(win, workdir, { showIgnoredDirs: true }, vi.fn());
+
+    const filtered = (index: number, relPath: string) =>
+      calls[index].ignore.some((pattern) => path.posix.matchesGlob(relPath, pattern));
+    for (const dir of ['.venv', 'pkg/TARGET', 'tools/.cache', 'src/__pycache__', 'vendor', 'out']) {
+      expect(filtered(0, dir)).toBe(false);
+      expect(filtered(0, `${dir}/child`)).toBe(true);
+      expect(filtered(0, `${dir}/child/nested`)).toBe(true);
+      expect(filtered(1, `${dir}/child/nested`)).toBe(false);
+    }
+    for (const index of [0, 1]) {
+      expect(filtered(index, 'pkg/targeted/src')).toBe(false);
+      expect(filtered(index, 'pkg/node_modules/dep')).toBe(true);
+    }
   });
 
   it('预过滤 glob 折叠大小写:变体目录名同样命中', async () => {

@@ -90,8 +90,18 @@ export function UnifiedFlyoutHost({
     reposition();
     document.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', reposition);
+    const panelTarget = panelElement ?? anchorEl.closest(`[${UNIFIED_PANEL_ATTR}]`);
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reposition);
+    if (observer) {
+      observer.observe(anchorEl);
+      if (panelTarget instanceof HTMLElement && panelTarget !== anchorEl) {
+        observer.observe(panelTarget);
+      }
+    }
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
+      observer?.disconnect();
       document.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', reposition);
     };

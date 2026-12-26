@@ -12,7 +12,7 @@ import { createHostServerApi } from '../../apps/host/src/server-api.ts';
 declare const serverApi: ReturnType<typeof createHostServerApi>, invalidation: Promise<void> | null;
 declare function projectAuthState(): ReturnType<typeof projectHostAuthState>;
 
-export function openRuntime(renew: () => Promise<{ sessionToken: string }>, initial: string) {
+export function openRuntime(renew: () => Promise<{ sessionToken: string }>, initial: string, restoredNotice = false) {
   configureUserDataDir(process.cwd());
   commitVolatileAppSession('cloud', 'A', true);
   let now = Date.now(), currentSessionToken = initial, remoteIdentityReady = true;
@@ -20,8 +20,12 @@ export function openRuntime(renew: () => Promise<{ sessionToken: string }>, init
   const accountUser = { id: 'A' }, runtime = { owner: 'A', state: 'running', detail: '' };
   let account: { authenticated: boolean; realm: string; error?: string } = { authenticated: true, realm: 'global' };
   const currentDeviceId = 'fixture';
+  const hostAssemblyContext = {
+    accountRestoredNotice: { readAuthStateProjection: () => restoredNotice },
+  };
   const resolveAccountUser = async () => { currentSessionToken = (await renew()).sessionToken; return accountUser; };
   const noop = () => {}, adoptAccountRead = () => false, syncHostRemoteDaemonEdgeConfig = noop;
+  const retireRemoteDaemon = async (_reason: 'logout' | 'account-switch' | 'user') => undefined;
   const reasons: string[] = [];
   const ownerBoundary = { begin: () => noop }, disposeOwnerRuntime = noop, beginHostOwnerHandoff = () => noop;
   const server = { freezeOwnerRequests: noop, pauseOwnerRequests: noop }, fileConfirmation = { cleanupAll: noop };

@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { createHostPullRequestReader, type GitlabCredentialReader } from './github-pr-read.js';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { createHostGitWatcher, type WatchHeadDirectory } from './git-watch.js';
-import type { SessionPrRefAction } from '@cindy/maker-shared';
+import type { PrStatusResult, SessionPrRefAction } from '@cindy/maker-shared';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
 import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
@@ -54,6 +54,7 @@ export interface GithubHostDeps {
   captureGitlabCredentialReader?: () => GitlabCredentialReader | null;
   watchDirectory?: WatchHeadDirectory;
   headChanged?: Parameters<typeof createHostGitWatcher>[0]['publish'];
+  statusChanged?: (owner: Stamp, status: PrStatusResult) => void;
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
   setup?: GithubSetup;
   outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
@@ -355,6 +356,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
     deviceId: deps.deviceId ?? (() => 'local'),
     readGitlabToken: deps.readGitlabToken,
     captureGitlabCredentialReader: deps.captureGitlabCredentialReader,
+    statusChanged: deps.statusChanged,
     capture(ctx, github) {
       const op = admit(ctx);
       const generation = github ? appAccessGeneration : null;
@@ -377,6 +379,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return {
         key: JSON.stringify([ctx.owner, op.base, generation]),
         held: deps.held(),
+        isHeld: () => deps.held(),
         holdGeneration: deps.profileHoldGeneration(),
         check: op.checkOwner,
         checkGithub,

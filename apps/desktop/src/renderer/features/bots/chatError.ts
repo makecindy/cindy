@@ -2,6 +2,9 @@ import { extractIpcError } from '@/utils/ipcError';
 
 const key = (name: string) => `bots.groupChat.server.${name}`;
 
+export const threadAccessLost = (code: string) => ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER',
+  'CONVERSATION_NOT_FOUND', 'MESSAGE_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'].includes(code);
+
 const NON_RETRYABLE_CHAT_AUTH_ERROR_CODES = new Set([
   'AUTH_REQUIRED',
   'ACCOUNT_REAUTH_REQUIRED',
@@ -43,13 +46,27 @@ export function isSameOwnerAuthenticatedState(
 
 export function chatErrorKey(code: string) {
   if (code === 'INVITE_REVOKE_UNSUPPORTED') return key('revokeUnsupported');
-  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return key('invalidInvite');
+  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', 'INVALID_INPUT', 'INVITATION_EXHAUSTED'].includes(code)) return key('invalidInvite');
+  if (code === 'ORG_MEMBERSHIP_REQUIRED') return key('orgMembershipRequired');
+  if (code === 'MEMBER_BANNED') return key('memberBanned');
+  if (code === 'JOIN_APPROVAL_REQUIRED') return key('joinApprovalRequired');
+  if (code === 'JOIN_DISABLED') return key('joinDisabled');
+  if (code === 'BOT_INVITE_FORBIDDEN') return key('botInviteForbidden');
+  if (code === 'EXTERNAL_INVITE_FORBIDDEN') return key('externalInviteForbidden');
+  if (code === 'ORG_POLICY_LOCKED') return key('orgPolicyLocked');
+  if (code === 'PUBLIC_ADDRESS_CONFLICT') return key('publicAddressConflict');
+  if (code === 'JOIN_REQUEST_ALREADY_DECIDED') return key('joinRequestAlreadyDecided');
   if (code === 'ALL_BOTS_MENTION_DISABLED') return 'bots.groupChat.errors.allBotsMentionDisabled';
   if (code === 'ALL_HUMANS_MENTION_FORBIDDEN') return 'bots.groupChat.errors.allHumansMentionForbidden';
   if (code === 'TOPIC_POST_FORBIDDEN') return 'bots.groupChat.errors.topicPostForbidden';
   if (code === 'THREAD_SHARE_FORBIDDEN') return 'bots.groupChat.errors.threadShareForbidden';
   if (code === 'TOPIC_ROOT_DELETED') return 'bots.groupChat.errors.topicRootDeleted';
   if (code === 'MESSAGE_DELETE_FORBIDDEN') return 'bots.groupChat.errors.messageDeleteForbidden';
+  if (code === 'SLOWMODE_LIMITED') return 'bots.groupChat.errors.slowmodeLimited';
+  if (code === 'TOPIC_LOCKED') return 'bots.groupChat.errors.topicLocked';
+  if (code === 'TOPIC_LOCK_FORBIDDEN') return 'bots.groupChat.errors.topicLockForbidden';
+  if (code === 'TOPIC_RENAME_FORBIDDEN') return 'bots.groupChat.errors.topicRenameForbidden';
+  if (code === 'TOPIC_TITLE_REQUIRED') return 'bots.groupChat.errors.topicTitleRequired';
   if (code === 'MENTION_UNAVAILABLE') return 'bots.groupChat.errors.mentionUnavailable';
   if (code === 'SHARE_UNAVAILABLE') return key('thread.shareUnavailable');
   if (code === 'LIFECYCLE_UNAVAILABLE') return 'bots.groupChat.lifecycle.unavailable';

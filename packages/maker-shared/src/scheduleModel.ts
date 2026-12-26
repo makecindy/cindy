@@ -63,12 +63,20 @@ export interface SchedulePauseConfirmation {
   title: string;
 }
 
-const STATUS_RANK: Record<RemoteScheduleStatus, number> = {
+export const SCHEDULE_STATUS_RANK: Readonly<Record<RemoteScheduleStatus, number>> = {
   active: 0,
-  expired: 0,
   paused: 1,
+  expired: 2,
 };
 const LEGACY_SESSION_RUN_ID_PREFIX = 'legacy-session:';
+
+export function showsExpiredScheduleRetention(schedule: {
+  status: RemoteScheduleStatus;
+  source?: RemoteSchedule['source'] | 'bot';
+  projectConfigId?: string;
+}): boolean {
+  return schedule.status === 'expired' && (schedule.source ?? 'user') === 'user' && schedule.projectConfigId == null;
+}
 
 export function normalizeScheduleList(value: unknown): RemoteSchedule[] {
   if (!Array.isArray(value)) return [];
@@ -107,7 +115,7 @@ export function normalizeScheduleRuns(value: unknown): RemoteScheduleRun[] {
 
 export function sortSchedulesForMobile(list: readonly RemoteSchedule[]): RemoteSchedule[] {
   return [...list].sort((a, b) => {
-    const rank = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    const rank = SCHEDULE_STATUS_RANK[a.status] - SCHEDULE_STATUS_RANK[b.status];
     if (rank !== 0) return rank;
     const last = toMillis(b.lastFiredAt) - toMillis(a.lastFiredAt);
     if (last !== 0) return last;
@@ -369,14 +377,14 @@ function describeScheduleTiming(
     }
     return presentationText(localizer, 'devices.automations.presentation.schedule.manual', '手动触发');
   }
+  if (schedule.recurring === false) {
+    return presentationText(localizer, 'devices.automations.presentation.schedule.once', '单次任务');
+  }
   if (typeof schedule.intervalMs === 'number' && schedule.intervalMs > 0) {
-    const duration = formatDuration(schedule.intervalMs, localizer);
+    const duration = formatScheduleInterval(schedule.intervalMs, localizer);
     return presentationText(localizer, 'devices.automations.presentation.schedule.every', `每 ${duration}`, {
       duration,
     });
-  }
-  if (schedule.recurring === false) {
-    return presentationText(localizer, 'devices.automations.presentation.schedule.once', '单次任务');
   }
   return schedule.cronExpr
     ? `cron ${schedule.cronExpr}`
@@ -573,6 +581,23 @@ function formatDuration(ms: number, localizer?: PresentationLocalizer): string {
   return presentationText(localizer, 'devices.automations.presentation.duration.days', `${count} 天`, {
     count,
   });
+}
+
+function formatScheduleInterval(ms: number, localizer?: PresentationLocalizer): string {
+  if (ms % 86_400_000 === 0) {
+    const count = ms / 86_400_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.days', `${count} 天`, { count });
+  }
+  if (ms % 3_600_000 === 0) {
+    const count = ms / 3_600_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.hours', `${count} 小时`, { count });
+  }
+  if (ms >= 60_000 && ms % 30_000 === 0) {
+    const count = ms / 60_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.minutes', `${count} 分钟`, { count });
+  }
+  const count = ms / 1000;
+  return presentationText(localizer, 'devices.automations.presentation.duration.seconds', `${count} 秒`, { count });
 }
 
 function formatTimestamp(value: RemoteTimestamp, localizer?: PresentationLocalizer): string {
@@ -1015,41 +1040,59 @@ export function isMergedPrFollowEndedRun(
   );
 }
 
-function isHealthyCheckRecoveryRun(run: RemoteScheduleRun): boolean {
-  return (
-    (['success', 'failed', 'skipped'].includes(run.status) && run.preRunHookResult?.checkSucceeded === true)
-    || isMergedPrFollowEndedRun(run)
-  );
+type CheckRecoverySource = 'script' | 'plugin' | 'pr-status' | 'ended';
+
+function healthyCheckSource(run: RemoteScheduleRun): CheckRecoverySource | undefined {
+  if (isMergedPrFollowEndedRun(run)) return 'ended';
+  if (['success', 'failed', 'skipped'].includes(run.status) && run.preRunHookResult?.checkSucceeded === true) {
+    return run.preRunHookResult.checkSource ?? 'script';
+  }
+  return undefined;
 }
 
-function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
-  if (classifyScheduleFailure(run) !== 'execution') return true;
-  return run.status === 'interrupted' && run.errorMsg === 'app restarted'
-    && !run.sessionId?.trim() && !run.preRunHookResult
-    && run.costAttribution === 'unavailable';
+function failedCheckSource(run: RemoteScheduleRun): Exclude<CheckRecoverySource, 'ended'> | 'any' | undefined {
+  if (classifyScheduleFailure(run) !== 'execution') return run.preRunHookResult?.checkSource ?? 'script';
+  if (run.status === 'failed' && run.preRunHookResult == null) {
+    const msg = run.errorMsg ?? '';
+    if (/^Stopped by plugin "[^"]+"(?:: |$)/.test(msg)
+      || /^Plugin "[^"]+" was unavailable or did not answer; handled by this task's failure setting$/.test(msg)) {
+      return 'plugin';
+    }
+    if (msg === 'PR status lookup is unavailable on this host' || msg === 'PR_VERIFICATION_FAILED'
+      || msg.startsWith('PR_VERIFICATION_FAILED: ')) return 'pr-status';
+  }
+  if (run.status === 'interrupted' && run.errorMsg === 'app restarted'
+    && !run.sessionId?.trim() && !run.preRunHookResult && run.costAttribution === 'unavailable') return 'any';
+  return undefined;
 }
 
 export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<string> {
-  const successes = new Map<string, FailedScheduleRunSnapshot>();
-  const checks = new Map<string, FailedScheduleRunSnapshot>();
+  const recoveries = new Map<string, Map<CheckRecoverySource | 'success', FailedScheduleRunSnapshot>>();
   for (const run of runs) {
-    const candidate = { runId: run.id, firedAt: toMillis(run.firedAt) };
-    const targets = [
-      ...(run.status === 'success' ? [successes] : []),
-      ...(isHealthyCheckRecoveryRun(run) ? [checks] : []),
-    ];
-    for (const target of targets) {
-      const previous = target.get(run.scheduleId);
-      if (!previous || compareFailedScheduleRuns(candidate, previous) > 0) target.set(run.scheduleId, candidate);
+    const source = run.status === 'success' ? 'success' : healthyCheckSource(run);
+    if (!source) continue;
+    let scheduleRecoveries = recoveries.get(run.scheduleId);
+    if (!scheduleRecoveries) {
+      scheduleRecoveries = new Map();
+      recoveries.set(run.scheduleId, scheduleRecoveries);
     }
+    const candidate = { runId: run.id, firedAt: toMillis(run.firedAt) };
+    const previous = scheduleRecoveries.get(source);
+    if (!previous || compareFailedScheduleRuns(candidate, previous) > 0) scheduleRecoveries.set(source, candidate);
   }
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
     if (run.status === 'failed' && (run.preRunTransientQuiet === true || run.preRunHookResult?.transientQuiet === true)) return false;
-    const success = successes.get(run.scheduleId);
-    const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
-    return ![success, check].some((recovered) => recovered
-      && compareFailedScheduleRuns(recovered, { runId: run.id, firedAt: toMillis(run.firedAt) }) > 0);
+    const scheduleRecoveries = recoveries.get(run.scheduleId);
+    if (!scheduleRecoveries) return true;
+    const failedSource = failedCheckSource(run);
+    const failure = { runId: run.id, firedAt: toMillis(run.firedAt) };
+    for (const [source, recovered] of scheduleRecoveries) {
+      if ((source === 'success' || failedSource === 'any'
+        || (failedSource && (source === 'ended' || source === failedSource)))
+        && compareFailedScheduleRuns(recovered, failure) > 0) return false;
+    }
+    return true;
   }).map((run) => run.id));
 }
 export function compareFailedScheduleRuns(a: FailedScheduleRunSnapshot, b: FailedScheduleRunSnapshot): number {

@@ -1,16 +1,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 import type { PeerLinks } from '@cindy/agent-net/portable';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { connectReadyTimeoutMs, ensureOnlineForRequest } from '@/device-link/connectReady';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { CONNECT_READY_TIMEOUT_MS, DISCONNECTED_NETWORK_GRACE_MS } from '@/device-link/networkWaitBudgets';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+
+const directory = vi.hoisted(() => new Set<() => void>());
+vi.mock('@/device-link/agentNetRuntime', () => ({
+  subscribeMobileAgentNetDirectory(listener: () => void) {
+    directory.add(listener);
+    return () => directory.delete(listener);
+  },
+}));
+
+function publishDirectory() {
+  for (const listener of directory) listener();
+}
 
 type Status = 'stopped' | 'connecting' | 'online';
 
 function fakeConnection(initial: Status = 'connecting', directPath = false) {
   let status: Status = initial;
   const waiters = new Set<{ resolve: () => void; reject: (error: unknown) => void }>();
-  const waitUntilOnline = vi.fn((timeoutMs?: number) => {
+  const waitUntilOnline = vi.fn((timeoutMs?: number, signal?: AbortSignal) => {
     if (status === 'online') return Promise.resolve();
     if (status === 'stopped') return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'client stopped'));
     return new Promise<void>((resolve, reject) => {
@@ -19,6 +33,7 @@ function fakeConnection(initial: Status = 'connecting', directPath = false) {
         reject: (error: unknown) => { clearTimeout(timer); waiters.delete(waiter); reject(error); },
       };
       const timer = setTimeout(() => waiter.reject(new DeviceLinkError('NOT_CONNECTED', `not online within ${timeoutMs}ms`)), timeoutMs);
+      signal?.addEventListener('abort', () => waiter.reject(signal.reason), { once: true });
       waiters.add(waiter);
     });
   });
@@ -42,7 +57,17 @@ function fakeConnection(initial: Status = 'connecting', directPath = false) {
     directPath = usable;
     for (const listener of [...pathListeners]) listener({ deviceId });
   };
-  return { client, waitUntilOnline, goOnline, stop, changePath, pathListeners };
+  return { client, waitUntilOnline, goOnline, stop, changePath, pathListeners, waiters };
+}
+
+function routedWait(options?: Parameters<typeof ensureOnlineForRequest>[2]) {
+  const legacy = fakeConnection();
+  const primary = fakeConnection();
+  let selected = legacy;
+  const client = { ...primary.client, connectionFor: () => selected.client };
+  const state = settledState(ensureOnlineForRequest(client, 'desktop', options));
+  const switchRoute = () => { selected = primary; publishDirectory(); };
+  return { legacy, primary, state, switchRoute };
 }
 
 function settledState(promise: Promise<void>) {
@@ -57,6 +82,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  directory.clear();
+  revokedDevicesStore.clearAll();
+  setMobileAuthOwner(null);
   localNetworkStore.update();
   vi.useRealTimers();
 });
@@ -72,7 +100,7 @@ describe('ensureOnlineForRequest', () => {
   it('keeps waiting through a high-RTT foreground recovery that needs several seconds', async () => {
     const fake = fakeConnection();
     const state = settledState(ensureOnlineForRequest(fake.client, 'desktop'));
-    expect(fake.waitUntilOnline).toHaveBeenCalledWith(CONNECT_READY_TIMEOUT_MS);
+    expect(fake.waitUntilOnline).toHaveBeenCalledWith(CONNECT_READY_TIMEOUT_MS, expect.any(AbortSignal));
     await vi.advanceTimersByTimeAsync(3_000);
     expect(state.done).toBe(false);
     fake.goOnline();
@@ -92,13 +120,81 @@ describe('ensureOnlineForRequest', () => {
   it('never waits longer than a shorter request budget chosen by the caller', async () => {
     const fake = fakeConnection();
     const state = settledState(ensureOnlineForRequest(fake.client, 'desktop', { requestTimeoutMs: 2_600 }));
-    expect(fake.waitUntilOnline).toHaveBeenCalledWith(2_600);
+    expect(fake.waitUntilOnline).toHaveBeenCalledWith(2_600, expect.any(AbortSignal));
     await vi.advanceTimersByTimeAsync(2_600);
     expect(state.error).toMatchObject({ code: 'NOT_CONNECTED' });
     expect(connectReadyTimeoutMs(30_000)).toBe(CONNECT_READY_TIMEOUT_MS);
     for (const invalid of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(connectReadyTimeoutMs(invalid)).toBe(CONNECT_READY_TIMEOUT_MS);
     }
+  });
+
+  it('retains one deadline and removes old listeners even if neither route comes online', async () => {
+    const { legacy, primary, state, switchRoute } = routedWait({ requestTimeoutMs: 2_600 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    switchRoute();
+    publishDirectory();
+    expect(legacy.pathListeners.size).toBe(0);
+    expect(legacy.waiters.size).toBe(0);
+    expect(primary.waitUntilOnline).toHaveBeenCalledExactlyOnceWith(600, expect.any(AbortSignal));
+    await vi.advanceTimersByTimeAsync(599);
+    expect(state.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.error).toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(primary.pathListeners.size).toBe(0);
+    expect(directory.size).toBe(0);
+  });
+
+  it.each(['online', 'stopped'] as const)('ignores a queued %s result from the previous route', async status => {
+    const { legacy, primary, state, switchRoute } = routedWait();
+    if (status === 'online') legacy.goOnline();
+    else legacy.stop();
+    switchRoute();
+    legacy.changePath('desktop', true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.done).toBe(false);
+    primary.changePath('desktop', true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state).toEqual({ done: true });
+    expect(primary.waiters.size).toBe(0);
+    expect(directory.size).toBe(0);
+  });
+
+  it('does not restart the disconnected-network grace period on a route change', async () => {
+    localNetworkStore.update({ type: 'NONE', isConnected: false });
+    const { state, switchRoute } = routedWait();
+    await vi.advanceTimersByTimeAsync(DISCONNECTED_NETWORK_GRACE_MS - 1);
+    switchRoute();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.error).toMatchObject({ message: 'local network disconnected' });
+  });
+
+  it('cancels both route and directory waits before the first write', async () => {
+    const controller = new AbortController();
+    const { primary, state, switchRoute } = routedWait({ cancelBeforeWrite: controller.signal });
+    switchRoute();
+    controller.abort();
+    expect(primary.waiters.size).toBe(0);
+    expect(primary.pathListeners.size).toBe(0);
+    expect(directory.size).toBe(0);
+    primary.goOnline();
+    publishDirectory();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.error).toMatchObject({ name: 'AbortError' });
+  });
+
+  it.each(['owner', 'revocation'])('does not release an old request after a change of %s', async change => {
+    const { primary, state, switchRoute } = routedWait();
+    if (change === 'owner') setMobileAuthOwner('another-account');
+    else {
+      revokedDevicesStore.markRevoked('desktop');
+      revokedDevicesStore.clearRevoked('desktop');
+    }
+    primary.goOnline();
+    switchRoute();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.error).toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(directory.size).toBe(0);
   });
 
   it('fails immediately when the connection is stopped before or during the wait', async () => {

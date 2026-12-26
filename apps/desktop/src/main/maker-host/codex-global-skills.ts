@@ -335,7 +335,10 @@ export async function prepareCodexGlobalSkillsLinks(
     }
     const result = await ensureDirectoryLink(sourceDef.link, sourceDef.source);
     changed = changed || result.changed;
-    sources.push({ ...sourceDef, status: result.status, reason: result.reason });
+    const reason = sourceDef.name.startsWith('cindy-') && result.symlinkErrorCode === 'EISDIR'
+      ? 'EISDIR creating a link in CODEX_HOME/skills. Back up the Codex history home and restore it on a drive that supports directory links (NTFS on Windows), then retry.'
+      : result.reason;
+    sources.push({ ...sourceDef, status: result.status, reason });
     if (result.status === 'conflict' || result.status === 'error') {
       warnings.push(
         `cannot link Codex ${sourceDef.name} skills from ${sourceDef.source}: ${result.reason ?? result.status}`,

@@ -174,6 +174,14 @@ export function orcaRoleRememberMutation(
   const rememberTask = task.trim() !== ''
     && task.length <= ORCA_WORKER_ROLE_TASK_MAX_LENGTH
     && task !== orcaRoleStarterTask(form.role);
+  if (form.model?.fromRemoteDefault) {
+    return {
+      kind: 'remember',
+      role: form.role,
+      ...(rememberTask ? { task } : {}),
+      ...(!form.followPermissionDefault ? { permission: form.permissionMode } : {}),
+    };
+  }
   if (form.agent === 'acp') {
     const pluginEngine: OrcaWorkerRolePluginEngine | undefined =
       form.model?.providerId && route.explicit && route.hostCatalog

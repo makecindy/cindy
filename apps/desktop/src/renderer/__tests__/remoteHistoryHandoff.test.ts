@@ -419,6 +419,42 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
   });
 });
 
+it('keeps older companion questions and replies before the local outline without reviving raw history', async () => {
+  const { view, setSource } = fixture();
+  const cloud = (key: string, role: 'user' | 'assistant', at: number): HistoryChatMessage => ({
+    id: 'cloud:' + key, clientId: 'cloud-history:' + key, role, content: key, createdAt: new Date(at).toISOString(),
+  });
+  const first = cloud('early', 'user', 1000);
+  const reply = cloud('answer', 'assistant', 2000);
+  const recent = { ...row('user'), createdAt: new Date(3500).toISOString() };
+  const mirrored = cloud('mirror', 'user', Date.parse(recent.createdAt));
+  const direct = { ...row('chat-direct:device:direct'), createdAt: new Date(4000).toISOString() };
+  const local = [recent, direct];
+  const loaded = [first, reply, mirrored, cloud('direct', 'assistant', 3000)];
+  setSource(local);
+  try {
+    await view.refresh();
+    const snapshot = view.getSnapshot();
+    const stored = structuredClone(snapshot.items);
+    const raw = [...loaded, ...local, row('unrelated')];
+    const render = (historyLiveMessages: HistoryChatMessage[], botSessionId?: string) =>
+      buildMessageStreamRenderProjection({
+        historyView: view, historySnapshot: snapshot, historyLiveMessages,
+        isSessionStreaming: false, generatedFilesItemCache: new Map(), renderOptions: { botSessionId },
+        buildRaw: () => { throw new Error('Expected a ready history view'); },
+      }).items.flatMap(item => item.type === 'message' ? [item.message.clientId] : []);
+    const localIds = local.map(message => message.clientId);
+    expect(render(raw, 'companion')).toEqual([first.clientId, reply.clientId, ...localIds]);
+    expect(render([cloud('previous', 'user', 500), ...raw], 'companion'))
+      .toEqual(['cloud-history:previous', first.clientId, reply.clientId, ...localIds]);
+    expect(render(local, 'companion')).toEqual(localIds);
+    expect(render(raw)).toEqual(localIds);
+    expect(view.getSnapshot().items).toEqual(stored);
+  } finally {
+    view.setActive(false);
+  }
+});
+
 it.each([false, true])('builds the displayed source and retains tool results (ready=%s)', async ready => {
   const historyRows: HistoryChatMessage[] = [row('user'),
     { ...row('call'), role: 'tool_use', toolName: 'Read', toolUseId: 'tool', toolInput: {} },

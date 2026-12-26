@@ -40,6 +40,7 @@ import {
   useTheme,
 } from "@/theme";
 import { useLiquidGlassAvailable } from "@/session/useLiquidGlassAvailable";
+import { useNativeSheetPresentation } from "@/session/nativeModalPresentation";
 import { Text as AppText } from "@/components/AppText";
 import { RemoteDesktopPanelButton } from "./RemoteDesktopPanelButton";
 import {
@@ -207,6 +208,12 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
   const size = useWindowDimensions();
   const safe = useSafeAreaInsets();
   const visible = props.visible ?? true;
+  const presentation = useNativeSheetPresentation({
+    kind: "details-sheet",
+    name: "remote-desktop-panel",
+    visible,
+    awaitDismiss: !props.landscape,
+  });
   const toolbarOnLeft = props.toolbarOnLeft ?? false;
   const length = target * (props.toolbarActionCount ?? 4) + inset * 2;
   const preferredPanelHeight = Math.max(
@@ -285,7 +292,10 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
     </RNHostView>
   );
   const onPresented = (presented: boolean) => {
-    if (!presented) props.onClose();
+    if (!presented) {
+      presentation.markCloseRequested();
+      props.onClose();
+    }
   };
   if (props.landscape)
     return (
@@ -344,7 +354,11 @@ export function RemoteDesktopPanel(props: ComponentProps<typeof Panel>) {
       pointerEvents="none"
       style={{ position: "absolute" }}
     >
-      <BottomSheet isPresented={visible} onIsPresentedChange={onPresented}>
+      <BottomSheet
+        isPresented={visible}
+        onDismiss={presentation.markDismissed}
+        onIsPresentedChange={onPresented}
+      >
         <Group
           modifiers={[
             presentationDetents(["medium", "large"]),

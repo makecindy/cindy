@@ -50,6 +50,10 @@ const DEDICATED_ENTRIES: Record<string, string> = {
   planModeEnabled: '/api/sessions/set-plan-mode (maker:set-plan-mode)',
 };
 
+export function publishDeletedSideChat(sessionId: string, publish: (event: Record<string, unknown>) => void): void {
+  publish({ type: 'session_changed', action: 'update', sessionId, patch: { status: 'deleted' }, status: 'deleted' });
+}
+
 export function createHostSessionUpdate(deps: {
   isBusyForArchive(sessionId: string): boolean;
   persistSessionFields(sessionId: string, patch: Record<string, unknown>): Promise<void>;
@@ -67,7 +71,7 @@ export function createHostSessionUpdate(deps: {
   };
 }) {
   const applyUpdate = async (sessionId: string, patch: Record<string, unknown>, fields: string[], dbClient: DbClient, deletedIds: string[], assertWriteAllowed: () => void,
-    assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task' }, onWriteDispatched?: () => void) => {
+    assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task'; markHandledSilent?: boolean }, onWriteDispatched?: () => void) => {
     const db = dbClient.drizzle;
     if (patch.status === 'archived' || patch.status === 'deleted') {
       await assertGenericSessionLifecycleAllowed(db, sessionId);
@@ -142,6 +146,13 @@ export function createHostSessionUpdate(deps: {
       status: undefined,
     } as Parameters<typeof sessionPatchToRow>[0], { bumpUpdatedAt: false });
     if (preserveSshProjectDir) delete setObj.projectDir;
+    if (
+      options?.markHandledSilent === true &&
+      patch.inboxHandled !== undefined &&
+      !(patch.inboxHandled && typeof patch.inboxHandled === 'object')
+    ) {
+      setObj.lastTurnInboxPolicy = 'silent';
+    }
     await relocateClaudeTranscriptsForMove(explicitPorts<Parameters<typeof relocateClaudeTranscriptsForMove>[0]>({
       sid: sessionId, p: patch, beforeMove,
       moveGuard: undefined,
@@ -191,7 +202,7 @@ export function createHostSessionUpdate(deps: {
         catch (error) { logDeleteCleanupFailure(id, error); }
       }
       for (const child of deletedSideChats) {
-        deps.publish({ type: 'session_changed', action: 'update', sessionId: child.sessionId, patch: { status: 'deleted' }, status: 'deleted' });
+        publishDeletedSideChat(child.sessionId, deps.publish);
       }
     } else {
       cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);
@@ -207,7 +218,12 @@ export function createHostSessionUpdate(deps: {
       ? { ...fieldPatch, projectDir: row.projectDir }
       : fieldPatch;
     const result = sessionToCamel({ ...row, messageCount: 0 });
-    const handled = inboxHandled !== undefined ? { inboxHandledAt: result.inboxHandledAt } : {};
+    const handled = inboxHandled !== undefined
+      ? {
+          inboxHandledAt: result.inboxHandledAt,
+          ...(setObj.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: result.lastTurnInboxPolicy } : {}),
+        }
+      : {};
     const snooze = patch.snoozedUntil !== undefined || patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
       ? { snoozedUntil: result.snoozedUntil, snoozedAt: result.snoozedAt } : {};
     const archive = patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
@@ -229,7 +245,7 @@ export function createHostSessionUpdate(deps: {
     }
     return { ...result, ...(routeChange ? { runtimeSelection } : {}) };
   };
-  return async (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task' },
+  return async (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task'; markHandledSilent?: boolean },
     assertWriteAllowed?: () => void, onWriteDispatched?: () => void) => {
     if (options?.deleteTarget !== undefined && ((options.deleteTarget !== 'side-chat' && options.deleteTarget !== 'task') || patch.status !== 'deleted')) {
       throwIpcError('INVALID_PARAMS', 'deleteTarget requires status deleted');

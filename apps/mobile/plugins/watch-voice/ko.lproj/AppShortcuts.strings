@@ -1,0 +1,3 @@
+"Ask ${applicationName}" = "${applicationName}에게 맡기기";
+"New task in ${applicationName}" = "${applicationName} 새 작업";
+"What needs me in ${applicationName}" = "${applicationName}에서 응답할 작업";

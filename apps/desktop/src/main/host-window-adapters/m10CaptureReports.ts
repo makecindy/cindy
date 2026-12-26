@@ -4,20 +4,30 @@ import { createTransportIngress } from '../device-link/deviceTransportIngressCor
 import { captureReporterKey, type CaptureReporter, type CaptureSample, type CaptureTransport } from '../device-link/linkTrafficHourStoreCore.js';
 
 type WindowPort = Pick<DesktopCaptureWindow, 'assertSender' | 'retiringSender'>;
-interface ReportPort {
+
+export type CaptureReportFrame =
+  | (CaptureSample & { source: string; final?: boolean })
+  | { source: string; final: true };
+
+export interface CaptureReportPort {
   readonly identity: Readonly<CaptureReporter>;
-  report(frame: CaptureSample & { source: string }): Promise<void>;
+  report(frame: CaptureReportFrame): Promise<void>;
 }
 
-interface CaptureReports {
+export interface CaptureReports {
   sample(event: IpcMainInvokeEvent, channel: CaptureTransport, sent: unknown, received: unknown): Promise<void>;
   takeFinal(contents: WebContents): (sent: unknown, received: unknown) => Promise<void>;
 }
-type Binding = { source: string; port: ReportPort; frame: IpcMainInvokeEvent['senderFrame']; reports: CaptureReports };
+
+type Binding = { source: string; port: CaptureReportPort; frame: IpcMainInvokeEvent['senderFrame']; reports: CaptureReports };
 const bindings = new WeakMap<WebContents, Map<CaptureTransport, Binding>>();
 
-export function bindCaptureReports(event: IpcMainInvokeEvent, windows: { direct: WindowPort; files: WindowPort },
-  current: () => ReportPort | null, now: () => number = Date.now) {
+export function bindCaptureReports(
+  event: IpcMainInvokeEvent,
+  windows: { direct: WindowPort; files: WindowPort },
+  current: () => CaptureReportPort | null,
+  now: () => number = Date.now,
+): CaptureReports {
   const port = current();
   if (!port) throw new Error('Capture reporter unavailable');
   const { transport } = port.identity;
@@ -37,6 +47,10 @@ export function bindCaptureReports(event: IpcMainInvokeEvent, windows: { direct:
   let hour = -1, sequence = 0, sent = 0, received = 0;
   let retiring = false;
   let sending: Promise<void> | undefined;
+  let finalizing: Promise<void> | undefined;
+  let finalized = false;
+  let terminalFrame: CaptureReportFrame | undefined;
+  let terminalBucket: number | undefined;
   const check = () => {
     if (streams.get(transport)?.port !== port || current() !== port || captureReporterKey(port.identity) !== source || sender.isDestroyed() || sender.mainFrame !== senderFrame)
       throw new Error('Capture reporter changed');
@@ -55,7 +69,7 @@ export function bindCaptureReports(event: IpcMainInvokeEvent, windows: { direct:
     pending.set(hour, { source, time, sequence: ++sequence, sent, received });
   }
   async function drain() {
-    while (pending.size) {
+    while (pending.size && !retiring) {
       check();
       const [bucket, sample] = pending.entries().next().value!;
       await port!.report(sample);
@@ -63,10 +77,36 @@ export function bindCaptureReports(event: IpcMainInvokeEvent, windows: { direct:
     }
   }
   async function flush() {
-    while (pending.size) {
+    while (pending.size && !retiring) {
       sending ??= drain().finally(() => { sending = undefined; });
       await sending;
     }
+    check();
+  }
+  async function drainFinal() {
+    if (sending) {
+      await sending.catch(() => undefined);
+    }
+    while (pending.size > 1) {
+      check();
+      const [bucket, sample] = pending.entries().next().value!;
+      await port!.report(sample);
+      if (pending.get(bucket) === sample) pending.delete(bucket);
+    }
+    check();
+    if (!terminalFrame) {
+      if (pending.size === 1) {
+        const [bucket, sample] = pending.entries().next().value!;
+        terminalBucket = bucket;
+        terminalFrame = { ...sample, final: true };
+      } else {
+        terminalBucket = undefined;
+        terminalFrame = { source, final: true };
+      }
+    }
+    await port!.report(terminalFrame);
+    if (terminalBucket !== undefined) pending.delete(terminalBucket);
+    finalized = true;
     check();
   }
   const reports: CaptureReports = {
@@ -86,7 +126,9 @@ export function bindCaptureReports(event: IpcMainInvokeEvent, windows: { direct:
       return async (tx: unknown, rx: unknown) => {
         check();
         if (!captured) { final[kind](tx, rx); captured = true; }
-        await flush();
+        if (finalized) return;
+        finalizing ??= drainFinal().finally(() => { finalizing = undefined; });
+        await finalizing;
       };
     },
   };

@@ -19,13 +19,20 @@ const settingsAt = (file: string) => createAsyncJsonSettings<Mode>({
 async function stallFirstStagedWrite(t: TestContext) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-worker-permission-seed-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const open = fs.open;
+  const handles = new WeakSet<fs.FileHandle>();
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args);
+    if (args[1] === 'wx' && String(args[0]).endsWith('.tmp')) handles.add(handle);
+    return handle;
+  });
   const writeFile = fs.writeFile;
   const staged = Promise.withResolvers<void>();
   const publish = Promise.withResolvers<void>();
   let blocked = false;
   t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof fs.writeFile>) => {
     await writeFile(...args);
-    if (blocked || !String(args[0]).endsWith('.tmp')) return;
+    if (blocked || !handles.has(args[0] as fs.FileHandle)) return;
     blocked = true;
     staged.resolve();
     await publish.promise;

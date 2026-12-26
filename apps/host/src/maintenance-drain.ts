@@ -134,6 +134,7 @@ export function createMaintenanceDrain(
 export function hostMaintenanceSources(
   sources: Omit<MaintenanceActivity, 'ghost' | 'slot'>,
   confirmations?: { orca(): number; files(): number; plugins(): number },
+  verified?: Partial<Pick<MaintenanceActivity, 'terminal' | 'ghost' | 'slot' | 'remote'>>,
 ): MaintenanceActivity {
   return {
     ...sources,
@@ -141,8 +142,9 @@ export function hostMaintenanceSources(
       const basic = sources.interaction();
       return basic === null || !confirmations ? basic : basic + confirmations.orca() + confirmations.files() + confirmations.plugins();
     },
-    terminal: () => sources.terminal() || null,
-    ghost: () => null,
-    slot: () => null,
+    terminal: verified?.terminal ?? (() => sources.terminal() || null),
+    ghost: verified?.ghost ?? (() => null),
+    slot: verified?.slot ?? (() => null),
+    remote: verified?.remote ?? sources.remote,
   };
 }

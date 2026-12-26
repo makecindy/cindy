@@ -22,6 +22,12 @@ const actor = (n: number, externalId: string, homeDeviceId: string | null, kind 
   ({ id: id(n), kind, externalId, name: externalId, avatar: null, homeDeviceId });
 
 describe('cloud companion rows', () => {
+  it('keeps the cloud picture available when its main computer cannot list the companion', () => {
+    const avatar = 'https://avatars.example.invalid/cloud.png';
+    const rows = cloudCompanionRows([], [{ ...actor(1, 'Sora', 'host'), avatar }]);
+    expect(rows[0].item.display.avatar).toEqual({ kind: 'image', value: avatar, fallbackText: 'S' });
+  });
+
   it('prefers live companion rows by host and keeps disk-only rows in order', () => {
     const current = row('bot', 'a');
     const stale = { ...current, item: { ...current.item, revision: 'old' } };
@@ -55,6 +61,13 @@ describe('cloud companion rows', () => {
     expect(mia.item.display).toMatchObject({ title: 'mia', avatar: { kind: 'emoji', value: '🦊' } });
     expect(cloudActorForRow(actors, mia)?.id).toBe(id(5));
     expect(cloudCompanionRows(items, []).map(item => item.key)).toEqual(items.map(item => item.key));
+  });
+
+  it('hides cached copies of retired cloud companions and keeps other rows', () => {
+    const items = [row('retired', 'mac-a'), row('retired', 'mac-b'), row('local', 'mac-a'), row('retired', 'mac-a', 'bot-group')];
+    const retired = new Set(['retired']);
+    expect(cloudCompanionRows(items, [], undefined, retired)).toEqual(items.slice(2));
+    expect(cloudCompanionRows(items, [actor(1, 'retired', 'mac-b')], undefined, retired)).toEqual(items.slice(1));
   });
 
   it('offers online controllable computers except the current main computer and phones', () => {
@@ -104,6 +117,21 @@ describe('cloud companion rows', () => {
       `![mine](cindy-media://blobs/${hash}.png)`,
     ]);
   });
+  it('orders tied cloud messages beyond safe integers after replacing duplicate IDs, without mutating the source', () => {
+    const base = { authorId: id(1), author: { kind: 'bot', name: '' }, createdAt: '2026-10-13T00:00:00Z', deleted: false, threadRootId: null };
+    const entry = (n: number, seq: string, text: string): ChatMessage => ({
+      ...base, id: id(n), seq, content: [{ type: 'text', text }],
+    });
+    const messages = [
+      entry(1, '9007199254740993', 'older copy'),
+      entry(2, '9007199254740992', 'first'),
+      entry(1, '9007199254740993', 'updated'),
+      entry(3, '9007199254740994', 'removed'),
+      { ...entry(3, '9007199254740994', 'removed'), deleted: true },
+    ].map(message => Object.freeze(message));
+    expect(cloudCompanionMessages(Object.freeze(messages), id(1)).map(item => item.text)).toEqual(['first', 'updated']);
+  });
+
   it('orders by message time, so older history uploaded later still appears first', () => {
     const at = (n: number, time: string): ChatMessage => ({ id: id(n), seq: String(n), authorId: id(9), author: { kind: 'human', name: '' },
       createdAt: time, deleted: false, threadRootId: null, content: [{ type: 'text', text: `m${n}` }] });
@@ -151,6 +179,12 @@ describe('Chat Server client for companions', () => {
     const client = createChatServerClient(request as never);
     await expect(client.capabilities()).resolves.toEqual({ companionHome: true });
     await expect(client.actors()).resolves.toEqual([{ id: id(1), kind: 'bot', externalId: 'cindy', name: 'Cindy', avatar: null, homeDeviceId: 'mac-a' }]);
+    request.mockResolvedValueOnce({
+      actor: { id: id(9), kind: 'human' },
+      deviceId: 'phone',
+      capabilities: { companionHome: true, companionDeleteDisposition: 1 },
+    });
+    await expect(client.capabilities()).resolves.toEqual({ companionHome: true, companionDeleteDisposition: true });
     request.mockResolvedValueOnce({ actor: { id: id(9), kind: 'human' } });
     await expect(client.capabilities()).resolves.toEqual({ companionHome: false });
   });

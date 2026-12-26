@@ -6,7 +6,7 @@ extension AgentIslandController {
       displayId: AgentIslandScreenMetricsProvider.displayId(for: screen),
       frame: AgentIslandRect(x: Double(screen.frame.minX), y: Double(screen.frame.minY),
         width: Double(screen.frame.width), height: Double(screen.frame.height)),
-      hasNotch: true, notchWidth: savedWidth, topBarHeight: 32, menuBarHeight: 32,
+      hasNotch: true, hasSystemIsland: false, notchWidth: savedWidth, topBarHeight: 32, menuBarHeight: 32,
       safeAreaTop: 32, isMain: true, signature: "regression-notch"
     )
     let carrier = AgentIslandCarrierFrame(

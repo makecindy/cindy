@@ -5,6 +5,7 @@ import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.j
 import {
   applyPluginTaskModelRoute,
   normalizeImProjectPermissionMode,
+  resolveRemotePluginTaskRoute,
   resolvePluginTaskReadRoute,
   resolveSharedImProjectPluginRoute,
   type PluginTaskModelRouteWriterDeps,
@@ -14,8 +15,42 @@ import {
 import { PluginTaskError } from '../pluginTaskService.js';
 import type { PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler.js';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:plugin-task-model-route'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
+
 const ACP_ENGINE_A = 'acp-plugin:antigravity:agy';
 const ACP_ENGINE_B = 'acp-plugin:dsh-acp:dsh';
+
+describe('resolveRemotePluginTaskRoute', () => {
+  it.each([
+    ['acp', 'read-engines', '远程插件引擎不可用，请恢复连接或重新选择模型'],
+    ['codex', 'read-providers', '远程模型来源不可用，请恢复连接或重新选择模型'],
+  ] as const)('logs only the stage and transport code for a failed %s catalog read', async (agentKind, stage, message) => {
+    warn.mockClear();
+    const cause = Object.assign(new Error('private credential diagnostic'), { code: 'ECONNRESET' });
+    const failure = new SyntaxError('private response body', { cause });
+    const readCatalog = vi.fn().mockRejectedValue(failure);
+    const result = resolveRemotePluginTaskRoute({
+      agentDeviceId: 'another-device', agentKind, providerId: ACP_ENGINE_A,
+      model: 'model', effort: '', fastMode: false,
+    }, {
+      assertCurrent: () => {},
+      readProviders: readCatalog,
+      readPluginEngines: readCatalog,
+    });
+    await expect(result).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE', message });
+    await expect(result).rejects.not.toHaveProperty('cause');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('remote plugin task model route read failed %j', { stage, code: 'ECONNRESET' });
+  });
+});
 
 function makeWriterDeps(
   overrides: Partial<PluginTaskModelRouteWriterDeps> = {},
@@ -228,6 +263,26 @@ describe('applyPluginTaskModelRoute', () => {
 });
 
 describe('resolvePluginTaskReadRoute', () => {
+  it('accepts the first plugin message after a user switches from shared Claude to local Codex', () => {
+    const previous = {
+      providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'high',
+      fastMode: false, agentDeviceId: 'share:team',
+    } as const;
+    const next = { providerId: 'openai', model: 'gpt-6.3-astra', effort: 'max', fastMode: false } as const;
+    const before = resolvePluginTaskReadRoute({
+      row: { ...previous, agentKind: 'cc' },
+      runtime: { effective: { ...previous, agentKind: 'claude-code' }, pendingMutation: null },
+      pendingSwitch: { ...next, targetAgentKind: 'codex', targetAgentDeviceId: null },
+    });
+    const landed = { ...next, agentKind: 'codex', agentDeviceId: null } as const;
+    const after = resolvePluginTaskReadRoute({
+      row: landed, runtime: { effective: landed, pendingMutation: null }, pendingSwitch: undefined,
+    });
+
+    expect(before).toEqual({ hasPendingRoute: true, resolvedConfig: { ...next, agentKind: 'codex' } });
+    expect(after).toEqual({ hasPendingRoute: false, resolvedConfig: before.resolvedConfig });
+  });
+
   it('projects a staged built-in -> ACP switch so readSession matches the route that lands on send', () => {
     const beforeSend = resolvePluginTaskReadRoute({
       row: {
@@ -491,7 +546,7 @@ describe('resolveSharedImProjectPluginRoute', () => {
           agentDeviceId,
         },
       });
-      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId);
+      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId, { forAdmission: true });
     },
   );
 

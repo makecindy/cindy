@@ -50,6 +50,31 @@ describe('Cindy file import routing', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it('checks the selected bytes at plugin inspection even for a pending file with a stale display path', async () => {
+    const selection = { filePath: '/tmp/selected.cindy', packageSha256: 'b'.repeat(64) };
+    const { inspect, install, update } = setup({ type: 'plugin', selection });
+    setDataOwnerGeneration('owner-a', 1);
+    await importCindyFile({ id: 'pending', filePath: '/tmp/old.cindy', owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 } }, { t });
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(selection.filePath);
+    expect(install).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('cindyFiles.invalid');
+  });
+
+  it('forwards the reviewed hash from a downloaded session file and stops after a generation change', async () => {
+    const selection = { filePath: '/tmp/cache.cindy', packageSha256: 'a'.repeat(64) };
+    const { inspect, install } = setup({ type: 'plugin', selection });
+    setDataOwnerGeneration('owner-a', 1);
+    await importCindyFile(selection.filePath, { t });
+    expect(install).toHaveBeenCalledExactlyOnceWith(selection.filePath, { enable: true, expectedPackageSha256: selection.packageSha256 });
+    inspect.mockImplementationOnce(async () => {
+      setDataOwnerGeneration('owner-b', 2);
+      return { packageSha256: selection.packageSha256, manifest: { id: 'legacy', name: 'Legacy' } };
+    });
+    await importCindyFile(selection.filePath, { t });
+    expect(install).toHaveBeenCalledOnce();
+  });
+
   it('keeps legacy plugin installation and its package hash unchanged', async () => {
     const { inspect, install } = setup({ type: 'plugin' });
     await importCindyFile('/tmp/legacy.cindy', { t });

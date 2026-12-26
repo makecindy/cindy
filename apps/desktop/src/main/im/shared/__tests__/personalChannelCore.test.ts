@@ -21,6 +21,11 @@ function harness() {
       choices.set(channel, { ...read(channel), ...patch });
     }),
     clearChoice: vi.fn(() => false),
+    clearCompanion: vi.fn((channel: PersonalChannel, botId: string) => {
+      if (read(channel).companionBotId !== botId) return false;
+      choices.set(channel, { ...read(channel), companionBotId: null });
+      return true;
+    }),
     listChannelsForCompanion: (botId: string) =>
       (['telegram', 'discord'] as const).filter((channel) => read(channel).companionBotId === botId),
     readBotStatus: vi.fn(async (): Promise<string | null> => 'active'),

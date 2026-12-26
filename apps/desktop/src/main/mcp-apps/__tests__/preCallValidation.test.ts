@@ -166,7 +166,7 @@ describe('MCP App pre-call validation and card finalization', () => {
         expect.objectContaining({
           result: {
             isError: true,
-            content: [{ type: 'text', text: 'MCP App tool execution failed' }],
+            content: [{ type: 'text', text: 'Interactive view tool execution failed' }],
           },
         }),
       ]);

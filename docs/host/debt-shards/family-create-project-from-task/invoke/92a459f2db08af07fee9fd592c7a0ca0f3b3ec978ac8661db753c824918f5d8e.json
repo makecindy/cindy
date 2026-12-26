@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "create-project-from-task:create",
+  "row": "| `create-project-from-task:create` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

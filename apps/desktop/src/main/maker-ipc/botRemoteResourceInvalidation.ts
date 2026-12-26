@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron';
-import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceChangedPayload } from '@cindy/device-link';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 
 import {
@@ -11,6 +11,7 @@ import {
   tapWindowBroadcast,
 } from '../device-link/broadcast-tap.js';
 import { createLogger } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { botDelegations, botProfiles, botSessionLinks } from '../localDb/schema.js';
 import {
@@ -31,12 +32,15 @@ export function onBotRemoteResourceChanged(listener: (botId: string) => void): (
   return () => { localListeners.delete(listener); };
 }
 
-export function broadcastBotRemoteResourceChanged(botId: string, options: { local?: boolean } = {}): void {
+export function broadcastBotRemoteResourceChanged(botId: string, options: {
+  local?: boolean; activity?: RemoteResourceChangedPayload['activity'];
+} = {}): void {
   if (options.local !== false) for (const listener of localListeners) {
     try { listener(botId); } catch { }
   }
-  const payload = {
+  const payload: RemoteResourceChangedPayload = {
     collectionId: TEAMMATES_REMOTE_COLLECTION_ID,
+    ...(options.activity ? { activity: options.activity } : {}),
     resourceRefs: [{
       collectionId: TEAMMATES_REMOTE_COLLECTION_ID,
       kind: BOT_REMOTE_RESOURCE_KIND,
@@ -60,7 +64,8 @@ export function broadcastBotRemoteResourceChanged(botId: string, options: { loca
   }
 }
 
-const scheduledSessionLookups = new Map<string, ((botId: string) => void) | undefined>();
+type SessionChange = 'message' | ((botId: string) => void) | undefined;
+const scheduledSessionLookups = new Map<string, SessionChange>();
 
 function isOwnerScopeCurrent(ownerScope: string): boolean {
   try {
@@ -73,7 +78,7 @@ function isOwnerScopeCurrent(ownerScope: string): boolean {
 export function scheduleBotRemoteResourceChangedForSession(
   sessionId: string,
   ownerScopeAtMutation?: string,
-  notifyCanonicalProfile?: (botId: string) => void,
+  change?: SessionChange,
 ): void {
   let ownerScope: string;
   try {
@@ -83,38 +88,37 @@ export function scheduleBotRemoteResourceChangedForSession(
   }
   const key = `${ownerScope}\u0000${sessionId}`;
   if (scheduledSessionLookups.has(key)) {
-    if (notifyCanonicalProfile) scheduledSessionLookups.set(key, notifyCanonicalProfile);
+    if (typeof change === 'function' || scheduledSessionLookups.get(key) === 'message') scheduledSessionLookups.set(key, change);
     return;
   }
-  scheduledSessionLookups.set(key, notifyCanonicalProfile);
+  scheduledSessionLookups.set(key, change);
   queueMicrotask(() => {
-    const notifyProfile = scheduledSessionLookups.get(key);
+    const pending = scheduledSessionLookups.get(key);
     scheduledSessionLookups.delete(key);
     if (!isOwnerScopeCurrent(ownerScope)) return;
-    void getDbClient().drizzle
-      .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey })
-      .from(botSessionLinks)
-      .where(and(
-        eq(botSessionLinks.sessionId, sessionId),
-        inArray(botSessionLinks.role, ['canonical', 'delegation', 'group']),
-        isNull(botSessionLinks.archivedAt),
-      ))
-      .limit(1)
-      .then(([link]) => {
-        if (!link || !isOwnerScopeCurrent(ownerScope)) return;
-        if (link.role === 'group') {
-          const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
-          if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
-        } else {
-          broadcastBotRemoteResourceChanged(link.botId);
-          if (link.role === 'canonical') notifyProfile?.(link.botId);
-        }
-      })
-      .catch((error: unknown) => {
-        log.warn('resolve teammate Session invalidation failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
+    void (async () => {
+      const [link] = await getDbClient().drizzle
+        .select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey })
+        .from(botSessionLinks)
+        .where(and(
+          eq(botSessionLinks.sessionId, sessionId),
+          inArray(botSessionLinks.role, ['canonical', 'delegation', 'group']),
+          isNull(botSessionLinks.archivedAt),
+        ))
+        .limit(1);
+      if (!link || !isOwnerScopeCurrent(ownerScope)) return;
+      if (link.role === 'group') {
+        const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
+        if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
+      } else {
+        const canonical = link.role === 'canonical';
+        broadcastBotRemoteResourceChanged(link.botId, canonical && pending === 'message'
+          ? { activity: { kind: 'message', sessionId } } : undefined);
+        if (canonical && typeof pending === 'function') pending(link.botId);
+      }
+    })().catch((error: unknown) => {
+      log.warn('resolve teammate Session invalidation failed', { error: describeErrorChain(error) });
+    });
   });
 }
 

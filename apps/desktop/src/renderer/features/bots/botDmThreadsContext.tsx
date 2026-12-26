@@ -11,6 +11,7 @@ export interface BotDmThreadsValue {
   rootSessionId: string;
   threads: ReadonlyMap<string, BotDmThreadSummary>;
   openRootClientId: string | null;
+  toggleIndex?: () => void;
   isUnread: (thread: BotDmThreadSummary) => boolean;
   openThread: (rootClientId: string) => void;
 }

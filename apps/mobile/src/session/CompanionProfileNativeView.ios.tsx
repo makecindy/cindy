@@ -70,11 +70,15 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
     {target.action.fields?.map(field => <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online || !!target.action?.disabled} />)}
     {headerSavePanel !== target ? <Section>{action(tr('save'), () => p.onSubmit(target), !p.online || !p.dirty || p.conflict || !!target.action.disabled)}</Section> : null}
   </> : note(target?.text || tr('hostUpgrade'));
-  const automationsView = p.page === 'editor' && p.panel?.id === 'automations' && p.automations?.rows?.length ? <Section footer={p.panel.text ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{p.panel.text}</Text> : undefined}>{p.automations.rows.map(row => <Toggle key={row.id} isOn={row.on}
-      onIsOnChange={on => p.automations!.toggle(row.id, on)} testID={`companionProfile.automation.${row.id}`}
-      modifiers={[tint(colors.inputCaret), disabled(!p.online || !!p.automations!.pending), accessibilityLabel(label(row.title))]}>
+  const automations = p.page === 'editor' && p.panel?.id === 'automations' ? p.automations : undefined;
+  const automationsView = automations?.rows?.length ? <Section footer={p.panel?.text ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{p.panel.text}</Text> : undefined}>{automations.rows.map(row => <Toggle key={row.id} isOn={row.on}
+      onIsOnChange={on => automations.toggle(row.id, on)} testID={`companionProfile.automation.${row.id}`}
+      modifiers={[tint(colors.inputCaret), disabled(!p.online || !!automations.pending), accessibilityLabel(label(row.title))]}>
       <VStack alignment="leading" spacing={2}><Text modifiers={[lineLimit(2)]}>{label(row.title)}</Text>{row.subtitle ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary), lineLimit(2)]}>{label(row.subtitle)}</Text> : null}</VStack>
-    </Toggle>)}</Section> : null;
+    </Toggle>)}</Section>
+    : automations?.emptyText ? note(automations.emptyText)
+    : automations?.error ? p.error ? <></> : <>{note(t('devices.resources.loadFailed'), true)}<Section>{action(t('devices.resources.retry'), automations.retry, !p.online)}</Section></>
+    : null;
   const home = <>
     <Section><HStack spacing={12} modifiers={[frame({ maxWidth: Infinity })]}>
       <RNHostView matchContents><View style={{ width: AVATAR_SIZE, height: AVATAR_SIZE }}><RemoteCompanionAvatar avatar={p.data?.resource.display.avatar ?? p.resource?.display.avatar} name={p.name} deviceId={p.deviceId} online={p.online} size={AVATAR_SIZE} /></View></RNHostView>
@@ -99,9 +103,22 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
     {p.conflict ? <>{note(tr('changed'), true)}<Section>{action(tr('discardAndReload'), () => p.onDiscard(true), false, true)}</Section></> : null}
     {p.receipt ? note(p.receipt) : null}
     {p.deleted ? <Section>{action(t('shared.closePanel'), p.onClose)}</Section> : p.confirmation?.action?.confirmation ? <>
-      {note(label(p.confirmation.action.confirmation.body ?? p.confirmation.action.label))}
-      {p.confirmation.action.fields?.map(field => <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} />)}
-      <Section>{action(label(p.confirmation.action.confirmation.confirmLabel ?? p.confirmation.action.label), () => p.onSubmit(p.confirmation!, true), !p.online || p.confirmation.id === 'delete' && p.values.confirmName !== p.name, p.confirmation.action.tone === 'destructive')}
+      {note(
+        p.confirmation.id === 'delete'
+          ? t(
+              p.values.keepLocalProject === true && p.confirmation.action.fields?.some(field => field.id === 'keepLocalProject')
+                ? 'devices.companionProfile.deleteDescriptionKeepProject'
+                : 'devices.companionProfile.deleteDescriptionPurge',
+              { name: p.name },
+            )
+          : label(p.confirmation.action.confirmation.body ?? p.confirmation.action.label),
+      )}
+      {p.confirmation.action.fields?.filter(field => field.id !== 'confirmName').map(field => (
+        field.kind === 'toggle'
+          ? <Section key={field.id}><Field field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} /></Section>
+          : <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online} />
+      ))}
+      <Section>{action(label(p.confirmation.action.confirmation.confirmLabel ?? p.confirmation.action.label), () => p.onSubmit(p.confirmation!, true), !p.online, p.confirmation.action.tone === 'destructive')}
         {action(t('devices.common.cancel'), () => p.onConfirm(null))}</Section>
       {p.busy ? <Section><ProgressView /></Section> : null}
     </> : p.page === 'home' ? home : p.loading ? <Section><ProgressView /></Section> : p.page === 'editor' ? p.panel?.id === 'automations' ? automationsView ?? <Section><ProgressView /></Section> : p.panel ? <>{panel(p.panel)}{p.editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <Section key={item.id}>{action(label(item.action!.label), () => p.onConfirm(item), !p.online, true)}</Section>)}</> : <>{companionEditorSections(p.editor?.panels ?? []).map(section => <Section key={section.key} title={section.title ? label(section.title) : undefined}>{section.panels.flatMap(item => item.entries?.length ? item.entries.map(entry => <Fragment key={`${item.id}:${entry.resourceId}`}>{entry.subtitle ? detailRow(label(entry.title), label(entry.subtitle), () => p.onEditor(entry.resourceId)) : action(label(entry.title), () => p.onEditor(entry.resourceId))}</Fragment>) : [item.action ? <Fragment key={item.id}>{action(label(item.title ?? item.action.label), () => p.onEditorPanel(item))}</Fragment> : <Text key={item.id}>{item.text || tr('emptyEditor')}</Text>])}</Section>)}</>

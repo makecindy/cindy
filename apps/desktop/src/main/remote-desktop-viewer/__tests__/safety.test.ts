@@ -73,6 +73,18 @@ it('applies preferences once and prioritizes privacy failures over mute failures
   request.mockResolvedValue({ enabled: true });
   expect(await safety.tick(options)).toMatchObject({ privacyActive: true, notice: null });
 });
+it('distinguishes privacy accessibility permission errors from generic privacy failures', async () => {
+  const { safety, options, request } = fixture();
+  request.mockRejectedValue(
+    Object.assign(new Error('DESKTOP_ACCESSIBILITY_REQUIRED'), { code: 'IPC_ERROR' }),
+  );
+  expect((await safety.tick(options)).notice).toBe('privacyPermissionRequired');
+  safety.invalidate();
+  request.mockRejectedValue(
+    Object.assign(new Error('DESKTOP_VIDEO_UNAVAILABLE'), { code: 'IPC_ERROR' }),
+  );
+  expect((await safety.tick(options)).notice).toBe('privacyFailed');
+});
 it('does not apply opt-ins without confirmed control', async () => {
   const { safety, options, request } = fixture();
   await safety.tick({ ...options, current: () => false });

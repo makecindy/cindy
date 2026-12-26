@@ -24,6 +24,15 @@ function closeAudioContextQuietly(context: AudioContext | null | undefined): Pro
     .catch(() => undefined);
 }
 
+function suspendAudioContextQuietly(context: AudioContext | null | undefined): Promise<void> {
+  if (!context || context.state !== 'running' || typeof context.suspend !== 'function') {
+    return Promise.resolve();
+  }
+  return Promise.resolve()
+    .then(() => context.suspend())
+    .catch(() => undefined);
+}
+
 export async function prewarmVoiceInputAudio(
   workletUrl: string,
   options?: { timeoutMs?: number },
@@ -50,15 +59,15 @@ export async function prewarmVoiceInputAudio(
     workletReady: Promise.resolve(),
     workletUrl,
   };
-  entry.workletReady = loadAudioWorkletModule(context, workletUrl, options?.timeoutMs).catch(
-    (error) => {
+  entry.workletReady = loadAudioWorkletModule(context, workletUrl, options?.timeoutMs)
+    .then(() => suspendAudioContextQuietly(context))
+    .catch((error) => {
       if (sharedState === entry) {
         sharedState = null;
       }
       void closeAudioContextQuietly(context);
       throw error;
-    },
-  );
+    });
 
   sharedState = entry;
   await entry.workletReady;
@@ -67,6 +76,10 @@ export async function prewarmVoiceInputAudio(
 
 export function getSharedVoiceInputAudio(): SharedAudioState | null {
   return sharedState;
+}
+
+export function invalidateSharedVoiceInputAudio(context: AudioContext): void {
+  if (sharedState?.context === context) sharedState = null;
 }
 
 export function disposeSharedVoiceInputAudio(): Promise<void> {

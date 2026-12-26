@@ -129,7 +129,7 @@ function AttentionFixture({ kind, narrow }: { kind: 'error' | 'awaiting' | 'done
     </main>
   );
 }
-const baseWorker: WorkerInfo = {
+const baseWorker = {
   workerId: 'researcher',
   sessionId: 'researcher',
   role: 'researcher',
@@ -140,7 +140,7 @@ const baseWorker: WorkerInfo = {
   status: 'idle',
   focused: false,
   idleSince: null,
-};
+} satisfies WorkerInfo;
 
 const identityProvider = {
   id: 'fixture-provider', name: 'Fixture Provider', source: 'builtin', connected: true,

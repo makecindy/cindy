@@ -14,6 +14,7 @@ export interface GalleryImage {
   occurrence?: GalleryOccurrence;
   workspace?: GalleryWorkspacePath;
   name?: string;
+  caption?: string;
 }
 
 export interface GalleryOccurrence {

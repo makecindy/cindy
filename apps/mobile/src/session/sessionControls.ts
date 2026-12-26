@@ -1,7 +1,7 @@
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers/provider-identity';
 import { isCodexGatewayWireModel } from '@cindy/model-providers/classification';
 import type { Provider } from '@cindy/model-providers/types';
-import { isMobileSourceRouteProviderId } from './sourceRouteProviders';
+import { isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 
 export type OpenAiAccountProvider = Pick<Provider, 'id' | 'auth' | 'subscriptionPool'>;
 export function isSessionOpenAiAccount(providerId: string | null | undefined, provider?: OpenAiAccountProvider): boolean {
@@ -38,6 +38,20 @@ export function canUseLocalCodexRateLimitControl(
 
 export function shouldFallbackToLegacyCodexUsage(error: unknown): boolean {
   return !isPreconditionFailedRemoteError(error);
+}
+
+export function sessionMenuUsageScope(session: RemoteSession): string {
+  return [
+    session.deviceLinkDeviceId,
+    session.id,
+    session.model,
+    session.providerId,
+    session.agentKind,
+    session.remoteHostId,
+    session.agentDeviceId,
+    session.clearedAt,
+    session.runtimeGeneration,
+  ].join("\0");
 }
 
 export function buildContextUsageCreateOpts(session: RemoteSession): Record<string, unknown> {

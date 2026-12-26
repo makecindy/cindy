@@ -26,11 +26,27 @@ function subscribe(window: BrowserWindow, changed: () => void): () => void {
   };
 }
 
+export function pluginViewControllerId(caller: string | undefined): number | undefined {
+  const match = /^renderer:(\d+)$/.exec(caller ?? '');
+  const id = match ? Number(match[1]) : undefined;
+  return Number.isSafeInteger(id) ? id : undefined;
+}
+
+export function pluginViewController(caller: string) {
+  const id = pluginViewControllerId(caller);
+  const contents = id === undefined ? undefined : webContents.fromId(id);
+  return contents && !contents.isDestroyed() ? contents : undefined;
+}
+
+export function pluginViewControllerWindow(caller: string): BrowserWindow | undefined {
+  const contents = pluginViewController(caller);
+  const window = contents && BrowserWindow.fromWebContents(contents);
+  return window && !window.isDestroyed() ? window : undefined;
+}
+
 export function localPluginEnvironment(caller: string): LocalPluginEnvironment | undefined {
-  const match = /^renderer:(\d+)$/.exec(caller);
-  const contents = match && webContents.fromId(Number(match[1]));
-  const window = contents && !contents.isDestroyed() && BrowserWindow.fromWebContents(contents);
-  if (!window || window.isDestroyed()) return undefined;
+  const window = pluginViewControllerWindow(caller);
+  if (!window) return undefined;
   return {
     read: () => ({
       region: PLUGIN_APP_REGION,

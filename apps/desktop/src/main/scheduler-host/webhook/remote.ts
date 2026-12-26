@@ -751,7 +751,7 @@ export class ScheduleWebhookRemote {
       }
       for (const [scheduleId, view] of this.views) {
         if (generation !== this.generation) return;
-        if (wantedSnapshot.has(scheduleId)) continue;
+        if (wantedSnapshot.has(scheduleId) || !this.identities.has(scheduleId)) continue;
         await this.request('DELETE', `/endpoints/${view.id}`, undefined, generation);
         if (generation !== this.generation) return;
         this.views.delete(scheduleId);

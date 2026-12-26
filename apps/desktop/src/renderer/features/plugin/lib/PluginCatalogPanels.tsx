@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState, type ReactNode, type RefObject } from 'react';
 
-export function PluginCatalogPanels({ scrollRef, query, children }: {
+export function PluginCatalogPanels({ scrollRef, query: _query, children }: {
   scrollRef: RefObject<HTMLElement | null>; query: string; children: ReactNode;
 }) {
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
@@ -16,6 +16,6 @@ export function PluginCatalogPanels({ scrollRef, query, children }: {
     observer.observe(root);
     if (tabs) observer.observe(tabs);
     return () => observer.disconnect();
-  }, [panel, scrollRef, query]);
+  }, [panel, scrollRef]);
   return <div ref={setPanel} className="min-w-0">{children}</div>;
 }

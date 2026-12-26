@@ -3,8 +3,12 @@ import {
   type AgentResourceSettings,
 } from '../maker-host/agent-resource-settings-store.js';
 import type { OverrideSettingsState } from '../maker-host/override-settings-file.js';
+import { createLogger, maskPath } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
 
+const log = createLogger('maker-ipc:agent-resource-settings');
 const AGENT_RESOURCE_SETTING_KEYS = [
   'maxConcurrentCommands',
   'processPriority',
@@ -82,7 +86,20 @@ export function createAgentResourceSettingsIpc(deps: AgentResourceSettingsIpcDep
       const value = validateAgentResourceSettingValue(b.key, b.value);
       try {
         deps.write(b.key, value);
-      } catch {
+      } catch (error) {
+        const fsError = error instanceof Error
+          ? error as NodeJS.ErrnoException & { path?: unknown; dest?: unknown }
+          : undefined;
+        if (fsError?.name !== 'AbortError' && fsError?.syscall !== 'unlink') {
+          const code = workdirDiagnosticErrorCode(error);
+          const paths = code === 'UNKNOWN' ? [] : [fsError?.path, fsError?.dest].flatMap(
+            (file) => typeof file === 'string' ? [maskPath(file)] : [],
+          );
+          const detail = describeErrorChain(error instanceof SyntaxError
+            ? error
+            : [code, ...paths].join(' '));
+          log.warn('agent resource settings write failed', detail);
+        }
         throwIpcError('INTERNAL', 'agent resource settings write failed');
       }
       return wire();

@@ -426,6 +426,7 @@ export function realProfileErrorFromCode(code: string, message: string): RealPro
     code === 'HEADLESS_FORBIDDEN' ||
     code === 'COPY_FAILED' ||
     code === 'STOP_FAILED' ||
+    code === 'BROWSER_STATUS_UNAVAILABLE' ||
     code === 'REAL_PROFILE_READ_DENIED' ||
     code === 'APP_BOUND_ENCRYPTION_UNSUPPORTED'
   ) {

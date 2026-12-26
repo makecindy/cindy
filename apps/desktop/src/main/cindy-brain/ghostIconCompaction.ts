@@ -12,6 +12,8 @@ const MAX_DATA_URL_PREFIX_CHARS = 'data:image/jpeg;base64,'.length;
 const COMPACT_ICON_MAX_INPUT_PIXELS = 16_777_216;
 const COMPACT_ICON_TIMEOUT_SECONDS = 3;
 const COMPACT_CACHE_MAX_ENTRIES = 96;
+const LIST_FRAME_PROBE_MAX_PAGES = 8;
+const LIST_FRAME_PROBE_EDGE = 32;
 
 export const REMOTE_PLUGIN_LIST_ICON_MAX_BYTES = 12 * 1024;
 export const REMOTE_PLUGIN_LIST_ICON_MAX_DATA_URL_CHARS = 16 * 1024;
@@ -70,6 +72,33 @@ export interface CompactedIconResult {
   mimeType: 'image/png' | 'image/webp';
 }
 
+async function listPreviewPage(sharp: SharpModule, rawBytes: Buffer, timeoutSeconds: number): Promise<number | null> {
+  const inputOptions = { failOn: 'error', limitInputPixels: COMPACT_ICON_MAX_INPUT_PIXELS } as const;
+  const { pages, width, height, pageHeight, hasAlpha } = await sharp(rawBytes, inputOptions).metadata();
+  if (!pages || pages <= 1 || !hasAlpha) return 0;
+
+  const framePixels = width * (pageHeight ?? height);
+  const maxPages = Math.min(pages, LIST_FRAME_PROBE_MAX_PAGES);
+  const deadline = performance.now() + timeoutSeconds * 1_000;
+  let decodedPixels = 0;
+  for (let page = 0; page < maxPages; page += 1) {
+    decodedPixels += framePixels * (page + 1);
+    const remainingMs = deadline - performance.now();
+    if (decodedPixels > COMPACT_ICON_MAX_INPUT_PIXELS || remainingMs <= 0) break;
+    const { data, info } = await sharp(rawBytes, { ...inputOptions, page })
+      .resize(LIST_FRAME_PROBE_EDGE, LIST_FRAME_PROBE_EDGE, { fit: 'inside', withoutEnlargement: true })
+      .toColourspace('srgb')
+      .ensureAlpha()
+      .raw()
+      .timeout({ seconds: Math.ceil(remainingMs / 1_000) })
+      .toBuffer({ resolveWithObject: true });
+    for (let offset = info.channels - 1; offset < data.length; offset += info.channels) {
+      if (data[offset] !== 0) return page;
+    }
+  }
+  return null;
+}
+
 export async function compactIconBuffer(
   rawBytes: Buffer,
   options?: { maxBytes?: number; timeoutSeconds?: number; preferWebp?: boolean },
@@ -83,10 +112,13 @@ export async function compactIconBuffer(
 
   try {
     if (options?.preferWebp) {
+      const page = await listPreviewPage(sharp, rawBytes, timeoutSeconds);
+      if (page === null) return null;
       for (const attempt of LIST_WEBP_ATTEMPTS) {
         const encoded = await sharp(rawBytes, {
           failOn: 'error',
           limitInputPixels: COMPACT_ICON_MAX_INPUT_PIXELS,
+          page,
         })
           .rotate()
           .resize(attempt.maxEdge, attempt.maxEdge, {

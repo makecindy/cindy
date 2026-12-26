@@ -635,7 +635,44 @@
     "unmuteNotifications": "Permitir notificações",
     "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por predefinição: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam a alertar normalmente.",
     "muteFailed": "Não foi possível atualizar a definição de notificações do projeto. Tente novamente.",
-    "mutedBadge": "Silenciado"
+    "mutedBadge": "Silenciado",
+    "startingClone": "A iniciar clonagem…",
+    "shallowClone": "Clonagem superficial",
+    "shallowCloneHint": "Transfere apenas o commit mais recente (--depth 1). Mais rápido para repositórios grandes.",
+    "importCompletedToast": "O projeto {{name}} está pronto",
+    "importStatus": {
+      "failed": "Falhou"
+    },
+    "importActions": {
+      "cancel": "Cancelar clonagem",
+      "cancelFailed": "Não foi possível cancelar a clonagem",
+      "retry": "Tentar novamente",
+      "dismiss": "Dispensar"
+    },
+    "importProgress": {
+      "connecting": "A ligar…",
+      "cancelling": "A cancelar…",
+      "phase": {
+        "enumerating": "A enumerar",
+        "counting": "A contar",
+        "compressing": "A comprimir",
+        "receiving": "A receber",
+        "resolving": "A resolver",
+        "checkout": "A extrair ficheiros",
+        "filtering": "A transferir ficheiros"
+      }
+    },
+    "importErrors": {
+      "stalledTimeout": "A clonagem ficou sem progresso durante 5 minutos.",
+      "timeout": "Tempo limite da clonagem excedido.",
+      "authFailed": "Falha na autenticação Git. Verifique as credenciais ou chaves SSH.",
+      "notFound": "Repositório não encontrado ou acesso negado.",
+      "networkError": "Erro de rede ao clonar o repositório.",
+      "diskFull": "Espaço em disco insuficiente para clonar este repositório.",
+      "directoryNotEmpty": "A pasta de destino já existe e não está vazia.",
+      "tooManyImports": "Demasiadas clonagens em curso. Aguarde que uma termine ou cancele.",
+      "unknown": "Não foi possível clonar o repositório. Verifique o URL e o acesso Git."
+    }
   },
   "navigation": {
     "unavailable": "Não foi possível abrir as definições do computador de destino. Verifique se está online e permite controlo remoto; atualize o Cindy se tiver uma versão antiga."

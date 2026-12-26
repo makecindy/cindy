@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OperationBudget, SnapshotOperationDeadlineError } from '../utils/operationBudget';
 
@@ -8,10 +9,12 @@ vi.mock('../worktree/gitExec', () => ({
 }));
 
 import {
+  cleanupEmptyHooksDirSync,
   gitDriverIsolationArgs,
   isolatedGitExec,
   snapshotGitIsolationArgs,
   SnapshotGitIsolationError,
+  snapshotNoHooksArgs,
 } from '../git-snapshot/isolatedGitExec';
 
 describe('isolatedGitExec', () => {
@@ -255,5 +258,24 @@ describe('isolatedGitExec', () => {
       budget.run(() => isolatedGitExec(['add', '-A'], '/repo')),
     ).rejects.toBe(deadlineReason);
     expect(gitExecMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cleans up the empty hooks temp directory and recreates it if removed', async () => {
+    cleanupEmptyHooksDirSync();
+    const beforeListeners = process.listenerCount('exit');
+    const args1 = await snapshotNoHooksArgs();
+    const dir1 = args1[1].replace(/^core\.hooksPath=/, '');
+    expect(fs.existsSync(dir1)).toBe(true);
+    expect(process.listenerCount('exit')).toBe(beforeListeners + 1);
+
+    fs.rmSync(dir1, { recursive: true, force: true });
+    const args2 = await snapshotNoHooksArgs();
+    const dir2 = args2[1].replace(/^core\.hooksPath=/, '');
+    expect(dir2).not.toBe(dir1);
+    expect(fs.existsSync(dir2)).toBe(true);
+
+    cleanupEmptyHooksDirSync();
+    expect(fs.existsSync(dir2)).toBe(false);
+    expect(process.listenerCount('exit')).toBe(beforeListeners);
   });
 });

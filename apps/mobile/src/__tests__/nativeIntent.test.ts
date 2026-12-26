@@ -21,7 +21,7 @@ import {
 } from '@/device-link/providerShareLinkIntent';
 import { clearRelayJoinIntent, getPendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { redirectSystemPath } from '../../app/+native-intent';
-import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { PROVIDER_SHARE_LINK_TTL_MS, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { buildMobileSessionDeepLink } from '@/session/sessionLinks';
 import { closeChatInvite, getChatInviteIntent, openManualChatInvite, setManualChatInviteLink } from '@/chat/chatInviteIntent';
 import { closeGiftCard, getGiftCardIntent } from '@/gift-card/giftCardIntent';
@@ -285,9 +285,10 @@ describe('mobile native deep-link redirects', () => {
     expect(getPendingSharedTaskInvitationIntent()).toBeNull();
   });
 
-  it.each([true, false])('sends provider-share links to the computer-only notice without the token (initial=%s)', initial => {
+  it.each([true, false])('opens the provider share screen without exposing the token in the route (initial=%s)', initial => {
     for (const [path, link] of [
       [shareIncoming, shareWebLink],
+      [shareWebLink, shareWebLink],
       [shareIncoming.replace('cindy://', 'cindycn://'), shareWebLink + '?app=cindycn'],
       [shareIncoming.replace('cindy://', 'cindydev://'), shareWebLink + '?app=cindydev'],
       [shareIncoming.replace('cindy://', 'xdt-maker://'), shareWebLink],
@@ -319,7 +320,9 @@ describe('mobile native deep-link redirects', () => {
 
   it('forgets an unopened provider-share link after its lifetime or an account change', () => {
     redirectSystemPath({ path: shareIncoming, initial: true });
-    vi.advanceTimersByTime(5 * 60_000);
+    vi.advanceTimersByTime(PROVIDER_SHARE_LINK_TTL_MS - 1);
+    expect(peekProviderShareLinkIntentForTest()).toEqual({ link: shareWebLink });
+    vi.advanceTimersByTime(1);
     expect(peekProviderShareLinkIntentForTest()).toBeNull();
 
     setMobileAuthOwner('first');
@@ -428,6 +431,17 @@ describe('mobile native deep-link redirects', () => {
     })).toBe('/');
     expect(redirectSystemPath({
       path: '/expo-sharing?source=share-extension',
+      initial: false,
+    })).toBeNull();
+  });
+
+  it('intercepts incoming file:// URLs without routing to an unmatched screen', () => {
+    expect(redirectSystemPath({
+      path: 'file:///var/mobile/Containers/Data/Application/uuid/Documents/Inbox/report.pdf',
+      initial: true,
+    })).toBe('/');
+    expect(redirectSystemPath({
+      path: 'FILE:///var/mobile/Containers/Data/Application/uuid/Documents/Inbox/notes.md',
       initial: false,
     })).toBeNull();
   });

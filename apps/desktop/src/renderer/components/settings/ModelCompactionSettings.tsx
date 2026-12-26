@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -6,7 +6,9 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { Slider } from '@/components/ui/slider';
+import { SETTINGS_HINT } from '@/components/ui/settings-rows';
 import {
+  CODEX_MAX_COMPACTION_PCT,
   MAX_MODEL_COMPACTION_PCT,
   MIN_MODEL_COMPACTION_PCT,
   type ModelContextLimitView,
@@ -19,15 +21,19 @@ const COMMIT_DEBOUNCE_MS = 300;
 
 export function ModelCompactionSettings({
   policy,
+  includesCodex,
   disabled,
   onChange,
 }: {
   policy: NonNullable<ModelContextLimitView['compaction']>;
+  includesCodex: boolean;
   disabled: boolean;
   onChange: (pct: number | null) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const key = 'settings.providers.models.advanced.compaction';
+  const hintId = useId();
+  const label = t(`${key}.sliderAria`);
   const setting = useSettingDefinition(providersSettings.modelCompaction);
   const [draft, setDraft] = useState<number | null>(null);
   const pending = useRef<{
@@ -40,6 +46,10 @@ export function ModelCompactionSettings({
   const lastWriteAt = useRef(0);
   const cancelling = useRef(false);
   const value = draft ?? policy.pct;
+  const customized = policy.isCustomized || draft !== null;
+  const displayValue = customized
+    ? `${value}%`
+    : t(`${key}.nativeValue`);
 
   useEffect(() => {
     setDraft((current) =>
@@ -104,11 +114,29 @@ export function ModelCompactionSettings({
           {policy.isCustomized ? t('settings.defaults.customizedBadge') : t(`${key}.defaultBadge`)}
         </span>
       </summary>
-      <p className="mt-2 text-12 leading-relaxed text-[var(--text-secondary)]">
-        {t(`${key}.hint`)}
-      </p>
-      <div className="mt-2 flex items-center gap-[14px]">
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <div className="mt-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2 text-12">
+          <span className="min-w-0 text-[var(--settings-section-sublabel)]">{label}</span>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="whitespace-nowrap text-12 font-medium tabular-nums text-[var(--text-primary)]">
+              {displayValue}
+            </span>
+            <DefaultOverrideControls
+              isCustomized={policy.isCustomized}
+              disabled={disabled}
+              alwaysVisible
+              showCustomizedBadge={false}
+              label={t(`${key}.restoreAria`)}
+              onReset={restoreDefault}
+            />
+          </div>
+        </div>
+        <p id={hintId} className={SETTINGS_HINT}>
+          {includesCodex && customized && value > CODEX_MAX_COMPACTION_PCT
+            ? t(`${key}.codexCeiling`, { max: CODEX_MAX_COMPACTION_PCT })
+            : t(`${key}.hint`)}
+        </p>
+        <div className="pt-0.5">
           <Slider
             {...setting.controlProps}
             value={[value]}
@@ -133,24 +161,17 @@ export function ModelCompactionSettings({
               const pct = next[0];
               if (typeof pct === 'number') commit(pct);
             }}
-            aria-label={t(`${key}.sliderAria`)}
+            aria-label={label}
+            aria-describedby={hintId}
           />
-          <div className="flex items-center justify-between text-11 leading-none text-[var(--text-tertiary)]">
-            <span>{MIN_MODEL_COMPACTION_PCT}%</span>
-            <span>{MAX_MODEL_COMPACTION_PCT}%</span>
+          <div
+            aria-hidden="true"
+            className="mt-1 flex justify-between text-11 tabular-nums text-[var(--text-tertiary)]"
+          >
+            <span>{`${MIN_MODEL_COMPACTION_PCT}%`}</span>
+            <span>{`${MAX_MODEL_COMPACTION_PCT}%`}</span>
           </div>
         </div>
-        <span className="w-[52px] shrink-0 text-center text-13 font-medium leading-none tabular-nums text-[var(--text-primary)]">
-          {value}%
-        </span>
-        <DefaultOverrideControls
-          isCustomized={policy.isCustomized}
-          disabled={disabled}
-          alwaysVisible
-          showCustomizedBadge={false}
-          label={t(`${key}.restoreAria`)}
-          onReset={restoreDefault}
-        />
       </div>
       <p className="mt-2 text-11 leading-relaxed text-[var(--text-secondary)]">
         {t(`${key}.timing`)}

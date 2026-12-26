@@ -40,7 +40,7 @@ export function BotGlanceSectionList<T>(props: Omit<TaskInboxSectionListProps<T>
   const saved = useSyncExternalStore(subscribe, () => readCollapsed(key));
   const collapsed = temporary?.owner === owner
     ? temporary.collapsed
-    : saved ?? props.collapsedByDefault ?? false;
+    : saved ?? props.collapsedByDefault ?? true;
 
   function setCollapsed(next: boolean) {
     if (!isDataOwnerGenerationCurrent(owner)) return;

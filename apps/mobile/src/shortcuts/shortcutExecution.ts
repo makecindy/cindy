@@ -3,6 +3,7 @@ import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list
 import type { ChatActor } from '@/chat/chatServerClient';
 import { selectCarPlayCompanion } from '@/carplay/companion';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { formatCompactTokens as formatSharedCompactTokens } from '@cindy/maker-shared/usage-format';
 import {
   defaultPermissionModeForNewSessionAgent,
   hostDraftRuntimeFromDefaults,
@@ -14,6 +15,7 @@ import {
 import { buildMobileModelSections, flattenProviderSections } from '@/session/providerModelSections';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
+import { quotaOverviewSources } from '@/widgets/usageQuota';
 import type { UsageWidgetStore } from '@/widgets/usageWidgetSync';
 import type {
   ShortcutBackgroundRequest,
@@ -79,10 +81,8 @@ function deviceLabel(device: DeviceView): string {
 
 function formatCompactTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '0';
-  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`;
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
-  return String(Math.round(tokens));
+  if (tokens < 1_000) return String(Math.round(tokens));
+  return formatSharedCompactTokens(tokens).replace(/k$/, 'K');
 }
 
 function notYetConnected(error: unknown): boolean {
@@ -449,7 +449,7 @@ export async function executeShortcutBackgroundRequest(
         state.deviceName ||
         store.computers.find((c) => c.id === targetId)?.name ||
         targetId;
-      const sources = state.snapshot.sources ?? [];
+      const sources = quotaOverviewSources(state.snapshot);
       const parts = sources.slice(0, 4).map((source) => {
         const value = source.value ?? source.label ?? '—';
         const unit = source.value == null ? '' : (source.unit ?? '');

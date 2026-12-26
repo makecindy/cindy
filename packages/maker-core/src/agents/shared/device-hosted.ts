@@ -170,6 +170,13 @@ export function deviceHostedClaudeNote(hosted: DeviceHostedSession, localWorking
     deviceHostedEnvironmentNote(hosted, localWorkingDir),
     `File and shell tools are provided as ${tools}. Use them wherever these instructions mention Bash, Read, Write, Edit or NotebookEdit.`,
     DEVICE_HOSTED_SEARCH_NOTE,
+    '',
+    'Claude Code runs on the model computer. The project is on the task computer, where the forwarded `cindy_exec` file and shell tools run.',
+    'Claude Code reports its shadow working directory, platform, Git status and scratchpad in its native `Environment` on the model computer.',
+    "Use `# Workspace` for the project path and Git status and for the task computer's platform, OS version and shell.",
+    "Use the forwarded `cindy_exec` tools from the current workspace and prefer relative paths to find and read project files. Use the task computer's platform and shell syntax for commands, and follow the actual tool results.",
+    "Write temporary files needed by task tools through `cindy_exec` in the task workspace or the task computer's temporary directory, following `# Workspace` path rules. The native scratchpad is visible only on the model computer.",
+    'Give the user workspace-relative paths or delivered links for project files and artifacts.',
   ].join('\n');
 }
 

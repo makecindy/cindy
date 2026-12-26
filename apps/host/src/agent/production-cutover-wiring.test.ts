@@ -3,11 +3,14 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { AdmissionError, isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, enterLegacyWriter, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK, authenticateCutoverClient, attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutoverSocket, retireDesktopTransports, hasCutoverWitness } from '../../../desktop/src/main/host-cutover-launch.js';
 import { createDesktopScanner, observeProfileSingleton } from './profile-coexistence.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -16,7 +19,7 @@ import { acquireDesktopStartupBarrier, captureSingletonLock } from './platform-s
 import { openRebootWitness } from './reboot-witness.js';
 import { prepareRetirementCutover } from './retirement-coordinator.js';
 import { admitHostProfile } from './handover-admission.js';
-import { captureCutoverStartup, openProductionCutover, listenForCutoverClient, monitorOriginalRegistration } from './production-cutover.js';
+import { captureCutoverStartup, startHostProfileCutover, openProductionCutover, listenForCutoverClient, monitorOriginalRegistration } from './production-cutover.js';
 
 test('only the current Host holding this physical profile authorizes the separate client singleton', async t => {
   const profile = realpathSync(mkdtempSync(join(tmpdir(), 'cutover-client-')));
@@ -410,6 +413,7 @@ test('first admission consumes a scoped Desktop close receipt and a clean shutdo
   assert.equal(hasCutoverWitness(root), false);
   await retireDesktopTransports(root, owner, () => true, async () => {});
   const initial = (await captureCutoverStartup(root))!;
+  assert.ok(!('linux' in initial));
   const witness = join(root, 'handover-reboot.sqlite');
   const foreign = join(root, 'other-file');
   linkSync(witness, foreign);
@@ -468,6 +472,7 @@ test('a surviving reparented child prevents the first lease until the child has 
   t.after(() => rmSync(profile, { recursive: true, force: true }));
   await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
   const snapshot = (await captureCutoverStartup(profile, true))!;
+  assert.ok(!('linux' in snapshot));
   const barrier = async () => ({ signal: new AbortController().signal, assertCurrent() {}, async release() {} });
   const earlier = (await openProductionCutover(profile, snapshot, barrier))!;
   try { await assert.rejects(admitHostProfile(profile, profile, earlier.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
@@ -490,7 +495,9 @@ test('a surviving reparented child prevents the first lease until the child has 
     snapshot.quietSinceBoot = true;
     snapshot.boot = { ...snapshot.boot, boot: 'fixture-next' };
     const inventory = async () => {
-      const rows = (await captureCutoverStartup(profile, true))!.before;
+      const sample = (await captureCutoverStartup(profile, true))!;
+      assert.ok(!('linux' in sample));
+      const rows = sample.before;
       return new Map([...rows].filter(([id]) => id === pid));
     };
     assert.equal((await inventory()).get(pid)?.parent, 1);
@@ -504,4 +511,86 @@ test('a surviving reparented child prevents the first lease until the child has 
       try { occupancy.admission!.assertCurrent(); } finally { occupancy.release(); }
     } finally { await cutover.release(); }
   } finally { socket.destroy(); await new Promise<void>(done => server.close(() => done())); }
+});
+
+test('T1 unrequested startup leaves a fresh profile available to Desktop and a request alone cannot adopt it', async t => {
+  const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 't1-gate-')));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const file = join(profile, 'settings.json');
+  await writeFile(file, '{"theme":"dark"}');
+  const startup = await captureCutoverStartup(profile);
+  assert.equal(startup, undefined);
+  await assert.rejects(captureCutoverStartup(profile, true), { code: 'HANDOVER_UNVERIFIED' });
+  const idle = await startHostProfileCutover(profile, startup, profile, () => false, () => assert.fail('unexpected service release'));
+  try {
+    assert.equal(idle.admission, null);
+    assert.equal(idle.clientRegistry(profile), profile);
+  } finally { await idle.closeAfterShutdown(idle.release); }
+  assert.equal(isHostProfileAdopted(profile), false);
+  enterLegacyWriter(profile).release();
+  assert.equal(readFileSync(file, 'utf8'), '{"theme":"dark"}');
+});
+
+test('T1 Mac interruption after pending blocks downgrade and retries a single Desktop retirement without changing account bytes', {
+  skip: process.platform !== 'darwin', timeout: 20_000,
+}, async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 't1-resume-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = join(root, 'profile');
+  const drizzle = join(root, 'drizzle');
+  mkdirSync(profile);
+  mkdirSync(drizzle);
+  await writeFile(join(drizzle, '0000_fixture.sql'), 'SELECT 1');
+  const file = join(profile, 'cindy-owner.db');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("CREATE TABLE migration_meta(key,value); INSERT INTO migration_meta VALUES('schema_version','0'); CREATE TABLE messages(text); INSERT INTO messages VALUES('retained')");
+  } finally { db.close(); }
+  prepareMigrationRuntimeManifest(file, drizzle, 0);
+  const original = readFileSync(file);
+  const state = () => {
+    const ledger = new DatabaseSync(join(profile, WRITER_ADMISSION_LEDGER_FILE), { readOnly: true });
+    try { return ledger.prepare('SELECT state FROM handover').all().map(row => row.state); }
+    finally { ledger.close(); }
+  };
+  let closures = 0;
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 7 }), () => true, async () => { closures++; });
+  const snapshot = await captureCutoverStartup(profile, true);
+  assert.ok(snapshot && !('linux' in snapshot));
+  const inventory = new Map([[process.pid, snapshot.before.get(process.pid)!]]);
+  const open = async (startup: typeof snapshot) => (await openProductionCutover(profile, startup, async () => {
+    const lock = new AbortController();
+    return { signal: lock.signal, assertCurrent: () => lock.signal.throwIfAborted(), async release() { lock.abort(); } };
+  }, async () => inventory))!;
+  const prior = await open(snapshot);
+  try { await assert.rejects(admitHostProfile(profile, drizzle, prior.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
+  finally { await prior.release(); }
+  const boot = { ...snapshot.boot, boot: 'darwin:' + randomUUID() };
+  const resume = () => open({ ...snapshot, boot, quietSinceBoot: true, revision: String(lstatSync(profile, { bigint: true }).ctimeNs) });
+  const interrupted = await resume();
+  try {
+    await assert.rejects(admitHostProfile(profile, drizzle, interrupted.cutover, () => true), { code: 'WRITER_STILL_RUNNING' });
+  } finally { await interrupted.release(); }
+  assert.deepEqual(state(), ['pending']);
+  const marker = join(profile, WRITER_ADMISSION_MARKER_FILE);
+  const fence = readFileSync(marker);
+  assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
+  assert.throws(() => prepareMigrationRuntimeManifest(file, drizzle, 0), /HOST_PROFILE_ADOPTED/);
+  await assert.rejects(admitHostProfile(profile, drizzle), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(readFileSync(file), original);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const live = await resume();
+    try {
+      const occupancy = await admitHostProfile(profile, drizzle, live.cutover);
+      try {
+        occupancy.admission!.assertCurrent();
+        await live.checkpoint();
+        await live.finishClean(occupancy.release);
+      } finally { occupancy.release(); }
+    } finally { await live.release(); }
+    assert.deepEqual(state(), ['host']);
+    assert.deepEqual(readFileSync(marker), fence);
+    assert.deepEqual(readFileSync(file), original);
+    assert.equal(closures, 1);
+  }
 });

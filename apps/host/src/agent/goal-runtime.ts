@@ -9,6 +9,7 @@ import { eq } from 'drizzle-orm';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { GoalController, toPayload } from '../../../desktop/src/main/goal-host/controller.js';
+import { onUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.js';
 import { GoalStorage, type GoalDrizzleDb } from '../../../desktop/src/main/goal-host/storage.js';
 import { writeGoalEdit } from '../../../desktop/src/main/goal-host/writeGoalEdit.js';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.js';
@@ -26,15 +27,22 @@ export async function goalOwnsAutomaticRecovery(db: () => GoalDrizzleDb, session
   return state?.status === 'active' || state?.status === 'usageLimited';
 }
 
-export function createHostGoalDefaults(profileDir: string, log: GoalControllerDeps['logger']) {
-  const store = createOverrideSettingsFile({
+export function createHostGoalSettingsFile(profileDir: string, log: GoalControllerDeps['logger']) {
+  return createOverrideSettingsFile({
     filePath: () => path.join(profileDir, 'goal-settings.json'),
     defaults: DEFAULT_GOAL_SETTINGS,
     normalize: normalizeGoalSettings,
     log,
     label: 'goal',
   });
-  return () => store.read();
+}
+
+export function createHostGoalDefaults(profileDir: string, log: GoalControllerDeps['logger']) {
+  const store = createHostGoalSettingsFile(profileDir, log);
+  return () => {
+    store.invalidateIfChanged();
+    return store.read();
+  };
 }
 
 type Dispatch = Parameters<NonNullable<GoalControllerDeps['withGoalTurn']>>[2];
@@ -53,6 +61,7 @@ interface GoalInput {
 export function createHostGoalRuntime(deps: {
   input: GoalInput;
   admission?: SessionControlAdmission;
+  assertStandaloneWrite?(): void;
   getOwner(): CurrentDbClientSnapshot | null;
   ownerStamp(): HostIpcOwnerStamp;
   isReady(): boolean;
@@ -82,6 +91,7 @@ export function createHostGoalRuntime(deps: {
     let retired = false;
     const assertWrite = () => {
       assertLease?.();
+      deps.assertStandaloneWrite?.();
       if (retired || deps.getOwner() !== owner || !deps.isReady() ||
           !matchesHostIpcOwnerStamp(stamp, deps.ownerStamp())) {
         throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
@@ -108,6 +118,7 @@ export function createHostGoalRuntime(deps: {
     };
     const controller = new GoalController({
       sleepGate: OFF_SLEEP_WORK_GATE,
+      onIntervention: onUiSessionIntervention,
       storage: new GoalStorage(() => {
         if (retired || deps.getOwner() !== owner) throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
         return owner.client.drizzle;
@@ -181,9 +192,35 @@ export function createHostGoalRuntime(deps: {
     return current;
   }
 
+  function moveScope(check: () => void) {
+    if (!deps.admission && !deps.assertStandaloneWrite) throwIpcError('PRECONDITION_FAILED', 'Session writer admission is required');
+    check();
+    const scope = scopeFor(deps.ownerStamp());
+    scope.assertWrite();
+    return scope;
+  }
+  async function moveStep<T>(check: () => void, work: (scope: ReturnType<typeof moveScope>) => Promise<T>) {
+    const scope = moveScope(check);
+    const result = await work(scope);
+    scope.assertWrite();
+    check();
+    return result;
+  }
+
   return {
+    taskMoveBindings: {
+      get: (id: string, check: () => void) => moveStep(check, scope => scope.controller.getStatus(id)),
+      importMoved: (state: Parameters<GoalController['importMovedGoal']>[0], check: () => void) =>
+        moveStep(check, scope => scope.controller.importMovedGoal(state)),
+      settle: (id: string, decide: Parameters<GoalController['settleMovedGoal']>[1], reason: string, check: () => void) =>
+        moveStep(check, scope => scope.controller.settleMovedGoal(id, state => { check(); scope.assertWrite(); return decide(state); }, reason)),
+      resume: (id: string, check: () => void) => moveStep(check, async scope => {
+        assertTaskAcceptsInput(id);
+        await scope.controller.resumeGoal(id, { auto: true });
+      }),
+    },
     controls(ingress: HostIpcOwnerStamp) {
-      if (!deps.admission) throwIpcError('PRECONDITION_FAILED', 'Session writer admission is required');
+      if (!deps.admission && !deps.assertStandaloneWrite) throwIpcError('PRECONDITION_FAILED', 'Session writer admission is required');
       const scope = scopeFor(ingress);
       scope.assertWrite();
       return createSessionGoalControls(async () => {
@@ -199,7 +236,8 @@ export function createHostGoalRuntime(deps: {
       const owner = readOwner(ingress);
       const state = await new GoalStorage(() => owner.client.drizzle).get(id);
       if (readOwner(ingress) !== owner) throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
-      return state ? toPayload(state) : null;
+      const scope = current && current.owner === owner ? current : undefined;
+      return state ? toPayload(state, scope?.controller.waitingSince(id) ?? null) : null;
     },
     async set(inputGoal: SetGoalInput, ingress: HostIpcOwnerStamp, signal: AbortSignal) {
       const scope = scopeFor(ingress);

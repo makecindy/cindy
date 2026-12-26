@@ -1,3 +1,7 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import type { MobilePluginEngine } from './pluginEngines';
+import { useBoundByokLoginMessage } from './boundByokLogin';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import { AgentErrorDetails } from './AgentErrorDetails';
@@ -13,6 +17,7 @@ import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { spacing } from '@/theme/tokens';
 
 export interface SessionTailBannerProps {
+  boundByokLoginEngine?: MobilePluginEngine | null;
   state: NonNullable<SessionTailBannerState>;
   busy?: boolean;
   providerId?: string | null;
@@ -28,6 +33,7 @@ export interface SessionTailBannerProps {
 }
 
 export function SessionTailBanner({
+  boundByokLoginEngine,
   state,
   busy,
   providerId,
@@ -42,8 +48,21 @@ export function SessionTailBanner({
   modelSwitchedSinceRefusal,
 }: SessionTailBannerProps) {
   const { t } = useTranslation();
+  const pluginLoginMessage = useBoundByokLoginMessage(
+    boundByokLoginEngine,
+    state.kind === 'error-tail' ? state.reason : undefined,
+    state.kind === 'error-tail' ? state.rawError : undefined,
+    state.kind === 'error-tail' ? state.providerId ?? providerId : providerId,
+  );
   const isInterrupted =
     state.kind === 'interrupted' || state.continueKind === 'interrupted';
+  const actionRequiredMessage = state.kind === 'error-tail' && state.reason === ACP_ACTION_REQUIRED_REASON && state.rawError
+    ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
+        actionRequired: state.actionRequired,
+        ...(boundByokLoginEngine && (!state.providerId || state.providerId === boundByokLoginEngine.providerId)
+          ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
+      })
+    : null;
   const namedError = state.kind === 'error-tail' && state.rawError && providerName
     ? localizeAgentError(state.reason, null, state.rawError, undefined, undefined, {
         providerId: state.providerId ?? providerId,
@@ -52,13 +71,13 @@ export function SessionTailBanner({
       })
     : null;
   const text =
-    state.kind === 'error-tail' && state.continueKind === 'error'
+    actionRequiredMessage ?? (state.kind === 'error-tail' && state.continueKind === 'error'
       ? state.summaryKey
         ? t(state.summaryKey)
         : namedError?.includes(providerName ?? '\0') ? namedError : state.text
-      : t('session.tail.interrupted');
+      : t('session.tail.interrupted'));
   const errorExplain =
-    state.kind === 'error-tail' && state.rawError && !isInterrupted
+    state.kind === 'error-tail' && state.rawError && !isInterrupted && state.reason !== ACP_ACTION_REQUIRED_REASON
       ? resolveMobileErrorExplain(
           {
             message: state.rawError,
@@ -107,11 +126,7 @@ export function SessionTailBanner({
           primary={!switchOffer}
           disabled={busy}
           busy={busy}
-          label={
-            isInterrupted || (state.kind === 'error-tail' && state.reason === 'codex_reconnect_stalled')
-              ? t('session.tail.continueTask')
-              : t('session.tail.retry')
-          }
+          label={t('session.tail.continueTask')}
           onPress={onContinue}
           testID="session.tailBanner.continue"
         />
@@ -125,7 +140,7 @@ export function SessionTailBanner({
     <ErrorNotice
       style={styles.box}
       testID="session.tailBanner"
-      message={text}
+      message={pluginLoginMessage ?? text}
       messageTestID="session.tailBanner.text"
       description={
         onRecoverHistory
@@ -138,7 +153,7 @@ export function SessionTailBanner({
       dismissDisabled={busy}
       dismissBusy={busy}
     >
-      {state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
+      {!pluginLoginMessage && state.kind === 'error-tail' && state.rawError && !isInterrupted ? (
         <AgentErrorDetails
           message={state.rawError}
           actions={actions}

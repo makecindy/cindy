@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createModelRequestIdentity, MODEL_REQUEST_USAGE } from '@cindy/maker-core/tool-lifecycle';
 
 import {
   GhostSubscriptionGateway,
@@ -47,8 +48,8 @@ import type { RuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 
 const createSessionNotification = createGhostProductionCallbacks<{
   notifyGhostSessionEvent(
-    kind: 'created' | 'archived' | 'switched',
-    data: { sessionId: string },
+    kind: 'created' | 'archived' | 'switched' | 'updated',
+    data: { sessionId: string; changes?: { title?: string | null } },
     claim: () => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
   ): void;
@@ -715,7 +716,7 @@ describe('subscriptionGateway owner boundary', () => {
 const TURN_DATA = { sessionId: 's1', agent: 'claude-code' };
 
 describe('asynchronous notification discovery', () => {
-  it.each(['created', 'archived', 'switched'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
+  it.each(['created', 'archived', 'switched', 'updated'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
     const watch = vi.spyOn(fs, 'watch').mockImplementation(() => { throw new Error('watch unavailable'); });
     const subscriber = ghost('a', { topics: ['session'] });
     const scan = vi.fn(async () => [subscriber]);
@@ -741,6 +742,23 @@ describe('asynchronous notification discovery', () => {
       index.dispose();
       watch.mockRestore();
     }
+  });
+
+  it('publishes did-session-updated with the changed fields and the resolved workdir', async () => {
+    const subscriber = ghost('a', { topics: ['session'] });
+    const { gw, sent, running } = makeGateway({ listGhosts: () => [subscriber] });
+    running.add('a');
+    const { notifyGhostSessionEvent } = createSessionNotification({
+      ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
+      getGhostSubscriptionGateway: () => gw,
+      isGhostEligibleSession: async () => ({ outcome: 'eligible', workdir: '/work' }),
+    });
+    notifyGhostSessionEvent('updated', { sessionId: 'A', changes: { title: 'New' } }, async () => true, () => {});
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.payload).toMatchObject({
+      topic: 'session', name: 'did-session-updated', data: { sessionId: 'A', workdir: '/work', changes: { title: 'New' } },
+    });
   });
 
   it.each([false, true])('recovers after discovery fails (retry same focus: %s)', async (retrySameFocus) => {
@@ -1670,6 +1688,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 100,
         durationMs: 2_500,
         endReason: 'completed',
         usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 7 },
@@ -1702,6 +1721,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 100,
         durationMs: 2_500,
         endReason: 'error',
         usage: {
@@ -1736,6 +1756,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 100,
         durationMs: 2_500,
         endReason: 'error',
         usage: {
@@ -1769,6 +1790,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 100,
         durationMs: 2_500,
         endReason: 'error',
         usage: {
@@ -1810,6 +1832,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 100,
         durationMs: 0,
         endReason: 'completed',
         usage: {
@@ -1837,6 +1860,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 100,
         durationMs: 2_500,
         endReason: 'error',
       },
@@ -1869,6 +1893,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 100,
         durationMs: 2_500,
         endReason: 'error',
         usage: {
@@ -1918,6 +1943,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 0,
         durationMs: 900,
         endReason: 'completed',
         usage: {
@@ -1949,6 +1975,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 0,
         durationMs: 0,
         endReason: 'completed',
       },
@@ -2044,6 +2071,7 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
         sessionId: 's1',
         agent: 'claude-code',
         model: 'opus',
+        turnStartedAt: 1_000,
         durationMs: 2_400,
         endReason: 'interrupted',
       },
@@ -2134,6 +2162,44 @@ describe('GhostTurnTranslator(status/done/error → did-turn-*)', () => {
     ).toEqual({ inputTokens: 100, outputTokens: 40, cacheReadTokens: 60 });
     expect(normalizeTurnUsage({})).toBeUndefined();
     expect(normalizeTurnUsage('x')).toBeUndefined();
+  });
+
+  it('keeps the original turn time and only joins host-tagged payloads through extra and malformed usage rows', () => {
+    const now = { t: 90 };
+    const { tr, ends } = makeTranslator(now);
+    tr.handleEvent({ type: 'status', data: { isRunning: true }, source: 'pi' });
+    const first = createModelRequestIdentity();
+    const last = createModelRequestIdentity();
+    now.t = 1200;
+    tr.handleEvent({ type: 'done', source: 'pi', data: { usage: { segments: [
+      { id: 'private', inputTokens: 50, ...first, requestId: 'from-provider', [MODEL_REQUEST_USAGE]: first },
+      { id: 'child', inputTokens: 1000, requestId: last.requestId, requestStartedAt: last.requestStartedAt },
+      { outputTokens: 10, [MODEL_REQUEST_USAGE]: last },
+      { inputTokens: 100, requestBoundaryUnknown: true, [MODEL_REQUEST_USAGE]: first },
+      { inputTokens: 50, [MODEL_REQUEST_USAGE]: last },
+    ] } } });
+    expect(ends).toMatchObject([{ turnStartedAt: 90, durationMs: 1110, usage: { segmentsComplete: false } }]);
+    expect(JSON.parse(JSON.stringify(ends[0])).usage.requests).toEqual([
+      { inputTokens: 50, ...first, agentRole: 'main', includedInTurnTotal: true }, { inputTokens: 1000 },
+      { inputTokens: 100, requestBoundaryUnknown: true, agentRole: 'main', includedInTurnTotal: true },
+      { inputTokens: 50, ...last, agentRole: 'main', includedInTurnTotal: true },
+    ]);
+  });
+
+  it('keeps Claude Code incomplete coverage without dropping its valid SDK rows', () => {
+    expect(normalizeTurnUsage({
+      usage: { input_tokens: 80 }, usageSegments: [{ inputTokens: 30 }], usageSegmentsComplete: false,
+    })).toEqual({ inputTokens: 80, requests: [{ inputTokens: 30 }], segmentsComplete: false });
+  });
+
+  it('preserves incomplete coverage when a continuation lacks rows or marks them incomplete', () => {
+    for (const earlier of [{ inputTokens: 7 }, { segments: [{ inputTokens: 7 }], segmentsComplete: false }]) {
+      const { tr, ends } = makeTranslator({ t: 100 });
+      tr.handleEvent({ type: 'status', data: { isRunning: true } });
+      tr.handleEvent({ type: 'done', turnContinuationId: 0, data: { usage: earlier } });
+      tr.handleEvent({ type: 'done', data: { segments: [{ inputTokens: 10 }] } });
+      expect(ends).toMatchObject([{ usage: { segmentsComplete: false } }]);
+    }
   });
 
   it('normalizeTurnUsage:usage.requests 三种引擎分段都投影为白名单扁平行', () => {
@@ -2276,8 +2342,10 @@ describe('GhostTapPendingQueue', () => {
     request: { kind: 'permission' as const, requestId },
   });
 
+  type Item = ReturnType<typeof ev> | ReturnType<typeof act>;
+
   it('封顶前照收,drain 取快照并清空', () => {
-    const q = new GhostTapPendingQueue(3);
+    const q = new GhostTapPendingQueue<Item>(3);
     q.push(ev(1));
     q.push(ev(2));
     expect(q.size).toBe(2);
@@ -2288,7 +2356,7 @@ describe('GhostTapPendingQueue', () => {
 
   it('溢出丢最旧,首次溢出只回调一次', () => {
     const onFirstOverflow = vi.fn();
-    const q = new GhostTapPendingQueue(2, onFirstOverflow);
+    const q = new GhostTapPendingQueue<Item>(2, onFirstOverflow);
     q.push(ev(1));
     q.push(ev(2));
     q.push(ev(3));
@@ -2300,7 +2368,7 @@ describe('GhostTapPendingQueue', () => {
   });
 
   it('丢最旧不留孤儿 start:留下的一定是到达序的后缀', () => {
-    const q = new GhostTapPendingQueue(3);
+    const q = new GhostTapPendingQueue<Item>(3);
     q.push(act('start', 'p1'));
     q.push(ev(1));
     q.push(ev(2));
@@ -2315,7 +2383,7 @@ describe('GhostTapPendingQueue', () => {
   });
 
   it('普通 event 与 activity 同规则:收口事件永远留在队尾,不必按类型配对压缩', () => {
-    const q = new GhostTapPendingQueue(2);
+    const q = new GhostTapPendingQueue<Item>(2);
     q.push(ev(1));
     q.push(ev(2));
     q.push(act('start', 'p1'));
@@ -2586,8 +2654,8 @@ describe('control points', () => {
     const input = { sessionId: 'task', phase: 'payload' as const, route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' }, request: { model: 'm1', max_tokens: 100 } };
     const response = gw.screenControlPoint(requestPoint, input, { pluginId: 'r1', onFailure: 'block' });
     await vi.advanceTimersByTimeAsync(0);
-    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'transform', request: { model: 'm1', max_tokens: 200 } });
-    expect(await response).toMatchObject({ action: 'transform', request: { model: 'm1', max_tokens: 200 } });
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'transform', readbackTool: 'read_original', request: { model: 'm1', max_tokens: 200 } });
+    expect(await response).toMatchObject({ action: 'transform', readbackTool: 'read_original', request: { model: 'm1', max_tokens: 200 } });
     const invalid = gw.screenControlPoint(requestPoint, { ...input, phase: 'select' }, { pluginId: 'r1', onFailure: 'skip' });
     await vi.advanceTimersByTimeAsync(0);
     gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[1].payload as { hookId: string }).hookId, action: 'route', route: { agentKind: 'pi' } });

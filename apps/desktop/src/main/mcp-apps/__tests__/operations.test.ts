@@ -54,7 +54,7 @@ describe('task-bound MCP App operations', () => {
         f.local,
       ),
     ).toEqual({ viewId: 'view', transport: 'sandbox', prefersBorder: true });
-    expect(f.api.open).toHaveBeenCalledWith('renderer:1', 'task', 'card', { theme: 'dark' }, undefined, undefined, false);
+    expect(f.api.open).toHaveBeenCalledWith('renderer:1', 'task', 'card', { theme: 'dark' }, undefined, undefined, false, false);
     expect(f.local.supply).toHaveBeenCalledWith(f.document, 'renderer:1', { theme: 'dark' });
     await handleMcpAppOperation(f.host, 'device:phone', 'task', {
       op: 'poll',
@@ -99,8 +99,18 @@ describe('task-bound MCP App operations', () => {
     expect(await handleMcpAppOperation(f.host, 'device:phone', 'task', {
       op: 'open', clientId: 'card',
     })).toEqual(f.document);
-    expect(f.api.open).toHaveBeenCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false);
+    expect(f.api.open).toHaveBeenCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false, false);
     expect(f.local.supply).not.toHaveBeenCalled();
+  });
+  it('grants remote plugin files only to a same-account card open that asks for them', async () => {
+    const f = fixture();
+    const open = { op: 'open', clientId: 'card', files: 1 };
+    await handleMcpAppOperation(f.host, 'device:guest', 'task', open);
+    expect(f.api.open).toHaveBeenLastCalledWith('device:guest', 'task', 'card', {}, undefined, undefined, false, false);
+    await handleMcpAppOperation(f.host, 'device:phone', 'task', open, undefined, undefined, undefined, true);
+    expect(f.api.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false, true);
+    await expect(handleMcpAppOperation(f.host, 'device:phone', 'task', { op: 'open-session', context: {}, files: 1 },
+      undefined, async () => ({}) as never, undefined, true)).rejects.toThrow('MCP_APP_INVALID_REQUEST');
   });
   it.each([
     { op: 'message', viewId: 'view', message: { jsonrpc: '2.0', id: 1, method: 'tools/call' } },
@@ -168,7 +178,7 @@ it('returns an SDK reference only when the viewer advertises its exact content h
     op: 'open', clientId: 'card', context: { theme: 'dark' }, sdkCacheHashes: [hash],
   });
   expect(result).toEqual({ ...f.document, sdkRef: hash });
-  expect(f.api.open).toHaveBeenCalledWith('device:viewer', 'task', 'card', { theme: 'dark' }, undefined, expect.any(Function), false);
+  expect(f.api.open).toHaveBeenCalledWith('device:viewer', 'task', 'card', { theme: 'dark' }, undefined, expect.any(Function), false, false);
   for (const hashes of [undefined, [], ['0'.repeat(64)]]) {
     await expect(handleMcpAppOperation(f.host, 'device:viewer', 'task', {
       op: 'open', clientId: 'card', sdkCacheHashes: hashes,

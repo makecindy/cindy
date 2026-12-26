@@ -5,11 +5,13 @@ import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
+import { modelUsageTokenCount } from '../usage/modelUsageDelta.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
 import {
   rebroadcastTodaySpend,
   recordModelTurnUsage,
   recordSchedulerTurnCost,
+  recordSessionTurnTokens,
   recordSubscriptionCapacityTurn,
   recordTurnUsageOnMessage,
 } from './turnUsagePorts.js';
@@ -115,6 +117,8 @@ export function recordSessionAcpTurnUsage(
 
   const scope = captureDataOwnerBroadcastScope();
   if (!mayRecordTurnUsage()) return;
+  const tokenDelta = deltas.reduce((sum, delta) => sum + modelUsageTokenCount(delta), 0);
+  if (tokenDelta > 0) void recordSessionTurnTokens(session.id, tokenDelta);
   const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;
   recordCompanyUsage?.(deltas.filter(delta => delta.model !== 'unknown').map(delta => ({
     model: delta.model,

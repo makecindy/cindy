@@ -23,7 +23,7 @@ import {
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useMinuteNow } from '@/utils/useMinuteNow';
-import { isNestedTaskActive, resolveSidebarActiveFill, useHomeActiveSelection } from './HomeActiveSelectionContext';
+import { isNestedTaskActive, resolveSidebarActiveFill, useHighlightedHomeSelection } from './HomeActiveSelectionContext';
 import { SessionRightSpinner } from './SessionRightSpinner';
 import type {
   MobileTeammateTaskItem,
@@ -33,12 +33,15 @@ import type {
 import type { RemoteSession } from './types';
 
 const MAX_NESTED_PREVIEW = 3;
-const MAX_NESTED_EXPANDED = 8;
 const TASK_ROW_MIN_HEIGHT = 34;
 const TASK_SUMMARY_MIN_HEIGHT = 32;
 const MINI_AVATAR_SIZE = iconSize.lg;
 const GLYPH_SLOT_SIZE = iconSize.md;
 const PARTNER_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
+
+function taskGroupName(session: RemoteSession): string | undefined {
+  return session.createdBySession?.botId ? session.createdBySession.groupName?.trim() || undefined : undefined;
+}
 
 function animateExpandToggle() {
   if (typeof LayoutAnimation?.configureNext === 'function' && LayoutAnimation.Presets?.easeInEaseOut) {
@@ -156,16 +159,15 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   const styles = useThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
-  const activeSelection = useHomeActiveSelection();
+  const activeSelection = useHighlightedHomeSelection();
   const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
 
   const tasks = summary.sidebarTasks;
   if (tasks.length === 0 || !expanded) return null;
 
-  const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
-  const visibleTasks = tasks.slice(0, limit);
-  const hiddenCount = Math.max(0, Math.min(tasks.length, MAX_NESTED_EXPANDED) - visibleTasks.length);
+  const visibleTasks = showAll ? tasks : tasks.slice(0, MAX_NESTED_PREVIEW);
+  const hiddenCount = tasks.length - visibleTasks.length;
   const canToggleMore = tasks.length > MAX_NESTED_PREVIEW;
 
   return (
@@ -175,12 +177,13 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
     >
       {visibleTasks.map((item) => {
         const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+        const groupName = taskGroupName(item.session);
         const active = isNestedTaskActive(activeSelection, item.session);
         return (
           <Pressable
             key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
             accessibilityRole="button"
-            accessibilityLabel={title}
+            accessibilityLabel={groupName ? `${title}, ${groupName}` : title}
             accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
             onPress={() => onOpenTask(item.session)}
             style={({ pressed }) => [
@@ -202,6 +205,11 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
             >
               {title}
             </Text>
+            {groupName ? (
+              <Text numberOfLines={1} style={styles.groupName}>
+                {groupName}
+              </Text>
+            ) : null}
             <TaskRowAge timestampMs={item.activityAtMs} />
           </Pressable>
         );
@@ -257,7 +265,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   const styles = useThemedStyles(makeStyles);
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
-  const activeSelection = useHomeActiveSelection();
+  const activeSelection = useHighlightedHomeSelection();
   const activeFill = resolveSidebarActiveFill(colors, mode, wallpaper);
   const [showAll, setShowAll] = useState(false);
 
@@ -276,9 +284,8 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
         ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
         : t('devices.sessionImport.groupTasks', { count: entries.length });
 
-  const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
-  const visibleEntries = entries.slice(0, limit);
-  const hiddenCount = Math.max(0, Math.min(entries.length, MAX_NESTED_EXPANDED) - visibleEntries.length);
+  const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
+  const hiddenCount = entries.length - visibleEntries.length;
   const canToggleMore = entries.length > MAX_NESTED_PREVIEW;
 
   return (
@@ -318,12 +325,13 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
           {visibleEntries.map((entry) => {
             const { item } = entry;
             const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+            const groupName = taskGroupName(item.session);
             const active = isNestedTaskActive(activeSelection, item.session);
             return (
               <Pressable
                 key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                 accessibilityRole="button"
-                accessibilityLabel={`${entry.teammateName}, ${title}`}
+                accessibilityLabel={`${entry.teammateName}, ${title}${groupName ? `, ${groupName}` : ''}`}
                 accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
                 onPress={() => onOpenTask(item.session)}
                 style={({ pressed }) => [
@@ -354,6 +362,11 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                 >
                   {title}
                 </Text>
+                {groupName ? (
+                  <Text numberOfLines={1} style={styles.groupName}>
+                    {groupName}
+                  </Text>
+                ) : null}
                 <TaskRowAge timestampMs={item.activityAtMs} />
               </Pressable>
             );
@@ -440,6 +453,14 @@ const makeStyles = (colors: ThemeColors) =>
     },
     taskTitleDone: {
       color: colors.textSecondary,
+    },
+    groupName: {
+      maxWidth: '45%',
+      flexShrink: 1,
+      color: colors.textTertiary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
     },
     age: {
       color: colors.textTertiary,

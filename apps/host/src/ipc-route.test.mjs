@@ -13,9 +13,11 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_NATIVE_INTERNAL_ENTRIES } from '@cindy/maker-shared/host-ipc-native-internal';
 
 import { createHostServer } from './server.mjs';
 import { createHostIpcRoute } from './ipc-route.mjs';
+import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.ts';
 import {
   HOST_IPC_RESULT_FIELDS, createHostIpcBindings, createHostIpcFamilyBindings, hostIpcResultFields, mergeHostIpcBindings,
 } from './ipc-bindings/index.ts';
@@ -198,7 +200,7 @@ test('admission runs in order and the handler only runs for an admitted call', {
   const documents = [];
   let owner = OWNER;
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
-    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push(ctx.callerDocument); return [{ id: `${id}-child` }]; } } });
+    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push({ document: ctx.callerDocument, native: ctx.nativeHostInstance }); return [{ id: `${id}-child` }]; } } });
   const webAuth = createWebAuth();
   const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
   const request = await serve(t, { ipcRoute: route, webAuth });
@@ -232,8 +234,8 @@ test('admission runs in order and the handler only runs for an admitted call', {
 
   const ok = await call(pinned());
   assert.deepEqual([ok.status, ok.body], [200, { ok: true, result: [{ id: 'parent-child' }] }]);
-  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19' }))).status, 200);
-  assert.deepEqual(documents, [undefined, 'doc_a-19']);
+  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19', 'x-cindy-native-host-instance': 'host-a' }))).status, 200);
+  assert.deepEqual(documents, [{ document: undefined, native: undefined }, { document: 'doc_a-19', native: undefined }]);
 
   const paused = await serve(t, { ipcRoute: route, isOwnerReady: () => false });
   assert.deepEqual((await paused(hostIpcPath(CHANNEL), { headers: pinned(), body: { args: ['p'], owner: OWNER } })).body,
@@ -443,22 +445,40 @@ test('Host bindings mirror the registry families, and the production table binds
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
   assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
     bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }));
+  const routeChannels = route => route({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
+    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext()) }).manifest().entries.map(entry => entry.channel);
+  const internal = HOST_IPC_NATIVE_INTERNAL_ENTRIES.map(entry => entry.channel);
+  assert.ok(internal.length > 0 && internal.every(channel => !findHostIpcEntry(channel)));
+  assert.deepEqual(routeChannels(createSkillhubHostIpcRoute).filter(channel => !findHostIpcEntry(channel)).sort(), [...internal].sort());
+  assert.deepEqual(routeChannels(createHostIpcRoute).filter(channel => internal.includes(channel)), []);
+  const misdeclared = { family: 'native-probe', resultFields: {}, bind: () => ({}), nativeInternal: () => ({ [CHANNEL]: () => [] }) };
+  assert.throws(() => createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext(), [...HOST_FAMILY_ASSEMBLY, misdeclared]),
+    /not a native internal entry/);
 });
 
-test('sealed bot group plan writes are absent from the production manifest and HTTP routes', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const bindings = createHostIpcBindings(STUB_BINDINGS_DEPS, testAssemblyContext());
-  const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => OWNER, assertWritable: () => {}, bindings });
-  const request = await serve(t, { ipcRoute: route });
-  const manifest = await request('/control/ipc-manifest', { headers: pinned() });
+test('production plan writes require a live authenticated native document', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { createPlanFixture } = await import('./assembly/wave4-group-rooms.fixture.ts');
+  const f = await createPlanFixture(t);
+  const a = await f.window('main'), b = await f.window('secondary');
+  await Promise.all([a.start(), b.start()]);
+  const manifest = await a.manifest();
   assert.equal(manifest.status, 200);
-  assert.ok(manifest.body.entries.some(entry => entry.channel === CHANNEL));
-  for (const action of ['start', 'dismiss', 'continue', 'retry', 'edit']) {
-    const channel = `maker:bot-group:plan-${action}`;
-    assert.equal(manifest.body.entries.some(entry => entry.channel === channel), false, channel);
-    assert.equal(Object.hasOwn(bindings, channel), false, channel);
-    const response = await request(hostIpcPath(channel), { headers: pinned(), body: { args: [{}], owner: OWNER } });
-    assert.deepEqual([response.status, response.body.error.code], [404, 'channel_unknown'], channel);
+  const { entries } = await manifest.json();
+  for (const [action, channel] of Object.entries(planChannels)) {
+    const input = { groupId: f.groupId, planId: f.planId, ...(action === 'edit' && { action: 'remove', position: 1 }) };
+    const entry = findHostIpcEntry(channel);
+    assert.ok(entry.nativeOnly && entry.documentScope === 'connection' && entry.access === 'write');
+    assert.deepEqual(entries.find(item => item.channel === channel), { channel, fingerprint: hostIpcFingerprint(entry) });
+    const before = f.calls.length;
+    assert.equal((await a.post(channel, { args: [input] }, a.doc.id, '')).status, 403);
+    assert.equal((await f.device(channel, a.headers, { args: [input] })).status, 403);
+    assert.equal(f.calls.length, before);
+    const result = await (action === 'edit' ? b : a).room(channel, input);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.deepEqual(result.body.result, { ok: true });
+    assert.equal(f.writes.at(-1).action, action === 'edit' ? 'remove' : action);
   }
+  assert.equal(f.writes.length, 5);
 });
 
 test('explicit plan fixture negotiates the HTTP manifest before sending any of the five writes', { timeout: TEST_TIMEOUT_MS }, async t => {

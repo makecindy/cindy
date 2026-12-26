@@ -11,6 +11,11 @@ import {
 import { onLocalThemesChange } from '../themes/local-themes';
 import { prepareThemeSelection, presentTheme } from '../appearance/AppearancePresenter';
 import { AppearanceMotionContext } from '../appearance/AppearanceMotionContext';
+import {
+  mountDesktopUserBubbleAppearance,
+  syncDesktopUserBubblePreferenceFromStorage,
+  USER_BUBBLE_STORAGE_KEY,
+} from '../appearance/userBubblePreference';
 import type { ThemeType } from '../themes/types';
 
 export type Theme = 'system' | 'light' | 'dark';
@@ -147,6 +152,7 @@ export function followLocalThemeChanges(): () => void {
 }
 
 export function followThemeSelectionChanges(onChange?: (choice: ThemeChoice) => void): () => void {
+  const disposeUserBubble = mountDesktopUserBubbleAppearance({ listenStorage: false });
   const onStorage = (e: StorageEvent) => {
     if (e.key === STORAGE_KEY) {
       const next = e.newValue;
@@ -160,10 +166,15 @@ export function followThemeSelectionChanges(onChange?: (choice: ThemeChoice) => 
         onChange?.({ familyId: next });
         applyThemeClass(getStoredTheme());
       }
+    } else if (e.key === USER_BUBBLE_STORAGE_KEY || e.key === null) {
+      syncDesktopUserBubblePreferenceFromStorage();
     }
   };
   window.addEventListener('storage', onStorage);
-  return () => window.removeEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    disposeUserBubble();
+  };
 }
 
 export function getInitialThemeVariant() {
@@ -192,6 +203,10 @@ function mainProcessHasPersistedSession(): boolean {
 function initLoginFirstLaunchLightGate(): boolean {
   if (firstLaunchLightSession !== null) return firstLaunchLightSession;
   try {
+    const attachedMode = window.electronAPI?.theme?.attachedMode;
+    if (attachedMode && localStorage.getItem(STORAGE_KEY) === null) {
+      localStorage.setItem(STORAGE_KEY, attachedMode);
+    }
     const hasShownMarker = localStorage.getItem(LOGIN_FIRST_LAUNCH_KEY) !== null;
     firstLaunchLightSession = decideLoginFirstLaunchLight({
       hasShownMarker,

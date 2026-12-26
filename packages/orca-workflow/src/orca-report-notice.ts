@@ -41,7 +41,7 @@ export function normalizeOrcaReportOutcome(outcome: unknown): OrcaReportOutcome 
   return ORCA_REPORT_OUTCOMES.includes(outcome as OrcaReportOutcome) ? outcome as OrcaReportOutcome : undefined;
 }
 
-function safeReportId(reportId: string): string {
+export function safeOrcaReportId(reportId: string): string {
   return reportId.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 128);
 }
 
@@ -59,7 +59,7 @@ export function formatOrcaReportNotice(params: OrcaReportNoticeParams): string {
 }
 
 export function formatOrcaReportNoticeBody(params: Omit<OrcaReportNoticeParams, 'workerId' | 'workerRole'>): string {
-  const id = safeReportId(params.reportId);
+  const id = safeOrcaReportId(params.reportId);
   const summary = normalizeOrcaReportSummary(params.summary) ?? orcaReportFallbackSummary(params.rawContent);
   const body = [
     `(Long report, ${orcaReportCharCount(params.rawContent)} chars, report_id "${id}". Only this notice is in your context; the user still sees the full text.)`,

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_ORCA_COLLABORATION_SETTINGS, type OrcaCollaborationSettings } from '@cindy/maker-shared/orca-team';
+import { DEFAULT_ORCA_COLLABORATION_SETTINGS, parseRemoteWorkerDefault, type OrcaCollaborationSettings } from '@cindy/maker-shared/orca-team';
 
 export type CollaborationSettings = OrcaCollaborationSettings;
 export const collaborationSettingsDefaults = DEFAULT_ORCA_COLLABORATION_SETTINGS;
@@ -11,7 +11,9 @@ export function normalizeCollaborationSettings(raw: unknown): CollaborationSetti
   const soft = typeof r.workerSoftLimit === 'number' ? r.workerSoftLimit : collaborationSettingsDefaults.workerSoftLimit;
   const hard = typeof r.workerHardLimit === 'number' ? r.workerHardLimit : collaborationSettingsDefaults.workerHardLimit;
   const clampedSoft = clamp(soft, 1, 20);
+  const remoteWorkerModel = parseRemoteWorkerDefault(r.remoteWorkerModel);
   return {
+    ...(remoteWorkerModel ? { remoteWorkerModel } : {}),
     workerSoftLimit: clampedSoft,
     workerHardLimit: clamp(hard, clampedSoft, 20),
     workerIdleReleaseMinutes:

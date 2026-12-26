@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-market:consume-removal-notice",
+  "row": "| `plugin-market:consume-removal-notice` | invoke | contract | — | 1 | `plugin-market/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

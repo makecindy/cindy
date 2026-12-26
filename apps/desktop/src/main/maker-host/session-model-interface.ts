@@ -6,8 +6,19 @@ import type { AgentKind, CatalogModel, ModelInterfaceSnapshot, ModelRegistry } f
 import { getLocalCatalogOverridesSnapshot } from './active-catalog.js';
 
 let storageRoot: () => string | null = () => null;
+const MAX_PIN_CACHE_ENTRIES = 512;
 const cache = new Map<string, Pin>();
 interface Pin { providerId: string; agent: AgentKind; modelId: string; selection: ModelInterfaceSnapshot }
+function rememberPin(key: string, value: Pin, fileBacked: boolean): void {
+  cache.delete(key);
+  cache.set(key, value);
+  if (!fileBacked) return;
+  while (cache.size > MAX_PIN_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 export function configureSessionModelInterfaceStorage(root: () => string | null): void {
   storageRoot = root;
   cache.clear();
@@ -19,7 +30,11 @@ function location(sessionId: string, identity: string) {
   return { key: `${root ?? 'memory'}:${name}:${model}`, file: root ? path.join(root, name, `${model}.json`) : null };
 }
 function readPin(key: string, file: string | null): Pin | undefined {
-  if (cache.has(key)) return cache.get(key);
+  if (cache.has(key)) {
+    const hit = cache.get(key)!;
+    rememberPin(key, hit, Boolean(file));
+    return hit;
+  }
   if (!file || !fs.existsSync(file)) return;
   if (fs.statSync(file).size > 65536) throw new Error('MODEL_INTERFACE_SNAPSHOT_INVALID');
   const value: Pin = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -27,7 +42,7 @@ function readPin(key: string, file: string | null): Pin | undefined {
       !['claude-code', 'codex', 'pi'].includes(value.agent) || !value.selection ||
       typeof value.selection.profileId !== 'string' || typeof value.selection.route?.baseUrl !== 'string' ||
       !Array.isArray(value.selection.compatibility)) throw new Error('MODEL_INTERFACE_SNAPSHOT_INVALID');
-  cache.set(key, value);
+  rememberPin(key, value, true);
   return value;
 }
 export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot, modelId: string, registry?: ModelRegistry): void {
@@ -46,7 +61,7 @@ export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot,
 
 export function sessionModelInterface(
   sessionId: string, providerId: string, agent: AgentKind, model: CatalogModel,
-  registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean },
+  registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean; pinnedOnly?: boolean },
 ): ModelInterfaceSnapshot | undefined {
   const withLocalImageInput = (selection: ModelInterfaceSnapshot): ModelInterfaceSnapshot => {
     const patch = getLocalCatalogOverridesSnapshot().patches[`${encodeURIComponent(providerId)}:${model.id}`];
@@ -70,6 +85,7 @@ export function sessionModelInterface(
     assertModelInterfaceAvailable(previous.selection, model.id, registry);
     return withLocalImageInput(previous.selection);
   }
+  if (options?.pinnedOnly) return;
   if (model.interfaceUnavailable) throw new Error('MODEL_INTERFACE_UNAVAILABLE');
   let selection = model.selectedInterface;
   if (legacyWire && !model.userModelConfig?.interfaceId && !model.userModelConfig?.api && !model.userModelConfig?.piApi && !model.userModelConfig?.route) {
@@ -88,7 +104,7 @@ export function sessionModelInterface(
       fs.renameSync(temporary, file);
     } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
   }
-  cache.set(key, pin);
+  rememberPin(key, pin, Boolean(file));
   return withLocalImageInput(selection);
 }
 

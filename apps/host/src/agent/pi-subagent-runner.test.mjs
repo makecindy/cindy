@@ -16,7 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 function fixtureRunnerEnv(root) {
   const env = { PATH: process.env.PATH ?? '', HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home') };
-  if (process.env.TSX_DISABLE_CACHE !== undefined) env.TSX_DISABLE_CACHE = process.env.TSX_DISABLE_CACHE;
+  for (const key of ['TMPDIR', 'TSX_DISABLE_CACHE']) if (process.env[key] !== undefined) env[key] = process.env[key];
   if (process.platform === 'win32') {
     for (const [key, dir] of [['TEMP', 'temp'], ['TMP', 'temp'], ['APPDATA', 'app-data'], ['LOCALAPPDATA', 'local-app-data']]) {
       env[key] = path.join(root, dir);

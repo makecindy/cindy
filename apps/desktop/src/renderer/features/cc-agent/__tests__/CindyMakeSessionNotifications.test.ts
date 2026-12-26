@@ -9,9 +9,14 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { isOrdinaryViewedSessionSource } from '@/hooks/useSessionRunningStatus';
-import { BOT_GROUP_LANE_SESSION, findSessionNotificationSession, isBackgroundTaskNotificationTarget } from '@/lib/sessionEventNotification';
+import {
+  BOT_GROUP_LANE_SESSION,
+  findSessionNotificationSession,
+  isBackgroundTaskNotificationTarget,
+  sendSessionEventNotification,
+} from '@/lib/sessionEventNotification';
 import { isReviewSessionSource } from '../../../../shared/sessionSource';
 import {
   formatOrcaWorkerNotificationTitle,
@@ -24,15 +29,20 @@ const source = ts.createSourceFile('sidebar.tsx', readFileSync(resolve(
 const expanded = source.statements.find((statement): statement is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'ExpandedView',
 )!;
+const notifications = ts.createSourceFile('notifications.tsx', readFileSync(resolve(
+  process.cwd(), 'src/renderer/features/cc-agent/SessionNotificationProvider.tsx',
+), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const provider = notifications.statements.find((statement): statement is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(statement) && statement.name?.text === 'SessionNotificationProvider',
+)!;
 const declarationNames = new Set([
-  'sessions', 'visibleRemoteSessionsForNotification', 'sessionsRef',
   'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef',
   'unnamedLabelRef', 'fireSessionNotification',
 ]);
 const refNames = new Set([
   'sessionsRef', 'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef', 'unnamedLabelRef',
 ]);
-const statements = expanded.body!.statements.filter(statement => {
+const statements = provider.body!.statements.filter(statement => {
   if (ts.isVariableStatement(statement)) {
     return statement.declarationList.declarations.some(declaration =>
       ts.isIdentifier(declaration.name) && declarationNames.has(declaration.name.text),
@@ -44,7 +54,7 @@ const statements = expanded.body!.statements.filter(statement => {
     && refNames.has(target.expression.text);
 });
 const emitted = ts.transpileModule(
-  statements.map(statement => statement.getText(source)).join('\n') + '\nreturn fireSessionNotification;',
+  statements.map(statement => statement.getText(notifications)).join('\n') + '\nreturn fireSessionNotification;',
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
@@ -132,8 +142,9 @@ type NotificationSession = {
   status?: 'active' | 'archived';
   deviceLinkDeviceId?: string;
   hiddenAt?: string | null;
-  orcaRole?: 'lead' | 'worker';
+  orcaRole?: 'lead' | 'worker' | null;
   orcaLeadSessionId?: string;
+  orcaRemoteLead?: { leadDeviceId: string; leadSessionId: string; releasedAt?: number } | null;
   companion?: { role: 'canonical' | 'history' | 'thread' | 'routine' | 'group' | 'channel' } | null;
 };
 const send = vi.fn();
@@ -143,23 +154,27 @@ const leadOfWorker = vi.fn<(workerSessionId: string) => string | null>(() => nul
 beforeEach(() => { vi.clearAllMocks(); });
 afterEach(cleanup);
 
-function dispatcher(local: NotificationSession[], remote: NotificationSession[] = []) {
+function dispatcher(
+  local: NotificationSession[],
+  remote: NotificationSession[] = [],
+  sendNotification: unknown = send,
+) {
   const bindings = {
     useMemo: (factory: () => unknown) => factory(),
     useRef: (current: unknown) => ({ current }),
     useCallback: (callback: unknown) => callback,
     useStableCallback: (callback: unknown) => callback,
-    sessionsHook: { sessions: local.filter(session => session.status !== 'archived') },
+    sessionsRef: { current: local.filter(session => session.status !== 'archived' && !isCindyMakeSource(session.source)) },
     allSessionsForAttention: local.filter(session => !isCindyMakeSource(session.source)),
     allSessionsForNotification: local,
     remoteSessionsForNotification: remote,
     CINDY_MAKE_ENABLED: false,
     isCindyMakeSource,
     findSessionNotificationSession,
-    isOrcaWorkerSession,
+    isTaskListSession,
     isReviewSessionSource,
     projectDraftSessionTitle,
-    sendSessionEventNotification: send,
+    sendSessionEventNotification: sendNotification,
     isReviewSessionNotificationTarget: reviewTarget,
     isBackgroundTaskNotificationTarget,
     botOwnedSessionNotificationTitle: botTitle,
@@ -441,5 +456,53 @@ describe('Orca Worker notification dispatch', () => {
     leadOfWorker.mockReturnValue('lead');
     dispatcher([], [{ ...worker, deviceLinkDeviceId: 'host' }])('worker', 'error');
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('执行端跨电脑 Worker（orcaRole 为空、orcaRemoteLead 有值）的完成不按普通任务通知', () => {
+    const remoteLeadWorker: NotificationSession = {
+      id: 'remote-worker', title: '执行端 Worker', source: 'desktop',
+      orcaRole: null, orcaRemoteLead: { leadDeviceId: 'lead-device', leadSessionId: 'lead-session' },
+    };
+    const fire = dispatcher([remoteLeadWorker]);
+    fire('remote-worker', 'done');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(['error', 'needs-reply'] as const)('执行端跨电脑 Worker 的 %s 仍单独通知', (kind) => {
+    const remoteLeadWorker: NotificationSession = {
+      id: 'remote-worker', title: '执行端 Worker', source: 'desktop',
+      orcaRole: null, orcaRemoteLead: { leadDeviceId: 'lead-device', leadSessionId: 'lead-session' },
+    };
+    dispatcher([remoteLeadWorker])('remote-worker', kind);
+    expect(send).toHaveBeenCalledExactlyOnceWith('remote-worker', '执行端 Worker', kind);
+  });
+
+  it('执行端跨电脑 Worker 完成不调用主进程 attention 标记或普通通知，异常提醒仍标记 attention', () => {
+    const markAttention = vi.fn(async () => {});
+    const showSessionEvent = vi.fn(async () => {});
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationMarkSessionAttention: markAttention,
+      notificationShowSessionEvent: showSessionEvent,
+    };
+    try {
+      const remoteLeadWorker: NotificationSession = {
+        id: 'remote-worker', title: '执行端 Worker', source: 'desktop',
+        orcaRole: null, orcaRemoteLead: { leadDeviceId: 'lead-device', leadSessionId: 'lead-session' },
+      };
+      const fire = dispatcher([remoteLeadWorker], [], sendSessionEventNotification);
+      fire('remote-worker', 'done');
+      expect(markAttention).not.toHaveBeenCalled();
+      expect(showSessionEvent).not.toHaveBeenCalled();
+
+      fire('remote-worker', 'needs-reply');
+      expect(markAttention).toHaveBeenCalledExactlyOnceWith('remote-worker');
+      expect(showSessionEvent).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 'remote-worker', title: '执行端 Worker', kind: 'needs-reply',
+      }));
+    } finally {
+      vi.restoreAllMocks();
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    }
   });
 });

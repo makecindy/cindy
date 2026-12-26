@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from './filePathPolicy';
 import { createLogger } from './logger';
+import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
 
 const log = createLogger('localFileProtocol');
 
@@ -110,27 +111,30 @@ export function registerLocalFileProtocolHandler(): void {
         if (!eq) return new Response(null, { status: 403 });
       }
 
-      const ext = path.extname(resolved).toLowerCase();
+      let ext = path.extname(resolved).toLowerCase();
       if (!MEDIA_EXT_WHITELIST.has(ext)) {
         return new Response(null, { status: 415 });
       }
 
-      if (!isPathAllowedAgainst(resolved, getSensitiveMediaBlocklist())) {
-        return new Response(null, { status: 403 });
-      }
-
-      let realPath: string;
-      try {
-        realPath = await fs.realpath(resolved);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException)?.code;
+      const blocklist = getSensitiveMediaBlocklist();
+      const target = await resolveRealpathWithPercentFallback(resolved, {
+        isAllowed: (candidate) => isPathAllowedAgainst(candidate, blocklist),
+        validateFallback: (candidate) => MEDIA_EXT_WHITELIST.has(path.extname(candidate).toLowerCase()),
+        realpathFn: fs.realpath,
+      });
+      if (!target.ok) {
+        if (target.reason === 'denied') return new Response(null, { status: 403 });
+        if (target.reason === 'invalid') return new Response(null, { status: 415 });
+        const code = (target.error as NodeJS.ErrnoException)?.code;
         if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
           return new Response(null, { status: 404 });
         }
         if (code === 'EACCES' || code === 'EPERM') return new Response(null, { status: 403 });
-        throw err;
+        throw target.error;
       }
-      if (!isPathAllowedAgainst(realPath, getSensitiveMediaBlocklist())) {
+      const realPath = target.realPath;
+      ext = path.extname(target.absPath).toLowerCase();
+      if (!isPathAllowedAgainst(realPath, blocklist)) {
         return new Response(null, { status: 403 });
       }
 

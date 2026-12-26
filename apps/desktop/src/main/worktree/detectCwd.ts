@@ -10,6 +10,7 @@ import {
 import { getGitAvailableEpoch } from './gitAvailabilityState.js';
 import { currentPathEnv, isPathEnvCwdIndependent } from './existingDirectory.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec.js';
+import { MacGitProbeUncertainError } from './macGitProbe.js';
 import { readOnlyGitExec } from './readOnlyGit.js';
 import { gitPathOutput } from './gitPathOutput.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
@@ -58,6 +59,10 @@ function makeGitUnavailableResp(): DetectCwdResp {
     supportsRecoveryKeyDiscard: true,
     supportsCheckout: true,
   };
+}
+
+function isUncertainGitProbe(err: unknown): boolean {
+  return err instanceof MacGitProbeUncertainError || (err instanceof GitExecError && err.timedOut);
 }
 
 function isGitSpawnEnoent(err: unknown): err is GitExecError {
@@ -292,6 +297,17 @@ async function allDotGitAbsent(dirs: readonly string[]): Promise<boolean> {
   return true;
 }
 
+export async function isRepositorySubdirectory(directory: string, repoRoot: string): Promise<boolean> {
+  if (!path.isAbsolute(directory) || !path.isAbsolute(repoRoot) || directory.split(/[\\/]/).includes('..')) return false;
+  if (!listIntermediateDirsToRepoRoot(directory, repoRoot)?.length) return false;
+  return runBoundedValidation(directory, async () => {
+    const [physicalDir, physicalRoot] = await Promise.all([fs.realpath(directory), fs.realpath(repoRoot)]);
+    const dirs = listIntermediateDirsToRepoRoot(physicalDir, physicalRoot);
+    if (!dirs?.length || dirs.some(dir => path.basename(dir).toLowerCase() === '.git')) return false;
+    return (await fs.lstat(physicalDir, { bigint: true })).isDirectory() && allDotGitAbsent(dirs);
+  }, performance.now() + DETECT_CWD_VALIDATION_TIMEOUT_MS, false);
+}
+
 function headContentMatchesResp(headContent: string, resp: DetectCwdResp): boolean {
   const line = headContent.split(/\r?\n/, 1)[0]?.trim() ?? '';
   const refMatch = line.match(/^ref:\s*refs\/heads\/(.+)$/);
@@ -523,8 +539,8 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
     }
     const budget = { ...opts, timeoutMs, deadlineAtMs: deadline };
     return repairSafeDirectory
-      ? gitExec(args, dir, { ...budget, extraEnv: { LC_ALL: 'C' }, spawnEnoentDiagnosticLevel })
-      : readOnlyGitExec(args, dir, budget, { spawnEnoentDiagnosticLevel });
+      ? gitExec(args, dir, { ...budget, extraEnv: { LC_ALL: 'C' }, spawnEnoentDiagnosticLevel, avoidMacGitInstallPrompt: true })
+      : readOnlyGitExec(args, dir, budget, { spawnEnoentDiagnosticLevel, avoidMacGitInstallPrompt: true });
   };
   let physicalCwd = await realpathWorkingDirectory(cwd).catch((err) => {
     if (err?.code === 'WORKDIR_PROBE_TIMEOUT' || err?.code === 'WORKDIR_PROBE_UNAVAILABLE') throw err;
@@ -588,13 +604,13 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
         return resp;
       }
     } catch (err) {
-      if (err instanceof GitExecError && err.timedOut) throw err;
+      if (isUncertainGitProbe(err)) throw err;
       if (isGitSpawnEnoent(err)) {
         currentOperationBudget()?.check();
         const cwdStatus = await confirmExistingDirectory(cwd);
         currentOperationBudget()?.check();
         if (cwdStatus === 'directory') {
-          recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
+          if (!err.developerToolsUnavailable) recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
           return makeGitUnavailableResp();
         }
         if (cwdStatus === 'missing-or-not-directory') {
@@ -644,7 +660,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
               };
             }
           } catch (unbornErr) {
-            if (unbornErr instanceof GitExecError && unbornErr.timedOut) throw unbornErr;
+            if (isUncertainGitProbe(unbornErr)) throw unbornErr;
           }
         }
       }
@@ -655,9 +671,9 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       await probeGit(['--version']);
       recordGitAvailable();
     } catch (err) {
-      if (err instanceof GitExecError && err.timedOut) throw err;
+      if (isUncertainGitProbe(err)) throw err;
       if (isGitSpawnEnoent(err)) {
-        recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
+        if (!err.developerToolsUnavailable) recordGitUnavailable(probeGeneration, pathSnapshot, gitAvailableEpochAtStart);
         return makeGitUnavailableResp();
       }
       out.gitInstalled = false;
@@ -675,7 +691,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       out.repoRoot = path.resolve(toplevel);
     }
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
     out.isGitRepo = false;
   }
 
@@ -686,7 +702,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
     const branch = stdout.trim();
     if (branch && branch !== 'HEAD') out.currentBranch = branch;
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
   }
 
   try {
@@ -695,7 +711,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       probeGit(['rev-parse', '--git-common-dir'], cwd),
     ]);
     for (const result of results) {
-      if (result.status === 'rejected' && result.reason instanceof GitExecError && result.reason.timedOut) {
+      if (result.status === 'rejected' && isUncertainGitProbe(result.reason)) {
         throw result.reason;
       }
     }
@@ -710,7 +726,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       out.isInsideWorktree = true;
     }
   } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
+    if (isUncertainGitProbe(err)) throw err;
     const normalizedRepoRoot = out.repoRoot?.replace(/\\/g, '/');
     if (normalizedRepoRoot && getManagedWorktreeBasePath(normalizedRepoRoot) != null) {
       out.isInsideWorktree = true;

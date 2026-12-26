@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-events';
+import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import type { DeviceLinkIpcDeps } from '../ipc';
 import { createDeviceLinkIpcDiagnostics } from '../ipcDiagnostics';
 import { createDeviceUnresponsiveError } from '../responsivenessTracker';
@@ -232,6 +234,83 @@ describe('device-link IPC diagnostics', () => {
     expect(failure.peer).toMatch(/^[0-9a-f]{16}$/);
     expect(JSON.stringify(failure)).not.toContain('private-peer-id');
     diagnostics.flush();
+  });
+
+  it('separates remote resource failures by static collection without leaking request content', async () => {
+    const onFailure = vi.fn();
+    const emit = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+      ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] SERVICE_ERROR' },
+    });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 5);
+    const list = 'maker:remote-resources:list';
+    for (const collectionId of ['bot-groups', 'teammates', 'bot-groups', 'private@example.com']) {
+      await observed.invoke('private-peer', list, [{ collectionId, query: 'private query' }]);
+    }
+    await observed.invoke('private-peer', 'maker:remote-resources:get', [{ ref: { collectionId: 'plugins', id: 'private-id' } }]);
+    await observed.invoke('private-peer', CHANNEL, [{ collectionId: 'bot-groups' }]);
+
+    expect(onFailure.mock.calls.map(([failure]) => [failure.channel, failure.kind])).toEqual([
+      [list, 'bot-groups'],
+      [list, 'teammates'],
+      [list, 'other'],
+      ['maker:remote-resources:get', 'plugins'],
+      [CHANNEL, undefined],
+    ]);
+    expect(onFailure.mock.calls[0]?.[0]).toMatchObject({ code: 'IPC_ERROR', rawError: '[INVALID_PARAMS] SERVICE_ERROR' });
+    diagnostics.flush();
+    expect(emit).toHaveBeenCalledWith('transport summary', expect.objectContaining({ channel: list, kind: 'bot-groups', completed: 2 }));
+    expect(JSON.stringify([emit.mock.calls, onFailure.mock.calls])).not.toMatch(/private/);
+  });
+
+  it('keeps successful collection reads from crowding out the next failure report', async () => {
+    const onFailure = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({ ok: true, result: [] });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const collections = ['teammates', 'bot-groups', 'plugins', 'plugin-results', 'mail', 'cindy-make',
+      'companion-import', 'pi-kernel', 'maker-memory', 'skills'];
+    for (let windowId = 1; windowId <= 7; windowId++) {
+      for (const collectionId of collections) {
+        await diagnostics.forWindow(deps, windowId).invoke('peer', 'maker:remote-resources:list', [{ collectionId }]);
+      }
+    }
+    invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: 'CINDY_UPSTREAM_DISCONNECTED' } });
+    await diagnostics.forWindow(deps, 1).invoke('peer', 'maker:remote-resources:list', [{ collectionId: 'bot-groups' }]);
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'bot-groups', code: 'IPC_ERROR' }));
+    diagnostics.flush();
+  });
+
+  it('uploads one structured event per failing collection through the default sink', async () => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    try {
+      const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn());
+      const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+        ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] SERVICE_ERROR private detail' },
+      });
+      const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+      const observed = diagnostics.forWindow(deps, 1);
+      for (const collectionId of ['bot-groups', 'teammates', 'bot-groups']) {
+        await observed.invoke('private-peer', 'maker:remote-resources:list', [{ collectionId }]);
+      }
+      diagnostics.flush();
+      expect(reporter.peekQueue().map(({ event }) => event.meta)).toEqual([
+        expect.objectContaining({ channel: 'maker:remote-resources:list', kind: 'bot-groups', reason: 'INVALID_PARAMS', code: 'SERVICE_ERROR' }),
+        expect.objectContaining({ channel: 'maker:remote-resources:list', kind: 'teammates', reason: 'INVALID_PARAMS', code: 'SERVICE_ERROR' }),
+      ]);
+      expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/private/);
+    } finally {
+      setStructuredDiagnosticRecorder(null);
+    }
   });
 
   it('keeps transport results intact when the structured sink throws', async () => {

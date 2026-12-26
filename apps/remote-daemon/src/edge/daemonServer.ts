@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
-  DeviceLinkError, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
+  DeviceLinkError, isScopedPeer, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, REMOTE_INVOKE_ALLOWLIST,
   resolveRemoteInvokeTimeoutMs, type DesktopVideoIceConfig, type DeviceLinkErrorCode, type LinkClosePayload,
   type PresenceSnapshot,
   type PushOwnerStamp,
@@ -29,7 +29,7 @@ import {
   type StageUpgradeRequest,
   type UpstreamToDaemonMessage,
 } from '../protocol.js';
-import type { RemoteDaemonEdgeManager } from './edgeManager.js';
+import type { RemoteDaemonEdgeManager, RevokeReceipt } from './edgeManager.js';
 import type { RemoteCredentialProvider } from '../credentials/credentialProvider.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 import {
@@ -56,6 +56,7 @@ export interface RemoteDaemonServerOptions {
   mediaBinaryPath?: string;
   mediaClient?: NativeMediaClient;
   disconnectGraceMs?: number;
+  upstreamUpgradeGraceMs?: number;
   upgradePollIntervalMs?: number;
   onRequestRestart?: (targetVersion: string, activeDir: string) => Promise<void> | void;
   onPushToRemote?: (targetDeviceId: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp) => void;
@@ -64,12 +65,16 @@ export interface RemoteDaemonServerOptions {
 }
 
 interface AttachedUpstream {
+  revokeScope: string;
+  revision: number;
+  revoked?: Promise<RevokeReceipt>;
   ws: WebSocket;
   kind: 'desktop' | 'host';
   appVersion: string;
   pid: number;
   protocolVersion: number;
   desktopVideoIce: boolean;
+  desktopSession?: string;
   capabilities: string[];
 }
 
@@ -93,6 +98,7 @@ interface PendingUpstreamInvoke {
 }
 
 const DEFAULT_UPSTREAM_INVOKE_TIMEOUT_MS = 30_000;
+export const UPSTREAM_UPGRADE_GRACE_MS = 3 * 60_000;
 
 class HttpBodyError extends Error {
   readonly status: number;
@@ -159,6 +165,7 @@ export class RemoteDaemonServer {
 
   private readonly host: string;
   private readonly requestedPort: number;
+  private readonly upstreamUpgradeGraceMs: number;
   private readonly now: () => number;
   private readonly onPushToRemote?: (
     targetDeviceId: string,
@@ -177,7 +184,10 @@ export class RemoteDaemonServer {
   private endpoint: DaemonEndpointRecord | null = null;
   private upstream: AttachedUpstream | null = null;
   private upstreamUpgrading = false;
+  private upstreamUpgradingSince: number | null = null;
+  private upstreamUpgradeTimer: ReturnType<typeof setTimeout> | null = null;
   private upstreamDetachedAt: number | null = null;
+  private closed = false;
   private deviceLinkConnected = false;
   private deviceLinkTransport: DeviceLinkTransportMode = 'disconnected';
   private edgeAuthMode: RemoteDaemonEdgeConfig['mode'] | null = null;
@@ -202,6 +212,7 @@ export class RemoteDaemonServer {
     this.instanceId = crypto.randomUUID();
     this.host = options.host ?? '127.0.0.1';
     this.requestedPort = options.port ?? 0;
+    this.upstreamUpgradeGraceMs = options.upstreamUpgradeGraceMs ?? UPSTREAM_UPGRADE_GRACE_MS;
     this.now = options.now ?? (() => Date.now());
     this.startedAt = this.now();
     this.onPushToRemote = options.onPushToRemote;
@@ -218,6 +229,7 @@ export class RemoteDaemonServer {
 
     this.remoteDesktop = new RemoteDesktopService({
       adapter: options.adapter,
+      directFiles: peer => this.edgeManager?.edge?.hasDirectDesktopFilePath(peer) === true,
       loadDesktopVideoIce: (peerDeviceId) => this.loadDesktopVideoIce(peerDeviceId),
       credentialProvider: options.credentialProvider,
       getSettings: () => this.settings ?? DENY_REMOTE_SETTINGS,
@@ -279,7 +291,52 @@ export class RemoteDaemonServer {
     this.sendToUpstream({ type: 'edge-state-changed', edge: this.getEdgeState() });
   }
 
+  private clearUpstreamUpgradeTimer(): void {
+    if (this.upstreamUpgradeTimer !== null) {
+      clearTimeout(this.upstreamUpgradeTimer);
+      this.upstreamUpgradeTimer = null;
+    }
+  }
+
+  private clearUpstreamUpgrading(options?: { reconcileIfDetached?: boolean; emitState?: boolean }): void {
+    const wasUpgrading = this.upstreamUpgrading;
+    this.upstreamUpgrading = false;
+    this.upstreamUpgradingSince = null;
+    this.clearUpstreamUpgradeTimer();
+    if (!wasUpgrading) return;
+    if (options?.reconcileIfDetached && !this.upstream) {
+      this.edgeManager?.reconcileUpstreamCapabilities([]);
+    }
+    if (options?.emitState) {
+      this.emitEdgeState();
+    }
+  }
+
+  private expireUpstreamUpgradingIfElapsed(): boolean {
+    if (!this.upstreamUpgrading) return false;
+    const anchor = this.upstreamDetachedAt ?? this.upstreamUpgradingSince;
+    if (anchor === null || this.now() - anchor < this.upstreamUpgradeGraceMs) return false;
+    this.clearUpstreamUpgrading({ reconcileIfDetached: true, emitState: true });
+    return true;
+  }
+
+  private armUpstreamUpgradeTimer(minDelayMs = 0): void {
+    this.clearUpstreamUpgradeTimer();
+    if (this.closed || !this.upstreamUpgrading) return;
+    const anchor = this.upstreamDetachedAt ?? this.upstreamUpgradingSince ?? this.now();
+    const remaining = Math.max(minDelayMs, this.upstreamUpgradeGraceMs - Math.max(0, this.now() - anchor));
+    this.upstreamUpgradeTimer = setTimeout(() => {
+      this.upstreamUpgradeTimer = null;
+      if (this.closed) return;
+      if (!this.expireUpstreamUpgradingIfElapsed() && this.upstreamUpgrading) {
+        this.armUpstreamUpgradeTimer(50);
+      }
+    }, remaining);
+    this.upstreamUpgradeTimer.unref?.();
+  }
+
   getUpstreamCapabilities(): string[] {
+    this.expireUpstreamUpgradingIfElapsed();
     if (!this.upstream || this.upstreamUpgrading || this.upstream.ws.readyState !== this.upstream.ws.OPEN) {
       return [];
     }
@@ -314,8 +371,13 @@ export class RemoteDaemonServer {
     channel: string,
     payload: unknown,
     ownerStamp?: PushOwnerStamp,
+    id?: string,
   ): void {
-    this.sendToUpstream({ type: 'remote-push', srcDeviceId, channel, payload, ...(ownerStamp ? { ownerStamp } : {}) });
+    this.sendToUpstream({
+      type: 'remote-push', srcDeviceId, channel, payload,
+      ...(ownerStamp ? { ownerStamp } : {}),
+      ...(typeof id === 'string' && id ? { id } : {}),
+    });
   }
 
   emitRemoteLinkClose(srcDeviceId: string, reason?: LinkClosePayload['reason']): void {
@@ -392,6 +454,7 @@ export class RemoteDaemonServer {
   }
 
   getStatus(): DaemonStatusSnapshot {
+    this.expireUpstreamUpgradingIfElapsed();
     return {
       protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
       supportedProtocolVersions: REMOTE_DAEMON_SUPPORTED_PROTOCOL_VERSIONS,
@@ -422,6 +485,7 @@ export class RemoteDaemonServer {
     args: unknown[],
   ): Promise<unknown> {
     if (channel === REMOTE_DESKTOP_CHANNEL) {
+      if (!srcDeviceId || isScopedPeer(srcDeviceId)) throw new Error('DESKTOP_UNAVAILABLE');
       const request = args[0] as { op?: unknown; kind?: unknown } | null | undefined;
       const startsCriticalOperation = request?.op === 'start' ||
         (request?.op === 'credential' && request.kind !== 'status');
@@ -448,13 +512,16 @@ export class RemoteDaemonServer {
   }
 
   private async loadDesktopVideoIce(peerDeviceId: string): Promise<DesktopVideoIceConfig> {
-    if (!this.upstream?.desktopVideoIce || this.upstreamUpgrading) return { kind: 'stun' };
+    this.expireUpstreamUpgradingIfElapsed();
+    const independent = () => this.edgeManager?.loadDesktopVideoIce(peerDeviceId) ?? { kind: 'stun' as const };
+    if (!this.upstream?.desktopVideoIce || this.upstreamUpgrading) return independent();
     const config = await this.invokeUpstream(peerDeviceId, REMOTE_DAEMON_LOAD_VIDEO_ICE, [],
       REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS).catch(() => null);
-    return (config as DesktopVideoIceConfig | null) ?? { kind: 'stun' };
+    return (config as DesktopVideoIceConfig | null) ?? independent();
   }
 
   private invokeUpstream(srcDeviceId: string, channel: string, args: unknown[], timeoutMs: number): Promise<unknown> {
+    this.expireUpstreamUpgradingIfElapsed();
     const upstream = this.upstream;
     if (!upstream || upstream.ws.readyState !== upstream.ws.OPEN) {
       throw new Error(
@@ -682,6 +749,48 @@ export class RemoteDaemonServer {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/remote-desktop/permissions') {
+        const access = await this.remoteDesktop.permissions();
+        sendJson(200, process.platform === 'darwin' && process.env.CINDY_REMOTE_DAEMON_MAC_SUPERVISOR === '1'
+          ? { ...access, macSupervisor: true } : access);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/prepare-mac-standby') {
+        const { session, supervisorPid } = await readJsonBody(req);
+        if (process.platform !== 'darwin' || this.upstream?.kind !== 'desktop' || !this.upstream.desktopSession ||
+            this.upstream.appVersion !== this.version || session !== this.upstream.desktopSession || supervisorPid !== process.ppid) {
+          sendJson(403, { error: 'DESKTOP_UNAVAILABLE' });
+          return;
+        }
+        const settings = this.getSettings();
+        this.expireUpstreamUpgradingIfElapsed();
+        const ready = !this.upstreamUpgrading && settings.remoteDesktopEnabled && settings.remoteControlEnabled &&
+          this.upgradeController.reserveIdleRestart();
+        sendJson(200, { ready });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/remote-desktop/video-stats') {
+        const lease = this.remoteDesktop.getActiveSummary()?.lease;
+        const sample = lease ? await this.remoteDesktop.media.videoStats(lease) : null;
+        sendJson(200, lease && this.remoteDesktop.getActiveSummary()?.lease === lease ? sample : null);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/remote-desktop/request') {
+        const { session, peer, request } = await readJsonBody(req);
+        const upstream = this.upstream;
+        if (!upstream?.desktopSession || session !== upstream.desktopSession || typeof peer !== 'string' || !peer) {
+          sendJson(403, { error: 'DESKTOP_UNAVAILABLE' });
+          return;
+        }
+        const result = await this.routeInboundInvoke(peer, REMOTE_DESKTOP_CHANNEL, [request]);
+        if (upstream !== this.upstream) sendJson(409, { error: 'DESKTOP_UNAVAILABLE' });
+        else sendJson(200, { result });
+        return;
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/remote-desktop/stop') {
         this.remoteDesktop.stop(undefined, undefined, 'user-stop');
         sendJson(200, { ok: true, active: this.remoteDesktop.getActiveSummary() });
@@ -704,6 +813,13 @@ export class RemoteDaemonServer {
           return;
         }
         const body = (await readJsonBody(req)) as unknown as RemoteDaemonEdgeConfig;
+        const upstream = this.upstream;
+        const revision = Number(req.headers['x-cindy-edge-revision']);
+        if (!upstream || req.headers['x-cindy-revoke-scope'] !== upstream.revokeScope ||
+            !this.advanceRevision(upstream, revision)) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
         try {
           await this.edgeManager.applyConfig(body);
           sendJson(200, { ok: true, edge: this.getEdgeState() });
@@ -713,12 +829,33 @@ export class RemoteDaemonServer {
         return;
       }
 
-      if (req.method === 'POST' && url.pathname === '/api/edge/revoke') {
+      if (req.method === 'POST' && (url.pathname === '/api/edge/revoke' || url.pathname === '/api/edge/reconcile')) {
         if (!this.edgeManager) {
           sendJson(503, { error: 'EDGE_MANAGER_UNAVAILABLE' });
           return;
         }
-        const body = (await readJsonBody(req)) as { reason?: unknown };
+        const body = (await readJsonBody(req)) as { reason?: unknown; scope?: string; revision?: number; requestId?: unknown };
+        const upstream = this.upstream;
+        const { scope, revision } = body;
+        if (!upstream || upstream.revokeScope !== scope || upstream.ws.readyState !== upstream.ws.OPEN ||
+            typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < upstream.revision) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
+        if (url.pathname === '/api/edge/reconcile') {
+          const id = body.requestId;
+          if (revision !== upstream.revision || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) {
+            sendJson(409, { error: 'STALE_CONNECTION' });
+            return;
+          }
+          const receipt = await this.edgeManager.reconcileRequest(id);
+          if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
+            sendJson(409, { error: 'STALE_CONNECTION' });
+            return;
+          }
+          sendJson(200, { scope, revision, requestId: id, receipt });
+          return;
+        }
         const reason =
           body.reason === 'logout' ||
           body.reason === 'account-switch' ||
@@ -727,8 +864,15 @@ export class RemoteDaemonServer {
           body.reason === 'user'
             ? (body.reason as RemoteDaemonEdgeRevokeReason)
             : 'user';
-        await this.edgeManager.revoke(reason);
-        sendJson(200, { ok: true, edge: this.getEdgeState() });
+        if (revision > upstream.revision) this.advanceRevision(upstream, revision);
+        const flight = upstream.revoked ??= this.edgeManager.revoke(reason, scope, revision);
+        const receipt = await flight;
+        if (this.upstream !== upstream || upstream.revision !== revision || upstream.ws.readyState !== upstream.ws.OPEN) {
+          sendJson(409, { error: 'STALE_CONNECTION' });
+          return;
+        }
+        if (receipt.status !== 'confirmed' && upstream.revoked === flight) upstream.revoked = undefined;
+        sendJson(200, { ok: receipt.status === 'confirmed', edge: this.getEdgeState(), scope, revision, receipt });
         return;
       }
 
@@ -758,6 +902,13 @@ export class RemoteDaemonServer {
     }
   }
 
+  private advanceRevision(upstream: AttachedUpstream, revision: number): boolean {
+    if (upstream.ws.readyState !== upstream.ws.OPEN || !Number.isSafeInteger(revision) || revision <= upstream.revision) return false;
+    upstream.revision = revision;
+    upstream.revoked = undefined;
+    return true;
+  }
+
   private handleUpstreamSocket(ws: WebSocket): void {
     let attached = false;
 
@@ -779,17 +930,26 @@ export class RemoteDaemonServer {
       const msg = parsed as UpstreamToDaemonMessage;
 
       if (msg.type === 'hello') {
+        if (attached) return;
         if (!isSupportedBridgeProtocol(msg.protocolVersion)) {
           ws.close(4002, 'unsupported-protocol-version');
           return;
         }
+        const hadLiveUpstream = this.upstream !== null && this.upstream.ws !== ws;
+        const resetNonDesktopInboundLinks =
+          this.upstreamUpgrading || (!hadLiveUpstream && this.upstreamDetachedAt !== null);
         if (this.upstream && this.upstream.ws !== ws) {
           this.rejectPendingUpstreamInvokes('CINDY_UPSTREAM_SUPERSEDED');
           this.upstream.ws.close(4001, REMOTE_DAEMON_UPSTREAM_SUPERSEDED);
         }
         const capabilities = sanitizeUpstreamCapabilities(msg.capabilities);
+        const desktopSession = msg.kind === 'desktop' && msg.desktopStandby === true ? crypto.randomUUID() : undefined;
+        this.edgeManager?.setStandby(Boolean(desktopSession));
         this.upstream = {
+          desktopSession,
           ws,
+          revokeScope: crypto.randomUUID(),
+          revision: 0,
           kind: msg.kind,
           appVersion: msg.appVersion,
           pid: msg.pid,
@@ -797,13 +957,19 @@ export class RemoteDaemonServer {
           desktopVideoIce: msg.desktopVideoIce === true,
           capabilities,
         };
-        this.upstreamUpgrading = false;
+        this.clearUpstreamUpgrading();
         this.upstreamDetachedAt = null;
         attached = true;
-        this.edgeManager?.reconcileUpstreamCapabilities(capabilities);
+        this.edgeManager?.reconcileUpstreamCapabilities(
+          capabilities,
+          resetNonDesktopInboundLinks ? { resetNonDesktopInboundLinks: true } : undefined,
+        );
         const edge = this.edgeManager?.edge;
         this.sendToUpstream({
           type: 'welcome',
+          desktopSession,
+          revokeScope: this.upstream.revokeScope,
+          durableRevocation: true,
           protocolVersion: REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
           daemonVersion: this.version,
           instanceId: this.instanceId,
@@ -837,6 +1003,8 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'edge-config-sync') {
+        const revision = 'revision' in msg ? Number(msg.revision) : this.upstream.revision + 1;
+        if (!this.advanceRevision(this.upstream, revision)) return;
         if (this.edgeManager) {
           void this.edgeManager.applyConfig(msg.config).catch((err) => {
             this.setEdgeIssue(err instanceof Error ? err.message : 'INVALID_EDGE_CONFIG');
@@ -860,7 +1028,10 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'prepare-app-upgrade') {
+        if (this.closed) return;
         this.upstreamUpgrading = true;
+        this.upstreamUpgradingSince = this.now();
+        this.armUpstreamUpgradeTimer();
         return;
       }
 
@@ -1024,8 +1195,14 @@ export class RemoteDaemonServer {
     ws.on('close', () => {
       this.rejectPendingOutboundPreSendChecks('Upstream disconnected during outbound pre-send verification', ws);
       if (this.upstream?.ws === ws) {
+        const resume = this.upstream.desktopSession;
+        this.expireUpstreamUpgradingIfElapsed();
         this.upstream = null;
+        if (resume) this.edgeManager?.setStandby(false);
         this.upstreamDetachedAt = this.now();
+        if (this.upstreamUpgrading) {
+          this.armUpstreamUpgradeTimer();
+        }
         const reason = this.upstreamUpgrading
           ? 'CINDY_APP_UPGRADING'
           : 'CINDY_UPSTREAM_DISCONNECTED';
@@ -1108,14 +1285,17 @@ export class RemoteDaemonServer {
     }
   }
 
-  private sendToUpstream(message: DaemonToUpstreamMessage): void {
+  private sendToUpstream(message: DaemonToUpstreamMessage & { revokeScope?: string }): void {
     if (!this.upstream || this.upstream.ws.readyState !== this.upstream.ws.OPEN) return;
     this.upstream.ws.send(JSON.stringify(message));
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    this.clearUpstreamUpgrading();
     this.edgeManager?.dispose();
     this.upgradeController.dispose();
+    await this.remoteDesktop.stopAndRestore().catch(() => {});
     this.remoteDesktop.dispose();
     this.rejectPendingUpstreamInvokes('REMOTE_DAEMON_STOPPED');
     this.rejectPendingOutboundPreSendChecks('REMOTE_DAEMON_STOPPED');

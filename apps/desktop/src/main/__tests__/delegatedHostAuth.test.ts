@@ -3,6 +3,7 @@ import { projectHostAuthState } from '../../../../host/src/auth-state.js';
 import {
   bindDelegatedMigrationAttachmentAuth,
   delegatedHostAuth,
+  isRepeatedSignedOutAttachment,
   readDelegatedMigrationScope,
   refreshDelegatedMigrationAuth,
   shouldResetMigrationAttachment,
@@ -33,6 +34,16 @@ function createHostState(overrides: Partial<NonNullable<typeof delegatedHostAuth
 
 afterEach(() => {
   delegatedHostAuth.state = null;
+});
+
+it('suppresses only identical signed-out retries on the same Host instance', () => {
+  delegatedHostAuth.state = createHostState();
+  expect(isRepeatedSignedOutAttachment(createHostState(), 'a', 'a')).toBe(true);
+  expect(isRepeatedSignedOutAttachment(createHostState(), 'a', 'b')).toBe(false);
+  expect(isRepeatedSignedOutAttachment(createHostState({ ownerGeneration: 8 }), 'a', 'a')).toBe(false);
+  expect(isRepeatedSignedOutAttachment(createHostState({ credentialStoreUnavailable: true }), 'a', 'a')).toBe(false);
+  delegatedHostAuth.state = createHostState({ ownerBoundaryPending: true });
+  expect(isRepeatedSignedOutAttachment({ ...delegatedHostAuth.state }, 'a', 'a')).toBe(false);
 });
 
 it('keeps a pinned migration attachment through event loss and resets for detached or switched hosts', () => {

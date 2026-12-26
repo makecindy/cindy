@@ -116,6 +116,7 @@ export interface FeishuReplyFileScope {
 export interface FeishuBotMcpHostDeps {
   readReplyFileScope?(session: FeishuBotHostSession): FeishuReplyFileScope | null;
   interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
+  hasScheduledCardDelivery?(session: FeishuBotHostSession): boolean;
   readLaneScope?(session: FeishuBotHostSession): FeishuBotLaneScope | null;
   sendFile(
     chatId: string,
@@ -308,6 +309,7 @@ export interface SchedulerHookScriptService {
     scheduleName?: string;
     workingDir?: string;
     currentCommand?: string;
+    keepCurrentLocation?: boolean;
     providerId?: string;
     agentKind?: AgentKind;
     model?: string;
@@ -568,6 +570,7 @@ export interface BrowserMcpDeps {
   backendCapabilities?(): BrowserBackendCapabilities;
   supportsResourceDownloads?(): boolean;
   supportsSemanticQueries?(): boolean;
+  pluginMarketSearchAvailable?(context?: LiziMcpSessionContext): boolean;
   recipeSecrets?: { read(key: string): string | null; write(key: string, value: string): boolean };
   recipeFiles?: (sessionId?: string) => Promise<{ read(file: string): Buffer; open(file: string): number }>;
   pageReadsRestricted?(target: { profile?: string; targetId?: string }): Promise<boolean>;
@@ -653,6 +656,7 @@ export interface ComputerMcpCallContext {
   hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   assertCurrent?: () => void;
   observationPurpose?: 'recovery';
+  onManagedScreenshot?: (png: string) => void;
   signal?: AbortSignal;
   agentKind?: string;
 }
@@ -812,6 +816,7 @@ export interface LiziMcpSessionContext {
   sessionInstanceId?: string;
   mcpCallerKind?: LiziMcpCallerKind;
   mcpCallerAttested?: boolean;
+  systemGhostRosterPrompt?: string;
 }
 
 export interface CodexHttpMcpConfig {

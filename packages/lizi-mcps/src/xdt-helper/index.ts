@@ -1,4 +1,12 @@
 export { registerGetCapabilitiesTool } from './get_capabilities.js';
+export {
+  registerAiVirtualDisplayTools,
+  GET_AI_VIRTUAL_DISPLAY_TOOL,
+  START_AI_VIRTUAL_DISPLAY_TOOL,
+  STOP_AI_VIRTUAL_DISPLAY_TOOL,
+  MOVE_WINDOW_TO_AI_VIRTUAL_DISPLAY_TOOL,
+  type AiVirtualDisplayToolCallbacks,
+} from './ai_virtual_display.js';
 export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
 export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
 export { registerGrokLoginTools, type GrokLoginCallbacks, type GrokLoginState } from './grok_login.js';
@@ -36,6 +44,25 @@ export {
   type SessionSteerFallbackReason,
 } from './send_to_session.js';
 export {
+  createSendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicator,
+  type SendToSessionCreateDeduplicatorOptions,
+} from './sendToSessionCreateIdempotency.js';
+export {
+  computeSendToSessionMaxConcurrentRunning,
+  createSendToSessionCreateBreaker,
+  DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS,
+  formatSendToSessionCreateBreakerMessage,
+  type DynamicConcurrencyEstimateInput,
+  type SendToSessionCreateBreaker,
+  type SendToSessionCreateBreakerLimits,
+  type SendToSessionCreateBreakerOptions,
+  type SendToSessionCreateBreakerReason,
+  type SendToSessionCreateBreakerRejection,
+  type SendToSessionCreateBreakerRunInput,
+  type SendToSessionCreateBreakerTrippedEvent,
+} from './sendToSessionCreateBreaker.js';
+export {
   registerArchiveSessionsTool,
   registerUnarchiveSessionsTool,
   registerPinSessionsTools,
@@ -46,6 +73,7 @@ export {
   type SessionSnoozeChangeItem,
   type SetSessionsSnoozeResult,
   type SessionStatus,
+  type SessionArchiveSkippedItem,
   type SessionStatusChangeItem,
   type SetSessionsStatusResult,
   type RemoteSessionsStatusResult,
@@ -250,6 +278,25 @@ export {
   type CreateTeammateCallbacks,
 } from './create_teammate.js';
 export {
+  registerTeammateManagementTools,
+  isTeammateManagementWriteAction,
+  TEAMMATE_MANAGEMENT_TOOL_NAMES,
+  teammateControlOperationSchema,
+  teammateProfileOperationSchema,
+  teammateCapabilityOperationSchema,
+  teammateMemoryOperationSchema,
+  teammateVoiceOperationSchema,
+  teammateChannelOperationSchema,
+  type TeammateManagementCallbacks,
+  type TeammateManagementCaller,
+  type TeammateControlOperation,
+  type TeammateProfileOperation,
+  type TeammateCapabilityOperation,
+  type TeammateMemoryOperation,
+  type TeammateVoiceOperation,
+  type TeammateChannelOperation,
+} from './teammate_management.js';
+export {
   registerTeammateHomeTools,
   type TeammateHomeCallbacks,
   type TeammateHomeComputerWire,
@@ -290,6 +337,7 @@ export type {
   ListWorkdirsArgs,
   ListSessionsArgs,
   GetMessagesArgs,
+  CompanionCloudHistoryFailure,
   SearchChatHistoryArgs,
   SearchChatHistoryHit,
   SearchChatHistoryContextMessage,

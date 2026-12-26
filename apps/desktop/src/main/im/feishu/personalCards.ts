@@ -1,4 +1,4 @@
-import { submitScheduledCard } from './scheduledCardTurn.js';
+import { activeScheduledCardDelivery, submitScheduledCard } from './scheduledCardTurn.js';
 import { personalScheduleChannel } from './scheduledPersonal.js';
 import { personalFeishuCardGeneration } from '../shared/personalChannelStore.js';
 import { decodeFeishuLaneUserId, type FeishuIM } from '@cindy/im';
@@ -87,7 +87,7 @@ export function scheduledPersonalChannel(sessionId: string) {
     generation ??= bindingId(im, binding.id, true);
     if (!generation) throw new Error('CARD_CONNECTION_UNAVAILABLE');
     return personalScheduleChannel(im, { channel: 'personal', scopeId, respondent, ownerOpenId: respondent,
-      bindingId: generation, conversation, companion, group: conversation !== respondent }, assertCurrent);
+      bindingId: generation, conversation, companion, group: conversation !== respondent }, assertCurrent, sessionId);
   };
 }
 export async function sendPersonalCardReply(row: CardRecord, text: string, clientId: string) {
@@ -105,6 +105,12 @@ export async function sendPersonalCardReply(row: CardRecord, text: string, clien
         uuid: createHash('sha256').update(clientId + '/' + part++).digest('hex').slice(0, 32) } });
   }
 }
+export function hasScheduledCardDelivery(session: FeishuBotHostSession): boolean {
+  if (!session.sessionId || !session.sessionInstanceId) return false;
+  const instance = readImRuntimePorts().maker().getSession(session.sessionId);
+  return !!instance && instance.instanceId === session.sessionInstanceId && !!activeScheduledCardDelivery(instance);
+}
+
 export async function runFeishuCard(input: CardInput, session: FeishuBotHostSession) {
   if (!session.sessionId || !session.sessionInstanceId) throw new Error('CARD_SESSION_UNAVAILABLE');
   const instance = readImRuntimePorts().maker().getSession(session.sessionId);
@@ -123,7 +129,10 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
   };
   live();
   if (!scope) {
-    if (input.op === 'create') throw new Error('CARD_SCOPE_UNAVAILABLE');
+    if (input.op === 'create') {
+      const cause = instance?.getCurrentTurnOrigin?.()?.kind === 'scheduler' ? 'NO_SCHEDULED_FEISHU_TARGET' : undefined;
+      throw new Error('CARD_SCOPE_UNAVAILABLE', { cause });
+    }
     const row = await readOwnedTaskCard(session.sessionId, input.cardId ?? '');
     live();
     if (row.route.channel === 'official') {

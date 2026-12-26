@@ -1,8 +1,91 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { AndroidConfig, withStringsXml, withXcodeProject } = require("@expo/config-plugins");
+const { AndroidConfig, withInfoPlist, withStringsXml, withXcodeProject } = require("@expo/config-plugins");
 const { patchIncomingShareFormats } = require("./with-incoming-share-formats");
 const { patchShareFeedback } = require("./with-incoming-share-feedback");
+
+const OPEN_WITH_DOCUMENT_TYPES = [
+  {
+    CFBundleTypeName: "Document",
+    LSHandlerRank: "Alternate",
+    LSItemContentTypes: [
+      "com.adobe.pdf",
+      "public.rtf",
+      "org.idpf.epub-container",
+      "com.microsoft.word.doc",
+      "org.openxmlformats.wordprocessingml.document",
+      "com.microsoft.excel.xls",
+      "org.openxmlformats.spreadsheetml.sheet",
+      "com.microsoft.powerpoint.ppt",
+      "org.openxmlformats.presentationml.presentation",
+      "org.oasis-open.opendocument.text",
+      "org.oasis-open.opendocument.spreadsheet",
+      "org.oasis-open.opendocument.presentation",
+    ],
+  },
+  {
+    CFBundleTypeName: "Text and Code",
+    LSHandlerRank: "Alternate",
+    LSItemContentTypes: [
+      "public.plain-text",
+      "net.daringfireball.markdown",
+      "public.comma-separated-values-text",
+      "public.tab-separated-values-text",
+      "public.json",
+      "public.xml",
+      "public.yaml",
+      "public.html",
+      "public.source-code",
+      "public.script",
+      "public.shell-script",
+      "public.log",
+    ],
+  },
+  {
+    CFBundleTypeName: "Image",
+    LSHandlerRank: "Alternate",
+    LSItemContentTypes: [
+      "public.image",
+    ],
+  },
+  {
+    CFBundleTypeName: "Archive",
+    LSHandlerRank: "Alternate",
+    LSItemContentTypes: [
+      "public.zip-archive",
+      "org.gnu.gnu-zip-archive",
+      "public.tar-archive",
+      "org.7-zip.7-zip-archive",
+      "com.rarlab.rar-archive",
+    ],
+  },
+];
+
+const MANAGED_DOCUMENT_TYPE_NAMES = new Set(
+  OPEN_WITH_DOCUMENT_TYPES.map((entry) => entry.CFBundleTypeName),
+);
+
+function applyOpenWithDocumentTypes(infoPlist) {
+  const existing = Array.isArray(infoPlist.CFBundleDocumentTypes)
+    ? infoPlist.CFBundleDocumentTypes.filter(
+        (entry) => !MANAGED_DOCUMENT_TYPE_NAMES.has(entry?.CFBundleTypeName),
+      )
+    : [];
+  const next = {
+    ...infoPlist,
+    CFBundleDocumentTypes: [
+      ...existing,
+      ...OPEN_WITH_DOCUMENT_TYPES.map((entry) => ({
+        ...entry,
+        LSItemContentTypes: [...entry.LSItemContentTypes],
+      })),
+    ],
+  };
+  if (next.LSSupportsOpeningDocumentsInPlace === undefined) {
+    next.LSSupportsOpeningDocumentsInPlace = true;
+  }
+  return next;
+}
 
 function patchShareExtension(source) {
   const replace = (from, to, count) => {
@@ -78,6 +161,10 @@ function resolveShareScheme(config) {
 }
 
 function withIncomingShareFiles(config) {
+  config = withInfoPlist(config, (mod) => {
+    mod.modResults = applyOpenWithDocumentTypes(mod.modResults);
+    return mod;
+  });
   config = withStringsXml(config, (mod) => {
     mod.modResults = AndroidConfig.Strings.setStringItem(
       [{ $: { name: "cindy_incoming_share_scheme", translatable: "false" }, _: resolveShareScheme(config) }],
@@ -139,3 +226,5 @@ function withIncomingShareFiles(config) {
 module.exports = withIncomingShareFiles;
 module.exports.patchShareExtension = patchShareExtension;
 module.exports.resolveShareScheme = resolveShareScheme;
+module.exports.applyOpenWithDocumentTypes = applyOpenWithDocumentTypes;
+module.exports.OPEN_WITH_DOCUMENT_TYPES = OPEN_WITH_DOCUMENT_TYPES;

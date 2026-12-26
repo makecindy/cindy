@@ -115,6 +115,7 @@ test('manual resume and startup release the same restored queue head once in eit
     let releaseCount = 0, resumeCount = 0, sendCount = 0, receiptSettled = false, idle = false;
     let listener: (() => void) | undefined;
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       emitProjection() {}, isTurnRunning: () => false, hasPendingInteraction: () => false,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
       createUserMessage: async () => assert.fail('restored message was persisted again'),

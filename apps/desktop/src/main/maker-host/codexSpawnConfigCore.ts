@@ -77,7 +77,7 @@ export function createCodexSpawnConfig(ports: {
         let buildSessionMcpConfig: Awaited<ReturnType<Prepare>>['buildSessionMcpConfig'];
         let closeHostMcpInstances: (() => void) | undefined;
         const [mcpSettled, browserSettled, credentialSettled] = await Promise.allSettled([
-          !isReview && !ctx.nativeStorageOnly && !guestProviderId
+          !isControlPlane && !isReview && !ctx.nativeStorageOnly && !guestProviderId
             ? getCodexExtraSpawnConfig({
                 mcpProviders: providers,
                 logger: desktopMakerLogger,
@@ -107,7 +107,7 @@ export function createCodexSpawnConfig(ports: {
                 return build(id, session);
               };
               closeHostMcpInstances = () => {
-                for (const id of instances) bridge.closeSessionInstance(id);
+                for (const id of instances) bridge.closeSessionInstance(id, 'host');
                 instances.clear();
               };
             } else {
@@ -286,6 +286,7 @@ export function createCodexSpawnConfig(ports: {
                 modelId: requestedCatalogModel,
                 declareFastMode,
                 declareUltrafastMode,
+                ...(guestProviderId ? { allowFallbackApplyPatch: false } : {}),
                 ...budgets,
                 ...(smartSubagentConfig
                   ? { baseCatalog: smartSubagentConfig.modelCatalog }

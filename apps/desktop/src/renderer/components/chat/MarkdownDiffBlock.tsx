@@ -14,9 +14,9 @@ interface DiffLine {
 
 export function parseDiffText(raw: string): DiffLine[] {
   const lines = raw.replace(/^\n+|\n+$/g, '').split('\n');
-  return Array.from(classifyDiffLines(lines), ({ text: line, type }, i) => ({
+  return Array.from(classifyDiffLines(lines), ({ text: line, type, inHunk }, i) => ({
     type,
-    text: type === 'ctx' ? line : line.slice(1).replace(/^ /, ''),
+    text: inHunk ? line.replace(/^[ +-]/, '') : type === 'ctx' ? line : line.slice(1).replace(/^ /, ''),
     lineNum: i + 1,
   }));
 }

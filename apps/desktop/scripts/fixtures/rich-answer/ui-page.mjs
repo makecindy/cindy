@@ -9,6 +9,7 @@ export default {
     'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ user: { id: "rich-fixture" } }); export const useOptionalAuthUser = () => null; export const useOptionalDataOwnerGeneration = () => 0;',
   },
   cases: {
+    range: { about: 'The track stays in place when a drag changes the digit count' },
     default: { about: 'Edit values and explicitly submit the displayed message' },
     narrow: { about: 'Controls and submitted message at 320px', viewport: { width: 320, height: 520 } },
     'long-options': { about: 'Long choices wrap as a unit and shorter choices share the remaining row', viewport: { width: 720, height: 180 } },
@@ -26,6 +27,25 @@ export default {
     'side-by-side-options-narrow': { about: 'Long option and link button labels wrap inside 320px without horizontal overflow', viewport: { width: 320, height: 760 } },
   },
   async check(page, ui) {
+    if (ui.case === 'range') {
+      const thumb = page.getByRole('slider', { name: '进度' });
+      const track = page.locator('.cindy-slider-track');
+      const output = page.locator('output');
+      assert.equal(await output.textContent(), '9%');
+      const start = await thumb.boundingBox();
+      const before = await track.boundingBox();
+      const center = start.y + start.height / 2;
+      await page.mouse.move(start.x + start.width / 2, center);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(before.x + before.width, center, { steps: 5 });
+        assert.equal(await output.textContent(), '100%');
+        assert.deepEqual(await track.boundingBox(), before);
+      } finally {
+        await page.mouse.up();
+      }
+      return;
+    }
     if (ui.case.startsWith('weighted-options')) {
       const grid = page.locator('[data-rich-node="options"]');
       const checkRows = async () => {

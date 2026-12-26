@@ -10,7 +10,7 @@ import {
 	findElectronBinaryIssue,
 } from "./ensure-deps.mjs";
 import { resolvePnpmInvocation } from "./shared/pnpm-invocation.mjs";
-import { extractFlakyRetriedLines } from "./shared/vitest-flaky-reporter.mjs";
+import { extractFlakyRetriedLines, stripAnsi } from "./shared/vitest-flaky-reporter.mjs";
 import {
 	DEFAULT_LOCAL_VITEST_MAX_WORKERS,
 	isVitestCiEnvironment,
@@ -490,12 +490,32 @@ function describeTierStatus(manifestWorkspaces, tier) {
 	return entries.length ? entries.join(" ") : "Tier is not declared in manifest.";
 }
 
+function hasOnlyVitestTimeouts(output) {
+	if (!/Test timed out in \d+ms\./.test(output)) return false;
+	if (/^\.\.\. \d+ output characters omitted \.\.\.$/m.test(output)) return false;
+	let awaitingError = false;
+	let foundTimeout = false;
+	for (const line of stripAnsi(output).split(/\r?\n/)) {
+		if (/^\s*FAIL\s+/.test(line)) {
+			awaitingError = true;
+		} else if (awaitingError) {
+			if (!/^Error: Test timed out in \d+ms\.$/.test(line)) return false;
+			awaitingError = false;
+			foundTimeout = true;
+		} else if (/^(?:Caused by: |⎯+ Unhandled |\w*Error(?: \[\w+\])?:)/.test(line)) {
+			return false;
+		}
+	}
+	return foundTimeout && !awaitingError;
+}
+
 export function classifyFailure({ stage, exitCode, output }) {
 	if (stage === "preflight") return "PREFLIGHT_FAILED";
 	if (exitCode === 0) return null;
 	if (/No test files found/i.test(output)) return "NO_TESTS_REQUIRED";
 	if (/Failed Suites|Cannot find module|Error: Failed to load/i.test(output))
 		return "TEST_COLLECT_FAILED";
+	if (hasOnlyVitestTimeouts(output)) return "TEST_TIMEOUT";
 	if (/FAIL|AssertionError|expected /i.test(output))
 		return "TEST_ASSERTION_FAILED";
 	if (/Test timed out/i.test(output)) return "TEST_TIMEOUT";

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react';
+import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { prStatusKey, prStatusQuery, type PrIdentity } from '@cindy/maker-shared';
 import {
   botGroupCodeRefLabel,
   botGroupThreadActivityAt,
+  botGroupThreadPreview,
+  includeRunningThreadRoots,
+  runningBotGroupThreadIds,
   filterBotGroupThreads,
   formatBotGroupThreadRootTitle,
   isBotGroupThreadActionable,
@@ -28,10 +31,13 @@ import {
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   botGroupThreadTailMutationCursor,
+  botGroupThreadMentionReads,
   mergeBotGroupLiveThreadOverlay,
   mergeBotGroupServerThreadHeadPage,
   type BotGroupMemberView,
   type BotGroupThreadCodeRef,
+  type BotGroupMessageView,
+  type BotGroupRoundView,
   type BotGroupThreadSummary,
 } from '../../../shared/botGroupChat';
 import {
@@ -131,6 +137,8 @@ function ThreadCodeRefChip({
 
 function ThreadIndexRow({
   thread,
+  preview,
+  running,
   members,
   prStatuses,
   isDark,
@@ -140,17 +148,24 @@ function ThreadIndexRow({
   onLocateRoot,
 }: {
   thread: BotGroupThreadSummary;
+  preview: ReturnType<typeof botGroupThreadPreview>;
+  running: boolean;
   members: readonly BotGroupMemberView[];
   prStatuses: ReadonlyMap<string, PrStatusResult>;
   isDark: boolean;
   togglingFollow: boolean;
-  onOpen: () => void;
+  onOpen: (rootId: string, focusMessageId?: string, thread?: BotGroupThreadSummary) => void;
   onToggleFollow?: () => void;
   onLocateRoot?: () => void;
 }) {
   const { t } = useTranslation();
   const rootMember = memberFor(members, thread.rootAuthorBotId);
   const actionable = isBotGroupThreadActionable(thread);
+  const openThread = () => onOpen(thread.rootId, preview?.focusMessageId, thread);
+  const runningLabel = t('bots.groupChat.task.live.running');
+  const snippet = preview
+    ? [preview.authorName, preview.text || t(key('emptyReply'))].filter(Boolean).join(' · ')
+    : running ? runningLabel : t('bots.groupChat.server.replyCount', { count: thread.replyCount });
   const activityMs = botGroupThreadActivityAt(thread);
   const activityIso = activityMs > 0 ? new Date(activityMs).toISOString() : undefined;
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
@@ -175,14 +190,18 @@ function ThreadIndexRow({
     >
       <button
         type="button"
-        onClick={onOpen}
+        onClick={openThread}
         className={cn(
-          'flex w-full min-w-0 flex-col rounded-t-lg px-2.5 pb-1 pt-2 text-left',
+          'block w-full min-w-0 rounded-t-lg px-2.5 pb-0.5 pt-2 text-left',
           FOCUS,
         )}
       >
         <span className="flex min-w-0 items-center gap-2">
-          <BotAvatar
+          {running ? (
+            <span className="flex size-[18px] shrink-0 items-center justify-center" title={runningLabel}>
+              <Spinner role="status" aria-label={runningLabel} size={14} className="text-[var(--text-secondary)]" />
+            </span>
+          ) : <BotAvatar
             size="xs"
             className="h-[18px] w-[18px] shrink-0 text-11"
             bot={{
@@ -191,7 +210,7 @@ function ThreadIndexRow({
               avatarUrl: rootMember?.avatarUrl,
               avatarColor: rootMember?.avatarColor ?? null,
             }}
-          />
+          />}
           <span
             title={rootTitle}
             className={cn(
@@ -201,10 +220,22 @@ function ThreadIndexRow({
           >
             {rootTitle}
           </span>
-          {activityIso ? (
+          {thread.following ? <BellRing size={11} aria-label={t(key('following'))} className="shrink-0 text-[var(--text-tertiary)]" /> : null}
+          {thread.locked ? <Lock size={11} aria-label={t('bots.groupChat.topicCard.lockedBadge')} className="shrink-0 text-[var(--text-tertiary)]" /> : null}
+          {actionable ? (
+            <span
+              data-thread-index-unread={thread.unread.count}
+              title={[t(key('newReplies'), { count: thread.unread.count }), activityIso && formatAbsolute(activityIso)].filter(Boolean).join(' · ')}
+              className="flex min-w-[50px] shrink-0 items-center justify-end gap-1 text-11 font-medium tabular-nums text-[var(--text-primary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
+            >
+              {thread.unread.mentioned ? <span>{t(key('mentionedYou'))}</span> : null}
+              <span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />
+              {thread.unread.count}
+            </span>
+          ) : activityIso ? (
             <span
               title={formatAbsolute(activityIso)}
-              className="shrink-0 whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
+              className="min-w-[50px] shrink-0 whitespace-nowrap text-right text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
             >
               <MessageRelativeTimeText createdAt={activityIso} />
             </span>
@@ -212,45 +243,17 @@ function ThreadIndexRow({
         </span>
       </button>
 
-      <div
-        onClick={onOpen}
-        className="flex min-w-0 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 pb-2 pl-[36px] pr-2.5 text-11 leading-[1.455] text-[var(--text-tertiary)]"
-      >
-        <span className="shrink-0 tabular-nums">
-          {t('bots.groupChat.server.replyCount', { count: thread.replyCount })}
-        </span>
-        {thread.unread.mentioned && actionable ? (
-          <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 font-medium leading-none text-[var(--text-primary)]">
-            {t(key('mentionedYou'))}
-          </span>
-        ) : thread.mentionedMe ? (
-          <span className="shrink-0 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-10 leading-none text-[var(--text-secondary)]">
-            {t(key('indexMentionedTag'))}
-          </span>
-        ) : thread.participated ? (
-          <span className="shrink-0 text-11 text-[var(--text-tertiary)]">
-            <span aria-hidden className="mr-1.5">·</span>
-            {t(key('indexParticipatedTag'))}
-          </span>
-        ) : null}
-        {thread.following ? (
-          <BellRing size={11} aria-label={t(key('following'))} className="shrink-0 text-[var(--text-tertiary)]" />
-        ) : null}
-        {(issue || pr || actionable) ? (
-          <span className="ml-auto flex shrink-0 items-center gap-2">
-            {issue ? <ThreadCodeRefChip codeRef={issue} isDark={isDark} /> : null}
-            {pr ? <ThreadCodeRefChip codeRef={pr} prStatus={prStatus} isDark={isDark} /> : null}
-            {actionable ? (
-              <span
-                data-thread-index-unread={thread.unread.count}
-                className="flex shrink-0 items-center gap-1 font-medium text-[var(--text-primary)]"
-              >
-                <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--bot-unread-bg)]" />
-                <span>{t(key('newReplies'), { count: thread.unread.count })}</span>
-              </span>
-            ) : null}
-          </span>
-        ) : null}
+      <div className="flex min-w-0 items-center gap-2 pb-2 pl-[36px] pr-2.5">
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={openThread}
+          className={cn('min-w-0 flex-1 text-left text-12 leading-[1.5] text-[var(--text-secondary)]', FOCUS)}
+        >
+          <span className="block truncate" title={snippet}>{snippet}</span>
+        </button>
+        {issue ? <ThreadCodeRefChip codeRef={issue} isDark={isDark} /> : null}
+        {pr ? <ThreadCodeRefChip codeRef={pr} prStatus={prStatus} isDark={isDark} /> : null}
       </div>
 
       {(onToggleFollow || onLocateRoot) ? (
@@ -309,6 +312,9 @@ function serverThreadPageCacheKey(groupId: string, historyRevision: string | und
 export function ChatThreadListPanel({
   groupId,
   threads,
+  messages,
+  selfActorId,
+  round,
   members,
   filter,
   onFilterChange,
@@ -328,6 +334,9 @@ export function ChatThreadListPanel({
 }: {
   groupId: string;
   threads: readonly BotGroupThreadSummary[];
+  messages?: readonly BotGroupMessageView[];
+  selfActorId?: string;
+  round?: BotGroupRoundView;
   members: readonly BotGroupMemberView[];
   filter: BotGroupThreadFilter;
   onFilterChange: (filter: BotGroupThreadFilter) => void;
@@ -337,7 +346,7 @@ export function ChatThreadListPanel({
   threadReadSignature?: string;
   threadMutationSignature?: string;
   pageCache?: Map<string, ServerThreadListPageCache>;
-  onOpenThread: (rootId: string, focusMessageId?: string) => void;
+  onOpenThread: (rootId: string, focusMessageId?: string, thread?: BotGroupThreadSummary) => void;
   onLocateRoot?: (rootId: string) => void;
   onRefresh?: () => void;
   onClose: () => void;
@@ -765,7 +774,7 @@ export function ChatThreadListPanel({
 
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
-    if (serverState.items.length > 0) {
+    if (serverState.items.length > 0 || serverState.status === 'ready') {
       return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, activeFollowOverrides, threadMutationSignature);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
@@ -774,12 +783,20 @@ export function ChatThreadListPanel({
     return [];
   }, [activeFollowOverrides, debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
 
+  const mentionReads = useMemo(
+    () => filter === 'mine' && panelShown ? botGroupThreadMentionReads(threadReadSignature, threads) : undefined,
+    [filter, panelShown, threadReadSignature, threads],
+  );
+  const runningIds = useMemo(() => runningBotGroupThreadIds(panelShown ? round : undefined), [panelShown, round]);
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {
       return filterBotGroupThreads(effectiveThreads, 'all', '');
     }
-    return filterBotGroupThreads(effectiveThreads, filter, query);
-  }, [debouncedQuery, effectiveThreads, filter, query, serverIndexEnabled]);
+    const rows = includeRunningThreadRoots(effectiveThreads, runningIds, messages, {
+      selfActorId, threadReadSignature, followOverrides: activeFollowOverrides,
+    });
+    return filterBotGroupThreads(rows, filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, selfActorId, serverIndexEnabled, threadReadSignature, activeFollowOverrides]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery
@@ -921,13 +938,6 @@ export function ChatThreadListPanel({
     }
   };
 
-  const openThread = (thread: BotGroupThreadSummary) => {
-    const focusId = filter === 'mine' && (thread.unread.mentioned || thread.mentionedMe)
-      ? thread.lastMention?.messageId
-      : undefined;
-    onOpenThread(thread.rootId, focusId);
-  };
-
   const emptyKey = query.trim()
     ? 'indexEmptySearch'
     : filter === 'mine'
@@ -1058,7 +1068,9 @@ export function ChatThreadListPanel({
                       prStatuses={prStatuses}
                       isDark={isDark}
                       togglingFollow={togglingIds.has(thread.rootId)}
-                      onOpen={() => openThread(thread)}
+                      preview={botGroupThreadPreview(thread, filter, mentionReads)}
+                      running={runningIds.has(thread.rootId)}
+                      onOpen={onOpenThread}
                       onToggleFollow={thread.following !== undefined ? () => void toggleFollow(thread) : undefined}
                       onLocateRoot={onLocateRoot ? () => onLocateRoot(thread.rootId) : undefined}
                     />

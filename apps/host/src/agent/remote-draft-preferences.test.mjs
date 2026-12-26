@@ -25,6 +25,12 @@ test('draft preferences update the shared defaults reader and preserve later cho
   await resetHostDraftPreferencesForTest();
   t.after(async () => { await resetHostDraftPreferencesForTest(); fs.rmSync(profile, { recursive: true, force: true }); });
 
+  assert.equal((await getHostNewMakerDefaults('pi')).worktreeMode, 'on-demand');
+  await applyHostNewMakerWorktreePref({ worktreeEnabled: false });
+  assert.equal((await getHostNewMakerDefaults('pi')).worktreeEnabled, false);
+  assert.equal((await getHostNewMakerDefaults('pi')).worktreeMode, undefined);
+  await applyHostNewMakerWorktreePref({ worktreeEnabled: true, worktreeMode: 'on-demand' });
+  assert.equal((await getHostNewMakerDefaults('pi')).worktreeMode, 'on-demand');
   const selected = await applyHostNewMakerDraftPref({
     agent: 'pi', providerId: 'inferx', modelId: 'kimi-k3.1-pro', active: true,
     markModelChoice: true, selectDraftAgent: true, effort: 'max', fast: true, thinking: false,
@@ -43,6 +49,7 @@ test('draft preferences update the shared defaults reader and preserve later cho
 
   const worktree = await applyHostNewMakerWorktreePref({ worktreeEnabled: true });
   assert.equal(worktree.pi.worktreeEnabled, true);
+  assert.equal(worktree.pi.worktreeMode, undefined);
 
   const later = await applyHostNewMakerDraftPref({
     agent: 'pi', providerId: 'inferx', modelId: 'deepseek-flash', active: false, effort: 'low',

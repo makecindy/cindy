@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { REPO_ROOT, findAffectedPages, loadPages } from './lib/pages.mjs';
 
 /** @param {string[]} argv */
@@ -52,7 +53,7 @@ function main() {
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     main();
   } catch (error) {

@@ -1,4 +1,4 @@
-import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillSummary } from '../../shared/botSkill.js';
+import type { BotCoreSkill, BotSkillDetail, BotSkillListItem, BotSkillSaveInput, BotSkillSummary } from '../../shared/botSkill.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { BotSkillStoreError, patchCustomBotSkillSource } from './botSkillStore.js';
 import { buildTeammateGuide, TEAMMATE_GUIDE_DESCRIPTION, TEAMMATE_GUIDE_NAME } from './teammateGuide.js';
@@ -7,8 +7,15 @@ export function readBotCoreSkill(): BotCoreSkill {
   return { name: TEAMMATE_GUIDE_NAME, description: TEAMMATE_GUIDE_DESCRIPTION, body: buildTeammateGuide() };
 }
 
-export function botSkillSettingsSummary({ slug, name, description, updatedAt, enabled }: BotSkillSummary): BotSkillSummary {
+function botSkillSettingsSummary({ slug, name, description, updatedAt, enabled }: BotSkillSummary): BotSkillSummary {
   return { slug, name, description, updatedAt, ...(enabled === false ? { enabled } : {}) };
+}
+
+export function botSkillSettingsList(skills: BotSkillSummary[], unreadable?: ReadonlySet<string>): BotSkillListItem[] {
+  if (!unreadable?.size) return skills.map(botSkillSettingsSummary);
+  const items: BotSkillListItem[] = skills.filter(skill => !unreadable.has(skill.slug)).map(botSkillSettingsSummary);
+  for (const slug of unreadable) items.push({ slug, name: slug, description: '', updatedAt: '', unreadable: true });
+  return items;
 }
 
 export function botSkillSettingsDetail(skill: BotSkillDetail | null): BotSkillDetail | null {

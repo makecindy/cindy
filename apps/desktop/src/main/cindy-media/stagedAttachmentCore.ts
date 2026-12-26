@@ -8,19 +8,21 @@ export type StagedAttachmentWriter = (target: FileHandle) => Promise<void>;
 
 export async function stagePinnedAttachment(profile: string, directory: string, name: string, input: {
   copyTo: StagedAttachmentWriter; expectedSize: bigint; assertWritable?: () => void;
+  published?(file: string, stat: fs.BigIntStats): void;
 }) {
   if (!name || path.basename(name) !== name) throw new Error('Invalid attachment name');
   const relative = path.relative(profile, directory);
   if (!relative || path.isAbsolute(relative) || relative.split(path.sep).includes('..')) throw new Error('Invalid attachment root');
-  const pins = [pinDirectory(profile, profile)];
+  const parts = relative.split(path.sep);
+  const pins = [pinDirectory(profile, profile, { allowChildChanges: true })];
   try {
     let current = profile;
-    for (const part of relative.split(path.sep)) {
+    for (const [index, part] of parts.entries()) {
       input.assertWritable?.();
       try { fs.mkdirSync(path.join(pins.at(-1)!.path, part), { mode: 0o700 }); }
       catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
       current = path.join(current, part);
-      pins.push(pinDirectory(profile, current));
+      pins.push(pinDirectory(profile, current, index < parts.length - 1 ? { allowChildChanges: true } : undefined));
     }
     const parent = pins.at(-1)!;
     const leaf = randomUUID() + '-' + name + '.bin';
@@ -44,8 +46,12 @@ export async function stagePinnedAttachment(profile: string, directory: string, 
         input.assertWritable?.();
         if (!isSame(temp, stat)) throw new Error('Invalid staged file');
         replacePinnedSibling(temp, target, stat.ino, true);
-        if (!isSame(target, stat)) throw new Error('Invalid staged file');
-        try { input.assertWritable?.(); }
+        const current = ownedFile(target);
+        if (!current || current.dev !== stat.dev || current.ino !== stat.ino) throw new Error('Invalid staged file');
+        try {
+          if (input.published) input.published(path.join(directory, leaf), current);
+          else input.assertWritable?.();
+        }
         catch (error) { unlinkIfSame(target, stat); throw error; }
         return path.join(directory, leaf);
       } finally { live.close(); }
@@ -103,11 +109,13 @@ export async function removePinnedMediaPath(profile: string, file: string, recur
         } finally { pin.close(); }
       }
       check();
-      verify(fs.lstatSync(entry, { bigint: true }));
+      const current = fs.lstatSync(entry, { bigint: true });
+      verify(current);
       if (expected.isDirectory()) fs.rmdirSync(entry);
       else fs.unlinkSync(entry);
+      return current;
     }
-    await remove(file, target, stat);
+    return await remove(file, target, stat);
   } finally { parent.close(); }
 }
 

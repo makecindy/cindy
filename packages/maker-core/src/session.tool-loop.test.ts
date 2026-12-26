@@ -80,7 +80,7 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
 
   it.each([
     { server: 'cindy_scheduler', rejected: true, stop: true },
-    { server: 'cindy_scheduler_test', rejected: true, stop: false },
+    { server: 'cindy_scheduler_test', rejected: true, stop: true },
     { server: 'cindy_scheduler', rejected: false, stop: false },
   ])('handles repeated $server receipts (rejected=$rejected)', async ({ server, rejected, stop }) => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');

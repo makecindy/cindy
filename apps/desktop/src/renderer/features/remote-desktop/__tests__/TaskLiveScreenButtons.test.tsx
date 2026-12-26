@@ -1072,3 +1072,48 @@ it('skips second-stage readScreens RPC when window hides while probeCapabilities
     vi.useRealTimers();
   }
 });
+
+it.each([
+  ['DESKTOP_SCREEN_UNAVAILABLE', true],
+  ['[NOT_SUPPORTED] requestRemoteDesktop is unavailable', false],
+  ['[IPC_ERROR] DESKTOP_UNAVAILABLE', false],
+  ['DESKTOP_DELEGATED_TO_DAEMON', false],
+] as const)('stops screen reads for ten minutes after %s', async (message, screenOnly) => {
+  vi.useFakeTimers();
+  try {
+    const caps = {
+      version: 1, enabled: true, liveScreens: true,
+      displays: [{ id: 'screen', width: 1920, height: 1080 }],
+    };
+    const screens = vi.fn().mockRejectedValue(
+      new Error(`Error invoking remote method 'device-link:invoke': Error: ${message}`),
+    );
+    invoke.mockImplementation(async (_device, _channel, [request]) =>
+      request.op === 'capabilities' ? caps : screens(),
+    );
+    renderHook(() => useTaskLiveScreens('remote', 'task-1'));
+    await settle();
+    const hub = getRemoteDesktopProbeHub(window.electronAPI.deviceLink)!;
+    const entry = hub.getCachedCapabilities('remote');
+    await act(async () => vi.advanceTimersByTimeAsync(600_000));
+    expect(screens).toHaveBeenCalledTimes(1);
+    expect(entry?.capabilities).toBe(screenOnly ? caps : null);
+    expect(entry?.reason).toBe(screenOnly ? null : 'remoteDesktop.shortcut.checkFailed');
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps retrying a similar but non-terminal screen error', async () => {
+  vi.useFakeTimers();
+  try {
+    invoke.mockResolvedValueOnce({ version: 1, enabled: true, liveScreens: true })
+      .mockRejectedValue(new Error('[IPC_ERROR] DESKTOP_UNAVAILABLE_TEMPORARILY'));
+    renderHook(() => useTaskLiveScreens('remote', 'task-1'));
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(invoke).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -44,7 +44,7 @@ program
   .description('Rebuild knowledge bodies from current source (no diff). Pick a scope.')
   .option('--all', 'Refresh every module in the manifest (cold-start, expensive)')
   .option('--stale', 'Refresh only modules currently marked stale')
-  .option('--check-only', 'Print what would be refreshed without calling LLM')
+  .option('--check-only', 'Print what would be refreshed without writing or calling an LLM')
   .option('--force', 'Refresh even modules with auto_update=false')
   .option(
     '--parallel <n>',

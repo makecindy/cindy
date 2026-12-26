@@ -1,6 +1,7 @@
 import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from '../turnStallDiagnostics.js';
 import type { ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
+import { readAcpUsageLimitAttribution } from '../../shared/usageLimitRecovery.js';
 
 export type AutoResumeOutcome = 'succeeded' | 'failed';
 
@@ -9,6 +10,8 @@ export interface SuppressedTurnError extends TurnStallDiagnostics {
   message?: string;
   reason?: string;
   sdkError?: string;
+  providerId?: string;
+  usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
 }
 
@@ -117,6 +120,7 @@ export class AutoResumeBookkeeping {
       deferredOwner,
       detail: {
         ...snapshotTurnStallDiagnostics(d),
+        ...readAcpUsageLimitAttribution(d),
         ...(typeof d.errorInstanceId === 'string' ? { errorInstanceId: d.errorInstanceId } : {}),
         ...(typeof d.message === 'string' ? { message: d.message } : {}),
         ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),

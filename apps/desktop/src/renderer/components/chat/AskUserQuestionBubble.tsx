@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { OwnedSharedTasksContext } from '@/features/device-link/ownedSharedTasks';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Check } from 'lucide-react';
 import {
@@ -66,6 +68,7 @@ export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): 
 interface AskUserQuestionBubbleProps {
   message: ChatMessage;
   sessionId?: string;
+  ownerDeviceId?: string | null;
   readOnly?: boolean;
   followUpEntry?: AskUserFollowUpEntry | null;
   sourceContextTarget?: AskQuestionContextTarget | null;
@@ -80,6 +83,7 @@ interface AskUserQuestionBubbleProps {
 export function AskUserQuestionBubble({
   message,
   sessionId,
+  ownerDeviceId,
   readOnly = false,
   followUpEntry,
   sourceContextTarget,
@@ -88,6 +92,7 @@ export function AskUserQuestionBubble({
   onFollowUp,
 }: AskUserQuestionBubbleProps) {
   const { t } = useTranslation();
+  const owned = useContext(OwnedSharedTasksContext);
   const { askUserStatus: status } = message;
   const reopen = autoOpenFollowUp && !readOnly;
   const [followUpOpen, setFollowUpOpen] = useState(reopen);
@@ -132,6 +137,9 @@ export function AskUserQuestionBubble({
     classification.canFollowUp &&
     (Boolean(onFollowUp) || Boolean(sessionId));
 
+  const shared = isSharedTaskPeer(ownerDeviceId) || owned.some(task =>
+    task.sessionId === sessionId && (task.local ? ownerDeviceId === null : task.hostDeviceId === ownerDeviceId),
+  );
   const collaboratorLabel =
     classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
       ? classification.answeredBy.displayName
@@ -139,7 +147,7 @@ export function AskUserQuestionBubble({
             name: classification.answeredBy.displayName,
           })
         : t('chat.askUserQuestion.answeredByCollaborator')
-      : classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
         ? t('chat.askUserQuestion.answeredByOwner')
         : null;
 

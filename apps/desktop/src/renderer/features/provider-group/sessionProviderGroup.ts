@@ -1,4 +1,4 @@
-import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { PROVIDER_GROUP_REMOTE_CHANNEL, isSharedTaskPeer } from '@cindy/device-link';
 
 import type { RemoteProviderGroupEntry } from '@/lib/remoteProviderGroups';
 
@@ -15,7 +15,7 @@ export async function readSessionProviderGroup(
     let group: ProviderGroupSessionGroup;
     if (hostDeviceId) {
       const deviceLink = window.electronAPI?.deviceLink;
-      if (typeof deviceLink?.invoke !== 'function') return null;
+      if (typeof deviceLink?.invoke !== 'function' || isSharedTaskPeer(hostDeviceId)) return null;
       group = parseProviderGroupRemoteSessionGroup(
         await deviceLink.invoke(hostDeviceId, PROVIDER_GROUP_REMOTE_CHANNEL, [{ action: 'session-group', sessionId }]),
       );

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountUsageResult } from '../../../shared/providerAccountUsage';
 import { useProviderAccountUsage } from '../useProviderAccountUsage';
@@ -42,6 +43,43 @@ afterEach(() => {
   cleanup();
   setDataOwnerGeneration(null);
   vi.useRealTimers();
+});
+
+it.each(['document', 'main'] as const)('pauses MiniMax reads while hidden by %s and silently resumes', async (signal) => {
+  const mini = { ...provider, id: 'mini', routing: { pi: { upstream: 'https://api.minimax.io/v1' } } } as ProviderView;
+  let hiddenChanged: ((hidden: boolean) => void) | undefined;
+  const offHidden = vi.fn();
+  Object.assign(window.electronAPI, { onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+    hiddenChanged = listener;
+    return offHidden;
+  } });
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  fetchUsage.mockResolvedValue(ready);
+  const hook = renderHook(() => useProviderAccountUsage(mini, 'pi'));
+  await act(async () => {});
+  expect(fetchUsage).toHaveBeenCalledTimes(1);
+  const setHidden = (hidden: boolean) => act(() => {
+    if (signal === 'main') hiddenChanged?.(hidden);
+    else {
+      visibility.mockReturnValue(hidden ? 'hidden' : 'visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+  setHidden(true);
+  await act(async () => { vi.advanceTimersByTime(120_000); });
+  expect(fetchUsage).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.result).toEqual(ready);
+  setHidden(false);
+  await act(async () => {});
+  expect(fetchUsage).toHaveBeenCalledTimes(2);
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'mini', agent: 'pi', forceRefresh: false });
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  hook.unmount();
+  await act(async () => { vi.advanceTimersByTime(120_000); });
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  expect(offHidden).toHaveBeenCalledOnce();
+  visibility.mockRestore();
 });
 
 it.each([
@@ -257,6 +295,32 @@ it('reads only the selected remote Kimi account and rejects malformed remote quo
   hook.rerender({ device: 'share:guest' });
   expect(hook.result.current.supported).toBe(false);
   expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a shared-task host quota unavailable without asking the host or this computer', async () => {
+  const invoke = vi.fn().mockResolvedValue(kimiReady);
+  const onRemotePush = vi.fn(() => () => {});
+  const onProvidersChanged = vi.fn(() => () => {});
+  Object.assign(window.electronAPI, { deviceLink: { invoke, onRemotePush } });
+  Object.assign(window.electronAPI.maker, { onProvidersChanged });
+  const remoteProvider = { ...kimiProvider, routing: { pi: {} }, kimiCodingUsageAgents: ['pi'] } as unknown as ProviderView;
+  const hook = renderHook(({ device }) => useProviderAccountUsage(remoteProvider, 'pi', device), {
+    initialProps: { device: sharedTaskHostPeer('shared-task', 'host-device') },
+  });
+  await act(async () => {});
+  expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'unknown' });
+  await act(async () => { hook.result.current.refresh(); });
+  await act(async () => { vi.advanceTimersByTime(180_000); });
+  expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'unknown' });
+  expect(hook.result.current.busy).toBe(false);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(fetchUsage).not.toHaveBeenCalled();
+  expect(onRemotePush).not.toHaveBeenCalled();
+  expect(onProvidersChanged).not.toHaveBeenCalled();
+  hook.rerender({ device: 'mac-a' });
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledWith('mac-a', 'maker:usage:kimi-coding', [{ providerId: 'kimi-test', agent: 'pi', forceRefresh: false }]);
+  expect(onRemotePush).toHaveBeenCalled();
 });
 
 it('reads OpenCode Go quota from the selected computer on its own allowlisted channel', async () => {

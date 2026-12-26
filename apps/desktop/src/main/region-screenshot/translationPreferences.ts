@@ -52,8 +52,8 @@ const basePortableSettings = portableOverrideSettings(store);
 
 export const screenshotTranslationPortableSettings: PortableOverrideSettings = {
   readCustomized: () => basePortableSettings.readCustomized(),
-  async applyPatch(select) {
-    const written = await basePortableSettings.applyPatch(select);
+  async applyPatch(...args) {
+    const written = await basePortableSettings.applyPatch(...args);
     if (written) {
       const value = readScreenshotTranslationPreference();
       for (const listener of listeners) {

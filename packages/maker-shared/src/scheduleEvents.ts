@@ -69,8 +69,8 @@ export function normalizeSchedulerEvent(value: unknown): NormalizedSchedulerEven
     case 'session-bound': {
       const scheduleId = readString(value.scheduleId);
       const runId = readString(value.runId);
-      const sessionId = readString(value.sessionId);
-      return scheduleId && runId && sessionId ? { type, scheduleId, runId, sessionId } : unknownEvent(type);
+      const sessionId = type === 'completed' && value.sessionId === '' ? '' : readString(value.sessionId);
+      return scheduleId && runId && sessionId !== null ? { type, scheduleId, runId, sessionId } : unknownEvent(type);
     }
     case 'failed': {
       const scheduleId = readString(value.scheduleId);
@@ -145,6 +145,14 @@ export function isPatchableSkippedScheduleEvent(
   );
 }
 
+export function isScheduleTimingOlderThanRun(
+  timing: Pick<Extract<SchedulerEvent, { type: 'skipped' }>, 'lastFinishedAt' | 'lastFiredAt'>,
+  runAt: number | undefined,
+): boolean {
+  const timingAt = timing.lastFinishedAt ?? timing.lastFiredAt;
+  return timingAt !== undefined && runAt !== undefined && timingAt < runAt;
+}
+
 export function projectScheduleEvent(value: unknown): ScheduleEventProjection {
   return projectNormalizedScheduleEvent(normalizeSchedulerEvent(value));
 }
@@ -185,7 +193,7 @@ export function projectNormalizedScheduleEvent(event: NormalizedSchedulerEvent):
         scheduleList: false,
         sessionIndex: true,
         unreadSummary: true,
-      }, 'may-increase', runPatch(event.scheduleId, event.runId, event.sessionId, 'terminal'));
+      }, 'may-increase', runPatch(event.scheduleId, event.runId, event.sessionId || null, 'terminal'));
     case 'skipped': {
       const patchable = isPatchableSkippedScheduleEvent(event);
       return projection(event, {

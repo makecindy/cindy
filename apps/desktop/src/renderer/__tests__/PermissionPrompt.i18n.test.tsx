@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -176,6 +176,47 @@ describe('PermissionPrompt i18n', () => {
       expect(screen.getByText(/自动审批模型的配额已耗尽/)).toBeTruthy();
       expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY|完全访问/)).toBeNull();
     } finally { getSnapshot.mockRestore(); }
+  });
+
+  it('shows the remote device label in the title for cross-device ghost_call prompts while keeping local prompts unchanged', async () => {
+    const { rerender } = render(
+      <PermissionPrompt
+        permission={{
+          requestId: 'remote-plugin-zh',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'feishu', device: 'dev-office', tool: 'read_messages', args: { limit: 5 } },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('允许在「dev-office」上使用插件「feishu」？')).toBeTruthy();
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    rerender(
+      <PermissionPrompt
+        permission={{
+          requestId: 'remote-plugin-en',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'feishu', device: 'dev-office', tool: 'read_messages', args: { limit: 5 } },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Allow the feishu plugin on dev-office?')).toBeTruthy();
+
+    rerender(
+      <PermissionPrompt
+        permission={{
+          requestId: 'local-plugin-en',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'feishu', device: 'local', tool: 'read_messages' },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Allow the feishu plugin?')).toBeTruthy();
   });
 
 });

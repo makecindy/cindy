@@ -1,4 +1,5 @@
 import {
+  byokMessagesEffortOptions,
   PLUGIN_ENGINE_AGENT_KIND,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isByokRelayOnlyPluginEngine,
@@ -113,11 +114,29 @@ export function sameInstalledPluginHarness(
   return true;
 }
 
+type PluginRouteProvider = Pick<ProviderView, 'id' | 'auth'>
+  & Partial<Pick<ProviderView, 'source' | 'byokPluginModels' | 'byokPluginBindingInvalid'>>;
+
+export function boundByokPluginEffort(
+  engine: Pick<PluginEngineView, 'boundByokModels'> | null | undefined,
+  provider: PluginRouteProvider | undefined,
+  modelId: string,
+  requested?: unknown,
+) {
+  if (provider?.source !== 'organization' || !provider.id.startsWith('byok-')
+    || provider.byokPluginBindingInvalid || !engine?.boundByokModels?.[provider.id]?.includes(modelId)) return null;
+  const model = provider.byokPluginModels?.find(model =>
+    model.id === modelId && model.byokPluginEngine?.wireProtocol === 'anthropic-messages');
+  if (!model) return null;
+  const { efforts, defaultEffort } = byokMessagesEffortOptions(model);
+  return { efforts, defaultEffort, effort: efforts.find(value => value === requested) ?? defaultEffort };
+}
+
 export function resolveActivePluginEngine(
   engines: readonly PluginEngineChoice[],
   selection: PluginEngineSelection | null | undefined,
   draftPermissionMode?: PermissionMode | null,
-  providers?: readonly Pick<ProviderView, 'id' | 'auth'>[],
+  providers?: readonly PluginRouteProvider[],
 ): ActivePluginEngine | null {
   const key = selection ? pluginEngineKeyFromProviderId(selection.providerId) : null;
   if (!selection || !key) return null;
@@ -137,19 +156,33 @@ export function resolveActivePluginEngine(
       engine: { ...engine, providerId: selection.providerId },
       modelId,
       permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
-      effort: isPluginEngineEffort(selection.effort) ? selection.effort : null,
+      effort: engine.boundByokModels !== undefined
+        ? boundByokPluginEffort(engine, providers?.find(provider => provider.id === hostProviderId), modelId, selection.effort)?.effort ?? null
+        : isPluginEngineEffort(selection.effort) ? selection.effort : null,
     };
   }
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
   if (!engine || !isPluginEngineSelectable(engine) || engine.boundByokModels !== undefined) return null;
   const known = engine.models.some((model) => model.id === selection.modelId);
-  const modelId = known ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
+  if (!known && engine.defaultModelAllowed === false) return null;
+  const modelId = known || engine.models.length === 0 ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
   return {
     engine,
     modelId,
     permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
     effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
   };
+}
+
+export function restrictedPluginEngine(
+  engines: readonly PluginEngineChoice[],
+  selection: PluginEngineSelection | null | undefined,
+): PluginEngineChoice | null {
+  if (!selection || pluginEngineHostProviderIdFromProviderId(selection.providerId)) return null;
+  const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
+  return engine && isPluginEngineSelectable(engine) && engine.boundByokModels === undefined
+    && engine.defaultModelAllowed === false && !engine.models.some((model) => model.id === selection.modelId)
+    ? engine : null;
 }
 
 type PluginEngineEffortPurpose = 'new-task' | 'session';

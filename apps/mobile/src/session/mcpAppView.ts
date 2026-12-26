@@ -8,6 +8,7 @@ import { prepareMcpAppNativeDocument, supportsNativeViewPackages, type McpAppNat
 import { assertViewPackageActive, isSharedTaskPeer } from '@cindy/device-link';
 import type { DeviceLinkContextValue, MobileViewPackageLink } from '@/device-link/DeviceLinkContext';
 import { assertMobileViewPackage, mobileViewPackages, type MobileViewPackage } from './mobileViewPackage';
+import { McpAppRemoteFiles } from './mcpAppRemoteFiles';
 
 export interface McpAppViewState {
   loading: boolean;
@@ -49,9 +50,11 @@ export class McpAppView {
   private readonly packageAbort = new AbortController();
   private packageLink?: MobileViewPackageLink;
   private readonly owner = getMobileAuthOwner();
+  private files?: McpAppRemoteFiles;
+  private delivery = Promise.resolve();
 
   constructor(
-    invoke: Invoke, private readonly deviceId: string, sessionId: string, clientId: string,
+    private readonly invoke: Invoke, private readonly deviceId: string, sessionId: string, clientId: string,
     private readonly changed: () => void,
     private readonly removed: () => void,
     openLink: (url: string, isCurrent?: () => boolean) => Promise<void>, _ownerGeneration: number, placeholder = MCP_APP_DEFAULT_HEIGHT,
@@ -95,8 +98,9 @@ export class McpAppView {
                   throw error;
                 }
               }
+              const files = isPlugin && request.op === 'open' && !isSharedTaskPeer(deviceId) ? { files: 1 } : {};
               return invoke(deviceId, MCP_APPS_INVOKE,
-                [id, { ...request, context, ...(this.packageLink ? { viewPackage: 1 } : {}) }],
+                [id, { ...request, context, ...(this.packageLink ? { viewPackage: 1 } : {}), ...files }],
                 { noResultCache: true, preSend: this.packageLink?.assertCurrent ?? preSend });
             };
             return open();
@@ -129,16 +133,19 @@ export class McpAppView {
       }, sessionId, clientId,
       (message) => {
         if (this.disposed) return;
+        const files = this.files;
+        if (files) {
+          this.delivery = this.delivery.then(async () => {
+            const resolved = await files.resolve(message);
+            if (!this.disposed && !this.closing) this.deliver(resolved);
+          }).catch(() => {});
+          return;
+        }
         if (!this.closing && hasExecutionComputerFile(message)) {
           this.localFilesUnavailable();
           return;
         }
-        if (message.method === 'ui/notifications/tool-result' || message.method === 'ui/notifications/tool-cancelled') {
-          this.resultDelivered = true;
-          this.scheduleMeasurementFallback();
-        }
-        const serialized = JSON.stringify(JSON.stringify(message)).replace(/</g, '\\u003c');
-        this.inject?.(`window.dispatchEvent(new MessageEvent('message',{data:JSON.parse(${serialized}),source:window}));true;`);
+        this.deliver(message);
       },
       (message) => {
         if (this.closing) return;
@@ -189,6 +196,14 @@ export class McpAppView {
     );
   }
 
+  private deliver(message: AppRpc): void {
+    if (message.method === 'ui/notifications/tool-result' || message.method === 'ui/notifications/tool-cancelled') {
+      this.resultDelivered = true;
+      this.scheduleMeasurementFallback();
+    }
+    const serialized = JSON.stringify(JSON.stringify(message)).replace(/</g, '\\u003c');
+    this.inject?.(`window.dispatchEvent(new MessageEvent('message',{data:JSON.parse(${serialized}),source:window}));true;`);
+  }
   subscribe(listener: (state: McpAppViewState) => void): () => void {
     this.listeners.add(listener);
     listener(this.state);
@@ -237,6 +252,16 @@ export class McpAppView {
       });
       if (!document || this.closing) return;
       if (document.transport === 'sandbox') throw new Error('MCP_APP_INVALID_DOCUMENT');
+      if (document.files === 1 && this.isPlugin && !this.isPageSession && !isSharedTaskPeer(this.deviceId)) {
+        const sessionId = this.controller.sessionId;
+        this.files = new McpAppRemoteFiles(document.viewId, (token, offset) =>
+          this.invoke(this.deviceId, MCP_APPS_INVOKE, [sessionId, { op: 'file-read', viewId: document.viewId, token, offset }], {
+            noResultCache: true,
+            preSend: () => {
+              if (this.closing || !isMobileAuthOwnerCurrent(this.owner)) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+            },
+          }));
+      }
       const descriptor = document.viewPackage;
       const link = this.packageLink;
       const signal = this.packageAbort.signal;

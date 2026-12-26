@@ -1,3 +1,6 @@
+import { useSyncExternalStore } from 'react';
+
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 
 import { projectKeyComparisonKey } from '../../../../shared/projectKeys';
@@ -13,6 +16,45 @@ import { isProjectHidden } from './sidebarProjectVisibility';
 type SidebarProjectRestoreHandler = (projectKey: string) => Promise<boolean>;
 
 let sidebarProjectRestoreHandler: SidebarProjectRestoreHandler | null = null;
+let pendingRestoreMountRequests = 0;
+let pendingRestoreRequestSeq = 0;
+const pendingRestoreListeners = new Set<() => void>();
+const pendingRestoreWaiters = new Set<(handler: SidebarProjectRestoreHandler | null) => void>();
+
+function emitPendingRestoreChange(): void {
+  for (const listener of pendingRestoreListeners) listener();
+}
+
+function settlePendingRestoreWaiters(handler: SidebarProjectRestoreHandler | null): void {
+  if (pendingRestoreWaiters.size === 0) return;
+  const waiters = Array.from(pendingRestoreWaiters);
+  pendingRestoreWaiters.clear();
+  for (const resolve of waiters) resolve(handler);
+}
+
+function subscribePendingSidebarProjectRestore(listener: () => void): () => void {
+  pendingRestoreListeners.add(listener);
+  return () => {
+    pendingRestoreListeners.delete(listener);
+    if (pendingRestoreListeners.size === 0) {
+      settlePendingRestoreWaiters(null);
+    }
+  };
+}
+
+export function usePendingSidebarProjectRestore(): number {
+  return useSyncExternalStore(
+    subscribePendingSidebarProjectRestore,
+    () => (pendingRestoreMountRequests > 0 ? pendingRestoreRequestSeq : 0),
+    () => 0,
+  );
+}
+
+export function settleUnfulfilledSidebarProjectRestoreRequests(): void {
+  if (sidebarProjectRestoreHandler == null) {
+    settlePendingRestoreWaiters(null);
+  }
+}
 
 function findMatchingProjectKey(
   projectKey: string,
@@ -32,14 +74,37 @@ export function registerSidebarProjectRestoreHandler(
   handler: SidebarProjectRestoreHandler,
 ): () => void {
   sidebarProjectRestoreHandler = handler;
+  settlePendingRestoreWaiters(handler);
   return () => {
     if (sidebarProjectRestoreHandler === handler) sidebarProjectRestoreHandler = null;
   };
 }
 
-export function requestSidebarProjectRestore(projectKey: string): Promise<boolean> {
-  const handler = sidebarProjectRestoreHandler;
-  return handler?.(projectKey) ?? Promise.resolve(false);
+export async function requestSidebarProjectRestore(projectKey: string): Promise<boolean> {
+  const currentHandler = sidebarProjectRestoreHandler;
+  if (currentHandler != null) {
+    return currentHandler(projectKey);
+  }
+  if (pendingRestoreListeners.size === 0) {
+    return false;
+  }
+  pendingRestoreMountRequests += 1;
+  pendingRestoreRequestSeq += 1;
+  emitPendingRestoreChange();
+  try {
+    const mountedHandler =
+      sidebarProjectRestoreHandler ??
+      (await new Promise<SidebarProjectRestoreHandler | null>((resolve) => {
+        pendingRestoreWaiters.add(resolve);
+      }));
+    if (mountedHandler == null) {
+      return false;
+    }
+    return await mountedHandler(projectKey);
+  } finally {
+    pendingRestoreMountRequests -= 1;
+    emitPendingRestoreChange();
+  }
 }
 
 type RestoreVendorPredicate = (session: { agentKind?: string | null }) => boolean;
@@ -164,7 +229,11 @@ export async function restoreSelectedHiddenProject({
   localPlatform,
 }: RestoreSelectedHiddenProjectOptions): Promise<boolean> {
   const wasHidden = isProjectHidden(projectKey, hiddenProjectKeys, localPlatform);
-  if (wasHidden) await setProjectHidden(projectKey, false);
+  if (wasHidden) {
+    const owner = getDataOwnerGeneration();
+    await setProjectHidden(projectKey, false);
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+  }
 
   ensureProjectIncluded(
     findMatchingProjectKey(projectKey, getCurrentProjectKeys(), localPlatform) ?? projectKey,

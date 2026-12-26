@@ -47,7 +47,8 @@ export function captureSessionClearCommit(id: string, assertCurrent: () => void)
       if (!Number.isSafeInteger(boundary)) throwIpcError('PRECONDITION_FAILED', 'Clear boundary cannot advance');
       if (preview) return { applied: true, boundary, goalCleared: false };
       db.prepare(`UPDATE sessions SET cleared_at = ?, updated_at = MAX(COALESCE(updated_at, 0), ?),
-        sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL
+        sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL,
+        list_message_count = NULL
         WHERE id = ?`).run(boundary, boundary, id);
       db.prepare('DELETE FROM agent_input_queue_snapshots WHERE session_id = ?').run(id);
       const goalCleared = db.prepare('DELETE FROM session_goals WHERE session_id = ?').run(id).changes > 0;
@@ -57,4 +58,38 @@ export function captureSessionClearCommit(id: string, assertCurrent: () => void)
     if (mode === 'commit' && result.applied) invalidateSessionGetFlight(id);
     return result;
   };
+}
+
+export function applyMonotonicSessionClearBoundary(
+  id: string,
+  clearedAtMs: number,
+  assertCurrent: () => void,
+): { applied: boolean; boundary: number; goalCleared: boolean } {
+  const owner = getCurrentDbClientSnapshot();
+  assertCurrent();
+  if (!owner?.client.withMemberDatabase || getCurrentDbClientSnapshot() !== owner) {
+    throwIpcError('PRECONDITION_FAILED', 'Session database owner changed');
+  }
+  const result = owner.client.withMemberDatabase(db => db.transaction(() => {
+    assertCurrent();
+    const session = db.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get(id) as
+      { cleared_at: number | null } | undefined;
+    if (!session) throwIpcError('NOT_FOUND', 'Session does not exist');
+    const stored = session.cleared_at;
+    if (stored !== null && (!Number.isSafeInteger(stored) || stored < 0)) {
+      throwIpcError('PRECONDITION_FAILED', 'Stored clear boundary is invalid');
+    }
+    if (stored !== null && stored >= clearedAtMs) {
+      return { applied: false, boundary: stored, goalCleared: false };
+    }
+    db.prepare(`UPDATE sessions SET cleared_at = ?, updated_at = MAX(COALESCE(updated_at, 0), ?),
+      sdk_session_id = NULL, codex_plan_json = NULL, list_preview = NULL, list_preview_role = NULL,
+      list_message_count = NULL WHERE id = ?`).run(clearedAtMs, clearedAtMs, id);
+    db.prepare('DELETE FROM agent_input_queue_snapshots WHERE session_id = ?').run(id);
+    const goalCleared = db.prepare('DELETE FROM session_goals WHERE session_id = ?').run(id).changes > 0;
+    assertCurrent();
+    return { applied: true, boundary: clearedAtMs, goalCleared };
+  }).immediate());
+  if (result.applied) invalidateSessionGetFlight(id);
+  return result;
 }

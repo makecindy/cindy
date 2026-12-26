@@ -1,12 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   DRAFT_RIGHT_SIDEBAR_TOGGLE_DRAG_STYLE,
   composerDraftKeyForRightSidebarSession,
   makeProjectDraftRightSidebarSessionId,
   resolveNewMakerDraftRightSidebar,
+  setDraftRightSidebarComposerKey,
 } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+
+const projectBucketId = makeProjectDraftRightSidebarSessionId('/srv/app');
+const keyWithoutNewTaskPage = composerDraftKeyForRightSidebarSession(projectBucketId);
+
+afterEach(() => setDraftRightSidebarComposerKey(null));
 
 describe('New Maker draft right sidebar', () => {
   it('enables the right sidebar for local project-backed drafts', () => {
@@ -72,11 +78,26 @@ describe('New Maker draft right sidebar', () => {
   });
 
   it('maps the project-draft bucket to NEW_MAKER_DRAFT_KEY and passes real sessions through', () => {
+    setDraftRightSidebarComposerKey(NEW_MAKER_DRAFT_KEY);
     expect(
       composerDraftKeyForRightSidebarSession(
         makeProjectDraftRightSidebarSessionId('/srv/app'),
       ),
     ).toBe(NEW_MAKER_DRAFT_KEY);
     expect(composerDraftKeyForRightSidebarSession('session-uuid-1')).toBe('session-uuid-1');
+  });
+
+  it('follows the composer draft on the new-task page without changing the bucket id', () => {
+    const recoveredKey = 'remote-create-draft-f34d8b9e-74d4-46fc-8ee0-cade6cc07135';
+    setDraftRightSidebarComposerKey(recoveredKey);
+    expect(composerDraftKeyForRightSidebarSession(projectBucketId)).toBe(recoveredKey);
+    expect(composerDraftKeyForRightSidebarSession('session-uuid-1')).toBe('session-uuid-1');
+    expect(makeProjectDraftRightSidebarSessionId('/srv/app')).toBe(projectBucketId);
+    setDraftRightSidebarComposerKey(NEW_MAKER_DRAFT_KEY);
+    expect(composerDraftKeyForRightSidebarSession(projectBucketId)).toBe(NEW_MAKER_DRAFT_KEY);
+  });
+
+  it('keeps the bucket id in a window without the new-task page', () => {
+    expect(keyWithoutNewTaskPage).toBe(projectBucketId);
   });
 });

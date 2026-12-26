@@ -108,6 +108,22 @@ describe('shared composer palette model', () => {
     ]);
   });
 
+  it('finds names stored in decomposed form and inserts the path as stored', () => {
+    const items = ['résumé.txt', '보고서.txt', 'プロジェクト.txt', '项目说明.txt'].map((name) => ({
+      type: 'file' as const,
+      name: name.normalize('NFD'),
+      relPath: `docs/${name.normalize('NFD')}`,
+    }));
+    for (const [index, query] of ['résumé', '보고서', 'プロジェクト', '项目说明'].entries()) {
+      expect(filterAtResources(items, query)).toEqual([items[index]]);
+      const draft = `@${query}`;
+      expect(insertAtResource(draft, detectComposerTrigger(draft), items[index])).toBe(
+        `@${items[index].relPath} `,
+      );
+    }
+    expect(filterAtResources(items, 'resume')).toEqual([items[0]]);
+  });
+
   it('serializes directory and quoted @ references like the desktop composer expects', () => {
     expect(serializeAtResource({ type: 'dir', relPath: 'apps/server/src/routes' }))
       .toBe('@apps/server/src/routes/');

@@ -25,6 +25,7 @@ export function testAssemblyContext(sources = {}) {
     },
     profileHoldGeneration: () => 0,
     groupMessageEditor: () => null,
+    peerInbox: () => null,
     byok: () => null,
     goal: {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
@@ -51,6 +52,9 @@ export function testAssemblyContext(sources = {}) {
       onChanged() {},
       log: { warn() {} },
     },
+    botCreationDraft: {
+      capture: () => null,
+    },
     sessionReads: {
       startupResumeSummary: async () => { throw new Error('No startup resume configured for this test'); },
       resolveContextWindow: () => null,
@@ -65,6 +69,9 @@ export function testAssemblyContext(sources = {}) {
       readGitlabToken: () => null,
       serverApi() { throw new Error('No GitHub server configured for this test'); },
       onHold() {},
+      onOwnerStop() {},
+    },
+    projectImports: {
       onOwnerStop() {},
     },
     get profile() { return createHostProfile({

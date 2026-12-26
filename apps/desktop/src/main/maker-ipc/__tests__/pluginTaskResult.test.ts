@@ -501,7 +501,169 @@ describe('collaboration results across the plugin task pipe', () => {
         },
       }),
     }], { registry: BUNDLED_CATALOG.modelRegistry });
-    expect(resolvePluginSessionCostUsage(null, uncoveredSubagentModel).costUSD).toBeNull();
+    expect(resolvePluginSessionCostUsage(null, uncoveredSubagentModel)).toMatchObject({
+      costUSD: 4.011,
+      approximate: true,
+      costBasis: 'reference',
+      reason: null,
+    });
+
+    const uncoveredHaikuOverBand = summarizePluginSessionMessages([{
+      sessionId: 'claude-subagent-over-band',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 22.3482, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          inputTokens: 1_117_425,
+          outputTokens: 22,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_117_447,
+          perModelTokens: [
+            { model: 'claude-fable-5-2', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'claude-haiku-5-5', inputTokens: 117_425, outputTokens: 22, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'claude-fable-5-2', money: { amount: 22.3482, currency: 'USD', approximate: true, kind: 'value-estimate' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, uncoveredHaikuOverBand).costUSD).toBeNull();
+
+    const uncoveredHaikuWithCacheCreate = summarizePluginSessionMessages([{
+      sessionId: 'claude-subagent-cache-create',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          inputTokens: 1_001_000,
+          outputTokens: 200,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 500,
+          totalTokens: 1_001_700,
+          perModelTokens: [
+            { model: 'claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'claude-haiku-5-5', inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0, cacheCreateTokens: 500 },
+          ],
+          perModelCost: [
+            { model: 'claude-opus-5-5', money: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, uncoveredHaikuWithCacheCreate).costUSD).toBeNull();
+
+    const uncoveredModelWithFastVariant = summarizePluginSessionMessages([{
+      sessionId: 'claude-subagent-fast-variant',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 0.01, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          inputTokens: 2_000,
+          outputTokens: 500,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 2_500,
+          perModelTokens: [
+            { model: 'claude-haiku-5-5', inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'claude-opus-5-5', inputTokens: 1_000, outputTokens: 300, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'claude-haiku-5-5', money: { amount: 0.01, currency: 'USD', approximate: true, kind: 'value-estimate' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, uncoveredModelWithFastVariant).costUSD).toBeNull();
+
+    const uncoveredMarkedUnpriced = summarizePluginSessionMessages([{
+      sessionId: 'claude-subagent-explicit-unpriced',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          hasUnpricedUsage: true,
+          inputTokens: 1_001_000,
+          outputTokens: 200,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_001_200,
+          perModelTokens: [
+            { model: 'claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'claude-haiku-5-5', inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'claude-opus-5-5', money: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, uncoveredMarkedUnpriced).costUSD).toBeNull();
+
+    const uncoveredIncompleteTotals = summarizePluginSessionMessages([{
+      sessionId: 'claude-subagent-incomplete-totals',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: {
+          providerId: 'anthropic',
+          billingSource: 'subscription',
+          inputTokens: 1_500_000,
+          outputTokens: 200,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_500_200,
+          perModelTokens: [
+            { model: 'claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'claude-haiku-5-5', inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'claude-opus-5-5', money: { amount: 4, currency: 'USD', approximate: true, kind: 'value-estimate' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, uncoveredIncompleteTotals).costUSD).toBeNull();
+
+    const uncoveredGatewayModel = summarizePluginSessionMessages([{
+      sessionId: 'gateway-subagent',
+      role: 'assistant',
+      createdAt: at,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 4, currency: 'USD', approximate: false, kind: 'actual-cost' },
+        turnUsageDetails: {
+          providerId: 'xd',
+          billingSource: 'cindy-ai',
+          inputTokens: 1_001_000,
+          outputTokens: 200,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          totalTokens: 1_001_200,
+          perModelTokens: [
+            { model: 'claude-opus-5-5', inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+            { model: 'claude-haiku-5-5', inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0, cacheCreateTokens: 0 },
+          ],
+          perModelCost: [
+            { model: 'claude-opus-5-5', billingSource: 'cindy-ai', money: { amount: 4, currency: 'USD', approximate: false, kind: 'actual-cost' } },
+          ],
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, uncoveredGatewayModel).costUSD).toBeNull();
   });
 
   it('prices single-turn banded sessions using verified runtime contextWindow and ties the bound to the recorded turn', () => {

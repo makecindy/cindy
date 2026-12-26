@@ -3,10 +3,11 @@ import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageSquareQuote, X } from 'lucide-react-native';
-import { Modal, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { Text } from '@/components/AppText';
 import { quoteSourceDisplayLabel, type ChatQuote } from '@cindy/maker-shared/chat-quotes';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 
 const PREVIEW_MAX_WIDTH = 320;
 const PREVIEW_MAX_HEIGHT = 256;
@@ -32,13 +33,23 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const capsuleRef = useRef<ViewInstance>(null);
   const [previewAnchor, setPreviewAnchor] = useState<PreviewAnchor | null>(null);
+  const [previewModalHosted, setPreviewModalHosted] = useState(false);
 
   const openPreview = useCallback(() => {
     capsuleRef.current?.measureInWindow((x, y, width, height) => {
+      setPreviewModalHosted(true);
       setPreviewAnchor({ x, y, width, height });
     });
   }, []);
   const closePreview = useCallback(() => setPreviewAnchor(null), []);
+
+  const previewVisible = quotes.length > 0 && previewAnchor !== null;
+  const presentation = useNativeSheetPresentation({
+    kind: 'sheet-modal',
+    name: 'quote-preview',
+    visible: previewVisible,
+    awaitDismiss: Platform.OS === 'ios',
+  });
 
   if (quotes.length === 0) return null;
 
@@ -88,43 +99,47 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
           </Pressable>
         ) : null}
       </Pressable>
-      {previewAnchor && anchorStyle ? (
+      {previewModalHosted ? (
         <Modal
           animationType="fade"
+          onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}
           onRequestClose={closePreview}
+          onShow={presentation.markShown}
           supportedOrientations={['portrait', 'landscape']}
           transparent
-          visible
+          visible={Boolean(previewAnchor && anchorStyle)}
         >
-          <Pressable
-            accessibilityLabel={t('message.quote.closePreview')}
-            onPress={closePreview}
-            style={styles.previewBackdrop}
-            testID={`${testIDPrefix}.previewBackdrop`}
-          >
-            <View
-              style={[styles.previewCard, { maxWidth: cardWidth }, anchorStyle]}
-              testID={`${testIDPrefix}.preview`}
+          {previewAnchor && anchorStyle ? (
+            <Pressable
+              accessibilityLabel={t('message.quote.closePreview')}
+              onPress={closePreview}
+              style={styles.previewBackdrop}
+              testID={`${testIDPrefix}.previewBackdrop`}
             >
-              <ScrollView bounces={false} style={styles.previewScroll}>
-                {quotes.map((quote, index) => (
-                  <View key={index} style={[styles.previewItem, index > 0 && styles.previewItemGap]}>
-                    <Text numberOfLines={3} style={styles.previewText}>
-                      {`“${quote.text}”`}
-                    </Text>
-                    {quote.sourcePath ? (
-                      <View style={styles.previewSourceRow}>
-                        <FileTypeIcon name={quote.sourcePath} color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-                        <Text numberOfLines={1} style={styles.previewSourceText}>
-                          {quoteSourceDisplayLabel(quote)}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </View>
-                ))}
-              </ScrollView>
-            </View>
-          </Pressable>
+              <View
+                style={[styles.previewCard, { maxWidth: cardWidth }, anchorStyle]}
+                testID={`${testIDPrefix}.preview`}
+              >
+                <ScrollView bounces={false} style={styles.previewScroll}>
+                  {quotes.map((quote, index) => (
+                    <View key={index} style={[styles.previewItem, index > 0 && styles.previewItemGap]}>
+                      <Text numberOfLines={3} style={styles.previewText}>
+                        {`“${quote.text}”`}
+                      </Text>
+                      {quote.sourcePath ? (
+                        <View style={styles.previewSourceRow}>
+                          <FileTypeIcon name={quote.sourcePath} color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                          <Text numberOfLines={1} style={styles.previewSourceText}>
+                            {quoteSourceDisplayLabel(quote)}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  ))}
+                </ScrollView>
+              </View>
+            </Pressable>
+          ) : null}
         </Modal>
       ) : null}
     </View>

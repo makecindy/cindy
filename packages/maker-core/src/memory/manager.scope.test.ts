@@ -118,7 +118,29 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       const ordinary = await loadMemoryContext({ manager, scopeKey: path.join(rootB, 'ordinary'), snapshot: 'ordinary index' });
       expect(ordinary.index).toBe('ordinary index');
       expect(ordinary.rules).toContain('cindy_memory');
+      expect(ordinary.rules).not.toContain('consult project notes');
     } finally { manager.dispose(); }
+  });
+  it('guides on-demand recall from a path-only project index without inlining the notes', async () => {
+    const projectDirectory = path.join(rootA, '.cindy', 'memory');
+    const input = { scopeKey: rootA, projectDirectory, snapshot: '' };
+    const empty = await loadMemoryContext(input);
+    await mkdir(path.join(projectDirectory, 'history'), { recursive: true });
+    const index = '- history/session-01.md';
+    await writeFile(path.join(projectDirectory, 'MEMORY.md'), index);
+    await writeFile(path.join(projectDirectory, 'history', 'session-01.md'), 'I prefer a quiet room.');
+
+    const local = await loadMemoryContext(input);
+    expect(local.index).toBe(index);
+    expect(local.rules).toContain('personalized advice');
+    expect(local.rules).toContain('search by topic only within this folder');
+    expect(local.rules).toContain('at most two relevant notes');
+    expect(local.rules).toContain("current speaker's own preferences");
+    expect(local.rules).toBe(empty.rules);
+    expect(local.rules).not.toContain('cindy_memory');
+    const hosted = await loadMemoryContext({ ...input, hosted: true, snapshot: '- Prefers short answers' });
+    expect(hosted.index).toBe('- Prefers short answers');
+    expect(hosted.rules).toBe(local.rules);
   });
   it('preserves authored MEMORY.md, injects bounded core index, and indexes freeform project markdown', async () => {
     const workdir = path.join(rootA, 'project-freeform');
@@ -1214,5 +1236,30 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     await manager.write(coldWorkdir, record('project', 'first'));
     expect(existsSync(path.join(coldStorageDir, 'project_first.md'))).toBe(true);
     expect(existsSync(userStorageDir)).toBe(false);
+  });
+
+  it('evicts least-recently-used SQLite memory stores beyond maxOpenStores and closes their handles', async () => {
+    const tracker = trackingSqlite();
+    const bounded = new MakerMemoryManager({
+      basePath: rootB,
+      sqliteFactory: tracker.factory,
+      agents: {},
+      logger: noopLogger,
+      initialEnabled: true,
+      maxOpenStores: 2,
+    });
+    try {
+      const dir1 = path.join(rootB, 'proj-1');
+      const dir2 = path.join(rootB, 'proj-2');
+      const dir3 = path.join(rootB, 'proj-3');
+      await bounded.getStore(dir1);
+      await bounded.getStore(dir2);
+      expect(tracker.closes).toHaveLength(0);
+      await bounded.getStore(dir1);
+      await bounded.getStore(dir3);
+      expect(tracker.closes).toHaveLength(1);
+    } finally {
+      bounded.dispose();
+    }
   });
 });

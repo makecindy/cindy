@@ -5,7 +5,9 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import type { BotGroupSummary } from '@cindy/maker-shared/botGroupChat';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMainI18n } from '../../i18n';
+import { beginChannelToolScope, resetChannelToolScopeForTests } from '../../im/shared/channelToolScope';
 import { configureImText } from '../../im/shared/imText';
+import { withSharedGuestTurn } from '../../maker-host/sharedGuestTurnRegistry';
 import type { GroupChatAgentService } from '../../maker-ipc/chatServerAgentTools';
 import {
   authorizeSavedCindyGroupSchedule,
@@ -19,6 +21,7 @@ import {
   scheduledCindyGroupTarget,
 } from '../cindyGroupDelivery';
 import { readGroupRunDeliveries, readGroupScheduleGrant } from '../cindyGroupDeliveryStore';
+import { deliverySummary, saveRunDelivery } from '../feishuDeliveryStore';
 import { FeishuScheduleStorage } from '../feishuScheduleStorage';
 import { DrizzleScheduleStorage as SharedScheduleStorage } from '../storage';
 
@@ -141,7 +144,22 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  resetChannelToolScopeForTests();
   await fs.rm(dir, { force: true, recursive: true });
+});
+
+it('keeps the Feishu delivery summary and sleep catch-up note as readable run text', async () => {
+  const note = 'Catch-up after sleep. Originally scheduled for 2026-12-14 14:05:00 UTC.';
+  const row = { id: 'late-run', scheduleId: 'plan-1', status: 'success' as const, firedAt: 1,
+    resultText: '原始结果\n\n' + note };
+  const delivery = { text: 'sent' as const };
+  await saveRunDelivery(row.id, delivery, () => {});
+  const read = vi.spyOn(SharedScheduleStorage.prototype, 'listRuns').mockResolvedValue([row]);
+  try {
+    const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
+    const [run] = await storage.listRuns(row.scheduleId);
+    expect(run.resultText).toBe(deliverySummary(delivery) + '\n\n原始结果\n\n' + note);
+  } finally { read.mockRestore(); }
 });
 
 describe('parseBotGroupRouteKey', () => {
@@ -324,7 +342,7 @@ describe('scheduled Cindy group delivery', () => {
       { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
       {
         getService: () => service,
-        getInputState: () => ({ ownerInput: false, boundary: 'b1' }),
+        getInputState: () => ({ ownerInput: false, key: 'k-non-owner', boundary: 'b1' }),
         getSessionInstanceId: () => 'inst-1',
       },
     );
@@ -334,7 +352,7 @@ describe('scheduled Cindy group delivery', () => {
       { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
       {
         getService: () => service,
-        getInputState: () => ({ ownerInput: true, boundary: 'b1' }),
+        getInputState: () => ({ ownerInput: true, key: 'k-owner', boundary: 'b1' }),
         getSessionInstanceId: () => 'inst-1',
       },
     );
@@ -357,6 +375,145 @@ describe('scheduled Cindy group delivery', () => {
         text: 'Cindy v0.1.163 公开测试版来了！',
       }),
     );
+  });
+
+  it('requires confirmation when same-turn steer replaces input key mid-flight under the same boundary', async () => {
+    const schedule = baseSchedule({
+      id: 'plan-steer-key-replaced',
+      targetSessionId: 'dm-ask-cindy',
+      groupDelivery: undefined,
+    });
+    const service = mockService();
+    let inputState: { ownerInput: boolean; accountScoped?: boolean; key: string; boundary: unknown } = {
+      ownerInput: true,
+      accountScoped: true,
+      key: 'k-owner-initial',
+      boundary: 'b1',
+    };
+    service.resolveScheduledAssistantBinding = async () => {
+      inputState = {
+        ownerInput: false,
+        accountScoped: true,
+        key: 'k-steered-handoff',
+        boundary: 'b1',
+      };
+      return { groupId: GROUP_ID, sender: 'assistant' };
+    };
+    const authorize = captureCindyGroupPlanOwner(
+      { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+      {
+        getService: () => service,
+        getInputState: () => inputState,
+        getSessionInstanceId: () => 'inst-1',
+      },
+    );
+    expect(authorize).toBeDefined();
+    expect(await authorize!(schedule)).toBe('confirm');
+    expect(readGroupScheduleGrant(schedule.id)).toBeUndefined();
+  });
+
+  it('rejects group grant capture or persistence when a non-owner channel scope or shared guest turn is active', async () => {
+    const schedule = baseSchedule({
+      id: 'plan-guest-blocked',
+      targetSessionId: 'dm-ask-cindy',
+      groupDelivery: {
+        groupId: GROUP_ID,
+        sender: 'bot',
+        botId: BOT_PROFILE_ID,
+      },
+    });
+    const service = mockService();
+    const releaseNonOwnerScope = beginChannelToolScope({
+      sessionId: 'dm-ask-cindy',
+      sessionInstanceId: 'inst-1',
+      scope: {
+        channel: 'discord',
+        botId: BOT_PROFILE_ID,
+        laneUserId: 'guest-user',
+        chatId: 'chat-1',
+        chatKind: 'group',
+        requesterIsOwner: false,
+        companion: true,
+      },
+    });
+    try {
+      expect(
+        captureCindyGroupPlanOwner(
+          { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+          {
+            getService: () => service,
+            getInputState: () => ({ ownerInput: true, accountScoped: true, key: 'k-1', boundary: 'b1' }),
+            getSessionInstanceId: () => 'inst-1',
+          },
+        ),
+      ).toBeUndefined();
+    } finally {
+      releaseNonOwnerScope();
+    }
+
+    const authorizeBeforeMidFlightScope = captureCindyGroupPlanOwner(
+      { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+      {
+        getService: () => service,
+        getInputState: () => ({ ownerInput: false, accountScoped: true, key: 'k-self', boundary: 'b1' }),
+        getSessionInstanceId: () => 'inst-1',
+      },
+    );
+    expect(authorizeBeforeMidFlightScope).toBeDefined();
+    const releaseMidFlightScope = beginChannelToolScope({
+      sessionId: 'dm-ask-cindy',
+      sessionInstanceId: 'inst-1',
+      scope: {
+        channel: 'discord',
+        botId: BOT_PROFILE_ID,
+        laneUserId: 'owner-user',
+        chatId: 'chat-1',
+        chatKind: 'direct',
+        requesterIsOwner: true,
+        companion: true,
+      },
+    });
+    try {
+      expect(await authorizeBeforeMidFlightScope!(schedule)).toBe('confirm');
+      expect(readGroupScheduleGrant(schedule.id)).toBeUndefined();
+    } finally {
+      releaseMidFlightScope();
+    }
+
+    const authorizeBeforeGuest = captureCindyGroupPlanOwner(
+      { sessionId: 'dm-ask-cindy', sessionInstanceId: 'inst-1' },
+      {
+        getService: () => service,
+        getInputState: () => ({ ownerInput: true, accountScoped: true, key: 'k-owner', boundary: 'b1' }),
+        getSessionInstanceId: () => 'inst-1',
+      },
+    );
+    expect(authorizeBeforeGuest).toBeDefined();
+    let releaseGuestTurn!: () => void;
+    const guestTurnStarted = new Promise<void>(resolve => {
+      releaseGuestTurn = resolve;
+    });
+    let guestDone!: () => void;
+    const holdGuestTurn = new Promise<void>(resolve => {
+      guestDone = resolve;
+    });
+    const tracked = withSharedGuestTurn(
+      { id: 'dm-ask-cindy', instanceId: 'inst-1', getTurnGeneration: () => 1 },
+      async opts => {
+        await opts.afterTurnReserved?.();
+        releaseGuestTurn();
+        await holdGuestTurn;
+        return { accepted: false, reason: 'cancelled-before-dispatch' };
+      },
+    )({});
+    await guestTurnStarted;
+    try {
+      expect(await authorizeBeforeGuest!(schedule)).toBe('confirm');
+      expect(readGroupScheduleGrant(schedule.id)).toBeUndefined();
+    } finally {
+      guestDone();
+      await tracked;
+    }
   });
 
   it('invalidates authorization when the schedule prompt changes after grant', async () => {
@@ -452,6 +609,30 @@ describe('scheduled Cindy group delivery', () => {
     expect(readGroupRunDeliveries()('reconfirmed')).toEqual({ text: 'sent' });
   });
 
+  it('keeps sweeping orphan grants on later cleanup passes that delete nothing', async () => {
+    const service = mockService();
+    const ids = Array.from({ length: 20 }, (_, index) => `expired-${index}`);
+    livePlanIds = ids;
+    for (const id of ids) {
+      await authorizeSavedCindyGroupSchedule(
+        baseSchedule({ id, groupDelivery: { groupId: GROUP_ID, sender: 'assistant' } }), 'desktop', () => service,
+      );
+    }
+    expect(ids.filter(id => readGroupScheduleGrant(id))).toHaveLength(20);
+    livePlanIds = [];
+    const prune = vi.spyOn(SharedScheduleStorage.prototype, 'pruneExpiredSchedules')
+      .mockResolvedValueOnce(['expired-0']).mockResolvedValue([]);
+    try {
+      const storage = new FeishuScheduleStorage(() => ({}) as never, () => {});
+      await storage.pruneExpiredSchedules(Date.now(), 100, []);
+      expect(ids.filter(id => readGroupScheduleGrant(id))).toHaveLength(4);
+      await storage.pruneExpiredSchedules(Date.now(), 100, []);
+      expect(ids.filter(id => readGroupScheduleGrant(id))).toHaveLength(0);
+    } finally {
+      prune.mockRestore();
+    }
+  });
+
   it('refuses to turn delivery on while the grant ledger is unreadable', async () => {
     const stored = baseSchedule();
     await fs.writeFile(path.join(dir, 'scheduled-cindy-group-grants.json'), '{not json');
@@ -482,7 +663,7 @@ describe('scheduled Cindy group delivery', () => {
       schedule, 'first', new AbortController().signal, async () => next, () => service,
     );
     planRow = { revision: 2, updatedAt: 101, target: 'new-task' };
-    await delivery.advancePersistentBinding(schedule, next);
+    await delivery.advanceHostScheduleUpdate(schedule, next);
     await delivery.finish('first result');
     const later = await beginScheduledCindyGroupDelivery(
       next, 'second', new AbortController().signal, async () => next, () => service,
@@ -491,6 +672,120 @@ describe('scheduled Cindy group delivery', () => {
     expect(readGroupRunDeliveries()('first')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
     expect(readGroupRunDeliveries()('second')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
     expect(postScheduledGroupMessage).toHaveBeenCalledTimes(edited ? 0 : 2);
+  });
+
+  it.each([false, true])('preserves an explicit grant only for host dialogue workspaceKind normalization (edited: %s)', async edited => {
+    const schedule = baseSchedule({
+      targetSessionId: undefined,
+      workingDir: undefined,
+      useWorktree: false,
+      workspaceKind: 'project',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const next = {
+      ...schedule,
+      workspaceKind: 'dialogue' as const,
+      scheduleRevision: 2,
+      updatedAt: 101,
+      prompt: edited ? 'Unapproved new prompt' : schedule.prompt,
+    };
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule, 'dialogue-first', new AbortController().signal, async () => next, () => service,
+    );
+    planRow = { revision: 2, updatedAt: 101, target: null };
+    await delivery.advanceHostScheduleUpdate(schedule, next);
+    const firstOutcome = await delivery.finish('first result');
+    const later = await beginScheduledCindyGroupDelivery(
+      next, 'dialogue-second', new AbortController().signal, async () => next, () => service,
+    );
+    await later.finish('second result');
+    expect(firstOutcome).toEqual(edited ? { needsConfirmation: true } : undefined);
+    expect(readGroupRunDeliveries()('dialogue-first')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
+    expect(readGroupRunDeliveries()('dialogue-second')).toEqual({ text: edited ? 'CONFIRM' : 'sent' });
+    expect(postScheduledGroupMessage).toHaveBeenCalledTimes(edited ? 0 : 2);
+  });
+
+  it('rejects dialogue workspaceKind advancement when unauthorized, project-dir bound, or switching to project', async () => {
+    const service = mockService();
+
+    const unapproved = baseSchedule({
+      targetSessionId: undefined,
+      workingDir: undefined,
+      workspaceKind: 'project',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const unapprovedNext = { ...unapproved, workspaceKind: 'dialogue' as const, updatedAt: 101 };
+    const unapprovedDelivery = await beginScheduledCindyGroupDelivery(
+      unapproved, 'unapproved-dialogue', new AbortController().signal, async () => unapprovedNext, () => service,
+    );
+    planRow = { revision: 1, updatedAt: 101, target: null };
+    await unapprovedDelivery.advanceHostScheduleUpdate(unapproved, unapprovedNext);
+    expect(await unapprovedDelivery.finish('blocked')).toEqual({ needsConfirmation: true });
+    expect(readGroupScheduleGrant(unapproved.id)).toBeUndefined();
+
+    const withDir = baseSchedule({
+      id: 'sch-with-dir',
+      targetSessionId: undefined,
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    livePlanIds = ['sch-1', 'sch-with-dir', 'sch-reverse'];
+    await authorizeSavedCindyGroupSchedule(withDir, 'desktop', () => service);
+    const withDirNext = { ...withDir, workspaceKind: 'dialogue' as const, updatedAt: 102 };
+    const withDirDelivery = await beginScheduledCindyGroupDelivery(
+      withDir, 'with-dir-dialogue', new AbortController().signal, async () => withDirNext, () => service,
+    );
+    planRow = { revision: 1, updatedAt: 102, target: null };
+    await withDirDelivery.advanceHostScheduleUpdate(withDir, withDirNext);
+    expect(await withDirDelivery.finish('blocked')).toEqual({ needsConfirmation: true });
+
+    const reverse = baseSchedule({
+      id: 'sch-reverse',
+      targetSessionId: undefined,
+      workingDir: undefined,
+      workspaceKind: 'dialogue',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    await authorizeSavedCindyGroupSchedule(reverse, 'desktop', () => service);
+    const reverseNext = { ...reverse, workspaceKind: 'project' as const, updatedAt: 103 };
+    const reverseDelivery = await beginScheduledCindyGroupDelivery(
+      reverse, 'reverse-dialogue', new AbortController().signal, async () => reverseNext, () => service,
+    );
+    planRow = { revision: 1, updatedAt: 103, target: null };
+    await reverseDelivery.advanceHostScheduleUpdate(reverse, reverseNext);
+    expect(await reverseDelivery.finish('blocked')).toEqual({ needsConfirmation: true });
+    expect(postScheduledGroupMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('preserves grant on combined persistent unbind + dialogue normalization only when persistent (%s)', async persistentSession => {
+    const schedule = baseSchedule({
+      targetSessionId: 'old-task',
+      persistentSession,
+      workingDir: undefined,
+      useWorktree: false,
+      workspaceKind: 'project',
+      groupDelivery: { groupId: GROUP_ID, sender: 'assistant' },
+    });
+    const next = {
+      ...schedule,
+      targetSessionId: undefined,
+      workspaceKind: 'dialogue' as const,
+      scheduleRevision: 2,
+      updatedAt: 105,
+    };
+    const service = mockService();
+    await authorizeSavedCindyGroupSchedule(schedule, 'desktop', () => service);
+    const delivery = await beginScheduledCindyGroupDelivery(
+      schedule, 'combined-unbind', new AbortController().signal, async () => next, () => service,
+    );
+    planRow = { revision: 2, updatedAt: 105, target: null };
+    await delivery.advanceHostScheduleUpdate(schedule, next);
+    await delivery.finish('combined result');
+    expect(readGroupRunDeliveries()('combined-unbind')).toEqual({ text: persistentSession ? 'sent' : 'CONFIRM' });
+    expect(postScheduledGroupMessage).toHaveBeenCalledTimes(persistentSession ? 1 : 0);
   });
 
   it('skips posting on silent runs and NO_REPLY responses', async () => {

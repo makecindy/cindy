@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readAttachedFallbackJson } from '../attachedClientDataCore.js';
 
 import { createLogger } from '../logger.js';
 import type { AgentIslandLayoutPreference, AgentIslandDisplayIdentity } from './geometry.js';
@@ -116,6 +117,11 @@ function readSettings(): AgentIslandLayoutSettings {
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
       cached = normalize(parsed);
+      return cached;
+    }
+    const fallback = readAttachedFallbackJson(file, 'agent-island-layout-settings.json', 256 * 1024);
+    if (fallback !== undefined) {
+      cached = normalize(fallback);
       return cached;
     }
   } catch (error) {

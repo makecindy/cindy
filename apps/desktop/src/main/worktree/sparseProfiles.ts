@@ -417,12 +417,13 @@ export async function configureWorktreeSparseProfile(
     extraEnv,
   };
 
+  const sparseCheckoutOpts = { ...opts, enableLongPaths: true };
   let sparseIndexEnabled = true;
   try {
     await gitExec(
       ['sparse-checkout', 'set', '--cone', '--sparse-index', '--', ...profile.sparsePaths],
       worktreePath,
-      opts,
+      sparseCheckoutOpts,
     );
   } catch (err) {
     if (!isUnsupportedSparseIndexFlagError(err)) throw err;
@@ -431,14 +432,14 @@ export async function configureWorktreeSparseProfile(
       await gitExec(
         ['sparse-checkout', 'set', '--cone', '--no-sparse-index', '--', ...profile.sparsePaths],
         worktreePath,
-        opts,
+        sparseCheckoutOpts,
       );
     } catch (fallbackErr) {
       if (!isUnsupportedSparseIndexFlagError(fallbackErr)) throw fallbackErr;
       await gitExec(
         ['sparse-checkout', 'set', '--cone', '--', ...profile.sparsePaths],
         worktreePath,
-        opts,
+        sparseCheckoutOpts,
       );
     }
   }
@@ -487,7 +488,10 @@ export async function applyWorktreeSparseProfile(
   };
   const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, checkoutOpts);
   const head = stdout.trim();
-  await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, checkoutOpts);
+  await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', '-v', head], worktreePath, {
+    ...checkoutOpts,
+    enableLongPaths: true,
+  });
   onCheckoutComplete?.();
   await gitExec(
     ['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'],

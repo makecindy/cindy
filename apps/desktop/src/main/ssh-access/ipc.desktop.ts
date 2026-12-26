@@ -1,3 +1,4 @@
+import { isHostClientMode } from '../host-client-mode.js';
 import { BrowserWindow, ipcMain } from 'electron';
 import {
   SSH_ACCESS_CHANGED_CHANNEL,
@@ -7,7 +8,7 @@ import {
   type SshDeviceHostView,
 } from '../../shared/sshAccess.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
-import { handleSshAccessRequest, handleSshDeviceHostsRequest } from '../remote-ssh/sshDirectoryActionsCore.js';
+import { handleLockedSshDeviceHostsRequest, handleSshAccessRequest, handleSshDeviceHostsRequest } from '../remote-ssh/sshDirectoryActionsCore.js';
 import { captureLocalSshDocument, assertSshDocument } from '../remote-ssh/sshConnectedPathCore.js';
 
 export { handleSshAccessRequest, handleSshDeviceHostsRequest };
@@ -44,13 +45,14 @@ export async function hasReadyDeviceSshAlias(): Promise<boolean> {
 }
 
 export function registerSshAccessIpc(): void {
+  if (isHostClientMode()) return;
   ipcMain.handle(SSH_ACCESS_IPC_CHANNEL, (event, raw: unknown) => {
     const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
     return handleSshAccessRequest(currentSshAccessTarget(), raw, () => assertSshDocument(document));
   });
   ipcMain.handle(SSH_DEVICE_HOSTS_IPC_CHANNEL, (event, raw: unknown) => {
     const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
-    return handleSshDeviceHostsRequest(deviceHostsController, raw, () => assertSshDocument(document));
+    return handleLockedSshDeviceHostsRequest(deviceHostsController, raw, () => assertSshDocument(document));
   });
 }
 

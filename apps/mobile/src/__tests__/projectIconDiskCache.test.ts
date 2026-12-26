@@ -101,6 +101,30 @@ describe('createProjectIconDiskCache', () => {
     }
   });
 
+  it('preserves cached icons after a failed index read and retries on the next lookup', async () => {
+    const { io, files } = createMemoryDiskIO();
+    const sha = imageHash(PNG_A);
+    const uri = await createProjectIconDiskCache(io).storeManual('device', sha, PNG_A);
+    expect(uri).not.toBeNull();
+    const readIndexText = vi.fn(io.readIndexText).mockRejectedValueOnce(Error('busy'));
+    const listFiles = vi.fn(io.listFiles);
+    const cache = createProjectIconDiskCache({ ...io, readIndexText, listFiles });
+    expect(await cache.lookupManual('device', sha)).toBeNull();
+    expect(listFiles).not.toHaveBeenCalled();
+    expect(files.size).toBe(1);
+    expect(await cache.lookupManual('device', sha)).toBe(uri);
+    expect(readIndexText).toHaveBeenCalledTimes(2);
+  });
+
+  it('cleans orphaned icons when the index was read but contains invalid JSON', async () => {
+    const { io, files } = createMemoryDiskIO();
+    files.set('orphan.png', 'AAAA');
+    await io.writeIndexText('{');
+    const cache = createProjectIconDiskCache(io);
+    expect(await cache.lookupAuto('device', 'project')).toBeNull();
+    expect(files.size).toBe(0);
+  });
+
   it('persists manual blob icons across restarts with no TTL expiry and self-heals missing files', async () => {
     const disk = createMemoryDiskIO();
     let nowMs = 1_000;

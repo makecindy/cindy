@@ -11,13 +11,16 @@ export interface WindowGeometry {
   barEdge: 'none' | 'left' | 'right';
   regions: ReservedRegion[];
   reservedRegionsSupported: boolean;
+  keyboardOverlap?: number;
   windowControls?: LayoutRect;
 }
+
+const expandedPadWindowControlsReserve = { width: 126, height: 56 };
 
 export function withPadWindowControls(g: WindowGeometry, screen: Pick<LayoutRect, 'width' | 'height'>): WindowGeometry {
   if (g.width <= 0 || g.height <= 0 || screen.width <= 0 || screen.height <= 0) return g;
   if (Math.abs(g.width - screen.width) < 1 && Math.abs(g.height - screen.height) < 1) return g;
-  const controls = { x: 0, y: 0, width: 72, height: 56 };
+  const controls = { x: 0, y: 0, ...expandedPadWindowControlsReserve };
   for (const region of g.regions) {
     if (region.kind !== 'occlusion' || region.x >= controls.width || region.y >= controls.height) continue;
     controls.width = Math.max(controls.width, region.x + region.width);

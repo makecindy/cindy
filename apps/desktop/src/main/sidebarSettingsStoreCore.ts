@@ -558,7 +558,8 @@ export async function setLocalProjectHidden(
   return setProjectHidden({ ...ownerStamp, projectKey: normalizeProjectKey(workingDir), hidden }, assertCurrent);
 }
 
-export async function setProjectHidden(rawRequest: unknown, guard?: (() => void) | { assertWritable: () => void }): Promise<boolean> {
+export async function setProjectHidden(rawRequest: unknown, guard?: (() => void) | { assertWritable: () => void },
+  settlement?: { show: string[]; publish(hiddenKeys: readonly string[]): void }): Promise<boolean> {
   const assertWritable = typeof guard === 'object' ? guard.assertWritable : undefined;
   const assertCurrent = typeof guard === 'function' ? guard : assertWritable;
   const request = requireWriteRequest(rawRequest);
@@ -584,6 +585,21 @@ export async function setProjectHidden(rawRequest: unknown, guard?: (() => void)
         assertCurrent?.();
         requireSidebarStoreAccess({ rejectSnapshotChange: true });
         const currentKeys = current.value.hiddenProjectKeys;
+        if (settlement) {
+          if (hidden || !assertWritable) throwIpcError('INVALID_PARAMS', 'Invalid project registration');
+          const keys = new Set([projectKey, ...settlement.show].map(key => projectKeyComparisonKey(key, process.platform)));
+          const visible = currentKeys.filter(key => !keys.has(projectKeyComparisonKey(key, process.platform)));
+          changed = visible.length !== currentKeys.length;
+          if (changed) store.writePatch({ hiddenProjectKeys: visible }, SIDEBAR_WRITE_OPTIONS);
+          try {
+            assertWritable();
+            settlement.publish(visible);
+          } catch (error) {
+            if (changed) store.writePatch({ hiddenProjectKeys: currentKeys }, SIDEBAR_WRITE_OPTIONS);
+            throw error;
+          }
+          return null;
+        }
         const comparisonKey = projectKeyComparisonKey(projectKey, process.platform) ?? projectKey;
         const alreadyHidden = currentKeys.some(
           (entry) => projectKeyComparisonKey(entry, process.platform) === comparisonKey,
@@ -602,6 +618,7 @@ export async function setProjectHidden(rawRequest: unknown, guard?: (() => void)
         };
       }, { ...SIDEBAR_WRITE_OPTIONS, assertWritable }),
     );
+    if (settlement && changed) nextSettings = store.readState().value;
     assertScopeCurrent(scopeKey);
   } catch (err) {
     if (isIpcError(err)) throw err;

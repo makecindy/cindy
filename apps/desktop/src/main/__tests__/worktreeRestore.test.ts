@@ -840,6 +840,80 @@ describe('worktree restore', () => {
     expect(storeSetMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: 'no bound worktree_path', boundWorktreePath: () => null },
+    {
+      name: 'historical worktree_path in another repo',
+      boundWorktreePath: () => path.join(tmpRoot, 'other-repo', '.cindy-worktrees', 'witty-jepsen'),
+    },
+  ])('reports gone for a missing unowned managed worktree ($name) when baseRepo exists', async ({ boundWorktreePath }) => {
+    dbWorktreePath = boundWorktreePath();
+
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('gone');
+
+    expect(gitExecMock).not.toHaveBeenCalled();
+    expect(storeSetMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps retry for an unowned managed path when baseRepo is absent, only a subdirectory is missing, or the path is a file', async () => {
+    dbWorktreePath = null;
+
+    fsSync.writeFileSync(wtPath, 'not-a-directory');
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+    fsSync.rmSync(wtPath, { force: true });
+
+    fsSync.mkdirSync(wtPath, { recursive: true });
+    const missingSubdir = path.join(wtPath, 'packages', 'missing');
+    dbWorkingDir = missingSubdir;
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', missingSubdir)).resolves.toBe('retry');
+    dbWorkingDir = wtPath;
+    fsSync.rmSync(wtPath, { recursive: true, force: true });
+
+    fsSync.rmSync(baseRepo, { recursive: true, force: true });
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+  });
+
+  it('keeps retry for an unowned managed path while recycle is transitioning or unreadable, and reports gone once removed', async () => {
+    dbWorktreePath = null;
+    const id = worktreeResourceId(await physicalWorktreeKey(wtPath));
+    const journal = path.join(recycleJournalRoot(), `${id}.json`);
+    fsSync.mkdirSync(path.dirname(journal), { recursive: true });
+    const makeRecord = (phase: 'removing' | 'restoring' | 'removed') => JSON.stringify({
+      version: 1,
+      id,
+      generation: 'gen-1',
+      meta: {
+        sessionId: 'deleted-owner',
+        name: 'wt1',
+        path: wtPath,
+        baseRepo,
+        branch: 'cindy/wt1',
+        createdAt: '2026-12-15T00:00:00.000Z',
+      },
+      requestedAt: '2026-12-15T00:00:00.000Z',
+      phase,
+      attempts: 0,
+      nextAttemptAt: 0,
+    });
+
+    try {
+      for (const content of [makeRecord('removing'), makeRecord('restoring'), '{"version":1,"phase":']) {
+        fsSync.writeFileSync(journal, content);
+        await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+      }
+
+      fsSync.mkdirSync(wtPath, { recursive: true });
+      fsSync.writeFileSync(journal, makeRecord('removing'));
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+      fsSync.rmSync(wtPath, { recursive: true, force: true });
+
+      fsSync.writeFileSync(journal, makeRecord('removed'));
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('gone');
+    } finally {
+      fsSync.rmSync(journal, { force: true });
+    }
+  });
+
   it('send-time check ignores deleted historical owners for a reused managed path', async () => {
     fsSync.mkdirSync(wtPath, { recursive: true });
     dbWorktreePath = null;
