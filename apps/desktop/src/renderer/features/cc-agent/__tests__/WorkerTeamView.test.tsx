@@ -1312,6 +1312,18 @@ describe('narrow team planner navigation', () => {
     expect(subtitle.firstElementChild).toBe(counts);
   });
 
+  it('keeps the append counts at full width when a long lead name still shares the header row', () => {
+    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      existingMembers={[{ id: 'existing', name: 'Researcher', executionDeviceId: null }]}
+      leadName="Fix the team planner header layout for long session titles" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const counts = screen.getByText('orca.teamView.existingCount 1 · orca.teamView.appendCount 2');
+    const lead = within(counts.parentElement!).getByTitle('Fix the team planner header layout for long session titles');
+    expect(lead.classList.contains('truncate')).toBe(true);
+    expect(counts.classList.contains('min-w-0')).toBe(false);
+    expect(counts.classList.contains('shrink-0')).toBe(true);
+  });
+
   it('keeps the footer quiet while the open local picker remains usable during device loading', () => {
     vi.useFakeTimers();
     try {

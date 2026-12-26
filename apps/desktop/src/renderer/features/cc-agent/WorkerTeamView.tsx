@@ -206,7 +206,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
         <span className="min-w-0 truncate" title={lead}>{lead}</span>
         <span className="shrink-0" aria-hidden>·</span>
       </>}
-      <span ref={counts} className="min-w-0 tabular-nums">{existing}{pending ? ` · ${pending}` : ''}</span>
+      <span ref={counts} className="shrink-0 tabular-nums">{existing}{pending ? ` · ${pending}` : ''}</span>
     </p>
   );
 }
