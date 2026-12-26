@@ -70,8 +70,6 @@ vi.mock('@/state/agentIslandActivity', async () => {
     useAgentIslandActivityMap: () => mocks.islandActivity,
     useAgentIslandActivitiesFor: () => useSyncExternalStore(subscribe, read, read),
     useLocalTurnInboxPolicies: () => new Map(),
-    useLocalAutoRunStarts: () => new Map(),
-    getLastLocalAutoRunStart: () => undefined,
   };
 });
 vi.mock('@/hooks/useCCSessions', async importOriginal => ({

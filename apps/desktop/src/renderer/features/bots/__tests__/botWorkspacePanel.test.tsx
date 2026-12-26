@@ -202,8 +202,6 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivitiesFor: () => h.islandMap,
   useAgentIslandActivity: (sessionId: string) => h.islandMap.get(sessionId),
   useLocalTurnInboxPolicies: () => new Map(),
-  useLocalAutoRunStarts: () => new Map(),
-  getLastLocalAutoRunStart: () => undefined,
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ registerPrConsumer: h.registerPr }),
