@@ -2856,6 +2856,9 @@ export function createMakerHookSessionRunner(
             } catch (retryErr) {
               if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
               observer.stop();
+              if (!userMessagePersisted && isSessionRunningError(retryErr)) {
+                return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+              }
               const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
               if (
                 readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
