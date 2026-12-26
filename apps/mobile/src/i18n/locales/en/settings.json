@@ -600,6 +600,7 @@
     "mainDirectory": "Main directory",
     "createTitle": "New project",
     "createAction": "Create project",
+    "createShort": "Create",
     "repository": "Repository URL",
     "repositoryHint": "Supports GitHub, GitLab and other Git repositories via HTTPS or SSH.",
     "autoDirectory": "Without a selected directory, create in {{path}}. Name conflicts get a number.",

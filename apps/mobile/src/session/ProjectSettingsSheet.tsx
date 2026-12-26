@@ -634,6 +634,19 @@ export function ProjectSettingsSheet({
       .toLowerCase()
       .includes(query.toLowerCase().trim()),
   );
+  const computer = (
+    <View style={styles.computer}>
+      <LinkedMobileDeviceIcon
+        deviceId={deviceId}
+        name={deviceName}
+        size={iconSize.md}
+        color={colors.textSecondary}
+      />
+      <Text numberOfLines={1} style={[styles.note, noteColor, { flexShrink: 1 }]}>
+        {deviceName || label("thisComputer")}
+      </Text>
+    </View>
+  );
   return (
     <>
       <FormSheet
@@ -654,8 +667,10 @@ export function ProjectSettingsSheet({
         }}
         trailingAction={{
           label: label(
-            stage === "icon" ? "applyIcon" : create ? "createAction" : "save",
+            stage === "icon" ? "applyIcon" : create ? "createShort" : "save",
           ),
+          accessibilityLabel:
+            stage === "profile" && create ? label("createAction") : undefined,
           busy: busy || imageBusy,
           disabled:
             disabled ||
@@ -755,9 +770,11 @@ export function ProjectSettingsSheet({
                   </View>
                 </Pressable>
                 <View style={styles.grow}>
-                  <Text style={[styles.path, textColor]}>
-                    {label("createNamePlaceholder")}
-                  </Text>
+                  {!create && (
+                    <Text style={[styles.path, textColor]}>
+                      {label("createNamePlaceholder")}
+                    </Text>
+                  )}
                   <TextInput
                     accessibilityLabel={label("name")}
                     value={name}
@@ -855,17 +872,7 @@ export function ProjectSettingsSheet({
                 </View>
               )}
               <View style={styles.location}>
-                <View style={styles.computer}>
-                  <LinkedMobileDeviceIcon
-                    deviceId={deviceId}
-                    name={deviceName}
-                    size={iconSize.md}
-                    color={colors.textSecondary}
-                  />
-                  <Text style={[styles.note, noteColor]}>
-                    {deviceName || label("thisComputer")}
-                  </Text>
-                </View>
+                {conflict && computer}
                 {conflict && (
                   <View style={styles.location}>
                     <Text selectable style={[styles.note, { color: colors.textPrimary }]}>
@@ -882,6 +889,7 @@ export function ProjectSettingsSheet({
                   </View>
                 )}
                 {!conflict && (<ProjectDirectoriesEditor
+                  titleAccessory={computer}
                   mainDirectory={directoryPreview}
                   automatic={automaticDirectory}
                   onChooseMainDirectory={
@@ -1401,12 +1409,11 @@ export function ProjectSettingsSheet({
   );
 }
 const styles = StyleSheet.create({
-  content: { gap: spacing.lg, paddingBottom: spacing.lg },
+  content: { gap: spacing.xl, paddingTop: spacing.sm, paddingBottom: spacing.lg },
   hero: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.lg,
-    paddingVertical: spacing.lg,
+    gap: spacing.md,
   },
   editBadge: {
     position: "absolute",
@@ -1422,8 +1429,8 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   nameInput: {
-    minHeight: 44,
-    paddingHorizontal: spacing.sm,
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
     borderWidth: 1,
     borderRadius: radius.container,
   },
@@ -1482,7 +1489,7 @@ const styles = StyleSheet.create({
     fontSize: typeScale.body,
     borderRadius: radius.container,
   },
-  location: { gap: spacing.lg, paddingHorizontal: spacing.sm },
+  location: { gap: spacing.lg },
   manageSection: {
     gap: spacing.sm,
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -1516,7 +1523,7 @@ const styles = StyleSheet.create({
     lineHeight: lineHeight.bodySmall,
     fontWeight: fontWeight.regular,
   },
-  computer: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  computer: { flexDirection: "row", alignItems: "center", gap: spacing.xs, maxWidth: "60%" },
   directoryRow: {
     flexDirection: "row",
     alignItems: "flex-start",

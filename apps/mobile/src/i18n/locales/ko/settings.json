@@ -600,6 +600,7 @@
     "mainDirectory": "기본 디렉터리",
     "createTitle": "새 프로젝트",
     "createAction": "프로젝트 만들기",
+    "createShort": "만들기",
     "repository": "저장소 URL",
     "repositoryHint": "GitHub, GitLab 및 다른 Git 저장소의 HTTPS / SSH 링크를 지원합니다.",
     "autoDirectory": "디렉터리를 선택하지 않으면 {{path}}에 만듭니다. 이름이 겹치면 번호를 붙입니다.",

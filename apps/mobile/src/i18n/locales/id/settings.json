@@ -600,6 +600,7 @@
     "mainDirectory": "Direktori utama",
     "createTitle": "Proyek baru",
     "createAction": "Buat proyek",
+    "createShort": "Buat",
     "repository": "Tautan repositori",
     "repositoryHint": "Mendukung tautan HTTPS / SSH GitHub, GitLab, dan repositori Git lainnya.",
     "autoDirectory": "Jika direktori tidak dipilih, dibuat di {{path}}; nama ganda diberi nomor otomatis.",
