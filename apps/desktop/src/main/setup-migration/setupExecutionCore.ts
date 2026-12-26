@@ -375,7 +375,6 @@ export async function captureSetupExecution(root: () => string, current: () => v
           const expected = digest(target);
           if ([...pending].some(entry => entry.target !== undefined && entry.target !== expected)) blocked();
           await execution.check();
-          // A pending retry only carries prior writes. It may have published more before interruption.
           const recorded = [...pending].every(entry => entry.result !== 'pending' && entry.written)
             ? new Set([...pending].flatMap(entry => entry.written!)) : null;
           const confirmed = await readBack(recorded && {
