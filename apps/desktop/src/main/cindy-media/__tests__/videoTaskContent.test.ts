@@ -208,6 +208,37 @@ describe('private video task download disk budget', () => {
       expect(directories).not.toHaveBeenCalled();
     });
 
+    it('aborts a steadily trickling transfer at the total budget without restarting it', async () => {
+      vi.mocked(fs.statfs).mockResolvedValue({ bavail: reserve + 1_000n, bsize: 1n } as never);
+      chunks = 40;
+      const { error, elapsedMs } = await settle();
+      expect(error).toMatchObject({ code: 'MEDIA_DOWNLOAD_FAILED' });
+      expect(elapsedMs).toBeGreaterThanOrEqual(540_000);
+      expect(elapsedMs).toBeLessThanOrEqual(545_000);
+      expect(written.length).toBeGreaterThanOrEqual(26);
+      expect(signals[0]!.aborted).toBe(true);
+      expect(fs.rm).toHaveBeenCalledExactlyOnceWith(tempDir, { recursive: true, force: true });
+      expectReleased(1);
+    });
+
+    it('spends one total budget across a failed attempt and its retry', async () => {
+      vi.mocked(fs.statfs).mockResolvedValue({ bavail: reserve + 1_000n, bsize: 1n } as never);
+      chunks = 40;
+      const serve = fetch.getMockImplementation()!;
+      fetch.mockImplementationOnce(async (url: string, init: RequestInit) => {
+        const dropped = new AbortController();
+        setTimeout(() => dropped.abort(new Error('connection reset')), 90_000);
+        return serve(url, { ...init, signal: AbortSignal.any([init.signal!, dropped.signal]) });
+      });
+      const { error, elapsedMs } = await settle();
+      expect(error).toMatchObject({ code: 'MEDIA_DOWNLOAD_FAILED' });
+      expect(elapsedMs).toBeGreaterThanOrEqual(540_000);
+      expect(elapsedMs).toBeLessThanOrEqual(545_000);
+      expect(fs.rm).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expectReleased(2);
+    });
+
     it('still enforces the size budget after 120 seconds without retrying', async () => {
       chunks = 9;
       const { error } = await settle();
