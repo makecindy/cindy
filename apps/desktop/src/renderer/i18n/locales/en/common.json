@@ -7294,7 +7294,7 @@
         "description": "Let agents inspect and operate a connected Android device over ADB",
         "toggleAria": "Toggle Android automation",
         "refresh": "Recheck",
-        "toggleHint": "Applies machine-wide to new Agent sessions only.",
+        "toggleHint": "Applies across this computer. New agent sessions use the current setting, and supported running sessions sync changes when idle or on the next turn.",
         "status": {
           "checking": "Checking ADB status…",
           "disabled": "Android automation is off. Turn it on to detect ADB and devices.",
@@ -7432,7 +7432,7 @@
           "windowsHint": "Windows does not require extra system permissions. Keep the target app visible on the active desktop while the agent works.",
           "linuxHint": "Linux does not use macOS TCC permissions; make sure the current desktop session allows window inspection and input automation."
         },
-        "toggleHint": "This toggle only applies to agent sessions started afterward; it does not affect a session that is already running.",
+        "toggleHint": "New agent sessions use the current setting, and supported running sessions sync changes when idle or on the next turn. Sessions without automatic updates need a new session.",
         "noProjectHint": "Open Settings from a project session to toggle direct computer control for that project.",
         "update": {
           "available": "New version v{{version}} available. You may need to re-grant system permissions after updating.",
@@ -15223,7 +15223,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} doesn’t have Cindy online on any computer right now.\nOpen and connect Cindy on your computer, then try again.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hasn’t selected a computer for this group yet.\nChoose a computer and this request will continue automatically.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline.\nBring Cindy online on that computer, or choose another one.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t open the project read-only. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t open the project read-only. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t answer without tools. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer, or change the permissions for group members."
         }
       },
       "settings": {
@@ -25616,6 +25617,8 @@
         "saveChanges": "Save changes",
         "saving": "Saving…",
         "saved": "Saved",
+        "openSession": "Go to session",
+        "openSessionAria": "Go to {{name}}'s session",
         "saveAndContinue": "Save and continue",
         "editingMember": "Editing {{name}}",
         "remainingChanges": "Some changes were saved. Retry the remaining changes.",
@@ -28198,6 +28201,7 @@
       "SETUP_TRANSFER_BUSY": "The other computer is handling another setup request. Try again shortly",
       "SETUP_TRANSFER_INVALID": "The other computer sent an unreadable reply",
       "SETUP_SOURCE_OUTDATED": "Update Cindy on the other computer to copy this",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "This computer couldn't connect. Check this computer’s connection and try again.",
       "SETUP_SOURCE_UNAVAILABLE": "The other computer is not answering",
       "SSH_AUTHORIZE_FAILED": "The other computer could not add the new key to this server",
       "SSH_KEYGEN_FAILED": "This computer could not create an SSH key (ssh-keygen is required)",
@@ -30052,5 +30056,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Close",
+    "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",
+    "return": "Return to original work"
   }
 }
