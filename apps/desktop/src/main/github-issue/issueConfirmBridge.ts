@@ -230,7 +230,6 @@ export class IssueConfirmBridge {
     clearTimeout(entry.timeoutId);
     entry.resolve(decision);
     try {
-      // The island outlives account changes, but notification retirement uses the active owner.
       entry.activityService?.handleInteractionDismissed(entry.sessionId, requestId, {
         localOnly: !entry.isCurrentOwner?.(),
       });
