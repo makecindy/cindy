@@ -158,7 +158,7 @@ function installElectronApi() {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: api });
 }
 
-beforeEach(() => {
+beforeEach(() => {  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   clearAttention.mockClear();
   markRunRead.mockClear();
   mocks.scheduleIndex = new Map([
