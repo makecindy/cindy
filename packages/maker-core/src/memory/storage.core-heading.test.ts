@@ -93,6 +93,33 @@ describe('native topic note heading', () => {
     );
   });
 
+  it('keeps a new topic heading as it is typed across autosaves without a title field edit', async () => {
+    await storage.writeRaw('todo.md', '- buy milk');
+    let opened = await storage.read('todo.md');
+    expect(opened.frontmatter.title).toBe('todo');
+    for (const heading of ['Project planning', 'Project planning notes']) {
+      const body = `- buy milk\n\n# ${heading}`;
+      const saved = await storage.update('todo.md', opened.frontmatter.updatedAt, {
+        title: opened.frontmatter.title, description: 'buy milk', body,
+      });
+      expect(saved.body).toBe(body);
+      expect(saved.frontmatter.title).toBe(heading);
+      expect(await fs.readFile(path.join(dir, 'todo.md'), 'utf8')).toBe(`${body}\n`);
+      opened = await storage.read('todo.md');
+      expect(opened).toEqual(saved);
+    }
+  });
+
+  it('applies an explicit rename to a newly added topic heading', async () => {
+    await storage.writeRaw('todo.md', '- buy milk');
+    const opened = await storage.read('todo.md');
+    const saved = await storage.update('todo.md', opened.frontmatter.updatedAt, {
+      title: 'Groceries', description: 'buy milk', body: '- buy milk\n\n# Project planning',
+    });
+    expect(saved.body).toBe('- buy milk\n\n# Groceries');
+    expect(saved.frontmatter.title).toBe('Groceries');
+  });
+
   it('does not insert a heading when editing the body of a headingless note without renaming it', async () => {
     const body = '- buy milk\n- call mom';
     await storage.writeRaw('todo.md', body);
