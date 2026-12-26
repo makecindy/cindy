@@ -1,4 +1,7 @@
 import { useSyncExternalStore } from 'react';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { resolveSessionViewDeviceId } from '@/features/device-link/sessionViewOrigin';
+import { sessionsStore } from '@/lib/sessionsStore';
 
 export type ProjectFocusOptions =
   | { sessionId: string; deviceId?: string; onlyIfVisible?: never }
@@ -17,12 +20,24 @@ function emit(): void {
   for (const l of listeners) l();
 }
 
+function resolveImplicitSessionDeviceId(sessionId: string): string | undefined {
+  return resolveSessionViewDeviceId({
+    sessionId,
+    rawRouteDeviceId: null,
+    hasLocalSession: sessionsStore.findById(sessionId) !== null,
+    remoteSessions: remoteProjectsStore.getVisibleMergedRemoteSessions(),
+  });
+}
+
 export function requestProjectFocus(workingDir: string, options?: ProjectFocusOptions): void {
   if (!workingDir && !options?.sessionId) return;
   const rawDeviceId = options?.deviceId;
-  const deviceId = rawDeviceId === 'local' ? undefined : rawDeviceId;
-  const focus: ProjectFocusOptions = options?.sessionId !== undefined
-    ? { sessionId: options.sessionId, ...(deviceId === undefined ? {} : { deviceId }) }
+  const sessionId = options?.sessionId;
+  const deviceId = rawDeviceId === 'local'
+    ? undefined
+    : rawDeviceId ?? (sessionId === undefined ? undefined : resolveImplicitSessionDeviceId(sessionId));
+  const focus: ProjectFocusOptions = sessionId !== undefined
+    ? { sessionId, ...(deviceId === undefined ? {} : { deviceId }) }
     : { ...(options?.onlyIfVisible === undefined ? {} : { onlyIfVisible: options.onlyIfVisible }) };
   pending = { ...focus, workingDir, nonce: nextNonce++ };
   emit();
@@ -68,11 +83,14 @@ export function ordinarySessionTargetFromRoute(committedPath: string): OrdinaryS
   if (!match?.[1]) return null;
   const leaderId = decodeRouteSegment(match[1]);
   if (!leaderId || RESERVED_SESSION_ROUTE_SEGMENTS.has(leaderId)) return null;
-  const rawWorkerId = url.searchParams.get('worker');
-  const sessionId = rawWorkerId ? decodeRouteSegment(rawWorkerId) : leaderId;
-  if (!sessionId || RESERVED_SESSION_ROUTE_SEGMENTS.has(sessionId)) return null;
+  const sessionId = leaderId;
   const rawDevice = url.searchParams.get('device');
-  const deviceId = rawDevice && rawDevice !== 'local' ? rawDevice : undefined;
+  const deviceId = resolveSessionViewDeviceId({
+    sessionId,
+    rawRouteDeviceId: rawDevice,
+    hasLocalSession: sessionsStore.findById(sessionId) !== null,
+    remoteSessions: remoteProjectsStore.getVisibleMergedRemoteSessions(),
+  });
   return deviceId === undefined ? { sessionId } : { sessionId, deviceId };
 }
 
@@ -108,9 +126,12 @@ export function locateDirectSessionRoute(committedPath: string): void {
   if (pending) return;
   const target = ordinarySessionTargetFromRoute(committedPath);
   if (!target) return;
-  requestProjectFocus('', target.deviceId === undefined
-    ? { sessionId: target.sessionId }
-    : { sessionId: target.sessionId, deviceId: target.deviceId });
+  const rawDevice = new URL(committedPath, 'https://cindy.invalid').searchParams.get('device');
+  requestProjectFocus('', rawDevice === 'local'
+    ? { sessionId: target.sessionId, deviceId: 'local' }
+    : target.deviceId === undefined
+      ? { sessionId: target.sessionId }
+      : { sessionId: target.sessionId, deviceId: target.deviceId });
 }
 
 let automaticRestoredRoute: string | null = null;

@@ -125,6 +125,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useInitialRemoteRecentWorkdirsLoading: () => new Map(),
   useRemoteProjectSessions: () => mocks.remoteSessions,
   requestRemoteSessionStatus: mocks.requestRemoteSessionStatus,
+  getSessionDeviceId: () => undefined,
+  remoteProjectsStore: {
+    getVisibleMergedRemoteSessions: () => mocks.remoteSessions,
+  },
 }));
 
 vi.mock('@/features/device-link/useMachineSwitcher', async (importOriginal) => ({

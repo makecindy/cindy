@@ -2,6 +2,8 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import type { Session } from '@/lib/ccAgent.types';
 import {
   cancelSupersededSessionLocate,
   consumeAutomaticSessionRouteRestore,
@@ -20,6 +22,16 @@ import {
 afterEach(() => {
   consumePendingProjectFocus();
 });
+
+function remoteSession(id: string, extra?: Partial<Session>): Session {
+  return {
+    id,
+    title: id,
+    status: 'active',
+    workingDir: '/remote/project',
+    ...extra,
+  } as Session;
+}
 
 describe('session-only project focus requests', () => {
   it('records a locate request that carries only a session id', () => {
@@ -95,7 +107,7 @@ describe('device-aware session locate requests', () => {
   it('reads the target session and device from ordinary session routes', () => {
     expect(ordinarySessionTargetFromRoute('/cc-agent/session-1')).toEqual({ sessionId: 'session-1' });
     expect(ordinarySessionTargetFromRoute('/cc-agent/orca/session-1')).toEqual({ sessionId: 'session-1' });
-    expect(ordinarySessionTargetFromRoute('/cc-agent/lead-1?worker=worker-1')).toEqual({ sessionId: 'worker-1' });
+    expect(ordinarySessionTargetFromRoute('/cc-agent/lead-1?worker=worker-1')).toEqual({ sessionId: 'lead-1' });
     expect(ordinarySessionTargetFromRoute('/cc-agent/session-1?device=device-1')).toEqual({
       sessionId: 'session-1',
       deviceId: 'device-1',
@@ -131,10 +143,86 @@ describe('device-aware session locate requests', () => {
     expect(getPendingProjectFocus()).toBeNull();
   });
 
-  it('keeps a worker session locate when its lead route with worker query commits', () => {
-    requestProjectFocus('', { sessionId: 'worker-1' });
+  it('keeps a lead session locate when its route with worker query commits', () => {
+    requestProjectFocus('', { sessionId: 'lead-1' });
     cancelSupersededSessionLocate('/cc-agent/lead-1?worker=worker-1');
-    expect(getPendingProjectFocus()?.sessionId).toBe('worker-1');
+    expect(getPendingProjectFocus()?.sessionId).toBe('lead-1');
+  });
+
+  it('resolves an implicit remote origin for routes without a device query', () => {
+    remoteProjectsStore.setDeviceSessions('device-1', 'Remote device', [
+      remoteSession('remote-session-1'),
+    ]);
+    try {
+      locateDirectSessionRoute('/cc-agent/remote-session-1');
+      expect(getPendingProjectFocus()).toMatchObject({
+        workingDir: '',
+        sessionId: 'remote-session-1',
+        deviceId: 'device-1',
+      });
+      expect(pendingFocusMatchesSession(getPendingProjectFocus(), {
+        id: 'remote-session-1',
+        deviceLinkDeviceId: 'device-1',
+      })).toBe(true);
+      expect(pendingFocusMatchesSession(getPendingProjectFocus(), {
+        id: 'remote-session-1',
+        deviceLinkDeviceId: null,
+      })).toBe(false);
+      consumePendingProjectFocus();
+
+      locateDirectSessionRoute('/cc-agent/remote-session-1?device=device-2');
+      expect(getPendingProjectFocus()).toMatchObject({
+        sessionId: 'remote-session-1',
+        deviceId: 'device-2',
+      });
+      consumePendingProjectFocus();
+
+      locateDirectSessionRoute('/cc-agent/remote-session-1?device=local');
+      expect(getPendingProjectFocus()?.sessionId).toBe('remote-session-1');
+      expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+      consumePendingProjectFocus();
+
+      locateDirectSessionRoute('/cc-agent/local-session-1');
+      expect(getPendingProjectFocus()?.sessionId).toBe('local-session-1');
+      expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+      consumePendingProjectFocus();
+
+      requestProjectFocus('', { sessionId: 'remote-session-1' });
+      expect(getPendingProjectFocus()).toMatchObject({
+        sessionId: 'remote-session-1',
+        deviceId: 'device-1',
+      });
+      consumePendingProjectFocus();
+
+      requestProjectFocus('', { sessionId: 'remote-session-1', deviceId: 'local' });
+      expect(getPendingProjectFocus()?.sessionId).toBe('remote-session-1');
+      expect(getPendingProjectFocus()?.deviceId).toBeUndefined();    } finally {
+      remoteProjectsStore.removeDevice('device-1');
+    }
+  });
+
+  it('locates the displayed lead row for a worker route', () => {
+    remoteProjectsStore.setDeviceSessions('device-1', 'Remote device', [
+      remoteSession('remote-lead-1', { orcaRole: 'lead' }),
+      remoteSession('remote-worker-1', { orcaRole: 'worker', orcaLeadSessionId: 'remote-lead-1' }),
+    ]);
+    try {
+      locateDirectSessionRoute('/cc-agent/remote-lead-1?worker=remote-worker-1');
+      expect(getPendingProjectFocus()).toMatchObject({
+        sessionId: 'remote-lead-1',
+        deviceId: 'device-1',
+      });
+      expect(pendingFocusMatchesSession(getPendingProjectFocus(), {
+        id: 'remote-lead-1',
+        deviceLinkDeviceId: 'device-1',
+      })).toBe(true);
+      expect(pendingFocusMatchesSession(getPendingProjectFocus(), {
+        id: 'remote-worker-1',
+        deviceLinkDeviceId: 'device-1',
+      })).toBe(false);
+    } finally {
+      remoteProjectsStore.removeDevice('device-1');
+    }
   });
 
   it('leaves working-directory requests untouched when the route changes', () => {

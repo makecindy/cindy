@@ -4,7 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { useViewedBotSessionId } from '@/features/bots/useViewedBotSessionId';
-import { getSessionDeviceId, remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import { resolveSessionViewDeviceId } from '@/features/device-link/sessionViewOrigin';
 import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useStableCallback } from '@/hooks/useStableCallback';
@@ -54,15 +55,12 @@ function useSessionScope() {
   const viewedSessionId = activeSessionId ?? filesSessionId;
   const activeViewedSessionId = viewedSessionId ?? viewedBotSessionId;
   const rawRouteDeviceId = viewedSessionId ? new URLSearchParams(search).get('device') : null;
-  const activeViewedDeviceId = activeViewedSessionId
-    ? rawRouteDeviceId === 'local'
-      ? undefined
-      : rawRouteDeviceId ??
-        (viewedSessionId && !allSessionsForAttention.some((session) => session.id === viewedSessionId)
-          ? getSessionDeviceId(viewedSessionId) ??
-            remoteProjectSessions.find((session) => session.id === viewedSessionId)?.deviceLinkDeviceId
-          : undefined)
-    : undefined;
+  const activeViewedDeviceId = resolveSessionViewDeviceId({
+    sessionId: viewedSessionId,
+    rawRouteDeviceId,
+    hasLocalSession: Boolean(viewedSessionId && allSessionsForAttention.some((session) => session.id === viewedSessionId)),
+    remoteSessions: remoteProjectSessions,
+  });
   useEffect(() => {
     if (!activeViewedSessionId) return;
     return registerActiveViewedSession(activeViewedSessionId, activeViewedDeviceId);
