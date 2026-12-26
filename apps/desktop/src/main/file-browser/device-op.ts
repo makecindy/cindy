@@ -572,7 +572,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       return statEntry(workdir, args.relPath ?? '');
     case 'writeFile': {
       try {
-        const r = await writeFile(workdir, args.relPath ?? '', writeContent ?? '', args.expectedResolvedPath);
+        const r = await writeFile(workdir, args.relPath ?? '', writeContent ?? '', args.expectedResolvedPath, { preserveAccessAcl: true });
         return { ok: true as const, ...r };
       } catch (err) {
         return bad(String(err));

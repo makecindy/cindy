@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { promises as fs, type BigIntStats, type Stats, type Dirent } from 'node:fs';
@@ -442,6 +443,7 @@ export async function writeFile(
   relPath: string,
   content: string,
   expectedResolvedPath?: string,
+  options?: { preserveAccessAcl?: boolean },
 ): Promise<{ size: number; mtimeMs: number; resolvedPath: string }> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot write workdir root');
@@ -476,7 +478,16 @@ export async function writeFile(
     throw new Error(`FILE_NOT_UTF8: saving would corrupt non-UTF-8 file: ${relPath}`);
   }
 
-  await publishFileBytes(realAbs, buf, st, assertTarget);
+  const acl = options?.preserveAccessAcl && process.platform === 'linux' && st.isFile()
+    ? await readAccessAcl(realAbs) : undefined;
+  await publishFileBytes(realAbs, buf, st, async () => {
+    if (acl) {
+      const current = await fs.lstat(realAbs);
+      if (current.dev !== st.dev || current.ino !== st.ino || current.ctimeMs !== st.ctimeMs
+          || await readAccessAcl(realAbs) !== acl) throw aclError();
+    }
+    await assertTarget();
+  }, acl);
   const after = await fs.stat(realAbs);
   return { size: after.size, mtimeMs: after.mtimeMs, resolvedPath };
 }
@@ -512,32 +523,83 @@ export async function writeFileBytes(workdir: string, relPath: string, bytes: Ui
   });
 }
 
+function aclError() {
+  return new Error('FILE_ACCESS_ACL: cannot preserve file permissions');
+}
+
+function aclCommand(command: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    childProcess.execFile(command, args, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout.trim());
+    });
+  });
+}
+
+async function readAccessAcl(file: string): Promise<string | undefined> {
+  try {
+    const acl = await aclCommand('/usr/bin/getfacl', ['-acnE', file]);
+    if (/^mask::/m.test(acl)) return acl;
+    if (acl.split('\n').length !== 3) throw aclError();
+  } catch (error) {
+    // Linux installations without acl tools can still report extended ACLs via ls.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw aclError();
+    const listing = await aclCommand('/usr/bin/ls', ['-Lldn', file]).catch(() => { throw aclError(); });
+    if (!/^-.{9}[. ]/.test(listing)) throw aclError();
+  }
+}
+
 async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stats | BigIntStats | undefined,
-  beforePublish?: () => Promise<void>): Promise<void> {
+  beforePublish?: () => Promise<void>, acl?: string): Promise<void> {
   const original = process.platform !== 'win32' && replaced?.isFile()
     ? { mode: Number(replaced.mode) & 0o777, uid: Number(replaced.uid), gid: Number(replaced.gid) } : undefined;
   const groupAndOthers = original ? (original.mode >> 3) & original.mode & 0o007 : 0;
   const safeMode = original && ((original.mode & 0o700) | (groupAndOthers << 3) | groupAndOthers);
   const tmp = `${realAbs}.${randomBytes(6).toString('hex')}${XDT_TMP_SUFFIX}`;
-  const handle = await fs.open(tmp, 'wx', safeMode);
+  let verified: Stats | undefined;
+  const handle = await fs.open(tmp, 'wx', acl ? 0o600 : safeMode);
   try {
     try {
       if (original && safeMode !== undefined) {
         let staged = await handle.stat({ bigint: true });
         if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) {
-          await handle.chown(original.uid, original.gid)
-            .catch(() => handle.chown(Number(staged.uid), original.gid))
-            .catch(() => {});
+          if (acl) {
+            await handle.chown(original.uid, original.gid).catch(() => { throw aclError(); });
+          } else {
+            await handle.chown(original.uid, original.gid)
+              .catch(() => handle.chown(Number(staged.uid), original.gid))
+              .catch(() => {});
+          }
           staged = await handle.stat({ bigint: true });
         }
-        await handle.chmod(Number(staged.gid) === original.gid ? original.mode : safeMode).catch(() => {});
+        if (acl) {
+          if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) throw aclError();
+          // Address the open inode. chmod would change the ACL mask, not the owning group entry.
+          const target = `/proc/${process.pid}/fd/${handle.fd}`;
+          await aclCommand('/usr/bin/setfacl', ['-n', '--set=' + acl.replaceAll('\n', ','), target])
+            .catch(() => { throw aclError(); });
+          if (await readAccessAcl(target) !== acl) throw aclError();
+        } else {
+          await handle.chmod(Number(staged.gid) === original.gid ? original.mode : safeMode).catch(() => {});
+        }
       }
       await handle.writeFile(buf);
+      if (acl && original) {
+        const current = await handle.stat();
+        if (current.uid !== original.uid || current.gid !== original.gid || (current.mode & 0o777) !== original.mode) {
+          throw aclError();
+        }
+        verified = current;
+      }
       await handle.sync();
     } finally {
       await handle.close();
     }
     await beforePublish?.();
+    if (verified) {
+      const entry = await fs.lstat(tmp);
+      if (verified.ino !== entry.ino || verified.dev !== entry.dev || verified.ctimeMs !== entry.ctimeMs) throw aclError();
+    }
     await fs.rename(tmp, realAbs);
   } catch (err) {
     await fs.rm(tmp, { force: true }).catch(() => {});

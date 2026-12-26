@@ -1,0 +1,82 @@
+import childProcess, { execFileSync } from 'node:child_process';
+import { existsSync, fchmodSync, fstatSync, promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { expect, it, vi } from 'vitest';
+
+import { writeFile } from '../scanner';
+
+const named = process.getuid?.() === 7001 ? 7002 : 7001;
+const acl = `user::rw-
+user:${named}:rw-
+group::---
+mask::rw-
+other::---`;
+const get = '/usr/bin/getfacl';
+const set = '/usr/bin/setfacl';
+const native = process.platform === 'linux' && existsSync(get) && existsSync(set);
+
+it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore', 'failed ACL verification'])(
+  'Linux text save with a named user and a restricted owning group: %s', async (scenario) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'acl-')));
+    const file = path.join(root, 'shared.txt');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const entries = new Map<number, string>();
+    const readAcl = async () => native
+      ? execFileSync(get, ['-cnE', file], { encoding: 'utf8' }).trim()
+      : entries.get((await fs.stat(file)).ino);
+    try {
+      await fs.writeFile(file, 'old');
+      await fs.chmod(file, 0o660);
+      const before = await fs.stat(file);
+      if (native) {
+        execFileSync(set, ['-n', '--set=' + acl.replaceAll('\n', ','), file]);
+      } else {
+        Object.defineProperty(process, 'platform', { value: 'linux' });
+        entries.set(before.ino, acl);
+        vi.spyOn(childProcess, 'execFile').mockImplementation(((bin: string, args: string[], callback: (error: null, stdout: string) => void) => {
+          const target = args.at(-1)!;
+          const fd = Number(target.split('/').at(-1));
+          const ino = target === file ? before.ino : fstatSync(fd).ino;
+          if (bin === set && scenario !== 'failed ACL verification') {
+            fchmodSync(fd, 0o660);
+            entries.set(ino, args.at(-2)!.slice('--set='.length).replaceAll(',', '\n'));
+          }
+          callback(null, bin === get ? entries.get(ino) ?? 'user::rw-\ngroup::rw-\nother::---' : '');
+        }) as never);
+      }
+      expect(await readAcl()).toBe(acl);
+      if (scenario === 'failed ownership restore') {
+        const open = fs.open.bind(fs);
+        vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+          const handle = await open(...args);
+          if (String(args[0]).endsWith('.xdt-tmp')) {
+            const stat = handle.stat.bind(handle);
+            handle.stat = (async (options: never) => Object.assign(await stat(options), { gid: before.gid + 1 })) as never;
+            handle.chown = async () => { throw new Error('EPERM'); };
+          }
+          return handle;
+        });
+      }
+      if (native && scenario === 'failed ACL verification') {
+        const exec = childProcess.execFile.bind(childProcess);
+        vi.spyOn(childProcess, 'execFile').mockImplementation(((bin: string, args: string[], callback: (error: null, stdout: string) => void) =>
+          bin === set ? callback(null, '') : exec(bin, args, callback as never)) as never);
+      }
+      const save = writeFile(root, 'shared.txt', 'new', 'shared.txt', { preserveAccessAcl: true });
+      const success = scenario === 'save';
+      if (success) await save;
+      else await expect(save).rejects.toThrow(/FILE_ACCESS_ACL/);
+      const after = await fs.stat(file);
+      expect(after.ino === before.ino).toBe(!success);
+      expect([after.uid, after.gid, after.mode & 0o777]).toEqual([before.uid, before.gid, 0o660]);
+      expect(await fs.readFile(file, 'utf8')).toBe(success ? 'new' : 'old');
+      expect(await readAcl()).toBe(acl);
+      expect(await fs.readdir(root)).toEqual(['shared.txt']);
+    } finally {
+      vi.restoreAllMocks();
+      Object.defineProperty(process, 'platform', platform);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
