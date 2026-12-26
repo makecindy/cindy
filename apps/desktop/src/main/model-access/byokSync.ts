@@ -123,7 +123,6 @@ function preserveBindingProjection(
     if (target) Object.assign(target, projection);
     else {
       const { upstreamGuide: _guide, upstreamAccess: _access, ...previousProvider } = prior;
-      // The connection can rotate independently of the last confirmed plugin binding.
       const connectionRevision = lastDirectory.find(provider => provider.id === prior.id)?.connectionRevision
         ?? prior.connectionRevision;
       out.push({ ...previousProvider, ...projection, connectionRevision, imageBinding: undefined, mediaModels: undefined });
