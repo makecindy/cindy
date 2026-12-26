@@ -1,4 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+const outboxShareCatalogs = vi.hoisted(() => ({
+  entries: [] as Array<{ agentDeviceId: string; ownerName: string }>,
+}));
+vi.mock('@/device-link/providerShareCatalogCache', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/device-link/providerShareCatalogCache')>();
+  return { ...actual, getCachedProviderShareCatalogs: () => outboxShareCatalogs.entries };
+});
 import { DeviceLinkError } from '@cindy/device-link';
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -226,6 +233,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
 describe('createMobileOutboxCreationHandlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    outboxShareCatalogs.entries = [];
   });
 
   it.each([
@@ -525,6 +533,38 @@ describe('createMobileOutboxCreationHandlers', () => {
     ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'model');
     expect(harness.host.createSession).not.toHaveBeenCalled();
     expect(harness.stored.creation?.modelRoute?.resolved).toBe(false);
+  });
+
+  it('uses the host sharer name in the route note when outbox creation writes it after host session ready', async () => {
+    const record = makeRecord({
+      hostCreated: true,
+      needsHostCreation: undefined,
+      modelRoute: {
+        routeId: 'route-1',
+        isSourceRoute: false,
+        keptModelName: 'gpt-5',
+        resolved: true,
+        resolvedResult: {
+          outcome: 'routed',
+          groupName: 'Smart',
+          decisionId: 'dec-share',
+          modelName: 'Claude Opus',
+          sourceName: 'Anthropic',
+          why: 'order',
+          quota: null,
+          limitedUntilMs: null,
+          exceptions: [],
+          route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus', agentDeviceId: 'share:s1' },
+        },
+      },
+    });
+    outboxShareCatalogs.entries = [{ agentDeviceId: 'share:s1', ownerName: 'Alice' }];
+    const harness = makeMockHarness(record);
+
+    await harness.handlers.afterHostSessionReady(harness.stored, harness.updateRecord);
+
+    const args = harness.applyModelGroupResult.mock.calls[0] as unknown as [unknown, unknown, unknown, unknown, { modelName?: string }];
+    expect(args[4]?.modelName).toBe('Claude Opus · Anthropic · Shared by Alice');
   });
 
   it('propagates transient errors from afterHostSessionReady without marking modelRoute.applied or collabApplied', async () => {
