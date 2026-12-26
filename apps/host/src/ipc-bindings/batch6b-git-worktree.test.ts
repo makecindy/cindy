@@ -154,6 +154,8 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
     const pointerFile = path.join(root, rel);
     const updated = fs.readFileSync(pointerFile, 'utf8').replace(templatePattern, () => rootPosix);
     assert.ok(updated.includes(rootPosix), `expected rewritten git pointer in ${rel}`);
+    fs.chmodSync(pointerFile, 0o666);
+    fs.unlinkSync(pointerFile);
     fs.writeFileSync(pointerFile, updated);
   }
   const profile = path.join(root, 'profile');

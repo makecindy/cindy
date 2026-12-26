@@ -5,10 +5,14 @@ import type { TestContext } from 'node:test';
 import { mock } from 'node:test';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
+import { configureWindowsDirectoryPin } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createArrivalQueue } from './taskArrivalQueue.js';
 import { taskCopyHost } from './taskCopyHost.js';
 import { captureLinkLogs, copyMaintenance, startCopyLink } from './taskCopyLive.js';
 
+if (process.env.CINDY_TASK_COPY_WINDOWS_PIN_BINARY) {
+  configureWindowsDirectoryPin(process.env.CINDY_TASK_COPY_WINDOWS_PIN_BINARY);
+}
 if (!process.send) throw new Error('relay url missing');
 let url = process.argv[2] ?? '';
 let mode = process.argv[3] ?? '';

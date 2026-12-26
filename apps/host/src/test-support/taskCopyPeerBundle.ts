@@ -20,6 +20,7 @@ interface BundledPeer {
   slowFsUrl: string | null;
   hostDir: string;
   nodePath: string;
+  directoryPinBinary: string;
 }
 
 interface StandbyPeer {
@@ -28,9 +29,11 @@ interface StandbyPeer {
   standbyReady: Promise<void>;
 }
 
+const STANDBY_HANDSHAKE_TIMEOUT_MS = 60_000;
 const hostDir = fileURLToPath(new URL('../../', import.meta.url));
 const repoDir = path.resolve(hostDir, '../..');
 const hostPkgUrl = pathToFileURL(path.join(hostDir, 'package.json')).href;
+const windowsDirectoryPinBinary = path.join(repoDir, 'apps/desktop/resources/tools/windows-directory-pin/directory_pin.node');
 
 function createPeerBundlePlugin(): Plugin {
   return {
@@ -111,6 +114,7 @@ async function bundleTaskCopyPeer(): Promise<BundledPeer> {
     slowFsUrl: slowFs ? pathToFileURL(path.join(outDir, 'slow-fs.mjs')).href : null,
     hostDir,
     nodePath,
+    directoryPinBinary: windowsDirectoryPinBinary,
   };
 }
 
@@ -118,7 +122,11 @@ function forkStandbyPeer(bundle: BundledPeer): StandbyPeer {
   const { CINDY_HOST_APP_DATA_DIR: _ignored, ...cleanEnv } = process.env;
   const child = fork(bundle.peerPath, ['--standby'], {
     cwd: bundle.hostDir,
-    env: { ...cleanEnv, NODE_PATH: bundle.nodePath },
+    env: {
+      ...cleanEnv,
+      NODE_PATH: bundle.nodePath,
+      CINDY_TASK_COPY_WINDOWS_PIN_BINARY: bundle.directoryPinBinary,
+    },
     execArgv: [
       ...(bundle.slowFsUrl ? ['--import', bundle.slowFsUrl] : []),
       '--import', './src/loaders/test-region.mjs',
@@ -127,6 +135,12 @@ function forkStandbyPeer(bundle: BundledPeer): StandbyPeer {
   });
   const exit = once(child, 'exit') as Promise<[number | null, NodeJS.Signals | null]>;
   const standbyReady = new Promise<void>((resolve, reject) => {
+    // real-wait: bound the standby peer Host's startup handshake so a stalled child cannot hang acquire()
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`standby peer handshake timed out after ${STANDBY_HANDSHAKE_TIMEOUT_MS}ms`));
+    }, STANDBY_HANDSHAKE_TIMEOUT_MS);
+    timer.unref?.();
     const onMessage = (message: { op?: string } | null) => {
       cleanup();
       if (message?.op === 'standby') resolve();
@@ -141,6 +155,7 @@ function forkStandbyPeer(bundle: BundledPeer): StandbyPeer {
       reject(error);
     };
     const cleanup = () => {
+      clearTimeout(timer);
       child.off('message', onMessage);
       child.off('exit', onExit);
       child.off('error', onError);
@@ -156,9 +171,11 @@ function forkStandbyPeer(bundle: BundledPeer): StandbyPeer {
 
 async function stopStandbyPeer(peer: StandbyPeer, assertClean: boolean): Promise<void> {
   if (peer.child.connected) peer.child.disconnect();
-  else if (peer.child.exitCode === null) peer.child.kill('SIGKILL');
+  else if (peer.child.exitCode === null && peer.child.signalCode === null) peer.child.kill('SIGKILL');
   // real-wait: bound the standby peer Host's shutdown so a stuck child is killed instead of orphaned
-  const timer = setTimeout(() => peer.child.kill('SIGKILL'), 20000);
+  const timer = setTimeout(() => {
+    if (peer.child.exitCode === null && peer.child.signalCode === null) peer.child.kill('SIGKILL');
+  }, 20000);
   try {
     const outcome = await peer.exit;
     if (assertClean) assert.deepEqual(outcome, [0, null]);
@@ -170,6 +187,7 @@ async function stopStandbyPeer(peer: StandbyPeer, assertClean: boolean): Promise
 export function createTaskCopyPeerPool(): TaskCopyPeerPool {
   let bundlePromise: Promise<BundledPeer> | null = null;
   let standby: StandbyPeer | null = null;
+  const acquiring = new Set<StandbyPeer>();
   let disposed = false;
 
   const ensureBundle = () => {
@@ -191,22 +209,28 @@ export function createTaskCopyPeerPool(): TaskCopyPeerPool {
         if (stale && stale.child.exitCode === null) await stopStandbyPeer(stale, false);
         entry = forkStandbyPeer(bundle);
       }
+      acquiring.add(entry);
       try {
         await entry.standbyReady;
         if (disposed) throw new Error('task-copy peer pool already disposed');
         entry.child.send({ op: 'boot', url, mode });
+        if (!disposed && !standby) standby = forkStandbyPeer(bundle);
+        acquiring.delete(entry);
+        return { child: entry.child, exit: entry.exit };
       } catch (error) {
+        acquiring.delete(entry);
         await stopStandbyPeer(entry, false);
         throw error;
       }
-      if (!disposed && !standby) standby = forkStandbyPeer(bundle);
-      return { child: entry.child, exit: entry.exit };
     },
     async dispose() {
       disposed = true;
       const unused = standby;
       standby = null;
+      const inFlight = [...acquiring];
+      acquiring.clear();
       try {
+        await Promise.allSettled(inFlight.map(peer => stopStandbyPeer(peer, false)));
         if (unused) await stopStandbyPeer(unused, true);
       } finally {
         if (bundlePromise) {
