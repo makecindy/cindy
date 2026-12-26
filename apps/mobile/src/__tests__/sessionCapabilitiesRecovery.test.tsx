@@ -495,7 +495,7 @@ describe('catalog hooks reconnect recovery', () => {
         remoteUse: { supported: true, enabled: true },
         models: [{ id: `model-${current}`, displayName: `Model ${current}` }],
       }]);
-    }) as unknown as RemoteInvoke;
+    });
     let latestModels: string[] = [];
     function Probe({ pickerOpen, discoverAll = false }: { pickerOpen: boolean; discoverAll?: boolean }) {
       const state = useControlledRemotePluginEngines({
@@ -506,7 +506,7 @@ describe('catalog hooks reconnect recovery', () => {
         pickerOpen,
         refreshOnDiscoveryOpen: true,
         keepDeviceIds: ['remote-peer'],
-        invoke,
+        invoke: invoke as unknown as RemoteInvoke,
         connectionEpoch: 1,
       });
       latestModels = state.engines.flatMap((engine) => engine.models.map((model) => model.id));
