@@ -149,6 +149,7 @@ export function NativePreviewHeader({
   closeTestID,
   moreLabel,
   onMenuTouch,
+  onRailMenu,
   actions,
   standalone = true,
 }: NativePreviewHeaderProps) {
@@ -160,9 +161,13 @@ export function NativePreviewHeader({
   const rail = useSystemNavigationBack() && !standalone;
   const currentActions = useRef(actions);
   useLayoutEffect(() => { currentActions.current = actions; }, [actions]);
-  const menuTouch = useRef(onMenuTouch);
-  useLayoutEffect(() => { menuTouch.current = onMenuTouch; }, [onMenuTouch]);
-  useEffect(() => { if (rail) menuTouch.current?.(); }, [rail]);
+  const railMenuChange = useRef(onRailMenu);
+  useLayoutEffect(() => { railMenuChange.current = onRailMenu; }, [onRailMenu]);
+  useEffect(() => {
+    if (!rail) return;
+    railMenuChange.current?.(true);
+    return () => railMenuChange.current?.(false);
+  }, [rail]);
   const menuSignature = JSON.stringify(actions.map(({ key, label, disabled }) => ({ key, label, disabled })));
   const railMenu = useMemo(() => {
     const items = JSON.parse(menuSignature) as Array<{ key: string; label: string; disabled?: boolean }>;

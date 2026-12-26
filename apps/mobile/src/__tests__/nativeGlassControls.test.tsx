@@ -344,22 +344,26 @@ it("reports a touch on the preview menu but not on the other header controls", (
   expect(onMenuTouch).toHaveBeenCalledOnce();
 });
 
-it("treats the side-rail toolbar menu as open because it cannot report touches", () => {
+it("holds the preview controls while the side-rail toolbar menu is mounted, since it cannot report touches", () => {
+  const onRailMenu = vi.fn();
   const onMenuTouch = vi.fn();
   const props = {
     name: "clip.mp4", onClose: vi.fn(), closeLabel: "Close", closeDisabled: false, closeTestID: "preview.close",
     moreLabel: "More", actions: [{ key: "fileInfo", label: "File info", onPress: vi.fn() }],
   };
-  mount(<NativePreviewHeader {...props} standalone={false} onMenuTouch={onMenuTouch} />);
-  expect(onMenuTouch).not.toHaveBeenCalled();
+  mount(<NativePreviewHeader {...props} standalone={false} onMenuTouch={onMenuTouch} onRailMenu={onRailMenu} />);
+  expect(onRailMenu).not.toHaveBeenCalled();
   const root = roots.at(-1)!;
   state.rail = true;
-  act(() => root.render(<NativePreviewHeader {...props} standalone={false} onMenuTouch={onMenuTouch} />));
-  expect(onMenuTouch).toHaveBeenCalledOnce();
-  act(() => root.render(<NativePreviewHeader {...props} standalone={false} onMenuTouch={() => onMenuTouch()} />));
-  expect(onMenuTouch).toHaveBeenCalledOnce();
-  act(() => root.render(<NativePreviewHeader {...props} standalone onMenuTouch={onMenuTouch} />));
-  expect(onMenuTouch).toHaveBeenCalledOnce();
+  act(() => root.render(<NativePreviewHeader {...props} standalone={false} onMenuTouch={onMenuTouch} onRailMenu={onRailMenu} />));
+  expect(onRailMenu.mock.calls).toEqual([[true]]);
+  act(() => root.render(<NativePreviewHeader {...props} standalone={false} onMenuTouch={() => onMenuTouch()}
+    onRailMenu={active => onRailMenu(active)} />));
+  expect(onRailMenu.mock.calls).toEqual([[true]]);
+  act(() => root.unmount());
+  roots.splice(roots.indexOf(root), 1);
+  expect(onRailMenu.mock.calls).toEqual([[true], [false]]);
+  expect(onMenuTouch).not.toHaveBeenCalled();
 });
 
 it("keeps native choices idle on trigger updates and refreshes changed choices and callbacks", () => {

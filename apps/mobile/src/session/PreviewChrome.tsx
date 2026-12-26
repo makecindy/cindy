@@ -250,7 +250,7 @@ export function PreviewHeader({
   closeTestID?: string;
   standalone?: boolean;
   sheetMenu?: boolean;
-  onMenuOpenChange?: (open: boolean) => void;
+  onMenuOpenChange?: (open: boolean, source?: 'rail') => void;
 }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -311,6 +311,7 @@ export function PreviewHeader({
           closeTestID={closeTestID}
           moreLabel={t("message.attachmentPreview.more")}
           onMenuTouch={() => onMenuOpenChange?.(true)}
+          onRailMenu={active => onMenuOpenChange?.(active, "rail")}
           actions={menuActions}
         />
       </View>

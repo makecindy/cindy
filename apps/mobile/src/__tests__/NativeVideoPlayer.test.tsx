@@ -216,6 +216,24 @@ describe('NativeVideoPlayer', () => {
       expect(chrome.visible).toBe(false);
     });
 
+  it('keeps the side-rail pin when a control button clears the menu flag', () => {
+    let chrome!: ReturnType<typeof useVideoPreviewChrome>;
+    function Preview() {
+      chrome = useVideoPreviewChrome();
+      return el(NativeVideoPlayer, { onError: vi.fn(), url: 'https://example.test/rail.mp4', visible: true, preview: chrome.preview });
+    }
+    act(() => root.render(el(Preview)));
+    const player = h.players[h.players.length - 1];
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    act(() => chrome.onMenuOpenChange(true, 'rail'));
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.audioMute"]')!.click());
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(chrome.visible).toBe(true);
+    act(() => chrome.onMenuOpenChange(false, 'rail'));
+    act(() => vi.advanceTimersByTime(3300));
+    expect(chrome.visible).toBe(false);
+  });
+
   it('brings controls back when the header menu is touched just as they hide', () => {
     const onControlsVisible = vi.fn();
     const player = render({ visible: true, preview: { onControlsVisible } });
