@@ -2577,14 +2577,14 @@ export class AgentIslandService {
       });
     }
     for (const task of this.restoredAwaitingQuestionTasks()) {
-      if (this.state.sessions.has(task.sessionId)) continue;
       const existing = restored.get(task.sessionId);
       restored.set(task.sessionId, {
         sessionId: task.sessionId,
         agentKind: existing?.agentKind ?? this.metadataCache.get(task.sessionId)?.agentKind,
         workDir: '', capabilities: undefined, isTurnRunning: false,
         activityPhase: 'needs-interaction', activityAttention: true,
-        activityStartedAtMs: task.startedAt, activityLastActivityAtMs: Date.now(),
+        ...(typeof existing?.activityStartedAtMs === 'number' ? { activityStartedAtMs: existing.activityStartedAtMs } : {}),
+        ...(typeof existing?.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: existing.activityLastActivityAtMs } : {}),
       });
     }
     return [...restored.values()];

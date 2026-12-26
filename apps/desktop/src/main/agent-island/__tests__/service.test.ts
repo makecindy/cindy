@@ -10337,6 +10337,49 @@ describe('async questions handed off across a restart', () => {
     })]);
   });
 
+  it('does not stamp a restored question with fresh activity times on every list read', async () => {
+    const service = await restart(await quitAsking());
+    const base = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(base);
+      const first = service.listRestoredActiveSessions();
+      clock.mockReturnValue(base + 60_000);
+      const second = service.listRestoredActiveSessions();
+      expect(first).toEqual([expect.objectContaining({
+        sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
+      })]);
+      expect(first).toEqual(second);
+      expect(first[0]).not.toHaveProperty('activityStartedAtMs');
+      expect(first[0]).not.toHaveProperty('activityLastActivityAtMs');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps the restored unread timestamps when the same task is waiting for an answer', async () => {
+    const service = await restart(await quitAsking({
+      asking: false, unread: true, source: () => [{ sessionId: 's1', minutes: 120 }],
+    }));
+    const rows = service.listRestoredActiveSessions().filter((row) => row.sessionId === 's1');
+    expect(rows).toEqual([expect.objectContaining({
+      sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
+    })]);
+    expect(rows[0]?.activityStartedAtMs).toEqual(expect.any(Number));
+    expect(rows[0]?.activityStartedAtMs).toBeGreaterThan(0);
+    expect(rows[0]?.activityLastActivityAtMs).toEqual(rows[0]?.activityStartedAtMs);
+  });
+
+  it('keeps reporting a restored question after an ordinary message in the same task', async () => {
+    const service = await restart(await quitAsking());
+    service.handleUserPrompt(meta, 'also add charts', { clientId: 'user-1' });
+    service.handleAgentEvent(meta, doneEvent());
+    expect(service.getForegroundTaskActivity().waitingCount).toBe(1);
+    expect(service.listRestoredActiveSessions().filter((row) => row.sessionId === 's1')).toEqual([expect.objectContaining({
+      sessionId: 's1', activityPhase: 'needs-interaction', activityAttention: true,
+    })]);
+  });
+
   it('does not extend the deadline when the result was viewed long before quitting', async () => {
     const service = await restart(await quitAsking({
       quitAfterMs: 30 * 60_000, source: () => [{ sessionId: 's1', minutes: 120 }, { sessionId: 'unknown', minutes: 120 }],
