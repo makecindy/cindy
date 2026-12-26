@@ -1091,6 +1091,7 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
       await fs.mkdir(projectDir, { recursive: true });
       db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, id);
       expect(await measure(id, 'subproject')).toEqual(borrowed);
+      db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, borrower);
       expect(await measure(borrower, 'borrowed-subproject')).toEqual(borrowed);
       const finishBoundary = beginAppSessionBoundary();
       try {
