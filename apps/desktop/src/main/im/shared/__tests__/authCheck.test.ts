@@ -92,6 +92,44 @@ describe('checkImRouteAuth', () => {
     expect(d.listProviders).not.toHaveBeenCalled();
   });
   it.each([
+    ['DEVICE_OFFLINE', 'target device offline', '[REMOTE_AGENT_OFFLINE]'],
+    ['TIMEOUT', 'invoke timed out', '[REMOTE_AGENT_TIMEOUT]'],
+    ['ACCESS_REVOKED', 'access revoked', '[REMOTE_AGENT_ACCESS_DENIED]'],
+    ['CHANNEL_NOT_ALLOWED', 'channel denied', '[REMOTE_AGENT_PEER_TOO_OLD]'],
+  ] as const)('normalizes coded device-link %s catalog failures into %s remoteError', async (code, message, prefix) => {
+    const raw = Object.assign(new Error(message), { code });
+    const d = deps({ checkRemoteRoute: vi.fn(async () => { throw raw; }) });
+    const result = await checkImRouteAuthDetailed(row({ providerId: 'anthropic', agentDeviceId: 'peer-mac-mini' }), undefined, d);
+    expect(result.ok).toBe(false);
+    expect(result.remoteError).toBeInstanceOf(Error);
+    expect((result.remoteError as Error).message).toContain(prefix);
+  });
+  it('preserves local control errors and omits remoteError when no remote checker is wired', async () => {
+    const aborted = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const abortResult = await checkImRouteAuthDetailed(
+      row({ providerId: 'anthropic', agentDeviceId: 'peer-mac-mini' }),
+      undefined,
+      deps({ checkRemoteRoute: vi.fn(async () => { throw aborted; }) }),
+    );
+    expect(abortResult.remoteError).toBe(aborted);
+
+    const closed = Object.assign(new Error('session closed'), { code: 'SESSION_CLOSED' });
+    const closedResult = await checkImRouteAuthDetailed(
+      row({ providerId: 'anthropic', agentDeviceId: 'peer-mac-mini' }),
+      undefined,
+      deps({ checkRemoteRoute: vi.fn(async () => { throw closed; }) }),
+    );
+    expect(closedResult.remoteError).toBe(closed);
+
+    const unwired = await checkImRouteAuthDetailed(
+      row({ providerId: 'anthropic', agentDeviceId: 'peer-mac-mini' }),
+      undefined,
+      deps(),
+    );
+    expect(unwired).toMatchObject({ ok: false, missing: 'provider-disconnected' });
+    expect(unwired.remoteError).toBeUndefined();
+  });
+  it.each([
     ['Discord', discordUi],
     ['Feishu', feishuUi],
   ])('does not recommend /new for an attached %s session', (_channel, ui) => {

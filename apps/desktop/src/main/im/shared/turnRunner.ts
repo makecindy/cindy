@@ -476,7 +476,7 @@ function companionUnavailableReason(unavailable: CompanionRouteUnavailable): str
 
 type DefaultRouteTargetResolution =
   | { target: RouteTarget; missingAuth?: never }
-  | { target: null; missingAuth: ImAuthRouteStatus & { agentKind: EngineKind; model: string } };
+  | { target: null; missingAuth: ImAuthRouteStatus & { agentKind: EngineKind; model: string; agentDeviceId?: string | null } };
 
 export interface ImRunAgentTurnArgs {
   beforeProviderStart?: () => Promise<void>;
@@ -810,7 +810,12 @@ export function createTurnRunner(
     if (!auth.ok) {
       return {
         target: null,
-        missingAuth: { ...auth, agentKind: prepared.agentKind as AgentKind, model: prepared.model },
+        missingAuth: {
+          ...auth,
+          agentKind: prepared.agentKind as AgentKind,
+          model: prepared.model,
+          agentDeviceId: prepared.agentDeviceId ?? null,
+        },
       };
     }
     const row = await repo.createSession(botContextId, userId, scopeKey, prepared);
@@ -1094,6 +1099,11 @@ export function createTurnRunner(
     if (!target) {
       const created = await createAuthenticatedDefaultRouteTarget(botContextId, userId, scopeKey);
       if (!created.target) {
+        const remoteRejection = await formatRemoteAuthRejection(created.missingAuth.remoteError, null, {
+          modelLabel: created.missingAuth.model,
+          agentDeviceId: created.missingAuth.agentDeviceId,
+        });
+        if (remoteRejection) return await rejectRemoteAuthPreDispatch(args, remoteRejection);
         if (args.queueMode === 'internal') {
           const text =
             ui.agent.authMissing?.({ ...created.missingAuth, attached: false }) ??
@@ -1433,6 +1443,7 @@ export function createTurnRunner(
         const canDeferToModelGroup =
           !cold &&
           !followTarget &&
+          (!auth.remoteError || isPreDispatchFallbackCandidateError(auth.remoteError)) &&
           Boolean(deps.acquirePendingAgentSwitch) &&
           ((await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true
             || (await deps.isChannelBoundSourceDisabled?.(row.id).catch(() => false)) === true);
@@ -1440,29 +1451,18 @@ export function createTurnRunner(
           deferAuthToModelGroup = true;
           break;
         }
-        const friendlyRemote = auth.remoteError
-          ? await formatPersonalImFailureMessage(auth.remoteError, row.id, {
-              modelLabel: authRow.model,
-              agentDeviceId: authRow.agentDeviceId,
-            })
-          : null;
+        const remoteRejection = await formatRemoteAuthRejection(auth.remoteError, row.id, {
+          modelLabel: authRow.model,
+          agentDeviceId: authRow.agentDeviceId,
+        });
         if (!preWire.isCurrent()) return abortBeforeWiring();
-        if (friendlyRemote) {
-          const reason = remoteAgentFailureLogReason(auth.remoteError) ?? 'remote_unavailable';
-          const source = 'session.remote-auth';
-          log.error(`${channel} remote authorization failed before dispatch`, {
-            kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason,
+        if (remoteRejection) {
+          return await rejectRemoteAuthPreDispatch(args, remoteRejection, {
+            sessionId: row.id,
+            remoteError: auth.remoteError,
+            isCurrent: preWire.isCurrent,
+            abort: () => abortBeforeWiring(),
           });
-          if (!args.protectedContent) await recordDispatchError(row.id, source, reason, auth.remoteError, args.recordTopicError);
-          if (!preWire.isCurrent()) return abortBeforeWiring();
-          if (args.queueMode === 'internal') {
-            const consumed = (await args.onEarlyReject?.(reason, friendlyRemote)) ?? false;
-            if (!consumed) {
-              await sendTextClaimingOpener(userId, friendlyRemote, scopeKey);
-            }
-          }
-          await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
-          return { kind: 'rejected', reason, notice: friendlyRemote };
         }
         if (args.queueMode === 'internal') {
           const authStatus = { ...auth, agentKind: authRow.agentKind as AgentKind, model: authRow.model };
@@ -1605,6 +1605,19 @@ export function createTurnRunner(
         if (deferAuthToModelGroup || (followTarget && !sameImDefaultRoute(routeOfRow(refreshed), followTarget))) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(refreshed), undefined, authCheckDeps());
           if (!auth.ok) {
+            const remoteRejection = await formatRemoteAuthRejection(auth.remoteError, row.id, {
+              modelLabel: refreshed.model,
+              agentDeviceId: refreshed.agentDeviceId,
+            });
+            if (remoteRejection) {
+              return await rejectRemoteAuthPreDispatch(args, remoteRejection, {
+                sessionId: row.id,
+                remoteError: auth.remoteError,
+                turn,
+                isCurrent: preWire.isCurrent,
+                abort: () => abortBeforeWiring(turn),
+              });
+            }
             const authStatus = { ...auth, agentKind: refreshed.agentKind as AgentKind, model: refreshed.model };
             if (args.queueMode === 'internal') {
               const text =
@@ -2086,7 +2099,7 @@ export function createTurnRunner(
     item: QueuedSend,
     onEnqueued?: () => void,
   ): Promise<
-    { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string }
+    { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string; notice?: string }
   > {
     userId = item.turn.userId;
     const rowId = item.rowId;
@@ -2106,7 +2119,9 @@ export function createTurnRunner(
     let failureSource = 'session.prepare';
 
     let releaseAgentSwitchLock = (): void => {};
-    const switchBeforeDispatch = async (decision: {
+    const isTurnStillCurrent = () =>
+      sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent;
+    const switchStartupSource = async (decision: {
       cause: ModelGroupSwitchCause;
       accountUnavailable: boolean;
       locationUnavailable?: boolean;
@@ -2114,8 +2129,7 @@ export function createTurnRunner(
       allowBotFallback: boolean;
       turnPolicyUnsupported?: true;
     }): Promise<boolean> => {
-      if (!deps.tryModelGroupOverloadFallback || item.turn.stopRequested || state.disposalIntent
-        || sessionStates.get(rowId) !== state) return false;
+      if (!deps.tryModelGroupOverloadFallback || !isTurnStillCurrent()) return false;
       releaseAgentSwitchLock();
       releaseAgentSwitchLock = (): void => {};
       const hasImages =
@@ -2137,8 +2151,7 @@ export function createTurnRunner(
           fallbackReason: decision.cause,
           ...(decision.turnPolicyUnsupported ? { turnPolicyUnsupported: true } : {}),
           allowBotFallback: decision.allowBotFallback,
-          isCurrent: () =>
-            sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
+          isCurrent: isTurnStillCurrent,
         });
       } catch (fallbackErr) {
         log.warn(
@@ -2148,14 +2161,7 @@ export function createTurnRunner(
       } finally {
         expectedSessionCloses.delete(rowId);
       }
-      if (
-        fallbackResult.outcome !== 'switched' ||
-        sessionStates.get(rowId) !== state ||
-        item.turn.stopRequested ||
-        state.disposalIntent
-      ) {
-        return false;
-      }
+      if (fallbackResult.outcome !== 'switched' || !isTurnStillCurrent()) return false;
       item.turn.overloadRetryCount += 1;
       item.turn.sameSourceOverloadRetryCount = 0;
       releaseTurnInteractionRoute(item.turn, 'overload_retry');
@@ -2164,6 +2170,10 @@ export function createTurnRunner(
       updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(
         decision.turnPolicyUnsupported ? undefined : fallbackResult.sourceSwitch, decision.cause,
       ));
+      return true;
+    };
+    const switchBeforeDispatch = async (decision: Parameters<typeof switchStartupSource>[0]): Promise<boolean> => {
+      if (!await switchStartupSource(decision) || !isTurnStillCurrent()) return false;
       const idx = state.queue.indexOf(item.turn);
       if (idx >= 0) state.queue.splice(idx, 1);
       await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
@@ -2282,6 +2292,81 @@ export function createTurnRunner(
         ) {
           const auth = await checkImRouteAuthDetailed(landedAuthRow, undefined, authCheckDeps());
           if (!auth.ok) {
+            if (auth.remoteError) {
+              const abortQueuedTurn = async (): Promise<{ kind: 'rejected'; reason: string }> => {
+                await handleSendPreDispatchFailure(state, userId, {
+                  turn: item.turn,
+                  source: `${channel}-runner`,
+                  reason: 'aborted',
+                  context: buildSendContext(rowId),
+                  onEarlyReject: async () => true,
+                });
+                return { kind: 'rejected', reason: 'aborted' };
+              };
+              if (!isTurnStillCurrent()) return await abortQueuedTurn();
+              if (
+                deps.tryModelGroupOverloadFallback &&
+                isPreDispatchFallbackCandidateError(auth.remoteError)
+              ) {
+                const [modelGroupAutoSwitch, botFallback] = await Promise.all([
+                  deps.canUseModelGroupOverloadFallback
+                    ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
+                    : Promise.resolve(false),
+                  deps.canUseBotRuntimeFallback
+                    ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
+                    : Promise.resolve(false),
+                ]);
+                if (!isTurnStillCurrent()) return await abortQueuedTurn();
+                const decision = decideChannelFallbackRecovery({
+                  errorData: auth.remoteError,
+                  sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
+                  totalAttempt: item.turn.overloadRetryCount,
+                  hasOutput: false,
+                  hadInTurnOverloadRetry: false,
+                  canSwitchAccount: false,
+                  modelGroupAutoSwitch,
+                  botFallback,
+                  fromStartupFailure: true,
+                });
+                if (decision.action === 'switch-model-group') {
+                  if (!item.turn.preWireSourceSwitchNotice) {
+                    showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, auth.remoteError), isTurnStillCurrent);
+                  }
+                  if (await switchStartupSource(decision)) {
+                    if (!isTurnStillCurrent()) return await abortQueuedTurn();
+                    try {
+                      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+                    } catch (refreshErr) {
+                      if (!isTurnStillCurrent()) return await abortQueuedTurn();
+                      throw refreshErr;
+                    }
+                    if (!isTurnStillCurrent()) return await abortQueuedTurn();
+                    const idx = state.queue.indexOf(item.turn);
+                    if (idx >= 0) state.queue.splice(idx, 1);
+                    return await dispatchQueuedSend(state, userId, item);
+                  }
+                }
+              }
+              if (!isTurnStillCurrent()) return await abortQueuedTurn();
+              const remoteRejection = await formatRemoteAuthRejection(auth.remoteError, rowId, {
+                modelLabel: landed.model,
+                agentDeviceId: landed.agentDeviceId,
+              });
+              if (!isTurnStillCurrent()) return await abortQueuedTurn();
+              if (remoteRejection) {
+                await handleSendPreDispatchFailure(state, userId, {
+                  turn: item.turn,
+                  source: 'session.remote-auth',
+                  reason: remoteRejection.reason,
+                  context: buildSendContext(rowId),
+                  rawError: auth.remoteError,
+                  recordFailure: !item.protectedContent,
+                  directMessage: remoteRejection.notice,
+                  onEarlyReject: item.onEarlyReject,
+                });
+                return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
+              }
+            }
             const attached = state.attached || !!state.botLane;
             const authStatus = { ...auth, agentKind: landed.agentKind as AgentKind, model: landed.model };
             const text = ui.agent.authMissing?.({ ...authStatus, attached }) ?? ui.agent.apiKeyMissing;
@@ -4720,12 +4805,12 @@ export function createTurnRunner(
 
   async function formatPersonalImFailureMessage(
     errData: unknown,
-    sessionId: string,
+    sessionId: string | null,
     fallback?: { modelLabel?: string | null; agentDeviceId?: string | null },
     engine?: ReturnType<typeof readLocalSignInEngine>,
   ): Promise<string | null> {
     const needsContext = isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData);
-    const context = needsContext ? await resolveSessionErrorContext(sessionId) : {};
+    const context = needsContext && sessionId ? await resolveSessionErrorContext(sessionId) : {};
     let fallbackDeviceLabel: string | null = null;
     if (!context.deviceLabel && fallback?.agentDeviceId && !isProviderShareAgentDeviceId(fallback.agentDeviceId)) {
       try {
@@ -4748,6 +4833,85 @@ export function createTurnRunner(
     return terminalErrorNotice(errData, noticeOptions, engine);
   }
 
+  async function formatRemoteAuthRejection(
+    remoteError: unknown,
+    sessionId: string | null,
+    fallback?: { modelLabel?: string | null; agentDeviceId?: string | null },
+  ): Promise<{ reason: string; notice: string } | null> {
+    if (!remoteError) return null;
+    const notice = await formatPersonalImFailureMessage(remoteError, sessionId, fallback);
+    if (!notice) return null;
+    return {
+      reason: remoteAgentFailureLogReason(remoteError) ?? 'remote_unavailable',
+      notice,
+    };
+  }
+
+  async function deliverEarlyRejectionNotice(
+    args: Pick<Parameters<typeof dispatchAgentTurnInternal>[0], 'queueMode' | 'userId' | 'onEarlyReject'>,
+    reason: string,
+    notice: string,
+    scopeKey: string | undefined,
+  ): Promise<void> {
+    if (args.queueMode !== 'internal') return;
+    try {
+      const consumed = (await args.onEarlyReject?.(reason, notice)) ?? false;
+      if (!consumed) await sendTextClaimingOpener(args.userId, notice, scopeKey);
+    } catch (err) {
+      log.warn(`${channel} early rejection notice failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`, {
+        reason,
+      });
+    }
+  }
+
+  async function rejectRemoteAuthPreDispatch(
+    args: Pick<
+      Parameters<typeof dispatchAgentTurnInternal>[0],
+      'queueMode' | 'userId' | 'userMessageId' | 'scopeKey' | 'ackReactionIdPromise' | 'protectedContent' | 'onEarlyReject' | 'recordTopicError'
+    >,
+    remoteRejection: { reason: string; notice: string },
+    opts: {
+      sessionId?: string | null;
+      remoteError?: unknown;
+      turn?: TurnState;
+      isCurrent?: () => boolean;
+      abort?: () => Promise<ImTurnDispatch>;
+    } = {},
+  ): Promise<ImTurnDispatch> {
+    const cleanup = async () => {
+      if (opts.turn) await completeTurnCallbackAfterAck(opts.turn);
+      else await waitForAckCleanupBounded(discardHandedOverAck(args.userMessageId, args.ackReactionIdPromise));
+    };
+    if (opts.isCurrent && !opts.isCurrent()) {
+      if (opts.abort) return await opts.abort();
+      await cleanup();
+      return { kind: 'rejected', reason: 'aborted' };
+    }
+    const source = 'session.remote-auth';
+    if (opts.sessionId) {
+      log.error(`${channel} remote authorization failed before dispatch`, {
+        kind: 'session-dispatch',
+        source,
+        sessionId: hashLogSessionId(opts.sessionId),
+        reason: remoteRejection.reason,
+      });
+      if (!args.protectedContent) {
+        await recordDispatchError(opts.sessionId, source, remoteRejection.reason, opts.remoteError, args.recordTopicError);
+      }
+      if (opts.isCurrent && !opts.isCurrent()) {
+        if (opts.abort) return await opts.abort();
+        await cleanup();
+        return { kind: 'rejected', reason: 'aborted' };
+      }
+    }
+    try {
+      await deliverEarlyRejectionNotice(args, remoteRejection.reason, remoteRejection.notice, args.scopeKey);
+    } finally {
+      await cleanup();
+    }
+    return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
+  }
+
   async function handleSendPreDispatchFailure(
     state: SessionState,
     userId: string,
@@ -4763,6 +4927,7 @@ export function createTurnRunner(
       recordFailure?: boolean;
       diagnostic?: 'acp-image-prompt-too-large';
       localizedError?: string;
+      directMessage?: string;
       onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
     },
   ): Promise<void> {
@@ -4788,10 +4953,23 @@ export function createTurnRunner(
     if (index >= 0) {
       state.queue.splice(index, 1);
     }
+    clearOverloadRetryTimer(failure.turn);
+    clearSilentStopSettleWait(failure.turn);
+    clearPendingInteractionNotices(failure.turn);
+    failure.turn.done = true;
+    clearActivityTicker(failure.turn);
+    clearRunningIndicators(failure.turn.presenter.activity);
+    if (!failure.turn.streamingHandle && failure.turn.streamingHandlePromise) {
+      try {
+        await failure.turn.streamingHandlePromise;
+      } catch {
+      }
+    }
     if (failure.recordFailure && !claimed) {
       await recordDispatchError(state.makerSession.id, failure.source, failure.category ?? failure.reason, failure.rawError, failure.turn.recordTopicError);
     }
     if (!claimed) await completeTurnCallbackAfterAck(failure.turn);
+    let streamSettled = false;
     if (failure.turn.queueMode === 'internal') {
       try {
         const policyUnsupported = failure.reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED');
@@ -4802,13 +4980,14 @@ export function createTurnRunner(
             : adapter.ui.error?.permissionModeUnsupported;
         const movedNotice = taskMoveImNotice(state.makerSession.id);
         const friendlyError =
-          !movedNotice && !policyUnsupported && failure.rawError !== undefined
+          !failure.directMessage && !movedNotice && !policyUnsupported && failure.rawError !== undefined
             ? await formatPersonalImFailureMessage(
-              failure.rawError, state.makerSession.id, undefined,
-              readLocalSignInEngineForSession(state),
-            ).catch(() => null)
+                failure.rawError, state.makerSession.id, undefined,
+                readLocalSignInEngineForSession(state),
+              ).catch(() => null)
             : null;
-        const message = movedNotice
+        const message = failure.directMessage
+          ?? movedNotice
           ?? (policyUnsupported && unsupportedCopy
             ? typeof unsupportedCopy === 'function'
               ? unsupportedCopy(rejectedMode)
@@ -4825,10 +5004,36 @@ export function createTurnRunner(
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
-          if (
+          if (failure.turn.streamingOutputInvalidated) {
+            streamSettled = true;
+          } else if (
+            output.kind === 'rich-card' &&
+            failure.turn.streamingHandle &&
+            output.commitFinal &&
+            failure.turn.userMessageId
+          ) {
+            failure.turn.streamingHandle.close();
+            streamSettled = true;
+            await output.commitFinal({
+              userId,
+              text: message,
+              terminal: 'error',
+              errorCode: failure.reason,
+              inputMessageId: failure.turn.userMessageId,
+              progressMessageId: failure.turn.streamingHandle.messageId,
+              mediaAbsPaths: failure.turn.mediaAbsPaths,
+              allowedFileRoots: failure.turn.allowedFileRoots,
+              threadTs: failure.turn.scopeKey,
+            });
+          } else if (output.kind === 'rich-card' && failure.turn.streamingHandle) {
+            streamSettled = true;
+            await finalizeTurnStream(failure.turn, message);
+          } else if (
             output.kind === 'chunked-text' &&
             failure.turn.chunkedReplyBegun
           ) {
+            failure.turn.streamingHandle?.close();
+            streamSettled = true;
             await output.commitFinal({
               userId,
               text: message,
@@ -4837,6 +5042,8 @@ export function createTurnRunner(
               errorCode: failure.reason,
             });
           } else {
+            failure.turn.streamingHandle?.close();
+            streamSettled = true;
             await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);
           }
         }
@@ -4871,6 +5078,16 @@ export function createTurnRunner(
           }
         }
       } catch {
+      }
+    }
+    if (!streamSettled && failure.turn.streamingHandle && !failure.turn.streamingOutputInvalidated) {
+      if (output.kind === 'rich-card') {
+        try {
+          await finalizeTurnStream(failure.turn, '');
+        } catch {
+        }
+      } else {
+        failure.turn.streamingHandle.close();
       }
     }
     if (finishDeferredDetachIfIdle(state)) return;
