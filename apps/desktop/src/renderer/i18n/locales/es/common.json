@@ -14974,7 +14974,7 @@
   },
   "update": {
     "banner": {
-      "title": "Actualizado a {{version}}",
+      "title": "Versión {{version}} lista",
       "subtitle": "Reiniciar para aplicar",
       "nativeBuildTitle": "Versión para Apple silicon lista",
       "nativeBuildSubtitle": "Reinicia para cambiar; tus tareas y ajustes se conservan",

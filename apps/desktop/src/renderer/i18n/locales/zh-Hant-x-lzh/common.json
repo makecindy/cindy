@@ -14720,7 +14720,7 @@
   },
   "update": {
     "banner": {
-      "title": "已更至 {{version}}",
+      "title": "新版 {{version}} 已備",
       "subtitle": "重啟以煥新",
       "nativeBuildTitle": "Apple 晶片版已備",
       "nativeBuildSubtitle": "重啟即換，差事與設定皆存",

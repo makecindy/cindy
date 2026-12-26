@@ -14720,7 +14720,7 @@
   },
   "update": {
     "banner": {
-      "title": "已更至 {{version}}",
+      "title": "新版 {{version}} 已备",
       "subtitle": "重启以焕新",
       "nativeBuildTitle": "Apple 芯片版已备",
       "nativeBuildSubtitle": "重启即换，差事与设置皆存",

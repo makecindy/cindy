@@ -14820,7 +14820,7 @@
   },
   "update": {
     "banner": {
-      "title": "Auf {{version}} aktualisiert",
+      "title": "Version {{version}} bereit",
       "subtitle": "Zum Anwenden neu starten",
       "nativeBuildTitle": "Apple-Silicon-Version bereit",
       "nativeBuildSubtitle": "Zum Wechseln neu starten – Aufgaben und Einstellungen bleiben erhalten",
