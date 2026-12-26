@@ -10077,16 +10077,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!codexAccountState(providerId).authenticated) return false;
       return maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId, assertCurrent });
     },
-    refreshProvider: (providerId) =>
+    refreshProvider: (providerId, observe) =>
       refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,
         refreshAnthropic: refreshAnthropicModelsFromProbe,
-        refreshOpenAi: () =>
-          maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' }),
+        refreshOpenAi: (observePhase) =>
+          maker.refreshAgentLocalModels('codex', {
+            credentialMode: 'oauth-bearer',
+            ...(observePhase ? { observePhase } : {}),
+          }),
         refreshOpenAiMedia: refreshOpenAiMediaModels,
         refreshXai: refreshXaiModelsFromHttp,
         refreshXaiMedia: refreshXaiMediaModels,
-      }),
+      }, observe),
   });
   options.onProviderModelAutoRefreshConfigured();
   startProviderModelBackgroundCatalogChecks();

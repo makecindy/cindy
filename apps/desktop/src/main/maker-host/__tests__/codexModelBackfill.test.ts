@@ -6,6 +6,7 @@ import {
   maybeBackfillCodexModels,
   type CodexBackfillDeps,
 } from '../codex-model-backfill.js';
+import { unobservedStage } from '../readiness-stage-timings.js';
 
 function makeDeps(over: Partial<CodexBackfillDeps> = {}): CodexBackfillDeps {
   return {
@@ -88,6 +89,14 @@ describe('maybeBackfillCodexModels', () => {
 });
 
 describe('createCodexModelBackfillCoordinator', () => {
+  it('hands the stage observer to the live refresh it starts', async () => {
+    const refreshLive = vi.fn(async () => true);
+    const coordinator = createCodexModelBackfillCoordinator(makeDeps({ refreshLive }));
+
+    await expect(coordinator.request({ observe: unobservedStage })).resolves.toBe('applied');
+    expect(refreshLive).toHaveBeenCalledExactlyOnceWith(unobservedStage);
+  });
+
   it('未授权不消费重试额度,授权就绪后仍能补拉', async () => {
     let authed = false;
     const refreshLive = vi.fn(async () => true);
