@@ -39,6 +39,8 @@ function makeHarness(overrides?: {
     isLearnEnabled: overrides?.isLearnEnabled ?? (() => true),
     isLearnEnabledForListing: overrides?.isLearnEnabledForListing,
     remoteInvoke,
+    readCommandTask: vi.fn(async () => null),
+    runSshCommand: vi.fn(),
   });
   return { registry, goalController, learnController, remoteInvoke };
 }
@@ -191,7 +193,7 @@ describe('/cmd 远程路由', () => {
       args: 'ls',
     });
     expect(remoteInvoke).toHaveBeenCalledWith('dev-1', 'desktop-cmd:run', [
-      { cmdLine: 'ls', cwd: '/remote/dir' },
+      { cmdLine: 'ls', cwd: '/remote/dir', sessionId: 'rs' },
     ]);
     expect(sentPayloads().at(-1)).toMatchObject({ command: 'cmd', result: remoteResult });
   });
@@ -211,5 +213,18 @@ describe('/cmd 远程路由', () => {
     const last = sentPayloads().at(-1) as { result?: { exitCode: number; spawnError?: string } };
     expect(last?.result?.exitCode).toBe(-1);
     expect(last?.result?.spawnError).toContain('DEVICE_LINK_DEVICE_OFFLINE');
+  });
+
+  it('omits the directory for SSH tasks so older devices refuse instead of running it themselves', async () => {
+    const { registry, remoteInvoke } = makeHarness({
+      remoteInvoke: async () => { throw new Error('[INVALID_PARAMS] cwd is required'); },
+    });
+    await registry.execute('cmd', {
+      sessionId: 'rs', deviceId: 'dev-1', remoteHostId: 'box', workingDir: '/remote/dir', args: 'ls',
+    });
+    expect(remoteInvoke).toHaveBeenCalledWith('dev-1', 'desktop-cmd:run', [{ cmdLine: 'ls', sessionId: 'rs' }]);
+    expect(sentPayloads().at(-1)).toMatchObject({
+      result: { exitCode: -1, spawnError: expect.stringContaining('app version too old') },
+    });
   });
 });

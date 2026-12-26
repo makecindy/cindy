@@ -5,13 +5,16 @@ import { renameSync, mkdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { withDeviceOperation } from '../../../desktop/src/main/commands/remoteTaskCommandsCore.js';
 import { captureExecutionPath } from '../../../desktop/src/main/commands/shellCommandExecutor.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDeviceCommandExecutor } from './device-command-executor.js';
 
 test('paired command requires its original directory, device and lease at spawn', async () => {
-  const root = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'command-executor-')));
+  const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'command-executor-')));
   const spawns = channel('child_process');
   let count = 0;
   const countSpawn = () => { count++; };
@@ -67,8 +70,34 @@ test('paired command requires its original directory, device and lease at spawn'
   }
 });
 
+test('paired command never runs an SSH or unknown task on this device', async () => {
+  const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'command-ssh-task-')));
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`CREATE TABLE sessions (id TEXT, working_dir TEXT, remote_host_id TEXT);
+    INSERT INTO sessions VALUES ('local', NULL, NULL), ('ssh', '/srv/app', 'box')`);
+  setCurrentDbClient({ drizzle: drizzle(sqlite) } as never, 'owner');
+  try {
+    const execute = createDeviceCommandExecutor({
+      profileDir: root, admission: () => ({ profile: root, assertCurrent() {} }), captureController: () => () => {},
+    });
+    const run = (sessionId: string) => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'paired', channel: 'desktop-cmd:run' },
+      () => withDeviceOperation(() => {}, () =>
+        execute({ cwd: root, cmdLine: 'echo ran>ran', sessionId }, new AbortController().signal)),
+    );
+    await assert.rejects(run('ssh'), /UNSUPPORTED_CAPABILITY/);
+    await assert.rejects(run('unknown'), /PRECONDITION_FAILED/);
+    assert.deepEqual(await fs.readdir(root), []);
+    assert.equal((await run('local')).exitCode, 0);
+  } finally {
+    clearCurrentDbClient();
+    sqlite.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('execution path capture stays bounded on stalled probes and honors cancellation', async () => {
-  const root = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'command-path-bounded-')));
+  const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'command-path-bounded-')));
   try {
     let releaseStalled: (() => void) | undefined;
     const controller = new AbortController();

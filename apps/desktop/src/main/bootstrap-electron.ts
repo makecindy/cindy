@@ -1062,6 +1062,8 @@ import {
   registerRemoteSshInstallCommandIpc,
   probeRemoteWorkingDirectory,
   disposeRemoteSshPool,
+  ensureRemoteHostReady,
+  getRemoteSshPool,
   startAutoConnectHostsBackground,
   isCcMgrUpgradeInFlight,
 } from './remote-ssh';
@@ -1537,6 +1539,8 @@ import { registerAtContextListIpc } from './maker-ipc/atContextListIpc.js';
 import { registerChatDisplayCacheIpc } from './maker-ipc/chatDisplayCacheIpc.js';
 import { registerClientDesktopCommands } from './commands/clientIpc.js';
 import { registerRemoteCmdIpc } from './commands/remoteCmdIpc.js';
+import { readCommandTask } from './commands/commandTask.js';
+import { runSshShellCommand, type SshCommandInput } from './commands/sshCommandExecutor.js';
 import { readDisplayLanguagePreference, registerDisplayLanguagePreference } from './display-language-preference.js';
 import { resolvePreferredSystemLocale, resolveSystemLocale } from '../shared/locale.js';
 import {
@@ -8840,6 +8844,15 @@ const registerIpcHandlers = () => {
       });
       registerHookControlIpc();
       registerSearchIpc();
+      const runSshCommand = (input: SshCommandInput, assertCurrent: () => void) =>
+        runSshShellCommand(
+          input,
+          {
+            ensureHostReady: ensureRemoteHostReady,
+            getHost: (hostId) => getRemoteSshPool().get(hostId),
+          },
+          assertCurrent,
+        );
       registerBuiltinDesktopCommands(getDesktopCommandRegistry(), {
         getGoalController,
         getLearnController,
@@ -8847,8 +8860,10 @@ const registerIpcHandlers = () => {
         isLearnEnabledForListing: isCindyLearnSkillEnabledForCommandListing,
         remoteInvoke: (deviceId, channel, args) =>
           deviceLinkHandleInvoke(deviceLinkIpcDeps(), deviceId, channel, args),
+        readCommandTask,
+        runSshCommand,
       });
-      registerRemoteCmdIpc();
+      registerRemoteCmdIpc(runSshCommand);
       registerLearnIpc();
       registerProjectAutomationIpc(async () => {
         await awaitAccountSchedulerReady();
