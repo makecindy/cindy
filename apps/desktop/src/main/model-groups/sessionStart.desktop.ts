@@ -72,7 +72,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
   resolve: (request, limits) => resolver.resolve(request, limits),
-  resolveForStart: (request) => resolveModelGroupWithRemoteRecheck({ resolver, refreshAutoModelGroupRoutes }, request),
+  resolveForStart: (request, limits) => resolveModelGroupWithRemoteRecheck({ resolver, refreshAutoModelGroupRoutes }, request, limits),
   discardDecision: id => resolver.discard(id),
   commit: (decisionId) => {
     try {
