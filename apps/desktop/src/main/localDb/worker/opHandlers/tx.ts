@@ -4307,6 +4307,12 @@ function embeddingRecordFailures(db: Database.Database, args: unknown): { failCo
   const errMsg = truncate(expectString(payload.errMsg, 'errMsg'), 2000);
   const now = expectNumber(payload.now, 'now');
   const terminal = payload.terminal === true;
+  const deferOffline = !terminal && payload.offline === true ? db.prepare(
+    `UPDATE embedding_jobs
+        SET scheduled_at = ? + CASE WHEN instr(last_error, '[NETWORK_ERROR]') = 1 THEN 300000 ELSE 30000 END,
+            last_error = ?
+      WHERE rowid = ? AND status = 'pending'`,
+  ) : null;
   const updReschedule = db.prepare(
     `UPDATE embedding_jobs
         SET attempts = ?, last_error = ?, scheduled_at = ?
@@ -4322,6 +4328,10 @@ function embeddingRecordFailures(db: Database.Database, args: unknown): { failCo
     for (const rawJob of jobs) {
       const job = asRecord(rawJob, 'failure job');
       const rowid = expectNumber(job.rowid, 'job.rowid');
+      if (deferOffline) {
+        deferOffline.run(now, errMsg, rowid);
+        continue;
+      }
       const nextAttempts = expectNumber(job.attempts, 'job.attempts') + 1;
       if (terminal || nextAttempts >= MAX_ATTEMPTS) {
         updFail.run(nextAttempts, errMsg, rowid);
