@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentDeps } from '../../base-agent.js';
-import type { AuthAdapter } from '../../../interfaces/auth-adapter.js';
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type AuthAdapter } from '../../../interfaces/auth-adapter.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
 const sdkMock = vi.hoisted(() => ({
@@ -338,5 +338,74 @@ describe('ClaudeCodeAgent.forkSdkSession', () => {
     expect(compact.compactMetadata).toEqual({ postTokens: 10 });
     const backups = (await fs.readdir(projectDir)).filter((name) => name.startsWith(`${sourceSessionId}.jsonl.bak.`));
     expect(backups).toHaveLength(1);
+  });
+
+  it('rejects oversized source JSONL before calling SDK fork on default and profile paths', async () => {
+    const configDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const projectsRoot = path.join(configDir, 'projects');
+    const workingDir = path.join(configDir, 'repo');
+    const projectDir = path.join(projectsRoot, workingDir.replace(/[^a-zA-Z0-9]/g, '-'));
+    await fs.mkdir(projectDir, { recursive: true });
+
+    const sourceSessionId = '99999999-9999-4999-8999-999999999999';
+    const sourcePath = path.join(projectDir, `${sourceSessionId}.jsonl`);
+    await fs.writeFile(
+      sourcePath,
+      line({ type: 'user', uuid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sessionId: sourceSessionId }) + '\n',
+      'utf8',
+    );
+
+    const realStat = fs.stat.bind(fs);
+    const oversizedBytes = 128 * 1024 * 1024 + 1;
+    const statSpy = vi.spyOn(fs, 'stat').mockImplementation((async (
+      targetPath: Parameters<typeof fs.stat>[0],
+      opts?: Parameters<typeof fs.stat>[1],
+    ) => {
+      const stats = await realStat(targetPath, opts);
+      if (stats && path.resolve(String(targetPath)) === path.resolve(sourcePath)) {
+        return Object.assign(stats, { size: oversizedBytes });
+      }
+      return stats;
+    }) as typeof fs.stat);
+
+    try {
+      await expect(
+        new ClaudeCodeAgent(createDeps()).forkSdkSession({
+          sourceSdkSessionId: sourceSessionId,
+          upToMessageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          title: '[Fork] oversized',
+          workingDir,
+        }),
+      ).rejects.toMatchObject({
+        name: 'ClaudeSessionTooLargeError',
+        code: 'CLAUDE_SESSION_TOO_LARGE',
+        sizeBytes: oversizedBytes,
+      });
+      await expect(
+        new ClaudeCodeAgent(createDeps()).forkSdkSession({
+          sourceSdkSessionId: sourceSessionId,
+          upToMessageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          title: '[Fork] oversized-profile',
+          workingDir,
+          providerId: 'anthropic',
+          [NATIVE_SUBSCRIPTION_ACCOUNT]: {
+            id: 'sub-account-1',
+            configDir,
+            assertCurrent() {},
+            async readState() {
+              return { authenticated: true };
+            },
+          },
+        }),
+      ).rejects.toMatchObject({
+        name: 'ClaudeSessionTooLargeError',
+        code: 'CLAUDE_SESSION_TOO_LARGE',
+        sizeBytes: oversizedBytes,
+      });
+      expect(sdkMock.forkSession).not.toHaveBeenCalled();
+    } finally {
+      statSpy.mockRestore();
+    }
   });
 });

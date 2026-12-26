@@ -1,7 +1,10 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
-import { claudeProfileSessionStore } from './profile-session-store.js';
+import {
+  assertClaudeSessionJsonlWithinForkLimit,
+  claudeProfileSessionStore,
+} from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
 import { promises as fs } from 'node:fs';
@@ -187,6 +190,7 @@ import {
   findClaudeSessionJsonl,
   normalizedExistingPath,
   parseClaudeToolResultPath,
+  resolveClaudeProjectsRoot,
 } from './claude-projects-fs.js';
 import { cleanupClaudeSessionJsonlUnparsedToolBlocks } from './jsonl-unparsed-tool-cleanup.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
@@ -8065,17 +8069,29 @@ export class ClaudeCodeAgent extends BaseAgent {
         })),
       });
     };
-    const forkOnce = () => sdkForkSession(opts.sourceSdkSessionId, {
-      ...(sessionStore ? { sessionStore, dir: opts.workingDir } : {}),
-      upToMessageId: opts.upToMessageId,
-      title: opts.title,
-    });
+    const forkOnce = async (sourceJsonlPath: string) => {
+      await assertClaudeSessionJsonlWithinForkLimit(sourceJsonlPath);
+      return sdkForkSession(opts.sourceSdkSessionId, {
+        ...(sessionStore ? { sessionStore, dir: opts.workingDir } : {}),
+        upToMessageId: opts.upToMessageId,
+        title: opts.title,
+      });
+    };
     log.info('forkSdkSession ▶', {
       sourceSdkSessionId: opts.sourceSdkSessionId,
       upToMessageId: opts.upToMessageId,
       title: opts.title,
       workingDir: opts.workingDir ?? '<none>',
     });
+    const resolvedProjectsRoot = projectsRoot ?? resolveClaudeProjectsRoot();
+    const preflightSourcePath = await findClaudeSessionJsonl(
+      opts.sourceSdkSessionId,
+      opts.workingDir,
+      resolvedProjectsRoot,
+    );
+    if (preflightSourcePath) {
+      await assertClaudeSessionJsonlWithinForkLimit(preflightSourcePath);
+    }
     const sourceRepairResult = await repairForkedClaudeSessionJsonl({
       projectsRoot,
       sessionId: opts.sourceSdkSessionId,
@@ -8089,7 +8105,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     }
     let newSdkSessionId: string;
     try {
-      ({ sessionId: newSdkSessionId } = await forkOnce());
+      ({ sessionId: newSdkSessionId } = await forkOnce(sourceRepairResult.filePath));
     } catch (error) {
       if (!isInvalidCompactPreservedSegmentForkError(error)) throw error;
       log.warn('forkSdkSession Claude SDK fork failed; repairing source JSONL and retrying once', {
@@ -8108,7 +8124,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         );
       }
       try {
-        ({ sessionId: newSdkSessionId } = await forkOnce());
+        ({ sessionId: newSdkSessionId } = await forkOnce(retryRepairResult.filePath));
         log.info('forkSdkSession Claude SDK fork retry succeeded', {
           sourceSdkSessionId: opts.sourceSdkSessionId,
           newSdkSessionId,
