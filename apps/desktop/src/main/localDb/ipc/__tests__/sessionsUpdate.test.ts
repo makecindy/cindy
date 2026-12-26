@@ -258,9 +258,9 @@ import {
   setSessionWorktreeRecycle,
   updateSessionInDb,
   touchUserSendInDb,
-  refreshLastUserMessageOriginInDb,
   touchSessionActivityInDb,
 } from '../sessions';
+import { refreshLastUserMessageOriginInDb } from '../messages';
 import {
   beginSessionTurnEndedSuppression,
   drainSessionActiveTurnWrites,

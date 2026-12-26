@@ -874,7 +874,6 @@ import {
   setSessionSnoozePatchedListener,
   touchSessionActivityInDb,
   touchUserSendInDb,
-  refreshLastUserMessageOriginInDb,
   captureSessionRecycleScope,
   clearSessionContextInDb,
   clearUnusedNativeSessionInDb,
@@ -27071,9 +27070,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onUserMessagePersisted: (sessionId, item) => {
       void queuedAttachmentOwnership.settleDurable(sessionId, item.clientId);
-      void refreshLastUserMessageOriginInDb(sessionId).catch((error) => {
-        log.warn('Failed to refresh live user message origin', { sessionId, error: String(error) });
-      });
     },
     onUserMessageQueryable: (sessionId) => {
       orcaUiAssignmentHistoryGate.notifyUserMessagePersisted(sessionId);
