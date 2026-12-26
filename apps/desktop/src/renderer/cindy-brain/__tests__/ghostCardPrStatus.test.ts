@@ -19,6 +19,20 @@ describe('fillGhostCardPrStatus', () => {
     return document.querySelector('div')!;
   };
 
+  it('opens checks only for a matching failed GitHub card with external links enabled', () => {
+    const slot = card();
+    const open = vi.fn();
+    const failed = status({ htmlUrl: 'https://github.com/octo/repo/pull/9',
+      checks: { total: 2, failed: 1, passed: 1, pending: 0, skipped: 0 } });
+    fillGhostCardPrStatus(document, () => failed, t);
+    expect(slot.querySelector('button')).toBeNull();
+    fillGhostCardPrStatus(document, () => failed, t, false, open);
+    slot.querySelector('button')!.click();
+    expect(open).toHaveBeenCalledWith('https://github.com/octo/repo/pull/9/checks');
+    fillGhostCardPrStatus(document, () => ({ ...failed, htmlUrl: 'https://github.com/octo/other/pull/9' }), t, false, open);
+    expect(slot.querySelector('button')).toBeNull();
+  });
+
   it('matches a GitLab archive button to its instance even when two projects share the same path and IID', () => {
     const url = 'https://git.team.test/group/sub/project/-/merge_requests/2';
     const key = 'gitlab:git.team.test/group/sub/project#2';
