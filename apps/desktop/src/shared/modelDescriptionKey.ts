@@ -64,6 +64,10 @@ const categoryKeys: Readonly<Record<string, string>> = {
   realtime: 'realtime', embedding: 'embedding', compression: 'compression',
 };
 
+function familyDescriptionKey(id: string): string | undefined {
+  return families.find(([pattern]) => pattern.test(id))?.[1];
+}
+
 export function modelDescriptionKey(model: { id: string; group?: string; mode?: string }): string | undefined {
   if ((model.id === 'auto' || model.id === 'xd/auto') &&
       (model.mode === undefined || model.mode === 'chat' || model.mode === 'responses')) {
@@ -74,9 +78,9 @@ export function modelDescriptionKey(model: { id: string; group?: string; mode?: 
     ? inferredCategory : classifyModel(model);
   if (Object.hasOwn(categoryKeys, category)) return categoryKeys[category];
   if (category === 'other' || category === 'audio' || category === 'decision') return undefined;
-  let id = model.id.toLowerCase().split('/').at(-1) ?? '';
-  const exact = families.find(([pattern]) => pattern.test(id))?.[1];
+  const id = model.id.toLowerCase().split('/').at(-1) ?? '';
+  const exact = familyDescriptionKey(id);
   if (exact || !model.id.startsWith('xd/')) return exact;
-  const unflattened = stripFlattenedVendor(id);
-  return families.find(([pattern]) => pattern.test(unflattened))?.[1];
+  const unflattened = stripFlattenedVendor(id, (candidate) => familyDescriptionKey(candidate) !== undefined);
+  return familyDescriptionKey(unflattened);
 }

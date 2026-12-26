@@ -64,12 +64,12 @@ export function stripModelVendor(id: string): string {
   return slash > 0 && vendors.has(id.slice(0, slash).toLowerCase()) ? id.slice(slash + 1) : id;
 }
 
-export function stripFlattenedVendor(id: string): string {
-  for (let dash = id.indexOf('-'); dash > 0; dash = id.indexOf('-', dash + 1)) {
+export function stripFlattenedVendor(id: string, acceptsModelId: (id: string) => boolean = () => true): string {
+  for (let dash = id.lastIndexOf('-'); dash > 0; dash = id.lastIndexOf('-', dash - 1)) {
     const vendor = id.slice(0, dash).toLowerCase();
     if (!vendors.has(vendor)) continue;
     const rest = id.slice(dash + 1);
-    return identity.family(rest) === identity.familyOf(vendor) ? rest : id;
+    if (identity.family(rest) === identity.familyOf(vendor) && acceptsModelId(rest)) return rest;
   }
   return id;
 }

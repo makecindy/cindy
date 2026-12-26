@@ -67,3 +67,33 @@ describe('recognizedFamily', () => {
     expect(catalogModelIdentity().recognizedFamily('claude-sonnet-4-6')).toBe('anthropic');
   });
 });
+
+describe('stripFlattenedVendor', () => {
+  it.each([
+    ['anthropic-claude-claude-opus-4-6', 'claude-opus-4-6'],
+    ['bytedance-seed-seed-2.0-pro', 'seed-2.0-pro'],
+    ['deepseek-ai-deepseek-v4-pro', 'deepseek-v4-pro'],
+    ['ibm-granite-granite-3.3-8b-instruct', 'granite-3.3-8b-instruct'],
+    ['meituan-longcat-longcat-flash-chat', 'longcat-flash-chat'],
+    ['meta-llama-llama-3.3-70b-instruct', 'llama-3.3-70b-instruct'],
+    ['meta-models-muse-wonder-1.0', 'muse-wonder-1.0'],
+    ['moonshot-kimi-kimi-k2.5', 'kimi-k2.5'],
+    ['OPENAI-CODEX-GPT-5.6-SOL', 'GPT-5.6-SOL'],
+    ['stepfun-ai-step-3.1-flash', 'step-3.1-flash'],
+    ['x-ai-grok-grok-4', 'grok-4'],
+    ['zai-org-glm-5.3-flash', 'glm-5.3-flash'],
+  ])('strips the longest matching vendor from %s', (id, expected) => {
+    expect(stripFlattenedVendor(id)).toBe(expected);
+  });
+
+  it.each([
+    ['openai-gpt-5.6-sol', 'gpt-5.6-sol'],
+    ['google-gemini-3-pro', 'gemini-3-pro'],
+    ['x-ai-grok-4', 'grok-4'],
+    ['z-ai-glm-5.3-flash', 'glm-5.3-flash'],
+    ['openai-gemini-3-pro', 'openai-gemini-3-pro'],
+    ['private-gpt-5.6-sol', 'private-gpt-5.6-sol'],
+  ])('keeps the expected family boundary for %s', (id, expected) => {
+    expect(stripFlattenedVendor(id)).toBe(expected);
+  });
+});

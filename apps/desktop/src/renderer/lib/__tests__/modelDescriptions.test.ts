@@ -61,6 +61,17 @@ describe('local model descriptions', () => {
     expect(localizedModelDescription({ id: 'xd/kimi-k2' }, t)).toBe(cn.modelDescriptions.readingAndWriting);
   });
 
+  it.each([
+    ['xd/openai-codex-gpt-5.6-sol', 'coding'],
+    ['xd/anthropic-claude-claude-opus-4-6', 'complexWork'],
+    ['xd/anthropic-claude-opus-4-6', 'complexWork'],
+    ['xd/openai-gpt-5.6-sol', 'coding'],
+    ['xd/x-ai-grok-4', 'reasoning'],
+    ['custom/openai-codex-gpt-5.6-sol', undefined],
+  ] as const)('resolves the existing description for %s', (id, expected) => {
+    expect(modelDescriptionKey({ id })).toBe(expected);
+  });
+
   it('keeps the long-context variant warning instead of replacing it with a general blurb', () => {
     const t = i18n.getFixedT('zh-CN');
     expect(localizedModelDescription({ id: 'chatgpt/gpt-5.6-sol[1m]' }, t)).toBe(cn.modelDescriptions.longContext);
