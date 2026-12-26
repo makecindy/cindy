@@ -117,6 +117,7 @@ import { releaseBrowserTabHost, trackTabHandoff } from '@/features/right-sidebar
 import {
   findGlobalTab,
   getActiveGlobalTabId,
+  isGlobalTabDisplayedHere,
   removeGlobalTab,
   rememberPluginWindowPlacement,
   setActiveGlobalTabId,
@@ -2111,7 +2112,7 @@ function MainLayoutContent() {
         : lastInteractionInRsbRef.current;
     if (sessionId && !rsbDetached && !isRightSidebarCollapsed && userInRsb) {
       const activeGlobalId = getActiveGlobalTabId();
-      if (activeGlobalId && findGlobalTab(activeGlobalId)) {
+      if (activeGlobalId && isGlobalTabDisplayedHere(activeGlobalId)) {
         removeGlobalTab(activeGlobalId);
         return true;
       }

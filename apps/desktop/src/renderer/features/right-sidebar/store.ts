@@ -13,7 +13,7 @@ import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, getTabGroupAssignments, setTabGroup, tabGroupOf, type TabGroupId } from './tabGroups';
-import { getActiveGlobalTabId, getGlobalTabs, isGlobalTabId, setActiveGlobalTabId } from './globalTabs';
+import { getActiveGlobalTabId, getGlobalTabs, isGlobalTabId, isSidebarSessionActive, setActiveGlobalTabId } from './globalTabs';
 import { tabStripOrder } from './tabPins';
 import type { TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
@@ -905,10 +905,17 @@ export async function closeTab(
     let chosenGlobalSuccessor: string | null = null;
     let previousGlobalTabId: string | null = null;
     if (tabId === prev.activeTabId) {
+      const sessionActive = isSidebarSessionActive(sessionId);
       const activeGlobalId = getActiveGlobalTabId();
-      const globalDisplayed = activeGlobalId !== null && isGlobalTabId(activeGlobalId);
-      const neighborId = activeNeighborAfterClose(sessionId, prev.tabs, tabId, !globalDisplayed);
-      if (!globalDisplayed && neighborId && isGlobalTabId(neighborId)) {
+      const globalDisplayed =
+        sessionActive && activeGlobalId !== null && isGlobalTabId(activeGlobalId);
+      const neighborId = activeNeighborAfterClose(
+        sessionId,
+        prev.tabs,
+        tabId,
+        sessionActive && !globalDisplayed,
+      );
+      if (sessionActive && !globalDisplayed && neighborId && isGlobalTabId(neighborId)) {
         nextActiveId = null;
         chosenGlobalSuccessor = neighborId;
         previousGlobalTabId = activeGlobalId;

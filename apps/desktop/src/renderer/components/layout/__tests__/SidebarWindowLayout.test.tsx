@@ -25,6 +25,7 @@ vi.mock('@/features/right-sidebar/globalTabs', () => ({
   ],
   findGlobalTab: () => undefined,
   getActiveGlobalTabId: () => null,
+  isGlobalTabDisplayedHere: () => false,
   isGlobalTabId: () => false,
   removeGlobalTab: vi.fn(),
   requestRevealSessionTab: vi.fn(),
