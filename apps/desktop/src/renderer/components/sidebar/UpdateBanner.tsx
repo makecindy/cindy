@@ -621,7 +621,8 @@ export function FloatingUpdateBanner({
     status === 'downloading' ? (downloadingVersion ?? version ?? null) : (version ?? null);
   const visible = revealRequested || (isPinnedFor(currentVersion) && !dismissed);
   const [wasReadyInSettings, setWasReadyInSettings] = useState(false);
-  const settingsReady = enabled && ownsPrerequisiteDialogs && visible && status === 'ready';
+  const settingsReady =
+    enabled && ownsPrerequisiteDialogs && visible && (status === 'ready' || status === 'superseding');
   const keepDialog = enabled && ownsPrerequisiteDialogs && wasReadyInSettings && status === 'error'
     && (errorCode === 'updater_spawn_failed' || errorCode === 'translocated');
   useEffect(() => {
