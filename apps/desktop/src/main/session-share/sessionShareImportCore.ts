@@ -27,7 +27,7 @@ import type {
 import { createLogger } from '../logger.js';
 import type { MediaRefCompensationScope } from '../cindy-media/refCompensationJournal.js';
 import { withSessionRouteLocks } from '../localDb/sessionRouteLock.js';
-import { buildHandoff, type HandoffSourceMessage } from '../maker-ipc/agentHandoff.js';
+import { buildHandoff, stripRefusedTurnFragments, type HandoffSourceMessage } from '../maker-ipc/agentHandoff.js';
 
 import { openPayload } from './xdtshareCrypto.js';
 import {
@@ -490,15 +490,11 @@ function appendSharedHandoffMarker(
     now: number;
   },
 ): SessionImportShareMessageRow[] {
-  const visibleRows = dbMessages.filter(
-    (m) =>
-      m.rewindAt === null &&
-      m.role !== 'error' &&
-      m.role !== 'context_rebuild' &&
-      m.role !== 'agent_switch',
+  const activeRows = dbMessages.filter(
+    (m) => m.rewindAt === null && m.role !== 'context_rebuild',
   );
-  if (visibleRows.length === 0) return dbMessages;
-  const handoffMessages: HandoffSourceMessage[] = visibleRows.map((m) => ({
+  if (activeRows.length === 0) return dbMessages;
+  const activeMessages: HandoffSourceMessage[] = activeRows.map((m) => ({
     clientId: m.clientId,
     role: m.role,
     content: parseStoredMessageContent(m.content),
@@ -506,6 +502,10 @@ function appendSharedHandoffMarker(
     toolUseId: m.toolUseId,
     agentMeta: m.agentMeta,
   }));
+  const handoffMessages = stripRefusedTurnFragments(activeMessages).filter(
+    (m) => m.role !== 'error' && m.role !== 'agent_switch',
+  );
+  if (handoffMessages.length === 0) return dbMessages;
   const kind = opts.agentKind === 'cc' ? 'claude-code' : opts.agentKind;
   const label = kind === 'acp' ? 'plugin' : kind;
   const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
@@ -517,7 +517,7 @@ function appendSharedHandoffMarker(
     targetContextWindow: null,
   });
   if (!handoff) return dbMessages;
-  const lastUser = [...visibleRows].reverse().find((m) => m.role === 'user');
+  const lastUser = [...handoffMessages].reverse().find((m) => m.role === 'user');
   const maxCreatedAt = dbMessages.reduce((max, m) => Math.max(max, m.createdAt), 0);
   const markerCreatedAt = Math.max(opts.now, maxCreatedAt + 1, (opts.clearedAt ?? 0) + 1);
   return [
@@ -1595,7 +1595,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         now,
       });
       const dbMessages =
-        manifest.agentKind === 'acp' || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
+        manifest.agentKind === 'acp' || !leadSessionRow.sdkSessionId
           ? appendSharedHandoffMarker(rawLeadDbMessages, {
               agentKind: manifest.agentKind,
               sessionId: newId,
@@ -1657,7 +1657,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
               });
               const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind);
               const workerMessages =
-                plan.manifest.agentKind === 'acp' || (plan.manifest.activeSdkSessionId && !workerSessionRow.sdkSessionId)
+                plan.manifest.agentKind === 'acp' || !workerSessionRow.sdkSessionId
                   ? appendSharedHandoffMarker(rawWorkerMessages, {
                       agentKind: plan.manifest.agentKind,
                       sessionId: plan.newId,
