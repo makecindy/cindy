@@ -231,6 +231,73 @@ it('opens the image picker and keeps the current appearance when a cached custom
   expect(custom.getAttribute('aria-checked')).toBe('false');
 });
 
+it('keeps the later keyboard appearance choice when switching back before custom finishes', async () => {
+  const api = installApi('darwin', true);
+  api.setCustomImage('data:image/webp;base64,STALE', 'black');
+  let resolveCustom!: (value: AwayGuardState) => void;
+  api.setAwayGuardAppearance.mockImplementationOnce(
+    () => new Promise<AwayGuardState>((resolve) => { resolveCustom = resolve; }),
+  );
+  await renderReady();
+  const control = screen.getByRole('radiogroup', { name: 'settings.windowBehavior.awayGuard.appearance.label' });
+  const black = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.black' });
+  const custom = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.custom' });
+  black.focus();
+  fireEvent.keyDown(black, { key: 'End' });
+  expect(document.activeElement).toBe(custom);
+  expect(api.setAwayGuardAppearance.mock.calls).toEqual([['custom']]);
+
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+  expect(document.activeElement).toBe(black);
+  expect(api.setAwayGuardAppearance.mock.calls).toEqual([['custom'], ['black']]);
+
+  await act(async () => {
+    resolveCustom({
+      available: true,
+      enabled: true,
+      delaySeconds: null,
+      appearance: 'custom',
+      permission: 'granted',
+      customImageDataUrl: 'data:image/webp;base64,STALE',
+    });
+  });
+  await waitFor(() => expect(black.getAttribute('aria-checked')).toBe('true'));
+  expect(custom.getAttribute('aria-checked')).toBe('false');
+  expect(api.state().appearance).toBe('black');
+  expect(api.chooseAwayGuardCustomImage).not.toHaveBeenCalled();
+});
+
+it('does not open the image picker when a stale custom request resolves after keyboard switch back', async () => {
+  const api = installApi('darwin', true);
+  api.setCustomImage('data:image/webp;base64,STALE', 'black');
+  let resolveCustom!: (value: AwayGuardState) => void;
+  api.setAwayGuardAppearance.mockImplementationOnce(
+    () => new Promise<AwayGuardState>((resolve) => { resolveCustom = resolve; }),
+  );
+  await renderReady();
+  const control = screen.getByRole('radiogroup', { name: 'settings.windowBehavior.awayGuard.appearance.label' });
+  const black = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.black' });
+  const custom = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.custom' });
+  black.focus();
+  fireEvent.keyDown(black, { key: 'End' });
+  expect(document.activeElement).toBe(custom);
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+  expect(api.setAwayGuardAppearance.mock.calls).toEqual([['custom'], ['black']]);
+
+  await act(async () => {
+    resolveCustom({
+      available: true,
+      enabled: true,
+      delaySeconds: null,
+      appearance: 'black',
+      permission: 'granted',
+    });
+  });
+  await waitFor(() => expect(black.getAttribute('aria-checked')).toBe('true'));
+  expect(custom.getAttribute('aria-checked')).toBe('false');
+  expect(api.chooseAwayGuardCustomImage).not.toHaveBeenCalled();
+});
+
 it('reports an unusable custom image without changing the appearance', async () => {
   const api = installApi('darwin', true);
   vi.mocked(toast.error).mockClear();
