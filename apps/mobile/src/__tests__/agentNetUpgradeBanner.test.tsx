@@ -96,6 +96,42 @@ describe('AgentNetUpgradeBanner', () => {
     expect(container.textContent).toContain('Opened Remote Connection settings on Office.');
   });
 
+  it.each(['card', 'bar'] as const)('reports a pending %s failure after a rename without retry', async (variant) => {
+    let fail!: (error: Error) => void;
+    const pending = new Promise<void>((_, reject) => { fail = reject; });
+    const renderBanner = (deviceName: string) => act(() => {
+      root.render(createElement(AgentNetUpgradeBanner, {
+        mode: 'enable', variant, deviceName, canOpenSettings: true, onOpenSettings: () => pending,
+      }));
+    });
+
+    renderBanner('Old name');
+    act(() => container.querySelector<HTMLButtonElement>('[data-testid="agentNetUpgrade.openSettings"]')!.click());
+    renderBanner('Office');
+    await act(async () => fail(new Error('timeout')));
+    expect(container.textContent).toContain('Could not open settings on this computer. Open Settings → Remote Connection on the computer.');
+  });
+
+  it.each(['card', 'bar'] as const)('keeps the pending %s action across a remote control toggle and uses the current name', async (variant) => {
+    let succeed!: () => void;
+    const pending = new Promise<void>((resolve) => { succeed = resolve; });
+    const renderBanner = (canOpenSettings: boolean, deviceName = 'Old name') => act(() => {
+      root.render(createElement(AgentNetUpgradeBanner, {
+        mode: 'enable', variant, deviceName, canOpenSettings, onOpenSettings: () => pending,
+      }));
+    });
+    const button = () => container.querySelector<HTMLButtonElement>('[data-testid="agentNetUpgrade.openSettings"]')!;
+
+    renderBanner(true);
+    act(() => button().click());
+    renderBanner(false);
+    renderBanner(true);
+    expect(button().disabled).toBe(true);
+    renderBanner(true, 'Office');
+    await act(async () => succeed());
+    expect(container.textContent).toContain('Opened Remote Connection settings on Office.');
+  });
+
   it('restores manual guidance when remote control is disabled after opening settings', async () => {
     const onOpenSettings = vi.fn().mockResolvedValue(undefined);
     const renderBar = (canOpenSettings: boolean) => act(() => {
