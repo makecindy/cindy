@@ -389,6 +389,29 @@ async function showImportStep(order: string, status: () => Promise<unknown> = as
   };
 }
 
+it.each(['running', 'done'])('opens the latest import after an older %s job arrived while parked', async (status) => {
+  const snapshot = Promise.withResolvers<unknown>();
+  const { completed, progress } = await showImportStep('reply', () => snapshot.promise);
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.import.pick' }));
+  expect(getFirstRunGuideState().parked).toBe(true);
+
+  const old = completed(['claude:task-1']);
+  const latest = { ...completed(['claude:task-2']), requestId: 'latest', startedAt: old.startedAt + 1,
+    finishedAt: old.startedAt + 2, items: old.items.map(item => ({ ...item, key: 'claude:task-2', sessionId: 'sess-latest' })) };
+  const running = (job: typeof old) => ({ ...job, status: 'running', finishedAt: null,
+    items: job.items.map(item => ({ ...item, status: 'running', sessionId: null })) });
+  act(() => progress?.(running(old)));
+  if (status === 'done') act(() => progress?.(old));
+  act(() => progress?.(running(latest)));
+  act(() => progress?.(latest));
+  snapshot.resolve(latest);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' })); });
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' }));
+  fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.finish.openImported' }));
+  expect(screen.getByTestId('location-probe').textContent).toBe('/cc-agent/sess-latest');
+});
+
 it('restores the latest ready task when an older import reports progress while resuming from settings', async () => {
   const snapshot = Promise.withResolvers<unknown>();
   const { completed, progress } = await showImportStep('reply', () => snapshot.promise);
