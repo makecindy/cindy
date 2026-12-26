@@ -305,7 +305,7 @@ function findGfmTableLineRanges(segment: string): Array<[number, number]> {
   return ranges;
 }
 
-function createStandaloneDisplayChecker(
+export function createDisplayMathChecker(
   text: string,
 ): (open: number, closeEnd: number) => boolean {
   let cachedLineEnd = -1;
@@ -313,7 +313,9 @@ function createStandaloneDisplayChecker(
   let cachedLastContentEnd = -1;
 
   return (open: number, closeEnd: number): boolean => {
-    if (open > cachedLineEnd) {
+    const inner = text.slice(open + 2, closeEnd - 2);
+    if (inner.includes('\n')) return true;
+    if (open < cachedFirstContent || open > cachedLineEnd) {
       const lineStart = text.lastIndexOf('\n', open - 1) + 1;
       const lineEndIdx = text.indexOf('\n', open);
       cachedLineEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
@@ -344,7 +346,7 @@ function createStandaloneDisplayChecker(
       cachedLastContentEnd = j;
     }
 
-    return open === cachedFirstContent && closeEnd === cachedLastContentEnd;
+    return (open === cachedFirstContent && closeEnd === cachedLastContentEnd) || looksLikeMidlineDisplayMath(inner);
   };
 }
 
@@ -366,7 +368,7 @@ function transformOutsideInlineCode(segment: string, preserveLineCount: boolean)
 
   const inFullProtected = createRangeLookup(fullProtectedRanges);
   const inDisplayProtected = createRangeLookup(displayProtectedRanges);
-  const isStandaloneDisplay = createStandaloneDisplayChecker(segment);
+  const isDisplayMath = createDisplayMathChecker(segment);
 
   let out = '';
   let consumed = 0;
@@ -446,12 +448,7 @@ function transformOutsideInlineCode(segment: string, preserveLineCount: boolean)
       scan = close + 2;
       continue;
     }
-    if (
-      isDisplay &&
-      !inner.includes('\n') &&
-      !isStandaloneDisplay(open, close + 2) &&
-      !looksLikeMidlineDisplayMath(inner)
-    ) {
+    if (isDisplay && !isDisplayMath(open, close + 2)) {
       scan = close + 2;
       continue;
     }

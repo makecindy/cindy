@@ -2,6 +2,7 @@ import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
 import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
 import { botGroupOwnWords } from './botGroupSelectionQuote.js';
+import { createDisplayMathChecker } from './mathMarkdown';
 import { isMarkdownWrapOpenBoundary } from './urlTextBoundary';
 
 export const BOT_GROUP_TASK_NAMESPACE = 'cindy.task';
@@ -154,21 +155,35 @@ function replyDelimiterEnds(input: string): Map<number, number> {
   if (input.includes('\\(') || input.includes('\\[')) {
     const targets = input.includes('](') ? new Map(ends) : undefined;
     if (targets) indexReplyLinks(input, delimiters, targets, 'targets');
-    let mathStart = -1;
+    const beforeLabels: Map<string, number>[] = [];
+    let mathStarts = new Map<string, number>();
+    const isDisplayMath = createDisplayMathChecker(input);
     for (let match; (match = delimiters.exec(input)); ) {
       const { 0: token, index } = match;
       if (token.startsWith('`')) {
-        mathStart = -1;
+        beforeLabels.length = 0;
+        mathStarts.clear();
         const close = ends.get(index);
         if (close !== undefined) delimiters.lastIndex = close + token.length;
+      } else if (token === '[' && targets?.has(index)) {
+        beforeLabels.push(mathStarts);
+        mathStarts = new Map();
       } else if (token === ']' && input[index + 1] === '(') {
+        if (targets?.has(index)) mathStarts = beforeLabels.pop() ?? new Map();
         const close = targets?.get(index + 1);
         if (close !== undefined) delimiters.lastIndex = close + 1;
       } else if (token === '\\(' || token === '\\[') {
-        mathStart = index;
-      } else if (mathStart >= 0 && token === (input[mathStart + 1] === '(' ? '\\)' : '\\]')) {
-        ends.set(mathStart, index + 1);
-        mathStart = -1;
+        const closer = token === '\\(' ? '\\)' : '\\]';
+        if (!mathStarts.has(closer)) mathStarts.set(closer, index);
+      } else if (token === '\\)' || token === '\\]') {
+        const start = mathStarts.get(token);
+        if (start === undefined) continue;
+        mathStarts.delete(token);
+        if (index === start + 2 || (token === '\\]' && !isDisplayMath(start, index + 2))) continue;
+        ends.set(start, index + 1);
+        for (const [closer, other] of mathStarts) {
+          if (other > start) mathStarts.delete(closer);
+        }
       }
     }
   }

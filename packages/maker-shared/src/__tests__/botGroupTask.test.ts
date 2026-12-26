@@ -189,6 +189,9 @@ describe('live group task card (revision 2)', () => {
     String.raw`\[ \begin{pmatrix}1\\2\end{pmatrix} \]`,
     String.raw`\(f[x](t)=\begin{matrix}1\\2\end{matrix}\)`,
     String.raw`\[g[i](x_{j})=\begin{pmatrix}a\\b\end{pmatrix}\]`,
+    String.raw`\[f\(x\)=\begin{matrix}1\\2\end{matrix}\]`,
+    String.raw`\[f\(x\)+g\(y\)=a\\b\]`,
+    String.raw`\(g\[i\]=\begin{matrix}1\\2\end{matrix}\)`,
     String.raw`\(\begin{matrix}1\\2\end{matrix}\text{<https://x.test>}\)`,
     String.raw`\[\text{<${['a', 'x.test'].join('@')}>}\begin{matrix}1\\2\end{matrix}\]`,
     String.raw`$\begin{pmatrix}1\\2\end{pmatrix}\text{https://x.test}$`,
@@ -198,6 +201,22 @@ describe('live group task card (revision 2)', () => {
     String.raw`$$\url{https://x.test/$q} + \begin{matrix}1\\2\end{matrix}$$`,
   ])('preserves TeX row separators in %s alongside Markdown', (formula) => {
     expect(botGroupLiveTaskReplyLine('**Vector** ' + formula + ' [next](doc)')).toBe('Vector ' + formula + ' next');
+  });
+
+  it.each([
+    [String.raw`Status: \[**done**\].`, String.raw`Status: \[done\].`],
+    [String.raw`见 \[**状态=完成**\] [详情](doc)`, String.raw`见 \[状态=完成\] 详情`],
+    [String.raw`See \[[**guide**](ref)\] now`, String.raw`See \[guide\] now`],
+    [String.raw`\[**done**\]`, String.raw`\[**done**\]`],
+    [String.raw`Value \[x=y**z**\] **ok**`, String.raw`Value \[x=y**z**\] ok`],
+    [String.raw`值 \[\text{**说明**}\] **OK**`, String.raw`值 \[\text{**说明**}\] OK`],
+    [String.raw`\[open \(f[x](t)=a\\b\) **end**`, String.raw`\[open \(f[x](t)=a\\b\) end`],
+    [String.raw`See [\[](r) **done** \[x=y\]`, String.raw`See \[ done \[x=y\]`],
+    [String.raw`[\[x=](a) \(q\) **tail** \]`, String.raw`\[x= \(q\) tail \]`],
+    [String.raw`\[x= \(q\) [**tail** \]](a)`, String.raw`\[x= \(q\) tail \]`],
+    [String.raw`\[x=\(a\] **ok** \(y__z\)`, String.raw`\[x=\(a\] ok \(y__z\)`],
+  ])('distinguishes display math from escaped brackets in prose (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 
   it.each(['$', '$$'])('keeps %s in URLs separate from math and links', (mark) => {
