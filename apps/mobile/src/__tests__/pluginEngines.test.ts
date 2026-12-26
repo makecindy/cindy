@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { ANTIGRAVITY_MARK_DATA_URL, GOOGLE_GEMINI_MARK_DATA_URL, pluginEngineHarnessIconDataUrl, pluginEngineHarnessName } from '@cindy/maker-shared/branding';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { setMobileAuthOwner, getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { activateColdStartScope, installColdStartStorage, putColdStartValue } from '@/session/mobileColdStartCache';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   applyPluginEnginePick,
@@ -1861,6 +1862,48 @@ it('asks every known catalogue for a re-read after the app returns to the foregr
   } finally {
     setMobileAppForegroundForPluginEngines(true);
     setMobileAuthOwner(null);
+  }
+});
+
+it('renews exhausted local retries for disk-only catalogues after the app resumes', async () => {
+  vi.useFakeTimers();
+  const port = {
+    getItem: async () => null,
+    setItem: async () => {},
+    removeItem: async () => {},
+    getAllKeys: async () => [],
+  };
+  installColdStartStorage(port);
+  setMobileAuthOwner('acct-resume-disk');
+  await activateColdStartScope(getMobileAuthOwner().accountKey, 'official');
+  try {
+    const deviceId = 'resume-disk-device';
+    putColdStartValue('pluginEngines', deviceId, {
+      supported: true,
+      engines: [{ ...desktopView, remoteUse: { supported: true, enabled: true } }],
+    });
+    const failing = vi.fn(async () => { throw new Error('[DEVICE_LINK_OFFLINE] offline'); });
+    const reader = { listPluginEngines: failing, refreshPluginEngines: async () => {} };
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    expect(failing).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(failing).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(failing).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(failing).toHaveBeenCalledTimes(4);
+    expect(hasSettledPluginEngineCatalogue(deviceId)).toBe(false);
+    setMobileAppForegroundForPluginEngines(false);
+    setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+    await loadPluginEngines(deviceId, reader, { isActive: () => true });
+    expect(failing).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(failing).toHaveBeenCalledTimes(6);
+  } finally {
+    await activateColdStartScope('', '');
+    setMobileAppForegroundForPluginEngines(true);
+    setMobileAuthOwner(null);
+    vi.useRealTimers();
   }
 });
 

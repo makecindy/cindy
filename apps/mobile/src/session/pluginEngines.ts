@@ -2070,7 +2070,7 @@ export function setMobileAppForegroundForPluginEngines(
 }
 
 function invalidateKnownPluginEngineCataloguesForResume(): void {
-  for (const deviceId of new Set([...cache.keys(), ...inFlight.keys()])) {
+  for (const deviceId of new Set([...cache.keys(), ...inFlight.keys(), ...staleReadRetryAttempts.keys()])) {
     pendingResumeNotifyDeviceIds.add(deviceId);
     invalidatePluginEnginesCache(deviceId, { deferNotify: true });
   }
