@@ -94,6 +94,7 @@ export interface UseFileChipContextMenu {
     event: React.MouseEvent<HTMLElement>,
     openDefault: () => void | Promise<void>,
   ) => void;
+  reveal: () => void;
   menu: ReactElement;
 }
 
@@ -402,5 +403,5 @@ export function useFileChipContextMenu({
     </>
   );
 
-  return { onContextMenu, onActivate, openAt, menu };
+  return { onContextMenu, onActivate, openAt, reveal: run(handleReveal), menu };
 }
