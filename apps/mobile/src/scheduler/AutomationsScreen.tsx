@@ -532,9 +532,11 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const handleSelectedDeleteRun = useCallback(
     (runId: string) => {
       if (!activeModalItem) return;
-      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId);
+      void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId).catch((err) => {
+        Alert.alert(t('automations.title'), humanizeRemoteError(err));
+      });
     },
-    [activeModalItem, deleteRun],
+    [activeModalItem, deleteRun, t],
   );
   const handleSelectedLoadMoreRuns = useCallback(() => {
     if (!activeModalItem) return;

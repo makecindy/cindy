@@ -1235,10 +1235,14 @@ export function useAutomationsData(focused: boolean) {
 
   const deleteRun = useCallback(
     async (deviceId: string, scheduleId: string, runId: string): Promise<void> => {
-      await openLink(deviceId);
-      if (!isCurrent()) return;
-      const maker = makeTransport(deviceId);
-      await maker.schedule.deleteRun(runId);
+      try {
+        await openLink(deviceId);
+        if (!isCurrent()) return;
+        await makeTransport(deviceId).schedule.deleteRun(runId);
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (!/schedule run not found/i.test(formatRemoteError(error))) throw error;
+      }
       if (isCurrent()) {
         await loadRuns(deviceId, scheduleId, { silent: true });
       }
