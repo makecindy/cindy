@@ -34,8 +34,8 @@ export function privateMessageParts(raw: string, role: string) {
   return { text: text.trim() || null, attachments: names, imageUrls: [...new Set(urls)] };
 }
 
-export async function prependPrivateChatContext(message: HandoffWireMessage, context: PrivateChatContext,
-  targetSessionId: string, prepare: PrepareMessage): Promise<HandoffWireMessage> {
+async function attachPrivateChatContext(message: HandoffWireMessage, context: PrivateChatContext,
+  targetSessionId: string, prepare: PrepareMessage, position: 'prepend' | 'append'): Promise<HandoffWireMessage> {
   const current = typeof message === 'string' ? message : message.content;
   const blocks: Array<{ type: string; [key: string]: unknown }> = typeof current === 'string' ? [{ type: 'text', text: current }] : current;
   const images = blocks.filter(block => block.type === 'image');
@@ -70,5 +70,19 @@ export async function prependPrivateChatContext(message: HandoffWireMessage, con
   if (getCurrentDbClientSnapshot() !== context.owner) throw new Error('OWNER_CHANGED');
   const note = context.text + (missing ? '\n部分背景图片未随本轮送达。' : '');
   const withImages: HandoffWireMessage = extra.length ? { type: 'user', content: [...blocks, ...extra] } : message;
-  return prependNoteToWireUserMessage(withImages, note);
+  if (position === 'prepend') return prependNoteToWireUserMessage(withImages, note);
+  const suffix = note.toWellFormed();
+  if (typeof withImages === 'string') return `${withImages}\n\n${suffix}`;
+  if (typeof withImages.content === 'string') return { ...withImages, content: `${withImages.content}\n\n${suffix}` };
+  return { ...withImages, content: [...withImages.content, { type: 'text', text: suffix }] };
+}
+
+export function prependPrivateChatContext(message: HandoffWireMessage, context: PrivateChatContext,
+  targetSessionId: string, prepare: PrepareMessage): Promise<HandoffWireMessage> {
+  return attachPrivateChatContext(message, context, targetSessionId, prepare, 'prepend');
+}
+
+export function appendPrivateChatContext(message: HandoffWireMessage, context: PrivateChatContext,
+  targetSessionId: string, prepare: PrepareMessage): Promise<HandoffWireMessage> {
+  return attachPrivateChatContext(message, context, targetSessionId, prepare, 'append');
 }
