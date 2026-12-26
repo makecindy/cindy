@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createSendToSessionCreateBreaker } from '../xdt-helper/sendToSessionCreateBreaker.js';
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import {
   DISPATCHED_TASKS_MAX_BYTES,
@@ -33,6 +34,7 @@ function setup(
 ) {
   const reg = new XdtHelperToolRegistry();
   registerListDispatchedTasksTool(reg, {
+    breaker: createSendToSessionCreateBreaker(),
     history: history as XdtHelperHistoryDeps,
     getSessionContext: () => ctx ?? undefined,
   });
@@ -40,6 +42,16 @@ function setup(
 }
 
 describe('list_dispatched_tasks', () => {
+  it('only includes the calling session and host quota on request', async () => {
+    const reg = setup({ listDispatchedTasks: async () => ({ ok: true, rows: [], total: 0 }) });
+    expect(parse(await reg.call('list_dispatched_tasks', {})).json).not.toHaveProperty('creation_quota');
+    const { json } = parse(await reg.call('list_dispatched_tasks', { include_quota: true }));
+    expect(json.creation_quota).toMatchObject({
+      caller: [{ remaining: 12 }, { remaining: 30 }, { remaining: 80 }],
+      host: [{ remaining: 24 }, { remaining: 60 }, { remaining: 160 }],
+    });
+  });
+
   it('lists the caller’s tasks with clipped, attributed last lines inside the size cap', async () => {
     const rows = Array.from({ length: 31 }, (_, i) => row(i, i === 2 ? { shared: true } : {}));
     const listDispatchedTasks = vi.fn(async () => ({ ok: true as const, rows, total: 40 }));

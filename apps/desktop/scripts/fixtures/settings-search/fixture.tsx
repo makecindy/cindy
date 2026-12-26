@@ -86,6 +86,10 @@ void mountPage({
     onAuthStateChange: subscription('authState'),
     skillhub: { scan: read({ success: true, skills: [], sources: [] }), onLocalStateChanged: subscription('skills') },
     appShortcuts: { getState: () => ({ platform: ctx.platform, overrides: ctx.data.awayOverride ? { 'away-guard': { code: 'KeyK', ctrl: true, shift: true, meta: false, alt: false } } : {}, globalFailures: [] }), onChanged: subscription('shortcuts') },
+    dialog: { autoCreation: read({
+      ...state({ daily: 80, hostDaily: 160 }), sessions: [], caller: null,
+      host: [24, 60, 160].map(limit => ({ limit, remaining: limit, inFlight: 0, nextAt: null })),
+    }) },
     localDb: {
       orcaWorkflows: { getCollaborationSettings: read({ workerSoftLimit: 4, workerHardLimit: 16, isCustomized: false }) },
       sessions: { list: read([]) },

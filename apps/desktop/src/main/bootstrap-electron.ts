@@ -9467,6 +9467,12 @@ const registerIpcHandlers = () => {
     },
   );
 
+  ipcMain.handle('dialog:auto-creation', async (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const { autoCreationDialog } = await import('./maker-host/autoCreation.desktop.js');
+    return autoCreationDialog(event.sender, requireObject(input));
+  });
+
   ipcMain.handle('dialog:preview-project-import', async (event, input) => {
     assertTrustedAppRendererEvent(event);
     const owner = projectWindowOwnerStamp();
