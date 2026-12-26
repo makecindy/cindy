@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../../../shared/ipc-errors';
@@ -137,6 +138,57 @@ it('does not expose a handled picker error when recovery appears during creation
   fireEvent.click(screen.getByRole('button', { name: 'Clear recovery' }));
   expect(screen.queryByText(/Raw picker error/)).toBeNull();
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Original goal');
+});
+
+it('locks the submitted objective until creation settles and allows a corrected retry', async () => {
+  const user = userEvent.setup();
+  let fail!: (error: Error) => void;
+  const pending = new Promise<void>((_resolve, reject) => { fail = reject; });
+  const create = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce(undefined);
+  const close = vi.fn();
+  render(<NewGoalDialog open onOpenChange={close} initialObjective="Original goal" onCreate={create} />);
+  const objective = screen.getByRole<HTMLTextAreaElement>('textbox');
+  const start = screen.getByRole('button', { name: 'goal.newGoalDialog.start' });
+
+  await user.click(start);
+  expect(create).toHaveBeenCalledOnce();
+  expect(create.mock.calls[0][0]).toBe('Original goal');
+  await user.type(objective, ' not submitted');
+  expect(objective.value).toBe('Original goal');
+  expect(objective.disabled).toBe(true);
+
+  await act(async () => fail(new Error('Please retry')));
+  expect(screen.getByText('Please retry')).toBeTruthy();
+  expect(close).not.toHaveBeenCalled();
+  expect(objective.disabled).toBe(false);
+  await user.clear(objective);
+  await user.type(objective, 'Updated goal');
+  await user.click(start);
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(create.mock.calls[1][0]).toBe('Updated goal');
+  expect(close).toHaveBeenCalledWith(false);
+});
+
+it('exposes the submitted limits without allowing changes while creation is pending', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const create = vi.fn().mockReturnValue(pending);
+  const close = vi.fn();
+  render(<NewGoalDialog open onOpenChange={close} initialObjective="Review goal" onCreate={create} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'goal.newGoalDialog.start' }));
+  fireEvent.click(screen.getByRole('button', { name: 'goal.editGoal.advanced' }));
+  const maxTurns = screen.getByRole<HTMLButtonElement>('combobox', { name: 'goal.editGoal.maxTurns' });
+  const budget = screen.getByRole<HTMLButtonElement>('combobox', { name: 'goal.editGoal.budgetTokens' });
+  const noProgress = screen.getByRole<HTMLButtonElement>('combobox', { name: 'goal.editGoal.noProgressLimit' });
+  expect([maxTurns.disabled, budget.disabled, noProgress.disabled]).toEqual([true, true, true]);
+  expect(noProgress.textContent).toContain('3');
+  expect(create).toHaveBeenCalledWith('Review goal', {
+    maxTurns: null, budgetTokens: null, noProgressLimit: 3,
+  });
+  await act(async () => finish());
+  expect(close).toHaveBeenCalledWith(false);
+  expect([maxTurns.disabled, budget.disabled, noProgress.disabled]).toEqual([false, false, false]);
 });
 
 it('shows worktree waiting inside the open goal dialog and clears it when creation settles', async () => {
