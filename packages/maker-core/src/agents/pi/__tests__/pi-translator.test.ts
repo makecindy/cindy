@@ -750,20 +750,24 @@ describe('pi translator', () => {
 
   it.each([
     ['HTTP 400: Invalid temperature: 503 is outside the allowed range', 400],
+    ['429: {"error":{"status":404,"message":"Request rejected"}}', 429],
     ['400: ' + JSON.stringify({ detail: JSON.stringify({ type: 'invalid_request_error', status: 503, message: 'Upstream request failed' }) }), undefined],
-  ] as const)('preserves the pending status decision when Pi exhausts retries without finalError: %s', (errorMessage, status) => {
-    const ctx = createPiTranslateContext(noopLogger);
-    const { queue, events } = makeQueue();
-    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
-    translatePiEvent(ev({ type: 'message_end', message: {
-      role: 'assistant', content: [], stopReason: 'error', errorMessage,
-    } }), queue, ctx);
-    translatePiEvent(ev({ type: 'auto_retry_end', success: false }), queue, ctx);
-    const data = events.find(event => event.type === 'error')?.data;
-    expect(data).toMatchObject({ isTerminal: true, sdkError: errorMessage });
-    expect((data as { errorStatus?: number }).errorStatus).toBe(status);
-    expect(data).not.toHaveProperty('suppressReported400');
-    disposePiTranslateContext(ctx);
+    ['400: ' + JSON.stringify({ error: { error: { type: 'invalid_request_error', status: 529, message: 'Upstream request failed' } } }), 529],
+  ] as const)('preserves reported status precedence and suppressed 400 decisions when Pi exhausts retries: %s', (errorMessage, status) => {
+    for (const withFinalError of [false, true]) {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'message_end', message: {
+        role: 'assistant', content: [], stopReason: 'error', errorMessage,
+      } }), queue, ctx);
+      translatePiEvent(ev({ type: 'auto_retry_end', success: false, ...(withFinalError ? { finalError: errorMessage } : {}) }), queue, ctx);
+      const data = events.find(event => event.type === 'error')?.data;
+      expect(data).toMatchObject({ isTerminal: true, sdkError: errorMessage });
+      expect((data as { errorStatus?: number }).errorStatus).toBe(status);
+      expect(data).not.toHaveProperty('suppressReported400');
+      disposePiTranslateContext(ctx);
+    }
   });
 
   const missingModel = { error: { code: 'model_not_found', message: 'Unknown model' } };

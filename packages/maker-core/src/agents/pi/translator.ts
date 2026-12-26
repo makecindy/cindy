@@ -1104,7 +1104,7 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
 }
 
 function piTerminalAssistantError({ suppressReported400, ...error }: PiPendingAssistantError, reportedStatus?: number) {
-  if (error.errorStatus === undefined && reportedStatus !== undefined && !(reportedStatus === 400 && suppressReported400)) {
+  if (reportedStatus !== undefined && !(reportedStatus === 400 && suppressReported400)) {
     error.errorStatus = reportedStatus;
   }
   return error;
