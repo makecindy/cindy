@@ -7,9 +7,11 @@ export class PhoneDiagnosticRequests {
   private readonly pending = new Map<string, { deviceId: string; request: PhoneDiagnosticSnapshot }>();
   private readonly finished = new Map<string, string>();
 
-  request(sessionId: string, deviceId: string, purpose: string, computerName: string): PhoneDiagnosticSnapshot {
+  request(sessionId: string, deviceId: string, purpose: string, computerName: string,
+    uploadReceived: (clientId: string) => boolean): PhoneDiagnosticSnapshot {
     const previous = this.pending.get(sessionId);
-    const current = previous?.deviceId === deviceId ? previous.request : undefined;
+    const current = previous?.deviceId === deviceId && !uploadReceived(`phone-diagnostics:${previous.request.requestId}`)
+      ? previous.request : undefined;
     const request: PhoneDiagnosticSnapshot = {
       kind: 'phone_diagnostics', requestId: current?.requestId ?? randomUUID(),
       revision: (current?.revision ?? 0) + 1, purpose, computerName,
