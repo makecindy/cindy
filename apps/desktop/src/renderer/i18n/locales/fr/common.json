@@ -13913,6 +13913,14 @@
         "unified": "Unifié",
         "split": "Côte à côte"
       },
+      "addComment": "Ajouter un commentaire",
+      "removeComment": "Supprimer le commentaire",
+      "oldSide": "Avant",
+      "newSide": "Après",
+      "requestChanges": "Merci de modifier le code selon les commentaires suivants.",
+      "commentFailed": "Échec de l’envoi. Vérifiez la tâche et réessayez.",
+      "clearComments": "Effacer après envoi",
+      "sendComments": "Envoyer les commentaires",
       "noNewlineAtEof": "\\ Pas de retour à la ligne à la fin du fichier",
       "commitMenu": {
         "loading": "Chargement des commits…",
@@ -19126,6 +19134,7 @@
         "overflowDescriptionRemote": "Cette tâche distante utilise déjà {{used}} / {{total}} du contexte du modèle plus petit (environ {{pct}} %) : Cindy ne peut donc pas changer de modèle en toute sécurité. Conservez le modèle actuel ou démarrez une nouvelle tâche avant de choisir ce modèle."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Conserver le modèle actuel",
         "engineNotReady": "Le moteur a été changé, mais le nouveau moteur n'a pas pu démarrer ; une nouvelle tentative aura lieu à l'envoi d'un message",
         "waitingForCompaction": "En attente de la fin de la compression du contexte pour changer de modèle…",
         "failed": "Échec du changement de moteur ; non appliqué",

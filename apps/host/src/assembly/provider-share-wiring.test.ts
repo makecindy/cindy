@@ -41,6 +41,10 @@ import { createHostShareWriter, shareDeliveryScope } from './provider-share-writ
 import { createHostShareAttribution, createHostPartyUsageGrant } from './provider-share-attribution.ts';
 import { linkedSharesFile } from './provider-share-linked-host.ts';
 import { assembleShareService } from './provider-share-wiring.ts';
+import {
+  DEFAULT_SHARE_RECOVERY_RETRY_DELAYS_MS,
+  type ShareRecoveryRetryTimers,
+} from '../agent/wave4/providerShareRecoveryRetryCore.ts';
 import { createShareWriteAuthority } from '../agent/wave4/providerShareWriteAuthorityCore.ts';
 import { providerShareOwnedReadSequence } from '../agent/provider-share-owned.ts';
 import { createHostProviderShareCommand, wireHostShares, type HostProviderShareCommandDeps } from './provider-share-command.ts';
@@ -65,6 +69,7 @@ interface FixtureExtra {
   guests?: boolean;
   reshareOnly?: boolean;
   extraMember?: boolean;
+  recovery?: { timers?: ShareRecoveryRetryTimers; delaysMs?: readonly number[]; maxSignalRetries?: number };
   decide?: Parameters<typeof createHostProviderShareOwnerGate>[0]['decide'];
   abortRuns?: Parameters<typeof createHostProviderShareOwnerGate>[0]['abortRuns'];
 }
@@ -74,7 +79,7 @@ async function fixture(t: TestContext, actions = false, management = false, with
   const owner = 'wiring-' + ++counter;
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', owner, true);
-  const state = { online: true, held: false, hold: 0, fail: false, aliases: true, reads: 0, checked: 0, paused: false, abortFailures: 0 };
+  const state = { online: true, held: false, hold: 0, fail: false, aliases: true, reads: 0, checked: 0, paused: false, abortFailures: 0, purgeFailures: 0 };
   const removedMembers = new Set<string>();
   let gate: HostProviderShareOwnerGate | undefined;
   const post = {
@@ -191,6 +196,7 @@ async function fixture(t: TestContext, actions = false, management = false, with
   const build = () => wireHostShares(deps, {
     admission: () => admission,
     deliveryScope: shareDeliveryScope,
+    ...(extra.recovery ? { recovery: extra.recovery } : {}),
     guests: extra.guests ? (_attribution: ReturnType<typeof createHostShareAttribution>, binding) => {
       let host!: ReturnType<typeof createRemoteAgentHost>;
       const runHost = {
@@ -202,7 +208,13 @@ async function fixture(t: TestContext, actions = false, management = false, with
           }
           await host.abortControllers(match);
         },
-        purgeControllers: (match: (controller: string) => boolean, strict?: boolean, guard?: () => void) => host.purgeControllers(match, strict, guard),
+        async purgeControllers(match: (controller: string) => boolean, strict?: boolean, guard?: () => void) {
+          if (state.purgeFailures > 0) {
+            state.purgeFailures--;
+            throw new Error('purge failed');
+          }
+          await host.purgeControllers(match, strict, guard);
+        },
       };
       const captureOwner = () => {
         const at = binding.scope()?.key;
@@ -1366,4 +1378,228 @@ test('wireHostShares supports reshare-only management without ownerWrite while r
   await prepared.commit(() => {});
   assert.deepEqual(decided, ['req-1:approve']);
   controller.abort();
+});
+
+function createFakeRecoveryTimers() {
+  let nextId = 1;
+  const scheduled: Array<{ id: number; fn: () => void; ms: number }> = [];
+  const cleared: number[] = [];
+  const timers: ShareRecoveryRetryTimers = {
+    set(fn, ms) {
+      const id = nextId++;
+      scheduled.push({ id, fn, ms });
+      return id;
+    },
+    clear(handle) {
+      const id = handle as number;
+      cleared.push(id);
+      const index = scheduled.findIndex(item => item.id === id);
+      if (index >= 0) scheduled.splice(index, 1);
+    },
+  };
+  return { timers, scheduled, cleared };
+}
+
+test('transient list read failure recovers readiness and guest admission on same-generation poll settlement', async t => {
+  const clock = createFakeRecoveryTimers();
+  const f = await fixture(t, false, false, false, { guests: true, extraMember: true, recovery: { timers: clock.timers } });
+  const guestB = providerShareGuestPeer(row.shareId, 'member-b', 'guest-b');
+  f.state.fail = true;
+  assert.equal(await f.service.start(), false);
+  const live = f.service.current()!;
+  const startKey = live.command.lifecycle.runtimeKey();
+  assert.ok(startKey);
+  assert.equal(live.reconciled(), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestB), false);
+  assert.equal(clock.scheduled.length, 1);
+
+  f.state.fail = false;
+  await live.command.lifecycle.refresh('poll');
+  if (!live.command.lifecycle.rawOwned()?.complete()) await live.command.lifecycle.refresh('poll');
+  await waitUntil(() => live.reconciled() && f.service.guests?.admission.state().phase === 'ready', 1_000);
+  await live.settled();
+  assert.equal(live.command.lifecycle.runtimeKey(), startKey);
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestB));
+  assert.equal(clock.scheduled.length, 0);
+
+  f.state.fail = true;
+  f.relay(false);
+  f.relay(true);
+  await live.settled();
+  assert.equal(live.command.lifecycle.runtimeKey(), startKey);
+  assert.equal(live.reconciled(), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestB), false);
+  assert.equal(clock.scheduled.length, 1);
+
+  f.state.fail = false;
+  await live.command.lifecycle.refresh('poll');
+  if (!live.command.lifecycle.rawOwned()?.complete()) await live.command.lifecycle.refresh('poll');
+  await waitUntil(() => live.reconciled() && f.service.guests?.admission.state().phase === 'ready', 1_000);
+  await live.settled();
+  assert.equal(live.command.lifecycle.runtimeKey(), startKey);
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestB));
+  assert.equal(clock.scheduled.length, 0);
+});
+
+test('failed guest admission recovery from pending member cleanup reopens on same-generation cleanup settlement and timed retry', async t => {
+  const clock = createFakeRecoveryTimers();
+  const f = await fixture(t, false, false, false, { guests: true, extraMember: true, recovery: { timers: clock.timers } });
+  const guestA = providerShareGuestPeer(row.shareId, 'member-a', 'guest-a');
+  const guestB = providerShareGuestPeer(row.shareId, 'member-b', 'guest-b');
+  assert.equal(await f.service.start(), true);
+  const live = f.service.current()!;
+
+  f.removedMembers.add('member-a');
+  f.state.purgeFailures = 5;
+  f.memberChanged({ shareId: row.shareId, memberId: 'member-a' });
+  await waitUntil(() => live.command.lifecycle.runtimeKey() !== null);
+  await live.settled();
+  assert.equal(live.reconciled(), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestA), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestB), false);
+  const keyAfterFailure = live.command.lifecycle.runtimeKey();
+  assert.ok(keyAfterFailure);
+
+  f.state.purgeFailures = 0;
+  await live.command.lifecycle.refresh('poll');
+  await waitUntil(() => live.reconciled() && f.service.guests?.admission.state().phase === 'ready', 1_000);
+  await live.settled();
+  assert.equal(live.command.lifecycle.runtimeKey(), keyAfterFailure);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestA), false);
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestB));
+  assert.equal(clock.scheduled.length, 0);
+
+  const clock2 = createFakeRecoveryTimers();
+  const f2 = await fixture(t, false, false, false, { guests: true, extraMember: true, recovery: { timers: clock2.timers } });
+  assert.equal(await f2.service.start(), true);
+  const live2 = f2.service.current()!;
+  let blockAdmission = true;
+  const origRecover = f2.service.guests!.admission.recover.bind(f2.service.guests!.admission);
+  t.mock.method(f2.service.guests!.admission, 'recover', async () => {
+    if (blockAdmission) throw new Error('Share member cleanup is still pending');
+    return origRecover();
+  });
+  assert.equal(await live2.refresh(), false);
+  assert.equal(live2.reconciled(), false);
+  assert.equal('access' in live2.command.lifecycle.guestAccess(guestB), false);
+  assert.equal(clock2.scheduled.length, 1);
+
+  blockAdmission = false;
+  clock2.scheduled.shift()!.fn();
+  await waitUntil(() => live2.reconciled() && f2.service.guests?.admission.state().phase === 'ready', 1_000);
+  await live2.settled();
+  assert.ok('access' in live2.command.lifecycle.guestAccess(guestB));
+  assert.equal(clock2.scheduled.length, 0);
+});
+
+test('same-generation recovery retry backs off, caps attempts, and stops scheduling after recovery', async t => {
+  const clock = createFakeRecoveryTimers();
+  const f = await fixture(t, false, false, false, { recovery: { timers: clock.timers } });
+  f.state.aliases = false;
+  assert.equal(await f.service.start(), false);
+  const live = f.service.current()!;
+  assert.equal(live.reconciled(), false);
+
+  const seenDelays: number[] = [];
+  while (clock.scheduled.length > 0) {
+    assert.equal(clock.scheduled.length, 1);
+    const next = clock.scheduled.shift()!;
+    seenDelays.push(next.ms);
+    next.fn();
+    await waitUntil(() => !f.reads.length);
+    await live.settled();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(seenDelays, [...DEFAULT_SHARE_RECOVERY_RETRY_DELAYS_MS]);
+  assert.equal(clock.scheduled.length, 0);
+  assert.equal(live.reconciled(), false);
+
+  assert.equal(await live.refresh(), false);
+  assert.equal(clock.scheduled.length, 1);
+  assert.equal(clock.scheduled[0]!.ms, DEFAULT_SHARE_RECOVERY_RETRY_DELAYS_MS[0]);
+  clock.scheduled.shift()!.fn();
+  await live.settled();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(clock.scheduled.length, 1);
+  assert.equal(clock.scheduled[0]!.ms, DEFAULT_SHARE_RECOVERY_RETRY_DELAYS_MS[1]);
+
+  f.state.aliases = true;
+  clock.scheduled.shift()!.fn();
+  await waitUntil(() => live.reconciled(), 1_000);
+  await live.settled();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(live.reconciled(), true);
+  assert.equal(clock.scheduled.length, 0);
+});
+
+test('recovery retry cancels immediately on offline, hold, authority loss, stop, and account switch, and ignores late results', async t => {
+  const clock = createFakeRecoveryTimers();
+  const f = await fixture(t, false, false, false, { guests: true, extraMember: true, recovery: { timers: clock.timers } });
+  const guestB = providerShareGuestPeer(row.shareId, 'member-b', 'guest-b');
+  f.state.aliases = false;
+  assert.equal(await f.service.start(), false);
+  const live = f.service.current()!;
+  assert.equal(clock.scheduled.length, 1);
+
+  f.relay(false);
+  assert.equal(clock.scheduled.length, 0);
+  f.relay(true);
+  await live.settled();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(clock.scheduled.length, 1);
+
+  const usageFile = path.join(f.profile, 'remote-agent', 'provider-share-usage.json');
+  const bytesBeforeHold = fs.existsSync(usageFile) ? fs.readFileSync(usageFile) : null;
+  f.hold(true);
+  assert.equal(clock.scheduled.length, 0);
+  const readsWhileHeld = f.state.reads;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.reads, readsWhileHeld);
+  if (bytesBeforeHold) assert.deepEqual(fs.readFileSync(usageFile), bytesBeforeHold);
+  else assert.equal(fs.existsSync(usageFile), false);
+
+  f.hold(false);
+  await live.settled();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(clock.scheduled.length, 1);
+
+  f.state.aliases = true;
+  const inflight = pauseRead(f);
+  clock.scheduled.shift()!.fn();
+  await inflight.started;
+  f.replace();
+  inflight.release();
+  await live.settled();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(live.reconciled(), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestB), false);
+  assert.equal(clock.scheduled.length, 0);
+
+  for (const mode of ['stop', 'switch'] as const) {
+    const clock2 = createFakeRecoveryTimers();
+    const f2 = await fixture(t, false, false, false, { guests: true, extraMember: true, recovery: { timers: clock2.timers } });
+    f2.state.aliases = false;
+    assert.equal(await f2.service.start(), false);
+    const live2 = f2.service.current()!;
+    assert.equal(clock2.scheduled.length, 1);
+
+    f2.state.aliases = true;
+    const late = pauseRead(f2);
+    clock2.scheduled.shift()!.fn();
+    await late.started;
+    if (mode === 'stop') {
+      const stopping = f2.service.stop();
+      late.release();
+      await stopping;
+    } else {
+      commitVolatileAppSession('cloud', 'other-owner-' + mode, true);
+      f2.notify();
+      late.release();
+      await live2.settled();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(live2.reconciled(), false);
+    assert.equal('access' in live2.command.lifecycle.guestAccess(guestB), false);
+    assert.equal(clock2.scheduled.length, 0);
+  }
 });
