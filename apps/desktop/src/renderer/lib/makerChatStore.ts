@@ -12792,7 +12792,6 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   })().finally(() => {
     if (remoteOptimisticPumps.get(sessionId) !== run) return;
     remoteOptimisticPumps.delete(sessionId);
-    // The write may have completed and joined this exiting pump before cleanup.
     if (waitingForWrite && !waitingForWrite.outboxPersistence &&
         firstUnacceptedRemoteOptimisticSend(sessionId) === waitingForWrite) {
       void pumpRemoteOptimisticSends(sessionId);
