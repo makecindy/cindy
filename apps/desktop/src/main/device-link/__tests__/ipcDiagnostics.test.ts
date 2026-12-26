@@ -265,6 +265,23 @@ describe('device-link IPC diagnostics', () => {
     expect(JSON.stringify([emit.mock.calls, onFailure.mock.calls])).not.toMatch(/private/);
   });
 
+  it('keeps registered resource collections out of other on failures', async () => {
+    const onFailure = vi.fn();
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>().mockResolvedValue({
+      ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] resource unavailable' },
+    });
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 1);
+    await observed.invoke('peer', 'maker:remote-resources:get', [{ ref: { collectionId: 'mail-messages', kind: 'message', id: 'm1' } }]);
+    await observed.invoke('peer', 'maker:remote-resources:get', [{ ref: { collectionId: 'plugin-identities', kind: 'plugin', id: 'p1' } }]);
+    await observed.invoke('peer', 'maker:remote-resources:list', [{ collectionId: 'session-import' }]);
+    expect(onFailure.mock.calls.map(([failure]) => failure.kind)).toEqual([
+      'mail-messages', 'plugin-identities', 'session-import',
+    ]);
+    diagnostics.flush();
+  });
+
   it('keeps successful collection reads from crowding out the next failure report', async () => {
     const onFailure = vi.fn();
     const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure);
