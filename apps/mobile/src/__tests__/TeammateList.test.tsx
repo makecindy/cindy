@@ -68,7 +68,6 @@ vi.mock('lucide-react-native', () => ({
   ChevronDown: () => null, ChevronRight: () => null, MessageSquare: () => null,
   Pin: ({ testID }: any) => el('i', { 'data-testid': testID ?? 'icon-pin' }),
   PinOff: () => null, RefreshCw: () => null, Search: () => null, X: () => null,
-  ChevronDown: () => null, ChevronRight: () => null,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({
   t: (key: string, options?: { count?: number }) => options?.count === undefined ? key : `${key}:${options.count}`,
