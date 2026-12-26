@@ -299,12 +299,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     touchCursorVisible = false;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const cursorImage = find("cursor-image");
+  const MAX_PENDING_INPUTS = 64;
   let pending = [],
     pendingSince = 0,
     sending = false,
     inputGateUntil = 0,
     clipboardModifier = "control",
     pasteOnHost = false,
+    ctrlPasteOnHost = false,
+    ctrlPasteAsInput = false,
     desktopFiles = false,
     fileClipboard = false,
     uploadingFiles = false,
@@ -396,25 +399,28 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     queue({ kind: "key", code, down: false });
     flush();
   }
+  function* keyboardChunks(text) {
+    let chunk = "";
+    let encodedLength = 0;
+    for (const character of text) {
+      const size = /[\u0000-\u001f\ud800-\udfff]/u.test(character)
+        ? 6
+        : character === '"' || character === "\\" ? 2 : character.length;
+      if (chunk.length + character.length > 4096 || encodedLength + size > 8192) {
+        yield chunk;
+        chunk = "";
+        encodedLength = 0;
+      }
+      chunk += character;
+      encodedLength += size;
+    }
+    if (chunk) yield chunk;
+  }
   function commitKeyboard() {
     if (!keyboardEnabled || !control || composing) return;
     const text = keyboardInput.value.replace(keyboardSentinel, "");
     if (text) {
-      let chunk = "";
-      let encodedLength = 0;
-      for (const character of text) {
-        const size = /[\u0000-\u001f\ud800-\udfff]/u.test(character)
-          ? 6
-          : character === '"' || character === "\\" ? 2 : character.length;
-        if (chunk.length + character.length > 4096 || encodedLength + size > 8192) {
-          queue({ kind: "text", text: chunk });
-          chunk = "";
-          encodedLength = 0;
-        }
-        chunk += character;
-        encodedLength += size;
-      }
-      if (chunk) queue({ kind: "text", text: chunk });
+      for (const chunk of keyboardChunks(text)) queue({ kind: "text", text: chunk });
       flush();
     }
     resetKeyboard();
@@ -1341,7 +1347,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       tail.dx = Math.max(-2000, Math.min(2000, tail.dx + event.dx));
       tail.dy = Math.max(-2000, Math.min(2000, tail.dy + event.dy));
     } else pending.push(event);
-    if (pending.length > 64) {
+    if (pending.length > MAX_PENDING_INPUTS) {
       pending = [{ kind: "release" }];
       control = false;
       post({ type: "inputOverflow" });
@@ -1357,6 +1363,24 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const MAX_INPUT_JSON_UNITS = 16_384;
   const MAX_INPUT_PAYLOAD_BYTES = 32_768 - 128;
+  let fallbackPasteBytes = MAX_INPUT_PAYLOAD_BYTES;
+  const NATIVE_INPUT_ACK_TIMEOUT_MS = 10_000;
+  const INPUT_BUCKET_MS = 100;
+  const dispatchedInput = [];
+  function recentInput(now) {
+    while (dispatchedInput.length && dispatchedInput[0].expires <= now)
+      dispatchedInput.shift();
+    return dispatchedInput;
+  }
+  function reserveNativeInput(events) {
+    if (!ctrlPasteAsInput) return;
+    const now = performance.now();
+    const expires = Math.ceil(now / INPUT_BUCKET_MS) * INPUT_BUCKET_MS + NATIVE_INPUT_ACK_TIMEOUT_MS;
+    const bytes = utf8Bytes(JSON.stringify(events)) + 1;
+    const last = recentInput(now).at(-1);
+    if (last?.expires === expires) last.bytes += bytes;
+    else dispatchedInput.push({ expires, bytes });
+  }
   function utf8Bytes(text) {
     let bytes = 0;
     for (let i = 0; i < text.length; i++) {
@@ -1371,7 +1395,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     return bytes;
   }
   function takeInputBatch(pasteAt) {
-    const limit = Math.min(64, pasteAt < 0 ? pending.length : pasteAt);
+    const limit = Math.min(MAX_PENDING_INPUTS, pasteAt < 0 ? pending.length : pasteAt);
     if (limit > 1 && pending.some((event) => event.kind === "text")) {
       let units = 1;
       let bytes = 1;
@@ -1415,6 +1439,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const direct = directChannelReady();
     if (!direct && !pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open") return;
     const events = takeInputBatch(pasteAt);
+    reserveNativeInput(events);
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
     if (direct) {
@@ -2232,6 +2257,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     ["MetaLeft", "MetaRight", "metaKey", "meta"],
   ];
   const isCommandKey = (code) => code === "MetaLeft" || code === "MetaRight";
+  const isCtrlPasteModifier = (code) =>
+    swapCmdCtrl ? isCommandKey(code) : code === "ControlLeft" || code === "ControlRight";
+  const heldControls = () => [...hardwareKeys.values()].filter(isCtrlPasteModifier);
   const isModifier = (code) =>
     /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(code);
   const hasCommandHeld = () =>
@@ -2313,7 +2341,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     commandKeys.clear();
   }
   function queueHostPaste(fileAction) {
-    if ((!pasteOnHost && !fileAction) || !control) return;
+    if ((!pasteOnHost && !ctrlPasteOnHost && !fileAction) || !control) return;
     queue({ kind: "hostPaste", fileAction, id: ++hostPasteSerial, modifiers: [...hardwareKeys.values()].filter(isModifier) });
     flush();
   }
@@ -2337,6 +2365,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!config.desktop || physAlt || (physCtrl && physMeta)) return false;
     const remoteCtrl = swapCmdCtrl ? physMeta : physCtrl;
     const remoteMeta = swapCmdCtrl ? physCtrl : physMeta;
+    if (ctrlPasteOnHost && fileClipboard && physCtrl && !physShift && code === "KeyV") {
+      if (!e.repeat) {
+        for (const code of heldControls()) queue({ kind: "key", code, down: false });
+        queueHostPaste(desktopFiles ? "paste" : undefined);
+      }
+      return true;
+    }
     const shiftInsertPaste =
       clipboardModifier === "control" &&
       physShift &&
@@ -2381,6 +2416,40 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       post({ type: "clipboardIntent", action: "copy" });
     return false;
   }
+  function pasteAsInput(e) {
+    if (!ctrlPasteAsInput || !fileClipboard || e.target !== desktopFocusTarget()) return;
+    e.preventDefault();
+    if (!control || !keyboardEnabled || composing || uploadingFiles || document.activeElement !== e.target) return;
+    const data = e.clipboardData;
+    const text = data && !data.files.length && data.getData("text/plain");
+    if (!text) {
+      if (desktopFiles) queueHostPaste("paste");
+      return;
+    }
+    const releases = heldControls().map(code => ({ kind: "key", code, down: false }));
+    const capacity = MAX_PENDING_INPUTS - pending.length - 3 * releases.length;
+    const nativeBytes = (event) => utf8Bytes(JSON.stringify(event)) + 3;
+    const reserved = recentInput(performance.now()).reduce((sum, bucket) => sum + bucket.bytes, 0);
+    let bytes = pending.reduce((sum, event) => sum + nativeBytes(event), reserved);
+    for (const event of releases) bytes += 3 * nativeBytes(event);
+    const chunks = [];
+    for (const chunk of keyboardChunks(text)) {
+      const event = { kind: "text", text: chunk };
+      bytes += nativeBytes(event);
+      if (chunks.length >= capacity || bytes > fallbackPasteBytes) {
+        post({ type: "pasteTooLong" });
+        return;
+      }
+      chunks.push(event);
+    }
+    for (const event of releases) queue(event);
+    for (const event of chunks) queue(event);
+    for (const event of releases) queue({ ...event, down: true });
+    flush();
+    resetKeyboard();
+  }
+  listen(keyboardInput, "paste", pasteAsInput);
+  if (config.desktop) listen(stage, "paste", pasteAsInput);
   listen(document, "keydown", (e) => {
     if (config.desktop) {
       if (e.ctrlKey && e.altKey && e.code === "Escape") {
@@ -2418,6 +2487,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     const code = normalizedKey(e.code);
     if (control && isAllowedKey(code)) {
+      if (ctrlPasteAsInput && fileClipboard && !uploadingFiles && e.ctrlKey && !e.altKey &&
+          !e.metaKey && !e.shiftKey && e.code === "KeyV") {
+        if (e.repeat) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       if (uploadingFiles) return;
       if (macKeyboard && code === "CapsLock") {
@@ -3340,6 +3414,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pending = [];
     sending = false;
     epoch = null;
+    dispatchedInput.length = 0;
     hostPaste = null;
     clearCursor();
     closeRtc(preserveFrame);
@@ -3517,6 +3592,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           const fileAction = hostPaste.fileAction;
           hostPaste = null;
           if (control) {
+            while (ctrlPasteOnHost && pending[0]?.kind === "key" &&
+                isCtrlPasteModifier(pending[0].code) && !pending[0].down) {
+              const index = modifiers.indexOf(pending[0].code);
+              if (index < 0) break;
+              modifiers.splice(index, 1);
+              pending.shift();
+            }
             pending.unshift(...modifiers.map((code) => ({ kind: "key", code, down: true })));
             if (fileAction === "paste" && message.pasteText === true) {
               const code = clipboardModifier === "meta" ? "MetaLeft" : "ControlLeft";
@@ -3756,6 +3838,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         seq = 0;
         epoch = message.epoch;
+        dispatchedInput.length = 0;
         protectedSession = message.privacyActive === true;
         composing = false;
         reportedComposition = "";
@@ -3767,6 +3850,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
         pasteOnHost = config.desktop && message.pasteOnHost === true;
+        ctrlPasteOnHost = config.desktop && message.ctrlPasteOnHost === true;
+        ctrlPasteAsInput = config.desktop && message.ctrlPasteAsInput === true;
+        fallbackPasteBytes = Math.floor(MAX_INPUT_PAYLOAD_BYTES / Math.max(1, message.fallbackDisplayCount || 1));
         desktopFiles = config.desktop && !pasteOnHost && message.desktopFiles === true;
         fileClipboard = message.fileClipboard === true;
         uploadingFiles = false;
@@ -3851,7 +3937,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         control = message.enabled;
         if (!control) {
           uploadingFiles = false;
-          if (hostPaste?.fileAction) hostPaste = null;
+          if (hostPaste?.fileAction || ctrlPasteOnHost) hostPaste = null;
           resetKeyboardView();
           showKeyboard(false, releaseHost);
         }
@@ -3860,7 +3946,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pending = [];
         if (releaseHost && config.desktop) {
           sending = true;
-          post({ type: "input", sequence: ++seq, events: [{ kind: "release" }], recoveryRelease: true });
+          const events = [{ kind: "release" }];
+          reserveNativeInput(events);
+          post({ type: "input", sequence: ++seq, events, recoveryRelease: true });
         } else if (releaseHost || queuedRelease) {
           pending = [{ kind: "release" }];
           if (!queuedRelease) pendingSince = performance.now();

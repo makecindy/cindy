@@ -8,6 +8,7 @@ import {
   type ClipboardSyncFailure,
   type ClipboardSyncIntent,
   type LocalClipboardReadCache,
+  type RemoteClipboardContent,
   type RemoteDesktopCapabilities,
   type RemoteDesktopRequest,
 } from '@cindy/device-link';
@@ -22,6 +23,12 @@ export interface ViewerClipboard {
 
 const VIEWER_CLIPBOARD_UNAVAILABLE = 'DESKTOP_VIEWER_CLIPBOARD_UNAVAILABLE';
 
+function clipboardDigest(c: RemoteClipboardContent): string {
+  return createHash('sha256')
+    .update(JSON.stringify([c.text, c.html, c.rtf, c.url, c.png]))
+    .digest('hex');
+}
+
 export type ViewerClipboardFailure = ClipboardSyncFailure;
 
 export function viewerClipboardFailure(error: unknown, failures: number): ViewerClipboardFailure {
@@ -29,7 +36,13 @@ export function viewerClipboardFailure(error: unknown, failures: number): Viewer
 }
 
 export class ViewerSafety {
+  constructor(
+    private readonly clipboardPeers: () => ViewerSafety[] = () => [],
+    private readonly manualClipboardPending: () => boolean = () => false,
+  ) {}
+
   private clipboard: ViewerClipboard | undefined;
+  private syncingClipboard = false;
   private revision = 0;
   private inflight: Promise<RemoteViewerSafety> | null = null;
   private settled: Promise<void> = Promise.resolve();
@@ -39,6 +52,10 @@ export class ViewerSafety {
   }
   idle(): Promise<void> {
     return this.settled;
+  }
+  pendingClipboard(): Promise<void> | undefined {
+    const active = this.syncingClipboard ? this : this.clipboardPeers().find(peer => peer.syncingClipboard);
+    return active?.idle();
   }
   wake(): void {
     this.retryAt = 0;
@@ -67,6 +84,20 @@ export class ViewerSafety {
   resetClipboardBaseline(): void {
     this.baseline = { local: '', remote: '' };
     this.localReadCache = {};
+  }
+  recordMacPaste(json: string): void {
+    const content = parseClipboardContent(json);
+    const localDigest = clipboardDigest(content);
+    const remoteDigest = content.text ? clipboardDigest({ text: content.text }) : localDigest;
+    const { local, remote } = this.baseline;
+    this.baseline = { local, remote, localDigest, remoteDigest };
+    this.shareClipboardWrite('manual');
+  }
+  private shareClipboardWrite(source: 'manual' | 'sync'): void {
+    for (const peer of this.clipboardPeers()) {
+      const { local, remote } = source === 'sync' ? this.baseline : peer.baseline;
+      peer.baseline = { ...this.baseline, local, remote };
+    }
   }
   snapshot(): RemoteViewerSafety {
     return {
@@ -122,6 +153,7 @@ export class ViewerSafety {
       settle = resolve;
     });
     this.inflight = this.pass(options).finally(() => {
+      this.syncingClipboard = false;
       this.inflight = null;
       settle();
     });
@@ -146,8 +178,18 @@ export class ViewerSafety {
     const { caps, lease, preferences } = options;
     for (const op of ['privacyScreen', 'hostMute', 'clipboardSync'] as const) {
       const enabled = op === 'clipboardSync' ? true : preferences[op];
-      if (op === 'clipboardSync' && Date.now() < this.retryAt) continue;
-      if (!caps[op] || this.applied.get(op) === enabled) continue;
+      if (!caps[op]) continue;
+      if (op === 'clipboardSync') {
+        for (;;) {
+          if (!valid() || Date.now() < this.retryAt || this.manualClipboardPending()) return this.snapshot();
+          const pending = this.pendingClipboard();
+          if (!pending) break;
+          if (!options.intent) return this.snapshot();
+          await pending;
+        }
+        this.syncingClipboard = true;
+      }
+      if (this.applied.get(op) === enabled) continue;
       try {
         check();
         const result = await request<{ enabled?: boolean }>({
@@ -177,14 +219,22 @@ export class ViewerSafety {
       }
     }
     if (
-      !caps.clipboardSync ||
+      !this.syncingClipboard ||
       !options.clipboard ||
       this.applied.get('clipboardSync') !== true ||
-      Date.now() < this.retryAt ||
+      this.manualClipboardPending() ||
       !options.clipboardCurrent()
     )
       return this.snapshot();
-    const current = () => valid() && options.clipboardCurrent();
+    const baseline = this.baseline;
+    if (!baseline.local && !baseline.remoteDigest) {
+      const previous = this.clipboardPeers().find(peer => peer.baseline.remoteDigest)?.baseline;
+      if (previous) {
+        baseline.localDigest = previous.localDigest;
+        baseline.remoteDigest = previous.remoteDigest;
+      }
+    }
+    const current = () => baseline === this.baseline && valid() && options.clipboardCurrent();
     const clipboardCheck = () => {
       if (!current()) throw new Error('DESKTOP_STOPPED');
     };
@@ -206,6 +256,8 @@ export class ViewerSafety {
         localReadCache: this.localReadCache,
         trace: (stage, code) => {
           if (!valid()) return;
+          if ((stage === 'phone-to-computer-complete' || stage === 'computer-to-phone-complete') && current())
+            this.shareClipboardWrite('sync');
           if (stage === 'content-skipped' && code === 'CLIPBOARD_TOO_LONG') {
             this.notices.set('clipboardSync', 'clipboardSyncTooLarge');
           } else if (stage === 'permission-denied') {
@@ -228,14 +280,10 @@ export class ViewerSafety {
               this.notices.delete('clipboardSync');
           }
         },
-        digest: (json) => {
-          const c = parseClipboardContent(json);
-          return createHash('sha256')
-            .update(JSON.stringify([c.text, c.html, c.rtf, c.url, c.png]))
-            .digest('hex');
-        },
+        digest: (json) => clipboardDigest(parseClipboardContent(json)),
+        remotePlatform: caps.platform,
       },
-      this.baseline,
+      baseline,
     );
     const { local: previousLocal, remote: previousRemote } = this.baseline;
     try {

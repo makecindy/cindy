@@ -6,6 +6,7 @@ sidebar:
 sources:
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/preferences.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
@@ -22,7 +23,9 @@ sources:
   - "apps/desktop/src/renderer/hooks/useControllableDevices.ts"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/viewerController.ts"
+  - "packages/maker-shared/src/remote-desktop/viewerRuntime.js"
   - "apps/desktop/native/remote-desktop/macos-input.swift"
+  - "apps/remote-daemon/src/platform/standbyClipboard.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
@@ -42,8 +45,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-20
-verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
+verified: 2026-12-22
+verifiedRevision: 85a43b3efb34e6d104a21ca736519569b772e2bb
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -77,6 +80,14 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 操作普通桌面无需额外授权。若要操作锁屏界面或管理员提示，在被控电脑打开 **设置 → 远程连接 → 远程桌面 → 锁屏控制**，点 **授权开启**，在本机确认 Windows 管理员提示。取消后普通桌面仍可使用。重启或更新 Cindy 后需再次授权。
 
 授权仅在本次运行期间有效。服务仍可能保留在 Windows 中。如果服务已停止、版本不匹配或未接受连接，可以再次点 **授权开启**，也可以直接点 **移除服务** 并确认管理员提示。状态暂时无法确认时，点 **重新检测**。
+
+## 从 Windows 粘贴文本到 Mac
+
+取得 Mac 桌面控制权后，在 Windows 上复制纯文本。支持自动同步的连接会把新文本写入 Mac 剪贴板，替换其中的原内容，顶栏会隐藏手动剪贴板入口。等待同步完成后，直接右键点按 Mac 输入框，选择**粘贴**，无需先按 Ctrl+V。Mac 常驻被控端目前只同步纯文本，不同步 HTML、RTF 格式或图片。
+
+也可以点一下远程输入框，按一次 Ctrl+V。Cindy 确认写入成功后才粘贴一次。如果写入失败或剪贴板内容已改变，Cindy 会提示「未能粘贴，请确认远程桌面仍可操作后重试。」，不会粘贴旧内容。请确认仍有控制权，重新复制后再试。
+
+如果旧版连接不支持文本剪贴板，Ctrl+V 会直接输入纯文本，Mac 剪贴板不会更新，右键粘贴可能不可用或得到旧内容。如果提示「剪贴板内容过大，请缩小后重试。」，本次文本不会输入。连续粘贴时遇到此提示，可以暂停远程操作约 10 秒再试。如果仍有提示，请分成更小的段落粘贴。如果连接支持多屏，Cindy 会按 Mac 报告的显示器数量均分可用的输入容量。即使只打开一个窗口，也可能需要分段粘贴。
 
 ## 在两台电脑之间传文件
 

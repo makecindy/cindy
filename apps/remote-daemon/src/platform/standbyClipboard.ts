@@ -127,7 +127,8 @@ export function exchange(
   });
 }
 
-export function createWindowsClipboard(
+export function createStandbyClipboard(
+  platform: 'win32' | 'darwin',
   binary: string,
   input: (events: DesktopInput[]) => Promise<boolean>,
   transfer = exchange,
@@ -217,13 +218,14 @@ export function createWindowsClipboard(
     if (sync) return { version: value.version };
     if ((await readVersion()) !== value.version) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
     if (!isCurrent()) throw new Error(expired);
+    const modifier = platform === 'darwin' ? 'MetaLeft' : 'ControlLeft';
     if (
       !(await input([
         { kind: 'release' },
-        { kind: 'key', code: 'ControlLeft', down: true },
+        { kind: 'key', code: modifier, down: true },
         { kind: 'key', code: 'KeyV', down: true },
         { kind: 'key', code: 'KeyV', down: false },
-        { kind: 'key', code: 'ControlLeft', down: false },
+        { kind: 'key', code: modifier, down: false },
       ]))
     )
       throw new Error(failed);

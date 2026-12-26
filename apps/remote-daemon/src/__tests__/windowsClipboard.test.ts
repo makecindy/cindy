@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLIPBOARD_CHUNK_CHARS, CLIPBOARD_MAX_CHARS, type DesktopInput } from '@cindy/device-link';
-import { createWindowsClipboard, exchange } from '../platform/windowsClipboard.js';
+import { createStandbyClipboard, exchange } from '../platform/standbyClipboard.js';
 import { createWindowsDiagnosticLog } from '../platform/windowsDiagnostics.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
 
@@ -14,17 +14,19 @@ afterEach(() => {
   for (const service of services.splice(0)) service.dispose();
 });
 
-async function fixture(control = true, supported = true) {
+const createWindowsClipboard = createStandbyClipboard.bind(null, 'win32');
+
+async function fixture(control = true, supported = true, platform: 'win32' | 'darwin' = 'win32') {
   const revokedControllers: string[] = [];
   const input = vi.fn(async (_events: DesktopInput[]) => true);
   const counter = { read: vi.fn(async () => '42'), stop: vi.fn() };
   const transfer = vi.fn<NonNullable<Parameters<typeof createWindowsClipboard>[2]>>(async (_, request) =>
     JSON.stringify(request.content ? { version: '42' } : { text: 'selected' }),
   );
-  const clipboard = createWindowsClipboard('fixture', input, transfer, counter, async () => supported);
+  const clipboard = createStandbyClipboard(platform, 'fixture', input, transfer, counter, async () => supported);
   const service = new RemoteDesktopService({
     adapter: {
-      platform: 'win32',
+      platform,
       listDisplays: async () => [{ id: 'win', name: 'fixture', width: 320, height: 240 }],
       canControl: async () => true,
       clipboard,
@@ -58,6 +60,42 @@ async function fixture(control = true, supported = true) {
     revokedControllers,
   };
 }
+
+describe('Mac standby clipboard', () => {
+  it('syncs without keystrokes and pastes once after a verified manual write', async () => {
+    const h = await fixture(true, true, 'darwin');
+    expect(h.caps).toMatchObject({ clipboardContent: true, clipboardText: true });
+    expect(h.caps).toMatchObject({ clipboardSync: true, clipboardInline: true });
+    const data = JSON.stringify({ text: 'test 中文' });
+    await expect(h.content('paste', { data, version: '41', sync: true })).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    await h.sync();
+    await expect(h.content('paste', { data, version: '41', sync: true })).resolves.toEqual({ version: '42' });
+    expect(h.transfer).toHaveBeenCalledOnce();
+    expect(h.transfer.mock.calls[0][1]).toMatchObject({ version: '41', content: JSON.parse(data) });
+    h.transfer.mockClear();
+    expect(h.input).not.toHaveBeenCalled();
+    const { id } = await h.content('begin', { length: data.length }) as { id: string };
+    await h.content('write', { id, offset: 0, data });
+    await h.content('commit', { id });
+    expect(h.input.mock.calls).toEqual([
+      [[{ kind: 'release' }]],
+      [[{ kind: 'release' }, { kind: 'key', code: 'MetaLeft', down: true },
+        { kind: 'key', code: 'KeyV', down: true }, { kind: 'key', code: 'KeyV', down: false },
+        { kind: 'key', code: 'MetaLeft', down: false }]],
+    ]);
+    expect(h.transfer).toHaveBeenCalledOnce();
+    expect(h.transfer.mock.calls[0][1].content).toEqual({ text: 'test 中文' });
+  });
+
+  it('does not paste stale data or advertise a missing Mac helper', async () => {
+    const old = await fixture(true, false, 'darwin');
+    expect(old.caps).not.toHaveProperty('clipboardSync');
+    const h = await fixture(true, true, 'darwin');
+    h.counter.read.mockResolvedValueOnce('43');
+    await expect(h.send('clipboard', { action: 'paste', text: 'test' })).rejects.toThrow('DESKTOP_CLIPBOARD_CHANGED');
+    expect(h.input.mock.calls).toEqual([[[{ kind: 'release' }]]]);
+  });
+});
 
 describe('Windows standby clipboard', () => {
   it('keeps the old helper unavailable and never sends content to it', async () => {
@@ -270,7 +308,7 @@ describe('Windows standby clipboard', () => {
     }
   });
 
-  it('writes one controlled log line per minute for repeated synchronization failures', async () => {
+  it.each(['win32', 'darwin'] as const)('throttles controlled %s clipboard diagnostics per minute', async platform => {
     const logs = await fs.mkdtemp(path.join(os.tmpdir(), 'clipboard-log-'));
     const log = createWindowsDiagnosticLog(logs, 'clipboard');
     const writes: unknown[] = [];
@@ -283,7 +321,7 @@ describe('Windows standby clipboard', () => {
       }),
       stop: vi.fn(),
     };
-    const clipboard = createWindowsClipboard('fixture', async () => true,
+    const clipboard = createStandbyClipboard(platform, 'fixture', async () => true,
       async () => '{"error":"private-text"}', counter, async () => true,
       (...failure) => { writes.push(log(...failure)); }, () => time);
     const copy = () => clipboard.ports.clipboardContent('copy', undefined, () => true, { sync: true });

@@ -1,7 +1,7 @@
 import { DesktopFileHost } from '../../desktop/src/main/remote-desktop/desktopFilesTransportCore.js';
 import type { ExplorerFiles } from '../../desktop/src/main/remote-desktop/windowsExplorerFiles.js';
 import { desktopFileClipboard, fileClipboard, fileClipboardSupported } from '../../desktop/src/main/remote-desktop/fileClipboardCore.js';
-import type { StandbyClipboard } from './platform/windowsClipboard.js';
+import type { StandbyClipboard } from './platform/standbyClipboard.js';
 import {
   desktopStunServers,
   isRemoteDesktopChannelRequest,
@@ -241,6 +241,7 @@ export class RemoteDesktopService {
     const clipboard = this.adapter.clipboard;
     const nativeFileBoard = clipboard && this.adapter.platform === 'win32'
       ? desktopFileClipboard(clipboard.ports.clipboardVersion, () => []) : undefined;
+    const supportsClipboardSync = this.adapter.platform === 'win32' || this.adapter.platform === 'darwin';
     let clipboardAvailable = false;
     this.controller = new RemoteDesktopController({
       multiDisplay: true,
@@ -264,7 +265,9 @@ export class RemoteDesktopService {
       } : {}),
       get clipboard() { return clipboardAvailable ? clipboard?.ports.clipboard : undefined; },
       get clipboardContent() { return clipboardAvailable ? clipboard?.ports.clipboardContent : undefined; },
-      get clipboardVersion() { return clipboardAvailable ? clipboard?.ports.clipboardVersion : undefined; },
+      get clipboardVersion() {
+        return clipboardAvailable && supportsClipboardSync ? clipboard?.ports.clipboardVersion : undefined;
+      },
       stopClipboardVersion: clipboard?.ports.stopClipboardVersion,
       authorized: (peer) => this.isAuthorized(peer),
       ...(this.credentialProvider
@@ -332,8 +335,7 @@ export class RemoteDesktopService {
           ...(clipboardAvailable ? {
             clipboardText: true,
             clipboardContent: true,
-            clipboardSync: true,
-            clipboardInline: true,
+            ...(supportsClipboardSync && { clipboardSync: true, clipboardInline: true }),
           } : {}),
         };
       },

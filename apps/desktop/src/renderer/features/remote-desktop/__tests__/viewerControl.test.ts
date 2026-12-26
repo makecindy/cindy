@@ -1069,6 +1069,126 @@ it('tells the picture when the controller keyboard follows macOS Command rules',
   }
 });
 
+it('counts all advertised Mac displays before a sibling viewer opens for input-only paste', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    await fixture(undefined, false, {
+      caps: { ...multiDisplayCaps, multiDisplay: true, platform: 'darwin', clipboardText: false },
+    });
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      ctrlPasteAsInput: true, fallbackDisplayCount: 2,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([true, false])('uses input when a Mac offers no clipboard service with desktopFiles=%s', async desktopFiles => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    const files = vi.fn(async () => false);
+    await fixture(undefined, false, {
+      caps: { platform: 'darwin', desktopFiles, clipboardSync: false, clipboardContent: false, clipboardText: false },
+      api: { files },
+    });
+    present();
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      ctrlPasteAsInput: true, ctrlPasteOnHost: false, desktopFiles,
+    });
+    runtime.post?.({ type: 'pasteTooLong', epoch: 'lease' });
+    expect(snapshot.pasteFailure?.code).toBe('CLIPBOARD_TOO_LONG');
+    expect(snapshot.controlling).toBe(true);
+    if (desktopFiles) {
+      runtime.post?.({ type: 'fileIntent', action: 'paste', pasteId: 3, epoch: 'lease' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(files).toHaveBeenCalledExactlyOnceWith(1, 'paste');
+      expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId: 3, pasteText: false });
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('copies selected Mac text on demand after ruling out files without enabling background sync', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    const files = vi.fn(async () => false);
+    const clipboard = vi.fn(async () => {});
+    const clipboardSync = vi.fn(async () => idle);
+    await fixture(undefined, false, {
+      caps: { platform: 'darwin', desktopFiles: true, clipboardContent: true, clipboardSync: false },
+      api: { files, clipboard, clipboardSync },
+    });
+    present();
+    runtime.post?.({ type: 'fileIntent', action: 'copy', pasteId: 5, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(files).toHaveBeenCalledExactlyOnceWith(1, 'copy');
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(1, 'copy');
+    expect(clipboardSync).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([true, false])('waits for the Mac to write and paste once with desktopFiles=%s', async desktopFiles => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    const files = vi.fn(async () => false);
+    const clipboardSync = vi.fn(async () => idle);
+    const ack = deferred<void>();
+    const clipboard = vi.fn(() => ack.promise);
+    await fixture(undefined, false, {
+      caps: { platform: 'darwin', desktopFiles, clipboardSync: true, clipboardContent: true },
+      api: { files, clipboard, clipboardSync },
+    });
+    present();
+    await vi.advanceTimersByTimeAsync(0);
+    runtime.post?.({ type: desktopFiles ? 'fileIntent' : 'clipboardIntent',
+      action: 'paste', pasteId: 7, epoch: 'lease' });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(files).toHaveBeenCalledTimes(desktopFiles ? 1 : 0);
+    expect(runtime.receive.mock.calls.filter(([m]) => m.type === 'hostPasteDone')).toEqual([]);
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(1, 'paste');
+    expect(clipboardSync).not.toHaveBeenCalled();
+    ack.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.receive.mock.calls.filter(([m]) => m.type === 'hostPasteDone')).toEqual([
+      [expect.objectContaining({ pasteId: 7 })],
+    ]);
+    expect(runtime.receive).not.toHaveBeenCalledWith(expect.objectContaining({ pasteText: true }));
+    expect(runtime.receive.mock.calls.find(([m]) => m.type === 'init')?.[0]).toMatchObject({
+      ctrlPasteOnHost: true, clipboardModifier: 'meta', desktopFiles,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('never replays a Mac paste after a failed write or a completed file transfer', async () => {
+  vi.stubGlobal('window', { electronAPI: { platform: 'win32' } });
+  try {
+    const files = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const clipboard = vi.fn().mockRejectedValue(new Error('[PRECONDITION_FAILED] DESKTOP_CLIPBOARD_WRITE_FAILED'));
+    const clipboardSync = vi.fn(async () => idle);
+    await fixture(undefined, false, {
+      caps: { platform: 'darwin', desktopFiles: true, clipboardSync: true, clipboardContent: true },
+      api: { files, clipboard, clipboardSync },
+    });
+    present();
+    for (const pasteId of [1, 2]) {
+      runtime.post?.({ type: 'fileIntent', action: 'paste', pasteId, epoch: 'lease' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runtime.receive).toHaveBeenCalledWith({ type: 'hostPasteDone', pasteId, pasteText: false });
+    }
+    expect(snapshot.pasteFailure?.code).toBe('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    expect(snapshot.fileNotice?.key).toBe('filePasted');
+    expect(clipboard).toHaveBeenCalledOnce();
+    expect(clipboardSync).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('uses the file bridge once per gesture and only replays plain paste when no files were offered', async () => {
   vi.stubGlobal('window', { electronAPI: { platform: 'darwin' } });
   try {

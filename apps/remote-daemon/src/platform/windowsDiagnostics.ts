@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import type { WindowsEditableFailure } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
 import type { WindowsRuntimeSyncFailure } from '../service/windowsNodeRuntime.js';
-import type { WindowsClipboardFailure } from './windowsClipboard.js';
+import type { WindowsClipboardFailure } from './standbyClipboard.js';
 import type { WindowsMuteFailure } from './windowsMute.js';
 
 type WindowsDiagnosticFailure = {

@@ -53,7 +53,7 @@ export class RemoteViewerConnection {
   private wantsControl = false;
   private controlGeneration = 0;
   private controlPending = false;
-  private clipboardPending: object | null = null;
+  private clipboardPending: { macTransfer: boolean } | null = null;
   private pausedFiles?: DesktopFileCheckpoint;
   private pauseExpiry?: NodeJS.Timeout;
   private fileTransfer: { cancelled: boolean; progress?: number } | null = null;
@@ -61,7 +61,10 @@ export class RemoteViewerConnection {
   private caps: RemoteDesktopCapabilities | null = null;
   private currentDisplayValue: { id: string; name: string } | null = null;
   private preferencesValue = { ...DEFAULT_VIEWER_PREFERENCES };
-  private safetyState = new ViewerSafety();
+  private readonly safetyState: ViewerSafety = new ViewerSafety(
+    () => this.macClipboardPeers().map(peer => peer.safetyState),
+    () => this.macClipboardBusy(),
+  );
   private clipboardProgress: number | null = null;
   private clipboardGrace = 0;
   private channelRequests = new Map<string, (outcome: RemoteViewerChannelOutcome) => void>();
@@ -96,6 +99,7 @@ export class RemoteViewerConnection {
         value: RememberedViewerResolution | null,
       ): Promise<void>;
       hasSiblingDesktop?(): boolean;
+      siblingDesktops?(deviceId: string): RemoteViewerConnection[];
       siblingState?(): {
         siblingDisplays?: string[];
         ownedDisplays?: string[];
@@ -562,7 +566,7 @@ export class RemoteViewerConnection {
     if (action === 'resume' && (!resume || !stream)) throw new Error('CLIPBOARD_EXPIRED');
     if (this.pausedFiles && (action === 'download' || typeof action === 'object'))
       throw new Error('DESKTOP_CLIPBOARD_BUSY');
-    const transfer = { cancelled: false, progress: undefined as number | undefined };
+    const transfer = { cancelled: false, progress: undefined as number | undefined, macTransfer: false };
     const checkSession = () => {
       this.check(generation);
       if (lease !== this.lease || this.leaseRetired || target !== this.target)
@@ -626,14 +630,26 @@ export class RemoteViewerConnection {
       }
     }
   }
+  private macClipboardPeers(): RemoteViewerConnection[] {
+    const target = this.target;
+    if (!target || target.screen || target.handoff || this.caps?.platform !== 'darwin') return [];
+    return this.deps.siblingDesktops?.(target.deviceId) ?? [];
+  }
+  private macClipboardBusy(): boolean {
+    return !!this.clipboardPending?.macTransfer ||
+      this.macClipboardPeers().some(peer => peer.clipboardPending?.macTransfer);
+  }
   async clipboard(generation: number, action: unknown): Promise<RemoteViewerReply> {
-    const transfer = {};
+    const transfer = {
+      macTransfer: this.caps?.platform === 'darwin' && this.caps.clipboardSync === true,
+    };
     try {
       this.check(generation);
       const lease = this.lease;
       if (!lease) throw new Error('DESKTOP_LEASE_EXPIRED');
       if (!this.controlling) throw new Error('DESKTOP_VIEW_ONLY');
-      if (this.clipboardPending) throw new Error('DESKTOP_CLIPBOARD_BUSY');
+      if (this.clipboardPending || (transfer.macTransfer && this.macClipboardBusy()))
+        throw new Error('DESKTOP_CLIPBOARD_BUSY');
       this.clipboardPending = transfer;
       const controlGeneration = this.controlGeneration;
       const check = () => {
@@ -652,9 +668,11 @@ export class RemoteViewerConnection {
             return false;
           }
         };
-        await this.safetyState.pause();
+        if (transfer.macTransfer) await this.safetyState.pendingClipboard();
+        else await this.safetyState.pause();
         check();
         this.clipboardProgress = 0;
+        let pasted: string | undefined;
         await transferClipboardContent(
           action,
           lease,
@@ -666,7 +684,10 @@ export class RemoteViewerConnection {
           },
           check,
           {
-            read: () => this.deps.clipboard!.read(current),
+            read: async () => {
+              pasted = await this.deps.clipboard!.read(current);
+              return pasted;
+            },
             write: async (json) => {
               await this.deps.clipboard!.write(json, undefined, current);
             },
@@ -675,6 +696,8 @@ export class RemoteViewerConnection {
             },
           },
         );
+        check();
+        if (pasted && transfer.macTransfer) this.safetyState.recordMacPaste(pasted);
       } else if (action === 'copy') {
         const result = (await this.deps.request(
           this.target!.deviceId,
@@ -873,7 +896,8 @@ export class RemoteViewerConnection {
               : this.caps,
             preferences: { ...this.preferencesValue },
             current,
-            clipboardCurrent: () => current() && !this.clipboardPending && clipboardAllowed,
+            clipboardCurrent: () => current() && clipboardAllowed &&
+              (!this.clipboardPending || this.clipboardPending.macTransfer),
             clipboard: this.deps.clipboard,
             intent,
             request: async (message, check) => {

@@ -6,6 +6,7 @@ sidebar:
 sources:
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/preferences.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
@@ -22,7 +23,9 @@ sources:
   - "apps/desktop/src/renderer/hooks/useControllableDevices.ts"
   - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopViewerWindow.tsx"
   - "apps/desktop/src/renderer/features/remote-desktop/viewerController.ts"
+  - "packages/maker-shared/src/remote-desktop/viewerRuntime.js"
   - "apps/desktop/native/remote-desktop/macos-input.swift"
+  - "apps/remote-daemon/src/platform/standbyClipboard.ts"
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
@@ -42,8 +45,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-20
-verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
+verified: 2026-12-22
+verifiedRevision: 85a43b3efb34e6d104a21ca736519569b772e2bb
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -77,6 +80,14 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
 Approval lasts only while Cindy is running. The service may remain registered in Windows. If it stops, its version differs, or it refuses the connection, select **Authorize** again or select **Remove service** directly and approve the administrator prompt. If the status is unclear, select **Check again**.
+
+## Paste text from Windows into a Mac
+
+After taking control of the Mac desktop, copy plain text on Windows. On supported connections, Cindy automatically replaces the Mac clipboard contents with the new text and hides the manual clipboard control in the toolbar. Wait for sync, then right-click a text field on the Mac and choose **Paste**. You do not need to press Ctrl+V first. The Mac standby service currently syncs plain text only. HTML and RTF formatting and images are not supported.
+
+You can also click the remote text field and press Ctrl+V once. Cindy verifies the write before pasting once. If the write fails or the clipboard changes, Cindy displays “Could not paste. Make sure remote control is available and try again.” It does not paste stale content. Check that you still have control, then copy the text again and retry.
+
+On older connections without text clipboard support, Ctrl+V enters plain text directly and leaves the Mac clipboard unchanged. The Paste menu may be unavailable or paste old content. If you see “Clipboard content is too large. Reduce its size and try again.”, Cindy rejected the entire paste. If you just pasted another section, pause remote input for about 10 seconds and try again. If the message persists, paste smaller sections. If the connection supports multiple displays, Cindy divides the available input capacity among the displays reported by the Mac. You may need smaller sections even with only one window open.
 
 ## Transfer files between computers
 

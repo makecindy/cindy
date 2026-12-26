@@ -209,6 +209,7 @@ export function useRemoteDesktopSafety(
         lease: lease.lease,
         current: valid,
         inline: caps?.clipboardInline === true,
+        remotePlatform: caps?.platform,
         localReadCache,
         trace: (stage, code) => {
           console.debug("[clipboard-sync] progress", { stage, code });
@@ -337,6 +338,7 @@ export function useRemoteDesktopSafety(
     foreground,
     syncSupported,
     caps?.clipboardInline,
+    caps?.platform,
     request,
   ]);
   const syncClipboardNow = useCallback(async (intent?: ClipboardSyncIntent) => {
