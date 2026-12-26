@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { normalizeDbAgentKind, dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { and, desc, eq, gt, isNull, like, or } from 'drizzle-orm';
 import { app } from 'electron';
 import { syncPersonalRemoteBeforeTask } from './personalRemoteRuntime.js';
@@ -242,6 +243,29 @@ export function validateCindyMakeTaskStart(raw: unknown): CindyMakeTaskStart {
   };
 }
 
+function savedTaskOptions(
+  row: Pick<
+    typeof sessions.$inferSelect,
+    | 'agentKind'
+    | 'model'
+    | 'effort'
+    | 'providerId'
+    | 'fastMode'
+    | 'planModeEnabled'
+    | 'permissionMode'
+  >,
+): CindyMakeTaskOptions {
+  return {
+    agentKind: normalizeDbAgentKind(row.agentKind),
+    model: row.model,
+    effort: row.effort,
+    providerId: row.providerId,
+    fastMode: row.fastMode,
+    planModeEnabled: row.planModeEnabled,
+    permissionMode: permissionModeOrAsk(row.permissionMode),
+  };
+}
+
 export async function startCindyMakeTask(raw: unknown, sender: number): Promise<string> {
   const input = validateCindyMakeTaskStart(raw);
   if (!sendTask) throwIpcError('PRECONDITION_FAILED', 'Task runner is not ready');
@@ -266,7 +290,7 @@ export async function startCindyMakeTask(raw: unknown, sender: number): Promise<
     ? getSessionRuntimeControlSnapshot(origin.id).effectiveOverride
     : undefined;
   const preferences = origin ?? input.createOptions ?? {};
-  const taskOptions: CindyMakeTaskOptions = {
+  let taskOptions: CindyMakeTaskOptions = {
     agentKind: normalizeDbAgentKind(effective?.agentKind ?? preferences.agentKind),
     model: effective?.model ?? preferences.model ?? undefined,
     effort: effective ? (effective.effort ?? '') : preferences.effort,
@@ -362,6 +386,13 @@ export async function startCindyMakeTask(raw: unknown, sender: number): Promise<
           status: sessions.status,
           createdAt: messages.createdAt,
           clearedAt: sessions.clearedAt,
+          agentKind: sessions.agentKind,
+          model: sessions.model,
+          effort: sessions.effort,
+          providerId: sessions.providerId,
+          fastMode: sessions.fastMode,
+          planModeEnabled: sessions.planModeEnabled,
+          permissionMode: sessions.permissionMode,
         })
         .from(messages)
         .innerJoin(sessions, eq(sessions.id, messages.sessionId))
@@ -383,6 +414,7 @@ export async function startCindyMakeTask(raw: unknown, sender: number): Promise<
         input.originSessionId = data.report.task?.originSessionId;
         sessionId = previous.sessionId;
         expectedClearBoundaryMs = previous.clearedAt;
+        taskOptions = savedTaskOptions(previous);
         checkPreparationCurrent();
         report = data.report as MakeDoctorReport;
         const alreadyStarted = report.status === 'completed';
@@ -411,6 +443,7 @@ export async function startCindyMakeTask(raw: unknown, sender: number): Promise<
         if (row.clearedAt !== null && row.createdAt <= row.clearedAt)
           throwIpcError('PRECONDITION_FAILED', 'Task preparation was cleared');
         expectedClearBoundaryMs = row.clearedAt;
+        taskOptions = savedTaskOptions(row);
         checkPreparationCurrent();
         report = {
           ...previousReport,
@@ -634,7 +667,7 @@ export async function startCindyMakeTask(raw: unknown, sender: number): Promise<
           effort: row.effort,
           providerId: row.providerId,
           fastMode: row.fastMode,
-          permissionMode: row.permissionMode,
+          permissionMode: permissionModeOrAsk(row.permissionMode),
           planMode: row.planModeEnabled,
         },
         {
