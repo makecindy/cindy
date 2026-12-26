@@ -29,10 +29,19 @@ export function captureKeyDirectory(directory: string) {
   const target = entry(physical);
   if (!target.isDirectory() || target.ino === 0n || alias.ino === 0n) changedSshSelection();
   const check = (opened?: fs.BigIntStats, watchEntries = false) => {
-    const now = entry(directory);
+    let now: fs.BigIntStats;
+    let resolved: string;
+    let current: fs.BigIntStats;
+    try {
+      now = entry(directory);
+      resolved = fs.realpathSync.native(directory);
+      current = entry(physical);
+    } catch (error) {
+      if (isChangedPathError(error)) changedSshSelection();
+      throw error;
+    }
     if (!sameObject(now, alias) || (alias.isSymbolicLink() && version(now) !== version(alias)) ||
-        comparableSshPath(fs.realpathSync.native(directory)) !== comparableSshPath(physical)) changedSshSelection();
-    const current = entry(physical);
+        comparableSshPath(resolved) !== comparableSshPath(physical)) changedSshSelection();
     if (!sameObject(current, target) || (watchEntries && version(current) !== version(target)) ||
         (opened && !sameObject(opened, target))) changedSshSelection();
   };
@@ -49,7 +58,14 @@ function captureRegularFile(file: string, allowHardLinks: boolean, checkAlias?: 
   const check = () => {
     checkAlias?.();
     directory();
-    if (!matches(entry(physicalFile))) changedSshSelection();
+    let current: fs.BigIntStats;
+    try {
+      current = entry(physicalFile);
+    } catch (error) {
+      if (isChangedPathError(error)) changedSshSelection();
+      throw error;
+    }
+    if (!matches(current)) changedSshSelection();
   };
   check();
   async function withAttestation<T>(admit: () => void, use: (attest: (fd: number) => Promise<boolean>) => Promise<T>) {
