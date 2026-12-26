@@ -267,6 +267,9 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
       const created = await call('schedule_create', { ...baseCreate }) as Schedule;
       const id = created.id;
       expect(await call('schedule_list')).toEqual([created]);
+      const optedIn = await call('schedule_list', { limit: 1 });
+      expect(optedIn).toMatchObject([{ id, promptChars: created.prompt.length }]);
+      expect((optedIn as Schedule[])[0]).not.toHaveProperty('prompt');
       expect(await call('schedule_update', { id, name: 'updated' })).toMatchObject({ id, name: 'updated' });
       expect(await call('schedule_pause', { id })).toMatchObject({ id, status: 'paused' });
       expect(await call('schedule_resume', { id })).toMatchObject({ id, status: 'active' });
@@ -421,7 +424,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     }
   });
 
-  it('call_tool(schedule_create) creates a schedule and call_tool(schedule_list) returns it (same payload as scheduler.list)', async () => {
+  it('call_tool(schedule_create) creates a schedule and schedule_list with compact=false returns it (same payload as scheduler.list)', async () => {
     const created = await h.client.callTool({
       name: 'call_tool',
       arguments: { name: 'schedule_create', args: baseCreate as unknown as Record<string, unknown> },
@@ -441,7 +444,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
 
     const listed = await h.client.callTool({
       name: 'call_tool',
-      arguments: { name: 'schedule_list', args: {} },
+      arguments: { name: 'schedule_list', args: { compact: false } },
     });
     const listedEnv = parseToolResult(listed as { content: unknown[]; isError?: boolean }).envelope;
     if (!listedEnv.ok) throw new Error('unreachable');
@@ -477,6 +480,61 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     }
 
     await h.cleanup();
+  });
+
+  it('bounds the default page, walks tied timestamps exactly once and recovers the complete schedule by id', async () => {
+    try {
+      const prompt = '构造的长提示词'.repeat(220);
+      const first = await h.scheduler.create({ ...baseCreate, prompt, manual: true });
+      for (let i = 303; i >= 0; i--) {
+        await h.storage.insert({ ...first, id: `row-${i}`, name: '长'.repeat(1000), workingDir: 'x'.repeat(5000) });
+      }
+      const ids: string[] = [];
+      let offset = 0;
+      do {
+        const result = await h.client.callTool({ name: 'call_tool', arguments: {
+          name: 'schedule_list', args: offset ? { offset } : {},
+        } });
+        const text = (result.content as Array<{ text: string }>)[0].text;
+        expect(text.length).toBeLessThan(16000);
+        expect(text).not.toContain(prompt);
+        const { data, page } = JSON.parse(text);
+        expect(page).toMatchObject({ total: 305, offset, limit: 10, compact: true });
+        expect(data).toHaveLength(Math.min(10, 305 - offset));
+        for (const row of data) {
+          ids.push(row.id);
+          expect(row.promptChars).toBe(prompt.length);
+          if (row.id !== first.id) expect(row.truncatedFields).toEqual(['name', 'workingDir']);
+        }
+        expect(page.hasMore).toBe(ids.length < 305);
+        expect(page.nextOffset).toBe(page.hasMore ? ids.length : null);
+        offset = page.nextOffset;
+      } while (offset);
+      expect(ids).toEqual([...h.storage.schedules.keys()].sort((a, b) => a.localeCompare(b)));
+      const detail = await h.hostTools.call('schedule_get', { id: ids[0] });
+      expect(parseToolResult(detail).envelope).toMatchObject({ ok: true, data: { id: ids[0], prompt } });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('filters before slicing, handles past-end offsets and rejects invalid page bounds', async () => {
+    try {
+      const seed = await h.scheduler.create({ ...baseCreate, manual: true });
+      for (const id of ['a', 'b', 'c']) {
+        await h.storage.insert({ ...seed, id, status: 'paused', targetSessionId: 'target', prompt: 'Match ' + id });
+      }
+      const args = { targetSessionId: 'target', status: 'paused', query: 'MATCH', offset: 1, limit: 1 };
+      const read = async (params: Record<string, unknown>) =>
+        parseToolResult(await h.hostTools.call('schedule_list', params)).envelope;
+      expect(await read(args)).toMatchObject({ data: [{ id: 'b' }], page: { total: 3, hasMore: true, nextOffset: 2 } });
+      expect(await read({ ...args, offset: 4 })).toMatchObject({ data: [], page: { total: 3, hasMore: false, nextOffset: null } });
+      for (const invalid of [{ limit: 0 }, { limit: 51 }, { offset: -1 }, { offset: 0.5 }]) {
+        expect(await read(invalid)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      }
+    } finally {
+      await h.cleanup();
+    }
   });
 
   it('preserves model selection warnings in compact lists and omits cleared warnings', async () => {

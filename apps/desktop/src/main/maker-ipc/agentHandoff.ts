@@ -1357,7 +1357,7 @@ function replayBudgetClass(rawMeta: unknown, meta: Record<string, unknown> | und
     const im = typeof source?.im === 'string' ? source.im : undefined;
     const sender = asRecord(asRecord(source?.origin)?.sender);
     const fallback = hook ? 'background' : undefined;
-    if (!source || (hook && im !== 'slack' && im !== 'discord' && im !== 'telegram' && im !== 'feishu')
+    if (!source || (hook && im !== 'slack' && im !== 'discord' && im !== 'telegram' && im !== 'feishu' && im !== 'wecom')
       || !isOwnImSender(sender ? { sender: { isOwner: sender.isOwner === true } } : undefined)
       || (meta?.delivery !== 'turn' && meta?.delivery !== 'steer') || typeof receipt !== 'string' || !receipt.trim()) return fallback;
     const text = resolveUserDisplayText({ content: receipt, hookSource: { im, userText: receipt } });

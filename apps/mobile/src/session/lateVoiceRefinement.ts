@@ -1,4 +1,4 @@
-import type { DurableOutboxRecord } from './durableOutbox';
+import { canRefineDurableOutboxText, type DurableOutboxRecord } from './durableOutbox';
 import type { MobileOutboxItem } from './sessionOutbox';
 
 export interface LateVoiceRefinement {
@@ -31,6 +31,10 @@ export function settleLateVoiceRefinement(clientId: string): void {
 }
 
 export function lateVoiceRefinementPatch(record: DurableOutboxRecord): Partial<DurableOutboxRecord> | undefined {
+  if (!canRefineDurableOutboxText(record)) {
+    tracked.delete(record.item.clientId);
+    return undefined;
+  }
   const { item, creation, template } = record;
   const entry = tracked.get(item.clientId);
   if (!entry?.refinedText) return undefined;

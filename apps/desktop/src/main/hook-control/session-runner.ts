@@ -2050,7 +2050,7 @@ export function createMakerHookSessionRunner(
         ...(req.source?.im ? { surface: 'im' as const } : {}),
       } as const;
 
-      const attachmentKey = req.isNew ? undefined : req.attachmentPreparationKey;
+      const attachmentKey = req.attachmentPreparationKey;
       let preparation = attachmentKey ? attachmentWriteReceipts.get(attachmentKey) : undefined;
       if (attachmentKey && (preparation?.sessionId !== session.id || preparation.attachments !== req.attachments)) {
         preparation = { sessionId: session.id, attachments: req.attachments, writes: createAttachmentWriteReceipts() };

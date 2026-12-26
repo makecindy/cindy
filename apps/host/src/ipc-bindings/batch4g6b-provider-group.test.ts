@@ -26,8 +26,13 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
   const jointAssembly = path.join('assembly', 'provider-share-guest-joint.ts');
   const sessionPieces = ['provider-share-session-hooks.ts', 'provider-share-local-domain.ts'].map(file => path.join('assembly', file));
+  const shareEntry = path.join('assembly', 'provider-share-entry.ts');
   const readSource = (file: string) => {
     const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+    if (file === shareEntry) {
+      return source.replace("import { createProviderGuestCatalog, type ProviderGuestCatalogSources } from '../agent/wave4/providerGuestCatalog.js';", '')
+        .replace('const openGuest = () => createProviderGuestCatalog({', '');
+    }
     return sessionPieces.includes(file) ? source.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '')
       .replace('ReturnType<typeof createHostProviderShareGuestCrossRegionLive>', '') : source;
   };
@@ -48,10 +53,15 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const liveImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== liveAssembly && file !== jointAssembly && file !== jointCore)
     .filter(file => /provider-share-guest-cross-region-live|createHostProviderShareGuestCrossRegionLive|provider-share-guest-joint|providerShareGuestJointCore|createHostShareGuestJoint/.test(readSource(file)));
+  const entryImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
+    .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== shareEntry)
+    .filter(file => /provider-share-entry|createHostProviderShareEntry/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+  assert.deepEqual(entryImporters, [], '分享入口休眠装配在切换包前不得被任何生产模块引用，生产入口不能经它启动来宾目录');
   assert.deepEqual(liveImporters, [], '跨区来宾长连与整链休眠装配在切换包前不得被任何生产模块引用');
   const dormantOwner = new Set([
     path.join('agent', 'wave4', 'providerGroup', 'executionGateCore.ts'),
     path.join('assembly', 'provider-group-account-facts.ts'),
+    path.join('assembly', 'provider-group-account-ports.ts'),
     path.join('assembly', 'provider-group-execution.ts'),
     path.join('assembly', 'provider-group-owner.ts'),
     path.join('assembly', 'provider-group-session-switch.ts'),
@@ -61,7 +71,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
   ]);
   const ownerImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && !dormantOwner.has(file))
-    .filter(file => /(provider-group-owner|provider-group-execution|provider-group-account-facts|provider-group-session-switch|provider-group-host|provider-group\/provider-group|owner-lifecycle|executionGateCore)(\.[jt]s)?['"]|wireHostProviderGroupOwner|createHostProviderGroupStore|createHostProviderGroupExecution|createHostProviderGroupHost|wireProviderGroupFamily|registerHostProviderGroupOwner|registerHostOwnerLifecycle|retireHostOwners|closeHostOwners/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+    .filter(file => /(provider-group-owner|provider-group-execution|provider-group-account-facts|provider-group-account-ports|provider-group-session-switch|provider-group-host|provider-group\/provider-group|owner-lifecycle|executionGateCore)(\.[jt]s)?['"]|wireHostProviderGroupOwner|createHostProviderGroupAccountPorts|createHostProviderGroupStore|createHostProviderGroupExecution|createHostProviderGroupHost|wireProviderGroupFamily|registerHostProviderGroupOwner|registerHostOwnerLifecycle|retireHostOwners|closeHostOwners/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
   assert.deepEqual(ownerImporters, [], '分组属主与执行休眠装配在切换包前不得被任何生产模块引用');
 });
 
