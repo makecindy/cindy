@@ -1062,7 +1062,7 @@ function GhostCardCanvas({
       if (result.retryAfter) await result.retryAfter;
       setPromptAsk(current => {
         if (current !== submitted) return current;
-        if (!result.retryAfter || !isDataOwnerGenerationCurrent(submitted.owner)) return null;
+        if ((!result.retryAfter && !result.pending) || !isDataOwnerGenerationCurrent(submitted.owner)) return null;
         return { ...submitted, phase: 'retry' };
       });
     });

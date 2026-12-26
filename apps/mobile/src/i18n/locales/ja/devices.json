@@ -1156,6 +1156,10 @@
     "createTeammate": "新しい仲間",
     "createMenu": "新規作成",
     "awaiting": "確認待ち",
+    "needsResponse_one": "{{count}} 件が対応待ち",
+    "needsResponse_other": "{{count}} 件が対応待ち",
+    "expandNested": "タスクを表示",
+    "collapseNested": "タスクを折りたたむ",
     "taskResult": "タスクの結果",
     "collapseResult": "結果を閉じる",
     "avatarStatus": {

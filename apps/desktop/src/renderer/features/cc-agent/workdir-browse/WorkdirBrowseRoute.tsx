@@ -150,7 +150,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     return () => { createSessionNavigationOwner.current = null; };
   }, [sessionId, browsableWorkdir, remoteHostId, deviceId, documentRouteSearch]);
 
-  const { content, setLocal: setLocalContent } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
+  const { content, autosaveReady, setLocal: setLocalContent } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
   const rail = useChatRailResize();
   const railCollapse = useChatRailCollapsed();
   const activeSessionIsOrcaLead = Boolean(currentSession && isOrcaLeadSession(currentSession));
@@ -418,6 +418,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
             <FileBodyView
               ref={fileBodyRef}
               workdir={browsableWorkdir}
+              autosaveReady={autosaveReady}
               remoteHostId={remoteHostId}
               deviceId={deviceId}
               sessionId={sessionId}
