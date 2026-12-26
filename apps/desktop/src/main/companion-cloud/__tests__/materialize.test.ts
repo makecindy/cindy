@@ -229,6 +229,58 @@ describe('materializeCompanion', () => {
     }
   });
 
+  it('completes V2 take-over when target project_*.md files lack required frontmatter or cloud contains legacy frontmatter', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-cloud-v2-memory-'));
+    try {
+      const destinationDir = path.join(dir, 'destination');
+      const destination = new MemoryStorage(destinationDir, DEFAULT_MEMORY_CONFIG, undefined, true);
+      await destination.init(dir);
+      await fs.writeFile(path.join(destinationDir, 'project_plan.md'), '---\ntitle: Local draft\n---\nold local content\n', 'utf8');
+      await fs.writeFile(path.join(destinationDir, 'project_notes.md'), '# Unstructured local note\nlocal text\n', 'utf8');
+
+      const cloudPlan = '---\ntitle: Project Plan\ndescription: Active plan\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced plan from computer A\n';
+      const cloudNotes = '---\ntitle: Project Notes\ndescription: Active notes\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced notes from computer A\n';
+      const cloudLegacy = '---\ntitle: Legacy Entry\n---\nHistorical cloud memory without description or type\n';
+      const prefs: Array<{ key: string; value: unknown }> = [
+        profilePref,
+        { key: 'companion.memory.v1:project_plan.md', value: { filename: 'project_plan.md', content: cloudPlan } },
+        { key: 'companion.memory.v1:project_notes.md', value: { filename: 'project_notes.md', content: cloudNotes } },
+        { key: 'companion.memory.v1:project_legacy.md', value: { filename: 'project_legacy.md', content: cloudLegacy } },
+      ];
+      const service = createBotMemoryService({
+        getStore: async () => destination as unknown as MakerMemoryStore,
+        readBot: async () => ({ scopeKey: 'proj:bot_mia', canonicalSessionId: null }),
+        requestRefresh: async () => undefined,
+      });
+      const restoreMemory = vi.fn((id: string, filename: string, raw: string) => service.restoreRaw(id, filename, raw));
+      const local = fakeLocal({
+        readMemory: (_id, filename) => fs.readFile(path.join(destinationDir, filename), 'utf8').catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        }),
+        restoreMemory,
+        removeMemory: (id, filename) => service.removeRaw(id, filename),
+      });
+      const log = { warn: vi.fn(), info: vi.fn() };
+      const { api } = cloud(prefs);
+      const { state } = memoryState();
+      state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
+
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
+      expect(state.isDemoted(actor.externalId)).toBe(false);
+      expect(log.warn).not.toHaveBeenCalledWith('Companion content could not be restored', expect.anything());
+      expect(await fs.readFile(path.join(destinationDir, 'project_plan.md'), 'utf8')).toBe(cloudPlan);
+      expect(await fs.readFile(path.join(destinationDir, 'project_notes.md'), 'utf8')).toBe(cloudNotes);
+      expect(await fs.readFile(path.join(destinationDir, 'project_legacy.md'), 'utf8')).toBe(cloudLegacy);
+
+      restoreMemory.mockClear();
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
+      expect(restoreMemory).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('updates an existing companion from the cloud; a tombstone deletes the local file whatever it holds', async () => {
     const { api } = cloud([profilePref,
       { key: 'companion.memory.v1:user_old.md', value: null },
