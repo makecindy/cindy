@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
 import { HOST_APP_SDK_PATH } from '../../../shared/mcpApps.js';
-import { hostAppSdkAsset } from '../hostSdk.js';
+import { loadHostAppSdkAsset } from '../hostSdk.js';
 import type { McpAppsHost } from '../host.js';
 import { setMcpAppsHost } from '../runtime.js';
 vi.mock('electron', async (original) => {
@@ -774,7 +774,7 @@ it('serves the executor SDK and importmap without widening CSP', async () => {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
   registerMcpAppProtocol();
-  const sdk = hostAppSdkAsset;
+  const sdk = await loadHostAppSdkAsset();
   expect(sdk.source).toBe(readFileSync(createRequire(import.meta.url).resolve('@modelcontextprotocol/ext-apps/app-with-deps'), 'utf8'));
   const id = mountRemoteAppDocument({ ...document, html: '<!doctype html><html><head><script type="module">import {App} from "@modelcontextprotocol/ext-apps"</script></head></html>', sdk }, 'renderer:1');
   const request = (path: string) => handler(new Request('cindy-mcp-app://' + id + '-view/' + path));
@@ -817,7 +817,7 @@ it('prepares each supplied document once for repeated resource requests', async 
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
   registerMcpAppProtocol();
-  supplyMcpAppDocument({ ...document, html: '<script type="module">import "@modelcontextprotocol/ext-apps"</script>', sdk: hostAppSdkAsset });
+  supplyMcpAppDocument({ ...document, html: '<script type="module">import "@modelcontextprotocol/ext-apps"</script>', sdk: await loadHostAppSdkAsset() });
   for (let i = 0; i < 2; i++) expect((await handler(new Request('cindy-mcp-app://untrusted-id-view/resource'))).status).toBe(200);
   expect(prepare).toHaveBeenCalledTimes(1);
 });
@@ -832,7 +832,7 @@ it('reuses parsed preparation while applying each view URL and current theme at 
   const authoredScript = "const end = '</head>';";
   const html = `<!doctype html><head><meta name="color-scheme" content="light dark"><script>${authoredScript}</script></head><body><p>${authoredLiteral}</p>`;
   for (const [viewId, theme] of [['first-view', 'dark'], ['second-view', 'light']]) {
-    supplyMcpAppDocument({ ...document, viewId, html, sdk: hostAppSdkAsset },
+    supplyMcpAppDocument({ ...document, viewId, html, sdk: await loadHostAppSdkAsset() },
       undefined, undefined, undefined, { theme });
     expect(prepare).toHaveBeenCalledOnce();
     const result = await (await handler(new Request(`cindy-mcp-app://${viewId}-view/resource`))).text();
