@@ -521,6 +521,7 @@ describe('useAskUserDictation', () => {
       expect(hook.result.current.state).toBe('error');
       expect(hook.result.current.lastError).toBe('ASR failed during drain');
       expect(toastError).toHaveBeenCalledExactlyOnceWith('ASR failed during drain');
+      expect(cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'ask-error-run' });
     } finally {
       toastError.mockRestore();
       hook.unmount();

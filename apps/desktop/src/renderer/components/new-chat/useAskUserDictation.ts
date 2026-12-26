@@ -402,9 +402,17 @@ export function useAskUserDictation(
         reportError(kept ? t('voiceInputOverlay.transcriptKept', { message }) : message);
         setVoiceState('error');
         setLiveText(null);
+        const failedRunId = runIdRef.current;
         runIdRef.current = null;
         void stopEngine();
         void restoreMute();
+        if (failedRunId) {
+          void window.electronAPI.voiceInput.cancel({ runId: failedRunId }).catch((error) => {
+            log.warn('ask-user dictation cancel failed after error', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
       }
     }
     return () => {
