@@ -17,6 +17,7 @@ import { messages as messagesTable, sessions as sessionsTable } from './schema';
 import { messageToCamel, projectStoredMessageContent } from './mapper';
 import {
   fuseRRF,
+  CLOUD_HISTORY_FTS_ROWIDS_SQL,
   buildCloudHistorySegmentedCjkFtsMatch,
   buildMessagesFtsMatch,
   buildMessagesFtsMatchForTokens,
@@ -607,6 +608,7 @@ async function runFtsArm(
     const extraParams: unknown[] = [];
     if (isCloudStage) {
       extraConds.push(
+        `+messages_fts.rowid IN (${CLOUD_HISTORY_FTS_ROWIDS_SQL})`,
         "m.role = 'assistant'",
         'm.client_id >= ?',
         'm.client_id < ?',
@@ -632,6 +634,10 @@ async function runFtsArm(
     const extraSelect = needsProjection
       ? ',\n           m.client_id   AS clientId,\n           m.agent_meta  AS agentMeta,\n           length(m.content) AS contentLength'
       : '';
+    const joinKeyword = isCloudStage ? 'CROSS JOIN' : 'JOIN';
+    const rankOrder = isCloudStage
+      ? '+messages_fts.rank, messages_fts.rowid'
+      : 'messages_fts.rank';
     let stageAccepted = 0;
     let stageTruncated = false;
 
@@ -645,13 +651,13 @@ async function runFtsArm(
            m.created_at  AS createdAt,
            substr(m.content, 1, ?) AS content${extraSelect}
       FROM messages_fts
-      JOIN messages m ON m.id = messages_fts.message_id
-      JOIN sessions s ON s.id = m.session_id
+      ${joinKeyword} messages m ON m.id = messages_fts.message_id
+      ${joinKeyword} sessions s ON s.id = m.session_id
      WHERE messages_fts MATCH ?
        AND messages_fts.rank MATCH 'bm25()'
        AND ${clause}
        ${extraClause}
-     ORDER BY messages_fts.rank
+     ORDER BY ${rankOrder}
      LIMIT ?${offsetClause}`;
       const queryParams = offset > 0
         ? [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...extraParams, queryLimit, offset]

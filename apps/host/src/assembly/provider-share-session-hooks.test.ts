@@ -629,10 +629,10 @@ test('a Fast policy saved just before the account switches is announced to neith
   assert.deepEqual([f.seen.pushes, f.seen.groups], [[], []]);
 });
 
-test('the session hooks stay dormant: no production file loads them and no channel is registered', () => {
+test('the session hooks stay dormant: only the local domain loads them and no channel is registered', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
     && /provider-share-session-hooks|createHostProviderShareSessionHooks|providerShareSessionHooksCore/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users, [path.join('assembly', 'provider-share-session-hooks.ts')]);
+  assert.deepEqual(users.sort(), ['provider-share-local-domain.ts', 'provider-share-session-hooks.ts'].map(file => path.join('assembly', file)));
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
 });

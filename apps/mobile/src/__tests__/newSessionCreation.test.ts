@@ -965,6 +965,41 @@ describe('newSessionCreation pipeline', () => {
     expect(getNewSessionCreationTask('s10')?.status).toBe('running');
   });
 
+  it('counts a new task as starting from the moment it appears until its first message is settled', async () => {
+    let refuse!: (error: Error) => void;
+    const maker = makeMaker();
+    const startingWhenCreated: boolean[] = [];
+    maker.createSession.mockImplementation(async (opts: { id: string }) => {
+      startingWhenCreated.push(remoteSessionStore.isSessionStarting(opts.id));
+      return { sessionId: opts.id };
+    });
+    maker.input.enqueue.mockImplementation(() => new Promise((_, reject) => { refuse = reject; }));
+    startNewSessionCreation(makeParams('starting-new', maker));
+    await flushPipeline();
+    expect(startingWhenCreated).toEqual([true]);
+    expect(remoteSessionStore.getHomeSessions().some((s) => s.id === 'starting-new')).toBe(true);
+    expect(remoteSessionStore.isSessionRunningOrStarting('starting-new')).toBe(true);
+
+    refuse(new Error('INVOKE_TIMEOUT'));
+    await flushPipeline();
+    expect(getNewSessionCreationTask('starting-new')?.status).toBe('enqueue-failed');
+    expect(remoteSessionStore.isSessionRunningOrStarting('starting-new')).toBe(false);
+  });
+
+  it.each([
+    ['dismissed', false, false],
+    ['handed to the background outbox', true, true],
+  ])('%s: a task whose creation is abandoned stops counting as starting unless the outbox keeps delivering', async (_name, keep, stays) => {
+    const maker = makeMaker();
+    maker.input.enqueue.mockImplementation(() => new Promise(() => undefined));
+    startNewSessionCreation(makeParams('abandoned-new', maker));
+    await flushPipeline();
+    expect(remoteSessionStore.isSessionStarting('abandoned-new')).toBe(true);
+    dismissNewSessionCreation('abandoned-new', keep ? { keepBackgroundDelivery: true } : {});
+    expect(remoteSessionStore.isSessionStarting('abandoned-new')).toBe(stays);
+    remoteSessionStore.clearSessionStarting('abandoned-new');
+  });
+
   it('dialogue 会话 getSession 失败时,queued.createOpts.workingDir 用 createSession 返回的分配目录兜底', async () => {
     const maker = makeMaker({
       createSession: vi.fn(async (opts: { id?: string }) => ({ sessionId: opts.id, workDir: '/allocated/dialogue-dir' })),
