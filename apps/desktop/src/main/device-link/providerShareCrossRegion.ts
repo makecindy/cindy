@@ -27,6 +27,7 @@ import { deviceName } from './deviceName.js';
 import { desktopDirectRuntime } from './directLink.js';
 import { type ProviderMetadataReadOptions, invokeProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { fetchIdentityCard, rethrowProviderShareError, sha256Hex } from './providerShareApi.js';
+import { providerListTime } from './providerShareListAuthority.js';
 import type { ProviderShareRegionBudget } from '../../shared/providerShare.js';
 import {
   applyCrossRegionListFailure,
@@ -554,8 +555,9 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean;
   target.readingDirectory = directoryCredential !== null;
   const isCurrent = () => current(rt) && target.requestRevision === revision;
   const run = (async () => {
-    const requestedWall = Date.now();
-    const requestedMono = performance.now();
+    const requested = providerListTime(true);
+    const requestedWall = requested.wall;
+    const requestedMono = requested.mono;
     try {
       const deviceId = getDeviceId();
       if (!deviceId) return;
@@ -597,7 +599,7 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean;
       await writeMarker(rt.account, region, shares.length > 0 && !!credential, shares.length === 0, isCurrent).catch((error) =>
         log.warn('cross-region marker write failed', { error: String(error) }));
       if (!isCurrent()) return;
-      state.viewAnchor = viewAnchors.make(region, requestedWall, requestedMono);
+      state.viewAnchor = viewAnchors.make(region, requestedWall, requestedMono, requested.suspendedMs);
       if (shares.length > 0 && credential && !state.client) {
         state.client = createClient(rt, state);
       }

@@ -132,6 +132,34 @@ describe('reapClaudeOrphansSync', () => {
     );
   });
 
+  it('kills historical orphans launched from a registered custom managed engine root', async () => {
+    const historicalPid = 222;
+    const execFileSync = vi.fn((file: string) => {
+      if (file === 'taskkill') return '';
+      return `${historicalPid}|99999|D:\\Cindy Engines\\claude-code\\2.1.219\\claude.exe --setting-sources user`;
+    });
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+      if (pid === 99999) {
+        const err = new Error('missing') as NodeJS.ErrnoException;
+        err.code = 'ESRCH';
+        throw err;
+      }
+      return true;
+    }) as typeof process.kill);
+    const { registerClaudeEngineRootMarkers, reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
+    registerClaudeEngineRootMarkers('D:\\Cindy Engines');
+
+    const result = reapClaudeOrphansSync();
+
+    expect(result.killedHistoricalOrphans).toBe(1);
+    expect(killSpy).toHaveBeenCalledWith(99999, 0);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'taskkill',
+      ['/T', '/F', '/PID', String(historicalPid)],
+      expect.objectContaining({ stdio: 'ignore' }),
+    );
+  });
+
   it('treats PPID <= 4 as dead and PPID === process.pid as alive without probing', async () => {
     const systemOrphanPid = 555;
     const selfChildPid = 666;

@@ -27,3 +27,4 @@ export { chatCompatibilityCapabilities } from './chat';
 export { isStrictCompatibleSchema } from './cindy/strict-schema';
 export { normalizeMiniMaxResponsesReasoning, normalizeMiniMaxResponsesRequest } from './providers/minimax';
 export { normalizeUnsupportedCodexWebSearch } from './providers/mimo';
+export { classifyUpstreamHttpError, isUpstreamHttpStatus, responsesInputItemCount } from './upstream-http-diagnostic';
