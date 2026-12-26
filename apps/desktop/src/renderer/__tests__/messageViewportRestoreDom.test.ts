@@ -19,6 +19,7 @@ import {
   type RenderItem,
 } from '../components/chat/MessageStream';
 import { requestFollowLatest } from '../components/chat/autoFollowIntent';
+import { setDisplayDensity } from '../components/chat/useAnswersOnly';
 import * as focusAnimation from '../components/chat/animateFocusScroll';
 import * as messageViewport from '../components/chat/useMessageViewport';
 import { findRenderItemElement, measureRestoredScrollGeometry, viewportAnchorCorrection } from '../components/chat/messageViewportCompensation';
@@ -738,6 +739,27 @@ describe('MessageStream follow-latest lifecycle', () => {
       focus.mockRestore();
     }
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it.each(['standard', 'minimal'] as const)('reveals a filtered machine reply focused from history search in %s density', (density) => {
+    setDisplayDensity(density);
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const machineInput: ChatMessage = {
+      ...older, clientId: 'machine-input', content: 'Continue', automationOrigin: { kind: 'session' },
+    };
+    const machineReply: ChatMessage = {
+      ...recent, clientId: 'machine-reply', role: 'assistant', content: 'Task finished',
+      replyToClientId: 'machine-input', turnCompleted: true,
+    };
+    const view = mountStream(`history-search-reveal-${density}`, 'machine-reply', 'raw', [machineInput, machineReply]);
+    try {
+      expect(view.viewport.querySelector('[data-message-client-id="machine-reply"]:not([data-message-placeholder])')).not.toBeNull();
+      expect(focus.mock.calls.at(-1)?.[0].getTarget()?.dataset.messageClientId).toBe('machine-reply');
+    } finally {
+      view.dispose();
+      focus.mockRestore();
+      setDisplayDensity('standard');
+    }
   });
 
   it('retries a pending focus when a middle row loads without changing the count or tail', () => {

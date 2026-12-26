@@ -3669,6 +3669,7 @@ export function MessageStream({
       return projectAnswersOnly(
         appendPendingQueueItems(ungroupedRenderItems, pendingMessages ?? EMPTY_PENDING_MESSAGES, messages),
         isSessionStreaming,
+        focusMessageClientId ?? undefined,
       );
     }
     const grouped = insertForkOriginItem(
@@ -3677,6 +3678,7 @@ export function MessageStream({
         displayDensity === 'standard' ? 'standard' : 'detailed',
         isSessionStreaming,
         (items) => workGroupProjection(items, isSessionStreaming, Boolean(historySnapshot?.ready)),
+        displayDensity === 'standard' ? focusMessageClientId ?? undefined : undefined,
       ),
       forkOrigin,
     );
@@ -3701,6 +3703,7 @@ export function MessageStream({
     pendingMessages,
     messages,
     botTailReplyIds,
+    focusMessageClientId,
   ]);
   const botReadThroughItems = useMemo(() => {
     if (!onBotReadThrough || displayDensity === 'detailed') return null;

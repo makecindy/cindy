@@ -13750,13 +13750,15 @@ function ensureInitialMessages(sessionId: string): void {
       let hasMore = serverMessagePageHasMore(existing);
       const MAX_NO_ANCHOR_BACKFILL_PAGES = 10;
       const MAX_PLAN_RESOLUTION_BACKFILL_PAGES = 10;
+      const MAX_REPLY_ORIGIN_BACKFILL_PAGES = 10;
 
       const initialHasVisibleAnchor = existing.some((row) => !isNonAnchorHistoryRow(row));
       const initialPlanState = historyRowsPlanBackfillState(existing, hasMore);
       const initialNeedsBackfill =
         hasMore &&
         (existing.every(isNonAnchorHistoryRow) ||
-          (initialPlanState.hasPlanEvent && !initialPlanState.isResolved));
+          (initialPlanState.hasPlanEvent && !initialPlanState.isResolved) ||
+          hasUnresolvedReplyOrigin(existing));
       if (initialHasVisibleAnchor) {
         const initialMapped = mapServerMessages(existing);
         const initialOldestId = oldestRow.id;
@@ -13795,6 +13797,7 @@ function ensureInitialMessages(sessionId: string): void {
       }
       let pagesFetched = 0;
       let planResolutionPagesFetched = 0;
+      let replyOriginPagesFetched = 0;
       while (hasMore) {
         if (!isCurrentHistoryLoad()) return;
         const needsAnchorBackfill =
@@ -13804,10 +13807,13 @@ function ensureInitialMessages(sessionId: string): void {
           planState.hasPlanEvent &&
           !planState.isResolved &&
           planResolutionPagesFetched < MAX_PLAN_RESOLUTION_BACKFILL_PAGES;
-        if (!needsAnchorBackfill && !needsPlanResolution) break;
+        const needsReplyOriginBackfill =
+          hasUnresolvedReplyOrigin(merged) && replyOriginPagesFetched < MAX_REPLY_ORIGIN_BACKFILL_PAGES;
+        if (!needsAnchorBackfill && !needsPlanResolution && !needsReplyOriginBackfill) break;
 
         pagesFetched += 1;
         if (needsPlanResolution) planResolutionPagesFetched += 1;
+        if (needsReplyOriginBackfill) replyOriginPagesFetched += 1;
         try {
           const older = visibleHistoryRows(sessionId, await listMessagesFor(sessionId, {
             limit: 50,
@@ -20144,6 +20150,17 @@ function isNonAnchorHistoryRow(m: Message): boolean {
     isAgentPlanHistoryToolUseRow(m) ||
     isSyntheticTriggerRow(m) ||
     isSubagentInternalHistoryRow(m)
+  );
+}
+
+function hasUnresolvedReplyOrigin(rows: readonly Message[]): boolean {
+  const clientIds = new Set(rows.map((row) => row.clientId));
+  return rows.some((row) =>
+    row.role === 'assistant'
+    && !row.agentMeta?.parentUuid
+    && typeof row.agentMeta?.replyToClientId === 'string'
+    && row.agentMeta.replyToClientId.length > 0
+    && !clientIds.has(row.agentMeta.replyToClientId),
   );
 }
 

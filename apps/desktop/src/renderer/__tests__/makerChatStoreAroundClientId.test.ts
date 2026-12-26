@@ -41,7 +41,7 @@ import { redactMessageRowForSharedGuest } from '../../main/device-link/sharedTas
 import { groupWorkRuns } from '@/components/chat/messageWorkGroups';
 import { simplifyBotRenderItems } from '@/features/bots/botConversationPresentation';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { aroundMessagesByClientIdFor } from '@/lib/makerTransport';
+import { aroundMessagesByClientIdFor, listMessagesFor } from '@/lib/makerTransport';
 import type { Message } from '@/lib/ccAgent.types';
 
 function makeElectronApiStub() {
@@ -89,6 +89,33 @@ describe('makerChatStore loadAroundMessageClientId', () => {
     makerChatStore.__teardownGlobalListeners();
     delete (globalThis as { window?: unknown }).window;
     vi.clearAllMocks();
+  });
+
+  it('backfills older pages until the initial reply origins are loaded', async () => {
+    const SID = 'sess-fork-origin';
+    vi.mocked(listMessagesFor)
+      .mockResolvedValueOnce([
+        serverMessage({
+          id: 'r50', clientId: 'completed', role: 'assistant', content: 'Task finished',
+          createdAt: '2026-06-12T00:00:04.000Z',
+          agentMeta: { replyToClientId: 'machine-input', turnCompleted: true },
+        }),
+        ...Array.from({ length: 49 }, (_, index) => serverMessage({
+          id: `r${49 - index}`, clientId: `progress-${index}`, role: 'assistant', content: 'Working',
+          createdAt: new Date(Date.parse('2026-06-12T00:00:03.000Z') - index).toISOString(),
+        })),
+      ])
+      .mockResolvedValueOnce([
+        serverMessage({
+          id: 'u1', clientId: 'machine-input', role: 'user', content: 'Continue',
+          createdAt: '2026-06-12T00:00:01.000Z', agentMeta: { origin: { kind: 'session' } },
+        }),
+      ]);
+    makerChatStore.ensureInitialMessages(SID);
+    for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+    expect(vi.mocked(listMessagesFor)).toHaveBeenCalledTimes(2);
+    expect(makerChatStore.getSnapshot(SID).messages.map((message) => message.clientId))
+      .toContain('machine-input');
   });
 
   it('loads around a message clientId and returns the found message', async () => {

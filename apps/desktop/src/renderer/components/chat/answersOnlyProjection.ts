@@ -104,6 +104,29 @@ function liftWorkGroupReplies(items: readonly RenderItem[]): RenderItem[] {
   });
 }
 
+function revealedTurnClientIds(
+  items: readonly RenderItem[],
+  revealClientId: string | undefined,
+): ReadonlySet<string> | undefined {
+  if (!revealClientId) return undefined;
+  const flat = flattenWorkGroups(items);
+  const index = flat.findIndex((item) => item.type === 'message' && item.message.clientId === revealClientId);
+  if (index < 0) return undefined;
+  const startsTurn = (item: RenderItem): boolean => item.type === 'message'
+    && item.message.role === 'user' && item.pending !== true
+    && item.message.delivery !== 'steer' && !isTurnContinuation(item.message);
+  let start = index;
+  while (start > 0 && !startsTurn(flat[start]!)) start -= 1;
+  let end = index + 1;
+  while (end < flat.length && !startsTurn(flat[end]!)) end += 1;
+  const ids = new Set<string>();
+  for (let cursor = start; cursor < end; cursor += 1) {
+    const item = flat[cursor]!;
+    if (item.type === 'message') ids.add(item.message.clientId);
+  }
+  return ids;
+}
+
 function answerRow(item: MessageRenderItem): MessageRenderItem {
   const { message } = item;
   if (!message.botStartedTasks && !message.botTaskResults && !message.botLearning && !message.memoryReads) return item;
@@ -119,12 +142,18 @@ function answerRow(item: MessageRenderItem): MessageRenderItem {
   };
 }
 
-export function projectAnswersOnly(items: readonly RenderItem[], isSessionStreaming: boolean): RenderItem[] {
+export function projectAnswersOnly(
+  items: readonly RenderItem[],
+  isSessionStreaming: boolean,
+  revealClientId?: string,
+): RenderItem[] {
+  const revealed = revealedTurnClientIds(items, revealClientId);
   const result: RenderItem[] = [];
   const visibleByInput = new Map<string, 'personal' | 'inherited' | 'hidden'>();
   const receiptByInput = new Map<string, boolean>();
   let turnIsMachine = false;
   let personalTurn = true;
+  let inputLoaded = false;
   let turnHead: string | undefined;
   let humanSteered = false;
   let fallback: { items: MessageRenderItem[]; index: number } | undefined;
@@ -161,6 +190,7 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     if (message.role === 'user') {
       const personal = isPersonalInput(message);
       if (!item.pending) {
+        inputLoaded = true;
         const continuation = isTurnContinuation(message);
         if (message.delivery !== 'steer' && !continuation) {
           finishTurn();
@@ -183,7 +213,7 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
           receiptByInput.set(message.clientId, turnIsMachine);
         }
       }
-      if ((personal && !message.isSyntheticTrigger) || message.blockedByGhost
+      if (((personal || revealed?.has(message.clientId)) && !message.isSyntheticTrigger) || message.blockedByGhost
         || message.askUserStatus === 'pending'
         || message.pendingQueueRetained === true) result.push(item);
       answerRunOpen = false;
@@ -200,18 +230,21 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     const explicitDelivery = message.role === 'assistant' && message.explicitDelivery === true;
     const personalDelivery = groupDelivery || explicitDelivery;
     const explicitLocalCard = isExplicitLocalResultCard(message);
+    const revealedMessage = revealed?.has(message.clientId) === true;
     const inputVisibility = explicitLocalCard || personalDelivery
       ? 'personal'
       : message.replyToClientId
-        ? visibleByInput.get(message.replyToClientId) ?? (personalTurn ? 'personal' : 'hidden')
+        ? visibleByInput.get(message.replyToClientId) ?? (inputLoaded && personalTurn ? 'personal' : 'hidden')
         : personalTurn ? 'personal' : 'hidden';
-    const visible = inputVisibility !== 'hidden';
+    const visible = revealedMessage || inputVisibility !== 'hidden';
     const inherited = inputVisibility === 'inherited';
-    const receipt = explicitLocalCard || personalDelivery
+    const receipt = revealedMessage
       ? false
-      : message.replyToClientId
-        ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
-        : turnIsMachine;
+      : explicitLocalCard || personalDelivery
+        ? false
+        : message.replyToClientId
+          ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
+          : turnIsMachine;
     if (message.botPrivateReply || message.parentToolUseId) {
       answerRunOpen = false;
       continue;
@@ -232,15 +265,16 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       continue;
     }
     if (message.role !== 'assistant' || message.failedSamplingAttempt ||
-      (message.assistantPhase === 'commentary' && !message.explicitDelivery && !hasRichAnswer(message.content))) {
+      (message.assistantPhase === 'commentary' && !message.explicitDelivery && !hasRichAnswer(message.content)
+        && !revealedMessage)) {
       answerRunOpen = false;
       continue;
     }
-    if (message.systemCardType && !MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType)) {
+    if (message.systemCardType && !MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType) && !revealedMessage) {
       answerRunOpen = false;
       continue;
     }
-    if (inherited && message.assistantPhase !== 'final_answer') {
+    if (inherited && !revealedMessage && message.assistantPhase !== 'final_answer') {
       if (!message.systemCardType && message.turnCompleted === true) {
         if (inheritedFinals) inheritedFinals.items.push(item);
         else inheritedFinals = { items: [item], index: result.length };
@@ -251,8 +285,10 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     const terminalAnswer = !message.systemCardType && (
       message.assistantPhase === 'final_answer' || message.turnCompleted || message.explicitDelivery
       || groupDelivery
-      || (message.assistantPhase === 'commentary' && hasRichAnswer(message.content)));
-    const allowedCard = Boolean(message.systemCardType && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType));
+      || hasRichAnswer(message.content)
+      || revealedMessage);
+    const allowedCard = Boolean(revealedMessage || (message.systemCardType
+      && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType)));
     if (terminalAnswer || allowedCard) {
       if (terminalAnswer && !personalDelivery) inheritedFinals = undefined;
       if (fallback && (answerRunOpen || !terminalAnswer)) {
@@ -271,10 +307,16 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
   return result;
 }
 
-export function projectDensityStandard(items: readonly RenderItem[], isSessionStreaming: boolean): RenderItem[] {
+export function projectDensityStandard(
+  items: readonly RenderItem[],
+  isSessionStreaming: boolean,
+  revealClientId?: string,
+): RenderItem[] {
+  const revealed = revealedTurnClientIds(items, revealClientId);
   const result: RenderItem[] = [];
   const personalByInput = new Map<string, boolean>();
   let personalTurn = true;
+  let inputLoaded = false;
 
   for (const item of items) {
     if (item.type !== 'message') {
@@ -285,13 +327,14 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
     if (message.role === 'user') {
       const personal = isPersonalInput(message);
       if (!item.pending) {
+        inputLoaded = true;
         const steerLike = message.delivery === 'steer' || isTurnContinuation(message);
         personalByInput.set(message.clientId,
           personal || (steerLike && personalTurn));
         if (!steerLike) personalTurn = personal;
         else if (personal) personalTurn = true;
       }
-      if ((personal && !message.isSyntheticTrigger) || message.blockedByGhost
+      if (((personal || revealed?.has(message.clientId)) && !message.isSyntheticTrigger) || message.blockedByGhost
         || message.askUserStatus === 'pending'
         || message.pendingQueueRetained === true) result.push(item);
       continue;
@@ -304,9 +347,10 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
     }
     const groupDelivery = message.role === 'assistant' && Boolean(message.sourceGroup);
     const explicitDelivery = message.role === 'assistant' && message.explicitDelivery === true;
-    const personal = groupDelivery || explicitDelivery || isExplicitLocalResultCard(message) || (message.replyToClientId
-      ? personalByInput.get(message.replyToClientId) ?? personalTurn
-      : personalTurn);
+    const personal = revealed?.has(message.clientId) === true
+      || groupDelivery || explicitDelivery || isExplicitLocalResultCard(message) || (message.replyToClientId
+        ? personalByInput.get(message.replyToClientId) ?? (inputLoaded && personalTurn)
+        : personalTurn);
     if (!personal) {
       continue;
     }
@@ -354,9 +398,10 @@ export function projectDensityTimeline(
   displayDensity: 'standard' | 'detailed',
   isSessionStreaming: boolean,
   groupWorkRuns: (items: RenderItem[]) => RenderItem[],
+  revealClientId?: string,
 ): RenderItem[] {
   const grouped = groupWorkRuns(items);
   return displayDensity === 'standard'
-    ? projectDensityStandard(liftWorkGroupReplies(grouped), isSessionStreaming)
+    ? projectDensityStandard(liftWorkGroupReplies(grouped), isSessionStreaming, revealClientId)
     : grouped;
 }

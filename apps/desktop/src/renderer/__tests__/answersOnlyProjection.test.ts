@@ -843,3 +843,37 @@ describe('seventh-round codex review findings', () => {
     );
   });
 });
+
+describe('fourteenth-round codex review findings', () => {
+  it('preserves unphased rich-answer deliveries before a later tool and summary in minimal density', () => {
+    const body = '```cindy-ui\n' + JSON.stringify({ seq: 1, op: 'create', id: 'heading', kind: 'heading', props: { text: 'Result' } }) + '\n';
+    const rich = row('rich', 'assistant', { replyToClientId: 'question', content: body });
+    const summary = row('summary', 'assistant', {
+      replyToClientId: 'question', content: 'Final summary', turnCompleted: true,
+    });
+    const items: RenderItem[] = [question, rich, toolRow('tool-1'), summary];
+    for (const source of [items, groupWorkRuns(items, false)]) {
+      expect(projectAnswersOnly(source, false)).toEqual([question, rich, summary]);
+    }
+  });
+
+  it('hides completed replies whose originating input is not loaded in minimal and standard density', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const thinking = row('thinking', 'thinking');
+    const completed = row('completed', 'assistant', {
+      replyToClientId: 'machine-input', content: 'Task finished', turnCompleted: true,
+    });
+    const items: RenderItem[] = [thinking, completed];
+    expect(projectAnswersOnly(items, false)).toEqual([]);
+    expect(collectClientIds(projectDensityStandard(items, false))).not.toContain('completed');
+    const personal = row('personal', 'assistant', {
+      replyToClientId: 'question', content: 'Answer', turnCompleted: true,
+    });
+    const missing = row('missing', 'assistant', {
+      replyToClientId: 'external-input', content: 'Attached answer', turnCompleted: true,
+    });
+    expect(projectAnswersOnly([question, personal, missing], false)).toEqual([question, personal, missing]);
+    expect(collectClientIds(projectDensityStandard([question, personal, missing], false)))
+      .toEqual(['question', 'personal', 'missing']);
+  });
+});
