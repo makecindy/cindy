@@ -1,5 +1,10 @@
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
-import { ACP_ACTION_REQUIRED_REASON, isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import {
+  ACP_ACTION_REQUIRED_REASON,
+  isProviderSafetyRefusalError,
+  matchesProviderOverloadText,
+  matchesProviderUsageLimitText,
+} from '@cindy/maker-shared/error-redaction';
 import {
   extractUsageLimitRecoveryHint,
   isBillingDepletionError,
@@ -43,7 +48,7 @@ export function classifyTurnUsageLimit(data: unknown): boolean {
   if (d.errorStatus === 429 || d.errorStatus === 529) return true;
   return isClaudeUsageLimitMessage(msg)
     || isChineseRateLimitMessage(msg)
-    || /rate.?limit|usage.?limit|quota|too\s*many\s*requests/i.test(msg);
+    || matchesProviderUsageLimitText(msg);
 }
 
 export function readStructuredUsageResetAt(data: unknown): number | null {
@@ -72,7 +77,7 @@ export function classifyTurnOverload(data: unknown): boolean {
   if (d.reason === UPSTREAM_OVERLOAD_REASON || d.reason === 'acp-overloaded') return true;
   if (d.errorStatus === 529) return true;
   const msg = typeof d.message === 'string' ? d.message : '';
-  return /\bat capacity\b|\boverloaded_error\b|\bcurrently overloaded\b/i.test(msg);
+  return matchesProviderOverloadText(msg);
 }
 
 export const OVERLOAD_RESUME_DELAY_MS = 60_000;

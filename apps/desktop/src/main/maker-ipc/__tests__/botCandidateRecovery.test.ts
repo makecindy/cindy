@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
+import { extractNonSecretErrorSignals, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent } from '@cindy/maker-core';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
 import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
@@ -95,8 +95,114 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<
 
 describe('Bot candidate recovery', () => {
   describe.each(['agent_settled', 'auto_retry_end'] as const)('Pi %s', terminal => {
+    const reset = { type: 'invalid_request_error', code: 'ECONNRESET', message: 'Provider request failed' };
+    const wrappedReset = JSON.stringify({ error: reset });
     it.each([
       [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
+      ...['400 ', '400: '].flatMap(prefix => [
+        { message: JSON.stringify(reset) },
+        { detail: wrappedReset },
+        { error: { message: wrappedReset } },
+        { message: JSON.stringify({ message: wrappedReset }) },
+      ].map(body => [undefined, { raw: prefix + JSON.stringify(body), exhaustedReason: 'pi-gateway-drop' }, true, null, null] as const)),
+      [400, { raw: '400: ' + wrappedReset }, false, null, null],
+      [400, { raw: '400: ' + JSON.stringify({ message: wrappedReset }) }, false, null, null],
+      [400, { raw: '400: ' + JSON.stringify({ message: JSON.stringify({ type: 'invalid_request_error', message: 'Invalid field' }) }) }, false, null, null],
+      [undefined, { raw: '400: ' + JSON.stringify({ message: JSON.stringify({ type: 'invalid_request_error', message: 'Credits exhausted' }) }) }, true, null, null],
+      ...[
+        { error: reset },
+        { type: 'invalid_request_error', error: 'ECONNRESET' },
+        { error: { type: 'invalid_request_error', message: 'Request failed', error: 'ECONNRESET' } },
+        { type: 'invalid_request_error', message: 'Request failed', error: JSON.stringify({ error: 'ETIMEDOUT' }) },
+        { type: 'invalid_request_error', message: 'Request failed', detail: JSON.stringify({ error: { message: 'socket hang up' } }) },
+        { type: 'invalid_request_error', code: 503, message: 'Provider request failed' },
+        { type: 'invalid_request_error', error: { type: 'ETIMEDOUT', message: 'Provider request failed' } },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: { detail: 'socket hang up' } }) },
+        { type: 'invalid_request_error', error: { message: 'Request failed', detail: 'fetch failed' } },
+      ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body), exhaustedReason: 'pi-gateway-drop' }, true, null, null] as const),
+      [undefined, {
+        raw: '400 {"type":"invalid_request_error","code":"CERT_REVOKED","message":"Connection error."}',
+        exhaustedReason: 'tls-certificate-error',
+      }, true, null, 'connection'],
+      [undefined, {
+        raw: '400 {"type":"invalid_request_error","code":"CERT_REVOKED","message":"Provider request failed"}',
+      }, terminal === 'auto_retry_end', null, 'connection'],
+      [undefined, { raw: '400 {"type":"invalid_request_error","detail":"Response API in-stream error"}' }, false, 'transient', 'transient'],
+      [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
+        error: { param: 'ECONNRESET', request_id: 'req-503', message: 'Invalid field' },
+      }) }) }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","code":"ECONNRESET","message":"Invalid field"}' }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","error":"ECONNRESET"}' }, false, null, null],
+      [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', error: JSON.stringify({
+        param: 'ECONNRESET', request_id: 'req-503', message: 'Invalid field',
+      }) }) }, false, null, null],
+      [undefined, {
+        raw: '400 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"Account unavailable"}}',
+        usageLimit: true,
+      }, true, 'connection', 'connection'],
+      [undefined, {
+        raw: '400 {"error":{"type":"invalid_request_error","code":"budget_exceeded","message":"Account unavailable"}}',
+        usageLimit: true, gatewayBudget: true,
+      }, false, null, null],
+      ...['insufficient_quota', 'rate_limit_exceeded', 'billing_error'].map(code => [undefined, {
+        raw: '400 ' + JSON.stringify({ error: { type: 'invalid_request_error', code, message: 'Account unavailable' } }),
+        usageLimit: code !== 'billing_error',
+      }, true, null, null] as const),
+      ...[
+        { type: 'invalid_request_error', error: { type: 'billing_error', code: 'payment_required', message: 'Account unavailable' } },
+        { type: 'billing_error', error: { type: 'invalid_request_error', code: 'payment_required', message: 'Account unavailable' } },
+        { type: 'invalid_request_error', code: 'billing_error', error: { code: 'payment_required', message: 'Account unavailable' } },
+        { type: 'invalid_request_error', message: JSON.stringify({ type: 'billing_error', code: 'payment_required' }) },
+        { type: 'billing_error', message: JSON.stringify({ type: 'invalid_request_error', code: 'payment_required' }) },
+        { type: 'invalid_request_error', error: { type: 'insufficient_balance_error', message: 'Insufficient Balance' } },
+        { type: 'invalid_request_error', code: 'insufficient_balance_error', message: 'Account unavailable' },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: { code: 'spending_cap', message: 'Account unavailable' } }) },
+        { type: 'invalid_request_error', message: 'Insufficient funds' },
+        { error: { type: 'invalid_request_error', message: 'Credits exhausted' } },
+        { error: { type: 'invalid_request_error', message: 'Payment required' } },
+        { type: 'invalid_request_error', error: 'Payment required' },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: 'Invalid API key' }) },
+        { type: 'invalid_request_error', message: 'Request failed', detail: 'Credit balance depleted' },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: { detail: 'You have run out of credits or need a Grok subscription.' } }) },
+        { type: 'invalid_request_error', error: { message: 'Account unavailable', detail: '账户余额不足' } },
+        { error: { type: 'invalid_request_error', message: 'Invalid API key' } },
+        { error: { type: 'invalid_request_error', message: 'The caller does not have permission' } },
+        { type: 'invalid_request_error', detail: 'Currently overloaded' },
+        { type: 'invalid_request_error', error: { message: 'Request failed', detail: 'No available OAuth accounts' } },
+        { type: 'invalid_request_error', message: JSON.stringify({ error: { message: 'Credit balance too low' } }) },
+        { type: 'invalid_request_error', error: { message: JSON.stringify({ detail: 'Model is at capacity' }) } },
+      ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body) }, true, null, null] as const),
+      [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
+        error: { param: 'invalid_api_key', message: 'Invalid field' },
+      }) }) }, false, null, null],
+      [undefined, { raw: '400 {"type":"invalid_request_error","message":"Missing bearer token"}' }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","message":"Invalid API key"}' }, false, null, null],
+      [400, { raw: '400 {"type":"invalid_request_error","param":"insufficient_balance_error","message":"Invalid field"}' }, false, null, null],
+      [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
+        error: { param: 'insufficient_balance_error', message: 'Invalid field' },
+      }) }) }, false, null, null],
+      ...['TLS handshake timeout', 'ConnectTimeoutError', 'account/rateLimits/read timed out', '[CODEX_ACCOUNT_SERVICE_UNREACHABLE]'].map(message => [
+        undefined, { raw: '400 ' + JSON.stringify({ error: { type: 'invalid_request_error', message } }), interrupted: false }, true, null, null,
+      ] as const),
+      [400, { raw: '400 {"type":"invalid_request_error","param":"ConnectTimeoutError","message":"Invalid timeout value"}' }, false, null, null],
+      [undefined, { raw: '400 {"error":{"type":"invalid_request_error","message":"529: Overloaded"}}', interrupted: true }, true, null, null],
+      [400, { raw: '400 {"type":"invalid_request_error","message":"- free space on that volume: 529 MB"}', interrupted: false }, false, null, null],
+      [400, { raw: '400 {"type":"invalid_request_error","message":"Retry budget exhausted"}' }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","code":"insufficient_balance_error"}' }, false, null, null],
+      [400, { raw: '400 {"type":"invalid_request_error","param":"billing_error","message":"Invalid field"}' }, false, null, null],
+      [400, { raw: '400 {"type":"invalid_request_error","param":"Payment required","request_id":"Credits exhausted","message":"Invalid field"}' }, false, null, null],
+      [400, { raw: '400: {"type":"invalid_request_error","message":"Credits exhausted"}' }, false, null, null],
+      [undefined, {
+        raw: '400 {"type":"invalid_request_error","code":"credit_balance_exhausted","message":"Account unavailable"}',
+      }, true, null, null],
+      [undefined, {
+        raw: '400 {"error":{"type":"invalid_request_error","code":"overloaded_error","message":"Account unavailable"}}',
+      }, true, null, null],
+      [400, {
+        raw: '400: {"error":{"type":"invalid_request_error","code":"insufficient_quota","message":"Account unavailable"}}',
+        usageLimit: true,
+      }, false, null, null],
+      [400, { raw: '400 {"error":{"type":"invalid_request_error","code":"invalid_value","message":"Invalid input"}}' }, false, null, null],
       [401, 'Invalid API key', true, 'connection', 'connection'],
       [502, 'Bad Gateway', true, 'transient', 'model'],
       [404, '{"code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
@@ -105,6 +211,13 @@ describe('Bot candidate recovery', () => {
       [404, '{"type":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
       [404, '{"error":{"type":"model_not_found","message":"The model does not exist"}}', true, 'model', 'model'],
       [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', true, 'model', 'model'],
+      [400, { raw: '400 {"error":{"type":"invalid_request_error","code":"model_not_found","message":"Unknown model"}}' }, true, 'model', 'model'],
+      [400, {
+        raw: '400 ' + JSON.stringify({ error: {
+          type: 'invalid_request_error', message: JSON.stringify({ error: { code: 'model_not_found', message: 'Unknown model' } }),
+        } }),
+      }, true, 'model', 'model'],
+      [400, { raw: '400 {"error":{"type":"invalid_request_error","message":"model_not_found"}}' }, false, null, null],
       [400, '400 {"code":"model_not_found"}', true, 'model', 'model'],
       [400, '400 {"type":"model_not_found"}', true, 'model', 'model'],
       [400, '400 {"code":"route_not_found","type":"model_not_found"}', false, null, null],
@@ -136,11 +249,11 @@ describe('Bot candidate recovery', () => {
       [404, 'model_not_found', false, null, null],
       [404, 'Not Found', false, null, null],
       [422, 'Invalid input', false, null, null],
-    ] as const)('preserves candidate and model-group recovery on Pi terminal HTTP %i (%s)', async (status, body, available, settledScope, exhaustedScope) => {
+    ] as const)('preserves candidate and model-group recovery on Pi terminal HTTP %s (%s)', async (status, body, available, settledScope, exhaustedScope) => {
       const logger: Parameters<typeof createPiTranslateContext>[0] = {
         trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
       };
-      const errorMessage = `cindy API error (${status}): ${body}`;
+      const errorMessage = typeof body === 'string' ? `cindy API error (${status}): ${body}` : body.raw;
       const ctx = createPiTranslateContext(logger);
       const queue = createAsyncQueue<AgentEvent>();
       try {
@@ -156,7 +269,26 @@ describe('Bot candidate recovery', () => {
         expect(errors[0].data).toMatchObject({ isTerminal: true });
         const { message, signals } = readTerminalTurnErrorSignals(errors[0], errors[0]);
         expect(signals.errorStatus).toBe(status);
-        expect(signals.usageLimit).toBe(status === 429 ? true : undefined);
+        if (status === undefined) {
+          expect(message).toBe(redactSensitiveText(errorMessage));
+          expect(signals.sdkError).toBe(message);
+        }
+        const quota = typeof body === 'object' && 'usageLimit' in body ? body.usageLimit : status === 429;
+        expect(signals.usageLimit).toBe(quota ? true : undefined);
+        if (typeof body === 'object' && 'interrupted' in body) {
+          expect(isInterruptedTurnError({ ...signals, message })).toBe(body.interrupted);
+        }
+        if (typeof body === 'object' && 'gatewayBudget' in body) {
+          const bot = harness();
+          expect(bot.isResumableTurnErrorCandidate({ ...signals, message }, bot.item)).toBe(false);
+          expect(bot.onResumableTurnError('s', { ...signals, message }, bot.item)).toBeNull();
+          expect(bot.fallback).not.toHaveBeenCalled();
+          expect(bot.resume).not.toHaveBeenCalled();
+        }
+        if (typeof body === 'object' && 'exhaustedReason' in body) {
+          expect(signals.reason).toBe(terminal === 'auto_retry_end' ? body.exhaustedReason : undefined);
+          expect(isInterruptedTurnError({ ...signals, message })).toBe(terminal === 'agent_settled');
+        }
         expect(isBotCandidateUnavailable({ ...signals, message })).toBe(available);
         expect(modelGroupFailureScope({ ...signals, message })).toBe(terminal === 'auto_retry_end' ? exhaustedScope : settledScope);
       } finally {

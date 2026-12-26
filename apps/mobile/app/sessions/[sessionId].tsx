@@ -772,7 +772,7 @@ import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { prCapsuleKind, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
 import { sessionWorktreeInfo } from '@/session/sessionWorktree';
-import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
+import { buildErrorDiagnosisPrompt, matchMobileTerminalError, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
 import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
 import { useSessionMessageHistoryRead } from '@/session/useSessionMessageHistoryRead';
@@ -1604,14 +1604,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const activeError = useMemo(() => {
     const message = inputProjection.error;
     if (!message) return null;
-    const terminal = remoteSessionRunStatus.terminalError;
+    const terminal = matchMobileTerminalError(inputProjection, remoteSessionRunStatus.terminalError);
     return {
       message,
       reason: inputProjection.errorReason,
       targetClientId: inputProjection.tailRecovery?.targetClientId ?? currentRecoveryClientId,
-      clientId: inputProjection.errorPersistId ?? (terminal?.message === message ? terminal.clientId : null),
+      clientId: inputProjection.errorPersistId ?? terminal?.clientId ?? null,
+      errorInstanceId: inputProjection.errorInstanceId,
+      errorDetails: terminal?.errorDetails,
     };
-  }, [inputProjection.error, inputProjection.errorReason, inputProjection.errorPersistId, remoteSessionRunStatus.terminalError,
+  }, [inputProjection.error, inputProjection.errorReason, inputProjection.errorPersistId, inputProjection.errorInstanceId, remoteSessionRunStatus.terminalError,
     inputProjection.tailRecovery?.targetClientId, currentRecoveryClientId]);
   const taskUpdates = useSessionTaskUpdates(sessionId);
   const activeComposerDraftScopeKey = composerDraftScopeKey(sessionId, routeDraft);
@@ -15139,6 +15141,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           onContinueAfterError={canContinueError ? continueQueueError : undefined}
                           onDiagnose={canDiagnoseError ? handleDiagnoseError : undefined}
                           projection={inputProjection}
+                          errorDetails={activeError?.errorDetails ?? renderWindow.activeErrorDetails}
                           readOnlyReason={queueAvailabilityReason}
                         />
                         </RenderDiagnosticBoundary>

@@ -117,6 +117,7 @@ export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', (
   forkOrigin?: MobileForkOrigin | null;
   errorTailClientId?: string | null;
   activeError?: {
+    errorInstanceId?: string | null;
     clientId?: string | null;
     targetClientId?: string | null;
     message: string;
@@ -146,18 +147,21 @@ export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', (
     historyItems,
     forkOrigin,
   );
+  let activeErrorDetails: string | undefined;
   const hasHiddenError = Boolean(errorTailClientId || activeError);
   if (hasHiddenError) {
     items = items.filter((item) => {
       if (item.type !== 'message' || item.message.role !== 'error') return true;
       const { source, rawError, errorReason } = item.message;
       if (!activeError) return source.clientId !== errorTailClientId;
-      if (activeError.clientId) return source.clientId !== activeError.clientId;
       const replyTo = source.agentMeta?.replyToClientId;
-      return !readingTail?.clientId || source.clientId !== readingTail.clientId
-        || Boolean(activeError.targetClientId && replyTo && activeError.targetClientId !== replyTo)
-        || rawError !== activeError.message
-        || Boolean(activeError.reason && errorReason && activeError.reason !== errorReason);
+      const matches = activeError.clientId ? source.clientId === activeError.clientId
+        : !!readingTail?.clientId && source.clientId === readingTail.clientId
+          && (!activeError.targetClientId || !replyTo || activeError.targetClientId === replyTo)
+          && rawError === activeError.message
+          && (!activeError.reason || !errorReason || activeError.reason === errorReason);
+      if (matches && (activeError.clientId || !activeError.errorInstanceId)) activeErrorDetails = item.message.errorDetails;
+      return !matches;
     });
   }
   const committed = previousRenderState?.sessionId === history.sessionId ? previousRenderState : null;
@@ -181,6 +185,7 @@ export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', (
       ? countMobileRenderItemDiffs(reconciled)
       : builtWindow.diffCount,
     items: reconciled,
+    activeErrorDetails,
     readingTail,
     prefix: committedPrefix,
     stablePrefixItemCount,

@@ -49,6 +49,7 @@ export interface InlineQueueSectionProps {
   boundByokLoginEngine?: MobilePluginEngine | null;
   onRecoverHistory?: () => void;
   projection: InputProjection;
+  errorDetails?: string;
   isRunning?: boolean;
   sessionSource?: string | null;
   providerId?: string | null;
@@ -71,6 +72,7 @@ export function InlineQueueSection({
   boundByokLoginEngine,
   onRecoverHistory,
   projection,
+  errorDetails,
   isRunning,
   sessionSource,
   providerId,
@@ -197,9 +199,10 @@ export function InlineQueueSection({
   const suggestion = usageLimitResumeAt && onChangeModel && !modelGroupSwitchOffer && retryable
     && projection.errorRetryText && thirdPartyLimitKind(projection.error ?? '', projection.errorReason) === 'gemini-suggested'
     ? t('session.tail.geminiSwitchSuggestion') : undefined;
+  const details = errorDetails ?? projection.error ?? '';
   const diagnose = onDiagnose ? () => onDiagnose({
     message: projectionError ?? '',
-    details: projection.error ?? '',
+    details,
     reason: projection.errorReason,
   }) : undefined;
   const explainButton = errorExplain ? <NoticeExplainButton content={errorExplain} /> : undefined;
@@ -287,7 +290,7 @@ export function InlineQueueSection({
             onPress: onCancelUsageLimitWait,
             testID: usageLimitResumeAt ? 'queue.inline.cancelUsageLimitWaitButton' : 'queue.inline.cancelNetworkRecoveryWaitButton',
           } : undefined}
-          message={projection.error}
+          message={details}
           suggestion={suggestion}
           detailActions={<>
             {errorActions}
@@ -310,7 +313,7 @@ export function InlineQueueSection({
           dismissHint={errorDisabledReason ?? undefined}
         >
           {pluginLoginMessage ? <View style={styles.errorActions}>{errorActions}</View> : <AgentErrorDetails
-            message={projection.error}
+            message={details}
             explainButton={explainButton}
             onDiagnose={diagnose}
             actions={errorActions}

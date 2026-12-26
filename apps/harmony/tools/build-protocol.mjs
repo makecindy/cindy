@@ -138,6 +138,7 @@ const bundle = await build({
       export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
       export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters, defaultProjectLetters, defaultProjectColor, projectDirectoryName } from './packages/maker-shared/src/projectIcons.ts';
       export { redactSensitiveText, requiresAgentErrorConfigurationChange } from './packages/maker-shared/src/errorRedaction.ts';
+      export { matchMobileTerminalError, readProviderErrorDetails } from './apps/mobile/src/session/errorDiagnosisPrompt.ts';
       export { isHookSchedulerOrigin } from './packages/maker-shared/src/messageSource.ts';
       export { AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES, LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD, LONG_USER_MESSAGE_COLLAPSED_LINES, shouldAutoCollapseUserMessageContent, truncateTextToVisualLines } from './apps/mobile/src/session/userMessageCollapse.ts';
       export { projectHistoryWorkLines } from './packages/maker-shared/src/historyWorkLines.ts';

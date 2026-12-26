@@ -8317,6 +8317,7 @@ const MessageItem = memo(function MessageItem({
       return (
         <ErrorMessageCard
           message={message.content}
+          sdkError={message.sdkError}
           savedInterruptedReply={savedInterruptedReply}
           reason={message.errorReason}
           providerId={message.errorProviderId}

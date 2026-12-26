@@ -33,14 +33,14 @@ import {
 
 const MODEL = 'claude-opus-5-5';
 
-function view(id: string, model: Record<string, unknown> = {}): ProviderView {
+function view(id: string, model: Record<string, unknown> = {}, agentKind = 'claude-code'): ProviderView {
   return {
     id,
     name: id,
-    agents: ['claude-code'],
+    agents: [agentKind],
     connected: true,
-    models: { 'claude-code': [{ id: MODEL, name: MODEL, efforts: [], defaultEffort: null, ...model }] },
-    routing: { 'claude-code': {} },
+    models: { [agentKind]: [{ id: MODEL, name: MODEL, efforts: [], defaultEffort: null, ...model }] },
+    routing: { [agentKind]: {} },
   } as unknown as ProviderView;
 }
 
@@ -53,6 +53,7 @@ const LEASE = { recovery: 'lease' };
 import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 
 const SWITCH_FAILURES = [
+  { cause: 'auth', signals: { message: '400 {"error":{"type":"invalid_request_error","code":"invalid_api_key","message":"Account unavailable"}}' } },
   { cause: 'usage-limit', signals: { sdkError: 'rate_limit' } },
   { cause: 'overload', signals: { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' } },
 ] as const;
@@ -95,7 +96,7 @@ function harness(options: {
         : options.cachedUnavailable?.members.includes(m.key)
           ? { member: m, label: `${m.key}-name`, state: 'unavailable',
             ...(options.cachedUnavailable.stale ? { providerContinuity: { stale: true, remainingMs: 600_000 } } : {}) }
-          : { member: m, label: `${m.key}-name`, state: 'ok', view: view(m.providerId, options.unusableModel?.[m.key]),
+          : { member: m, label: `${m.key}-name`, state: 'ok', view: view(m.providerId, options.unusableModel?.[m.key], options.row?.agentKind),
             ...(options.stale?.includes(m.key) ? { providerContinuity: { stale: true, remainingMs: 600_000 } } : {}),
             claudeUsage: options.usage?.[m.key], codexUsage: options.codexUsage?.[m.key] });
     },
@@ -738,6 +739,22 @@ describe('nextAfterStartFailure', () => {
 });
 
 describe('onTurnError (automatic switch)', () => {
+  it('moves a missing model to another group member without cooling the connection', async () => {
+    const signals = { errorStatus: 400, reason: 'model_unavailable', message: '400: Unknown model' };
+    const group = harness({ members: [LOCAL, MINI], row: { agentKind: 'pi' } });
+    group.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    expect(group.service.mayHandleTurnError('s1', signals)).toBe(true);
+    await group.service.onTurnError('s1', signals, 7);
+    expect(group.bindings.get('s1')?.memberKey).toBe(MINI.key);
+    expect(group.deps.continueSession).toHaveBeenCalledWith('s1', 99, expect.objectContaining({
+      agentSwitch: expect.objectContaining({ cause: 'failed' }),
+    }));
+    expect(group.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+    const disabled = harness({ autoSwitch: false });
+    disabled.bindings.set('s1', { providerId: 'anthropic', memberKey: LOCAL.key, at: 1 });
+    expect(disabled.service.mayHandleTurnError('s1', signals)).toBe(false);
+  });
+
   it.each(SWITCH_FAILURES)('hands off, cools the member and continues after $cause', async ({ cause, signals }) => {
     const h = harness();
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
@@ -756,10 +773,10 @@ describe('onTurnError (automatic switch)', () => {
       agentSwitch: { from: 'local-name', to: `${MINI.key}-name`, cause },
     }));
     expect(h.deps.fallback).not.toHaveBeenCalled();
-    expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(
-      1_000_000 + (cause === 'overload' ? PROVIDER_GROUP_FAILURE_COOLDOWN_MS : PROVIDER_GROUP_DEFAULT_COOLDOWN_MS),
-    );
-    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBeNull();
+    const cooldown = cause === 'usage-limit' ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+    const until = 1_000_000 + cooldown;
+    expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(until);
+    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBe(cause === 'auth' ? until : null);
   });
 
   it('shows source-unavailable on the switch card for the ACP source-unavailable notice while keeping auth cooling', async () => {

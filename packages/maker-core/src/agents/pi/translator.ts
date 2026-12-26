@@ -21,6 +21,7 @@ import {
   isTlsCertificateError,
   TLS_CERTIFICATE_ERROR_REASON,
   matchesDeterministicUsageExhaustionText,
+  matchesProviderRecoveryText,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   type NonSecretErrorSignals,
@@ -813,18 +814,105 @@ function isPiAbortedRequest(error: string): boolean {
   return /^Request was aborted[.!]?$/i.test(error.trim());
 }
 
-function isPiInvalidRequestEnvelope(rawError: string): boolean {
-  if (!rawError.startsWith('400:')) return false;
+function isPiTransportError(message: string): boolean {
+  return isNetworkishErrorMessage(message) || isStreamInterruptedErrorMessage(message) || isPiAbortedRequest(message);
+}
+
+const PI_ERROR_MAX_DEPTH = 2;
+
+function piErrorObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+function parsePiErrorObject(text: string): Record<string, unknown> | undefined {
+  if (!text.startsWith('{')) return undefined;
   try {
-    const body = JSON.parse(rawError.slice(4));
-    if (body?.type === 'invalid_request_error') return true;
-    const upstream = typeof body?.message === 'string' && !body.error
-      ? JSON.parse(body.message)
-      : body;
-    return upstream?.error?.type === 'invalid_request_error';
+    return piErrorObject(JSON.parse(text));
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+function piErrorFields(body: Record<string, unknown>) {
+  const error = piErrorObject(body.error);
+  const details: unknown[] = [error?.message, body.message, error?.detail, body.detail];
+  return { error, details };
+}
+
+function canShortenPiError(body: Record<string, unknown>, detail: string, modelUnavailable: boolean, depth = 0): boolean {
+  const { error } = piErrorFields(body);
+  return (error ? [body, error] : [body]).every(record => Object.entries(record).every(([field, value]) => {
+    if (value == null || value === '') return true;
+    if (record === body && field === 'error' && error) return true;
+    if (field === 'type' || field === 'code') {
+      return value === 'invalid_request_error' || (field === 'type' && value === 'error')
+        || (modelUnavailable && value === 'model_not_found');
+    }
+    if (field === 'object') return value === 'error';
+    if (field === 'param' || field === 'request_id') return typeof value === 'string';
+    if (field !== 'message' && field !== 'detail' && field !== 'error') return false;
+    if (typeof value === 'string' && value.trim() === detail) return true;
+    if (depth === PI_ERROR_MAX_DEPTH) return false;
+    const nested = typeof value === 'string' ? parsePiErrorObject(value.trim()) : piErrorObject(value);
+    return !!nested && canShortenPiError(nested, detail, modelUnavailable, depth + 1);
+  }));
+}
+
+function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean {
+  const { error, details } = piErrorFields(body);
+  const fields = [body.code, body.type, error?.code, error?.type, (error ?? body).error, ...details];
+  return fields.some(value => {
+    const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
+    if (text && !text.startsWith('{')) {
+      return matchesProviderRecoveryText(text) || isPiTransportError(text)
+        || isTlsCertificateError(text) || parseOverloadError(text) !== null;
+    }
+    if (depth === PI_ERROR_MAX_DEPTH) return false;
+    const nested = text ? parsePiErrorObject(text) : piErrorObject(value);
+    return !!nested && hasPiRecoverySignal(nested, depth + 1);
+  });
+}
+
+function isLegacyPiColonRequest(body: Record<string, unknown>): boolean {
+  if (body.type === 'invalid_request_error') return true;
+  const upstream = !body.error && typeof body.message === 'string'
+    ? parsePiErrorObject(body.message.trim()) : body;
+  return piErrorObject(upstream?.error)?.type === 'invalid_request_error';
+}
+
+function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
+  const prefix = /^\s*400([:\s])/.exec(rawError);
+  if (!prefix) return undefined;
+  const root = parsePiErrorObject(rawError.slice(prefix[0].length).trim());
+  if (!root) return undefined;
+  let invalidRequest = false;
+  let body: Record<string, unknown> | undefined = root;
+  let code: unknown;
+  let type: unknown;
+  let detail: string | undefined;
+  for (let depth = 0; body; depth++) {
+    const { error, details } = piErrorFields(body);
+    code = error?.code ?? body.code ?? code;
+    type = (error ?? body).type ?? type;
+    invalidRequest ||= body.type === 'invalid_request_error' || type === 'invalid_request_error';
+
+    const text = details.find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
+    detail = text ?? detail;
+    if (depth === PI_ERROR_MAX_DEPTH || (!text && !error?.error)) break;
+    body = text ? parsePiErrorObject(text) : error;
+  }
+  const modelUnavailable = (code ?? type) === 'model_not_found';
+  if (!invalidRequest && !modelUnavailable) return undefined;
+  const whitespaceDelimited = prefix[1] !== ':';
+  const legacyRequest = !whitespaceDelimited && isLegacyPiColonRequest(root);
+  if (!legacyRequest && !modelUnavailable && (signals.usageLimit || hasPiRecoverySignal(root))) return undefined;
+  return {
+    errorStatus: 400,
+    modelUnavailable,
+    message: whitespaceDelimited && detail && !detail.startsWith('{') && canShortenPiError(root, detail, modelUnavailable)
+      ? '400: ' + detail : undefined,
+  };
 }
 
 function isOpenCodeGoRegionRejection(error: string): boolean {
@@ -964,17 +1052,21 @@ function isPiUsageResetError(message: string, errorStatus: number | undefined, u
 
 function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
-  const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
+  const envelope = pi400ErrorEnvelope(rawError, signals);
+  const errorStatus = signals.errorStatus ?? envelope?.errorStatus;
   const reportedStatus = piReportedHttpStatus(rawError) ?? errorStatus;
   const redactedError = redactSensitiveText(rawError);
+  const readableError = envelope?.message ? redactSensitiveText(envelope.message) : redactedError;
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
   const usageResetAt = isPiUsageResetError(rawError, reportedStatus, signals.usageLimit)
     ? piUsageResetAtFromMessage(rawError, Date.now()) : null;
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
-    ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
+    ? UPSTREAM_OVERLOAD_REASON
+    : errorStatus === 400 && envelope?.modelUnavailable ? 'model_unavailable'
+      : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
   return {
-    message: redactedError,
+    message: readableError,
     sdkError: redactedError,
     ...(usageResetAt !== null ? { usageResetAt } : {}),
     ...(errorStatus !== undefined ? { errorStatus } : {}),
@@ -994,9 +1086,9 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
   };
 }
 
-function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string }): void {
+function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string; sdkError?: string }): void {
   if (error.reason !== CONTEXT_OVERFLOW_REASON) return;
-  const measured = llamaContextSizeRejection(error.message);
+  const measured = llamaContextSizeRejection(error.sdkError ?? error.message);
   if (!measured) return;
   ctx.contextTokens = measured.promptTokens;
   ctx.contextWindow = measured.contextWindow;
@@ -1005,12 +1097,7 @@ function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string;
 function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
   if (message.stopReason === 'error') return true;
   if (message.stopReason !== 'aborted') return false;
-  const errorMessage = message.errorMessage?.trim() ?? '';
-  return errorMessage.length > 0 && (
-    isNetworkishErrorMessage(errorMessage)
-    || isStreamInterruptedErrorMessage(errorMessage)
-    || isPiAbortedRequest(errorMessage)
-  );
+  return isPiTransportError(message.errorMessage?.trim() ?? '');
 }
 
 function toolResultFullText(result: unknown): string {
@@ -1637,7 +1724,7 @@ function translatePiEventInternal(
       if (isCurrentTurnHostAbortRequested(ctx)) return;
       const progress = modelRetryCounts(event.attempt, event.maxAttempts);
       const rawRetryError = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : '';
-      if (isOpenCodeGoRegionRejection(rawRetryError || ctx.pendingAssistantError?.message || '')) {
+      if (isOpenCodeGoRegionRejection(rawRetryError || ctx.pendingAssistantError?.sdkError || ctx.pendingAssistantError?.message || '')) {
         queue.push({
           type: 'error',
           source: 'pi',
@@ -1651,7 +1738,7 @@ function translatePiEventInternal(
       }
       const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
       const pendingError = rawRetryError ? null : ctx.pendingAssistantError;
-      const rawMessage = rawRetryError || pendingError?.message || '';
+      const rawMessage = rawRetryError || pendingError?.sdkError || pendingError?.message || '';
       const messageForDisplay = sdkError?.trim() || pendingError?.message || '';
       const signals = extractNonSecretErrorSignals(rawMessage);
       const errorStatus = piReportedHttpStatus(rawMessage) ?? signals.errorStatus ?? pendingError?.errorStatus;
@@ -1712,10 +1799,10 @@ function translatePiEventInternal(
       const finalError = rawFinalError
         ? piAssistantErrorOf(rawFinalError)
         : pendingError ?? piAssistantErrorOf('pi auto-retry failed');
-      const finalMessage = rawFinalError ?? finalError.message;
-      const finalStatus = piReportedHttpStatus(finalMessage) ?? finalError.errorStatus;
+      const finalMessage = rawFinalError ?? finalError.sdkError ?? finalError.message;
+      const reportedStatus = piReportedHttpStatus(finalMessage) ?? finalError.errorStatus;
       if (finalError.usageResetAt === undefined
-        && isPiUsageResetError(finalMessage, finalStatus, finalError.usageLimit === true)) {
+        && isPiUsageResetError(finalMessage, reportedStatus, finalError.usageLimit === true)) {
         const eventResetAt = readPiUsageResetAt(event, Date.now());
         if (eventResetAt !== null) finalError.usageResetAt = eventResetAt;
       }
@@ -1729,6 +1816,7 @@ function translatePiEventInternal(
       const exhaustedReason = (!finalError.reason || finalError.reason === 'upstream-http-error') && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
+      const finalStatus = finalError.errorStatus ?? (reportedStatus !== 400 ? reportedStatus : undefined);
       queue.push({
         type: 'error',
         data: {

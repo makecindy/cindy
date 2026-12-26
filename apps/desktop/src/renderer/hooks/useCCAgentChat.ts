@@ -173,6 +173,7 @@ interface UseCCAgentChatReturn {
   updateLastSystemCardData: (patch: Record<string, unknown>) => void;
   updateSystemCardData: (clientId: string, patch: Record<string, unknown>) => void;
   error: string | null;
+  errorSdkError?: string | null;
   usageLimitRecovery: UsageLimitRecoveryHint | null;
   errorSourceProviderId?: string;
   errorReason: string | null;
@@ -935,6 +936,7 @@ export function useCCAgentChat(
     updateLastSystemCardData,
     updateSystemCardData,
     error: lightState.error ?? lightState.recoverableError,
+    errorSdkError: lightState.error ? lightState.errorSdkError : null,
     usageLimitRecovery:
       lightState.error || lightState.recoverableError ? (lightState.usageLimitRecovery ?? null) : null,
     errorSourceProviderId: lightState.error ? lightState.errorSourceProviderId : undefined,

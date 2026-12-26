@@ -5,12 +5,16 @@ import {
   isAccountUsageLimitReachedText,
   isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
+  matchesBotCandidateAccountText,
+  matchesConnectionUnreachableText,
   matchesDeterministicUsageExhaustionText,
+  matchesProviderCallerPermissionText,
   parseAgentErrorCode,
   TLS_CERTIFICATE_ERROR_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
+  classifyTurnRequestFailure,
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
   isAcpTransientExecutorStepError,
@@ -107,8 +111,6 @@ export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorS
     /\binsufficient_quota\b|insufficient[_ -](?:balance|credits?|funds)|credit balance (?:is )?too low|402 payment required|billing[_ -](?:hard[_ -])?limit|spend(?:ing)?[_ -]limit|out of credits?|no remaining credits?|exceeded your current quota|余额不足|欠费/i.test(signals.message ?? '');
 }
 
-const CONNECTION_UNREACHABLE_TEXT = /\[CODEX_ACCOUNT_SERVICE_UNREACHABLE\]|\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ConnectTimeoutError)\b|connect ETIMEDOUT|TLS handshake timeout|account\/rateLimits\/read timed out/i;
-
 export function isConnectionUnreachableError(signals: InterruptedTurnErrorSignals): boolean {
   const reason = signals.reason ?? '';
   if (reason === TLS_CERTIFICATE_ERROR_REASON) return true;
@@ -116,7 +118,7 @@ export function isConnectionUnreachableError(signals: InterruptedTurnErrorSignal
     return false;
   }
   const message = signals.message ?? '';
-  if (CONNECTION_UNREACHABLE_TEXT.test(message)) return true;
+  if (matchesConnectionUnreachableText(message)) return true;
   const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) || reason === 'agent-start-failed';
   return startupFailure && isNetworkishErrorMessage(message);
 }
@@ -176,9 +178,8 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   const transientInvalidArgument =
     !['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag) &&
     isAcpTransientInvalidArgumentError(signals);
-  const explicitModelUnavailable = signals.errorStatus === 400 && reason === 'model_unavailable';
   if (
-    ([400, 413, 422].includes(signals.errorStatus ?? 0) && !explicitModelUnavailable
+    (classifyTurnRequestFailure(signals.errorStatus, reason) === 'invalid-request'
       && !(signals.errorStatus === 400 && transientInvalidArgument)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)
   ) return false;
@@ -199,7 +200,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   if ([401, 402, 403, 429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? 0)) return true;
   if (/permission denied/i.test(message)) return false;
   if (extractNonSecretErrorSignals(message).errorStatus === 403
-    || /\bthe caller does not have permission\b/i.test(message)) return true;
+    || matchesProviderCallerPermissionText(message)) return true;
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
   const serviceFailureText = reason === 'acp-request-failed' && tag === 'invalid_request'
     ? message.replace(CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE, '$1')
@@ -212,7 +213,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
     || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_LOGIN_TEXT.test(message)
-    || /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(message);
+    || matchesBotCandidateAccountText(message);
 }
 
 export type ModelGroupFailureScope = 'transient' | 'overload' | 'model' | 'connection' | 'safety-refusal';
@@ -294,9 +295,9 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const status = input.errorStatus ?? leadingHttpStatus(message);
   if (startupFailure && tag === 'model_not_found') return 'model';
   const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
-  const explicitModelUnavailable = (status === 400 || status === 404) && reason === 'model_unavailable';
-  if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument && !explicitModelUnavailable) ||
-    isContextOverflowErrorMessage(message) || (!explicitModelUnavailable && MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message)) ||
+  const requestFailure = classifyTurnRequestFailure(status, reason);
+  if ((requestFailure === 'invalid-request' && !transientInvalidArgument) ||
+    isContextOverflowErrorMessage(message) || (requestFailure !== 'model-unavailable' && MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return null;
   const signals = status !== undefined && input.errorStatus === undefined ? { ...input, errorStatus: status } : input;
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, message);
@@ -322,7 +323,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     Boolean(agentCode && REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)) ||
     isMemberBudgetPaused(message) ||
     status === 410 || status === 403 || extractNonSecretErrorSignals(message).errorStatus === 403 ||
-    /\bthe caller does not have permission\b/i.test(message) || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)) return 'model';
+    matchesProviderCallerPermissionText(message) || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)) return 'model';
   if (tag === 'permission_error' || /\bpermission denied\b/i.test(message)) return null;
   if (startupFailure && !STARTUP_RETRY_SHORTLY_TEXT.test(message)) return 'model';
   if (reason === 'upstream-overload' || reason === 'acp-overloaded' || signals.codexErrorInfo === 'serverOverloaded'

@@ -1,4 +1,4 @@
-import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName, isHookSchedulerOrigin, redactSensitiveText,
+import { isSteerUserRow, isContinuationMessage, isOwnUserBubble, sharedTaskAuthorAccountId, sharedTaskAuthorName, isHookSchedulerOrigin, readProviderErrorDetails, redactSensitiveText,
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD, AUTOMATION_USER_MESSAGE_COLLAPSED_LINES,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD, LONG_USER_MESSAGE_COLLAPSED_LINES, shouldAutoCollapseUserMessageContent } from './protocol.generated';
 import { toolLabels } from './taskWork';
@@ -214,7 +214,7 @@ export function taskPage(rows, task, viewer = {}) {
       const rawError = typeof parsed?.message === 'string' ? parsed.message : body(row.content);
       const errorReason = typeof parsed?.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim() : undefined;
       page.push({ id: row.id, clientId: row.clientId || '', role: 'error', createdAt: messageTimestamp(row.createdAt),
-        title: rawError || 'error', rawError: rawError || '', ...(errorReason ? { errorReason } : {}) });
+        title: rawError || 'error', rawError: readProviderErrorDetails(parsed?.sdkError) ?? rawError ?? '', ...(errorReason ? { errorReason } : {}) });
       continue;
     }
     let title, detail;

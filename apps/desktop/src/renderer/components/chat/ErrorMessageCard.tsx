@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
 import { buildChatErrorExplain, formatUsageLimitResetAt, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
-import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
+import { providerErrorDiagnostics, renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { useTranslation } from 'react-i18next';
@@ -49,6 +49,7 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 
 export function ErrorMessageCard({
   message,
+  sdkError,
   savedInterruptedReply,
   reason,
   providerId,
@@ -68,6 +69,7 @@ export function ErrorMessageCard({
   onReselectFailedModel,
 }: {
   message: string;
+  sdkError?: string;
   savedInterruptedReply?: boolean;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   onRetry?: () => Promise<void>;
@@ -282,13 +284,14 @@ export function ErrorMessageCard({
       ? explain
       : undefined;
   const showRawToggle = kind === 'reply-error' && Boolean(decoded) && !pluginManagedSignIn;
+  const diagnosticDetails = providerErrorDiagnostics(message, sdkError);
 
   if (reason === ACP_ACTION_REQUIRED_REASON) {
     return (
       <PluginActionRequiredNotice
         className="p-2"
         message={message}
-        details={message}
+        details={diagnosticDetails}
         data-testid="error-message-card"
         providerId={providerId}
         canOpenPluginSettings={canOpenPluginSettings && kind === 'reply-error'}
@@ -311,9 +314,9 @@ export function ErrorMessageCard({
       className="p-2"
       message={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedTitle') : text}
       description={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
-        : kind === 'reply-error' && !pluginManagedSignIn && renderProviderErrorExplanation(message, text, t)}
+        : kind === 'reply-error' && !pluginManagedSignIn && renderProviderErrorExplanation(message, text, t, sdkError)}
       explain={resolvedExplain}
-      details={showRawToggle ? message : undefined}
+      details={showRawToggle ? diagnosticDetails : undefined}
       actions={pluginManagedSignIn ? (
         <PluginEngineSignInAction engineKey={pluginManagedSignIn.key} pluginInstanceId={pluginManagedSignIn.ghostId} />
       ) : kind === 'reply-error' && i18nKey === 'chat.errorBanner.turnPolicyUnsupported' && onReselectFailedModel ? (
@@ -333,7 +336,7 @@ export function ErrorMessageCard({
         </Button>
       ) : canConfigureAutoReview && parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_NO_AVAILABLE_MODEL'
         ? <AutoReviewRecoveryActions /> : undefined}
-      onDiagnose={showRawToggle && onDiagnose ? () => onDiagnose({ message: text, details: message, reason }) : undefined}
+      onDiagnose={showRawToggle && onDiagnose ? () => onDiagnose({ message: text, details: diagnosticDetails, reason }) : undefined}
       data-testid="error-message-card"
     />
   );

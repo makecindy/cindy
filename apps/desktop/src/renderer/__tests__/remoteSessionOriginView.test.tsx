@@ -19,6 +19,7 @@ import { appendQuoteToComposerDocument } from '@/lib/composerQuoteDocument';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
 import { CCAgentFeatureLayout } from '@/features/cc-agent/CCAgentFeatureLayout';
+import * as diagnosis from '@/lib/errorDiagnosisPrompt';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
@@ -151,6 +152,8 @@ it('does not use the former device row while the confirmed origin has no snapsho
 function installSessionViewApi(local?: {
   platform: string;
   row: Session;
+  projection?: Partial<AgentInputProjection>;
+  sdkError?: string;
   detail: Promise<Session>;
   message: { id: string; sessionId: string; clientId: string; role: string; content: string; createdAt: string };
   turnInProgress?: boolean;
@@ -166,10 +169,12 @@ function installSessionViewApi(local?: {
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: () => {} });
   Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
   Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
+  const storedMessage = local?.sdkError === undefined ? local?.message
+    : { ...local.message, content: { message: local.message.content, sdkError: local.sdkError } };
   const projection = (): AgentInputProjection => ({ sessionId: local?.row.id ?? 'migrated-canonical', turnInProgress: local?.turnInProgress ?? false,
     pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
     queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null,
-    recovery: null, errorRetryText: null, credentialSwitchWait: null });
+    recovery: null, errorRetryText: null, credentialSwitchWait: null, ...local?.projection });
   const invoke = vi.fn(async (_device: string, channel: string) => {
     if (channel === 'local-db:sessions:get') return remote;
     if (channel === 'maker:input:get-projection' || channel === 'maker:input:enqueue') return projection();
@@ -227,23 +232,102 @@ function installSessionViewApi(local?: {
         listeners.add(listener);
         return () => listeners.delete(listener);
       } },
-      subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe }, messages: { list: async () => local ? [local.message] : [] },
+      subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe }, messages: { list: async () => storedMessage ? [storedMessage] : [] },
       recentWorkdirs: { list: async () => [], onChanged: unsubscribe }, projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: { listWorkersByLead: async () => [], getByLeadSession: async () => null } },
   });
   return { invoke, listeners, enqueue, createSideChat, listSideChats };
 }
 
+function renderSessionView(sessionId: string) {
+  return render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${sessionId}`]}>
+      <CCAgentSessionView sessionIdProp={sessionId} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+}
+
+it('carries the current Pi SDK error from the stream to live details and diagnosis before reload', async () => {
+  const row: Session = { ...session('Live failure'), id: 'live-pi-error', source: 'desktop', agentKind: 'pi' };
+  const message = { id: 'stored', sessionId: row.id, clientId: 'input', role: 'user', content: 'Check image', createdAt: row.createdAt };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message });
+  const prefill = vi.spyOn(diagnosis, 'prefillErrorDiagnosisDraft').mockReturnValue({ workspacePrompt: 'dialogue' });
+  sessionsStore.reset();
+  try {
+    await sessionsStore.ensureByFilter('active');
+    await i18n.changeLanguage('zh-CN');
+    const view = renderSessionView(row.id);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).historyLoaded).toBe(true));
+    const explanation = 'Image exceeds the request limit';
+    const emitError = (requestId: string) => act(async () => makerChatStore.__applyStreamEventForTest(row.id, {
+      sessionId: row.id, type: 'error', source: 'pi', data: {
+        isTerminal: true, message: '400: ' + explanation, errorStatus: 400,
+        sdkError: '400 ' + JSON.stringify({ error: { message: explanation, code: 'body_limit', param: 'images' }, request_id: requestId }),
+      },
+    }));
+    await emitError('req_first');
+    expect(makerChatStore.getShellLightSnapshot(row.id).errorSdkError).toContain('req_first');
+    expect(await view.findByText(explanation)).toBeTruthy();
+    await emitError('req_latest');
+    fireEvent.click(view.getByText(i18n.t('chat.errorBanner.networkShowRaw')));
+    expect(view.getByText(/req_latest/).textContent).toContain('body_limit');
+    expect(view.queryByText(/req_first/)).toBeNull();
+    fireEvent.click(view.getByText(i18n.t('chat.errorBanner.diagnose')));
+    const prompt = prefill.mock.calls[0][0];
+    expect(prompt).toContain('req_latest');
+    expect(prompt).toContain('images');
+    expect(prompt).not.toContain('req_first');
+  } finally {
+    cleanup();
+    prefill.mockRestore();
+    sessionsStore.reset();
+  }
+});
+
+it.each([true, false])('restores Pi diagnostics only for a matching projected error row (matches: %s)', async matches => {
+  const row: Session = { ...session('Restored failure'), id: 'restored-pi-error-' + matches, source: 'desktop', agentKind: 'pi' };
+  const explanation = 'Image exceeds the request limit';
+  const savedError = '400: ' + explanation;
+  const error = matches ? savedError : '400: Input dispatch failed';
+  const sdkError = '400 ' + JSON.stringify({ error: { message: explanation, code: 'body_limit', param: 'images' }, request_id: 'req_restored' });
+  const message = { id: 'stored', sessionId: row.id, clientId: 'error-row', role: 'error', content: savedError, createdAt: row.createdAt };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message, sdkError,
+    projection: { error, errorPersistId: message.clientId, errorInstanceId: 'restored-instance' } });
+  const prefill = vi.spyOn(diagnosis, 'prefillErrorDiagnosisDraft').mockReturnValue({ workspacePrompt: 'dialogue' });
+  sessionsStore.reset();
+  try {
+    await sessionsStore.ensureByFilter('active');
+    await i18n.changeLanguage('zh-CN');
+    const view = renderSessionView(row.id);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id)).toMatchObject({
+      historyLoaded: true, error, errorPersistId: message.clientId,
+      messages: [expect.objectContaining({ clientId: message.clientId, sdkError })],
+    }));
+    if (matches) expect(await view.findByText(explanation)).toBeTruthy();
+    expect(view.queryByText(/req_restored/)).toBeNull();
+    fireEvent.click(await view.findByText(i18n.t('chat.errorBanner.networkShowRaw')));
+    fireEvent.click(view.getByText(i18n.t('chat.errorBanner.diagnose')));
+    if (matches) {
+      expect(view.getByText(/req_restored/).textContent).toContain('body_limit');
+      expect(prefill.mock.calls[0][0]).toContain('req_restored');
+    } else {
+      expect(view.queryByText(/req_restored/)).toBeNull();
+      expect(prefill.mock.calls[0][0]).toContain('Input dispatch failed');
+      expect(prefill.mock.calls[0][0]).not.toContain('req_restored');
+    }
+  } finally {
+    cleanup();
+    prefill.mockRestore();
+    sessionsStore.reset();
+  }
+});
+
 it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
   const { invoke } = installSessionViewApi();
   formerCopyFirst();
   remoteProjectsStore.pinSessionOrigin('new-home', 'migrated-canonical');
   await i18n.changeLanguage('zh-CN');
-  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
-    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={['/cc-agent/migrated-canonical']}>
-      <CCAgentSessionView sessionIdProp="migrated-canonical" navigationMode="route-owner" />
-    </MemoryRouter></FeatureSidebarSlotProvider>
-  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  renderSessionView('migrated-canonical');
   const editor = await waitFor(() => {
     const input = document.querySelector<HTMLElement>('[contenteditable="true"]');
     if (!input) throw new Error('Waiting for the verified remote composer');

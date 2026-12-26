@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
 import { buildChatErrorExplain, formatUsageLimitResetAt, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
-import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
+import { providerErrorDiagnostics, renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { PluginEngineSignInAction, usePluginManagedSignIn } from './PluginEngineSignIn';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -109,6 +109,7 @@ interface ErrorBannerProps {
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
   error: string;
+  sdkError?: string | null;
   savedInterruptedReply?: boolean;
   retryAsContinuation?: boolean;
   errorReason?: string | null;
@@ -175,6 +176,7 @@ export function ErrorBanner({
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
   error,
+  sdkError,
   savedInterruptedReply,
   retryAsContinuation,
   errorReason,
@@ -443,6 +445,7 @@ export function ErrorBanner({
   const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered || piModelUnavailable ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
+  const diagnosticDetails = providerErrorDiagnostics(error, sdkError ?? undefined);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
     ?? (isMemberTokenLimitPaused(error) ? 'providerShare.memberTokenLimit.paused' : null)
@@ -1080,7 +1083,7 @@ export function ErrorBanner({
         className={cn('mx-auto', className)}
         style={style}
         message={error}
-        details={error}
+        details={diagnosticDetails}
         onDismiss={onCancel}
         providerId={authProviderId}
         deviceId={agentDeviceId ?? deviceLinkDeviceId ?? undefined}
@@ -1123,13 +1126,13 @@ export function ErrorBanner({
               ? t('chat.errorBanner.queuedSendRecovery')
               : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
                 ? t('chat.errorBanner.readableHistoryRecoveryDescription')
-                : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
+                : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t, sdkError ?? undefined)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
-      details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
+      details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? diagnosticDetails : undefined}
       onDiagnose={
         onDiagnose && !pluginManagedSignIn
-          ? () => onDiagnose({ message: displayError, details: error, reason: errorReason })
+          ? () => onDiagnose({ message: displayError, details: diagnosticDetails, reason: errorReason })
           : undefined
       }
       onDismiss={onCancel}

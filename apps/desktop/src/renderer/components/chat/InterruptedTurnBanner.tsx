@@ -76,6 +76,7 @@ export function ErrorTailErrorBanner({
   modelGroupSwitch,
   providerGroupSwitch,
   errorText,
+  sdkError,
   savedInterruptedReply,
   onContinue,
   onCompactAndRecover,
@@ -109,6 +110,7 @@ export function ErrorTailErrorBanner({
   style,
 }: {
   errorText: string;
+  sdkError?: string | null;
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
@@ -175,6 +177,7 @@ export function ErrorTailErrorBanner({
       modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
+      sdkError={sdkError}
       savedInterruptedReply={savedInterruptedReply}
       retryAsContinuation
       errorReason={errorReason}

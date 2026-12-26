@@ -1,6 +1,7 @@
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
+import { readProviderErrorDetails, type MobileTerminalError } from './errorDiagnosisPrompt';
 import { isTeammateTask } from './teammateTaskSource';
 import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
 import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
@@ -179,7 +180,7 @@ export interface RemoteSessionRunStatus {
   isRunning: boolean;
   runtimeTurnRunning?: boolean;
   hasTerminalError?: boolean;
-  terminalError?: { clientId: string; message: string } | null;
+  terminalError?: MobileTerminalError | null;
   reconnectAttempt: RemoteSessionReconnectAttempt | null;
   sideTaskRunning: boolean;
   startedAt: number | null;
@@ -6975,14 +6976,19 @@ export const remoteSessionStore = {
           }
         }
       }
-      const terminalErrorChanged = !staleHostTurn && isTerminalMakerErrorEvent(event)
-        && writeSessionRunStatus(sessionId, {
+      let terminalErrorChanged = false;
+      if (!staleHostTurn && isTerminalMakerErrorEvent(event)) {
+        const message = readString(data, 'message');
+        const errorInstanceId = readString(data, 'errorInstanceId');
+        const errorDetails = readProviderErrorDetails(data?.sdkError);
+        terminalErrorChanged = writeSessionRunStatus(sessionId, {
           ...readSessionRunStatus(sessionId),
           hasTerminalError: true,
-          terminalError: persistId && readString(event.data, 'message')
-            ? { clientId: persistId, message: readString(event.data, 'message')! }
+          terminalError: message && (persistId || (errorInstanceId && errorDetails))
+            ? { clientId: persistId ?? null, message, errorInstanceId: errorInstanceId ?? undefined, errorDetails }
             : null,
         });
+      }
       if (!staleHostTurn) {
         this.setSessionRunning(
           sessionId,

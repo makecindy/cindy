@@ -4679,6 +4679,53 @@ describe('makerChatStore text delta batching', () => {
     });
   });
 
+  it.each([
+    ['sendMessage', 'transport unavailable'],
+    ['sendMessage', '400: image rejected'],
+    ['steerMessage', '400: image rejected'],
+  ] as const)('drops the saved Host receipt when %s rejects with %s', async (method, failure) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = '400: image rejected';
+    const sdkError = '400 {"error":{"message":"image rejected"},"request_id":"req_first"}';
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'pi', data: {
+      isTerminal: true, message, sdkError, errorInstanceId: 'first', hostProjectionVersion: { host: 'fixture', sequence: 1 },
+    } } });
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorInstanceId: 'first', errorPersistId: 'row-a',
+      hostProjectionVersion: { host: 'fixture', sequence: 2 } }));
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({ errorSdkError: sdkError, errorPersistId: 'row-a' });
+    const transport = method === 'sendMessage' ? input.enqueue : input.steer;
+    transport.mockRejectedValueOnce(new Error(failure));
+    await expect(makerChatStore[method](SESSION_ID, 'next', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR)).resolves.toBe(false);
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({
+      error: failure, errorSdkError: null, errorPersistId: null, errorInstanceId: undefined,
+    });
+  });
+
+  it('keeps the live SDK error only for the matching Host error instance', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = '400: image rejected';
+    const sdkError = '400 {"error":{"message":"image rejected"},"request_id":"req_first"}';
+    const version = (sequence: number) => ({ host: 'fixture', sequence });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'pi', data: {
+      isTerminal: true, message, sdkError, errorInstanceId: 'first', hostProjectionVersion: version(1),
+    } } });
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorInstanceId: 'first', hostProjectionVersion: version(2) }));
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).errorSdkError).toBe(sdkError);
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorInstanceId: 'second', hostProjectionVersion: version(3) }));
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).errorSdkError).toBeNull();
+  });
+
+  it('drops the SDK error when a legacy projection replaces the saved row with the same message', () => {
+    const message = '400: image rejected';
+    const sdkError = '400 {"error":{"message":"image rejected"},"request_id":"req_previous"}';
+    onEvent?.({ sessionId: SESSION_ID, persistId: 'previous', event: { type: 'error', source: 'pi',
+      data: { isTerminal: true, message, sdkError } } });
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorPersistId: 'previous' }));
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).errorSdkError).toBe(sdkError);
+    onInputProjection?.(projection(SESSION_ID, { error: message, errorPersistId: 'next' }));
+    expect(makerChatStore.getShellLightSnapshot(SESSION_ID).errorSdkError).toBeNull();
+  });
+
   it('keeps ACP quota attribution only for the matching Host error instance', () => {
     Object.assign(window.electronAPI, { hostClientMode: true });
     const message = 'Individual quota reached.';

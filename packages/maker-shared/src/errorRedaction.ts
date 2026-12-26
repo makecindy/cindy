@@ -478,6 +478,18 @@ export interface NonSecretErrorSignals {
   usageLimit: boolean;
 }
 
+export function matchesProviderAuthenticationText(text: string): boolean {
+  return /\b(?:invalid[_ -]?authentication[_ ]?(?:failed|error)|authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|api[_ -]?key\s+(?:appears?\s+to\s+be|is|was)\s+invalid|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/i.test(text);
+}
+
+export function matchesProviderOverloadText(text: string): boolean {
+  return /\bat capacity\b|\boverloaded_error\b|\bcurrently overloaded\b/i.test(text);
+}
+
+export function matchesProviderUsageLimitText(text: string): boolean {
+  return /rate.?limit|usage.?limit|quota|too\s*many\s*requests/i.test(text);
+}
+
 const BILLING_CODES = [
   'credit_balance_exhausted',
   'organization_spend_limit_exceeded',
@@ -510,6 +522,25 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
   if (type === 'budget_exceeded' || type === 'insufficient_balance_error') return type;
   if (typeof code === 'string' && billingCodes.has(code)) return code as ProviderBillingCode;
   return type === 'insufficient_quota' ? type : undefined;
+}
+
+export function matchesBotCandidateAccountText(text: string): boolean {
+  return /invalid api key|missing bearer token|no available oauth accounts|credit balance too low|rate.limit exceeded/i.test(text);
+}
+
+export function matchesConnectionUnreachableText(text: string): boolean {
+  return /\[CODEX_ACCOUNT_SERVICE_UNREACHABLE\]|\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ConnectTimeoutError)\b|connect ETIMEDOUT|TLS handshake timeout|account\/rateLimits\/read timed out/i.test(text);
+}
+
+export function matchesProviderCallerPermissionText(text: string): boolean {
+  return /\bthe caller does not have permission\b/i.test(text);
+}
+
+export function matchesProviderRecoveryText(text: string): boolean {
+  return billingCodes.has(text) || matchesBillingDepletionText(text) || matchesProviderAuthenticationText(text)
+    || matchesProviderCallerPermissionText(text) || matchesConnectionUnreachableText(text)
+    || matchesProviderOverloadText(text) || matchesProviderUsageLimitText(text)
+    || matchesDeterministicUsageExhaustionText(text) || matchesBotCandidateAccountText(text);
 }
 
 export function readProviderBillingCode(status: number | undefined, body: string): ProviderBillingCode | undefined {
@@ -548,6 +579,17 @@ const EXPLICIT_PAYMENT_REQUIRED_PATTERN =
 
 export function hasExplicitPaymentRequiredText(input: string): boolean {
   return Boolean(input) && EXPLICIT_PAYMENT_REQUIRED_PATTERN.test(input);
+}
+
+export function matchesGrokBillingDepletionText(text: string): boolean {
+  return /\byou have run out of credits or need a Grok subscription\b/i.test(text);
+}
+
+export function matchesBillingDepletionText(text: string, status?: number): boolean {
+  if (hasExplicitPaymentRequiredText(text)) return true;
+  if ((status === undefined || status === 403 || status === 429) && matchesGrokBillingDepletionText(text)) return true;
+  if (status !== undefined && status !== 429) return false;
+  return /\b(?:insufficient_quota|billing_error|credit(?:s| balance)?\s+(?:depleted|exhausted|too low))\b/i.test(text);
 }
 
 const USAGE_LIMIT_NOT_PERIODIC_PATTERN =
