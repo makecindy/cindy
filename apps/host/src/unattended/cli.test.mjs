@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { publishHostEndpoint, requestHostRemote, readHostProcessStatus } from '../control.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
-import { openBootVault, verifyProfileKey } from './vault.ts';
+import { openBootVault, readLinuxSystemCredential, verifyProfileKey } from './vault.ts';
 import { parseServiceAction, prepareProfile, serviceIdentity, serviceStatus } from './cli.ts';
 
 function fixture(t) {
@@ -74,6 +74,63 @@ test('service credentials use a fresh nonce and bind authenticated data to user,
   assert.throws(() => codec.decrypt(''));
   assert.throws(() => openBootVault(id, () => randomBytes(16)));
   assert.throws(() => openBootVault(id, () => { throw new Error('locked'); }), /locked/);
+});
+
+test('Linux systemd credentials accept read-only root or service-user ownership and reject writable or foreign paths', t => {
+  const { id } = fixture(t);
+  const key = randomBytes(32);
+  const unitDir = '/run/credentials/cindy-host-global-' + id.uid + '.service';
+  const expectedFile = path.join(unitDir, 'cindy-host-' + id.region + '-' + id.uid + '-' + id.username + '.key');
+  const makeFs = (overrides = {}) => {
+    const dirs = {
+      '/run': { isDirectory: () => true, uid: 0, mode: 0o755 },
+      '/run/credentials': { isDirectory: () => true, uid: 0, mode: 0o755 },
+      [unitDir]: { isDirectory: () => true, uid: 0, mode: 0o500 },
+      ...(overrides.dirs ?? {}),
+    };
+    const fileStat = { isFile: () => true, uid: 0, mode: 0o400, nlink: 1, size: 32, ...(overrides.file ?? {}) };
+    let closed = false;
+    return {
+      isClosed: () => closed,
+      ops: {
+        lstat: target => dirs[target] ?? { isDirectory: () => false, uid: 0, mode: 0 },
+        open: target => {
+          assert.equal(target, expectedFile);
+          return 7;
+        },
+        fstat: () => fileStat,
+        read: () => Buffer.from(key),
+        close: () => { closed = true; },
+      },
+    };
+  };
+
+  const rootOwned = makeFs();
+  assert.deepEqual(readLinuxSystemCredential(id, unitDir, rootOwned.ops), key);
+  assert.equal(rootOwned.isClosed(), true);
+
+  const ramfsServiceOwned = makeFs({
+    dirs: { [unitDir]: { isDirectory: () => true, uid: id.uid, mode: 0o500 } },
+    file: { uid: id.uid, mode: 0o400 },
+  });
+  assert.deepEqual(readLinuxSystemCredential(id, unitDir, ramfsServiceOwned.ops), key);
+  assert.equal(ramfsServiceOwned.isClosed(), true);
+
+  for (const bad of [
+    { file: { uid: id.uid + 99 } },
+    { file: { uid: id.uid, mode: 0o600 } },
+    { file: { uid: 0, mode: 0o444 } },
+    { file: { nlink: 2 } },
+    { file: { size: 16 } },
+    { dirs: { [unitDir]: { isDirectory: () => true, uid: id.uid, mode: 0o700 } } },
+    { dirs: { [unitDir]: { isDirectory: () => true, uid: id.uid + 99, mode: 0o500 } } },
+    { dirs: { '/run/credentials': { isDirectory: () => true, uid: id.uid, mode: 0o755 } } },
+    { dirs: { '/run/credentials': { isDirectory: () => true, uid: 0, mode: 0o777 } } },
+  ]) {
+    const mock = makeFs(bad);
+    assert.throws(() => readLinuxSystemCredential(id, unitDir, mock.ops), /Unsafe system credential/);
+  }
+  assert.throws(() => readLinuxSystemCredential(id, '/tmp/fake.service', makeFs().ops), /cindy-boot/);
 });
 
 test('reboot opens encrypted records and refuses a missing or replaced profile key', async t => {
