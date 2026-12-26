@@ -1492,7 +1492,6 @@ var cindyMail = (function () {
             return tooLargeError;
           }
         }
-        const previousAdditions = edit.additions;
         const previousBodyHtml = edit.fields.bodyHtml;
         const previousRevision = edit.revision;
         edit.additions = [...(edit.additions || []), message.mailAttachment];
@@ -1516,8 +1515,8 @@ var cindyMail = (function () {
         if (edit.error) {
           if (edit.revision === attachmentRevision) {
             edit.revision = previousRevision;
-            edit.additions = previousAdditions;
-            edit.fields.bodyHtml = previousBodyHtml;
+            edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
+            if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
           }
           const currentError = edit.error;
           return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };
