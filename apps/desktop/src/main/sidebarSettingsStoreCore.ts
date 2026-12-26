@@ -5,6 +5,11 @@ import path from 'node:path';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { isIpcError } from '../shared/ipc-errors.js';
 import { normalizeProjectKey, projectKeyComparisonKey } from '../shared/projectKeys.js';
+import {
+  hostOwnedPinnedOrderOnly,
+  isHostOwnedPinnedEntry,
+  type SyncedPinnedOrderSnapshot,
+} from '@cindy/maker-shared/pinned-order-sync';
 import { emitProjectCatalogChanged } from './projectCatalogEvents.js';
 import {
   normalizeSidebarPinnedOrder,
@@ -42,6 +47,7 @@ interface SidebarSettingsPlatform {
     owner: DataOwnerPushStamp,
     target: 'app' | 'trusted',
   ): void;
+  pinnedOrderChangedRemote?(snapshot: SyncedPinnedOrderSnapshot, owner: DataOwnerPushStamp): void;
   projectVisibilityChanged?(owner: DataOwnerPushStamp): void;
   refreshInputDeviceTaskSlots(): Promise<unknown>;
 }
@@ -456,6 +462,15 @@ function broadcastPinnedOrderChanged(
   ownerStamp: DataOwnerPushStamp,
 ): void {
   platform.broadcast('sidebar-settings:pinned-order-changed', order, ownerStamp, 'app');
+  platform.pinnedOrderChangedRemote?.(
+    {
+      authoritative: true,
+      available: true,
+      pinnedOrder: hostOwnedPinnedOrderOnly(order),
+      ownerStamp,
+    },
+    ownerStamp,
+  );
 }
 function broadcastHiddenProjectKeysChanged(
   projectKeys: readonly string[],
@@ -539,6 +554,63 @@ export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
     refreshInputDeviceTaskSlotsAfterPinnedOrderChange();
   }
   return Array.from(nextSettings.pinnedOrder);
+}
+
+export function readSyncedPinnedOrderSnapshot(): SyncedPinnedOrderSnapshot {
+  const stamp = getActiveDataOwnerPushStamp();
+  if (!stamp.dataOwnerId || isAppSessionBoundaryPending()) {
+    return { authoritative: false, available: true, pinnedOrder: [] };
+  }
+  try {
+    const snapshot = loadSidebarSettingsSnapshot();
+    if (!snapshot.dataOwnerId) {
+      return { authoritative: false, available: true, pinnedOrder: [] };
+    }
+    return {
+      authoritative: snapshot.pinnedOrderIsAuthoritative,
+      available: true,
+      pinnedOrder: hostOwnedPinnedOrderOnly(snapshot.pinnedOrder),
+      ownerStamp: {
+        dataOwnerId: snapshot.dataOwnerId,
+        ownerGeneration: snapshot.ownerGeneration,
+      },
+    };
+  } catch (error) {
+    log.warn('synced pinned order read failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { authoritative: false, available: true, pinnedOrder: [] };
+  }
+}
+
+export async function applyRemotePinnedOrder(
+  rawRequest: unknown,
+): Promise<SyncedPinnedOrderSnapshot> {
+  const request = requireWriteRequest(rawRequest);
+  const mutation = requirePinnedMutation(request.mutation);
+  if (mutation.kind === 'migrate-legacy') {
+    throwIpcError('INVALID_PARAMS', 'remote pinned order does not accept legacy migration');
+  }
+  if (mutation.kind === 'promote' || mutation.kind === 'remove') {
+    if (!isHostOwnedPinnedEntry(mutation.entryId)) {
+      throwIpcError('INVALID_PARAMS', 'remote pinned entry must belong to this host');
+    }
+  } else if (
+    mutation.baseOrder.some((entry) => !isHostOwnedPinnedEntry(entry)) ||
+    mutation.order.some((entry) => !isHostOwnedPinnedEntry(entry))
+  ) {
+    throwIpcError('INVALID_PARAMS', 'remote pinned order entries must belong to this host');
+  }
+  const nextOrder = await savePinnedOrder(request);
+  return {
+    authoritative: true,
+    available: true,
+    pinnedOrder: hostOwnedPinnedOrderOnly(nextOrder),
+    ownerStamp: {
+      dataOwnerId: request.dataOwnerId,
+      ownerGeneration: request.ownerGeneration,
+    },
+  };
 }
 
 export async function restoreLocalProjectVisibility(

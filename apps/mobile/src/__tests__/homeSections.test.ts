@@ -5,7 +5,10 @@ import {
   buildHomeSections,
   buildInboxHomeSections,
   buildMixedHomeRows,
+  movePinnedEntry,
   movePinnedItem,
+  orderedPinnedEntries,
+  reorderPinnedEntryByDropIndex,
   reorderPinnedItemByDropIndex,
   HOME_MAIN_SECTION_KEY,
   homeFolderRowsShareRenderData,
@@ -781,6 +784,95 @@ it.each(['chat', 'project'] as const)('keeps each %s automation run independent 
     expect(ids('inbox-inbox')).toEqual(mode === 'unread' ? [] : ['older']);
     expect(ids('inbox-working')).toEqual(mode === 'idle' ? [] : ['latest']);
   }
+});
+
+describe('pinned folders and unified pinned order', () => {
+  it('places pinned folders in the pinned section in synced order, hides them from main projects, and excludes individually pinned children', () => {
+    const pinnedSession = listItem('sess-pinned', '2026-11-18T10:00:00Z');
+    pinnedSession.session.pinnedAt = '2026-11-18T10:00:00Z';
+    const regularChild = listItem('sess-child', '2026-11-18T09:00:00Z');
+    const otherChild = listItem('sess-other', '2026-11-18T08:00:00Z');
+    const pinnedProject = projectGroup('device:dev-a:/repo/alpha', '2026-11-18T09:30:00Z', [
+      pinnedSession,
+      regularChild,
+    ]);
+    const normalProject = projectGroup('device:dev-a:/repo/beta', '2026-11-18T08:00:00Z', [
+      otherChild,
+    ]);
+    const home = presentation({
+      pinned: [pinnedSession],
+      projects: [pinnedProject, normalProject],
+    });
+
+    const sections = buildHomeSections(home, true, false, {
+      pinnedSort: 'manual',
+      pinnedProjectKeys: new Set(['device:dev-a:/repo/alpha']),
+      syncedPinnedOrder: ['project:device:dev-a:/repo/alpha', 'sess-pinned'],
+    });
+
+    const pinnedSection = sections.find((section) => section.key === 'pinned');
+    expect(pinnedSection?.data).toHaveLength(2);
+    expect(pinnedSection?.data.map((row) => row.key)).toEqual([
+      'pinned-project:device:dev-a:/repo/alpha',
+      'pinned:sess-pinned',
+    ]);
+    const pinnedFolderRow = pinnedSection?.data[0];
+    expect(pinnedFolderRow?.kind).toBe('project');
+    if (pinnedFolderRow?.kind === 'project') {
+      expect(pinnedFolderRow.pinned).toBe(true);
+      expect(pinnedFolderRow.project.sessions.map((item) => item.session.id)).toEqual([
+        'sess-child',
+      ]);
+      expect(pinnedFolderRow.project.sessionCount).toBe(1);
+    }
+
+    const mainSection = sections.find((section) => section.key === HOME_MAIN_SECTION_KEY);
+    expect(mainSection?.data.map((row) => row.key)).toEqual([
+      'device:dev-a:/repo/beta',
+    ]);
+  });
+
+  it('orders mixed pinned folders and sessions by activity when pinnedSort is activity and reorders them via drag and move helpers', () => {
+    const sessA = listItem('sess-a', '2026-11-18T08:00:00Z');
+    const sessB = listItem('sess-b', '2026-11-18T11:00:00Z');
+    const folder = projectGroup('device:dev-a:/repo/alpha', '2026-11-18T09:30:00Z', [
+      listItem('sess-child', '2026-11-18T09:30:00Z'),
+    ]);
+
+    const byActivity = orderedPinnedEntries([sessA, sessB], [folder], 'activity', [], []);
+    expect(byActivity.map((entry) => entry.id)).toEqual([
+      'sess-b',
+      'project:device:dev-a:/repo/alpha',
+      'sess-a',
+    ]);
+
+    const byManual = orderedPinnedEntries(
+      [sessA, sessB],
+      [folder],
+      'manual',
+      [],
+      ['project:device:dev-a:/repo/alpha', 'sess-a', 'sess-b'],
+    );
+    expect(byManual.map((entry) => entry.id)).toEqual([
+      'project:device:dev-a:/repo/alpha',
+      'sess-a',
+      'sess-b',
+    ]);
+
+    const moved = movePinnedEntry([], byManual, 'project:device:dev-a:/repo/alpha', 1);
+    expect(moved?.entryIds).toEqual([
+      'sess-a',
+      'project:device:dev-a:/repo/alpha',
+      'sess-b',
+    ]);
+
+    const dropped = reorderPinnedEntryByDropIndex([], byManual, 'sess-b', 0);
+    expect(dropped?.entryIds).toEqual([
+      'sess-b',
+      'project:device:dev-a:/repo/alpha',
+      'sess-a',
+    ]);
+  });
 });
 
 it('places a quiet Orca Lead in working when its Worker holds an active automation', () => {

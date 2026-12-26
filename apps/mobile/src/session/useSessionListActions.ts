@@ -124,6 +124,7 @@ export function useSessionListActions(options?: {
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
   onMarkedRead?: (sessionId: string, runIds: readonly string[]) => void;
+  onSessionPinChanged?: (session: RemoteSession, pinned: boolean) => void;
   getCachedUnreadRunIds?: (sessionId: string) => readonly string[];
 }) {
   const animateListChange = options?.animateListChange;
@@ -142,6 +143,8 @@ export function useSessionListActions(options?: {
   prepareSessionRemovalAdvanceRef.current = options?.prepareSessionRemovalAdvance;
   const onMarkedReadRef = useRef(options?.onMarkedRead);
   onMarkedReadRef.current = options?.onMarkedRead;
+  const onSessionPinChangedRef = useRef(options?.onSessionPinChanged);
+  onSessionPinChangedRef.current = options?.onSessionPinChanged;
   const getCachedUnreadRunIdsRef = useRef(options?.getCachedUnreadRunIds);
   getCachedUnreadRunIdsRef.current = options?.getCachedUnreadRunIds;
   const preferredRpcDeviceId = options?.preferredRpcDeviceId;
@@ -507,6 +510,9 @@ export function useSessionListActions(options?: {
         : null;
     const settleAndAdvance = (succeeded: boolean) => {
       options.onSettled?.(succeeded);
+      if (succeeded && (action === 'pin' || action === 'unpin')) {
+        onSessionPinChangedRef.current?.(session, action === 'pin');
+      }
       if (!succeeded || action === 'restore') closeRow?.();
       if (succeeded) haptic.fireOnce();
       if (succeeded) advance?.commit();

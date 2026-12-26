@@ -1,10 +1,18 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '@cindy/device-link';
-import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
 import {
+  SIDEBAR_APPLY_PINNED_ORDER_CHANNEL,
+  SIDEBAR_GET_PINNED_ORDER_CHANNEL,
+  SIDEBAR_PINNED_ORDER_CHANGED_CHANNEL,
+} from '@cindy/maker-shared/pinned-order-sync';
+import { tapWindowBroadcast } from './device-link/broadcast-tap.js';
+import { isDeviceLinkInvoke } from './device-link/invoke-context.js';
+import {
+  applyRemotePinnedOrder,
   configureSidebarSettingsPlatform,
   claimLegacyRendererSidebarOwner,
   loadSidebarSettingsSnapshot,
+  readSyncedPinnedOrderSnapshot,
   savePinnedOrder,
   setProjectHidden,
   setMainViewHidden,
@@ -45,6 +53,8 @@ configureSidebarSettingsPlatform({
   isLegacyOwnerNamespaceClaimedByOtherOwner: (owner) =>
     isLegacyOwnerNamespaceClaimedByOtherOwner(owner),
   refreshInputDeviceTaskSlots: () => resumeInputDeviceTaskSlots(),
+  pinnedOrderChangedRemote: (snapshot, owner) =>
+    tapWindowBroadcast(SIDEBAR_PINNED_ORDER_CHANGED_CHANNEL, snapshot, owner),
   projectVisibilityChanged: (owner) => tapWindowBroadcast(RECENT_WORKDIRS_CHANGED_CHANNEL, {}, owner),
   broadcast: (channel, value, owner, target) => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -78,6 +88,14 @@ export function registerSidebarSettingsIpc(): void {
   ipcMain.handle('sidebar-settings:save-pinned-order', (event, request) => {
     assertTrustedAppRendererEvent(event);
     return savePinnedOrder(request as SidebarPinnedOrderWriteRequest);
+  });
+  ipcMain.handle(SIDEBAR_GET_PINNED_ORDER_CHANNEL, (event) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    return readSyncedPinnedOrderSnapshot();
+  });
+  ipcMain.handle(SIDEBAR_APPLY_PINNED_ORDER_CHANNEL, (event, request) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    return applyRemotePinnedOrder(request);
   });
   ipcMain.handle('sidebar-settings:set-project-hidden', (event, request) => {
     assertTrustedAppRendererEvent(event);
