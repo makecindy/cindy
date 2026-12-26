@@ -211,6 +211,9 @@ describe('live group task card (revision 2)', () => {
     String.raw`$f[x](v)<y label="z$">0`,
     String.raw`$2 + f[i](x)<y z=1$ and q>0`,
     String.raw`$2 + x__y <z a="v$" q>0`,
+    String.raw`$2 + [k](v)<y z=1$ and q>0`,
+    String.raw`$2 + **x** <y z=1$ and q`,
+    String.raw`$3 - __x__<y=2$ and q>0`,
   ])('keeps comparisons inside math when a later greater-than sign looks like a tag end (case %#)', (text) => {
     expect(botGroupLiveTaskReplyLine('Result ' + text)).toBe('Result ' + text);
     expect(botGroupLiveTaskReplyLine(text + ' [next](doc)')).toBe(text + ' next');
@@ -912,6 +915,7 @@ describe('live group task card (revision 2)', () => {
     ['$2.50 <i title="a\\b$`"> [d](r) `x`', '$2.50 <i title="a\\b$`"> d x'],
     ['$3 [a](x_y) <b id="$`"> [d](r) `z`', '$3 a <b id="$`"> d z'],
     ['$3 <i a=1$v id="`"> [d](r) `x`', '$3 <i a=1$v id="`"> d x'],
+    ['$3 + tax <i t="$`"> [d](r) `x`', '$3 + tax <i t="$`"> d x'],
     ['$3 <i t="$`"> [d](r) <b h="`">', '$3 <i t="$`"> d <b h="`">'],
     ['<i title="v > x `"> $a_b$ [go](d) `x`', '<i title="v > x `"> $a_b$ go x'],
   ])('keeps complete HTML tags separate from inline code and links (case %#)', (reply, expected) => {

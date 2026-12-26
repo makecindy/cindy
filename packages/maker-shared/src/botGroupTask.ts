@@ -143,9 +143,9 @@ function isPriceBeforeMarkup(text: string): boolean {
   if (/https?:\/\//i.test(text) && !/\\[a-zA-Z\\]/.test(text)) return true;
   if (!text.includes('<')) return false;
 
-  const mathStart = text.search(/\\[A-Za-z\\]|\w(?:__|\*\*|\^|\[)\w/);
+  const mathStart = text.search(/\\[A-Za-z\\]|\w(?:__|\*\*|\^|\[)\w|[\w)\]]\s*[+*/=^-]\s*(?:__|\*\*|\[)/);
   const openValue = /\s*=\s*(?:"[^"]*|'[^']*|[^\s"'`=<>]*)$/y;
-  for (const { 0: token, index } of text.matchAll(/\\[\\<]|<(?=[A-Za-z])/g)) {
+  for (const { 0: token, index } of text.matchAll(/\\[\\<]|<(?=[A-Za-z][\w-]*\s+[A-Za-z_:])/g)) {
     if (mathStart >= 0 && mathStart < index) break;
     if (token !== '<') continue;
     openValue.lastIndex = replyHtmlAttributesEnd(text, index);
