@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -271,6 +271,7 @@ function MobileVoiceSettingsSheetContent({
   const voicesEpochRef = useRef(0);
   const savingRef = useRef(false);
   const wasVisibleRef = useRef(visible);
+  const notifyClosed = useEffectEvent(() => onClosed?.());
 
   const load = useCallback(async () => {
     if (!online) {
@@ -315,10 +316,10 @@ function MobileVoiceSettingsSheetContent({
       if (online) void load();
     } else if (wasVisibleRef.current) {
       epochRef.current += 1;
-      if (Platform.OS !== 'ios') onClosed?.();
+      if (Platform.OS !== 'ios') notifyClosed();
     }
     wasVisibleRef.current = visible;
-  }, [visible, online, load, onClosed]);
+  }, [visible, online, load]);
 
   const persist = useCallback(
     async (next: RemoteVoiceCallSelection | null) => {
