@@ -1,3 +1,4 @@
+import { currentCloudosUsage, isCloudosProvider } from '../../shared/cloudosUsage.js';
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { currentCopilotUsage } from '../../shared/copilotUsage.js';
@@ -211,6 +212,12 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
     const withQianfan = (source: MenubarSubscriptionInput | null) =>
       source && qianfan ? [source, qianfan] : source ?? qianfan;
     if (displayedPlan?.family === 'stepfun-plan') return withQianfan(displayedPlan);
+    const cloudosAgent = deps.readPlanUsage && PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isCloudosProvider(provider, agent));
+    if (cloudosAgent && !displayedPlan) {
+      const result = await safe(`cloudos:${provider.id}`, () => deps.readPlanUsage!(provider.id, cloudosAgent), null);
+      const source = cloudosSource(provider, result, deps.nowMs);
+      if (source) return withQianfan(source);
+    }
     if (deps.readBailianCoding && provider.source === 'user' && provider.auth.method === 'apiKey'
       && isDedicatedBailianCodingUsageConnection(Object.values(provider.routing))) {
       const result = await safe(`bailian-coding:${provider.id}`, () => deps.readBailianCoding!(provider.id), null);
@@ -309,7 +316,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   const currentRemote = remote.map(source => source.family === 'zhipu'
     ? currentZhipuQuota(source, collectedAt) : source);
   for (const source of sources) {
-    if (source.kind === 'subscription' && (source.family === 'zhipu' || source.family === 'mimo-token-plan')) {
+    if (source.kind === 'subscription' && (source.family === 'cloudos' || source.family === 'zhipu' || source.family === 'mimo-token-plan')) {
       Object.assign(source, currentZhipuQuota(source, collectedAt));
     }
     if (consuming.has(source.id) && !(source.kind === 'subscription' && (source.pooled || isDisplayOnlyQuota(source.family)))) source.consuming = true;
@@ -1557,6 +1564,19 @@ function commandCodeSource(provider: ProviderView, result: ProviderAccountUsageR
       windowMinutes: w.id === 'fiveHour' ? FIVE_HOUR_MINUTES : w.id === 'weekly' ? WEEK_MINUTES : 30 * 24 * 60,
     })) ?? [],
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
+  };
+}
+
+function cloudosSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput | null {
+  const active = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'cloudos-quota'
+    ? currentCloudosUsage(result.snapshot, nowMs) : null;
+  if (!active) return null;
+  return {
+    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'cloudos',
+    logoSvg: familyLogo('cloudos'), brand: provider.name || 'CloudOS Coding Plan', account: null, plan: null,
+    windows: [{ kind: 'period', label: 'plan_cycle', usedPercent: active.usedPercent,
+      resetsAtMs: active.resetsAt, windowMinutes: 1440 }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: active.fetchedAt,
   };
 }
 

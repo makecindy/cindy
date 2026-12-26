@@ -1,3 +1,4 @@
+import { currentCloudosUsage, type CloudosUsageSnapshot } from '../../../shared/cloudosUsage';
 import type { MiniMaxPlanUsageSnapshot, MiniMaxPlanWindow } from '../../../shared/minimaxPlanUsage';
 import { currentCopilotUsage, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
@@ -600,6 +601,19 @@ export function buildBailianCodingUsageCard(snapshot: BailianCodingUsageSnapshot
     details: current.map(window => `${t(labels[window.id])} · ${format.format(window.remaining)} / ${format.format(window.total)}`),
     updatedAt: snapshot?.fetchedAt,
     emptyText: current.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+export function buildCloudosUsageCard(snapshot: CloudosUsageSnapshot | null, t: TFunction, now = Date.now()): UsageCardAccount {
+  const current = currentCloudosUsage(snapshot, now);
+  return {
+    title: 'CloudOS Coding Plan',
+    windows: current ? [{
+      key: 'cloudos-daily', title: t('quotaCard.dailyQuota'), showRemaining: true,
+      window: { utilization: current.usedPercent, resetsAt: current.resetsAt / 1000 },
+    }] : [],
+    updatedAt: current?.fetchedAt,
+    emptyText: current ? undefined : t('quotaCard.waiting'),
   };
 }
 

@@ -13834,6 +13834,7 @@
     "usageTitle": "Détail de la consommation",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Consommation du solde",
+    "dailyQuota": "Quota quotidien",
     "dailyLabel": "Limite quotidienne indicative",
     "monthlyLabel": "Quota mensuel",
     "speedLabel": "Vitesse",

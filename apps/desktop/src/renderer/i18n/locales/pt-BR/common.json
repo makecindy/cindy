@@ -13834,6 +13834,7 @@
     "usageTitle": "Detalhes de uso",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Uso do saldo",
+    "dailyQuota": "Cota diária",
     "dailyLabel": "Limite flexível diário",
     "monthlyLabel": "Cota mensal",
     "speedLabel": "Velocidade",

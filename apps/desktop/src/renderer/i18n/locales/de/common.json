@@ -13694,6 +13694,7 @@
     "usageTitle": "Nutzungsdetails",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Guthabenverbrauch",
+    "dailyQuota": "Tageskontingent",
     "dailyLabel": "Tägliches weiches Limit",
     "monthlyLabel": "Monatliches Kontingent",
     "speedLabel": "Geschwindigkeit",

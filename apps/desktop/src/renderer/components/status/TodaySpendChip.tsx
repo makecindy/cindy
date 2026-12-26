@@ -1,3 +1,4 @@
+import { currentCloudosUsage, isCloudosProvider } from '../../../shared/cloudosUsage';
 import { isMiniMaxPlanProvider } from '../../../shared/minimaxPlanUsage';
 import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
@@ -130,6 +131,7 @@ import {
 import { QuotaResetConfetti } from './QuotaResetConfetti';
 import { quotaFullCelebrations } from './quotaFullCelebrations';
 import {
+  buildCloudosUsageCard,
   buildClaudeUsageCard,
   buildCommandCodeUsageCard,
   COMMAND_CODE_WINDOW_LABELS,
@@ -884,6 +886,7 @@ export function TodaySpendChip({
           : undefined;
   const usesCommandCodeForm = !isAnyRemoteSession && !!providerAccountAgent
     && isCommandCodeProviderView(selectedQuotaProvider, providerAccountAgent);
+  const usesCloudosForm = !isAnyRemoteSession && !!providerAccountAgent && isCloudosProvider(selectedQuotaProvider, providerAccountAgent);
   const usesStepFunPlanForm = !isAnyRemoteSession && !!providerAccountAgent && isStepFunPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesDeepSeekAccountForm =
     !usesCommandCodeForm && !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(hasDeepSeekOfficialRouteView(selectedQuotaProvider));
@@ -900,7 +903,7 @@ export function TodaySpendChip({
     && isMiniMaxPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesQianfanPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isQianfanPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesCopilotUsageForm = !isAnyRemoteSession && !!providerAccountAgent && isCopilotUsageProvider(selectedQuotaProvider, providerAccountAgent);
-  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesCopilotUsageForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesExistingProviderAccountForm = usesCloudosForm || usesQianfanPersonalForm || usesCopilotUsageForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
   const usesOtherProviderAccountForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
     (usesOtherProviderAccountForm || canReadMiniMaxPlan) && providerAccountAgent ? selectedQuotaProvider : undefined,
@@ -1408,6 +1411,9 @@ export function TodaySpendChip({
   const bailianChipWindow = providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale
     ? null
     : bailianWindow;
+  const cloudosWindow = providerAccountSnapshot?.kind === 'cloudos-quota'
+    && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+    ? currentCloudosUsage(providerAccountSnapshot, windowLabelNowMs) : null;
   const mimoChipWindow =
     providerAccountSnapshot?.kind === 'mimo-token-plan-quota'
     && providerAccountUsage.result?.status === 'ready'
@@ -1477,6 +1483,14 @@ export function TodaySpendChip({
     ? [{ key: 'bailian-monthly', label: t('providerAccountUsage.kimi.limit_month_total'),
         remainingPercent: 100 - bailianChipWindow.usedPercent, resetsAtMs: bailianChipWindow.resetsAt,
         resetPending: false, level: quotaLevelFromUsed(bailianChipWindow.usedPercent) }]
+    : usesCloudosForm
+    ? (cloudosWindow ? [{
+        key: 'cloudos-daily',
+        label: formatCompactTimeUntilReset(cloudosWindow.resetsAt / 1000, windowLabelNowMs, t, 1440) ?? t('quotaCard.dailyQuota'),
+        remainingPercent: 100 - cloudosWindow.usedPercent,
+        resetsAtMs: cloudosWindow.resetsAt,
+        resetPending: false, level: quotaLevelFromUsed(cloudosWindow.usedPercent),
+      }] : [])
     : usesMimoTokenPlanForm && mimoChipWindow
     ? [{
         key: 'mimo-period',
@@ -1640,6 +1654,7 @@ export function TodaySpendChip({
       && !usesZhipuCodingPlanForm
       && !usesMiniMaxPlanForm
       && !usesCopilotUsageForm
+      && !usesCloudosForm
       && !usesMimoTokenPlanForm
       && !usesCommandCodeForm
       && !usesKimiCodingForm
@@ -1664,6 +1679,7 @@ export function TodaySpendChip({
     usesZhipuCodingPlanForm,
     usesMiniMaxPlanForm,
     usesCopilotUsageForm,
+    usesCloudosForm,
     usesMimoTokenPlanForm,
     usesCommandCodeForm,
     usesKimiCodingForm,
@@ -1827,6 +1843,8 @@ export function TodaySpendChip({
           )
         : usesKimiCodingForm
         ? buildKimiUsageCard(providerAccountSnapshot?.kind === 'kimi-coding-quota' ? providerAccountSnapshot : null, t)
+        : usesCloudosForm
+        ? buildCloudosUsageCard(providerAccountSnapshot?.kind === 'cloudos-quota' ? providerAccountSnapshot : null, t, windowLabelNowMs)
         : usesStepFunPlanForm
         ? buildStepFunPlanUsageCard(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, t, formatterLocale, windowLabelNowMs)
         : usesOpenCodeGoForm
@@ -1862,7 +1880,7 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesKimiCodingForm || usesOpenCodeGoForm || usesCloudosForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         const error = providerAccountUsage.result.error;
         account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')

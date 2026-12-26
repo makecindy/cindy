@@ -13693,6 +13693,7 @@
     "usageTitle": "Usage details",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Balance usage",
+    "dailyQuota": "Daily quota",
     "dailyLabel": "Daily soft limit",
     "monthlyLabel": "Monthly quota",
     "speedLabel": "Speed",

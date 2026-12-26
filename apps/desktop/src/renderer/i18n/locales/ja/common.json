@@ -13598,6 +13598,7 @@
     "usageTitle": "使用量の詳細",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "残高の使用量",
+    "dailyQuota": "1 日のクォータ",
     "dailyLabel": "1日のソフト上限",
     "monthlyLabel": "月間クォータ",
     "speedLabel": "速度",

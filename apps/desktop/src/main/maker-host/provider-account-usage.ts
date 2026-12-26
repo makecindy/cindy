@@ -1,3 +1,4 @@
+import { CLOUDOS_ORIGINS, isCloudosProvider, parseCloudosUsage } from '../../shared/cloudosUsage.js';
 import { runPartitionQuotaAction, type PartitionQuotaAdapter } from '../maker-ipc/providerCredentialCommandsCore.js';
 import { COPILOT_USAGE_ENDPOINT, copilotUsageEndpoint, isCopilotUsageProvider, parseCopilotUsage } from '../../shared/copilotUsage.js';
 import { createBailianPersonalAccountUsage, hasBailianPersonalUsageRoute, withBailianQuotaInvalidation, type BailianPersonalUsageAdapter } from './provider-account-usageCore.js';
@@ -65,6 +66,7 @@ const quotaRefSecret = randomUUID();
 const MAX_ACTIVITY_ENTRIES = 128;
 
 const INTEGRATIONS = {
+  'cloudos-quota-v1': { kind: 'cloudos-quota', origins: CLOUDOS_ORIGINS, endpointFor: (origin: string) => origin + '/v1/usage' },
   'vercel-gateway-credits-v1': { kind: 'vercel-gateway-credits', origins: [], endpoint: VERCEL_GATEWAY_CREDITS_ENDPOINT },
   'minimax-plan-quota-v1': { kind: 'minimax-plan-quota', origins: MINIMAX_PLAN_ORIGINS },
   'copilot-quota-v1': { kind: 'copilot-quota', origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
@@ -423,6 +425,7 @@ function persistedProviderUsageKey(resolution: ProviderAccountUsageResolution): 
 }
 
 function extractSnapshotResetTimes(snapshot: ProviderAccountUsageSnapshot, now: number): number[] {
+  if (snapshot.kind === 'cloudos-quota') return [snapshot.resetsAt];
   const raw = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota' || snapshot.kind === 'minimax-plan-quota'
     ? snapshot.windows.map(window => window.resetsAt)
     : snapshot.kind === 'stepfun-plan-quota'
@@ -448,6 +451,8 @@ function isPersistedProviderUsageSnapshot(
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const snapshot = value as { kind?: unknown; windows?: unknown; buckets?: unknown };
   if (snapshot.kind !== expectedKind) return false;
+  if (expectedKind === 'cloudos-quota') return isObjectRecord(value) && typeof value.usedPercent === 'number'
+    && value.usedPercent >= 0 && value.usedPercent <= 100 && Number.isFinite(value.resetsAt) && Number.isFinite(value.fetchedAt);
   if (expectedKind === 'vercel-gateway-credits') return isVercelGatewayCreditsSnapshot(value);
   if (expectedKind === 'kimi-coding-quota' || expectedKind === 'opencode-go-quota' || expectedKind === 'command-code-quota' || expectedKind === 'minimax-plan-quota') {
     return Array.isArray(snapshot.windows) && snapshot.windows.every(isObjectRecord);
@@ -606,7 +611,7 @@ export function resolveProviderAccountUsage(
     }
     return null;
   }
-  if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent))) return null;
+  if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent) && !isCloudosProvider(provider, agent))) return null;
   const onlyStepFun = isStepFunPlanProvider(provider, agent);
   const onlyMimo = !onlyStepFun && hasMimoTokenPlanRoute(provider, agent);
   const onlyMiniMax = !onlyStepFun && !onlyMimo && isMiniMaxPlanProvider(provider, agent);
@@ -634,7 +639,9 @@ export function resolveProviderAccountUsage(
       if (integrationId === 'kimi-coding-quota-v1' && !kimiCodingUsageEndpoint(upstream)) continue;
       if (integrationId === 'command-code-quota-v1' && !commandCodeUsageEndpoint(upstream)) continue;
       if (integrationId === 'mimo-token-plan-quota-v1' && !mimoTokenPlanUsageEndpoint(upstream)) continue;
-      if (provider.auth.method === 'oauth' && integrationId !== 'kimi-coding-quota-v1') continue;
+      if (integrationId === 'cloudos-quota-v1' && !isCloudosProvider(provider, agent)) continue;
+      if (provider.auth.method === 'oauth' && integrationId !== 'cloudos-quota-v1'
+          && (integrationId !== 'kimi-coding-quota-v1' || !isKimiCodingProvider(provider, agent))) continue;
       if (integration.matchesPath && !integration.matchesPath(url.pathname)) continue;
       if (
         integration.pathPrefixes
@@ -655,7 +662,7 @@ export function resolveProviderAccountUsage(
 
 export function providerAccountUsageSupported(providerId: string): boolean {
   const provider = providerReader(providerId);
-  if (isKimiCodingProvider(provider) || isCopilotUsageProvider(provider) || isVercelGatewayProvider(provider)) return true;
+  if (isCloudosProvider(provider) || isKimiCodingProvider(provider) || isCopilotUsageProvider(provider) || isVercelGatewayProvider(provider)) return true;
   if (!provider || provider.auth.method !== 'apiKey') return false;
   return PROVIDER_ACCOUNT_USAGE_AGENTS.some((agent) => {
     const upstream = provider.routing[agent]?.upstream;
@@ -675,6 +682,7 @@ function matchesAnyIntegration(upstream: string): boolean {
   return Object.values(INTEGRATIONS).some((integration) => {
     const view = integration as IntegrationView;
     if (!view.origins.includes(url.origin)) return false;
+    if (view.origins.includes(CLOUDOS_ORIGINS[0])) return false;
     if (view.origins.includes(MINIMAX_PLAN_ORIGINS[0])) return minimaxPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes(STEP_FUN_ORIGIN)) return stepFunPlanUsageEndpoint(upstream) !== null;
     if (view.origins.includes('https://api.kimi.com')) return kimiCodingUsageEndpoint(upstream) !== null;
@@ -827,6 +835,7 @@ async function fetchAccountJson<T>(
     if (
       resolution.integrationId === 'copilot-quota-v1'
       || resolution.integrationId === 'vercel-gateway-credits-v1'
+      || resolution.integrationId === 'cloudos-quota-v1'
       || resolution.integrationId === 'stepfun-plan-quota-v1'
       || resolution.integrationId === 'opencode-go-quota-v1'
       || resolution.integrationId === 'command-code-quota-v1'
@@ -917,7 +926,8 @@ export async function readProviderAccountUsage(
     return allowLocalOnly ? readBailianCodingUsage(request) : { status: 'unsupported' };
   }
   const isMimoTokenPlan = hasMimoTokenPlanRoute(provider, request.agent);
-  if ((isStepFunPlan || isMimoTokenPlan || isCopilotUsageProvider(provider, request.agent)) && !allowLocalOnly) return { status: 'unsupported' };
+  const cloudos = isCloudosProvider(provider, request.agent);
+  if ((cloudos || isStepFunPlan || isMimoTokenPlan || isCopilotUsageProvider(provider, request.agent)) && !allowLocalOnly) return { status: 'unsupported' };
   if (!isStepFunPlan && hasBailianPersonalUsageRoute(provider, request.agent)) {
     return allowLocalOnly ? bailianPersonal.read(request) : { status: 'unsupported' };
   }
@@ -928,7 +938,7 @@ export async function readProviderAccountUsage(
   const config = JSON.stringify(provider);
   const ownerCurrent = () => JSON.stringify(ownerStampReader()) === JSON.stringify(ownerStamp)
     && JSON.stringify(providerReader(request.providerId)) === config;
-  if (hasKimiRoute && provider?.auth.method === 'oauth') {
+  if ((cloudos || hasKimiRoute) && provider?.auth.method === 'oauth') {
     if (!allowLocalOnly) return { status: 'unsupported' };
     try { await prepareOAuth(request.providerId); }
     catch {
@@ -1091,7 +1101,8 @@ async function readResolvedAccountUsage(
       record = hydrated;
     }
   }
-  const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
+  const structuredQuota = resolution.integrationId === 'cloudos-quota-v1'
+    || resolution.integrationId === 'kimi-coding-quota-v1'
     || resolution.integrationId === 'opencode-go-quota-v1'
     || resolution.integrationId === 'command-code-quota-v1'
     || resolution.integrationId === 'stepfun-plan-quota-v1'
@@ -1148,6 +1159,8 @@ async function readResolvedAccountUsage(
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseKimiCodingUsage)
         : resolution.integrationId === 'opencode-go-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseOpenCodeGoUsage)
+        : resolution.integrationId === 'cloudos-quota-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseCloudosUsage)
         : resolution.integrationId === 'stepfun-plan-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseStepFunPlanUsage)
         : resolution.integrationId === 'command-code-quota-v1'

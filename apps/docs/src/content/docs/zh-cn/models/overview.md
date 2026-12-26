@@ -4,6 +4,8 @@ description: "用 Cindy AI、订阅账号、API Key 或本机服务发出第一�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/shared/cloudosUsage.ts"
+  - "apps/desktop/src/renderer/components/settings/ProviderAccountUsageModule.tsx"
   - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
@@ -37,8 +39,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-25
-verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
+verified: 2026-12-26
+verifiedRevision: 65485dec55ab305a886d32644c1c98ec2c0a0339
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -51,6 +53,12 @@ verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
 
 要查看同账号另一台电脑上的最新模型，在 **设置 → 模型供应商** 中选择那台电脑的供应商，再到 **可用的模型** 区域点 **刷新模型列表**。如果刷新失败，点提示里的 **重试**。
+
+## 查看 CloudOS Coding Plan 的每日配额
+
+在本机导入 CloudOS Coding Plan 连接后，使用 Claude Code 或 Codex 时按提示完成设备授权，使用 Pi 时填写订阅的 API Key。选择这个连接的模型，打开任务状态栏中的用量卡片，即可查看今日剩余百分比和距离重置还有多久。
+
+要手动更新，打开 **设置 → 模型供应商**，选择该连接，点 **刷新配额**。跨过重置时间后，卡片会等新数据返回再显示百分比。
 
 ## 在电脑上查看企业模型组额度
 
