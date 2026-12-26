@@ -17,6 +17,7 @@ import type { ProviderGroupBinding } from '../../../desktop/src/main/provider-gr
 import type { ProviderGroupRemoteHandlerDeps } from '../../../desktop/src/main/provider-group/remoteHandler.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createProviderPartyUsageStore, currentProviderPartyUsageStore } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
+import { providerUsageLocalDay } from '../../../desktop/src/main/usage/providerUsageDates.js';
 import { getReferenceModelPricing, readModelPriceOverridesSnapshot } from '../../../desktop/src/main/usage/referenceModelPricingCore.js';
 import type { ProviderGroupInboundSources } from '../agent/wave4/providerGroup/inboundCore.js';
 import { createShareWriteAuthority, type ShareWriteLease } from '../agent/wave4/providerShareWriteAuthorityCore.js';
@@ -50,7 +51,7 @@ function harness(t: TestContext) {
   configureUserDataDir(dir);
   commitVolatileAppSession('cloud', 'attribution-' + ++sequence, true);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const lease: ShareWriteLease = { profile: dir, assertCurrent() {}, assertDeliveryCurrent() {} };
+  const lease: ShareWriteLease = { profile: dir, assertCurrent() { atReplace(); }, assertDeliveryCurrent() {} };
   const state = { owner: 'u1', generation: 1, held: false, boundary: false, connected: true, authenticated: true, activeHost: true, counts: { total: 3, devices: 2, largestDevice: 2 } };
   const sources = {
     lease: () => lease, leaseProfile: () => dir,
@@ -60,6 +61,16 @@ function harness(t: TestContext) {
     deliveryScope: () => state.owner,
   };
   const fileOf = (owner = state.owner) => path.join(dir, 'owners', owner, FILE);
+  let replacing: { staged: Set<string>; run(): void } | null = null;
+  function atReplace() {
+    const hook = replacing;
+    const folder = path.dirname(fileOf('u1'));
+    if (!hook || !fs.existsSync(folder)) return;
+    for (const name of fs.readdirSync(folder)) if (name.endsWith('.tmp')) hook.staged.add(name);
+    if (hook.staged.size < 2) return;
+    replacing = null;
+    hook.run();
+  }
   const account = () => (state.boundary ? null : { key: `cloud:${state.owner}:${state.generation}`, file: fileOf() });
   const authority = createShareWriteAuthority(sources);
   const grant = createHostPartyUsageGrant({ share: authority, sources, authority: createShareWriteAuthority, account });
@@ -109,6 +120,8 @@ function harness(t: TestContext) {
     dir, state, sources, authority, writer, ledger, attribution, bindings, failures, notified, fileOf, remoteModelAccess,
     rows: (owner?: string) => (JSON.parse(fs.readFileSync(fileOf(owner), 'utf8')) as { rows: Array<Record<string, unknown>> }).rows,
     switchOwner(owner: string) { state.owner = owner; state.generation++; },
+    beforeGroupReplace(run: () => void) { replacing = { staged: new Set(), run }; },
+    replaced: () => replacing === null,
   };
 }
 
@@ -321,6 +334,144 @@ test('the group reporter sends only usage this device ran in other groups, never
   fresh.dispose();
 });
 
+test('a group report sent while usage is being saved carries exactly what is on disk, a failed or revoked save is never reported, and what lands is reported once', async t => {
+  const h = harness(t);
+  const timers: Array<{ fn: () => void; ms: number; live: boolean }> = [];
+  const sent: Array<{ owner: string; seq: number; tokens: number[]; disk: number[] }> = [];
+  const warnings: string[] = [];
+  let lastSeq = 0;
+  const today = providerUsageLocalDay(Date.now());
+  const onDisk = () => h.rows('u1').filter(row => row.party === 'group' && row.deviceId === 'owner-pc').map(row => row.inputTokens as number);
+  const open = () => h.attribution.groupReporter({
+    now: () => 7, log: { warn: message => warnings.push(message) },
+    setTimeout: (fn, ms) => { const timer = { fn, ms, live: true }; timers.push(timer); return timer; },
+    clearTimeout: handle => { (handle as { live: boolean }).live = false; },
+    loadLastSeq: () => lastSeq, saveLastSeq: seq => { lastSeq = seq; },
+    async send(owner, report, beforeSend) {
+      beforeSend();
+      sent.push({ owner, seq: report.seq, tokens: report.rows.map(row => row.inputTokens), disk: onDisk() });
+    },
+  });
+  const armed = () => timers.filter(timer => timer.live).map(timer => timer.ms);
+  const fireNow = () => { for (const timer of timers.splice(0)) if (timer.live) timer.fn(); };
+  const fire = async () => { fireNow(); await new Promise(resolve => setImmediate(resolve)); };
+  h.bindings.set('group-1', { providerId: 'openai', memberKey: 'device:host-1:openai', groupDeviceId: 'owner-pc', at: 1 });
+  const recorder = h.attribution.session();
+  const target = session('group-1');
+  const use = async (total: number, atReplace?: () => void) => {
+    if (atReplace) h.beforeGroupReplace(atReplace);
+    recorder.record(target, done(total));
+    await recorder.settled();
+    assert.equal(h.replaced(), true);
+  };
+  const tokens = () => sent.map(report => report.tokens);
+
+  const first = open();
+  await use(40);
+  assert.deepEqual(armed(), [5_000]);
+  await fire();
+  assert.deepEqual(tokens(), [[40]]);
+  const reportNow = () => { first.notify('owner-pc', today); fireNow(); };
+
+  await use(70, reportNow);
+  assert.deepEqual(tokens(), [[40], [40]]);
+  assert.deepEqual(armed(), [5_000]);
+  await fire();
+  assert.deepEqual(tokens(), [[40], [40], [70]]);
+
+  await use(100, () => { reportNow(); throw new Error('disk full'); });
+  assert.deepEqual(h.failures.map(error => (error as { code?: string }).code), ['INTERNAL']);
+  assert.deepEqual(tokens().slice(3), [[70]]);
+  assert.deepEqual(armed(), []);
+  assert.deepEqual(warnings, []);
+
+  await use(120, () => { h.state.held = true; reportNow(); });
+  assert.deepEqual(h.failures.map(error => (error as { code?: string }).code), ['INTERNAL', 'PRECONDITION_FAILED']);
+  assert.equal(sent.length, 4);
+  assert.deepEqual(warnings, ['provider group usage report failed']);
+  assert.deepEqual(armed(), [30_000]);
+  h.state.held = false;
+  await fire();
+  assert.deepEqual(tokens().slice(4), [[70]]);
+  assert.deepEqual(armed(), []);
+  first.dispose();
+
+  let second: ReturnType<typeof open> | undefined;
+  await use(150, () => {
+    second = open();
+    assert.deepEqual(armed(), [20_000]);
+  });
+  assert.deepEqual(armed(), [5_000]);
+  await fire();
+  assert.deepEqual(tokens().slice(5), [[100]]);
+  assert.deepEqual(armed(), []);
+
+  await use(180, () => { h.switchOwner('u2'); second!.notify('owner-pc', today); fireNow(); });
+  assert.equal(h.failures.length, 3);
+  assert.equal(sent.length, 6);
+  assert.deepEqual(onDisk(), [100]);
+  assert.equal(fs.existsSync(h.fileOf('u2')), false);
+  assert.deepEqual(armed(), [30_000]);
+  second!.dispose();
+  h.switchOwner('u1');
+  const third = open();
+  assert.deepEqual(armed(), [20_000]);
+  await fire();
+  assert.deepEqual(tokens().slice(6), [[100]]);
+  third.dispose();
+  for (const report of sent) assert.deepEqual([report.owner, report.tokens], ['owner-pc', report.disk]);
+  assert.deepEqual(sent.map(report => report.seq), [...new Set(sent.map(report => report.seq))].sort((a, b) => a - b));
+  assert.deepEqual(warnings.length, 2);
+});
+
+test('usage that lands while the account boundary or the account is changing still reaches the reporter of the account it was saved for, and no other', async t => {
+  const h = harness(t);
+  const timers: Array<{ fn: () => void; ms: number; live: boolean }> = [];
+  const sent: number[][] = [];
+  const warnings: string[] = [];
+  const open = () => h.attribution.groupReporter({
+    now: () => 7, log: { warn: message => warnings.push(message) },
+    setTimeout: (fn, ms) => { const timer = { fn, ms, live: true }; timers.push(timer); return timer; },
+    clearTimeout: handle => { (handle as { live: boolean }).live = false; },
+    async send(_owner, report, beforeSend) { beforeSend(); sent.push(report.rows.map(row => row.inputTokens)); },
+  });
+  const armed = () => timers.filter(timer => timer.live).map(timer => timer.ms);
+  const fire = async () => {
+    for (const timer of timers.splice(0)) if (timer.live) timer.fn();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  h.bindings.set('group-1', { providerId: 'openai', memberKey: 'device:host-1:openai', groupDeviceId: 'owner-pc', at: 1 });
+  const recorder = h.attribution.session();
+  const target = session('group-1');
+  const landThen = async (total: number, afterReplace: () => void) => {
+    let landed = 0;
+    h.beforeGroupReplace(() => queueMicrotask(() => { landed = h.rows('u1').find(row => row.party === 'group')!.inputTokens as number; afterReplace(); }));
+    recorder.record(target, done(total));
+    await recorder.settled();
+    assert.equal(landed, total);
+    assert.deepEqual(h.failures, []);
+  };
+  const first = open();
+  await landThen(40, () => { h.state.boundary = true; });
+  h.state.boundary = false;
+  assert.deepEqual(armed(), [5_000]);
+  await fire();
+  assert.deepEqual(sent, [[40]]);
+  first.dispose();
+
+  let other: ReturnType<typeof open> | undefined;
+  await landThen(70, () => { h.switchOwner('u2'); other = open(); });
+  assert.deepEqual(armed(), []);
+  other!.dispose();
+  h.switchOwner('u1');
+  const back = open();
+  assert.deepEqual(armed(), [20_000]);
+  await fire();
+  assert.deepEqual(sent, [[40], [70]]);
+  back.dispose();
+  assert.deepEqual(warnings, []);
+});
+
 test('run limits read live run counts through the same policy inputs and refuse a commit once the run host is replaced or revoked', async t => {
   const h = harness(t);
   const bundle = h.attribution.policy!;
@@ -475,7 +626,13 @@ test('the attribution shell stays dormant and is the only Host production code t
   const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
   const users = files.filter(file =>
     /['"/](?:provider-share-attribution|providerSharePartyUsageCore|providerSharePartyGrantCore)(?:\.[jt]s)?['"]|\b(?:createHostShareAttribution|createHostPartyUsageGrant|createSharePartyUsage|createSharePartyGrant)\b/.test(read(file)));
-  assert.deepEqual(users.sort(), ['agent/wave4/providerSharePartyGrantCore.ts', 'agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts'].map(file => path.normalize(file)));
+  assert.deepEqual(users.sort(), ['agent/wave4/providerSharePartyGrantCore.ts', 'agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts', 'assembly/provider-share-local-ports.ts'].map(file => path.normalize(file)));
+  assert.deepEqual(read(path.join('assembly', 'provider-share-local-ports.ts')).split('\n').map(line => line.trim())
+    .filter(line => /provider-share-attribution|createHostShareAttribution|createHostPartyUsageGrant|providerSharePartyUsageCore|createSharePartyUsage|providerSharePartyGrantCore|createSharePartyGrant/.test(line)), [
+    "import { createHostShareAttribution, type HostShareAttributionDeps, type HostShareAttributionPolicyInputs } from './provider-share-attribution.js';",
+    "let attributed: { policy: NonNullable<ReturnType<typeof createHostShareAttribution>['policy']>; authority: SharePolicyAuthority } | null = null;",
+    'const created = createHostShareAttribution({ ...base, ...input, policy: policyInputs(authority) });',
+  ]);
   const writers = files.filter(file =>
     /createProviderPartyUsageStore|flushProviderPartyUsage|\.replaceReported\(|currentProviderPartyUsageStore\(\)\.(?:record|replaceReported|flush)/.test(read(file)));
   assert.deepEqual(writers.sort(), ['agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts'].map(file => path.normalize(file)));

@@ -141,6 +141,7 @@ import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
 setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import { createLogger } from '../logger';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
 import { captureMemberPolicy, pendingMemberConfirmation, settlePublishedMemberPolicy } from './memberWriteFence.js';
@@ -190,6 +191,7 @@ import {
   setOrdinaryPeerLinkAcceptedListener,
   setRemoteInvokeBusyChangedListener,
   dropAllControllers,
+  disconnectController,
   dropControllersBeforeRevocation,
   getTrackedControllerIds,
   isControllerLinkBeforeRevocation,
@@ -2184,6 +2186,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   });
   if (responsivenessProbeTimer) clearInterval(responsivenessProbeTimer);
   responsivenessProbeTimer = setInterval(() => {
+    markMainLoopOperation('timer:device-link-probe');
     responsivenessTracker?.probeTick();
   }, RESPONSIVENESS_PROBE_TICK_MS);
   responsivenessProbeTimer.unref();
@@ -3371,6 +3374,10 @@ export function disconnectAllControllers(): void {
   if (client) dropAllControllers(client, 'user');
 }
 
+export function disconnectOneController(deviceId: string): void {
+  if (client) disconnectController(client, deviceId);
+}
+
 export async function revokeController(deviceId: string): Promise<void | string> {
   desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
   invalidatePluginOauth(deviceId);
@@ -3434,6 +3441,7 @@ let busyTimer: ReturnType<typeof setInterval> | null = null;
 function startBusyReporting(): void {
   if (busyTimer) return;
   busyTimer = setInterval(() => {
+    markMainLoopOperation('timer:device-link-busy');
     const latestSettings = readDeviceLinkSettings();
     pollExternalKeepAwakeChange(latestSettings);
     syncSettingsToRemoteDaemon();

@@ -72,6 +72,10 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
     if (!media) return refuse('UNSUPPORTED_CAPABILITY', `${HOST_SCOPE}，当前 Host 尚未加载企业媒体目录`);
     try {
       const context = bindContext(incoming);
+      if (request.action === 'list_models' || request.action === 'prepare') {
+        await media.waitForDirectory();
+        context.assertActive();
+      }
       switch (request.action) {
         case 'list_models': {
           if (!media.models(request.capability ? [request.capability] : []).length) {
@@ -80,6 +84,7 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
             });
           }
           const result = await ports.invoke(request, context, sessionId);
+          context.assertActive();
           if (result.ok !== true) return result;
           const models = Array.isArray(result.models) ? result.models.filter(item => {
             const model = listedModel(item);
@@ -97,8 +102,10 @@ export function createHostEnterpriseMediaGate(ports: HostEnterpriseMediaGatePort
           };
         }
         case 'prepare': {
-          if (!media.findModel(request.providerId, request.modelId)) {
-            if (media.paused(request.providerId, request.modelId)) {
+          const model = media.findModel(request.providerId, request.modelId);
+          const paused = !model && media.paused(request.providerId, request.modelId);
+          if (!model && !(paused && request.sourceInvocationId)) {
+            if (paused) {
               return refuse('MODEL_PAUSED', '企业管理员已暂停这个型号接收新任务；暂停前提交的任务仍可按原调用查询和取回结果。请换用其他型号', {
                 allowedActions: ['choose_another_model', 'use_another_tool'],
               });

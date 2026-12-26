@@ -25,6 +25,7 @@ export async function preparePluginLocalPreview(
   const announced = Number.isSafeInteger(packageBytes) && packageBytes > 0 ? packageBytes : 0;
   const measure = createTransferProgressMeter();
   let received = 0;
+  let transferred = 0;
   let cached = 0;
   let expected = 0;
   let lastProgress = -Infinity;
@@ -38,12 +39,13 @@ export async function preparePluginLocalPreview(
     if (signal.aborted) return;
     lastProgress = Date.now();
     const loaded = received + cached;
-    const { bytesPerSecond } = measure(received, 0);
+    const { bytesPerSecond } = measure(transferred, 0);
     options?.onProgress?.({ name: '', loaded, total: announced && Math.max(announced, expected, loaded), bytesPerSecond });
   };
   signal.addEventListener('abort', cancelPending, { once: true });
   const progress = (part: PreviewBytes) => {
     received += part.received ?? 0;
+    transferred += part.transferred ?? 0;
     cached += part.cached ?? 0;
     expected += part.expected ?? 0;
     if (signal.aborted) return;

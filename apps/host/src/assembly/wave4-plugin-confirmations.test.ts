@@ -762,6 +762,43 @@ async function consentFixture(context: TestContext) {
 
 const observeTasks = { type: 'observe-request', kind: 'project-tasks', project: 'consent-project' };
 
+test('cancelling settings approval lets the plugin page prompt on first use', async context => {
+  const { f, id, ghost, errorCode, prompt } = await consentFixture(context);
+  const main = await f.openWindow('main');
+  const settings = main.call('ghosts:request-task-approval', id, 'observe');
+  const { requestId } = await prompt(main, settings);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId, cancel: true })).body, { handled: true });
+  assert.deepEqual((await settings).body.result, { granted: false });
+  assert.equal(ghost()?.observeCapabilityApproved, undefined);
+
+  const observing = f.sendFrom(id, observeTasks);
+  const retry = await prompt(main, observing);
+  assert.deepEqual(retry.added, ['agent:observe']);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: retry.requestId, confirmed: false })).body, { handled: true });
+  assert.equal(errorCode(await observing), 'PERMISSION_DENIED');
+});
+
+test('a capability declined from plugin settings stays quiet when the plugin page later asks', async context => {
+  const { f, id, ghost, errorCode, prompt, prompts } = await consentFixture(context);
+  const main = await f.openWindow('main');
+  const settings = main.call('ghosts:request-task-approval', id, 'observe');
+  const settingsPrompt = await prompt(main, settings);
+  assert.deepEqual(settingsPrompt.added, ['agent:observe']);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: settingsPrompt.requestId, confirmed: false })).body, { handled: true });
+  assert.deepEqual((await settings).body.result, { granted: false });
+  assert.equal(ghost()?.observeCapabilityApproved, undefined);
+  const shown = prompts(main);
+  const observing = f.sendFrom(id, observeTasks);
+  const outcome = await Promise.race([
+    main.waitPrompt('ghosts:install-consent:request',
+      p => p.purpose === 'task-capability' && p.requestId !== settingsPrompt.requestId).then(() => 're-prompted'),
+    observing.then(result => `result:${errorCode(result)}`),
+  ]);
+  assert.equal(outcome, 'result:PERMISSION_DENIED');
+  assert.equal(prompts(main), shown);
+  assert.equal(ghost()?.observeCapabilityApproved, undefined);
+});
+
 test('a plugin page asks the main window before first use of each agent capability, in Desktop order, and keeps a decline quiet', async context => {
   const { f, id, ghost, errorCode, prompt, prompts } = await consentFixture(context);
 
@@ -794,18 +831,17 @@ test('a plugin page asks the main window before first use of each agent capabili
   const host = await f.sendFrom(id, { type: 'host-request', kind: 'capabilities' }) as { features: Record<string, unknown> };
   assert.equal(host.features['tasks.hiddenTasks'], true);
 
-  const promptsBeforeOpen = prompts(main);
-  assert.equal(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'open', companionId: 'companion' })), 'PERMISSION_DENIED');
-  assert.equal(prompts(main), promptsBeforeOpen);
-  const listing = f.sendFrom(id, { type: 'companions-request', kind: 'list' });
-  const companionsPrompt = await prompt(main, listing);
+  const openCompanion = { type: 'companions-request', kind: 'open', companionId: 'companion' };
+  const opening = f.sendFrom(id, openCompanion);
+  const companionsPrompt = await prompt(main, opening);
   assert.deepEqual(companionsPrompt.added, ['agent:companions']);
   const shown = prompts(main);
   const settingsDuringPrompt = await main.call('ghosts:request-task-approval', id, 'companions');
   assert.deepEqual(settingsDuringPrompt.body.result, { granted: false });
   assert.equal(prompts(main), shown);
   assert.deepEqual((await main.resolveInstallConsent({ requestId: companionsPrompt.requestId, confirmed: false })).body, { handled: true });
-  assert.equal(errorCode(await listing), 'PERMISSION_DENIED');
+  assert.equal(errorCode(await opening), 'PERMISSION_DENIED');
+  assert.equal(errorCode(await f.sendFrom(id, openCompanion)), 'PERMISSION_DENIED');
   assert.equal(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'list' })), 'PERMISSION_DENIED');
   assert.equal(prompts(main), shown);
   assert.equal(ghost()?.companionsCapabilityApproved, undefined);
@@ -815,6 +851,7 @@ test('a plugin page asks the main window before first use of each agent capabili
   assert.deepEqual((await main.resolveInstallConsent({ requestId: settingsPrompt.requestId, confirmed: true })).body, { handled: true });
   assert.deepEqual((await settings).body.result, { granted: true });
   assert.notEqual(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'list' })), 'PERMISSION_DENIED');
+  assert.equal(errorCode(await f.sendFrom(id, openCompanion)), 'HOST_NOT_READY');
   assert.equal(prompts(main), shown + 1);
 });
 

@@ -72,6 +72,8 @@ async function createFixture(
     noMaker?: boolean;
     noCustomMcp?: boolean;
     groupProjectDir?: string | null;
+    topicsFromServices?: boolean;
+    topicDeviceLinkSelfId?: string | null;
   },
 ) {
   const t = lifoCleanup(context);
@@ -246,6 +248,61 @@ async function createFixture(
     }),
   };
   let currentExecutor: typeof topicExecutor | null = topicExecutor;
+  const servicesTopics = options?.topicsFromServices ? batchOneSources({
+    profileDir: profile,
+    layout: hostRuntimeLayout(),
+    runtime: { owner: ownerId, state: 'ready' },
+    admission: null,
+    taskWriteAdmission: {
+      readOwnerStamp: readOwner,
+      isOwnerBoundaryPending: authority.isOwnerBoundaryPending,
+      assertWritable() {},
+      profileHoldGeneration: () => state.generation,
+    },
+    inputQueue: {
+      sessionControls: () => ({}),
+      profileHoldGeneration: () => state.generation,
+      profileHoldReason: () => (state.held ? 'held' : null),
+      isTurnRunning: () => false,
+      refreshCompanionResources() {},
+      flushAssistantSamplingMetadata: async (_sessionId: string, check?: () => void) => {
+        check?.();
+        return false;
+      },
+    },
+    eventHub: { publish() {} },
+    agentGraph: state.makerPresent ? { maker: fakeMaker as never } : null,
+    listProviders: async () => ({ providers: [] }),
+    account: { authenticated: mode !== 'local', realm: 'global' },
+    currentSessionToken: null,
+    accountUser: null,
+    hostLog: createLogger('bot-profiles-topics-test'),
+    currentDeviceId: 'host-device-1',
+    companionAssembly: null,
+    companionProfilePorts: {
+      readEffectiveBotModelChain: async () => [DEFAULT_ROUTE],
+      validateTaskModel: async () => true,
+      closeSession: async () => {},
+      onProjectAliasesChanged() {},
+      log: createLogger('bot-profiles-topics-test'),
+    },
+    pluginGateway: null,
+    mcpProviders: [],
+    orca: null,
+    plugins: null,
+    hostSsh: null,
+  } as never, {
+    current: () => state.live,
+    account: {} as never,
+    modelAccess: {} as never,
+    config: {} as never,
+    modelGroups: {} as never,
+    fallback: async () => undefined as never,
+    observeControl() {},
+    invalidateBot() {},
+    deviceLink: () => ({ getSelfDeviceId: () => options?.topicDeviceLinkSelfId ?? null, inboundDispatch: () => null }),
+    groupEntry: () => null,
+  }).records!.topics! : null;
 
   (await owners.beginStartup())({
     current: () => state.live,
@@ -258,7 +315,7 @@ async function createFixture(
         publish() {},
         publishReadState: event => { readStateEvents.push(event); },
         invalidateBot(id) { botChanges.push({ botId: id, change: 'invalidated' }); },
-        topics: {
+        topics: servicesTopics ?? {
           getMakerIfReady: () => (state.makerPresent ? fakeMaker as never : null),
           broadcastSessionPatched: (sessionId, patch) => { sessionPatches.push({ sessionId, patch }); },
           readPrimaryRoute: async () => DEFAULT_ROUTE,
@@ -911,4 +968,20 @@ test('batchOneSources wires local-mode topic identity fallback, groupEntry proje
   services.inputQueue = { ...services.inputQueue };
   assert.equal(batch.records!.topics!.executor(), null);
   assert.equal(batch.sessions!.queue(), null);
+});
+
+test('local-db:bots:dm-thread:list and :ensure work while the Host device link has no registered self id', async t => {
+  const f = await createFixture(t, { topicsFromServices: true, topicDeviceLinkSelfId: null });
+  const win = await f.openWindow('main');
+  const listed = await win.call(CH_DM_LIST, [{ botId: f.botId, rootSessionId: f.rootSessionId }]);
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(listed.body.result, []);
+  const created = await win.call(CH_DM_ENSURE, [{
+    botId: f.botId,
+    rootSessionId: f.rootSessionId,
+    rootClientId: f.rootClientId,
+  }]);
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.result.ok, true);
+  assert.equal(created.body.result.created, true);
 });

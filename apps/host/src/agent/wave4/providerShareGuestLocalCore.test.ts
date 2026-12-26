@@ -135,7 +135,17 @@ test('the guest request actions are assembled but no production module loads the
   const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
   const commandAssembly = path.join('assembly', 'provider-share-command.ts');
   const crossRegionAssembly = path.join('assembly', 'provider-share-guest-cross-region.ts');
-  const sessionHooks = path.join('assembly', 'provider-share-session-hooks.ts');
+  const typeOnly: Record<string, string[]> = {
+    [path.join('assembly', 'provider-share-local-ports.ts')]: ["import type { wireHostShares } from './provider-share-command.js';"],
+    [path.join('assembly', 'provider-share-local-domain.ts')]: [
+      "import type { HostProviderShareCommand, wireHostShares } from './provider-share-command.js';",
+      "import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';",
+    ],
+    [path.join('assembly', 'provider-share-session-hooks.ts')]: [
+      "import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';",
+      "import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';",
+    ],
+  };
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
@@ -143,10 +153,7 @@ test('the guest request actions are assembled but no production module loads the
       else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)) {
         const rel = path.relative(src, file);
         let text = fs.readFileSync(file, 'utf8');
-        if (rel === sessionHooks) {
-          text = text.replace("import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';", '')
-            .replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '');
-        }
+        for (const line of typeOnly[rel] ?? []) text = text.replace(line, '');
         if (text.includes('provider-share-guest-local') || (text.includes('providerShareGuestLocalCore') && !file.endsWith('provider-share-guest-local.ts'))) {
           importers.push(rel);
         }
@@ -160,7 +167,7 @@ test('the guest request actions are assembled but no production module loads the
   };
   walk(src);
   assert.deepEqual(importers.sort(), [commandAssembly, liveAssembly, crossRegionAssembly]);
-  assert.deepEqual(externalDormantImporters, []);
+  assert.deepEqual(externalDormantImporters, [path.join('test-support', 'provider-share-entry-fixture.ts')]);
   const liveSource = fs.readFileSync(path.join(src, liveAssembly), 'utf8');
   assert.equal(liveSource.includes('provider-share-guest-local'), false);
   assert.equal(liveSource.includes('createProviderShareGuestLocal'), false);
