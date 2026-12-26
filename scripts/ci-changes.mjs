@@ -87,6 +87,7 @@ export const CROSS_APP_MOBILE_TO_HOST_PATTERNS = Object.freeze([
 	"apps/mobile/src/session/lateVoiceRefinement.ts",
 	"apps/mobile/src/session/outboxHistoryConfirmation.ts",
 	"apps/mobile/src/session/newSessionWorktree.ts",
+	"apps/mobile/src/session/sessionStarting.ts",
 	"apps/mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts",
 	"apps/mobile/src/session/sessionLinks.ts",
 	"apps/mobile/src/session/botGroupMentions.ts",

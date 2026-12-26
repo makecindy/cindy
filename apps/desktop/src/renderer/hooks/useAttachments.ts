@@ -262,10 +262,9 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     return { storageKey, liveScope, active };
   }, []);
 
-  const beginImage = useCallback((scope: TrackedAttachmentScope, name: string) => {
+  const registerPendingFile = useCallback((scope: TrackedAttachmentScope, name: string) => {
     const id = crypto.randomUUID();
     pendingRef.current.set(id, { id, name, scope });
-    setPending([...pendingRef.current.values()]);
     return id;
   }, []);
 
@@ -570,11 +569,13 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const isDangerousInput = (item: { name: string; path: string }) =>
         isDangerousAttachmentName(item.name) || isDangerousAttachmentName(item.path);
       const pendingIds = new Map<RawFile | AttachedFileInput, string>();
-      for (const item of [
-        ...knownResult.valid.filter((file) => file.category === 'image' || webmCandidates.includes(file) || isDangerousInput(file)),
-        ...unknownRaw,
-      ]) {
-        pendingIds.set(item, beginImage(operationScope, item.name));
+      const batchNeedsPreparation = unknownRaw.length > 0 || webmCandidates.length > 0 ||
+        knownResult.valid.some((file) => file.category === 'image' || isDangerousInput(file));
+      if (batchNeedsPreparation) {
+        for (const item of [...knownResult.valid, ...unknownRaw]) {
+          pendingIds.set(item, registerPendingFile(operationScope, item.name));
+        }
+        setPending([...pendingRef.current.values()]);
       }
       const isCancelled = (item: RawFile | AttachedFileInput) => {
         const id = pendingIds.get(item);
@@ -841,7 +842,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       });
       settleUserAddedAttachments(operationScope, ready, pluginSources, onBeforeCommit);
     },
-    [beginImage, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const readClipboardImage = useCallback(
@@ -856,7 +857,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       };
       const imageCacheKey = operationScope.sessionId ?? operationScope.storageKey;
       const timestamp = Date.now();
-      const imageId = beginImage(operationScope, `clipboard-${timestamp}${extMap[blob.type] ?? '.png'}`);
+      const imageId = registerPendingFile(operationScope, `clipboard-${timestamp}${extMap[blob.type] ?? '.png'}`);
+      setPending([...pendingRef.current.values()]);
       try {
         const image = await resolveClipboardImageBytes(blob);
         if (!pendingRef.current.has(imageId) || !isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
@@ -915,7 +917,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         ]);
       }
     },
-    [beginImage, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const addFiles = useCallback(async (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => {

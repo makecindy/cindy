@@ -84,11 +84,13 @@ async function resolveFreshSourceBranchUncached(
       )?.match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m)?.[1] ?? null;
   }
   if (!defaultBranch) {
-    defaultBranch =
-      (await tryGit(['symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`], baseRepo))?.replace(
-        `${remote}/`,
-        '',
-      ) ?? null;
+    const shortRef = await tryGit(
+      ['symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`],
+      baseRepo,
+    );
+    const prefixes = [`refs/remotes/${remote}/`, `remotes/${remote}/`, `${remote}/`];
+    const prefix = shortRef ? prefixes.find((candidate) => shortRef.startsWith(candidate)) : undefined;
+    defaultBranch = shortRef ? shortRef.slice(prefix?.length ?? 0) || null : null;
   }
   if (!defaultBranch) {
     for (const candidate of ['main', 'master']) {

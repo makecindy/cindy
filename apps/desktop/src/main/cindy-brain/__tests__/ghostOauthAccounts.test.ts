@@ -1679,6 +1679,295 @@ describe('connectAccount', () => {
   });
 });
 
+describe('connectAccount · 写入前核对客户端配置与账号清单', () => {
+  const REUSED_REF = { instanceKey: 'source-plugin', secretKey: KEY, accountId: 'acc-source' };
+  const ACCOUNTS = {
+    defaultAccountId: 'acc-2',
+    accounts: [
+      { id: 'acc-1', label: 'a@b.com', status: 'connected', createdAt: 1, authScopes: ['scope.a'], authFace: 'full' },
+      { id: 'acc-2', label: 'other@b.com', status: 'connected', createdAt: 2 },
+      { id: 'acc-3', label: 'reused@b.com', status: 'connected', createdAt: 3, reused: REUSED_REF },
+    ],
+  };
+
+  function connectSetup(options: {
+    seed?: Record<string, string | null>;
+    label?: string;
+    strict?: boolean;
+    duringIdentity?: (ctx: {
+      mgr: GhostOauthAccountManager;
+      vault: ReturnType<typeof memoryVault>;
+      readFailures: Set<string>;
+    }) => void;
+  } = {}) {
+    const vault = seededVault('rt-old');
+    vault.store(GHOST, `${KEY}-accounts`, JSON.stringify(ACCOUNTS));
+    vault.store(GHOST, `${KEY}-rt-acc-2`, 'rt-other');
+    for (const [key, value] of Object.entries(options.seed ?? {})) {
+      if (value === null) vault.remove(GHOST, key);
+      else vault.store(GHOST, key, value);
+    }
+    const readFailures = new Set<string>();
+    const authorizedClients: (string | null)[] = [];
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const onAccountConnected = vi.fn();
+    const mgr: GhostOauthAccountManager = new GhostOauthAccountManager({
+      vault: {
+        ...vault,
+        read: (ghostId, key) => (readFailures.has(key) ? null : vault.read(ghostId, key)),
+        ...(options.strict === false ? {} : {
+          readStrict: (ghostId: string, key: string) => {
+            if (readFailures.has(key)) throw new Error(`cannot decrypt ${key} csec-sensitive`);
+            return vault.read(ghostId, key);
+          },
+        }),
+      },
+      fetchImpl: (async (input) => {
+        if (String(input).includes('/userinfo')) {
+          options.duringIdentity?.({ mgr, vault, readFailures });
+          return jsonResponse({ email: options.label ?? 'a@b.com' });
+        }
+        return jsonResponse({ access_token: 'at-connect', refresh_token: 'rt-connect', expires_in: 3600 });
+      }) as typeof fetch,
+      openExternal: (url) => {
+        authorizedClients.push(new URL(url).searchParams.get('client_id'));
+        autoBrowser()(url);
+      },
+      logger,
+      onAccountConnected,
+    });
+    return { mgr, vault, readFailures, authorizedClients, logger, onAccountConnected };
+  }
+
+  function expectNothingConnected(setup: ReturnType<typeof connectSetup>, refreshToken = 'rt-old') {
+    expect(JSON.parse(setup.vault.read(GHOST, `${KEY}-accounts`) ?? 'null')).toEqual(ACCOUNTS);
+    expect(setup.vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe(refreshToken);
+    expect(setup.vault.read(GHOST, `${KEY}-rt-acc-2`)).toBe('rt-other');
+    expect([...setup.vault.data.values()]).not.toContain('rt-connect');
+    expect(setup.onAccountConnected).not.toHaveBeenCalled();
+  }
+
+  it('换客户端并重连后旧授权才完成 → 不覆盖新客户端的刷新令牌,提示重新连接', async () => {
+    const setup = connectSetup({
+      duringIdentity: ({ mgr, vault }) => {
+        expect(mgr.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new')).toBe(true);
+        vault.store(GHOST, `${KEY}-rt-acc-1`, 'rt-new-client');
+      },
+    });
+    await expect(setup.mgr.connectAccount(GHOST, KEY, DECL)).resolves.toEqual({
+      ok: false,
+      error: 'CALLBACK_INVALID',
+      detail: '授权期间客户端配置已更换，本次未连接，请重新连接',
+    });
+    expectNothingConnected(setup, 'rt-new-client');
+  });
+
+  it.each([
+    ['只改密钥', 'a@b.com', (mgr: GhostOauthAccountManager) => { mgr.setClientConfig(GHOST, KEY, 'cid', 'csec-new'); }],
+    ['清除自填客户端后回落内置', 'a@b.com', (mgr: GhostOauthAccountManager) => { mgr.clearClientConfig(GHOST, KEY); }],
+    ['换客户端且授权的是新账号', 'new@b.com', (mgr: GhostOauthAccountManager) => { mgr.setClientConfig(GHOST, KEY, 'cid-new'); }],
+  ])('授权期间%s → 不写入账号', async (_name, label, change) => {
+    const setup = connectSetup({ label, duringIdentity: ({ mgr }) => change(mgr) });
+    await expect(setup.mgr.connectAccount(GHOST, KEY, { ...DECL, clientId: 'cid-builtin' }))
+      .resolves.toMatchObject({ ok: false, error: 'CALLBACK_INVALID' });
+    expectNothingConnected(setup);
+  });
+
+  it('授权期间清除自填客户端且没有内置客户端 → NO_CLIENT_CONFIG,不写入账号', async () => {
+    const setup = connectSetup({ duringIdentity: ({ mgr }) => { mgr.clearClientConfig(GHOST, KEY); } });
+    await expect(setup.mgr.connectAccount(GHOST, KEY, DECL)).resolves.toEqual({ ok: false, error: 'NO_CLIENT_CONFIG' });
+    expectNothingConnected(setup);
+  });
+
+  it('授权期间换走又换回同一客户端 → 照常连接', async () => {
+    const setup = connectSetup({
+      duringIdentity: ({ mgr }) => {
+        mgr.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new');
+        mgr.setClientConfig(GHOST, KEY, 'cid', 'csec');
+      },
+    });
+    await expect(setup.mgr.connectAccount(GHOST, KEY, DECL)).resolves.toMatchObject({ ok: true });
+    expect(setup.vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-connect');
+  });
+
+  it.each([
+    [`${KEY}-client-id`, 'CLIENT_ID_UNREADABLE'],
+    [`${KEY}-client-secret`, 'CLIENT_SECRET_UNREADABLE'],
+  ])('发起授权时 %s 读取失败 → 不打开浏览器,不改用内置客户端', async (key, code) => {
+    const setup = connectSetup();
+    setup.readFailures.add(key);
+    await expect(setup.mgr.connectAccount(GHOST, KEY, { ...DECL, clientId: 'cid-builtin' })).resolves.toEqual({
+      ok: false,
+      error: 'VAULT_WRITE_FAILED',
+      detail: '暂时读不出已保存的客户端配置，本次未连接，请稍后重试',
+    });
+    expect(setup.authorizedClients).toEqual([]);
+    expectNothingConnected(setup);
+    expect(setup.logger.warn.mock.calls).toEqual([
+      ['ghost oauth 连接读取客户端配置失败,本次不写入账号', { stage: 'client-config-read', code }],
+    ]);
+
+    setup.readFailures.clear();
+    await expect(setup.mgr.connectAccount(GHOST, KEY, DECL)).resolves.toMatchObject({ ok: true });
+    expect(setup.authorizedClients).toEqual(['cid']);
+  });
+
+  const CLIENT_READ_FAILURE = ['ghost oauth 连接读取客户端配置失败,本次不写入账号', 'client-config-read'] as const;
+  it.each([
+    [`${KEY}-client-id`, '暂时读不出已保存的客户端配置，本次未连接，请稍后重试', ...CLIENT_READ_FAILURE, 'CLIENT_ID_UNREADABLE'],
+    [`${KEY}-client-secret`, '暂时读不出已保存的客户端配置，本次未连接，请稍后重试', ...CLIENT_READ_FAILURE, 'CLIENT_SECRET_UNREADABLE'],
+    [`${KEY}-accounts`, '暂时读不出已保存的账号，本次未连接，请稍后重试',
+      'ghost oauth 连接读取账号清单失败,本次不写入账号', 'accounts-read', 'ACCOUNTS_UNREADABLE'],
+  ])('写入前 %s 读取失败 → 保留全部账号、复用账号和默认项', async (key, detail, message, stage, code) => {
+    const setup = connectSetup({ duringIdentity: ({ readFailures }) => { readFailures.add(key); } });
+    await expect(setup.mgr.connectAccount(GHOST, KEY, DECL)).resolves.toEqual({
+      ok: false,
+      error: 'VAULT_WRITE_FAILED',
+      detail,
+    });
+    expectNothingConnected(setup);
+    expect(setup.logger.warn.mock.calls).toEqual([[message, { stage, code }]]);
+  });
+
+  it('旧授权等锁期间新客户端完成重连 → 保留新连接的令牌和头像,只通知一次', async () => {
+    const vault = seededVault('rt-old');
+    let staleWaiting!: () => void;
+    const waiting = new Promise<void>((resolve) => { staleWaiting = resolve; });
+    let releaseStale!: () => void;
+    const released = new Promise<void>((resolve) => { releaseStale = resolve; });
+    let locks = 0;
+    const onAccountConnected = vi.fn();
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      openExternal: (url) => autoBrowser(new URL(url).searchParams.get('client_id') ?? '')(url),
+      fetchImpl: (async (input, init) => {
+        if (String(input).includes('/userinfo')) {
+          const client = new Headers(init?.headers).get('Authorization')?.replace('Bearer at-', '');
+          return jsonResponse({ email: 'a@b.com', picture: `https://img.example.com/${client}.png` });
+        }
+        const client = new URLSearchParams(String(init?.body)).get('client_id');
+        return jsonResponse({ access_token: `at-${client}`, refresh_token: `rt-${client}`, expires_in: 3600 });
+      }) as typeof fetch,
+      fetchAvatarHop: avatarHopVia(async (url) => new Response(Buffer.from(url), {
+        headers: { 'Content-Type': 'image/png' },
+      })),
+      withMutationLock: async (_instanceKey, task) => {
+        locks += 1;
+        if (locks === 1) {
+          staleWaiting();
+          await released;
+        }
+        return task();
+      },
+      onAccountConnected,
+    });
+    const decl = { ...DECL, identity: { ...DECL.identity!, avatarPath: 'picture' } };
+    const stale = mgr.connectAccount(GHOST, KEY, decl);
+    await waiting;
+    expect(mgr.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new')).toBe(true);
+    await expect(mgr.connectAccount(GHOST, KEY, decl)).resolves.toMatchObject({ ok: true });
+    const connected = new Map(vault.data);
+    expect(connected.get(`${GHOST}\u0000${KEY}-avatar-acc-1`)).toBeTruthy();
+    releaseStale();
+
+    await expect(stale).resolves.toMatchObject({ ok: false, error: 'CALLBACK_INVALID' });
+    expect(vault.data).toEqual(connected);
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-cid-new');
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, decl)).resolves.toMatchObject({ ok: true, accessToken: 'at-cid-new' });
+    expect(onAccountConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('设备码轮询期间换客户端 → 不写入账号', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const vault = seededVault('rt-old');
+      const before = new Map(vault.data);
+      const decl: GhostOauthDecl = {
+        authorizeUrl: DECL.authorizeUrl,
+        tokenUrl: DECL.tokenUrl,
+        deviceAuthorizationUrl: 'https://accounts.example.com/device',
+        scopes: ['scope.a'],
+      };
+      const mgr: GhostOauthAccountManager = new GhostOauthAccountManager({
+        vault,
+        fetchImpl: (async (input) => {
+          if (String(input) === decl.deviceAuthorizationUrl) {
+            return jsonResponse({
+              device_code: 'dc-1',
+              user_code: 'ABCD-EFGH',
+              verification_uri_complete: 'https://accounts.example.com/verify?code=ABCD-EFGH',
+              interval: 1,
+            });
+          }
+          mgr.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new');
+          return jsonResponse({ access_token: 'at-dev', refresh_token: 'rt-dev', expires_in: 7200 });
+        }) as typeof fetch,
+        openExternal: vi.fn(),
+      });
+      const pending = mgr.connectAccount(GHOST, KEY, decl);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(pending).resolves.toMatchObject({ ok: false, error: 'CALLBACK_INVALID' });
+      before.set(`${GHOST}\u0000${KEY}-client-id`, 'cid-new');
+      before.set(`${GHOST}\u0000${KEY}-client-secret`, 'csec-new');
+      expect(vault.data).toEqual(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('重连并增加授权范围(严格读取:%s) → 只更新该账号,其他账号、复用账号和默认项不变', async (strict) => {
+    const setup = connectSetup({ strict });
+    await expect(setup.mgr.connectAccount(GHOST, KEY, { ...DECL, scopes: ['scope.a', 'scope.b'] }))
+      .resolves.toMatchObject({ ok: true, account: { id: 'acc-1', status: 'connected', isDefault: false } });
+    expect(JSON.parse(setup.vault.read(GHOST, `${KEY}-accounts`) ?? 'null')).toMatchObject({
+      ...ACCOUNTS,
+      accounts: [{ ...ACCOUNTS.accounts[0], authScopes: ['scope.a', 'scope.b'] }, ...ACCOUNTS.accounts.slice(1)],
+    });
+    expect(setup.vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-connect');
+    expect(setup.vault.read(GHOST, `${KEY}-rt-acc-2`)).toBe('rt-other');
+    expect(setup.onAccountConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('只用内置客户端且从未连接过 → 照常首次连接', async () => {
+    const setup = connectSetup({
+      seed: { [`${KEY}-client-id`]: null, [`${KEY}-client-secret`]: null, [`${KEY}-accounts`]: null },
+    });
+    await expect(setup.mgr.connectAccount(GHOST, KEY, { ...DECL, clientId: 'cid-builtin' }))
+      .resolves.toMatchObject({ ok: true, account: { isDefault: true } });
+    expect(setup.authorizedClients).toEqual(['cid-builtin']);
+  });
+
+  it('broker 模式不受自填客户端读取失败或变化影响', async () => {
+    const vault = seededVault('rt-old');
+    const mgr: GhostOauthAccountManager = new GhostOauthAccountManager({
+      vault: {
+        ...vault,
+        readStrict: (ghostId, key) => {
+          if (key.includes('-client-')) throw new Error('unreadable');
+          return vault.read(ghostId, key);
+        },
+      },
+      fetchImpl: (async () => jsonResponse({ email: 'a@b.com' })) as typeof fetch,
+      openExternal: autoBrowser(),
+      broker: {
+        exchange: async () => {
+          vault.store(GHOST, `${KEY}-client-id`, 'cid-new');
+          return {
+            ok: true as const,
+            bundle: { accessToken: 'at-bk', refreshToken: 'rt-bk', expiresAt: null, grantedScope: null },
+          };
+        },
+        refresh: vi.fn(),
+      },
+      ...FIRST_PARTY_HOST,
+    });
+    await expect(mgr.connectAccount(GHOST, KEY, {
+      ...DECL, clientId: 'cid-builtin', clientIdAlternatives: ['cid-alt'], tokenBroker: 'jira',
+    }, { clientId: 'cid-alt' })).resolves.toMatchObject({ ok: true, account: { id: 'acc-1' } });
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-bk');
+  });
+});
+
 describe('invalidateGhost', () => {
   it.each(['success', 'invalid-grant', 'missing-token'] as const)('blocks stale %s mutations after waiting for the OAuth lock', async (outcome) => {
     const vault = seededVault('fake-same-refresh');
@@ -3079,6 +3368,7 @@ describe('brokerBounce(双地址弹跳回调)', () => {
     const result = await mgr.connectAccount(GHOST, KEY, bounceDecl(freePort));
     expect(result).toMatchObject({ ok: true });
     expect(exchange).toHaveBeenCalledTimes(1);
+    expect(resolveBrokerPublicUrl).toHaveBeenCalledTimes(1);
   });
 });
 
