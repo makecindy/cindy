@@ -9516,7 +9516,7 @@ describe('composerDraftSyncBridge', () => {
               richDoc: mutation.richDoc,
               richDocText: mutation.text,
               revision: 4,
-              updatedAt: mutation.updatedAt,
+              updatedAt: mutation.updatedAt ?? Date.now(),
             },
           };
         }
@@ -9709,7 +9709,7 @@ describe('composerDraftSyncBridge', () => {
               richDoc: mutation.richDoc,
               richDocText: mutation.text,
               revision: 3,
-              updatedAt: mutation.updatedAt,
+              updatedAt: mutation.updatedAt ?? Date.now(),
             };
             return { applied: true, revision: 3, draft: currentRemote };
           }
@@ -9727,6 +9727,276 @@ describe('composerDraftSyncBridge', () => {
         }),
       ]);
       expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('fresh edit while quota full');
+    },
+  );
+
+  it.each(['legacy-only-remote', 'replay-only-remote', 'legacy-only-local'] as const)(
+    'retains pending legacy or replay edits when browser storage writes fail under quota: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `pending-ownership-quota-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() - 5000;
+      const oldDoc = plainTextToComposerDocument('stale persisted draft');
+      if (mode === 'replay-only-remote') {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1,
+          text: oldDoc,
+          updatedAt: savedAt,
+          missingHostHandler: true,
+        })).toBe(true);
+      } else {
+        expect(writePersistedComposerDraft(key, oldDoc, savedAt)).toBe(true);
+      }
+
+      localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
+      let resolvedRemoteDevice: string | null = null;
+      let knownLocal = false;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => (sid === sessionKey ? knownLocal : false),
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
+      });
+
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      const editedDoc = plainTextToComposerDocument('fresh edit while quota full');
+      activeText.set(sessionKey, editedDoc);
+      const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Storage full', 'QuotaExceededError');
+      });
+      try {
+        bridge.stageLocalTextEdit(sessionKey, editedDoc);
+      } finally {
+        quota.mockRestore();
+      }
+
+      if (mode === 'replay-only-remote') {
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([
+          { sessionId: sessionKey, text: oldDoc, updatedAt: savedAt },
+        ]);
+      } else {
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([
+          { sessionId: sessionKey, text: oldDoc, updatedAt: savedAt },
+        ]);
+      }
+
+      localMutate.mockResolvedValueOnce({
+        applied: true,
+        revision: 2,
+        draft: {
+          sessionKey,
+          text: 'fresh edit while quota full',
+          richDoc: editedDoc,
+          richDocText: 'fresh edit while quota full',
+          attachments: [],
+          revision: 2,
+          updatedAt: Date.now(),
+        },
+      });
+      await bridge.pushText(sessionKey, editedDoc);
+
+      if (mode === 'legacy-only-local') {
+        const importedEntries: Array<{ sessionKey: string; text: string }> = [];
+        localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+          if (mutation.op === 'importLegacy') {
+            for (const entry of mutation.entries) {
+              importedEntries.push({ sessionKey: entry.sessionKey, text: entry.text });
+            }
+            return { applied: true, draft: null, revision: 2 };
+          }
+          return { applied: true, draft: null, revision: 2 };
+        });
+        knownLocal = true;
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => {
+          expect(importedEntries).toEqual([{ sessionKey, text: 'fresh edit while quota full' }]);
+        });
+        await vi.waitFor(() => {
+          expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+        });
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('fresh edit while quota full');
+        return;
+      }
+
+      resolvedRemoteDevice = 'mac-mini';
+      bridge.resumeLegacyDrafts();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('fresh edit while quota full');
+
+      const mutations: ComposerDraftMutation[] = [];
+      let currentRemote: ComposerDraftRecord = {
+        sessionKey,
+        text: 'remote host old text',
+        richDoc: plainTextToComposerDocument('remote host old text'),
+        richDocText: 'remote host old text',
+        attachments: [],
+        revision: 2,
+        updatedAt: savedAt - 5000,
+      };
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          const mutation = args[0] as ComposerDraftMutation;
+          mutations.push(mutation);
+          if (mutation.op === 'setText') {
+            currentRemote = {
+              ...currentRemote,
+              text: mutation.text,
+              richDoc: mutation.richDoc,
+              richDocText: mutation.text,
+              revision: 3,
+              updatedAt: mutation.updatedAt ?? Date.now(),
+            };
+            return { applied: true, revision: 3, draft: currentRemote };
+          }
+        }
+        return { sessionKey, revision: currentRemote.revision, draft: currentRemote };
+      });
+
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+
+      expect(mutations).toEqual([
+        expect.objectContaining({
+          op: 'setText',
+          sessionKey,
+          text: 'fresh edit while quota full',
+        }),
+      ]);
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('fresh edit while quota full');
+    },
+  );
+
+  it.each(['overlapping-attachment-only-hydrate', 'overlapping-text-hydrate'] as const)(
+    'defers and rereads attachment-only reconciliation after overlapping list hydration: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      const sessionKey = `overlap-hydrate-reconcile-${mode}`;
+      const otherSessionKey = `overlap-hydrate-other-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const otherKey = ownerPrefix + otherSessionKey;
+      const futureAt = Date.now() + 60_000;
+      const legacyDoc = plainTextToComposerDocument('unsent legacy body');
+      const otherDoc = plainTextToComposerDocument('other pending draft');
+      expect(writePersistedComposerDraft(key, legacyDoc, futureAt)).toBe(true);
+      expect(writePersistedComposerDraft(otherKey, otherDoc, futureAt - 1000)).toBe(true);
+
+      const attachment: ComposerDraftAttachment = {
+        id: 'att-1',
+        name: 'note.png',
+        mimeType: 'image/png',
+        size: 64,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: 'cindy-media://blobs/att-1.png',
+        addedAt: Date.now() - 20_000,
+      };
+      const listedDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: '',
+        attachments: [attachment],
+        revision: 2,
+        updatedAt: Date.now() - 20_000,
+      };
+      const rev3AttachmentOnlyDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: '',
+        attachments: [
+          attachment,
+          {
+            ...attachment,
+            id: 'att-2',
+            name: 'second.png',
+            mediaUrl: 'cindy-media://blobs/att-2.png',
+            addedAt: Date.now() - 10_000,
+          },
+        ],
+        revision: 3,
+        updatedAt: Date.now() - 10_000,
+      };
+      const rev3TextDoc = plainTextToComposerDocument('newer host text');
+      const rev3TextDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: 'newer host text',
+        richDoc: rev3TextDoc,
+        richDocText: 'newer host text',
+        attachments: [attachment],
+        revision: 3,
+        updatedAt: Date.now() - 10_000,
+      };
+
+      let resolveInitialList!: (value: { revision: number; drafts: ComposerDraftRecord[]; clearedBySessionKey: Record<string, number> }) => void;
+      localList.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveInitialList = resolve;
+        }),
+      );
+      localList.mockResolvedValueOnce({
+        revision: 3,
+        drafts: [mode === 'overlapping-attachment-only-hydrate' ? rev3AttachmentOnlyDraft : rev3TextDraft],
+        clearedBySessionKey: {},
+      });
+      if (mode === 'overlapping-attachment-only-hydrate') {
+        localList.mockResolvedValueOnce({
+          revision: 3,
+          drafts: [rev3AttachmentOnlyDraft],
+          clearedBySessionKey: {},
+        });
+      }
+
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') return { applied: false, draft: null, revision: 2 };
+        if (mutation.op === 'setText') {
+          return {
+            applied: true,
+            revision: 4,
+            draft: {
+              ...rev3AttachmentOnlyDraft,
+              text: mutation.text,
+              richDoc: mutation.richDoc,
+              richDocText: mutation.text,
+              revision: 4,
+              updatedAt: mutation.updatedAt ?? Date.now(),
+            },
+          };
+        }
+        return { applied: true, draft: null, revision: 4 };
+      });
+
+      let otherSessionKnown = false;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey || (sid === otherSessionKey && otherSessionKnown),
+      });
+      const hydration = bridge.hydrateOwner(ownerId, ownerPrefix);
+      await vi.waitFor(() => {
+        expect(localList).toHaveBeenCalledTimes(1);
+      });
+
+      otherSessionKnown = true;
+      bridge.resumeLegacyDrafts();
+      await vi.waitFor(() => {
+        expect(localList).toHaveBeenCalledTimes(2);
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      resolveInitialList({ revision: 2, drafts: [listedDraft], clearedBySessionKey: {} });
+      await hydration;
+
+      const setTextCalls = localMutate.mock.calls.filter(([mutation]) => mutation.op === 'setText');
+      if (mode === 'overlapping-attachment-only-hydrate') {
+        expect(setTextCalls).toEqual([
+          [expect.objectContaining({ op: 'setText', sessionKey, baseRevision: 3, text: 'unsent legacy body' })],
+        ]);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('unsent legacy body');
+        expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      } else {
+        expect(setTextCalls).toHaveLength(0);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer host text');
+        expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      }
     },
   );
 });
