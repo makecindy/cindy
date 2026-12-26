@@ -2,7 +2,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from './process-scope-paths.js';
 
-const appRoot = app.isPackaged ? process.resourcesPath : app.getAppPath();
+const appRoot = app?.isPackaged ? process.resourcesPath : typeof app?.getAppPath === 'function' ? app.getAppPath() : undefined;
 if (typeof appRoot === 'string' && appRoot.length > 0) {
   if (process.platform === 'win32') {
     configurePreRunWindowsJobAddon(app.isPackaged
