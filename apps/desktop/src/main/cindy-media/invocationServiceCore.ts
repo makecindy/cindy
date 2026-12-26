@@ -53,6 +53,7 @@ import {
   resolveProviderHttpConnection,
   isMediaUrlWithinBase,
   isProviderMediaModelPaused,
+  providerMediaGuideProtocol,
   type ProviderMediaRuntimeModel,
   type ProviderVideoConnection,
 } from './providerMediaRuntime.js';
@@ -374,8 +375,10 @@ async function resolveInvocationConnection(invocation: StoredMediaInvocation): P
       if (!current || (binding.sourceAgent &&
           !(current.sourceAgents ?? (current.sourceAgent ? [current.sourceAgent] : [])).includes(binding.sourceAgent)) ||
           ('guideProtocol' in binding && binding.guideProtocol !== undefined && current.guideProtocol !== binding.guideProtocol)) {
-        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', isProviderMediaModelPaused(binding.providerId, invocation.modelId)
-          ? MODEL_PAUSED_MESSAGE : '该模型或来源已停用或不再支持本次能力，本次生成未发出');
+        if (isProviderMediaModelPaused(binding.providerId, invocation.modelId)) {
+          throw new MediaInvocationError('MODEL_PAUSED', MODEL_PAUSED_MESSAGE);
+        }
+        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用或不再支持本次能力，本次生成未发出');
       }
     },
   };
@@ -1638,6 +1641,27 @@ async function materializeSyncInvocation(
   }
 }
 
+async function resolvePausedRecoveryModel(
+  sourceId: string,
+  target: { providerId?: string; modelId: string; capability: MediaCapability; sourceAgent?: AgentKind },
+  scope: MediaAuthScope,
+  db: DbClient,
+) {
+  const source = await readPaidRecoverySource(sourceId, scope, db);
+  const binding = source.guide.binding;
+  if (source.state === 'prepared' || binding.executor !== 'provider-http' ||
+      !binding.guideProtocol || !binding.sourceAgent || !isByokProviderId(binding.providerId)) return null;
+  if (source.modelId !== target.modelId || source.capability !== target.capability ||
+      (target.providerId && target.providerId !== binding.providerId) ||
+      (target.sourceAgent && target.sourceAgent !== binding.sourceAgent)) {
+    throw recoveryTargetMismatch();
+  }
+  if (!isProviderMediaModelPaused(binding.providerId, source.modelId)) return null;
+  const guideProtocol = providerMediaGuideProtocol({ providerId: binding.providerId, modelId: source.modelId, agent: binding.sourceAgent });
+  if (!guideProtocol) return null;
+  return { id: source.modelId, providerId: binding.providerId, guideDriven: true, sourceAgent: binding.sourceAgent, guideProtocol };
+}
+
 async function prepareInvocation(
   providerId: string | undefined,
   modelId: string,
@@ -1668,18 +1692,24 @@ async function prepareInvocation(
       matchingModels = legacyMatches;
     }
   }
-  const model = providerId
+  const availableModel = providerId
     ? matchingModels[0]
     : (matchingModels.find((candidate) => candidate.providerId === 'xd') ??
       matchingModels[0]);
-  if (!providerId && model && (model.id !== modelId || matchingModels.length !== 1)) {
+  if (!providerId && availableModel && (availableModel.id !== modelId || matchingModels.length !== 1)) {
     log.warn('legacy media prepare resolved to available model', {
       requestedModelId: modelId,
-      resolvedProviderId: model.providerId,
-      resolvedModelId: model.id,
+      resolvedProviderId: availableModel.providerId,
+      resolvedModelId: availableModel.id,
       matchingProviderCount: matchingModels.length,
     });
   }
+  const paused = !availableModel && isProviderMediaModelPaused(providerId, modelId);
+  const pausedRecoveryModel = paused && sourceInvocationId
+    ? await resolvePausedRecoveryModel(sourceInvocationId, { providerId, modelId, capability, sourceAgent }, scope, db)
+    : null;
+  assertAuthScope(scope);
+  const model: { id: string; providerId: string; name?: string } | null = availableModel ?? pausedRecoveryModel;
   if (!model) {
     if (capability === 'image.generate' && providerId &&
         getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'user')) {
@@ -1690,7 +1720,7 @@ async function prepareInvocation(
         guidance: '先用 cindy_helper.list_model_providers 核对供应商和型号是否启用，以及型号是否属于所选 runtime 的连接。确认目标连接支持文生图且声明缺失时，用 configure_model_connection 为该型号补齐 mode=image_generation、modalities.input 包含 text、modalities.output 包含 image，再查模型和 Guide。',
       });
     }
-    if (isProviderMediaModelPaused(providerId, modelId)) return pausedModelFailure();
+    if (paused) return pausedModelFailure();
     return failure('MODEL_NOT_AVAILABLE', '该模型或指定 Provider 当前不可见，或不是请求的媒体类型');
   }
   const resolvedModelId = model.id;
@@ -1704,11 +1734,9 @@ async function prepareInvocation(
     protocol = 'openai';
     binding = { providerId: model.providerId, executor: 'provider-image' };
   } else if (model.providerId !== 'xd') {
-    const providerModel = resolveProviderMediaModel(
-      model.providerId,
-      resolvedModelId,
-      capability,
-    );
+    const providerModel: Pick<ProviderMediaRuntimeModel,
+      'guideDriven' | 'guideProtocol' | 'sourceAgent' | 'sourceAgents' | 'imageProtocol' | 'videoProtocol'
+    > | null = pausedRecoveryModel ?? resolveProviderMediaModel(model.providerId, resolvedModelId, capability);
     if (!providerModel) {
       return failure('MODEL_NOT_AVAILABLE', '该第三方媒体模型或执行来源当前不可用');
     }
@@ -1721,7 +1749,8 @@ async function prepareInvocation(
       assertAuthScope(scope);
       if (!connection) return failure('CONNECTION_UNAVAILABLE', '指定媒体连接的端点、鉴权或凭证未就绪；请通过模型连接工具处理');
       let resolved: Awaited<ReturnType<MediaInvocationRuntime['mediaModels']['getMediaGuide']>>;
-      try { resolved = await runtime().mediaModels.getMediaGuide({ providerId: model.providerId, agent, modelId: resolvedModelId }, guideSource); }
+      try { resolved = await runtime().mediaModels.getMediaGuide({ providerId: model.providerId, agent, modelId: resolvedModelId },
+        pausedRecoveryModel ? 'official' : guideSource); }
       catch (error) {
         if (error instanceof runtime().mediaModels.MediaGuideCompatibilityError) return failure(error.code, error.message, false, { outcomeKnown: true, allowedActions: GUIDE_FALLBACK_ACTIONS });
         if (error instanceof runtime().ServerApiError) return failure('GUIDE_SERVICE_UNAVAILABLE', '公开调用说明暂时无法读取，请稍后重试；不要改用原始 HTTP', true, { outcomeKnown: true });
@@ -1909,6 +1938,18 @@ export async function readMediaInvocationBinding(
   }
 }
 
+async function readPaidRecoverySource(sourceId: string, scope: MediaAuthScope, db: DbClient): Promise<StoredMediaInvocation> {
+  const source = await getMediaInvocation(sourceId, scope.owner, db);
+  assertAuthScope(scope);
+  if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
+  if (!source) throw new MediaInvocationError('INVOCATION_NOT_FOUND', '原调用不存在或不属于当前账号');
+  return source;
+}
+
+function recoveryTargetMismatch(): MediaInvocationError {
+  return new MediaInvocationError('RECOVERY_TARGET_MISMATCH', '复用回执必须保持原 provider、模型、能力和实际连接；请恢复原连接后重新 prepare');
+}
+
 async function preparePaidReceipt(
   guide: PreparedMediaInvocationGuide,
   sourceId: string,
@@ -1916,10 +1957,8 @@ async function preparePaidReceipt(
   db: DbClient,
   targetConnection?: Pick<ProviderVideoConnection, 'revision' | 'matchesRevision'>,
 ): Promise<{ taskId?: string; responseJson: string }> {
-  if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
-  const source = await getMediaInvocation(sourceId, scope.owner, db);
+  const source = await readPaidRecoverySource(sourceId, scope, db);
   assertAuthScope(scope);
-  if (!source) throw new MediaInvocationError('INVOCATION_NOT_FOUND', '原调用不存在或不属于当前账号');
   const targetBinding = guide.binding;
   const sourceBinding = source.guide.binding;
   if (source.modelId !== guide.modelId || source.capability !== guide.capability ||
@@ -1928,7 +1967,7 @@ async function preparePaidReceipt(
       sourceBinding.executor !== targetBinding.executor ||
       sourceBinding.providerId !== targetBinding.providerId || sourceBinding.sourceAgent !== targetBinding.sourceAgent ||
       !connectionMatchesRevision(targetConnection, targetBinding.connectionRevision, sourceBinding.connectionRevision)) {
-    throw new MediaInvocationError('RECOVERY_TARGET_MISMATCH', '复用回执必须保持原 provider、模型、能力和实际连接；请恢复原连接后重新 prepare');
+    throw recoveryTargetMismatch();
   }
   if (!['pending', 'unknown', 'failed'].includes(source.state)) throw new MediaInvocationError('RECOVERY_NOT_AVAILABLE', '原调用尚未提交或已经交付；请继续原调用');
   const receipt = readMediaInvocationReceipt(source.responseJson);
@@ -2257,7 +2296,8 @@ async function submitInvocation(
     } catch (error) {
       if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
       const expected = error instanceof MediaInvocationError ? error : null;
-      const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' || expected?.code === 'CONNECTION_CHANGED';
+      const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' ||
+        expected?.code === 'MODEL_PAUSED' || expected?.code === 'CONNECTION_CHANGED';
       const restored = await transitionMediaInvocation(
         {
           id: invocation.id,

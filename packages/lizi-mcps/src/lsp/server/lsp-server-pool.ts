@@ -13,9 +13,18 @@ interface ServerEntry {
   lastUsed: number;
 }
 
+interface ServerFailure {
+  at: number;
+  describe(): string;
+}
+
+const MAX_FAILURES = 3;
+const FAILURE_WINDOW_MS = 5 * 60 * 1000;
+
 export class LspServerPool {
   private readonly servers = new Map<string, ServerEntry>();
   private readonly startPromises = new Map<string, Promise<LspServerProcess>>();
+  private readonly failures = new Map<string, ServerFailure[]>();
   private readonly installer: NpmInstaller;
   private readonly launchers: ReadonlyMap<string, LanguageServerLauncher>;
   private idleTimer: NodeJS.Timeout | null = null;
@@ -41,9 +50,15 @@ export class LspServerPool {
     const normalizedWorkdir = path.resolve(workdir);
     const key = this.key(normalizedWorkdir, language);
     const existing = this.servers.get(key);
-    if (existing) {
+    if (existing?.proc.isUsable()) {
       existing.lastUsed = Date.now();
       return existing.proc;
+    }
+    if (existing) {
+      this.servers.delete(key);
+      this.recordFailure(key, () => existing.proc.describeFailure('language server stopped accepting input'));
+      this.deps.logger.warn('LSP server is gone', { workdir: normalizedWorkdir, language });
+      void existing.proc.shutdown();
     }
     const inFlight = this.startPromises.get(key);
     if (inFlight) return inFlight;
@@ -51,7 +66,8 @@ export class LspServerPool {
     const launcher = this.launchers.get(language);
     if (!launcher) throw new LspMcpError('LSP_NOT_READY', `unsupported language: ${language}`);
 
-    const start = this.spawnAndInitialize(normalizedWorkdir, language, launcher)
+    this.assertCanStart(key, language);
+    const start = this.spawnAndInitialize(key, normalizedWorkdir, language, launcher)
       .then((proc) => {
         if (this.shuttingDown) return proc;
         this.servers.set(key, { proc, lastUsed: Date.now() });
@@ -75,6 +91,7 @@ export class LspServerPool {
     const settledStarts = await Promise.allSettled(inFlight);
     const entries = Array.from(this.servers.entries());
     this.servers.clear();
+    this.failures.clear();
     const procs = new Set([
       ...entries.map(([, entry]) => entry.proc),
       ...settledStarts
@@ -82,17 +99,44 @@ export class LspServerPool {
         .map((result) => result.value),
     ]);
     await Promise.allSettled(Array.from(procs, (proc) => proc.shutdown()));
-    this.shuttingDown = false;
+  }
+
+  private recordFailure(key: string, describe: () => string): void {
+    this.failures.set(key, [...this.recentFailures(key), { at: Date.now(), describe }]);
+  }
+
+  private recentFailures(key: string): ServerFailure[] {
+    const since = Date.now() - FAILURE_WINDOW_MS;
+    return (this.failures.get(key) ?? []).filter((failure) => failure.at > since);
+  }
+
+  private assertCanStart(key: string, language: string): void {
+    const failures = this.recentFailures(key);
+    if (failures.length < MAX_FAILURES) return;
+    const waitMinutes = Math.ceil((failures[0].at + FAILURE_WINDOW_MS - Date.now()) / 60_000);
+    throw new LspMcpError(
+      'LSP_NOT_READY',
+      `${language} language server failed ${failures.length} times in the last ${FAILURE_WINDOW_MS / 60_000} minutes. `
+        + `Not starting it again for about ${waitMinutes} min. Last failure: ${failures[failures.length - 1].describe()}`,
+    );
   }
 
   private async spawnAndInitialize(
+    key: string,
     workdir: string,
     language: string,
     launcher: LanguageServerLauncher,
   ): Promise<LspServerProcess> {
     this.deps.logger.info('starting LSP server', { workdir, language });
     const proc = await launcher.launch(workdir, this.installer);
-    await proc.initialize(pathToFileURL(workdir).toString());
+    try {
+      await proc.initialize(pathToFileURL(workdir).toString());
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.recordFailure(key, () => proc.describeFailure(message));
+      await proc.shutdown();
+      throw err;
+    }
     this.deps.logger.info('LSP server initialized', { workdir, language });
     return proc;
   }

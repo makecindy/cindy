@@ -14,6 +14,7 @@ import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFu
 import { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
 import { apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { apiKeyEngineModel } from '../../../../../desktop/src/main/subscription-accounts/apiKeyModel.js';
+import type { LegacyCodexAccountRunOptions } from '../../../../../desktop/src/main/subscription-accounts/legacyAccountAccessCore.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readProviderStrategy, resolveSubscriptionPoolProvider,
   type SubscriptionPoolProviderRef } from '../../../../../desktop/src/main/subscription-accounts/placement.js';
 import { readAccountBinding, readLegacyCodexProviderId, readPool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
@@ -21,6 +22,7 @@ import { effectiveConcurrencyLimit } from '../../../../../desktop/src/shared/pro
 import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
 import type { SubscriptionAccountConfig, SubscriptionPoolConfig, SubscriptionPoolScheduling,
   SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+import { PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers } from './boundedSourceCore.js';
 import type { AcquireMixedAccount } from './mixedPoolCore.js';
 
 type Check = () => void;
@@ -55,9 +57,13 @@ export interface MixedAccountPorts {
   coolingStore?: MixedCoolingStore;
   apiKeys: MixedApiKeyFacts;
   routeAllows(providerId: string, model: string, access: Access): boolean;
+  legacyCanRun(providerId: string, model: string, options: LegacyCodexAccountRunOptions): boolean;
   assertWritable(): void;
   now?(): number;
   changed?(providerId: string): void;
+  timers?: ProviderGroupBoundTimers;
+  credential?(accountId: string): string | undefined;
+  rejectCredential?(accountId: string, failure: { owner: string; credential: string }): void;
 }
 
 interface Request extends Access {
@@ -85,6 +91,8 @@ interface Member extends SchedulableMember {
   belowReserve: boolean;
   planQuotaCooling: boolean;
 }
+
+export const MIXED_ACCOUNT_CLOSE_WAIT_MS = 5_000;
 
 const NO_ACCOUNT = 'No subscription account is available';
 const FULL = '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit';
@@ -147,6 +155,8 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const known = new Map<string, MixedSubscriptionFacts>();
   const pausedReads = new Set<string>();
   const cleared = new Map<string, number>();
+  let clearedAll = 0;
+  const clears = (id: string) => clearedAll + (cleared.get(id) ?? 0);
   const hidden = new Map<string, ProviderGroupCooling[]>();
   const removals = new Map<string, ProviderGroupCooling[]>();
   const saves = new Map<string, { id: string; scope: string; until: number; cleared: number; epoch: number }>();
@@ -154,6 +164,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   let flushing = false;
   let again = false;
   let closed = false;
+  let abandoned = false;
+  let closing: Promise<void> | undefined;
+  let flight: Promise<void> = Promise.resolve();
   const now = () => ports.now?.() ?? Date.now();
   const live = () => { if (closed || activeOwnerScopeKey() !== owner) refused(); };
   const runningOf = (id: string) => running.get(id)?.size ?? 0;
@@ -182,11 +195,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       && routeAdmits(request, connectionId, request.model);
   }
 
-  function legacyCanRun(request: Request, id: string, newRoute: boolean, model = request.model) {
+  function legacyCanRun(request: Request, id: string, change: { newRoute: boolean; modelSwitch?: boolean }, model = request.model) {
     const imported = readLegacyCodexProviderId(id);
-    if (!imported) return true;
-    if (request.remote && !ports.routeAllows(imported, model, request)) return false;
-    return !newRoute || ports.routeAllows(imported, model, request);
+    return !imported || ports.legacyCanRun(imported, model, { remote: request.remote, ownComputer: request.ownComputer, ...change });
   }
 
   function supportsModel(id: string, facts: MixedSubscriptionFacts | undefined, model: string) {
@@ -230,32 +241,32 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
 
   function flush() {
     const store = ports.coolingStore;
-    if (!store || closed) return;
+    if (!store || abandoned) return;
     if (flushing) {
       again = true;
       return;
     }
-    syncEpoch();
     flushing = true;
-    void (async () => {
+    flight = (async () => {
       try {
         do {
           again = false;
+          syncEpoch();
           const at = store.epoch();
-          const fresh = (entry: { id: string; cleared: number }) => (cleared.get(entry.id) ?? 0) === entry.cleared;
+          const fresh = (entry: { id: string; cleared: number }) => clears(entry.id) === entry.cleared;
           const batch = [...saves.values()].filter(entry => entry.epoch === at && fresh(entry));
           saves.clear();
           const removing = new Map(removals);
           if (!batch.length && !removing.size) break;
           const guard = () => {
-            if (closed || activeOwnerScopeKey() !== owner || store.epoch() !== at) refused();
+            if (abandoned || activeOwnerScopeKey() !== owner || store.epoch() !== at) refused();
             ports.assertWritable();
           };
           try {
             await store.update(current => {
               const delta: Record<string, Record<string, number>> = {};
               for (const entry of batch) {
-                if (!fresh(entry)) continue;
+                if (closed || !fresh(entry)) continue;
                 const scopes = delta[entry.id] ??= {};
                 scopes[entry.scope] = Math.max(scopes[entry.scope] ?? 0, entry.until);
               }
@@ -269,18 +280,56 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
             }
             break;
           }
-        } while (again && !closed);
+        } while (again && !abandoned);
       } finally {
         flushing = false;
       }
     })();
   }
 
+  function clearable() {
+    if (activeOwnerScopeKey() !== owner) return false;
+    syncEpoch();
+    return removals.size > 0 && writable();
+  }
+
+  async function finishClears() {
+    if (flushing) await flight;
+    if (!clearable()) return;
+    flush();
+    await flight;
+  }
+
+  function shut(): Promise<void> {
+    closed = true;
+    running.clear();
+    pausedReads.clear();
+    saves.clear();
+    const abandon = () => {
+      abandoned = true;
+      removals.clear();
+    };
+    if (!clearable()) {
+      abandon();
+      return Promise.resolve();
+    }
+    const timers = ports.timers ?? PROVIDER_GROUP_REAL_TIMERS;
+    return new Promise(resolve => {
+      const limit = timers.set(() => done(), MIXED_ACCOUNT_CLOSE_WAIT_MS);
+      const done = () => {
+        timers.clear(limit);
+        abandon();
+        resolve();
+      };
+      void finishClears().then(done, done);
+    });
+  }
+
   function save(id: string, scope: string, until: number) {
     const store = ports.coolingStore;
     if (!store) return;
     const key = JSON.stringify([id, scope]);
-    const entry = { id, scope, until, cleared: cleared.get(id) ?? 0, epoch: store.epoch() };
+    const entry = { id, scope, until, cleared: clears(id), epoch: store.epoch() };
     const previous = saves.get(key);
     saves.set(key, previous && previous.cleared === entry.cleared && previous.epoch === entry.epoch
       ? { ...entry, until: Math.max(previous.until, until) } : entry);
@@ -346,6 +395,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   function clearCooling(provider: SubscriptionProvider, accountId: string | null) {
     if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return;
     syncEpoch();
+    if (accountId === null) clearedAll++;
     const at = now();
     const persisted = persistedCooling();
     const ids = accountId !== null ? [accountId]
@@ -389,7 +439,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const info = facts.get(account.id);
     if (!info || info.signingIn || info.unavailable || !info.authenticated) return true;
     if (request.needsModels && !supportsModel(account.id, info, request.model)) return true;
-    return !legacyCanRun(request, account.id, true);
+    return !legacyCanRun(request, account.id, { newRoute: true });
   }
 
   function prepare(providerId: string, model: string, keys: readonly string[], options: AcquireOptions): Request {
@@ -497,7 +547,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       const cooled = info?.authenticated && (!binding || rebind) && distinct >= 2 ? coolingOf(account.id, request.model) : undefined;
       const admissible = !info?.signingIn && info?.authenticated === true && !info.unavailable
         && (!request.needsModels || supportsModel(account.id, info, request.model))
-        && legacyCanRun(request, account.id, (!binding || rebind) && !request.resuming);
+        && legacyCanRun(request, account.id, { newRoute: (!binding || rebind) && !request.resuming });
       const authHeld = cooled !== undefined && authCooled(account.id, at);
       const belowReserve = request.reservePercent > 0 && (usage.limited
         || (usage.minWindowLeft != null && usage.minWindowLeft <= request.reservePercent));
@@ -594,7 +644,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const api = apiKeyPoolMember(selected);
     const revision = api ? ports.apiKeys.revision(api.connectionId) : undefined;
     const token = Symbol(selected);
-    const generation = cleared.get(selected) ?? 0;
+    const generation = clears(selected);
     const active = running.get(selected) ?? new Set<symbol>();
     let released = false;
     const disconnected = (pool: SubscriptionPoolConfig | null) => !pool
@@ -616,7 +666,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         return;
       }
       if (disconnected(readPool('openai'))) throw new Error(DISCONNECTED);
-      if ((request.remote || modelSwitch) && !legacyCanRun(request, selected, modelSwitch, model))
+      if ((request.remote || modelSwitch) && !legacyCanRun(request, selected, { newRoute: false, modelSwitch }, model))
         throw new Error(request.remote ? 'Subscription account remote access was revoked' : 'Subscription account does not allow this model');
     };
     const linkedLogin = () => readPool('openai')?.accounts.find(entry => entry.id === selected)?.linkedLogin;
@@ -627,6 +677,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         throw new Error(LOGIN_REQUIRED);
     };
     const linked = !api && linkedLogin() !== undefined;
+    const credential = api ? undefined : ports.credential?.(selected);
     const handle: MixedAccountLease = {
       accountId: selected,
       ...(api ? { apiConnectionId: api.connectionId } : {}),
@@ -678,8 +729,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         const decision = decideProviderGroupFailure(signals, phase);
         if (decision.action !== 'switch') return false;
         if (api) return decision.cause === 'auth' || decision.cause === 'usage-limit' || decision.cause === 'overload';
+        if (decision.cause === 'auth' && credential !== undefined) ports.rejectCredential?.(selected, { owner, credential });
         if (!decision.cool) return true;
-        if (ports.coolingStore && (cleared.get(selected) ?? 0) !== generation) return true;
+        if (ports.coolingStore && clears(selected) !== generation) return true;
         syncEpoch();
         const at = now();
         const usageLimit = decision.cause === 'usage-limit';
@@ -745,12 +797,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     load(accountId: string): number {
       return runningOf(accountId);
     },
-    close() {
-      closed = true;
-      running.clear();
-      pausedReads.clear();
-      saves.clear();
-      removals.clear();
+    close(): Promise<void> {
+      closing ??= shut();
+      return closing;
     },
   };
 }

@@ -140,6 +140,19 @@ function FileBrowserBodyWithWorkdir({
   }, [ctx, confirmSwitchAway, state.selectedFilePath, externalFile, renderingHtml]);
   const [mode, setMode] = useState<TreeMode>('tree');
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchJump, setSearchJump] = useState<{
+    relPath: string;
+    deviceId: typeof deviceId;
+    query: string;
+    line: number;
+  } | null>(null);
+  const pendingJump = searchJump && !externalFile && !renderingHtml
+    && searchJump.relPath === state.selectedFilePath && searchJump.deviceId === deviceId ? searchJump : null;
+  useEffect(() => {
+    if (searchJump && (!pendingJump || (fileContent.content.kind !== 'loading' && fileContent.content.kind !== 'text'))) {
+      setSearchJump(null);
+    }
+  }, [searchJump, pendingJump, fileContent.content.kind]);
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
   const projectFiles = useProjectFileList(workdir, remoteHostId, deviceId, {
@@ -197,14 +210,15 @@ function FileBrowserBodyWithWorkdir({
   );
 
   const handleOpenMatch = useCallback(
-    async (relPath: string) => {
+    async (relPath: string, line: number) => {
       const ok = await confirmSwitchAway(state.selectedFilePath, relPath);
       if (!ok) return;
       setExternalFile(null);
+      setSearchJump({ relPath, deviceId, query: search.resultQuery, line });
       ctx.patchState({ selectedFilePath: relPath, currentDirectory: directory, previewHtmlPath: null });
       setMode('tree');
     },
-    [confirmSwitchAway, ctx, directory, state.selectedFilePath],
+    [confirmSwitchAway, ctx, deviceId, directory, search.resultQuery, state.selectedFilePath],
   );
 
   const fileTreeRef = useRef<FileTreeViewHandle>(null);
@@ -600,6 +614,9 @@ function FileBrowserBodyWithWorkdir({
                 sessionId={externalFile ? undefined : ctx.sessionId}
                 relPath={activeRelPath}
                 content={activeContent}
+                jumpQuery={pendingJump?.query}
+                jumpLine={pendingJump?.line}
+                onSearchJumpConsumed={() => setSearchJump(null)}
                 allowEdit={!externalFile}
                 onSaved={externalFile ? undefined : fileContent.setLocal}
               />
