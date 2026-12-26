@@ -40,6 +40,7 @@ import {
   writePersistedRemoteComposerDraft,
   type PersistedComposerDraft,
   type PersistedRemoteComposerDraftEntry,
+  type PersistedRemoteComposerDraftSnapshot,
 } from '@/lib/composerDraftPersistence';
 import {
   composerDocumentToPlainText,
@@ -1805,11 +1806,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         replayCandidates.set(sessionId, item);
       }
     }
-    const scopedPeerSnapshots: PersistedRemoteComposerDraftEntry[] = [];
+    const scopedPeerSnapshots: ScopedPeerSnapshotCandidate[] = [];
     for (const { localKey, snapshot } of readPersistedRemoteComposerDrafts(prefix)) {
       if ((resumed && !resumed.has(localKey)) || awaitingDraftOwnership(localKey)) continue;
       if (!isDraftSyncPeer(snapshot.deviceId)) {
-        scopedPeerSnapshots.push({ localKey, snapshot });
+        scopedPeerSnapshots.push({
+          localKey,
+          snapshot,
+          clearEpoch: clearEpochByKey.get(`${prefix}${localKey}`) ?? 0,
+        });
         continue;
       }
       if (!isOwnerGenerationCurrent(ownerId, generation)) return;
@@ -2052,8 +2057,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     sessionKey: string;
     text: JSONContent;
     updatedAt: number;
+    clearEpoch?: number;
     retire: () => void;
     onUnreconciled: (kind: 'missing-handler' | 'other') => void;
+  }
+
+  interface ScopedPeerSnapshotCandidate extends PersistedRemoteComposerDraftEntry {
+    clearEpoch: number;
   }
 
   function retireImportedLegacyDraft(prefix: string, item: PersistedComposerDraft): void {
@@ -2098,21 +2108,68 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   async function adoptScopedPeerSnapshots(
     api: NonNullable<NonNullable<Window['electronAPI']>['composerDraft']>,
     prefix: string,
-    snapshots: readonly PersistedRemoteComposerDraftEntry[],
+    snapshots: readonly ScopedPeerSnapshotCandidate[],
     ownerId: string,
     generation: number,
     localOwner: DataOwnerGeneration | undefined,
   ): Promise<PendingImportReconciliation[]> {
-    if (!isOwnerGenerationCurrent(ownerId, generation)) return [];
-    const unsent = snapshots.flatMap(({ localKey, snapshot }) =>
-      snapshot.text && (!snapshot.pendingClear || snapshot.dirtyText) && isValidComposerDraftSessionKey(localKey)
-        ? [{ localKey, text: snapshot.text, updatedAt: snapshot.updatedAt }]
-        : []);
-    const showUnadopted = (items: ReadonlyArray<{ localKey: string; text: JSONContent }>) => {
-      if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return;
-      for (const { localKey, text } of items) {
+    if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return [];
+    const retireScopedPeerSnapshot = (key: string, snapshot: PersistedRemoteComposerDraftSnapshot) => {
+      removePersistedRemoteComposerDraft(key, {
+        deviceId: snapshot.deviceId,
+        sessionKey: snapshot.sessionKey,
+        revision: snapshot.revision,
+        exactSnapshot: snapshot,
+      });
+    };
+    const isScopedRecoveryCleared = (key: string, updatedAt: number, clearEpoch: number): boolean => {
+      if (!isClearEpochCurrent(key, clearEpoch)) return true;
+      const revKey = hostRevisionKey(key);
+      if (isLocalClearPending(revKey)) return true;
+      const consumed = consumedHostClearByRevKey.get(revKey);
+      return consumed ? updatedAt <= consumed.clearedAt : clearEpoch > 0;
+    };
+    const unsent: Array<{
+      localKey: string;
+      text: JSONContent;
+      updatedAt: number;
+      snapshot: PersistedRemoteComposerDraftSnapshot;
+      clearEpoch: number;
+    }> = [];
+    for (const { localKey, snapshot, clearEpoch } of snapshots) {
+      const key = `${prefix}${localKey}`;
+      if (isScopedRecoveryCleared(key, snapshot.updatedAt, clearEpoch)) {
+        retireScopedPeerSnapshot(key, snapshot);
+        continue;
+      }
+      if (
+        snapshot.text &&
+        (!snapshot.pendingClear || snapshot.dirtyText) &&
+        isValidComposerDraftSessionKey(localKey)
+      ) {
+        unsent.push({ localKey, text: snapshot.text, updatedAt: snapshot.updatedAt, snapshot, clearEpoch });
+      }
+    }
+    const showUnadopted = (items: typeof unsent) => {
+      if (!isOwnerGenerationCurrent(ownerId, generation)) return;
+      const requestCurrent = isRequestOwnerCurrent(ownerId, generation, localOwner);
+      for (const { localKey, text, snapshot, clearEpoch } of items) {
+        const key = `${prefix}${localKey}`;
+        if (isScopedRecoveryCleared(key, snapshot.updatedAt, clearEpoch)) {
+          retireScopedPeerSnapshot(key, snapshot);
+          continue;
+        }
+        if (!requestCurrent || !isLocalProjection(localKey, key)) continue;
         const current = settledEditorSnapshot(localKey);
-        if (current && !current.text) adapter.applySyncedState(localKey, { op: 'hydrate', text });
+        if (!isOwnerGenerationCurrent(ownerId, generation)) return;
+        if (isScopedRecoveryCleared(key, snapshot.updatedAt, clearEpoch)) {
+          retireScopedPeerSnapshot(key, snapshot);
+          continue;
+        }
+        if (!isRequestOwnerCurrent(ownerId, generation, localOwner) || !isLocalProjection(localKey, key)) continue;
+        if (current && !current.text && !localEdits.has(key)) {
+          adapter.applySyncedState(localKey, { op: 'hydrate', text });
+        }
       }
     };
     try {
@@ -2133,17 +2190,27 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return [];
       }
       const unsentKeys = new Set(unsent.map(({ localKey }) => localKey));
-      for (const { localKey } of snapshots) {
-        if (!unsentKeys.has(localKey)) removePersistedRemoteComposerDraft(`${prefix}${localKey}`);
+      for (const { localKey, snapshot } of snapshots) {
+        if (!unsentKeys.has(localKey)) retireScopedPeerSnapshot(`${prefix}${localKey}`, snapshot);
       }
-      return unsent.map(({ localKey, text, updatedAt }) => ({
-        sessionId: localKey,
-        sessionKey: localKey,
-        text,
-        updatedAt,
-        retire: () => removePersistedRemoteComposerDraft(`${prefix}${localKey}`),
-        onUnreconciled: () => showUnadopted([{ localKey, text }]),
-      }));
+      const reconciliations: PendingImportReconciliation[] = [];
+      for (const item of unsent) {
+        const key = `${prefix}${item.localKey}`;
+        if (isScopedRecoveryCleared(key, item.updatedAt, item.clearEpoch)) {
+          retireScopedPeerSnapshot(key, item.snapshot);
+          continue;
+        }
+        reconciliations.push({
+          sessionId: item.localKey,
+          sessionKey: item.localKey,
+          text: item.text,
+          updatedAt: item.updatedAt,
+          clearEpoch: item.clearEpoch,
+          retire: () => retireScopedPeerSnapshot(key, item.snapshot),
+          onUnreconciled: () => showUnadopted([item]),
+        });
+      }
+      return reconciliations;
     } catch (err) {
       log.warn('scoped peer composer draft adoption failed', err);
       showUnadopted(unsent);
@@ -2302,6 +2369,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const clear = consumedHostClearByRevKey.get(revKey);
           const listedClear = reconciledClearedBySessionKey?.[entry.sessionKey];
           if (
+            (entry.clearEpoch !== undefined && !isClearEpochCurrent(key, entry.clearEpoch)) ||
             (clear && entry.updatedAt <= clear.clearedAt) ||
             (listedClear !== undefined && listedClear >= entry.updatedAt)
           ) {

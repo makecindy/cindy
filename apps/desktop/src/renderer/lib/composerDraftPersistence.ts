@@ -423,6 +423,7 @@ export function removePersistedRemoteComposerDraft(
     clearedAt?: number;
     clearedRemovedIds?: readonly string[];
     clearedRemovedAt?: number;
+    exactSnapshot?: PersistedRemoteComposerDraftSnapshot;
   },
 ): void {
   const store = storage();
@@ -434,6 +435,7 @@ export function removePersistedRemoteComposerDraft(
       const current = raw && parseStoredRemoteSnapshot(raw);
       if (!current || current.deviceId !== clear.deviceId || current.sessionKey !== clear.sessionKey ||
           current.revision > clear.revision) return;
+      if (clear.exactSnapshot && JSON.stringify(current) !== JSON.stringify(clear.exactSnapshot)) return;
       if (clear.clearedAt !== undefined) {
         const newer = current.updatedAt > clear.clearedAt;
         if (current.dirtyText && newer) return;
