@@ -1,6 +1,17 @@
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { isSharedTaskPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import ts from 'typescript';
-import { buildMobileHomeFilterIndex, buildMobileHomePresentation } from '@/session/mobileHome';
+import { buildMobileHomeFilterIndex, buildMobileHomePresentation, canBrowseMobileHomeDevice } from '@/session/mobileHome';
+import {
+  isHostProjectOrderReachable,
+  isHostRepresentableProject,
+  projectOrderWriteLedger,
+  resolveDeviceSectionProjectOrder,
+  resolveDeviceSectionWriteScope,
+  resolveMobileProjectOrderScope,
+  UNAVAILABLE_PROJECT_ORDER_SNAPSHOT,
+} from '@cindy/maker-shared/project-order-sync';
+import { isHomeHostRouteReachable } from '@/session/homeAvatarConnection';
+import { controllerKeysFromHost } from '@/session/remoteProjectOrder';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,7 +33,7 @@ import { EMPTY_HOME_PRIORITY_CONTEXT } from '@/session/homeListPriority';
 import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/mobileHome';
 import type { RemoteSessionListItem } from '@/session/sessionList';
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
-import { reorderVisibleProjectByDropIndex } from '@/session/homeProjectOrder';
+import { reorderVisibleProjectByDropIndex, snapshotManualProjectOrder } from '@/session/homeProjectOrder';
 import { createLowPriorityReadGate } from '@/device-link/lowPriorityReadGate';
 import { createHomeSessionPrScheduler } from '@/session/homeSessionPrScheduler';
 import {
@@ -581,6 +592,285 @@ describe('task info and retained Home behavior', () => {
   it('keeps hidden project slots when applying the actual host-visible subset', () => {
     const visible = surfaceValue('visibleKeys', { visibleProjectKeys: ['A', 'C', 'read-only'], hostWritable: new Set(['A', 'B', 'C']) });
     expect(reorderVisibleProjectByDropIndex(['A', 'B', 'C'], visible, 'C', 0)).toEqual(['C', 'B', 'A']);
+  });
+
+  it('counts cached offline computers separately from live fetch targets when resolving all-devices scope', () => {
+    const sharedPeer = sharedTaskHostPeer('share-1', 'host-dev-1');
+    const browsable = surfaceValue('browsableProjectOrderDeviceIds', {
+      useMemo,
+      projectOrderDeviceIds: ['online-mac', sharedPeer],
+      canBrowseMobileHomeDevice,
+      isSharedTaskPeer,
+      home: {
+        deviceFilters: [
+          { deviceId: null, available: true, sessionCount: 2, state: 'ready' },
+          { deviceId: 'online-mac', available: true, sessionCount: 1, state: 'ready' },
+          { deviceId: 'offline-win', available: false, sessionCount: 1, state: 'offline' },
+          { deviceId: sharedPeer, available: true, sessionCount: 1, state: 'ready' },
+        ],
+        projects: [
+          { key: 'device:online-mac:/a', deviceId: 'online-mac' },
+          { key: 'device:offline-win:/b', deviceId: 'offline-win' },
+          { key: `device:${sharedPeer}:/c`, deviceId: sharedPeer },
+        ],
+      },
+    });
+    expect(browsable).toEqual(['offline-win', 'online-mac']);
+    expect(resolveMobileProjectOrderScope(null, browsable, ['online-mac'])).toEqual({ kind: 'viewer' });
+    const offlineOnlyScope = surfaceValue('projectOrderScope', {
+      useMemo,
+      resolveMobileProjectOrderScope,
+      selectedDeviceId: null,
+      browsableProjectOrderDeviceIds: ['offline-win'],
+      reachableProjectOrderDeviceIds: [],
+    });
+    expect(offlineOnlyScope).toEqual({ kind: 'viewer' });
+    const onlineOnlyScope = surfaceValue('projectOrderScope', {
+      useMemo,
+      resolveMobileProjectOrderScope,
+      selectedDeviceId: null,
+      browsableProjectOrderDeviceIds: ['online-mac'],
+      reachableProjectOrderDeviceIds: ['online-mac'],
+    });
+    expect(onlineOnlyScope).toEqual({ kind: 'host', deviceId: 'online-mac' });
+  });
+
+  it('requires live route reachability before using cached host authority for inferred scope, grouped display, or drag writeback', () => {
+    const hostProjectOrders = new Map([
+      [
+        'online-mac',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom' as const,
+          manualProjectOrder: ['local:/b', 'local:/a'],
+        },
+      ],
+      [
+        'offline-win',
+        {
+          authoritative: true,
+          available: true,
+          projectOrder: 'custom' as const,
+          manualProjectOrder: ['local:/y', 'local:/x'],
+        },
+      ],
+    ]);
+    const evalReachable = (overrides: {
+      network?: 'available' | 'unavailable';
+      status?: 'online' | 'connecting' | 'stopped';
+      getPresenceAvailability?: (deviceId: string) => boolean | null;
+      revokedDevices?: ReadonlySet<string>;
+      unrepresentableProjectOrderDeviceIds?: ReadonlySet<string>;
+      getConnectionState?: (deviceId: string) => { status: 'online' | 'connecting' | 'stopped'; usingRetainedDirect?: boolean };
+    } = {}) => surfaceValue('reachableProjectOrderDeviceIds', {
+      useMemo,
+      projectOrderDeviceIds: ['online-mac', sharedTaskHostPeer('share-1', 'host-dev-1')],
+      unrepresentableProjectOrderDeviceIds: overrides.unrepresentableProjectOrderDeviceIds ?? new Set<string>(),
+      isSharedTaskPeer,
+      isHomeHostRouteReachable,
+      network: overrides.network ?? 'available',
+      status: overrides.status ?? 'online',
+      getPresenceAvailability: overrides.getPresenceAvailability ?? (() => true),
+      revokedDevices: overrides.revokedDevices ?? new Set<string>(),
+      getConnectionState: overrides.getConnectionState ?? (() => ({ status: overrides.status ?? 'online' })),
+      availabilityPresenceVersion: 0,
+      connectionEpoch: 0,
+    }) as string[];
+
+    const onlineReachable = evalReachable();
+    expect(onlineReachable).toEqual(['online-mac']);
+    const sshUnrepresentable = surfaceValue('unrepresentableProjectOrderDeviceIds', {
+      useMemo,
+      isHostRepresentableProject,
+      home: {
+        projects: [
+          {
+            kind: 'project',
+            key: 'device:online-mac:/srv',
+            deviceId: 'online-mac',
+            sessions: [{ session: { remoteHostId: 'ssh-box' } }],
+          },
+        ],
+      },
+    }) as Set<string>;
+    expect(sshUnrepresentable.has('online-mac')).toBe(true);
+    expect(evalReachable({ unrepresentableProjectOrderDeviceIds: sshUnrepresentable })).toEqual([]);
+    const relayDroppedReachable = evalReachable({
+      status: 'connecting',
+      getConnectionState: () => ({ status: 'connecting' }),
+    });
+    expect(relayDroppedReachable).toEqual([]);
+    const retainedDirectReachable = evalReachable({
+      status: 'connecting',
+      getPresenceAvailability: () => null,
+      getConnectionState: () => ({ status: 'online', usingRetainedDirect: true }),
+    });
+    expect(retainedDirectReachable).toEqual(['online-mac']);
+    const networkUnavailableReachable = evalReachable({
+      network: 'unavailable',
+      status: 'online',
+      getConnectionState: () => ({ status: 'online', usingRetainedDirect: true }),
+    });
+    expect(networkUnavailableReachable).toEqual([]);
+
+    expect(surfaceValue('projectOrderScope', {
+      useMemo,
+      resolveMobileProjectOrderScope,
+      selectedDeviceId: null,
+      browsableProjectOrderDeviceIds: ['online-mac'],
+      reachableProjectOrderDeviceIds: relayDroppedReachable,
+    })).toEqual({ kind: 'viewer' });
+
+    const onlineReachableSet = new Set(onlineReachable);
+    const deviceOrders = surfaceValue('deviceProjectOrders', {
+      useMemo,
+      browsableProjectOrderDeviceIds: ['offline-win', 'online-mac'],
+      hostProjectOrders,
+      manualProjectOrder: ['device:offline-win:/x', 'device:offline-win:/y'],
+      projectOrder: 'custom',
+      projectOrderScope: { kind: 'viewer' },
+      reachableProjectOrderDeviceIdSet: onlineReachableSet,
+      resolveDeviceSectionProjectOrder,
+      controllerKeysFromHost,
+    });
+    expect(deviceOrders.get('online-mac')).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:online-mac:/b', 'device:online-mac:/a'],
+    });
+    expect(deviceOrders.get('offline-win')).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:offline-win:/x', 'device:offline-win:/y'],
+    });
+
+    const relayDroppedOrders = surfaceValue('deviceProjectOrders', {
+      useMemo,
+      browsableProjectOrderDeviceIds: ['offline-win', 'online-mac'],
+      hostProjectOrders,
+      manualProjectOrder: ['device:online-mac:/a', 'device:online-mac:/b'],
+      projectOrder: 'custom',
+      projectOrderScope: { kind: 'viewer' },
+      reachableProjectOrderDeviceIdSet: new Set(relayDroppedReachable),
+      resolveDeviceSectionProjectOrder,
+      controllerKeysFromHost,
+    });
+    expect(relayDroppedOrders.get('online-mac')).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:online-mac:/a', 'device:online-mac:/b'],
+    });
+
+    const onlineDragScope = surfaceValue('projectDragWriteScope', {
+      resolveDeviceSectionWriteScope,
+      baseScope: { kind: 'viewer' },
+      targetDeviceId: 'online-mac',
+      targetSnapshot: hostProjectOrders.get('online-mac'),
+      reachableProjectOrderDeviceIdSet: onlineReachableSet,
+    });
+    const offlineDragScope = surfaceValue('projectDragWriteScope', {
+      resolveDeviceSectionWriteScope,
+      baseScope: { kind: 'viewer' },
+      targetDeviceId: 'offline-win',
+      targetSnapshot: hostProjectOrders.get('offline-win'),
+      reachableProjectOrderDeviceIdSet: onlineReachableSet,
+    });
+    const relayDroppedDragScope = surfaceValue('projectDragWriteScope', {
+      resolveDeviceSectionWriteScope,
+      baseScope: { kind: 'viewer' },
+      targetDeviceId: 'online-mac',
+      targetSnapshot: hostProjectOrders.get('online-mac'),
+      reachableProjectOrderDeviceIdSet: new Set(relayDroppedReachable),
+    });
+    expect(onlineDragScope).toEqual({ kind: 'host', deviceId: 'online-mac' });
+    expect(offlineDragScope).toEqual({ kind: 'viewer' });
+    expect(relayDroppedDragScope).toEqual({ kind: 'viewer' });
+  });
+
+  it('seeds viewer manual order from displayed sequence when an inferred host is unavailable', async () => {
+    const useStableCallback = (fn: unknown) => fn;
+    const baseProjects = [
+      { kind: 'project', key: 'device:older-mac:/recency-first', deviceId: 'older-mac' },
+      { kind: 'project', key: 'device:older-mac:/created-first', deviceId: 'older-mac' },
+    ];
+    const runApply = (options: {
+      snapshot: typeof UNAVAILABLE_PROJECT_ORDER_SNAPSHOT | undefined;
+      applyResult?: { kind: 'unavailable' };
+    }) => {
+      const setProjectOrder = vi.fn();
+      const setManualProjectOrder = vi.fn();
+      const saveHomeViewPreferences = vi.fn();
+      const applyHostProjectOrder = vi.fn(async () => options.applyResult ?? { kind: 'unavailable' as const });
+      const hostProjectOrders = new Map(options.snapshot ? [['older-mac', options.snapshot]] : []);
+      const applyDisplayView = surfaceValue('applyDisplayView', {
+        useStableCallback,
+        accountGeneration: 1,
+        homeAccountGenerationRef: { current: 1 },
+        viewPrefsTouchedRef: { current: false },
+        resetDisplayOrder: vi.fn(),
+        projectOrder: 'activity',
+        manualProjectOrder: [],
+        snapshotManualProjectOrder,
+        visualProjectKeysRef: { current: ['device:older-mac:/created-first', 'device:older-mac:/recency-first'] },
+        taskModeProjects: () => baseProjects,
+        projectOrderWriteLedger,
+        projectOrderScope: { kind: 'host', deviceId: 'older-mac' },
+        selectedHostOrder: options.snapshot,
+        setGroupDevice: vi.fn(),
+        setGroupByProject: vi.fn(),
+        setGroupDialogue: vi.fn(),
+        setGroupAutomation: vi.fn(),
+        setGroupIm: vi.fn(),
+        setSortBy: vi.fn(),
+        setStatusFilter: vi.fn(),
+        taskListMode: 'tasks',
+        setInboxFilters: vi.fn(),
+        setTaskFilters: vi.fn(),
+        animateListChange: (fn: () => void) => fn(),
+        setTaskListMode: vi.fn(),
+        homeListRef: { current: null },
+        singleHostDeviceId: 'older-mac',
+        hostProjectOrders,
+        isHostProjectOrderReachable,
+        setProjectOrder,
+        setManualProjectOrder,
+        saveHomeViewPreferences,
+        applyHostProjectOrder,
+        invoke: vi.fn(),
+        projectOrderFetchFenceRef: { current: { noteLiveUpdate: vi.fn() } },
+        setHostProjectOrders: vi.fn(),
+        UNAVAILABLE_PROJECT_ORDER_SNAPSHOT,
+      }) as (patch: { projectOrder: 'custom' }) => void;
+      applyDisplayView({ projectOrder: 'custom' });
+      return { setProjectOrder, setManualProjectOrder, saveHomeViewPreferences };
+    };
+
+    const syncFallback = runApply({ snapshot: UNAVAILABLE_PROJECT_ORDER_SNAPSHOT });
+    expect(syncFallback.setProjectOrder).toHaveBeenCalledWith('custom');
+    expect(syncFallback.setManualProjectOrder).toHaveBeenCalledWith([
+      'device:older-mac:/created-first',
+      'device:older-mac:/recency-first',
+    ]);
+    expect(syncFallback.saveHomeViewPreferences).toHaveBeenCalledWith(
+      {
+        projectOrder: 'custom',
+        manualProjectOrder: ['device:older-mac:/created-first', 'device:older-mac:/recency-first'],
+      },
+      'tasks',
+    );
+
+    const asyncFallback = runApply({ snapshot: undefined, applyResult: { kind: 'unavailable' } });
+    await Promise.resolve();
+    expect(asyncFallback.setProjectOrder).toHaveBeenCalledWith('custom');
+    expect(asyncFallback.setManualProjectOrder).toHaveBeenCalledWith([
+      'device:older-mac:/created-first',
+      'device:older-mac:/recency-first',
+    ]);
+    expect(asyncFallback.saveHomeViewPreferences).toHaveBeenCalledWith(
+      {
+        projectOrder: 'custom',
+        manualProjectOrder: ['device:older-mac:/created-first', 'device:older-mac:/recency-first'],
+      },
+      'tasks',
+    );
   });
 
   it('keeps real project candidates available despite nonmatching search and status', () => {

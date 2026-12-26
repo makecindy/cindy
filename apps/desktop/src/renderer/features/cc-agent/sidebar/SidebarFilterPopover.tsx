@@ -1,7 +1,7 @@
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { MountedMenuContent } from './MountedMenuContent';
 import { SectionCollapse } from './SectionCollapse';
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import {
   AlignJustify,
   Archive,
@@ -75,10 +75,14 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
+  isHostRepresentableProject,
   projectOrderWriteLedger,
   resolveDisplayedProjectOrder,
 } from '@cindy/maker-shared/project-order-sync';
-import { useEffectiveSelectedMachineId } from '@/features/device-link/useMachineSwitcher';
+import {
+  useEffectiveSelectedMachineId,
+  useMachineSwitcher,
+} from '@/features/device-link/useMachineSwitcher';
 import {
   controllerManualOrderForDevice,
   projectOrderWriteScopeForSelection,
@@ -101,6 +105,7 @@ import {
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
   sidebarNarrowFilterCount,
+  snapshotManualProjectOrder,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
 import { ModeFolderListIcon } from '@/components/sidebar/TaskListModeToggle';
@@ -222,6 +227,7 @@ export interface SidebarPluginHarness {
 export interface SidebarFilterPopoverProps {
   filter: UseSidebarFilterReturn;
   allKnownProjects: ProjectNodeData[];
+  displayedProjectKeysRef?: RefObject<readonly string[]>;
   dialogueCount?: number;
   pluginHarnesses?: readonly SidebarPluginHarness[];
   hasRemoteDevices?: boolean;
@@ -513,6 +519,7 @@ function PluginHarnessMenuItem({
 export function SidebarFilterPopover({
   filter,
   allKnownProjects,
+  displayedProjectKeysRef,
   dialogueCount = 0,
   pluginHarnesses = [],
   hasRemoteDevices = false,
@@ -526,10 +533,33 @@ export function SidebarFilterPopover({
   const inboxMode = taskListMode === 'inbox';
   const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const selectedMachineForOrder = useEffectiveSelectedMachineId();
+  const switcherDevices = useMachineSwitcher().devices;
+  const switcherRemoteDeviceIds = switcherDevices
+    .filter((device) => device.status !== 'rejected')
+    .map((device) => device.deviceId);
   const localHostProjectOrder = useLocalHostProjectOrder();
-  const remoteHostProjectOrders = useRemoteHostProjectOrders(selectedMachineForOrder);
-  const projectOrderScope = projectOrderWriteScopeForSelection(selectedMachineForOrder);
+  const remoteHostProjectOrders = useRemoteHostProjectOrders(
+    selectedMachineForOrder,
+    switcherRemoteDeviceIds,
+  );
   const isContextMode = contextMenuPos !== undefined;
+  const isMenuOpen = isContextMode ? contextMenuPos !== null : open !== false;
+  const hasUnrepresentableLocalProjects =
+    isMenuOpen &&
+    allKnownProjects.some(
+      (project) =>
+        !project.deviceLinkDeviceId &&
+        !isHostRepresentableProject({
+          projectKey: project.projectKey,
+          remoteHostId: project.remoteHostId,
+          hasRemoteHostSession: project.sessions.some((session) => Boolean(session.remoteHostId)),
+        }),
+    );
+  const projectOrderScope = projectOrderWriteScopeForSelection(
+    selectedMachineForOrder,
+    switcherRemoteDeviceIds,
+    hasUnrepresentableLocalProjects,
+  );
   const {
     status,
     projects,
@@ -652,16 +682,20 @@ export function SidebarFilterPopover({
       setViewerProjectOrder(next);
       return;
     }
-    const hostKeys =
+    const hostKeyPrefix =
       projectOrderScope.deviceId === null
-        ? allKnownProjects
-            .map((project) => project.projectKey)
-            .filter((key) => key.startsWith('local:'))
-        : allKnownProjects
-            .map((project) => project.projectKey)
-            .filter((key) =>
-              key.startsWith(`device:${encodeURIComponent(projectOrderScope.deviceId!)}:`),
-            );
+        ? 'local:'
+        : `device:${encodeURIComponent(projectOrderScope.deviceId!)}:`;
+    const hostKeys = allKnownProjects
+      .map((project) => project.projectKey)
+      .filter((key) => key.startsWith(hostKeyPrefix));
+    const visualHostKeys = (displayedProjectKeysRef?.current ?? []).filter((key) =>
+      key.startsWith(hostKeyPrefix),
+    );
+    const initialHostKeys =
+      visualHostKeys.length > 0
+        ? snapshotManualProjectOrder(visualHostKeys, hostKeys, projectKeyScope)
+        : hostKeys;
     if (next === 'custom') {
       if (projectOrderScope.deviceId === null) {
         void localHostProjectOrder
@@ -669,7 +703,7 @@ export function SidebarFilterPopover({
             manualProjectOrder:
               localHostProjectOrder.snapshot.manualProjectOrder.length > 0
                 ? localHostProjectOrder.snapshot.manualProjectOrder
-                : hostKeys,
+                : initialHostKeys,
             projectOrder: 'custom',
           })
           .then((result) => {
@@ -679,7 +713,7 @@ export function SidebarFilterPopover({
       }
       void remoteHostProjectOrders
         .apply(projectOrderScope.deviceId, {
-          initialManualProjectOrder: hostKeys,
+          initialManualProjectOrder: initialHostKeys,
           projectOrder: 'custom',
         })
         .then((result) => {

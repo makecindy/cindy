@@ -8,6 +8,7 @@ import {
   parseSyncedProjectOrderSnapshot,
   remapControllerOrderToHost,
   remapHostOrderToController,
+  resolveEffectiveProjectOrderScope,
   resolveProjectOrderWriteScope,
   shouldSeedLocalHostProjectOrder,
   SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
@@ -189,14 +190,30 @@ const PENDING_LOCAL_SNAPSHOT: SyncedProjectOrderSnapshot = {
   projectOrder: 'activity',
 };
 
-function selectedRemoteIds(selection: MachineSelection): string[] {
-  if (selection === MACHINE_ALL) return [];
+function selectedRemoteIds(
+  selection: MachineSelection,
+  allRemoteDeviceIds?: readonly string[],
+): string[] {
+  if (selection === MACHINE_ALL) {
+    if (!allRemoteDeviceIds || allRemoteDeviceIds.length === 0) return [];
+    return [...new Set(allRemoteDeviceIds.filter((id) => id && id !== MACHINE_LOCAL))].sort();
+  }
   return selection.filter((id) => id !== MACHINE_LOCAL);
 }
 
 export function projectOrderWriteScopeForSelection(
   selection: MachineSelection,
+  remoteDeviceIds?: readonly string[],
+  hasUnrepresentableLocalKeys = false,
 ): ProjectOrderWriteScope {
+  if (remoteDeviceIds !== undefined) {
+    return resolveEffectiveProjectOrderScope(
+      selection,
+      MACHINE_LOCAL,
+      remoteDeviceIds,
+      hasUnrepresentableLocalKeys,
+    );
+  }
   return resolveProjectOrderWriteScope(selection, MACHINE_LOCAL);
 }
 
@@ -210,7 +227,12 @@ export function useLocalHostProjectOrder(seed?: {
   }): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }>;
   snapshot: SyncedProjectOrderSnapshot;
 } {
-  const [snapshot, setSnapshot] = useState<SyncedProjectOrderSnapshot>(PENDING_LOCAL_SNAPSHOT);
+  const [snapshot, setSnapshot] = useState<SyncedProjectOrderSnapshot>(() =>
+    typeof window.electronAPI?.sidebarSettings?.getProjectOrder === 'function'
+    && typeof window.electronAPI?.sidebarSettings?.onProjectOrderChanged === 'function'
+      ? PENDING_LOCAL_SNAPSHOT
+      : UNAVAILABLE_PROJECT_ORDER_SNAPSHOT,
+  );
   const seedRef = useRef(seed);
   const snapshotRef = useRef(snapshot);
   const fetchFenceRef = useRef(createProjectOrderFetchFence());
@@ -286,8 +308,9 @@ export function useLocalHostProjectOrder(seed?: {
     projectOrder: SyncedProjectOrderMode;
   }): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }> => {
     const api = window.electronAPI?.sidebarSettings;
+    if (typeof api?.applyProjectOrder !== 'function') return { kind: 'unavailable' };
     const ownerStamp = snapshotRef.current.ownerStamp;
-    if (!api?.applyProjectOrder || !ownerStamp) return { kind: 'transient' };
+    if (!ownerStamp) return { kind: 'transient' };
     try {
       const next = await api.applyProjectOrder({
         manualProjectOrder: hostLocalProjectKeysOnly(request.manualProjectOrder),
@@ -310,16 +333,20 @@ type RemoteProjectOrderRequest =
   | { projectOrder: 'custom'; initialManualProjectOrder: readonly string[] }
   | { projectOrder: 'custom'; manualProjectOrder: readonly string[] };
 
-export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection): {
+export function useRemoteHostProjectOrders(
+  selectedMachineId: MachineSelection,
+  allRemoteDeviceIds?: readonly string[],
+): {
   apply(
     deviceId: string,
     request: RemoteProjectOrderRequest,
   ): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }>;
   orders: ReadonlyMap<string, SyncedProjectOrderSnapshot>;
 } {
+  const allRemoteKey = allRemoteDeviceIds?.join('\0') ?? '';
   const remoteIds = useMemo(
-    () => selectedRemoteIds(selectedMachineId).join('\0'),
-    [selectedMachineId],
+    () => selectedRemoteIds(selectedMachineId, allRemoteKey ? allRemoteKey.split('\0') : undefined).join('\0'),
+    [selectedMachineId, allRemoteKey],
   );
   const [orders, setOrders] = useState<ReadonlyMap<string, SyncedProjectOrderSnapshot>>(() =>
     readCachedRemoteOrders(remoteIds ? remoteIds.split('\0') : []),

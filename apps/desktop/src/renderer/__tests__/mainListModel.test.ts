@@ -2015,4 +2015,43 @@ describe('live running-progress recency sorting', () => {
     });
     expect(deviceSections.map((section) => section.deviceId)).toEqual(['dev-a', 'dev-b']);
   });
+
+  it('sorts each device section using its own host projectOrder override in grouped view', () => {
+    const localA = project('/a', [session({ id: 'la', updatedAt: '2026-12-20T05:00:00Z' })]);
+    const localB = project('/b', [session({ id: 'lb', updatedAt: '2026-12-20T01:00:00Z' })]);
+    const remoteA = {
+      ...project('/ra', [session({ id: 'ra', deviceLinkDeviceId: 'dev-b', updatedAt: '2026-12-20T06:00:00Z' })]),
+      projectKey: 'device:dev-b:/ra',
+      deviceLinkDeviceId: 'dev-b',
+      scope: 'device',
+    } as unknown as ProjectNode;
+    const remoteB = {
+      ...project('/rb', [session({ id: 'rb', deviceLinkDeviceId: 'dev-b', updatedAt: '2026-12-20T02:00:00Z' })]),
+      projectKey: 'device:dev-b:/rb',
+      deviceLinkDeviceId: 'dev-b',
+      scope: 'device',
+    } as unknown as ProjectNode;
+    const entries = buildMainListEntries({
+      projects: [localA, localB, remoteA, remoteB],
+      dialogues: [],
+      groupBy: 'project',
+      groupDialogue: false,
+      sortBy: 'recency',
+      manualProjectOrder: [],
+    });
+    const deviceSections = splitEntriesByDevice(entries, ['dev-b'], {
+      sortBy: 'recency',
+      projectOrder: 'activity',
+      deviceProjectOrders: new Map([
+        [null, { projectOrder: 'custom', manualProjectOrder: ['local:/b', 'local:/a'] }],
+        ['dev-b', { projectOrder: 'custom', manualProjectOrder: ['device:dev-b:/rb', 'device:dev-b:/ra'] }],
+      ]),
+    });
+    const keysFor = (deviceId: string | null) =>
+      deviceSections
+        .find((section) => section.deviceId === deviceId)
+        ?.entries.flatMap((entry) => (entry.kind === 'project' ? [entry.project.projectKey] : []));
+    expect(keysFor(null)).toEqual(['local:/b', 'local:/a']);
+    expect(keysFor('dev-b')).toEqual(['device:dev-b:/rb', 'device:dev-b:/ra']);
+  });
 });

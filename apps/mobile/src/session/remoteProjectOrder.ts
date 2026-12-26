@@ -180,27 +180,48 @@ export function applyRemoteProjectOrderPush(
 
 export { SIDEBAR_PROJECT_ORDER_CHANGED_CHANNEL };
 
+export type HostProjectOrderApplyInput =
+  | {
+      ownerStamp?: SyncedProjectOrderOwnerStamp;
+      knownHostKeys?: readonly string[];
+      projectOrder: 'activity';
+    }
+  | {
+      initialManualProjectOrder: readonly string[];
+      ownerStamp?: SyncedProjectOrderOwnerStamp;
+      knownHostKeys?: readonly string[];
+      projectOrder: 'custom';
+    }
+  | {
+      manualProjectOrder: readonly string[];
+      ownerStamp?: SyncedProjectOrderOwnerStamp;
+      knownHostKeys?: readonly string[];
+      projectOrder: 'custom';
+    };
+
 export async function applyHostProjectOrder(
   invoke: <T>(deviceId: string, channel: string, args: unknown[]) => Promise<T>,
   deviceId: string,
-  snapshot: {
-    manualProjectOrder: readonly string[];
-    ownerStamp?: SyncedProjectOrderOwnerStamp;
-    knownHostKeys?: readonly string[];
-    projectOrder: 'activity' | 'custom';
-  },
+  snapshot: HostProjectOrderApplyInput,
 ): Promise<HostProjectOrderResult> {
   if (!snapshot.ownerStamp) return { kind: 'transient' };
   pendingOrderReads.delete(deviceId);
   freshOrderReads.delete(deviceId);
+  const existingHostKeys = snapshot.knownHostKeys ?? [];
+  let manualProjectOrder: readonly string[] = existingHostKeys;
+  if ('manualProjectOrder' in snapshot) {
+    manualProjectOrder = remapControllerOrderToHost(
+      deviceId,
+      snapshot.manualProjectOrder,
+      existingHostKeys,
+    );
+  } else if (snapshot.projectOrder === 'custom' && existingHostKeys.length === 0) {
+    manualProjectOrder = remapControllerOrderToHost(deviceId, snapshot.initialManualProjectOrder);
+  }
   try {
     const raw = await invoke<unknown>(deviceId, SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{
       ...snapshot.ownerStamp,
-      manualProjectOrder: remapControllerOrderToHost(
-        deviceId,
-        snapshot.manualProjectOrder,
-        snapshot.knownHostKeys ?? [],
-      ),
+      manualProjectOrder,
       projectOrder: snapshot.projectOrder,
     }]);
     pendingOrderReads.delete(deviceId);

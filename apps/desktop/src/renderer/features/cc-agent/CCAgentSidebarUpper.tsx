@@ -186,7 +186,10 @@ import {
   type SidebarTaskPublisher,
 } from './lib/sidebarTaskPublication';
 import { sortProjectsForSidebar, sortSessionsForSidebar } from './lib/sidebarProjectSorting';
-import { resolveDisplayedProjectOrder } from '@cindy/maker-shared/project-order-sync';
+import {
+  isHostRepresentableProject,
+  resolveDisplayedProjectOrder,
+} from '@cindy/maker-shared/project-order-sync';
 import {
   controllerManualOrderForDevice,
   projectOrderWriteScopeForSelection,
@@ -1427,8 +1430,15 @@ function ExpandedView({
     custom: filter.projectOrder === 'custom',
     keys: filter.manualProjectOrder,
   });
-  const { orders: remoteHostProjectOrders } = useRemoteHostProjectOrders(selectedMachineId);
   const switcherDevices = useSwitcherDevices();
+  const switcherRemoteDeviceIds = useMemo(
+    () => switcherDevices.filter((device) => device.status !== 'rejected').map((device) => device.deviceId),
+    [switcherDevices],
+  );
+  const { orders: remoteHostProjectOrders } = useRemoteHostProjectOrders(
+    selectedMachineId,
+    switcherRemoteDeviceIds,
+  );
   const remoteDeviceIndex = useMemo(
     () => buildSidebarDeviceIndex(switcherDevices),
     [switcherDevices],
@@ -1777,6 +1787,7 @@ function ExpandedView({
   );
 
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
+  const displayedProjectKeysRef = useRef<readonly string[]>([]);
 
   useEffect(
     () =>
@@ -1942,7 +1953,19 @@ function ExpandedView({
   const [dialogueSortBy, setDialogueSortBy] = useState<DialogueSortBy>('recency');
 
   const hostProjectSort = useMemo(() => {
-    const scope = projectOrderWriteScopeForSelection(selectedMachineId);
+    const scope = projectOrderWriteScopeForSelection(
+      selectedMachineId,
+      switcherRemoteDeviceIds,
+      visibleProjectUniverse.some(
+        (project) =>
+          !project.deviceLinkDeviceId &&
+          !isHostRepresentableProject({
+            projectKey: project.projectKey,
+            remoteHostId: project.remoteHostId,
+            hasRemoteHostSession: project.sessions.some((session) => Boolean(session.remoteHostId)),
+          }),
+      ),
+    );
     const hostSnapshot =
       scope.kind === 'host' && scope.deviceId === null
         ? localHostProjectOrder.snapshot
@@ -1968,6 +1991,8 @@ function ExpandedView({
     localHostProjectOrder.snapshot,
     remoteHostProjectOrders,
     selectedMachineId,
+    switcherRemoteDeviceIds,
+    visibleProjectUniverse,
   ]);
 
   const trackRunningRecency =
@@ -4027,6 +4052,7 @@ function ExpandedView({
                   pluginHarnesses={pluginHarnessOptions}
                   allProjectKeysForOrder={gcProjectKeys}
                   remoteProjectCatalogsForOrder={remoteRecentWorkdirs}
+                  displayedProjectKeysRef={displayedProjectKeysRef}
                   filter={filter}
                   collapsed={collapse.collapsed}
                   isAllCollapsed={collapse.isAllCollapsed}
@@ -4073,6 +4099,7 @@ function ExpandedView({
       <SidebarFilterPopover
         filter={filter}
         allKnownProjects={visibleProjectUniverse}
+        displayedProjectKeysRef={displayedProjectKeysRef}
         dialogueCount={dialogueFilterCount}
         pluginHarnesses={pluginHarnessOptions}
         hasRemoteDevices={deviceGroupingAvailable}

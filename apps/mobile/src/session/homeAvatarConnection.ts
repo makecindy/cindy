@@ -7,6 +7,20 @@ function isHardOfflineIssue(issue: DeviceLinkConnectionIssueKind | undefined): b
   return Boolean(issue && issue !== 'unstable' && issue !== 'replaced');
 }
 
+export function isHomeHostRouteReachable(
+  networkUnavailable: boolean,
+  status: DeviceLinkStatus,
+  deviceId: string,
+  getPresenceAvailability: (deviceId: string) => boolean | null,
+  revokedDevices: ReadonlySet<string>,
+  getConnectionState?: (deviceId: string) => Pick<DeviceLinkConnectionState, 'status' | 'usingRetainedDirect'>,
+): boolean {
+  if (networkUnavailable || revokedDevices.has(deviceId)) return false;
+  const route = getConnectionState?.(deviceId);
+  if ((route?.status ?? status) !== 'online') return false;
+  return getPresenceAvailability(deviceId) !== false;
+}
+
 export function resolveHomeAvatarConnection(
   networkUnavailable: boolean,
   status: DeviceLinkStatus,
