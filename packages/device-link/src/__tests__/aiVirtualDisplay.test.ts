@@ -155,13 +155,13 @@ describe("aiVirtualDisplay protocol", () => {
 
     expect(
       degradeLegacyHostAiVirtualDisplayError({
-        code: "PEER_OFFLINE",
-        message: "Target device is offline",
+        code: "IPC_ERROR",
+        message: "Virtual display request timed out",
       }),
     ).toEqual({
       ok: false,
       errorCode: "VIRTUAL_DISPLAY_UNAVAILABLE",
-      message: "Target device is offline",
+      message: "Virtual display request timed out",
     });
   });
 });
