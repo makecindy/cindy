@@ -4,7 +4,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.js';
 import {
-  GROUP, GUEST, HOUR, MEMBER, OTHER_GUEST, OWNER, SHARE, createShareServer, groupOf, shareComputer, shareWorkspace, until, usageFileOf,
+  GROUP, GUEST, HOUR, MEMBER, OTHER_GUEST, OTHER_MEMBER, OWNER, SHARE, createShareServer, groupOf, shareComputer, shareWorkspace, until, usageFileOf,
   writeDesktopDirectRecord, type ShareNetwork,
 } from '../test-support/share-direct-computers.js';
 
@@ -391,16 +391,37 @@ test('a session moved away from a computer the owner cannot reach is stopped the
   f.mini.link.online = false;
   assert.equal(await direct.switched(GUEST, 'session-1', offer.token!), true);
   assert.equal((await f.owner.allocate('session-1'))?.deviceId, 'laptop');
+  await chat.send('turn-2');
+  await (await f.laptop.converse(GUEST, 'session-1')).send('turn-3');
+  await until(() => f.owner.tokens() === 45, 'usage of both computers');
   await recheck(t, f);
   await until(() => f.holders('session-1').join() === 'laptop', 'the first computer to stop');
-  await assert.rejects(chat.send('turn-2'));
+  await assert.rejects(chat.send('turn-4'));
   await assert.rejects(f.mini.converse(GUEST, 'session-1'), /refused/);
-  await (await f.laptop.converse(GUEST, 'session-1')).send('turn-2');
-  await until(() => f.owner.tokens() === 30, 'usage of the second turn');
   f.mini.link.online = true;
   await Promise.all([f.owner.direct.refresh(), f.mini.direct.refresh(), f.laptop.direct.refresh()]);
-  assert.equal(f.owner.tokens(), 30);
-  assert.deepEqual([f.mini.texts(), f.laptop.texts()], [['turn-1'], ['turn-2']]);
+  assert.equal(f.owner.tokens(), 45);
+  assert.deepEqual([f.mini.texts(), f.laptop.texts()], [['turn-1', 'turn-2'], ['turn-3']]);
+});
+
+test('a moved session is taken off the first computer in the first round that reaches it, whatever else fails, and its other session stays', async t => {
+  const f = await owned(t);
+  const { direct } = f.owner.direct;
+  const first = await f.owner.allocate('session-1');
+  await f.owner.allocate('session-2');
+  const offer = await direct.switch(GUEST, { op: 'direct-switch', sessionId: 'session-1', generation: first!.generation! });
+  f.mini.link.online = false;
+  assert.equal((await f.owner.allocate('other', OTHER_GUEST))?.deviceId, 'laptop');
+  assert.equal(await direct.switched(GUEST, 'session-1', offer.token!), true);
+  assert.equal((await f.owner.allocate('session-1'))?.deviceId, 'laptop');
+  await recheck(t, f);
+  assert.deepEqual([f.holders('session-1'), f.holders('session-2')], [['mac-mini', 'laptop'], ['mac-mini']]);
+  await f.owner.models.set(GROUP, ['other-model'], OTHER_MEMBER, () => {});
+  f.laptop.link.online = false;
+  f.mini.link.online = true;
+  await f.owner.direct.refresh();
+  assert.deepEqual([f.holders('session-1'), f.holders('session-2')], [['laptop'], ['mac-mini']]);
+  assert.deepEqual(f.holders('other', OTHER_GUEST), ['laptop']);
 });
 
 test('usage on two computers adds up for one guest, and a new usage budget takes the guest off both of them', async t => {
@@ -424,6 +445,25 @@ test('usage on two computers adds up for one guest, and a new usage budget takes
   assert.deepEqual([f.mini.texts(), f.laptop.texts()], [['turn-1'], ['turn-1']]);
   assert.equal(f.owner.tokens(), 30);
   assert.equal((await f.owner.allocate('session-1', OTHER_GUEST))?.deviceId, 'mac-mini');
+});
+
+test('a token limit added while one computer is unreachable stops the others at once and that one at its next check', async t => {
+  const f = await owned(t);
+  await f.owner.allocate('session-1');
+  f.mini.link.online = false;
+  await f.owner.allocate('session-2');
+  const chats = [await f.mini.converse(GUEST, 'session-1'), await f.laptop.converse(GUEST, 'session-2')] as const;
+  await f.owner.models.setTokenLimit(GROUP, MEMBER, { basis: 'member-input-output-30d', enabled: true, maxTokens: 20 }, () => {});
+  await f.owner.direct.refresh();
+  assert.deepEqual([f.holders('session-1'), f.holders('session-2')], [['mac-mini'], []]);
+  await assert.rejects(chats[1].send('turn-1'));
+  await chats[0].send('turn-1');
+  await until(() => f.owner.tokens() === 15, 'usage of the unreachable computer');
+  await recheck(t, f);
+  await until(() => f.holders('session-1').length === 0, 'the unreachable computer to stop');
+  await assert.rejects(chats[0].send('turn-2'));
+  assert.equal(await f.owner.allocate('session-1'), null);
+  assert.equal(f.owner.tokens(), 15);
 });
 
 test('the owner can prove who runs a share while one guest uses two computers, and a withdrawal only ends the proof taken before it', async t => {

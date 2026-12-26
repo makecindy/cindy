@@ -94,10 +94,13 @@ export function createHostShareDirectGuest(deps: HostShareDirectGuestDeps) {
     deps.retryUsage();
     const entry = live();
     if (!entry) return;
-    await entry.journal.reconcile();
-    if (assembled !== entry) return;
-    entry.allocation.state.prune();
-    await entry.allocation.retryRetired();
+    try { await entry.journal.reconcile(); }
+    finally {
+      if (assembled === entry) {
+        entry.allocation.state.prune();
+        await entry.allocation.retryRetired();
+      }
+    }
   }
 
   function refresh(): Promise<void> {
