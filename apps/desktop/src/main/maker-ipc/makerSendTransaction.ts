@@ -1847,8 +1847,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const current = sess;
         const assertSessionCurrent = () => {
           if (deps.getSession(sessionId) !== current || isClosingOrClosedSession(current)
-            || current.agentKind !== 'codex' || current.remoteHostId || current.agentDeviceId
-            || `native:${current.sdkSessionId}` !== identity.nativeKey) throw codexAccountReadRetryIdentityChanged();
+            || current.agentKind !== 'codex' || current.remoteHostId || current.agentDeviceId)
+            throw codexAccountReadRetryIdentityChanged();
         };
         try {
           assertSessionCurrent();
