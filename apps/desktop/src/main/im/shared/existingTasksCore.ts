@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { and, desc, eq, exists, inArray, isNull, not, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, inArray, isNull, not, or, sql } from 'drizzle-orm';
 
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../shared/hookControlIpc.js';
 import { isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
@@ -64,6 +64,7 @@ function readRows(dbClient: ReturnType<typeof getDbClient>) {
       id: sessions.id,
       title: sessions.title,
       source: sessions.source,
+      imChannel: sessions.imChannel,
       status: sessions.status,
       workspaceKind: sessions.workspaceKind,
       workingDir: sessions.workingDir,
@@ -87,7 +88,10 @@ function readRows(dbClient: ReturnType<typeof getDbClient>) {
       isNull(sessions.remoteHostId),
       isNull(sessions.orcaRole),
       isNull(sessions.hiddenAt),
-      inArray(sessions.source, [...new Set([...IM_DEFAULT_SETTINGS_CHANNELS, ...Object.keys(OFFICIAL_CHANNELS)])] as SessionSource[]),
+      or(
+        inArray(sessions.source, [...new Set([...IM_DEFAULT_SETTINGS_CHANNELS, ...Object.keys(OFFICIAL_CHANNELS)])] as SessionSource[]),
+        and(eq(sessions.source, 'desktop'), eq(sessions.imChannel, 'slack')),
+      ),
       not(exists(db.select({ one: sql`1` }).from(botSessionLinks).where(eq(botSessionLinks.sessionId, sessions.id)))),
     ))
     .orderBy(desc(sql`COALESCE(${sessions.userSendAt}, ${sessions.updatedAt})`))
@@ -124,7 +128,8 @@ function scopeOf(row: TaskRow): TaskScope | null {
   const channel = IM_DEFAULT_SETTINGS_CHANNELS.find((item) => item === row.source);
   if (channel && isChannelOwnedRow(row, channel)) return personalScopeOf(row, channel);
   if (row.imBotContextId || row.feishuBotAppId) return null;
-  const official = OFFICIAL_CHANNELS[row.source as SessionSource];
+  const officialSource = row.source === 'desktop' && row.imChannel?.trim() === 'slack' ? 'slack' : row.source;
+  const official = OFFICIAL_CHANNELS[officialSource as SessionSource];
   return official ? { channel: official, personal: false, workspace: officialWorkspaceOf(row) } : null;
 }
 

@@ -1471,6 +1471,7 @@ export function useOrcaWorkerForm(params: {
     controlledDeviceId: taskHostDeviceId,
     enabled: remoteAllowed && (modelPickerOpen || (active && !!selectedDeviceId)),
     discoverAll: modelPickerOpen,
+    refreshOnDiscoveryOpen: true,
     pushRefreshActive: params.screenFocused !== false,
     keepDeviceIds: selectedDeviceId ? [selectedDeviceId] : [],
     invoke,
@@ -1502,8 +1503,7 @@ export function useOrcaWorkerForm(params: {
   }, [sshRemote]);
   const refreshPluginEngines = useCallback(() => {
     localPluginEngines.refresh();
-    remotePluginEngines.refresh();
-  }, [localPluginEngines.refresh, remotePluginEngines.refresh]);
+  }, [localPluginEngines.refresh]);
   const pickerPluginEngines = useMemo(() => (
     pluginEnginesAllowed && engines.length > 0
       ? {

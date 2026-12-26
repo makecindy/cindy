@@ -6,6 +6,7 @@ import {
   needsCompanionOwnerConfirmation,
   type PluginCompanionAllowPrompt,
 } from '../../../desktop/src/main/maker-ipc/pluginCompanionInteractionCore.js';
+import type { RemoteCompanionRequest } from '../../../desktop/src/main/maker-ipc/pluginCompanionRemoteCore.js';
 import type { PluginCompanionAnswer, PluginCompanionInteractionDetail } from '../../../desktop/src/shared/pluginCompanions.js';
 
 const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
@@ -23,7 +24,15 @@ export interface HostPluginCompanionAnswerPorts {
   respond(sessionId: string, requestId: string, decision: Record<string, unknown>): boolean;
   pluginName(ghostId: string): string | undefined;
   confirm(ghostId: string, prompt: HostPluginCompanionConfirmPrompt, guard: () => void): Promise<boolean>;
+  remote?: {
+    request(companionId: string, ref: string, guard: () => void): Promise<RemoteCompanionRequest>;
+    resolve(found: RemoteCompanionRequest, decision: Record<string, unknown>, guard: () => void): Promise<void>;
+  };
 }
+
+type FoundRequest =
+  | { sessionId: string; requestId: string; request: unknown; companion: string; device?: undefined }
+  | (RemoteCompanionRequest & { sessionId?: undefined });
 
 const fail = (code: string): never => {
   throw Object.assign(new Error(code), { code });
@@ -54,10 +63,11 @@ export function companionAllowPrompt(prompt: PluginCompanionAllowPrompt, plugin:
 export function createHostPluginCompanionAnswers(ports: HostPluginCompanionAnswerPorts) {
   let confirming = false;
 
-  async function find(companionId: string, ref: string, guard: () => void) {
+  async function find(companionId: string, ref: string, guard: () => void): Promise<FoundRequest> {
     const view = await ports.view(guard);
     guard();
     const owner = view.companions.find(item => item.id === companionId);
+    if (!owner && ports.remote) return await ports.remote.request(companionId, ref, guard);
     const sessionId = view.sessions[ref];
     if (!sessionId || !owner?.interactions.some(item => item.ref === ref)) return fail('TARGET_UNAVAILABLE');
     const request = ports.pending(sessionId).map(entry => record(entry).request).find(candidate => {
@@ -97,9 +107,14 @@ export function createHostPluginCompanionAnswers(ports: HostPluginCompanionAnswe
         guard();
         if (!allowed) return { answered: false };
         const again = await find(companionId, ref, guard);
-        if (again.requestId !== found.requestId || JSON.stringify(again.request) !== shown) return fail('TARGET_UNAVAILABLE');
+        if (again.requestId !== found.requestId || JSON.stringify(again.request) !== shown
+          || again.sessionId !== found.sessionId || again.device?.deviceId !== found.device?.deviceId) return fail('TARGET_UNAVAILABLE');
       }
       guard();
+      if (found.device) {
+        await (ports.remote ?? fail('HOST_NOT_READY')).resolve(found, decision, guard);
+        return { answered: true };
+      }
       if (!ports.respond(found.sessionId, found.requestId, decision)) return fail('TARGET_UNAVAILABLE');
       return { answered: true };
     },
