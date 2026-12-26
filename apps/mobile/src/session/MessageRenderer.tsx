@@ -1086,6 +1086,9 @@ export function MessageRenderer(incomingProps: {
     if (expanding === null) {
       disclosureResizePendingRef.current.delete(disclosureKey);
       disclosureUnmeasuredRef.current.delete(disclosureKey);
+      if (disclosureResizePendingRef.current.size === 0) {
+        disclosureViewportRef.current = null;
+      }
       return;
     }
     disclosureResizePendingRef.current.set(disclosureKey, expanding);
@@ -4017,6 +4020,7 @@ export function MessageRenderer(incomingProps: {
       if (!expanding) {
         disclosureResizePendingRef.current.clear();
         disclosureUnmeasuredRef.current.clear();
+        disclosureViewportRef.current = null;
       } else {
         for (const [key, value] of disclosureResizePendingRef.current) {
           if (!value) disclosureResizePendingRef.current.delete(key);
