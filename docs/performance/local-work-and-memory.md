@@ -39,6 +39,10 @@ RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加�
 
 ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
 
+V8 默认只回收长时间没有执行的字节码。函数一旦有了基线编译（Sparkplug）代码，机器码和字节码都会一直保留到进程退出，关闭会话也不会释放。主进程代码量大，长时间使用不同功能后，这部分会逐步逼近 ARM64 的 256 MiB 保留区。因此 ARM64 主进程在 `startDesktop()` 开头打开 `--flush-baseline-code`：函数连续经过 6 次主 GC 都没有执行时释放基线代码，再次执行时按需重新编译。JIT 各层编译保持开启。V8 在每轮主 GC 开始时确定是否回收基线代码，所以这个开关可以在初始化后设置，与上面的正则策略不同；新增其他运行时 V8 开关前仍需在真实 Electron 中单独验证。
+
+手动调用 `gc()`、`HeapProfiler.collectGarbage` 或生成堆快照触发的 GC 不会增加函数的闲置次数，不能用来验证这项回收。需要让分配自然触发主 GC，或在测试进程中临时使用 `--gc-global`。
+
 需要判断机器码空间里主要是哪些正则时，在日志目录的 `log-config.json` 中设置 `"mainRegexpDiagnostics": true`，重启后每 30 分钟在 `regexp-diagnostics` 日志类别输出一次来源汇总；该开关默认关闭，未开启时不启动堆快照解析。每条记录包含 `regexpTotalObjects`、`regexpTotalGroups`、`regexpTotalBytes`、`codeSpaceUsedBytes`、`codeSpaceCommittedBytes`、`heapUsedBytes`、`heapTotalBytes`、`heapSizeLimitBytes`、`mcpBridgeSessions`，以及按数量排序的前 20 组 `regexpGroups`。每组只包含 `hash` 前缀、`flags`、数量、脱敏截断并转义的 `summary` 和对象总字节数 `totalBytes`：`summary` 最多取原文长度减一的前缀并追加省略号，反斜杠和控制字符转义，其余字符逐个用 `*` 遮蔽，不输出完整正则原文、文件路径、会话正文或原始堆快照，也不把堆快照写入磁盘。输出组数、摘要长度和总字节数都有上限；读取或解析失败时只记录警告并省略对应字段，不按 0 记录。
 
 ## 远程工作区恢复后机器码持续增长

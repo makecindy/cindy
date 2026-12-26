@@ -69,6 +69,7 @@ import {
 } from './devKeychainName.js';
 import { createKeychainMarkerIo } from './devKeychainMarkerIo.js';
 import { isPackagedNativeAbiSmoke, runPackagedNativeAbiSmoke } from './packagedNativeAbiSmoke.js';
+import { enableBaselineCodeFlushing } from './process-monitor/v8-code-flushing.js';
 
 if (isPackagedNativeAbiSmoke()) {
   void runPackagedNativeAbiSmoke();
@@ -80,6 +81,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
+  const baselineCodeFlushing = enableBaselineCodeFlushing();
   bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
   const instanceConfig = initializeInstanceConfig();
@@ -475,6 +477,7 @@ async function startDesktop(): Promise<void> {
   } else if (gpuPolicy.skiaGraphiteDisabled) {
     log.info('macOS SkiaGraphite disabled for GPU compositor stability (set XDT_ENABLE_SKIA_GRAPHITE=1 to opt in)');
   }
+  if (baselineCodeFlushing) log.info('V8 baseline machine code flushing enabled on arm64');
   configureProjectionBoundaryPassive(() => !app.isPackaged && process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
   if (attachedClientData) {
     applyAttachedClientElectronPaths(app, attachedClientData);
