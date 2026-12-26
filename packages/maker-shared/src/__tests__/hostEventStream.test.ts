@@ -120,6 +120,7 @@ describe('Host event transport', () => {
     const preview = { ghostId: 'ask-demo', name: 'Ask', sessionId: 'session-1', url: 'https://example.test/', document: 'doc-1' };
     h.frame({ type: 'host_prompt', channel: 'ghosts:schedule-draft', payload: draft });
     h.frame({ type: 'host_prompt', channel: 'ghosts:task-view-open', payload: view });
+    h.frame({ type: 'host_prompt', channel: 'plugin-ui:action', payload: view });
     h.frame({ type: 'host_prompt', channel: 'ghosts:preview-open', payload: preview });
     const screen = { document: 'doc-1', key: 'session', requestId: 'id', request: { op: 'screens' } };
     h.frame({ type: 'host_prompt', channel: 'ghosts:live-screen-view', payload: screen });
@@ -128,13 +129,14 @@ describe('Host event transport', () => {
     expect(h.events).toEqual([
       { type: 'plugin_push', channel: 'ghosts:schedule-draft', payload: draft },
       { type: 'plugin_push', channel: 'ghosts:task-view-open', payload: view },
+      { type: 'plugin_push', channel: 'plugin-ui:action', payload: view },
       { type: 'plugin_push', channel: 'ghosts:preview-open', payload: preview },
       { type: 'plugin_push', channel: 'ghosts:live-screen-view', payload: screen },
       { seq: 11, type: 'done' },
     ]);
     h.frame({ type: 'host_prompt', channel: 'ghosts:task-view-open', payload: { instanceId: 'ask-demo', sessionId: 'session-1' } });
     await tick();
-    expect(h.events).toHaveLength(5);
+    expect(h.events).toHaveLength(6);
     expect(h.states.at(-1)?.status).toBe('disconnected');
   });
 

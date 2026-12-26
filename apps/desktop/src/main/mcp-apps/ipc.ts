@@ -11,6 +11,8 @@ import { configurePluginAppearanceFiles } from './appearance.js';
 import { mediaTypeForLibraryPath } from '../cindy-brain/runtime/ghostFiles.js';
 import { ipcMain, shell, BrowserWindow, dialog } from 'electron';
 import { bindPluginUiResource, finishPluginUiAction, hasComposerAttachmentInWindow } from './hostUi.js';
+import { createPluginUiResourceResolver } from './hostUiCore.js';
+import { throwMcpAppFailure } from './ipcFailure.js';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { nativePluginUi, parsePluginUiInterests } from './nativeRuntime.js';
 import { manageAppSettings } from '../app-settings/sections.js';
@@ -179,6 +181,7 @@ export function registerMcpAppsIpc(
     disposeDocument: removeMcpAppDocument,
   });
   assertSessionForComposer = assertSession;
+  const resolvePluginUi = createPluginUiResourceResolver({ assertSession, revision: config => host.serverRevision(config), bind: bindPluginUiResource });
   setMcpAppsHost(host);
   const remoteViews = new RemoteMcpAppViews({
     released: (owner, caller, peer, window) => slots.released(owner, caller, peer, window),
@@ -408,19 +411,7 @@ export function registerMcpAppsIpc(
           remote
             ? undefined
             : {
-                resource: async (source, openId) => {
-                  const scope = sessionId === null ? undefined : await assertSession(sessionId);
-                  if (scope?.session.remoteHostId)
-                    throw new Error('MCP_APP_OWNER_ONLY');
-                  return bindPluginUiResource(caller, sessionId, source.instanceId, source.viewId, config => host.serverRevision(config), async () => {
-                    if (!scope || sessionId === null) return;
-                    const latest = await assertSession(sessionId);
-                    if (latest.owner !== scope.owner || latest.session.clearedAt !== scope.session.clearedAt ||
-                        latest.session.remoteHostId)
-                      throw new Error('MCP_APP_SESSION_UNAVAILABLE');
-                  }, scope ? { title: scope.session.title, workingDir: scope.session.workingDir, model: scope.session.model } : undefined,
-                  source.composerAction && openId ? { ...source.composerAction, openId } : undefined, source.messageActionId);
-                },
+                resource: (source, openId) => resolvePluginUi(caller, sessionId, source, openId),
                 supply: (document, boundCaller, hostContext) =>
                   supplyMcpAppDocument(document, boundCaller, (input, assertDisplayCurrent) =>
                     handleMcpAppFrameOperation(
@@ -466,12 +457,6 @@ export function registerMcpAppsIpc(
           return unwatch;
         } : !('deviceId' in input) && input.yieldRetainedPluginView === true
           ? () => host.requestRetainedViewSlot(caller) : undefined);
-    } catch (error) {
-      const message = error instanceof Error
-        ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
-      const code = /^(?:MCP_APP_[A-Z_]+|MCP_PLUGIN_(?:UNAVAILABLE|CSP_DOMAIN_NOT_DECLARED))$/.test(message)
-        ? message : 'MCP_APP_REQUEST_FAILED';
-      throwIpcError('PRECONDITION_FAILED', code);
-    }
+    } catch (error) { throwMcpAppFailure(error); }
   });
 }

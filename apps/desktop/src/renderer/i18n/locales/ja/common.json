@@ -28387,6 +28387,7 @@
     "invalidCspDomain": "アプリのコンテンツセキュリティポリシーに無効なドメインが含まれているため、プレビューをブロックしました。",
     "pluginCspRejected": "ページが未宣言のドメインを要求したため、読み込みを拒否しました。",
     "openOnPluginComputer": "このプラグインを実行しているパソコンでこのページを開いてください。",
+    "remoteDeviceUnsupported": "ここで開くことにはまだ対応していません。",
     "filesOnExecutionComputer": "ファイルの内容は実行側のコンピューターで確認してください",
     "awaitingApproval": "確認を待っています",
     "pendingApprovals": "{{count}} 件の確認待ち",

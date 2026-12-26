@@ -28390,6 +28390,7 @@
     "invalidCspDomain": "应用的内容安全策略中包含无效域名，预览已被拦截。",
     "pluginCspRejected": "页面申请了未声明的域名，已拒绝加载",
     "openOnPluginComputer": "请在运行这个插件的电脑上打开此页面。",
+    "remoteDeviceUnsupported": "暂不支持在这里打开。",
     "filesOnExecutionComputer": "文件内容请在执行电脑查看",
     "awaitingApproval": "等待你确认",
     "pendingApprovals": "{{count}} 个待确认",
