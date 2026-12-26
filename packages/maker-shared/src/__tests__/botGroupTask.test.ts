@@ -384,6 +384,41 @@ describe('live group task card (revision 2)', () => {
   });
 
   it.each([
+    'araç_v2 at https://a.test/build_',
+    'café__v2 at https://a.test/build__',
+    'cafe\u0301_v2 at https://a.test/build_',
+    '变量_版本 at https://a.test/构建_',
+    'пакет_β at https://a.test/a__b_!',
+    '項目２__a at https://a.test/build__',
+    'v٣_更新 at https://a.test/build_',
+    '𐐀_v2 at https://a.test/build_',
+    '𝟙__v2 at https://a.test/build__',
+    'α___β at https://a.test/build___',
+    'café__https://a.test/build__',
+    '项目_https://a.test/build_',
+    '変数__https://a.test/build__',
+  ])('preserves Unicode identifiers and literal URL underscores (case %#)', (reply) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(reply);
+  });
+
+  it.each([
+    ['_Read araç_v2 at https://a.test/x_', 'Read araç_v2 at https://a.test/x'],
+    ['__Read a__β at https://a.test/x__', 'Read a__β at https://a.test/x'],
+    ['__Read a__𝟙 at https://a.test/x__', 'Read a__𝟙 at https://a.test/x'],
+    ['_Read a_版本 at https://a.test/x_', 'Read a_版本 at https://a.test/x'],
+    ['[café_v2](guide) at https://a.test/x_', 'café_v2 at https://a.test/x_'],
+    ['__资料 https://a.test/x__后续', '资料 https://a.test/x后续'],
+    ['_Read 变量_版本 at https://a.test/项目_编号_', 'Read 变量_版本 at https://a.test/项目_编号'],
+    ['__Read a__β at https://a.test/目录__文件__!', 'Read a__β at https://a.test/目录__文件!'],
+    ['__https://a.test/项目__编号__后续', 'https://a.test/项目__编号后续'],
+    ['__https://a.test/x__或__https://b.test/y__', 'https://a.test/x或https://b.test/y'],
+    ['❤️__PR https://a.test/x__', '❤️PR https://a.test/x'],
+    ['café**PR https://a.test/x**', 'caféPR https://a.test/x'],
+  ])('distinguishes Unicode word boundaries from URL emphasis (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
     String.raw`Matches \*.log at https://a.test/*`,
     String.raw`Matches \*.log and \*.txt at https://a.test/a__b*`,
     String.raw`Find \**/logs at https://a.test/**`,

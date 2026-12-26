@@ -451,6 +451,7 @@ function plainReplyLine(input: string): string {
 function protectReplyUrls(line: string, keep: (text: string) => string): string {
   const output: string[] = [];
   const open = new Map<string, number[]>();
+  const cjk = /^[\u3040-\u30ff\u3400-\u9fff]+$/;
   const close = (marker: string): boolean => {
     const positions = open.get(marker);
     if (!positions?.length) return false;
@@ -464,16 +465,21 @@ function protectReplyUrls(line: string, keep: (text: string) => string): string 
     const start = textStart;
     for (const { 0: run, index: offset } of line.slice(start, index).matchAll(/\*+|_+|~~/g)) {
       const at = start + offset;
-      output.push(line.slice(textStart, at));
+      const prefix = line.slice(textStart, at);
+      output.push(prefix);
       textStart = at + run.length;
       const before = line.charAt(at - 1);
       const after = String.fromCodePoint(line.codePointAt(textStart)!);
-      const boundary = isMarkdownWrapOpenBoundary(before);
+      const underscore = run[0] === '_';
+      const joinsUrls = start > 0 && textStart === index && cjk.test(line.slice(start, at));
+      const boundary = underscore
+        ? joinsUrls || !/[\p{L}\p{N}]\p{M}*$/u.test(prefix)
+        : isMarkdownWrapOpenBoundary(before);
       const canOpen = boundary
         ? /\S/.test(after)
         : run[0] === '*' && !/[\s\p{P}\p{S}]/u.test(after);
-      const insideWord = !boundary && !isMarkdownWrapOpenBoundary(after);
-      const canClose = /\S/.test(before) && !(run[0] === '_' && insideWord);
+      const insideWord = underscore && !boundary && /[\p{L}\p{N}\p{M}]/u.test(after);
+      const canClose = /\S/.test(before) && !insideWord;
       for (let i = 0; i < run.length; i += 2) {
         const marker = run.slice(i, i + 2);
         if (canClose && at + i !== openedUntil && close(marker)) continue;
@@ -492,13 +498,17 @@ function protectReplyUrls(line: string, keep: (text: string) => string): string 
     let end = token.length;
     while (end > 0 && '.,;:!?)]'.includes(token.charAt(end - 1))) end--;
     if (open.size) {
-      for (const run of token.matchAll(/[*_~]+/g)) {
-        const next = run.index + run[0].length;
-        if (/[\u3040-\u30ff\u3400-\u9fff]/.test(token.charAt(next))
-          && [...open.keys()].some((marker) => run[0].endsWith(marker))) {
+      const markers = [...open.keys()];
+      const wrappedAtEnd = markers.some(marker => token.endsWith(marker, end));
+      const nextIsUrl = /^https?:\/\//i.test(line.slice(index + token.length));
+      for (const { 0: run, index: offset } of token.matchAll(/[*_~]+/g)) {
+        const next = offset + run.length;
+        if (!cjk.test(token.charAt(next)) || !markers.some(marker => run.endsWith(marker))) continue;
+        if (!run.endsWith('_')) {
           end = next;
           break;
         }
+        if (!wrappedAtEnd || nextIsUrl) end = next;
       }
     }
     const suffixStart = end;
