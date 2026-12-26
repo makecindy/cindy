@@ -88,6 +88,7 @@ export async function checkSshDirectoryLocation(
   options?: { allowMissingSshDir?: boolean },
 ) {
   const sshPath = path.dirname(defaultSshConfigPath(homeDir));
+  const sshParentPath = path.dirname(sshPath);
   const sshBase = path.basename(sshPath);
   let sshDir: string;
   let sshParentDir: string | null = null;
@@ -106,7 +107,7 @@ export async function checkSshDirectoryLocation(
       }
     }
     try {
-      sshParentDir = fs.realpathSync(path.dirname(sshPath));
+      sshParentDir = fs.realpathSync(sshParentPath);
       sshDir = path.join(sshParentDir, sshBase);
     } catch {
       throw new SshDirectoryWriteUnavailableError('unavailable');
@@ -131,9 +132,12 @@ export async function checkSshDirectoryLocation(
       }
     }
     let sshDirExists = sshParentDir === null;
-    const captureState = (dir: string) => locationChains(sshDirExists ? sshPath : sshParentDir!, profileDir, dir);
+    const captureState = (dir: string) => locationChains(sshDirExists ? sshPath : sshParentPath, profileDir, dir);
     const capture = () => captureState(stateDir);
     const initial = capture();
+    if (!sshDirExists && initial[0][0].path !== sshParentDir) {
+      throw new SshDirectoryWriteUnavailableError('unavailable');
+    }
     const local = platform === 'win32' ? await prepareWindowsVolumeCheck(initial)
       : (chains: LocationChains) => directoryChainsAreLocal(chains, platform);
     const verify = (chains: LocationChains) => {

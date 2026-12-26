@@ -725,6 +725,59 @@ test('Host SSH add fails closed without creating the SSH directory or home direc
     assert.deepEqual(warnings, [['SSH directory mkdir failed', { code: 'EACCES' }]]);
     assert.equal(exists(f.sshDir), false);
   }
+
+  if (process.platform !== 'win32') {
+    for (const kind of ['home', 'ancestor'] as const) {
+      const f = await sshFixture(t);
+      const accountHome = path.join(f.h.dir, 'account-home');
+      const oldBase = path.join(f.h.dir, `old-${kind}`);
+      const newBase = path.join(f.h.dir, `new-${kind}`);
+      const linkPath = path.join(f.h.dir, `link-${kind}`);
+      const oldHome = kind === 'home' ? oldBase : path.join(oldBase, 'home');
+      const newHome = kind === 'home' ? newBase : path.join(newBase, 'home');
+      const logicalHome = kind === 'home' ? linkPath : path.join(linkPath, 'home');
+      await Promise.all([
+        fsp.mkdir(path.join(accountHome, '.cindy', '.locks'), { recursive: true }),
+        fsp.mkdir(oldHome, { recursive: true }),
+        fsp.mkdir(newHome, { recursive: true }),
+      ]);
+      await fsp.symlink(oldBase, linkPath);
+      const baseFence = createReleasedSshLaunchFence(() => packagedRelease);
+      let retargeted = false;
+      const bridge = createWave4CredentialsSshBridge({
+        window: f.h.window,
+        ssh: {
+          ...f.ports,
+          directory: {
+            ...f.ports.directory,
+            homeDir: logicalHome,
+            accountInfo: () => ({ homedir: accountHome }) as never,
+            captureLaunchFence(sshDir: string) {
+              const fence = baseFence(sshDir);
+              if (!fence) return null;
+              return {
+                profileDirs: fence.profileDirs,
+                assertCurrent() {
+                  fence.assertCurrent();
+                  if (!retargeted) {
+                    retargeted = true;
+                    fs.unlinkSync(linkPath);
+                    fs.symlinkSync(newBase, linkPath);
+                  }
+                },
+              };
+            },
+          },
+        },
+      });
+      await assert.rejects(invoke(f.h, bridge, 'maker:remote-ssh:add', 'ssh', freshPayload),
+        error => (error as { name?: unknown; reason?: unknown }).name === 'SshDirectoryWriteUnavailableError'
+          && (error as { reason?: unknown }).reason === 'expired');
+      assert.equal(retargeted, true);
+      assert.equal(exists(path.join(oldHome, '.ssh')), false);
+      assert.equal(exists(path.join(newHome, '.ssh')), false);
+    }
+  }
 });
 
 test('SSH host write contracts accept the settings page payloads and reply with the list host shape', () => {
