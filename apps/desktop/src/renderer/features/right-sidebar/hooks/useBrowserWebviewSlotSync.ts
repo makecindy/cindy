@@ -175,8 +175,6 @@ export function useBrowserWebviewSlotSync(
       typeof IntersectionObserver === 'function' ? new IntersectionObserver(syncNow) : null;
     intersectionObserver?.observe(slot);
 
-    // Swapping equal-sized panes can move a fully visible slot without resizing it
-    // or crossing an intersection threshold. Watch only direct pane reordering.
     const layoutRoot = slot.closest('[data-layout-root]');
     const paneObserver = layoutRoot ? new MutationObserver(syncNow) : null;
     if (layoutRoot) paneObserver?.observe(layoutRoot, { childList: true });
