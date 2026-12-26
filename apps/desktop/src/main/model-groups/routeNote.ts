@@ -21,15 +21,18 @@ export async function acceptModelGroupRouteNote(
   ports: ModelGroupRouteNotePorts,
   sessionId: string,
   note: ModelGroupRouteNote,
+  isCurrent: () => boolean,
 ): Promise<boolean> {
-  if (!(await ports.sessionExists(sessionId))) return false;
+  if (!isCurrent() || !(await ports.sessionExists(sessionId))) return false;
   void (async () => {
     let createdAt: number | undefined;
     for (let attempt = 0; attempt < WAIT_ATTEMPTS && createdAt === undefined; attempt += 1) {
+      if (!isCurrent()) return;
       const userAt = await ports.firstUserMessageAt(sessionId).catch(() => null);
       if (userAt !== null && Number.isFinite(userAt)) createdAt = userAt + 1;
       else await ports.sleep(WAIT_STEP_MS);
     }
+    if (!isCurrent()) return;
     await ports.createNote(sessionId, {
       clientId: modelGroupRouteNoteClientId(sessionId),
       ...(createdAt !== undefined ? { createdAt } : {}),

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createLogger } from './logger';
 import { readProcessStartTimes } from './processIdentity';
+import { logLinuxInputMethodEnv } from './linuxInputMethodEnv';
 
 const log = createLogger('startup-diagnostics');
 
@@ -26,6 +27,8 @@ const BENIGN_FSYNC_ERROR_CODES = new Set([
   'EPERM',
 ]);
 const TRANSIENT_READ_ERROR_CODES = new Set(['EBUSY', 'EACCES', 'EPERM', 'EAGAIN']);
+const WINDOWS_TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [20, 50, 100];
 
 let _sleepScratch: Int32Array | null = null;
 function defaultSleepSync(ms: number): void {
@@ -215,6 +218,7 @@ export class RunMarkerStore {
   private writeFailureLogged = false;
   private persistSeq = 0;
   private asyncPersistInFlight = false;
+  private asyncPersistRequested = false;
 
   constructor(deps: RunMarkerStoreDeps) {
     this.dir = deps.dir;
@@ -231,6 +235,24 @@ export class RunMarkerStore {
 
   private get markerPath(): string {
     return path.join(this.dir, `run-${this.pid}.json`);
+  }
+
+  private renameMarkerIntoPlace(tmp: string): void {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(tmp, this.markerPath);
+        return;
+      } catch (err) {
+        if (
+          this.platform !== 'win32' ||
+          attempt >= WINDOWS_RENAME_RETRY_DELAYS_MS.length ||
+          !WINDOWS_TRANSIENT_RENAME_ERROR_CODES.has(extractErrnoCode(err))
+        ) {
+          throw err;
+        }
+        this.sleepSync(WINDOWS_RENAME_RETRY_DELAYS_MS[attempt]!);
+      }
+    }
   }
 
   private persist(): void {
@@ -253,7 +275,7 @@ export class RunMarkerStore {
       const handle = fd;
       fd = null;
       fs.closeSync(handle);
-      fs.renameSync(tmp, this.markerPath);
+      this.renameMarkerIntoPlace(tmp);
       tmpCreated = false;
       this.writeFailureLogged = false;
       syncDirBestEffort(this.dir, this.platform);
@@ -279,7 +301,11 @@ export class RunMarkerStore {
   }
 
   private async persistAsync(): Promise<void> {
-    if (!this.current || this.asyncPersistInFlight) return;
+    if (!this.current || this.current.state !== 'running') return;
+    if (this.asyncPersistInFlight) {
+      this.asyncPersistRequested = true;
+      return;
+    }
     const seq = this.persistSeq;
     const payload = JSON.stringify(this.current);
     const tmp = `${this.markerPath}.${this.pid}.async.tmp`;
@@ -304,7 +330,7 @@ export class RunMarkerStore {
         tmpCreated = false;
         return;
       }
-      fs.renameSync(tmp, this.markerPath);
+      this.renameMarkerIntoPlace(tmp);
       tmpCreated = false;
       this.writeFailureLogged = false;
       await syncDirBestEffortAsync(this.dir, this.platform);
@@ -325,6 +351,12 @@ export class RunMarkerStore {
       }
     } finally {
       this.asyncPersistInFlight = false;
+      if (this.asyncPersistRequested && this.current?.state === 'running') {
+        this.asyncPersistRequested = false;
+        await this.persistAsync();
+      } else {
+        this.asyncPersistRequested = false;
+      }
     }
   }
 
@@ -770,6 +802,7 @@ function scheduleReusedPidCheck(store: RunMarkerStore, stillRunning: PreviousRun
 
 export function initStartupDiagnostics(): void {
   if (_store) return;
+  logLinuxInputMethodEnv();
   try {
     crashReporter.start({ uploadToServer: false });
     log.info(`crashReporter started (local-only), dumps dir: ${app.getPath('crashDumps')}`);

@@ -159,6 +159,14 @@ pub fn lock() -> bool {
     false
 }
 
+pub fn lock_now() -> bool {
+    use windows_sys::Win32::System::Shutdown::LockWorkStation;
+    if !user_desktop_active() || locked() == Some(true) {
+        return false;
+    }
+    unsafe { LockWorkStation() != 0 }
+}
+
 pub fn user_desktop_active() -> bool {
     unsafe {
         let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);

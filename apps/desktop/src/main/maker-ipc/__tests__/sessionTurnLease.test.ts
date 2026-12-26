@@ -144,7 +144,7 @@ describe('shared-process session turn lease', () => {
     ]);
   });
 
-  it('invalidates list_message_count when a lease row is inserted or deleted, not on no-op', async () => {
+  it('keeps list_message_count exact when a lease row is inserted or deleted, unchanged on no-op', async () => {
     const { first, raw } = setup();
     const owner = { instanceId: 'first', processId: 101 };
     const seedCount = (count: number) => {
@@ -173,7 +173,7 @@ describe('shared-process session turn lease', () => {
     expect(readProjection()).toEqual({
       list_preview: 'keep me',
       list_preview_role: 'user',
-      list_message_count: null,
+      list_message_count: 8,
     });
 
     seedCount(8);
@@ -198,7 +198,7 @@ describe('shared-process session turn lease', () => {
     expect(readProjection()).toEqual({
       list_preview: 'keep me',
       list_preview_role: 'user',
-      list_message_count: null,
+      list_message_count: 8,
     });
 
     seedCount(10);

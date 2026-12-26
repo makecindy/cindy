@@ -1,7 +1,10 @@
+import { providerAdminFor } from '../../ipc-bindings/provider-custom.js';
 import type { createProviderGroupBindings } from '../../../../desktop/src/main/provider-group/bindings.js';
 import type { createProviderGroupStore } from '../../../../desktop/src/main/provider-group/storeCore.js';
 import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import type { createByokProjection } from '../../agent/byok-projection.js';
+import { installHostByokMediaRuntime } from '../../agent/byok-media.js';
+import { bindHostPriceProviders } from '../../agent/modelPriceOverridesCore.js';
 import type { createHostProviderConfig } from '../../agent/provider-config.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
@@ -17,7 +20,7 @@ import type { SharedWiringServices } from './services.js';
 
 export interface ProfileModelsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'hostLog' | 'inputQueue'
-  | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
+  | 'ownerBoundary' | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
 > {
   readonly byokProjection: ReturnType<typeof createByokProjection> | null;
   readonly claudeStartupProbe: { owner: string; done: Promise<void> } | undefined;
@@ -33,7 +36,61 @@ export interface ProfileModelsServices extends Pick<SharedWiringServices,
   readonly refreshByokOwner: () => void;
 }
 
+type Writers = import('../provider-custom.js').HostProviderCustomAssemblyPorts;
+export type WriterSource = Pick<ProfileModelsServices, 'hostProviderSettings' | 'providerConfig' | 'agentGraph'
+  | 'hostProviderGroups' | 'hostProviderBindings' | 'profileWritableListeners' | 'inputQueue'>;
+const writers = new WeakMap<WriterSource, { settings: WriterSource['hostProviderSettings']; value: Writers }>();
+export function providerWriters(ports: WriterSource) {
+  const settings = ports.hostProviderSettings;
+  const existing = writers.get(ports);
+  if (existing && existing.settings === settings &&
+      existing.value.providerSettingsQueues === settings?.providerSettingsQueues &&
+      existing.value.withAvailabilityPolicyMutation === settings?.withAvailabilityPolicyMutation &&
+      existing.value.broadcastProviderChanged === settings?.broadcastProviderChanged &&
+      existing.value.broadcastReferenceModelPricingChanged === settings?.broadcastReferenceModelPricingChanged) return existing.value;
+  const source: Writers = {
+    ...settings,
+    providerCustom: {
+      getConfig: () => ports.providerConfig,
+      codexHostChange: () => ports.agentGraph?.codexCustomProviderHostChange ?? null,
+      hasProviderGroup: providerId => ports.hostProviderGroups.readProviderGroup(providerId) !== null,
+      withProviderGroupMutation: (run, options) => withProviderGroupMutation(run, options),
+      pruneProviderGroupBindings: (providerId, assertWritable) =>
+        ports.hostProviderBindings.pruneProviderGroupBindings(providerId, null, undefined, { assertWritable }),
+      onProfileWritable: listener => { ports.profileWritableListeners.add(listener); },
+    },
+    isOwnerCurrent: ingress => {
+      const now = getActiveDataOwnerPushStamp();
+      return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+    },
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => ports.inputQueue.profileHoldGeneration(),
+  };
+  const result = { ...source, admin: providerAdminFor(source, source.providerSettingsQueues) };
+  writers.set(ports, { settings, value: result });
+  return result;
+}
+
 export function wireProfileModels(ports: ProfileModelsServices) {
+  installHostByokMediaRuntime({
+    directory: () => {
+      ports.refreshByokOwner();
+      return ports.byokProjection?.peekMedia() ?? null;
+    },
+    waitForDirectory: async () => {
+      ports.refreshByokOwner();
+      const projection = ports.byokProjection;
+      if (!projection) return;
+      const unsubscribe = ports.ownerBoundary.onStop(() => projection.setOwner(null, null, null, 0));
+      try {
+        await projection.readMedia();
+      } finally {
+        unsubscribe();
+      }
+    },
+    refresh: async () => { await ports.byokProjection?.refreshMedia(); },
+  });
+  bindHostPriceProviders(() => ports.agentGraph?.modelContext.getSelectableCatalog().providers);
   return {
     billing: {
       request: ports.serverApi, token: () => ports.currentSessionToken,
@@ -44,24 +101,7 @@ export function wireProfileModels(ports: ProfileModelsServices) {
     },
     ownerLocationResets: () => ({ ...ports.ownerLocations, ...ports.taskWriteAdmission }),
     profile: ports.hostProfile,
-    providerCustom: {
-      ...ports.hostProviderSettings,
-      providerCustom: {
-        getConfig: () => ports.providerConfig,
-        codexHostChange: () => ports.agentGraph?.codexCustomProviderHostChange ?? null,
-        hasProviderGroup: providerId => ports.hostProviderGroups.readProviderGroup(providerId) !== null,
-        withProviderGroupMutation: (run, options) => withProviderGroupMutation(run, options),
-        pruneProviderGroupBindings: (providerId, assertWritable) =>
-          ports.hostProviderBindings.pruneProviderGroupBindings(providerId, null, undefined, { assertWritable }),
-        onProfileWritable: listener => { ports.profileWritableListeners.add(listener); },
-      },
-      isOwnerCurrent: ingress => {
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-      profileHoldGeneration: () => ports.inputQueue.profileHoldGeneration(),
-    },
+    providerCustom: providerWriters(ports),
     auxiliaryModels: ports.hostAuxiliaryModels.ipc,
     chatEmbedding: {
       userDataDir: getUserDataDir,

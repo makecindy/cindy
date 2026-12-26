@@ -29,7 +29,7 @@ export function pluginGroupDirectoryPorts(ports: ProviderGroupRuntimePorts, isCu
   return {
     listLocalEngines: () => local.listEngines(),
     async readRemoteEngines(deviceId) {
-      const reply = await ports.remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], { liveProviderMetadata: true, preSend: assertRemoteCurrent(deviceId) });
+      const reply = await ports.remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }], { liveProviderMetadata: true, preSend: assertRemoteCurrent(deviceId) });
       if (!reply.ok) throw new Error('Plugin engine catalog unavailable');
       return parseOfferedPluginEngines(reply.result);
     },

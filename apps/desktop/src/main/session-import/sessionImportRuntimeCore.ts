@@ -21,6 +21,11 @@ interface RuntimePorts<Codex, Media> {
   sessionCreated(sessionId: string, options?: { includeArchived?: boolean; silentPendingArchive?: boolean }): void;
   appPath(name: AppPath): string | null;
   dialogues(): string[];
+  readsHostHistory?(): boolean;
+}
+
+export function readsHostImportHistory(env: Readonly<Record<string, string | undefined>>, packaged: boolean): boolean {
+  return packaged || env.XDT_ISOLATED !== '1' || env.XDT_ISOLATED_HOST_HISTORY === '1';
 }
 
 export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts<Codex, Media>) {
@@ -81,7 +86,10 @@ export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts
     async modelProvider(providerId: string | null, model: string) { return ports.modelProvider(providerId, model); },
     async media() { return ports.media(); },
     scanPaths() {
-      return { userData: ports.appPath('userData'), appData: ports.appPath('appData'), dialogues: ports.dialogues() };
+      return {
+        userData: ports.appPath('userData'), appData: ports.appPath('appData'), dialogues: ports.dialogues(),
+        readsHostHistory: ports.readsHostHistory?.() ?? true,
+      };
     },
   };
 }

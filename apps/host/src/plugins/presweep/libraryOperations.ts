@@ -7,7 +7,7 @@ import type { assemblePluginInteractions } from '../../assembly/plugin-interacti
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { withGhostInstallLock } from '../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
-import { assertLibraryFileVersion, assertLibraryMetaOwner, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
+import { assertLibraryFileVersion, assertLibraryMetaOwner, validateLibraryCandidateLocation, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import type { GhostLibrarySlot } from '../../../../desktop/src/main/cindy-brain/librarySlot.js';
 import { relocateOrAdoptLibraryMeta } from '../../../../desktop/src/main/cindy-brain/libraryLegacyReattach.js';
 import { migrateGhostLibrary } from '../../../../desktop/src/main/cindy-brain/libraryMigrate.js';
@@ -18,6 +18,11 @@ import { createPluginInstanceRegistryStore, pluginInstanceRegistryPath } from '.
 import type { createHostPluginRuntime } from '../runtime.js';
 import { installedGhostStoragePart, isGhostInstanceId, isPluginInstanceKey } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { isValidGhostId, type GhostLibraryOverview } from '../../../../desktop/src/shared/ghost.js';
+import { readPhysicalDirectoryId } from '../../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
+import {
+  pruneUncommittedLibraryGrantRevocation,
+  recordPendingLibraryGrantRevocation,
+} from '../../agent/wave4/plugin43/libraryGrantRevocationCore.js';
 import {
   attachLegacy, inspectLibrary, legacyOffer, LegacyLibraryMetadataError, libraryPaths, physicalId, pinDirectory, requireLibrary,
   type LegacyOffer, type OriginalLibraryTarget,
@@ -30,7 +35,12 @@ type Lease = DomainAdmissionLease & { assertDeliveryCurrent?: Guard };
 type Runtime = { library: GhostLibrarySlot; archiveServices: { bindingStore: LibraryBindingStore } };
 type View = Awaited<ReturnType<typeof inspectLibrary>>;
 
-export type LibraryRefreshWriter = (root: string | null, check: Guard, previous?: string | null) => ReturnType<LibraryGrantWriter>;
+export type LibraryRefreshWriter = (
+  root: string | null,
+  check: Guard,
+  previous?: string | null,
+  revocationId?: string,
+) => ReturnType<LibraryGrantWriter>;
 
 export interface LibraryOperationPorts {
   profileDir: string;
@@ -45,6 +55,7 @@ export interface LibraryOperationPorts {
     signal: AbortSignal;
     assertCurrent(): void;
     assertDestination?(candidate: string): void;
+    extraManagedRoots?: readonly string[];
     confirm?(selection: { root: string; legacy?: LegacyOffer }): Promise<boolean>;
     withStoppedPlugin?<T>(check: Guard, operation: () => Promise<T>): Promise<T>;
     grant: LibraryRefreshWriter;
@@ -156,6 +167,7 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
     let approved = true;
     let selected: Guard;
     let published = false;
+    let pendingRevocationId: string | undefined;
     let staging: [string | null, string | null];
     const captureSelection = async () => {
       snapshot = await inspectLibrary(paths, store);
@@ -207,7 +219,7 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
     };
     return {
       assertCurrent: current,
-      grant: (next, verify) => document.grant(root === null && next === previousGrantRoot ? null : next, verify, previousGrantRoot),
+      grant: (next, verify) => document.grant(root === null && next === previousGrantRoot ? null : next, verify, previousGrantRoot, pendingRevocationId),
       assertDeliveryCurrent: delivery,
       async lock(run) {
         await captureSelection();
@@ -243,6 +255,22 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
         const refreshPublished = async (destination: string | null) => {
           try { check(); await refresh(destination); } catch (error) { ports.warn(error); }
         };
+        const recordPendingRevocation = async (targetRoot: string, beforeRecord: LibraryBindingRecord | null) => {
+          pendingRevocationId = await recordPendingLibraryGrantRevocation({
+            paths,
+            ownerId: owner.id,
+            ghostId: id,
+            root: targetRoot,
+            expectedBefore: {
+              bindingGeneration: beforeRecord?.generation ?? null,
+              bindingRealPath: beforeRecord?.realPathAtGrant ?? null,
+              rootPhysicalId: readPhysicalDirectoryId(targetRoot),
+            },
+            check: checkSource,
+            signal: document.signal,
+          });
+          checkSource();
+        };
         const execute = async () => {
           checkSource();
           try {
@@ -259,12 +287,14 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
               checkSource();
               const source = physicalId(offer.root);
               requireLibrary(source);
+              await recordPendingRevocation(paths.defaultRoot(id), record);
               next = await attachLegacy(paths, store, owner.scope, offer, check, source, physicalId(paths.defaultRoot(id)),
                 staging);
             } else if (remove) {
               const source = root!;
               await assertLibraryMetaOwner(source, id);
               checkSource();
+              await recordPendingRevocation(source, record);
               const trash = directoryChain(paths.trashRoot);
               const deleted = await trashGhostLibrary(id, {
                 resolveLibraryRoot: async () => source, trashRoot: () => paths.trashRoot,
@@ -274,12 +304,18 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
               if (!deleted.ok) return { ok: false, message: deleted.message };
               next = null;
             } else if (parent) {
+              if (relocate || record !== null) {
+                await recordPendingRevocation(root!, record);
+              }
               const moved = await relocateLibrary(paths, profile, store, id, root!, parent, revert, checkSource,
-                unbind, record, verify => { checkResult = verify; });
-              if (!moved.ok) return moved;
+                unbind, record, verify => { checkResult = verify; }, document.extraManagedRoots);
+              if (!moved.ok) return { ok: false, ...('message' in moved && moved.message ? { message: moved.message } : {}) };
               next = path.join(parent, id);
             } else {
               requireLibrary(command === 'ghosts:library-unbind');
+              if (record !== null && previousGrantRoot) {
+                await recordPendingRevocation(previousGrantRoot, record);
+              }
               await unbind(checkSource);
               next = paths.defaultRoot(id);
             }
@@ -291,7 +327,19 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
             else await refreshPublished(next);
             return { ok: true };
           } finally {
-            for (const key of ids) slot.setRelocating(key, false);
+            try {
+              if (!published && pendingRevocationId) {
+                await pruneUncommittedLibraryGrantRevocation({
+                  paths,
+                  ownerId: owner.id,
+                  revocationId: pendingRevocationId,
+                  check: checkSource,
+                  signal: document.signal,
+                });
+              }
+            } finally {
+              for (const key of ids) slot.setRelocating(key, false);
+            }
           }
         };
         checkSource();
@@ -309,11 +357,12 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
 
 async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: string, store: LibraryBindingStore,
   id: string, fromRoot: string, parent: string, revert: boolean, guard: Guard, unbind: (guard: Guard) => Promise<void>,
-  previous: LibraryBindingRecord | null, capture: (check: Guard) => void) {
+  previous: LibraryBindingRecord | null, capture: (check: Guard) => void, extraManagedRoots: readonly string[] = []) {
   guard();
   if (revert) await fs.promises.mkdir(parent, { recursive: true });
   guard();
   const parentCheck = pinDirectory(parent);
+  const managedRoots = [...new Set([profile, ...extraManagedRoots])];
   let destCheck: Guard | undefined;
   const dest = path.join(parent, id);
   const check = () => {
@@ -341,13 +390,25 @@ async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: 
       libraryReady: migrated, assertRecord: actual => requireLibrary(equal(actual, previous)),
     }));
   };
-  if (!physicalId(fromRoot)) return applyBinding();
+  if (!physicalId(fromRoot)) {
+    if (!revert) {
+      const validation = await validateLibraryCandidateLocation({
+        candidate: parent, ghostId: id, getDiskFreeBytes: statfsFreeBytes,
+        deps: {
+          getFile: () => paths.bindingFile, getDefaultRoot: paths.defaultRoot, getManagedRoots: () => managedRoots,
+          assertCurrent: check,
+        },
+      });
+      if (!validation.ok) return { ok: false, message: validation.message };
+    }
+    return applyBinding();
+  }
   await assertLibraryMetaOwner(fromRoot, id);
   check();
   return migrateGhostLibrary({
     ghostId: id, candidate: parent, fromRoot, allowInsideManagedRoot: revert, applyBinding,
     deps: {
-      getFile: () => paths.bindingFile, getDefaultRoot: paths.defaultRoot, getManagedRoots: () => [profile],
+      getFile: () => paths.bindingFile, getDefaultRoot: paths.defaultRoot, getManagedRoots: () => managedRoots,
       assertCurrent: check, getDiskFreeBytes: statfsFreeBytes,
       destinationCreated() {
         destCheck = pinDirectory(dest);

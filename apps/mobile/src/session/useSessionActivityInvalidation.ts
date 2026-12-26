@@ -17,6 +17,7 @@ export function useSessionActivityInvalidation({
   setReadAckSyncedKey,
   setSessionMetadataSyncedKey,
   setMessageHistoryRead,
+  noteRemoteHistoryChange,
   load,
 }: {
   liveActivitySig: string;
@@ -26,6 +27,7 @@ export function useSessionActivityInvalidation({
   setReadAckSyncedKey: (key: string | null) => void;
   setSessionMetadataSyncedKey: (key: string | null) => void;
   setMessageHistoryRead: (read: MessageHistoryRead | null) => void;
+  noteRemoteHistoryChange: () => void;
   load: () => Promise<void>;
 }) {
   const prevLiveActivitySigRef = useRef<string | null>(null);
@@ -36,9 +38,10 @@ export function useSessionActivityInvalidation({
       setSessionMetadataSyncedKey(null);
       setMessageHistoryRead({ key: sessionSubscriptionIdentity, synced: false });
       readAckGateGenRef.current += 1;
+      noteRemoteHistoryChange();
       void load();
     }
     prevLiveActivitySigRef.current = liveActivitySig;
   }, [liveActivitySig, liveAttention, sessionSubscriptionIdentity, readAckGateGenRef,
-    setReadAckSyncedKey, setSessionMetadataSyncedKey, setMessageHistoryRead, load]);
+    setReadAckSyncedKey, setSessionMetadataSyncedKey, setMessageHistoryRead, noteRemoteHistoryChange, load]);
 }

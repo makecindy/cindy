@@ -18,6 +18,10 @@ describe('shared scheduler event projection', () => {
       type: 'unknown',
       rawType: 'completed',
     });
+    expect(normalizeSchedulerEvent({ type: 'session-bound', scheduleId: 's1', runId: 'r1', sessionId: '' })).toEqual({
+      type: 'unknown',
+      rawType: 'session-bound',
+    });
     expect(normalizeSchedulerEvent({ type: 'future-event', scheduleId: 's1' })).toEqual({
       type: 'unknown',
       rawType: 'future-event',
@@ -146,6 +150,13 @@ describe('shared scheduler event projection', () => {
       },
       unreadImpact: 'none',
     });
+  });
+
+  it('recognises the completion of a script-only run that has no session', () => {
+    const projected = projectScheduleEvent({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: '' });
+    expect(projected.event).toEqual({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: '' });
+    expect(projected.refresh).toMatchObject({ scheduleList: false, sessionIndex: true });
+    expect(projected.runPatch).toEqual({ scheduleId: 's1', runId: 'r1', sessionId: null, status: 'terminal' });
   });
 
   it('routes skipped (pre-run hook) events without touching unread badges', () => {

@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, open, rm, statfs, writeFile, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
+import { SHA256_UPDATE_CHUNK_BYTES } from './incremental-hash.js';
 
 export interface OversizedBody {
   filePath: string;
@@ -11,6 +12,12 @@ export interface OversizedBody {
   signal: AbortSignal;
   upstreamRejected?: boolean;
   reserveAttachment?: () => Promise<void>;
+  receivedSha256?: string;
+}
+
+export interface RecoverableBodyDiagnostics {
+  receivedBytes: number;
+  receivedSha256: string | null;
 }
 
 export interface RecoveredAttachment {
@@ -52,6 +59,8 @@ export async function collectRecoverableBody(
   limit: number,
   recover: (body: OversizedBody) => Promise<Buffer | null>,
   signal: AbortSignal,
+  maxInputBytes = Number.POSITIVE_INFINITY,
+  onReceive?: (diagnostics: RecoverableBodyDiagnostics) => void,
 ): Promise<Buffer> {
   let chunks: Buffer[] = [];
   let bytes = 0;
@@ -60,11 +69,33 @@ export async function collectRecoverableBody(
   let filePath = '';
   let reserved = 0;
   let allocationUnit = 0;
+  let hash: ReturnType<typeof createHash> | undefined;
+  let receivedSha256: string | null | undefined;
+  let receiveReported = false;
+  const reportReceive = () => {
+    if (receiveReported || !hash) return;
+    receiveReported = true;
+    if (receivedSha256 === undefined) receivedSha256 = hash.digest('hex');
+    onReceive?.({ receivedBytes: bytes, receivedSha256 });
+  };
+  const updateHash = (target: ReturnType<typeof createHash>, buffer: Buffer) => {
+    for (let offset = 0; offset < buffer.length; offset += SHA256_UPDATE_CHUNK_BYTES) {
+      target.update(buffer.subarray(offset, Math.min(offset + SHA256_UPDATE_CHUNK_BYTES, buffer.length)));
+    }
+  };
   try {
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       signal.throwIfAborted();
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       bytes += buffer.length;
+      if (bytes > limit) {
+        if (!hash) {
+          hash = createHash('sha256');
+          for (const previous of chunks) updateHash(hash, previous);
+        }
+        updateHash(hash, buffer);
+      }
+      if (bytes > maxInputBytes) throw new Error('REQUEST_TOO_LARGE');
       if (bytes > limit) {
         const required = bytes * 4 - reserved;
         allocationUnit = await reserveDisk(required);
@@ -84,11 +115,16 @@ export async function collectRecoverableBody(
     await file.close();
     file = undefined;
     signal.throwIfAborted();
-    const result = await recover({ filePath, bytes, signal, reserveAttachment: async () => {
-      const overhead = allocationUnit * 2;
-      await reserveDisk(overhead);
-      reserved += overhead;
-    } });
+    reportReceive();
+    const result = await recover({
+      filePath, bytes, signal,
+      ...(receivedSha256 ? { receivedSha256 } : {}),
+      reserveAttachment: async () => {
+        const overhead = allocationUnit * 2;
+        await reserveDisk(overhead);
+        reserved += overhead;
+      },
+    });
     signal.throwIfAborted();
     if (!result || result.length > limit) throw Object.assign(new Error('REQUEST_TOO_LARGE'), {
       receivedBytes: bytes,
@@ -96,6 +132,7 @@ export async function collectRecoverableBody(
     });
     return result;
   } catch (error) {
+    if (hash && !receiveReported) reportReceive();
     if (error instanceof Error && ['REQUEST_TOO_LARGE', 'RECOVERY_STORAGE_EXHAUSTED'].includes(error.message)) {
       Object.assign(error, { receivedBytes: bytes });
     }

@@ -127,6 +127,18 @@ describe('home session list allowance', () => {
       return [old];
     })).rejects.toThrow('offline');
   });
+  it('sends the active and archived list queries without waiting for each other', async () => {
+    const calls: string[] = [];
+    const resolvers: Record<string, (rows: { id: string; updatedAt?: string }[]) => void> = {};
+    const pending = readHomeSessionList('all', (filter) => new Promise<{ id: string; updatedAt?: string }[]>((resolve) => {
+      calls.push(filter);
+      resolvers[filter] = resolve;
+    }));
+    expect(calls).toEqual(['active', 'archived']);
+    resolvers.active([old]);
+    resolvers.archived([]);
+    expect(await pending).toEqual([old]);
+  });
 });
 
 describe('home hydrate mutation rerun tracker', () => {

@@ -58,3 +58,21 @@ export function getProjectPickerEmptyLabelKey(mode: ProjectPickerEmptyLabelMode)
     ? 'newChat.folderPicker.dialogueOrSelectProject'
     : 'newChat.folderPicker.dialogue';
 }
+
+export function useDraftProjectDisplayName(
+  cwd: string | null | undefined,
+  projectOptions: readonly FolderPickerOption[] | undefined,
+  deviceLinkDeviceId: string | null,
+  remoteHostId: string | null,
+): string | null {
+  const { aliases } = useProjectAliases();
+  if (!cwd || deviceLinkDeviceId || !remoteHostId) {
+    return getProjectPickerDisplayName(cwd, projectOptions, deviceLinkDeviceId);
+  }
+  const localPlatform = window.electronAPI.platform;
+  const projectKey = projectIdentityKey('remote', cwd, remoteHostId);
+  const alias = normalizeProjectAliases(aliases, localPlatform).get(
+    projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey,
+  );
+  return alias ?? getProjectPickerDisplayName(cwd, undefined);
+}

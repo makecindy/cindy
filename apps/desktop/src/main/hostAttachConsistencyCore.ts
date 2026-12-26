@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
+import { AdmissionError, admissionDiagnosticCode, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
 import { isSqliteLockContention } from '@cindy/maker-core/runtime-owner-lock';
+import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { readReleaseFile } from './releaseHandoverCore.js';
 import { recoveryFailure } from './profileHandoverRecovery.js';
 import {
@@ -77,6 +78,7 @@ export function readPackagedDesktopExpectedRelease(
   version: string,
   region: 'global' | 'cn',
   platform: NodeJS.Platform = process.platform,
+  diagnostic?: StartupDiagnostic,
 ): CutoverReleaseIdentity | null {
   let verifiedResources: VerifiedPhysicalPath;
   try {
@@ -84,7 +86,8 @@ export function readPackagedDesktopExpectedRelease(
       kind: 'directory',
       platform,
     });
-  } catch {
+  } catch (error) {
+    diagnostic?.('packaged-release', admissionDiagnosticCode(error));
     throw recoveryFailure('VERIFY');
   }
   const canonicalResources = verifiedResources.canonical;
@@ -186,12 +189,13 @@ export function readPackagedDesktopExpectedRelease(
     }
     return parsed;
   } catch (error) {
+    diagnostic?.('packaged-release', admissionDiagnosticCode(error));
     if (error instanceof AdmissionError) throw error;
     throw recoveryFailure('VERIFY');
   }
 }
 
-function physicalDirectoryScope(directory: string): string {
+export function physicalDirectoryScope(directory: string): string {
   const real = fs.realpathSync.native(directory);
   const stat = fs.lstatSync(real, { bigint: true });
   if (!stat.isDirectory() || !stat.ino) throw recoveryFailure('DIRECTORY');
@@ -240,7 +244,7 @@ export function isProfileLockFreeSync(profile: string): boolean {
   }
 }
 
-function readEndpointFileSafe(profile: string):
+export function readEndpointFileSafe(profile: string):
   | { readonly state: 'absent' }
   | { readonly state: 'invalid' }
   | { readonly state: 'present'; readonly endpoint: EndpointIdentity } {

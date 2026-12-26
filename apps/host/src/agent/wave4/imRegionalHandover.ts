@@ -3,7 +3,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
-import { createRegionalOwnership, type RegionalEvidence } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
+import { createRegionalOwnership, type RegionalEvidence, type RegionalReceipt } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import type { admitHostProfile } from '../handover-admission.js';
 
 type Admission = Awaited<ReturnType<typeof admitHostProfile>>['admission'];
@@ -39,6 +39,20 @@ export function createImRegionalHandover(ports: RegionalHostPorts) {
   }, ports.evidence);
   return {
     releaseRetired: ownership.releaseRetired,
+    retireCleanly(previous?: Readonly<RegionalReceipt>) {
+      if (ports.admission() !== lease || ports.realm() !== realm || ports.instance() !== instance
+        || realpathSync.native(getUserDataDir()) !== profile) {
+        ownership.releaseRetired();
+        return null;
+      }
+      try {
+        lease.assertCurrent();
+      } catch {
+        ownership.releaseRetired();
+        return null;
+      }
+      return ownership.retireCleanly(previous);
+    },
     forRequest(ctx: HostIpcHandlerContext) {
       if (ctx.caller !== 'local' || ctx.nativeHostInstance !== instance || !ctx.assertCallerAuthorized ||
         !ctx.registerReplyCheck || ctx.owner.dataOwnerId !== owner.dataOwnerId || ctx.owner.ownerGeneration !== owner.ownerGeneration) retired();

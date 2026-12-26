@@ -10,13 +10,18 @@ import {
   RNHostView,
   VStack,
 } from "@expo/ui/swift-ui";
-import { Folder, Monitor, Smartphone, Timer, type LucideIcon } from "lucide-react-native";
+import { taskShortcutIcon } from "./taskShortcutIcon";
+import { shortcutTestId } from "./taskShortcuts";
+import { Timer, type LucideIcon } from "lucide-react-native";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Text } from "@/components/AppText";
 import { QuietSyncIndicator } from "@/components/QuietSyncIndicator";
 import { TaskTagDots } from './TaskTags';
 import { useDoubleTap } from './useDoubleTap';
 import {
+  accessibilityAddTraits,
+  onTapGesture,
+  onLongPressGesture,
   accessibilityHint,
   accessibilityElement,
   accessibilityLabel,
@@ -180,15 +185,10 @@ export function SessionHeaderNativeBack({
 
 export function SessionHeaderNativeActions({
   available,
-  desktopLabel,
-  filesLabel,
+  shortcuts,
   moreLabel,
-  files,
   onDetails,
-  onDesktop,
-  onAction,
   detailsOnly = false,
-  screen,
 }: SessionHeaderNativeActionsProps) {
   const { colors, mode } = useTheme();
   const groupStyle = useNativeGlassGroupStyle();
@@ -202,54 +202,31 @@ export function SessionHeaderNativeActions({
       colorScheme={mode}
       seedColor={colors.textPrimary}
       ignoreSafeArea="all"
-      style={{ width: navigationChrome.target * (detailsOnly ? 1 : 3), height: navigationChrome.target }}
+      style={{ width: navigationChrome.target * (detailsOnly ? 1 : shortcuts.length + 1), height: navigationChrome.target }}
     >
       <HStack
         spacing={0}
         modifiers={groupStyle}
       >
-        {detailsOnly ? null : <>
-        <Button
-          onPress={onDesktop}
-          testID="session.remoteDesktop"
-          modifiers={[
-            ...iconModifiers,
-            disabled(!available),
-            accessibilityElement("ignore"),
-            accessibilityLabel(desktopLabel),
-          ]}
-        >
-          <SessionHeaderIcon icon={Monitor} color={colors.textPrimary} />
-        </Button>
-        {screen ? (
-          <Button
-            onPress={screen.onPress}
-            testID="session.liveScreen"
+        {detailsOnly ? null : shortcuts.map(action => (
+          <VStack
+            key={action.id}
+            spacing={0}
+            testID={shortcutTestId(action)}
             modifiers={[
-              ...iconModifiers,
-              disabled(!available),
+              frame({ width: navigationChrome.target, height: navigationChrome.target }),
+              contentShape(shapes.rectangle()),
+              disabled(!available || !!action.disabled),
+              accessibilityAddTraits(["isButton"]),
+              ...(!available || action.disabled ? [] : [onTapGesture(action.onPress), onLongPressGesture(onDetails)]),
               accessibilityElement("ignore"),
-              accessibilityLabel(screen.label),
+              accessibilityLabel(action.label),
+              accessibilityHint(action.disabledReason ?? ""),
             ]}
           >
-            <SessionHeaderIcon icon={Smartphone} color={colors.textPrimary} />
-          </Button>
-        ) : (
-          <Button
-            onPress={() => onAction("files")}
-            testID="session.filesButton"
-            modifiers={[
-              ...iconModifiers,
-              disabled(!available || !files || files.disabled),
-              accessibilityElement("ignore"),
-              accessibilityLabel(filesLabel),
-              accessibilityHint(files?.disabledReason ?? ""),
-            ]}
-          >
-            <SessionHeaderIcon icon={Folder} color={colors.textPrimary} />
-          </Button>
-        )}
-        </>}
+            <SessionHeaderIcon icon={taskShortcutIcon(action.icon)} color={colors.textPrimary} />
+          </VStack>
+        ))}
         <Button
           label={moreLabel}
           systemImage="ellipsis"

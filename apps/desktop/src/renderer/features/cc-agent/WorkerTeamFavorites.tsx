@@ -50,8 +50,8 @@ function favoriteProjectOf(snapshot: OrcaTeamFavoriteMember, directory = snapsho
     ? { directory, projectPath: snapshot.projectPath } : undefined;
 }
 
-function snapshotForProjectCheck({ values, favoriteProject }: WorkerMemberDraft) {
-  const snapshot = snapshotWorkerTeamMember(values);
+function snapshotForProjectCheck({ values, favoriteProject }: WorkerMemberDraft, companion?: { name: string }) {
+  const snapshot = snapshotWorkerTeamMember(values, companion);
   return favoriteProject && !snapshot.executionDeviceId && snapshot.workingDir === favoriteProject.directory
     ? { ...snapshot, projectPath: favoriteProject.projectPath } : snapshot;
 }
@@ -64,7 +64,7 @@ function withoutFavoriteDraft(drafts: ReadonlyMap<string, ParkedFavoriteDraft> |
 }
 
 export function useWorkerTeamFavorites({
-  open, memoryScope, context, members, updateMembers, setupName, deviceAvailable, memberAvailable, validateMember, appending = false,
+  open, memoryScope, context, members, updateMembers, setupName, companionByKey, deviceAvailable, memberAvailable, validateMember, appending = false,
 }: {
   open: boolean;
   memoryScope: WorkerTeamDraftScope | null;
@@ -72,6 +72,7 @@ export function useWorkerTeamFavorites({
   members: Members;
   updateMembers: (update: (members: Members) => Members) => void;
   setupName: (members: Members) => string;
+  companionByKey: ReadonlyMap<string, { name: string }>;
   deviceAvailable: (id: string) => boolean;
   memberAvailable: (member: WorkerMemberDraft) => boolean;
   validateMember: (member: WorkerMemberDraft) => boolean;
@@ -79,7 +80,7 @@ export function useWorkerTeamFavorites({
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const draftScope = context && owner.dataOwnerId !== null ? JSON.stringify([
-    context.leadSessionId, context.leadHostDeviceId, owner.generation, owner.dataOwnerId, memoryScope?.key,
+    context.leadSessionId, context.leadHostDeviceId, context.sshRemote === true, owner.generation, owner.dataOwnerId, memoryScope?.key,
   ]) : null;
   const enabled = isOrcaTeamModeEnabled();
   const scope = enabled && open && canUseWorkerTeamFavorites(context) ? draftScope : null;
@@ -134,8 +135,10 @@ export function useWorkerTeamFavorites({
   const baselineSignature = selection?.signature ?? baseline?.signature;
   const hasEdits = (draft: Members) => draft.length > 0 && draftSignature(draft) !== baselineSignature;
   const modified = !!matched && hasEdits(members) && signature !== activeFavorite?.justSavedSignature;
+  const matchSignature = !matched && entries.length > 0 && members.some(({ values }) => values.selectedBotKey)
+    ? draftSignature(members, { companionByKey }) : signature;
   const saved = modified ? undefined : matched ?? entries.find((entry) => entry.id !== activeId
-    && draftSignature(entry.members.map((member, index) => ({ id: String(index), values: restoreWorkerTeamFavoriteMember(member) }))) === signature);
+    && draftSignature(entry.members.map((member, index) => ({ id: String(index), values: restoreWorkerTeamFavoriteMember(member) }))) === matchSignature);
   const changed = !!scope && !matched && !activeId && baseline?.scope === scope && hasEdits(members);
 
   useEffect(() => {
@@ -202,6 +205,15 @@ export function useWorkerTeamFavorites({
       ...parkWorkerTeamDraft({ ...memory, unsavedDraft: undefined }, settledMembers, baselineSignature),
       selection: undefined,
     }));
+  };
+
+  const parkUnsaved = (settledMembers: Members) => {
+    if (!canRestoreDraft) return;
+    updateMemory((memory) => {
+      if (!settledMembers.length
+        || draftSignature(settledMembers) === (memory.selection?.signature ?? baselineSignature)) return memory;
+      return { ...memory, unsavedDraft: settledMembers };
+    });
   };
 
   const canRetryOnSave = ({ source }: WorkerFavoriteProjectIssue) => activeId === null || source === 'save';
@@ -293,7 +305,8 @@ export function useWorkerTeamFavorites({
       }
       const check = createFavoriteProjectCheck(context);
       const checked = await Promise.all(target.map((member) => {
-        const snapshot = snapshotForProjectCheck(member);
+        const { selectedBotKey } = member.values;
+        const snapshot = snapshotForProjectCheck(member, selectedBotKey ? companionByKey.get(selectedBotKey) : undefined);
         return check(snapshot, !snapshot.executionDeviceId || deviceAvailable(snapshot.executionDeviceId), true);
       }));
       if (!transaction.current()) return;
@@ -350,7 +363,7 @@ export function useWorkerTeamFavorites({
         unsavedDraft: !matched && hasEdits(target) ? undefined : memory.unsavedDraft,
         favoriteDrafts: withoutFavoriteDraft(memory.favoriteDrafts, result.value.id),
         selection: latest.current.members.length ? {
-          favoriteId: result.value.id, revision: result.value.revision, signature: draftSignature(savedDraft, false),
+          favoriteId: result.value.id, revision: result.value.revision, signature: draftSignature(savedDraft, { withTasks: false }),
           justSavedSignature: draftSignature(savedDraft),
         } : undefined,
       }));
@@ -402,7 +415,7 @@ export function useWorkerTeamFavorites({
     enabled,
     available: !!scope,
     canRestoreDraft,
-    checkingAvailability: open && context?.leadIsOnCurrentComputer === true
+    checkingAvailability: open && context?.leadIsOnCurrentComputer === true && context.sshRemote !== true
       && context.capabilities?.supportsOrcaWorkerProject === undefined,
     entries,
     listReady: !!scope && list?.scope === scope,
@@ -427,6 +440,7 @@ export function useWorkerTeamFavorites({
     rename: (id: string, revision: number, name: string) => change(id, revision, name),
     remove: (id: string, revision: number) => change(id, revision),
     markTemplate,
+    parkUnsaved,
     clearSelection,
     restoreUnsaved,
   };

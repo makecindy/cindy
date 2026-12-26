@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { tokenizer, tokTypes } from 'acorn';
 import { gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,10 +7,28 @@ import { managedHostBuild } from './forge-managed-host';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { desktopClientBuildEnv } from '../../scripts/shared/client-endpoint-build-env.mjs';
 import { cindyRuntimeSourcePlugin } from './cindy-runtime-source';
+import { mainAsciiPlugin } from './main-ascii';
 import { zodLocaleSideEffectsPlugin } from './zod-locale-side-effects';
 import { SUPPORTED_LOCALES } from './src/shared/locale';
 
 const configDir = path.dirname(fileURLToPath(import.meta.url));
+
+function verifyRendererDefinesPlugin(): Plugin {
+  const rendererDefine = /^[A-Z][A-Z0-9_]*_VITE_(?:DEV_SERVER_URL|NAME)$/;
+  return {
+    name: 'cindy-verify-renderer-defines',
+    generateBundle(_options, bundle) {
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk' || !chunk.code.includes('_VITE_')) continue;
+        for (const token of tokenizer(chunk.code, { ecmaVersion: 'latest' })) {
+          if (token.type === tokTypes.name && rendererDefine.test(token.value)) {
+            this.error(`Unresolved Forge renderer define ${token.value} in ${chunk.fileName}`);
+          }
+        }
+      }
+    },
+  };
+}
 
 function emitMainI18nLocalesPlugin(desktopRoot: string): Plugin {
   const localesRoot = path.join(desktopRoot, 'src', 'renderer', 'i18n', 'locales');
@@ -126,7 +145,8 @@ const loginFixturesStub = path.resolve(
 
 const DEV_WATCH_BUILD_DELAY_MS = 250;
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
+  const production = command === 'build' && mode === 'production';
   const env = loadEnv(mode, process.cwd(), 'VITE_');
   const configuredClientEnv = desktopClientBuildEnv({ allowEnvOverride: false });
   const readViteEnv = (key: keyof typeof configuredClientEnv): string =>
@@ -138,7 +158,10 @@ export default defineConfig(({ mode }) => {
       ? (process.env[key] ?? '')
       : (allEnv[key] ?? '');
   return {
+    esbuild: production ? { charset: 'ascii', supported: { 'template-literal': false } } : undefined,
     plugins: [
+      production && mainAsciiPlugin(),
+      production && verifyRendererDefinesPlugin(),
       cindyRuntimeSourcePlugin(path.resolve(configDir, '../..'), mode === 'development'),
       zodLocaleSideEffectsPlugin(),
       preserveMainChunkCachePlugin(),
@@ -215,10 +238,11 @@ export default defineConfig(({ mode }) => {
       },
       rollupOptions: {
         output: {
+          onlyExplicitManualChunks: true,
           manualChunks(id: string) {
             const norm = id.replace(/\\/g, '/');
             if (norm.endsWith('/src/main/windowsTempStartup.ts')) return 'windows-temp-startup';
-            if (norm.includes('/packages/browser-control-runtime/')) {
+            if (norm.includes('/node_modules/playwright-core/') || norm.endsWith('/browser/local-dispatch.runtime.ts')) {
               return 'browser-control-runtime';
             }
             if (norm.includes('/packages/opencli-vendor/')) {

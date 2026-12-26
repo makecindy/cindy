@@ -17,6 +17,8 @@ async function freshTransport(): Promise<void> {
     electronAPI: {
       deviceLink: {
         invoke: invokeMock,
+        subscribe: vi.fn(async () => ({ ok: true })),
+        unsubscribe: vi.fn(async () => ({ ok: true })),
         onPresenceChanged: (cb: (snapshot: { deviceId: string; online: boolean }) => void) => {
           presenceCallbacks.push(cb);
           return () => {
@@ -117,6 +119,26 @@ describe('deviceSupportsRevealIgnoredDirs', () => {
     invokeMock.mockResolvedValue({ ok: true, showIgnoredDirs: true });
     await expect(transport.deviceSupportsRevealIgnoredDirs(deviceId, '/repo')).resolves.toBe(true);
     expect(invokeMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('startWatchFor fails fast for revoked ordinary peers and allows scoped peers', async () => {
+    await freshTransport();
+    const { sharedTaskHostPeer } = await import('@cindy/device-link');
+    const { revokedDevicesStore } = await import('../features/device-link/revokedDevicesStore');
+    const deviceId = freshDevice();
+    const scopedId = sharedTaskHostPeer('share-1', deviceId);
+    revokedDevicesStore.markRevoked(deviceId);
+    revokedDevicesStore.markRevoked(scopedId);
+    try {
+      await expect(transport.startWatchFor(deviceId, { workdir: '/repo' }))
+        .rejects.toThrow('DEVICE_LINK_ACCESS_REVOKED');
+      expect(window.electronAPI.deviceLink.subscribe).not.toHaveBeenCalled();
+      await expect(transport.startWatchFor(scopedId, { workdir: '/repo' })).resolves.toBeUndefined();
+      expect(window.electronAPI.deviceLink.subscribe).toHaveBeenCalledExactlyOnceWith(scopedId, ['fs-watch:/repo']);
+    } finally {
+      revokedDevicesStore.clearRevoked(deviceId);
+      revokedDevicesStore.clearRevoked(scopedId);
+    }
   });
 
   it('relay 恢复 online 同样作废缓存', async () => {

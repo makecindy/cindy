@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "telegramBot:check-session-auth",
+  "row": "| `telegramBot:check-session-auth` | invoke | contract | — | 0 | `im/telegram/sessionAuth.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

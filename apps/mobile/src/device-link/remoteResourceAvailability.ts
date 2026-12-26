@@ -47,3 +47,4 @@ export function remoteResourceConnectionState(relayStatus: string, presence: boo
 }
 
 export const REMOTE_DISPLAY_REUSE_MS = 30_000;
+export const REMOTE_MANIFEST_REUSE_MS = 5 * 60_000;

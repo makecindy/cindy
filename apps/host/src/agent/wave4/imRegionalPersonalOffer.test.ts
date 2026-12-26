@@ -24,6 +24,7 @@ import { createHostConfirmations } from '../../host-confirmations.js';
 import { createEventHub } from '../../events.mjs';
 import { IM_DEFAULT_SETTINGS } from '../../../../desktop/src/shared/imDefaultSettings.js';
 import { getImOrchestrator } from '../../../../desktop/src/main/im/shared/orchestrator.js';
+import { imChatSource } from '../../../../desktop/src/main/im/shared/chatSources.js';
 import { createHostIpcRoute } from '../../ipc-route.mjs';
 import { createHostServer } from '../../server.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
@@ -250,12 +251,20 @@ async function fixture(context: TestContext, bound = false) {
 
 const rows = [{ id: 'expired', sessionId: 's', rowid: 7, text: 'timeout', createdAt: 1000 }];
 const platforms = ['dingtalk', 'wecom', 'wechat'];
+const chatPlatforms = ['dingtalk', 'wecom'] as const;
 
 test('personal transports use the SDK factories, original settings and signed policy', { timeout: 15000 }, async t => {
   const f = await fixture(t);
   assert.equal(f.offer.pair.stream, createDefaultDingTalkStreamClient);
   assert.equal(f.offer.pair.socket, createDefaultWecomWSClient);
   for (const platform of platforms) assert.ok(getImOrchestrator(platform));
+  const sources = chatPlatforms.map(platform => imChatSource(platform)!);
+  for (const source of sources) {
+    assert.ok(source);
+    assert.equal(source.botId(), null);
+    assert.equal(source.connected(), false);
+    assert.deepEqual(await source.known!('fixture-bot'), []);
+  }
   assert.equal(f.wx.isCompatibilityDisabled(), false);
   const duplicate = createImRegionalPersonalOffer(f.inputs);
   assert.throws(() => duplicate.wechat.bindWechat(f.inputs.assertCurrent, f.inputs.assertCurrent, new AbortController().signal));
@@ -280,9 +289,14 @@ test('personal transports use the SDK factories, original settings and signed po
   await Promise.all([f.center.pause(), f.center.pause()]);
   assert.equal(f.registered.size, 0);
   for (const platform of platforms) assert.equal(getImOrchestrator(platform), undefined);
+  for (const platform of chatPlatforms) assert.equal(imChatSource(platform), null);
   f.center.resume();
   await f.a.request('take', 'resume', 3);
   await f.a.request('active', 'resume', 3);
+  for (const [index, platform] of chatPlatforms.entries()) {
+    const resumed = imChatSource(platform);
+    assert.ok(resumed && resumed !== sources[index]);
+  }
   assert.equal((await f.a.invoke()).phase, 'disabled_by_policy');
   assert.equal(f.state.requests, 2);
   const count = f.events.length;
@@ -290,11 +304,13 @@ test('personal transports use the SDK factories, original settings and signed po
   assert.equal(f.events.length, count);
   await f.center.close();
   await f.center.close();
+  for (const platform of chatPlatforms) assert.equal(imChatSource(platform), null);
 });
 
 for (const boundary of ['pause', 'owner', 'generation', 'hold', 'lease'] as const) {
   test('late policy and instance callbacks cannot write after ' + boundary, async t => {
     const f = await fixture(t);
+    const sources = chatPlatforms.map(platform => imChatSource(platform)!);
     if (boundary === 'pause') await f.center.pause();
     if (boundary === 'owner') commitVolatileAppSession('cloud', 'next', true);
     if (boundary === 'generation') f.state.generation++;
@@ -307,6 +323,10 @@ for (const boundary of ['pause', 'owner', 'generation', 'hold', 'lease'] as cons
     assert.throws(() => f.pair.media?.resolveMediaUrl('asset'));
     await assert.rejects(f.wx.host.httpPostForm('https://fixture.test', new URLSearchParams()));
     await assert.rejects(f.wx.settings.botActive('bot'));
+    for (const source of sources) {
+      assert.throws(() => source.botId());
+      await assert.rejects(source.known!('bot'));
+    }
     f.wx.publishExpiry(rows);
     f.pair.personalChannelChanged('wecom');
     await new Promise(resolve => setImmediate(resolve));

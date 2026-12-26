@@ -699,6 +699,45 @@ describe('PluginPublisherOrchestrator', () => {
     expect(statusCalls).toBe(2);
   });
 
+  it('sends a bound transfer progress only to its own sink from the first stage to terminal, leaving unbound transfers on the shared channel', async () => {
+    const filePath = await packagePath();
+    const shared: PluginPublisherProgress[] = [];
+    const bound: PluginPublisherProgress[] = [];
+    const orch = createPluginPublisherOrchestrator({
+      api: {
+        prepare: vi.fn(async () => prepared),
+        commit: vi.fn(async () => ({ uploadId: 'upload-1', status: 'validating' })),
+        status: vi.fn(async () => ({
+          uploadId: 'upload-1', status: 'succeeded', pluginId: `c${'a'.repeat(24)}`, releaseId: 'rel-1',
+          ghostId: 'demo', version: '1.0.0', reviewStatus: 'pending', failure: null,
+        })),
+      } as unknown as PluginPublisherApi,
+      inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
+      confirm: async () => true,
+      identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
+      putFile: async () => ({ bytesSent: 24 }),
+      sleep: async () => undefined,
+      onProgress: (progress) => shared.push({ ...progress }),
+    });
+
+    const started = orch.start(filePath, {
+      sourceBinding: {
+        manifestId: 'demo',
+        packageSha256: await fileSha256(filePath),
+        onProgress: (progress) => bound.push({ ...progress }),
+      },
+    });
+    expect(bound[0]).toMatchObject({ transferId: started.transferId, stage: 'confirming' });
+    await waitFor(bound, (progress) => progress.stage === 'succeeded');
+    expect(bound.every((progress) => progress.transferId === started.transferId)).toBe(true);
+    expect(shared).toEqual([]);
+
+    const plain = orch.start(filePath);
+    await waitFor(shared, (progress) => progress.stage === 'succeeded');
+    expect(shared.every((progress) => progress.transferId === plain.transferId)).toBe(true);
+    expect(bound.some((progress) => progress.transferId === plain.transferId)).toBe(false);
+  });
+
   it('rejects an inspected manifest id that differs from the consumed pack ticket', async () => {
     const filePath = await packagePath();
     const prepare = vi.fn();

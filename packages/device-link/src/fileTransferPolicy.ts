@@ -24,6 +24,36 @@ export function filePeerStreamReadsInFlight(
     : FILE_PEER_STREAM_READS_RELAY;
 }
 
+const DIRECT_STREAM_START_RTT_MS = 180;
+const DIRECT_STREAM_GROW_MS = 2_500;
+const DIRECT_STREAM_SHRINK_MS = 3_000;
+const STREAM_STEPS = [
+  { bytes: 64 * 1024, limit: 1 },
+  { bytes: 128 * 1024, limit: 2 },
+  { bytes: FILE_PEER_WRITE_BATCH_BYTES, limit: FILE_PEER_STREAM_READS_DIRECT },
+] as const;
+
+export function createFileStreamReadWindow(path: FileTransferPath | null, rttMs: number | null) {
+  const direct = path === "direct";
+  let step = direct && rttMs !== null && Number.isFinite(rttMs) && rttMs >= DIRECT_STREAM_START_RTT_MS
+    ? 0 : STREAM_STEPS.length - 1;
+  return {
+    path,
+    get bytes() { return STREAM_STEPS[step]!.bytes; },
+    get limit() { return direct ? STREAM_STEPS[step]!.limit : filePeerStreamReadsInFlight(path); },
+    observe(bytes: number, elapsedMs: number) {
+      if (!direct || bytes !== STREAM_STEPS[step]!.bytes || !Number.isFinite(elapsedMs) || elapsedMs < 0) return;
+      if (elapsedMs >= DIRECT_STREAM_SHRINK_MS) step = 0;
+      else if (elapsedMs <= DIRECT_STREAM_GROW_MS) step = Math.min(STREAM_STEPS.length - 1, step + 1);
+    },
+  };
+}
+
+export function isInterruptedFileRead(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "DEVICE_OFFLINE" || code === "SESSION_REPLACED" || code === "PEER_RESET";
+}
+
 export function fileTransferPath(stats: unknown): FileTransferPath {
   try {
     const value = typeof stats === "string" ? JSON.parse(stats) : stats;

@@ -207,6 +207,62 @@ const grouped = () => ({
   ],
 });
 
+function relayRecovery(request: DesktopViewerRequest, servers = nodes) {
+  const { state } = viewer("lease", request, true);
+  const send = vi.fn();
+  const media = new RemoteDesktopViewerMedia({
+    request,
+    send,
+    current: () => ({
+      ...state,
+      caps: { ...state.caps, iceTransportPolicy: true },
+      route: "relay",
+    }),
+    preferUdpRelay: () => true,
+    loadIce: () => resolveDesktopVideoIceConfig(async () => ({ ...grouped(), iceServers: servers })),
+  });
+  const connect = async (attemptId: string) => {
+    await media.handle({ type: "iceConfig", epoch: "lease", attemptId });
+    await media.handle({ type: "offer", epoch: "lease", attemptId, sdp: "offer" });
+  };
+  return { media, send, connect };
+}
+
+it("selects the UDP backup before offering a TLS-only primary during direct recovery", async () => {
+  const transport = vi.fn(async () => ({ sdp: "answer" }));
+  const servers = nodes.map((node, index) => index < 2 ? { ...node, urls: node.urls.slice(1) } : node);
+  const h = relayRecovery(transport as unknown as DesktopViewerRequest, servers);
+  await h.connect("udp");
+  expect(h.send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "iceConfig",
+    iceTransportPolicy: "relay",
+    iceServers: nodes.slice(2).map((node) => ({ ...node, urls: node.urls.slice(0, 1) })),
+  }));
+  expect(transport).toHaveBeenCalledWith(
+    expect.objectContaining({ iceRegion: "west", iceRoute: "relay" }), expect.any(Function),
+  );
+});
+
+it.each([
+  [new Error("DESKTOP_RELAY_UNAVAILABLE"), "west"],
+  [{ code: "DESKTOP_RELAY_UNAVAILABLE" }, "west"],
+  [new Error("DESKTOP_VIDEO_TIMEOUT"), "east"],
+  [new Error("DESKTOP_CAPTURE_PENDING"), "east"],
+] as const)("only advances after a specific pre-answer relay rejection (%s)", async (error, region) => {
+  const transport = vi.fn(async () => ({ sdp: "answer" })).mockRejectedValueOnce(error);
+  const h = relayRecovery(transport as unknown as DesktopViewerRequest);
+  await h.connect("primary");
+  expect(transport).toHaveBeenCalledWith(
+    expect.objectContaining({ iceRegion: "east" }), expect.any(Function),
+  );
+  expect(h.media.fallback({ attemptId: "primary", reason: "host" })).toBe(true);
+  await h.connect("next");
+  expect(transport).toHaveBeenCalledTimes(2);
+  expect(transport).toHaveBeenLastCalledWith(
+    expect.objectContaining({ iceRegion: region, iceRoute: "relay" }), expect.any(Function),
+  );
+});
+
 it("gives each peer one region, only advances on the active failed connection, and keeps control", async () => {
   let retire!: (reply: unknown) => void;
   const transport = vi.fn(async (request: Record<string, unknown>) =>

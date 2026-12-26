@@ -76,9 +76,12 @@ export function hostRuntimeLayout() {
     webDir: release ? resource('web') : path.join(desktop, '.vite', 'renderer', 'main_window'),
     shimPath: release ? resource('web', 'shim.js') : path.join(root, 'apps', 'web', 'shim.js'),
     sessionImportProbe: release ? path.join(root, 'bin', 'session-import-probe.cjs') : path.join(desktop, 'src/main/session-import/importDirectoryProcess.ts'),
+    svgPreview: release ? path.join(root, 'bin', 'svg-preview.cjs') : path.join(desktop, 'src/main/cindy-media/svgPreviewProcess.ts'),
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
     wechatSilkWorker: release ? path.join(root, 'bin', 'silk-worker.mjs') : path.join(desktop, 'src', 'main', 'im', 'wechat', 'silkWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    dbSlimmingWorker: release ? path.join(root, 'bin', 'db-slimming-worker.mjs')
+      : path.join(root, 'apps', 'host', 'src', 'agent', 'wave4', 'databaseSlimmingWorkerEntry.ts'),
     directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
       : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,

@@ -846,7 +846,13 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
     await canUseTool('mcp__cindy_contacts__call_tool', input, { toolUseID: 't-contacts' });
 
     expect(contexts).toEqual([
-      { serverName: 'cindy_contacts', toolName: 'call_tool', toolParams: input },
+      {
+        serverName: 'cindy_contacts',
+        toolName: 'call_tool',
+        toolParams: input,
+        sessionId: 'session-mcp-policy',
+        toolUseId: 't-contacts',
+      },
     ]);
     await handle.close();
   });
@@ -948,7 +954,13 @@ describe('MCP server attribution cannot be spoofed by tool-name prefixes', () =>
     });
 
     expect(contexts).toEqual([
-      { serverName: 'cindy_browser__evil', toolName: 'call_tool', toolParams: {} },
+      {
+        serverName: 'cindy_browser__evil',
+        toolName: 'call_tool',
+        toolParams: {},
+        sessionId: 'session-mcp-policy',
+        toolUseId: 't-spoof',
+      },
     ]);
     expect(result.behavior).toBe('allow');
     await handle.close();
@@ -1097,6 +1109,84 @@ describe('a custom server cannot take over a builtin name', () => {
     expect(options.systemPrompt?.append).toContain('GHOST ROSTER PROMPT');
     expect(deps.getGhostRosterPrompt).toHaveBeenCalledWith({ workingDir });
     await handle.close();
+  });
+
+  it('将实际注入 systemPrompt 的 systemGhostRosterPrompt 原样透传给 MCP provider，并在无清单或异常时留空', async () => {
+    const configDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const workingDir = await makeTempDir();
+
+    const runCase = async (options: {
+      getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
+      botRuntimeProfile?: Parameters<ClaudeCodeAgent['startSession']>[0]['botRuntimeProfile'];
+    }) => {
+      const seenPrompts: Array<string | undefined> = [];
+      sdkMock.query.mockReturnValue(createFakeQuery());
+      const deps = createDeps();
+      deps.getGhostRosterPrompt = options.getGhostRosterPrompt;
+      deps.mcpProviders = [
+        {
+          name: 'cindy',
+          isEnabled: () => true,
+          toClaudeSdkConfig: (ctx) => {
+            seenPrompts.push(ctx.systemGhostRosterPrompt);
+            return { type: 'sdk', name: 'cindy', instance: {} };
+          },
+        },
+      ];
+      const handle = await new ClaudeCodeAgent(deps).startSession({
+        sessionId: 'session-roster-proof',
+        model: 'claude-opus-4-6',
+        workingDir,
+        permissionMode: 'default',
+        ...(options.botRuntimeProfile ? { botRuntimeProfile: options.botRuntimeProfile } : {}),
+      });
+      const queryOpts = sdkMock.query.mock.calls.at(-1)?.[0]?.options as {
+        systemPrompt?: { append?: string };
+      };
+      await handle.close();
+      return { seenPrompts, append: queryOpts.systemPrompt?.append ?? '' };
+    };
+
+    const rosterText = '<ghost-roster>\n{"id":"art"}\n</ghost-roster>';
+    const withRoster = await runCase({
+      getGhostRosterPrompt: () => rosterText,
+    });
+    expect(withRoster.append).toContain('<ghost-roster>');
+    expect(withRoster.seenPrompts).toEqual([rosterText]);
+
+    const policyOnly = await runCase({
+      getGhostRosterPrompt: () => '   ',
+    });
+    expect(policyOnly.append).not.toContain('<ghost-roster>');
+    expect(policyOnly.seenPrompts).toEqual([undefined]);
+
+    const emptyRoster = await runCase({ getGhostRosterPrompt: () => '' });
+    expect(emptyRoster.seenPrompts).toEqual([undefined]);
+
+    const missingReader = await runCase({});
+    expect(missingReader.seenPrompts).toEqual([undefined]);
+
+    const throwingReader = await runCase({
+      getGhostRosterPrompt: () => {
+        throw new Error('roster scan failed');
+      },
+    });
+    expect(throwingReader.append).not.toContain('<ghost-roster>');
+    expect(throwingReader.seenPrompts).toEqual([undefined]);
+
+    const isolatedBot = await runCase({
+      getGhostRosterPrompt: () => rosterText,
+      botRuntimeProfile: {
+        botId: 'bot-isolated',
+        profileVersion: 1,
+        mcpPolicy: { mode: 'allowlist', configured: ['cindy'], catalog: [{ name: 'cindy', source: 'builtin' }] },
+        skillPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+        toolsetPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+      },
+    });
+    expect(isolatedBot.append).not.toContain('<ghost-roster>');
+    expect(isolatedBot.seenPrompts).toEqual([undefined]);
   });
 
   it.each([undefined, 'ssh-sdk-existing'])('sends matching-host SSH grants before first input and revokes them (resume %s)', async (resumeSessionId) => {

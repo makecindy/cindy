@@ -2,12 +2,18 @@
 import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { DeviceView } from "@cindy/device-link";
+import { MACHINE_STATUS_CHANNEL, PEER_APP_UPDATE_CHANNEL, type DeviceView } from "@cindy/device-link";
+import { machineStatusStore } from "@/device-link/machineStatusStore";
+import { peerAppUpdateStore } from "@/device-link/peerAppUpdateStore";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { lightColors, resolveThemeColors, type ThemeMode } from "@/theme/tokens";
 
 type Captured = Record<string, unknown>;
 const captured = vi.hoisted(() => ({
+  platform: 'android',
+  loadError: null as string | null,
+  refresh: vi.fn(),
+  invoke: vi.fn(),
   friendly: false,
   mode: "light" as ThemeMode,
   header: null as Captured | null,
@@ -45,7 +51,7 @@ vi.mock("react-native", () => ({
     },
   },
   Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => (visible ? createElement("div", null, children) : null),
-  Platform: { OS: "android" },
+  Platform: { get OS() { return captured.platform; } },
   Pressable: (props: Captured & { children?: ReactNode }) => {
     captured.pressables.push(props);
     return createElement("div", null, props.children);
@@ -94,18 +100,25 @@ vi.mock("lucide-react-native", () => {
     ChevronUp: icon("ChevronUp"),
     Cloud: icon("Cloud"),
     Cpu: icon("Cpu"),
+    Download: icon("Download"),
     Gamepad2: icon("Gamepad2"),
     Globe: icon("Globe"),
     HardDrive: icon("HardDrive"),
     Home: icon("Home"),
     Laptop: icon("Laptop"),
     Layers: icon("Layers"),
+    Lock: icon("Lock"),
     MemoryStick: icon("MemoryStick"),
     Monitor: icon("Monitor"),
+    Moon: icon("Moon"),
+    Palette: icon("Palette"),
     Pencil: icon("Pencil"),
     Plug: icon("Plug"),
     Power: icon("Power"),
+    Puzzle: icon("Puzzle"),
     RefreshCw: icon("RefreshCw"),
+    RotateCw: icon("RotateCw"),
+    Share2: icon("Share2"),
     Rocket: icon("Rocket"),
     Server: icon("Server"),
     Shield: icon("Shield"),
@@ -205,7 +218,9 @@ vi.mock("@expo/ui/swift-ui", () => {
     LabeledContent: container, List: container,
     ProgressView: () => null,
     RNHostView: ({ children }: { children?: ReactNode }) => createElement("div", { "data-rn-host": "" }, children),
-    Section: container, Spacer: () => null, SwipeActions,
+    Section: ({ header, footer, children }: { header?: ReactNode; footer?: ReactNode; children?: ReactNode }) =>
+      createElement("section", null, header, children, footer),
+    Spacer: () => null, SwipeActions,
     Text: ({ children }: { children?: ReactNode }) => createElement("span", { "data-swiftui-text": "" }, children),
     VStack: container, ZStack: container };
 });
@@ -239,9 +254,11 @@ vi.mock("@/theme", async () => {
 });
 vi.mock("@/components/MobilePrimitives", () => ({
   StatusDot: () => null,
-  MainWindowActionButton: () => null,
+  MainWindowActionButton: ({ action }: { action: Captured }) =>
+    createElement("button", { "data-testid": action.testID, onClick: action.onPress }, action.label as ReactNode),
   MainWindowActionGroup: () => null,
-  MainWindowOptionButton: () => null,
+  MainWindowOptionButton: ({ testID, label, onPress, disabled }: { testID: string; label: string; onPress(): void; disabled: boolean }) =>
+    createElement("button", { "data-testid": testID, onClick: onPress, disabled }, label),
 }));
 vi.mock("@/platform/ModalContentArea", () => ({
   ModalContentArea: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
@@ -250,11 +267,15 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
   useDeviceLink: () => ({
     status: "online",
     connectionEpoch: 1,
-    invoke: vi.fn(async () => ({})),
+    invoke: captured.invoke,
     getDeviceConnections: captured.readConnections,
   }),
 }));
-vi.mock("@/components/ErrorNotice", () => ({ ErrorNotice: () => null }));
+vi.mock("@/components/ErrorNotice", () => ({
+  ErrorNotice: ({ message, children }: { message: string; children?: ReactNode }) =>
+    createElement("div", { role: "alert" }, message, children),
+}));
+vi.mock("@/device-link/DeviceInformationNativeList", () => import("@/device-link/DeviceInformationNativeList.ios"));
 vi.mock("@/auth/AuthContext", () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock("expo-router", () => {
   const ToolbarButton = ({ children }: { children?: ReactNode }) => createElement("button", null, children);
@@ -272,7 +293,12 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("@/device-link/DeviceManagementDialogs", () => ({ DeviceManagementDialogs: () => null }));
 vi.mock("@/session/SessionImportSheet", () => ({ SessionImportSheet: () => null }));
 vi.mock("@/device-link/useDeviceManagement", () => ({
-  useDeviceManagement: () => ({ devices: captured.devices }),
+  useDeviceManagement: () => ({
+    devices: captured.devices,
+    error: captured.loadError,
+    transientError: Boolean(captured.loadError),
+    refresh: captured.refresh,
+  }),
 }));
 vi.mock("@/device-link/revokedDevicesStore", () => ({ useRevokedDevices: () => captured.revoked }));
 vi.mock("@/device-link/agentNetRuntime", () => ({
@@ -307,6 +333,7 @@ vi.mock("@/session/SettingsGroupRows", () => ({
 
 import { DeviceInformationFields } from "@/device-link/DeviceInformationFields";
 import { DeviceInformationNativeList as IOSDeviceInformationNativeList } from "@/device-link/DeviceInformationNativeList.ios";
+import { DevicePowerActionsCard, DeviceRemoteControlBanner } from "@/device-link/DeviceControlPowerSection";
 import { DeviceManagementList } from "@/device-link/DeviceManagementList";
 import { DeviceManagementList as IOSDeviceManagementList } from "@/device-link/DeviceManagementList.ios";
 import { readDeviceConnections } from "@/device-link/deviceManagementConnection";
@@ -668,6 +695,92 @@ describe("Android device management follows iOS interactions", () => {
     expect(row).toBeDefined();
   });
 
+  it.each(['ios', 'android'])('offers one retry for failed details, status and update reads on %s', async platform => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const devices = captured.devices;
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      machineStatusStore.resetForTests();
+      peerAppUpdateStore.resetForTests();
+      captured.platform = platform;
+      captured.mode = platform === 'ios' ? 'light' : 'dark';
+      captured.loadError = 'apiErrors.requestTimeout';
+      captured.devices = [];
+      captured.refresh.mockClear();
+      await act(async () => root.render(createElement(DeviceInformationScreen)));
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain('apiErrors.requestTimeout');
+      const retry = host.querySelector<HTMLButtonElement>('[data-testid="deviceInformation.retry"]');
+      retry!.click();
+      expect(captured.refresh).toHaveBeenCalledTimes(1);
+
+      captured.devices = [{ ...updatable('target'), platform: 'darwin' }];
+      captured.invoke.mockRejectedValue(new Error('REQUEST_TIMEOUT'));
+      await act(async () => root.render(createElement(DeviceInformationScreen)));
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(host.textContent).toContain('devices.management.savedDetails');
+      expect(host.textContent).toContain('devices.management.liveStatus.unavailable');
+      expect(host.textContent).not.toContain('devices.management.liveStatus.refreshShort');
+      expect(host.textContent?.match(/devices\.management\.retry/g)).toHaveLength(1);
+
+      captured.invoke.mockClear();
+      captured.refresh.mockClear();
+      let finish!: (value: unknown) => void;
+      const reading = new Promise(resolve => { finish = resolve; });
+      captured.invoke.mockImplementation((_id, channel) => channel === MACHINE_STATUS_CHANNEL ? reading : Promise.resolve({}));
+      const inline = host.querySelector<HTMLButtonElement>('[data-testid="deviceInformation.liveStatus.retry"]');
+      await act(async () => inline!.click());
+      expect(inline!.disabled).toBe(true);
+      expect(host.textContent).toContain('devices.management.liveStatus.loading');
+      expect(captured.refresh).toHaveBeenCalledTimes(1);
+      expect(captured.invoke.mock.calls.map(([, channel]) => channel).sort()).toEqual([MACHINE_STATUS_CHANNEL, PEER_APP_UPDATE_CHANNEL].sort());
+      captured.loadError = null;
+      await act(async () => finish({
+        capturedAt: '2026-11-30T12:00:00.000Z',
+        cpu: { logicalCores: 4, busyPercent: 12, loadAverage1m: null },
+        memory: { totalBytes: 4096, availableBytes: 2048 },
+        disk: null, idleSeconds: 0, onBattery: false, runningTasks: 0,
+      }));
+      expect(host.querySelector('[data-testid="deviceInformation.liveStatus.metrics"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="deviceInformation.liveStatus.retry"]')).toBeNull();
+      expect(host.textContent).not.toContain('devices.management.savedDetails');
+      expect(host.textContent?.match(/devices\.management\.retry/g)).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      captured.devices = devices;
+      captured.platform = 'android';
+      captured.loadError = null;
+      captured.invoke.mockReset();
+      machineStatusStore.resetForTests();
+      peerAppUpdateStore.resetForTests();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not reuse the saved-details note as the reason an update is blocked', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const devices = captured.devices;
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      captured.platform = 'ios';
+      captured.loadError = 'apiErrors.requestTimeout';
+      captured.devices = [{ ...updatable('target'), platform: 'darwin', remoteControlEnabled: false }];
+      captured.invoke.mockResolvedValue({});
+      await act(async () => root.render(createElement(DeviceInformationScreen)));
+      expect(host.textContent?.match(/devices\.management\.savedDetails/g)).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+      captured.devices = devices;
+      captured.platform = 'android';
+      captured.loadError = null;
+      captured.invoke.mockReset();
+      machineStatusStore.resetForTests();
+      peerAppUpdateStore.resetForTests();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps connection diagnostics visible in device details when online and hides them when offline', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const previousDevices = captured.devices;
@@ -946,7 +1059,7 @@ describe("Android device management follows iOS interactions", () => {
     captured.listItems.length = 0;
     const onImportSessions = vi.fn();
     const onOpenProviderShares = vi.fn();
-    renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+    const iosHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
       glyph: createElement('div'),
       title: 'My Mac',
       subtitle: 'macOS',
@@ -960,7 +1073,6 @@ describe("Android device management follows iOS interactions", () => {
         value: '2.4.0',
         eligible: false,
         entry: undefined,
-        onCheckAgain: vi.fn(),
         onRequestUpdate: vi.fn(),
       },
       fields: [],
@@ -971,12 +1083,14 @@ describe("Android device management follows iOS interactions", () => {
     }));
     expect(captured.listItems.some((item) => item.testID === 'deviceInformation.tasks')).toBe(false);
     expect(captured.listItems.some((item) => item.testID === 'deviceInformation.remoteDesktopRow')).toBe(false);
+    expect(iosHtml).toContain('devices.sessionImport.entry');
+    expect(iosHtml).toContain('providerShare.manage.list.title');
     const iosImport = captured.listItems.find((item) => item.testID === 'deviceInformation.sessionImport');
-    expect(iosImport).toMatchObject({ label: 'devices.sessionImport.entry' });
+    expect(iosImport).toBeDefined();
     (iosImport?.onPress as () => void)();
     expect(onImportSessions).toHaveBeenCalledTimes(1);
     const iosShares = captured.listItems.find((item) => item.testID === 'deviceInformation.providerShares');
-    expect(iosShares).toMatchObject({ label: 'providerShare.manage.list.title' });
+    expect(iosShares).toBeDefined();
     expect(captured.listItems.indexOf(iosShares!)).toBeGreaterThan(captured.listItems.indexOf(iosImport!));
     (iosShares?.onPress as () => void)();
     expect(onOpenProviderShares).toHaveBeenCalledTimes(1);
@@ -1012,4 +1126,202 @@ describe("Android device management follows iOS interactions", () => {
       expect(i18n.t(key)).not.toBe(key);
     },
   );
+
+  it('shows active remote control summary on list rows and renders control and power sections on iOS details', () => {
+    const controlledMac = device('controlled-mac', true);
+    const listHtml = renderToStaticMarkup(
+      createElement(DeviceManagementList, {
+        busy: false,
+        onDelete: vi.fn(),
+        onOpen: vi.fn(),
+        onRename: vi.fn(),
+        onRefresh: vi.fn(async () => undefined),
+        rows: [row(controlledMac, 'Online', 'just now')],
+        remoteDesktopSessions: new Map([
+          ['controlled-mac', {
+            kind: 'ready' as const,
+            fetchedAt: 1000,
+            sessions: [
+              { peerDeviceId: 'peer-1', displayIds: ['display:1'], controlling: true, kind: 'desktop' as const },
+            ],
+          }],
+        ]),
+      }),
+    );
+    expect(listHtml).toContain('devices.management.control.beingControlledShort');
+
+    captured.listItems.length = 0;
+    const onDisconnect = vi.fn();
+    const onLockScreen = vi.fn();
+    const onShutdown = vi.fn();
+    const detailHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'Office Mac',
+      subtitle: 'macOS',
+      statusText: 'Online',
+      power: null,
+      remoteControl: createElement(DeviceRemoteControlBanner, {
+        summary: 'Controlled by Studio Mac',
+        busy: false,
+        feedback: null,
+        onDisconnect,
+      }),
+      powerActions: createElement(DevicePowerActionsCard, {
+        busy: false,
+        feedback: null,
+        onLockScreen,
+        onSleep: vi.fn(),
+        onRestart: vi.fn(),
+        onShutdown,
+        wake: null,
+      }),
+      onOpenRemoteTerminal: vi.fn(),
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.4.0',
+        eligible: false,
+        entry: undefined,
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(detailHtml).toContain('Controlled by Studio Mac');
+    expect(detailHtml).toContain('devices.management.control.disconnectShort');
+    expect(detailHtml).toContain('devices.management.control.lockShort');
+    expect(detailHtml).toContain('devices.management.wol.sleepShort');
+    expect(detailHtml).toContain('devices.management.wol.restartShort');
+    expect(detailHtml).toContain('devices.management.wol.shutdownShort');
+    expect(detailHtml.indexOf('2.4.0')).toBeGreaterThan(-1);
+    expect(detailHtml.indexOf('2.4.0')).toBeLessThan(detailHtml.indexOf('remoteTerminal.title'));
+    expect(detailHtml.indexOf('remoteTerminal.title')).toBeLessThan(
+      detailHtml.indexOf('devices.management.control.lockShort'),
+    );
+    expect(detailHtml.indexOf('devices.management.control.lockShort')).toBeLessThan(
+      detailHtml.indexOf('devices.list.menu.renameDevice'),
+    );
+
+    const offlineWakeHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'Home PC',
+      subtitle: 'Windows',
+      statusText: 'Offline',
+      power: null,
+      powerActionsPlacement: 'top',
+      powerActions: createElement(DevicePowerActionsCard, {
+        busy: false,
+        feedback: 'Timed out waiting for Home PC.',
+        wake: {
+          waiting: false,
+          waking: false,
+          onTrigger: vi.fn(),
+        },
+      }),
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.4.0',
+        eligible: false,
+        entry: undefined,
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(offlineWakeHtml.indexOf('devices.management.wol.wakeButton')).toBeGreaterThan(-1);
+    expect(offlineWakeHtml.indexOf('devices.management.wol.wakeButton')).toBeLessThan(
+      offlineWakeHtml.indexOf('2.4.0'),
+    );
+    expect(offlineWakeHtml).toContain('Timed out waiting for Home PC.');
+
+    const postDisconnectHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'Office Mac',
+      subtitle: 'macOS',
+      statusText: 'Online',
+      power: null,
+      remoteControl: createElement(DeviceRemoteControlBanner, {
+        summary: null,
+        busy: false,
+        feedback: 'Disconnected and locked Office Mac.',
+        onDisconnect,
+      }),
+      powerActions: createElement(DevicePowerActionsCard, {
+        busy: false,
+        feedback: 'Sleep, restart, and shut down are turned off.',
+        onLockScreen,
+        onSleep: null,
+        onRestart: null,
+        onShutdown: null,
+        wake: null,
+      }),
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '2.4.0',
+        eligible: false,
+        entry: undefined,
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(postDisconnectHtml).toContain('Disconnected and locked Office Mac.');
+    expect(postDisconnectHtml).toContain('Sleep, restart, and shut down are turned off.');
+    expect(postDisconnectHtml).toContain('devices.management.control.lockButton');
+    expect(postDisconnectHtml).not.toContain('devices.management.control.disconnectShort');
+
+    const footerOnlyIosHtml = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement('div'),
+      title: 'Legacy PC',
+      subtitle: 'Windows',
+      statusText: 'Online',
+      power: null,
+      powerActions: null,
+      powerActionsTitle: 'devices.management.wol.powerSectionTitle',
+      powerActionsFooter: 'Update Cindy on this device to use sleep, restart, and shut down.',
+      onImportSessions: null,
+      onOpenProviderShares: null,
+      update: null,
+      liveStatus: null,
+      appVersion: {
+        value: '0.1.198',
+        eligible: false,
+        entry: undefined,
+        onRequestUpdate: vi.fn(),
+      },
+      fields: [],
+      busy: false,
+      onRename: vi.fn(),
+      onDelete: vi.fn(),
+      onRefresh: vi.fn(async () => undefined),
+    }));
+    expect(footerOnlyIosHtml).toContain('Update Cindy on this device to use sleep, restart, and shut down.');
+
+    const footerOnlyAndroidHtml = renderToStaticMarkup(createElement(DevicePowerActionsCard, {
+      busy: false,
+      feedback: 'Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.',
+      showHeader: true,
+      title: 'devices.management.wol.wakeButton',
+      wake: null,
+    }));
+    expect(footerOnlyAndroidHtml).toContain('devices.management.wol.wakeButton');
+    expect(footerOnlyAndroidHtml).toContain('Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.');
+  });
 });

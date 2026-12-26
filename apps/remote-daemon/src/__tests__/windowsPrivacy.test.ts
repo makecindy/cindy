@@ -30,7 +30,7 @@ function helper() {
 }
 
 function fixture() {
-  mocks.check.mockResolvedValue({ stdout: 'privacy-capable-v2\n' });
+  mocks.check.mockResolvedValue({ stdout: 'privacy-capable-v3\n' });
   const privacy = new WindowsSessionPrivacy(() => 'fixture.exe');
   const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] as string[] };
   const lockScreen = vi.fn(async () => {});
@@ -57,6 +57,7 @@ function fixture() {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.resetAllMocks();
   vi.restoreAllMocks();
@@ -64,7 +65,13 @@ afterEach(() => {
 
 describe('Windows standby privacy', () => {
   it('does not ship the provider until the release gate is open', () => {
+    vi.stubEnv('CINDY_WINDOWS_PRIVACY_SCREEN', undefined);
     expect(createDefaultPlatformAdapter({ platform: 'win32' }).privacy).toBeUndefined();
+    vi.stubEnv('CINDY_WINDOWS_PRIVACY_SCREEN', '1');
+    expect(createDefaultPlatformAdapter({ platform: 'win32' }).privacy).toBeInstanceOf(WindowsSessionPrivacy);
+    expect(createDefaultPlatformAdapter({ platform: 'darwin' }).privacy).toBeUndefined();
+    expect(createDefaultPlatformAdapter({ platform: 'win32', env: {} }).privacy).toBeUndefined();
+    expect(createDefaultPlatformAdapter({ platform: 'win32', onInput: vi.fn() }).privacy).toBeUndefined();
     expect(mocks.check).not.toHaveBeenCalled();
   });
 
@@ -92,7 +99,7 @@ describe('Windows standby privacy', () => {
     expect(mocks.spawn).not.toHaveBeenCalled();
 
     binary.mockReturnValue('current.exe');
-    mocks.check.mockResolvedValueOnce({ stdout: 'privacy-capable-v2\n' });
+    mocks.check.mockResolvedValueOnce({ stdout: 'privacy-capable-v3\n' });
     expect(await privacy.available()).toBe(true);
     expect(mocks.check).toHaveBeenLastCalledWith('current.exe', ['--privacy-screen-check'], expect.anything());
   });
@@ -187,7 +194,7 @@ describe('Windows standby privacy', () => {
     const pending = toggle(lease);
     settings.revokedControllers.push('peer');
     service.controller.tick();
-    finish({ stdout: 'privacy-capable-v2' });
+    finish({ stdout: 'privacy-capable-v3' });
     await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
     expect(mocks.spawn).not.toHaveBeenCalled();
     service.dispose();
@@ -195,9 +202,55 @@ describe('Windows standby privacy', () => {
 });
 
 describe('Windows standby coverage receipts', () => {
-  it('rejects a v1 helper before starting a mask', async () => {
+  it('does not launch a probe after an asynchronous binary lookup is cancelled', async () => {
+    let finish!: (binary: string) => void;
+    const lookup = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+    const privacy = new WindowsSessionPrivacy(lookup);
+    const first = privacy.available();
+    const second = privacy.available();
+    await Promise.resolve();
+    expect(lookup).toHaveBeenCalledOnce();
+    await privacy.stop();
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+    finish('cancelled.exe');
+    await Promise.resolve();
+    expect(mocks.check).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('bounds binary lookup and retries with the newly available executable', async () => {
+    vi.useFakeTimers();
+    const lookup = vi.fn<() => Promise<string>>()
+      .mockReturnValueOnce(new Promise(() => {})).mockResolvedValue('new.exe');
+    mocks.check.mockResolvedValue({ stdout: 'privacy-capable-v3\n' });
+    const privacy = new WindowsSessionPrivacy(lookup);
+    const first = privacy.available();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await first).toBe(false);
+    expect(mocks.check).not.toHaveBeenCalled();
+    expect(await privacy.available()).toBe(true);
+    expect(mocks.check).toHaveBeenCalledExactlyOnceWith('new.exe', ['--privacy-screen-check'], expect.anything());
+  });
+
+  it.each(['local-exit', 'mask-lost'])('ends access before closing the mask on %s', async (reason) => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { privacy } = fixture();
-    mocks.check.mockResolvedValueOnce({ stdout: 'privacy-capable-v1\n' });
+    const child = helper();
+    const end = vi.fn(() => expect(child.stdin.writableEnded).toBe(false));
+    const started = privacy.set(true, () => true, end);
+    await vi.advanceTimersByTimeAsync(0);
+    child.stdout.write('covered-v2 1 2/2\n');
+    await started;
+    child.stdout.write(reason + '\n');
+    expect(end).toHaveBeenCalledExactlyOnceWith(reason === 'local-exit');
+    expect(child.stdin.writableEnded).toBe(true);
+    await privacy.stop();
+  });
+
+  it.each([1, 2])('rejects a v%i helper before starting a mask', async (version) => {
+    const { privacy } = fixture();
+    mocks.check.mockResolvedValueOnce({ stdout: 'privacy-capable-v' + version + '\n' });
     expect(await privacy.available()).toBe(false);
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
@@ -336,6 +389,78 @@ describe('Windows standby coverage receipts', () => {
     expect(await pending).toBe('DESKTOP_LEASE_EXPIRED');
     expect(end).not.toHaveBeenCalled();
     await privacy.stop();
+  });
+
+  it('isolates consecutive helper failures, fragmented receipts and delayed events over 180 restarts', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { privacy, service } = fixture();
+    const faults = [
+      'local-exit', 'mask-lost', 'replay', 'topology', 'partial', 'oversize',
+      'stdin', 'stdout', 'exit', 'crash', 'timeout', 'revoked',
+    ] as const;
+    let previous: ReturnType<typeof helper> | undefined;
+    let previousEnd: ReturnType<typeof vi.fn> | undefined;
+    for (let round = 0; round < 180; round++) {
+      const fault = faults[round % faults.length]!;
+      const displays = 1 + Math.floor(round / faults.length) % 4;
+      const child = helper();
+      const end = vi.fn();
+      let granted = true;
+      const start = privacy.set(true, () => granted, end);
+      await vi.advanceTimersByTimeAsync(0);
+      const count = previousEnd?.mock.calls.length;
+      const sendStale = () => {
+        previous?.stdout.write('covered-v2 1 1/1\nmask-lost\nlocal-exit\n');
+        previous?.emit('error', new Error('retired'));
+        previous?.emit('close');
+        expect(previousEnd?.mock.calls.length).toBe(count);
+        expect(end).not.toHaveBeenCalled();
+      };
+      sendStale();
+      for (let sequence = 1; sequence <= 6; sequence++) {
+        expect(child.stdin.read()?.toString()).toBe('ping ' + sequence + '\n');
+        const receipt = 'covered-v2 ' + sequence + ' ' + displays + '/' + displays + '\n';
+        const split = 1 + (round * 7 + sequence) % (receipt.length - 1);
+        child.stdout.write(receipt.slice(0, split));
+        if (sequence === 1) expect(await privacy.available()).toBe(false);
+        child.stdout.write(receipt.slice(split));
+        if (sequence === 1) await start;
+        expect(await privacy.available()).toBe(true);
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      sendStale();
+      expect(child.stdin.read()?.toString()).toBe('ping 7\n');
+      if (fault === 'local-exit' || fault === 'mask-lost') child.stdout.write(fault + '\n');
+      if (fault === 'replay') child.stdout.write('covered-v2 6 ' + displays + '/' + displays + '\n');
+      if (fault === 'topology') {
+        const next = displays + 1;
+        child.stdout.write('covered-v2 7 ' + next + '/' + next + '\n');
+      }
+      if (fault === 'partial') child.stdout.write('covered-v2 7 1/2\n');
+      if (fault === 'oversize') child.stdout.write('x'.repeat(257));
+      if (fault === 'stdin') child.stdin.emit('error', new Error('closed'));
+      if (fault === 'stdout') child.stdout.emit('end');
+      if (fault === 'exit') child.emit('exit');
+      if (fault === 'crash') child.emit('error', new Error('crash'));
+      if (fault === 'timeout') await vi.advanceTimersByTimeAsync(3001);
+      if (fault === 'revoked') {
+        granted = false;
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      child.stdout.write('local-exit\ncovered-v2 7 1/1\n');
+      child.emit('close');
+      if (fault === 'revoked') expect(end).not.toHaveBeenCalled();
+      else expect(end).toHaveBeenCalledExactlyOnceWith(fault === 'local-exit');
+      await privacy.stop();
+      await vi.advanceTimersByTimeAsync(30001);
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      previous = child;
+      previousEnd = end;
+    }
+    expect(mocks.spawn).toHaveBeenCalledTimes(180);
+    service.dispose();
   });
 
   it('bounds teardown on throwing stdin and a child that never confirms exit', async () => {

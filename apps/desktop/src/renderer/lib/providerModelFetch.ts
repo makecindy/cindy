@@ -4,6 +4,7 @@ import {
   findBaseModel,
   type ProviderPreset,
   isAgentSelectableModel,
+  isOpenRouterChatImageModel,
   isLoopbackProviderUrl,
   resolvePiModelRoute,
   providerWireProtocolForApi,
@@ -28,20 +29,26 @@ export interface ProviderModelFetchSignatureFields {
 export interface ProviderConnectionTestSignatureFields extends ProviderModelFetchSignatureFields {
   catalogPresetId?: string;
   wireProtocol: ProviderWireProtocol;
-  models: ReadonlyArray<{ id: string; mode?: string; discoveredMetadata?: { mode?: string }; api?: PiModelApi; piApi?: PiModelApi; route?: ProviderModelRouteConfig }>;
-  catalogModels?: ReadonlyArray<Pick<CatalogModel, 'id' | 'mode' | 'userModelConfig'>>;
+  models: ReadonlyArray<Pick<CatalogModel, 'id' | 'mode' | 'discoveredMetadata' | 'api' | 'piApi' | 'route'>>;
+  catalogModels?: ReadonlyArray<Pick<CatalogModel, 'id' | 'mode' | 'userModelConfig' | 'supportsChatOutput'>>;
 }
 
-export function firstProviderChatModel<T extends { id: string; mode?: string; discoveredMetadata?: { mode?: string } }>(
+export function firstProviderChatModel<T extends Pick<CatalogModel, 'id' | 'mode' | 'discoveredMetadata' | 'supportsChatOutput' | 'route'>>(
   models: readonly T[],
   catalogModels: ProviderConnectionTestSignatureFields['catalogModels'] = [],
+  baseUrl?: string,
 ): T | undefined {
-  return models.find((model) => model.id.trim().length > 0 && isAgentSelectableModel(
-    { id: model.id, group: 'custom', mode: model.mode ?? model.discoveredMetadata?.mode ??
-      catalogModels.find(current => current.id === model.id.trim() && current.userModelConfig?.mode === undefined)?.mode ??
-      findBaseModel(BUNDLED_CATALOG.modelRegistry, model.id.trim())?.defaults.mode },
-    { userProvider: true },
-  ));
+  return models.find(model => {
+    const id = model.id.trim();
+    if (!id) return false;
+    const catalog = catalogModels.find(current => current.id === id && current.userModelConfig?.mode === undefined);
+    const mode = model.mode ?? model.discoveredMetadata?.mode ?? catalog?.mode
+      ?? findBaseModel(BUNDLED_CATALOG.modelRegistry, id)?.defaults.mode;
+    const supportsChatOutput = model.supportsChatOutput || (model.mode === undefined &&
+      (model.discoveredMetadata?.mode === undefined ? catalog?.supportsChatOutput
+        : isOpenRouterChatImageModel(model.route?.baseUrl ?? baseUrl, model.discoveredMetadata)));
+    return isAgentSelectableModel({ id, mode, supportsChatOutput, group: 'custom' }, { userProvider: true });
+  });
 }
 
 type ProviderProbeAgent = Extract<AgentKind, 'claude-code' | 'codex' | 'pi'>;
@@ -68,7 +75,7 @@ export function resolveProviderConnectionProbeRoute(
       models: fields.models.map(model => ({ ...model, name: model.id })),
     } },
   }, { presets }).models[agent] : undefined;
-  const firstModel = firstProviderChatModel(projectedModels ?? fields.models, fields.catalogModels);
+  const firstModel = firstProviderChatModel(projectedModels ?? fields.models, fields.catalogModels, fields.baseUrl);
   const api = firstModel?.api ?? firstModel?.piApi;
   if (api && ['google-generative-ai', 'google-vertex', 'azure-openai-responses', 'bedrock-converse-stream', 'mistral-conversations'].includes(api)) {
     return { api, baseUrl: firstModel?.route?.baseUrl ?? fields.baseUrl,
@@ -243,7 +250,7 @@ export function connectionTestCanUseSaved(
   if (form.requestPath.trim() !== baseline.requestPath.trim()) return false;
   if (form.wireProtocol !== baseline.wireProtocol) return false;
   if ((form.catalogPresetId ?? null) !== (baseline.catalogPresetId ?? null)) return false;
-  const firstModel = firstProviderChatModel(form.models, form.catalogModels);
+  const firstModel = firstProviderChatModel(form.models, form.catalogModels, form.baseUrl);
   if ((firstModel?.piApi ?? null) !== (baseline.modelPiApi ?? null)) return false;
   if ((firstModel?.api ?? null) !== (baseline.modelApi ?? null)) return false;
   if (
@@ -259,7 +266,7 @@ export function providerConnectionTestRequestSignature(
   fields: ProviderConnectionTestSignatureFields,
   authMode: CustomProviderAuthMode,
 ): string {
-  const firstModel = firstProviderChatModel(fields.models, fields.catalogModels);
+  const firstModel = firstProviderChatModel(fields.models, fields.catalogModels, fields.baseUrl);
   return JSON.stringify({
     request: providerModelFetchRequestSignature(fields, authMode),
     wireProtocol: fields.wireProtocol,

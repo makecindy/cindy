@@ -52,8 +52,12 @@ import { ownerScopedUserDataPath } from '../../appSessionState.js';
 import * as projectCreation from '../../projectCreation.js';
 import { getDbClient } from '../../localDb/client/current.js';
 import { normalizeRecentWorkdirPath } from '../../localDb/ipc/recentWorkdirsCore.js';
+import * as transientRetry from '../../utils/renameWithTransientRetry.js';
 import { tx as runWorkerTx } from '../../localDb/worker/opHandlers/tx.js';
 import { createHostCompanionRemoval } from '../../../../../host/src/agent/companion-removal.js';
+import { companionHomes, companionSnapshot } from '../../companion-cloud/homes.js';
+import { startCompanionCloud } from '../../companion-cloud/runtime.js';
+import { fakeApi, fakeLocal, memoryState } from '../../companion-cloud/__tests__/fakes.js';
 
 function createDatabase(): Database.Database {
   const sqlite = new Database(':memory:');
@@ -457,7 +461,7 @@ describe('Bot lifecycle coordinator', () => {
     );
   });
 
-  it('promotes the workspace and preserves non-bot project sessions when keepLocalProject is true', async () => {
+  it.each(['database busy', 'transient lock', 'persistent lock'])('preserves the project and sessions through %s', async (failure) => {
     const owner = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-keep-project-'));
     onTestFinished(() => fs.rm(owner, { recursive: true, force: true }));
     vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(owner);
@@ -471,6 +475,8 @@ describe('Bot lifecycle coordinator', () => {
     );
     const listed = normalizeRecentWorkdirPath(project)!;
     sqlite.prepare('INSERT INTO recent_workdirs (path) VALUES (?)').run(listed);
+    sqlite.prepare('INSERT INTO messages (id, session_id, role, content) VALUES (?, ?, ?, ?)')
+      .run('history', 'delegation-session', 'user', 'Keep this history');
     sqlite.prepare('INSERT INTO sessions (id, source, status, updated_at, working_dir, project_dir) VALUES (?, ?, ?, 1, ?, ?)')
       .run('project-task', 'desktop', 'active', path.join(project, 'sub'), project);
 
@@ -493,12 +499,54 @@ describe('Bot lifecycle coordinator', () => {
     const onDeleted = vi.fn();
     const lifecycle = service({ onDeleted });
     const request = { botId: 'bot-1', action: 'delete', keepLocalProject: true } as const;
-    deleteProfileAndDetachSessions.mockRejectedValueOnce(new Error('Database busy'));
-    await expect(lifecycle.run(request)).rejects.toThrow('Database busy');
-    expect(onDeleted).not.toHaveBeenCalled();
-    expect(closeSession).toHaveBeenCalledWith('project-task');
+    let failedMoves = 0;
+    if (failure === 'database busy') {
+      deleteProfileAndDetachSessions.mockRejectedValueOnce(new Error('Database busy'));
+      await expect(lifecycle.run(request)).rejects.toThrow('Database busy');
+      expect(onDeleted).not.toHaveBeenCalled();
+      expect(closeSession).toHaveBeenCalledWith('project-task');
+    } else {
+      const { withWin32TransientRetry, WIN32_TRANSIENT_RETRY_DELAYS_MS } = transientRetry;
+      vi.spyOn(transientRetry, 'withWin32TransientRetry').mockImplementation(async (operation, options) => {
+        const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          return await withWin32TransientRetry(operation, options);
+        } finally {
+          vi.useRealTimers();
+          platform.mockRestore();
+        }
+      });
+      const rename = fs.rename;
+      let locked = true;
+      vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (from !== project || !locked) return rename(from, to);
+        failedMoves += 1;
+        locked = failure === 'persistent lock';
+        if (failedMoves <= WIN32_TRANSIENT_RETRY_DELAYS_MS.length) setImmediate(() => vi.runOnlyPendingTimers());
+        throw Object.assign(new Error('workspace busy'), { code: 'EPERM' });
+      });
+      if (failure === 'persistent lock') {
+        await expect(lifecycle.run(request)).rejects.toMatchObject({ code: 'EPERM', retryable: true });
+        expect(failedMoves).toBe(WIN32_TRANSIENT_RETRY_DELAYS_MS.length + 1);
+        expect(row(sqlite, 'bot_profiles', 'bot-1')).toMatchObject({ status: 'archived' });
+        expect(deleteProfileAndDetachSessions).not.toHaveBeenCalled();
+        expect(onDeleted).not.toHaveBeenCalled();
+        expect(await fs.readFile(path.join(project, 'notes.md'), 'utf8')).toBe('keep me');
+        expect(await fs.readFile(path.join(path.dirname(project), '.cindy-retained-project'), 'utf8'))
+          .toBe(path.join(owner, 'projects', 'Helper'));
+        locked = false;
+      }
+    }
     const result = await lifecycle.run(request);
 
+    if (failure === 'transient lock') expect(failedMoves).toBe(1);
+    expect(closeSession).toHaveBeenCalledWith('project-task');
+    expect(onDeleted).toHaveBeenCalledOnce();
+    expect(await fs.readdir(path.join(owner, 'projects'))).toEqual(['Helper']);
+    expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+    expect(row(sqlite, 'sessions', 'delegation-session')).toMatchObject({ source: 'desktop', status: 'archived' });
+    expect(row(sqlite, 'messages', 'history')).toMatchObject({ content: 'Keep this history' });
     expect(result).toMatchObject({ action: 'delete', status: 'deleted' });
     const ctx = onDeleted.mock.calls[0]?.[2];
     expect(ctx?.keepLocalProject).toBe(true);
@@ -507,7 +555,8 @@ describe('Bot lifecycle coordinator', () => {
     onTestFinished(() => fs.rm(retained, { recursive: true, force: true }));
     expect(await fs.readFile(path.join(retained, 'notes.md'), 'utf8')).toBe('keep me');
     const automations = JSON.parse(await fs.readFile(path.join(retained, '.cindy', 'automations', 'schedules.json'), 'utf8'));
-    expect(automations.schedules[0].followTeammateModel).toBeUndefined();
+    expect(automations.schedules).toEqual([{ id: 'auto-1', prompt: 'run' }]);
+    expect(sqlite.prepare('SELECT path FROM recent_workdirs').all()).toEqual([{ path: retained }]);
     expect(row(sqlite, 'sessions', 'project-task')).toMatchObject({
       status: 'active',
       working_dir: normalizeWorkingDirForStorage(path.join(retained, 'sub')),
@@ -837,5 +886,83 @@ describe('Bot lifecycle coordinator', () => {
         .toEqual(keepTaskHistory ? ['canonical', 'neighbour', 'project-only'] : ['neighbour']);
       expect(sqlite.prepare('SELECT COUNT(*) FROM messages').pluck().get()).toBe(3);
     });
+  });
+
+  it.each([
+    { name: 'local-only teammate', home: null, demoted: false, skipCloudRetire: false, warnings: undefined },
+    { name: 'active teammate homed here', home: 'desk', demoted: false, skipCloudRetire: false, warnings: undefined },
+    { name: 'demoted teammate homed here', home: 'desk', demoted: true, skipCloudRetire: false, warnings: ['COMPANION_LOCAL_COPY_DELETED'] },
+    { name: 'copy homed elsewhere', home: 'laptop', demoted: false, skipCloudRetire: false, warnings: ['COMPANION_LOCAL_COPY_DELETED'] },
+    { name: 'silent convergence copy homed elsewhere', home: 'laptop', demoted: false, skipCloudRetire: true, warnings: undefined },
+  ])('reports the committed deletion scope for a $name', async ({ home, demoted, skipCloudRetire, warnings }) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-lifecycle-'));
+    vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockReturnValue(root);
+    const actors = home ? [{ id: 'fixture-actor', externalId: 'bot-1', kind: 'bot',
+      homeDeviceId: home, name: 'Helper', disabled: false }] : [];
+    const { state } = memoryState();
+    if (demoted) state.update('bot-1', 'fixture-actor', entry => { entry.demoted = true; });
+    const { api, calls } = fakeApi((route, method) => {
+      if (route === '/actors/fixture-actor' && method === 'PATCH') {
+        actors[0]!.disabled = true;
+        return { ...actors[0] };
+      }
+      if (route === '/actors/fixture-actor/preferences' && method === 'GET') return { items: [] };
+      if (route === '/rooms' && method === 'GET') return { rooms: [] };
+      return {};
+    });
+    const local = fakeLocal();
+    const runtime = startCompanionCloud({
+      api, endpoint: 'https://fixture.invalid', humanActorId: 'fixture-owner', selfDeviceId: 'desk',
+      current: () => true, bots: () => [], actors: () => actors, initialKick: false,
+      host: {
+        homes: companionHomes, openState: () => state, readValues: async () => [],
+        canonicalSession: async () => null, rowsAfter: async () => [], latestRows: async () => [],
+        deliverToCanonical: async () => ({ ok: true }),
+        materializer: local.host,
+      },
+    });
+    try {
+      companionHomes.update(companionSnapshot({
+        enabled: true, selfDeviceId: 'desk', humanActorId: 'fixture-owner',
+        actors, demotedBotIds: runtime.shadowIds(),
+      }));
+      const lifecycle = service({
+        deleteProfileAndDetachSessions: async (botId, sessionIds, keepTaskHistory, projectSessionIds) => {
+          await runWorkerTx(sqlite, { name: 'bots.deleteProfile', args: {
+            botId, sessionIds, keepTaskHistory, projectSessionIds, at: 10,
+          } });
+        },
+        onDeleted: (botId, assertOwnerCurrent, context) => {
+          assertOwnerCurrent();
+          if (!context?.skipCloudRetire) return runtime.retire(botId, { keepLocalProject: context?.keepLocalProject });
+          return undefined;
+        },
+      });
+      const result = await lifecycle.run(
+        { botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepLocalProject: true, keepTaskHistory: true, worktreeDisposition: 'retain' },
+        undefined,
+        skipCloudRetire ? { skipCloudRetire: true } : undefined,
+      );
+      expect(row(sqlite, 'bot_profiles', 'bot-1')).toBeUndefined();
+      expect(result.status).toBe('deleted');
+      expect(result.warnings).toEqual(warnings);
+      if (home === 'desk' && !demoted && !skipCloudRetire) {
+        expect(actors[0]!.disabled).toBe(true);
+      } else {
+        expect(calls).toEqual([]);
+        expect(actors.every(actor => !actor.disabled)).toBe(true);
+        expect(state.bot('bot-1')?.retirePending).toBeUndefined();
+      }
+      if (home === 'laptop' && !skipCloudRetire) {
+        await runtime.reconcile([]);
+        expect(actors[0]!.disabled).toBe(false);
+        expect(actors[0]!.homeDeviceId).toBe('laptop');
+        expect(local.host.createProfile).not.toHaveBeenCalled();
+      }
+    } finally {
+      runtime.dispose();
+      companionHomes.reset();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

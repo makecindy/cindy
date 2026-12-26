@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { LEGAL_TERMS_VERSION } from '../../shared/legalTermsVersion.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
 
 const harness = vi.hoisted(() => ({
   paths: {
@@ -18,6 +19,8 @@ const harness = vi.hoisted(() => ({
   appVersion: '1.4.0',
   userId: 'user-privacy-1' as string | null,
   localMode: false,
+  boundaryPending: false,
+  delegated: false,
   handlers: new Map<string, (event: object, ...args: unknown[]) => unknown>(),
   broadcasts: [] as Array<{ channel: string; payload: unknown }>,
   quitHooks: [] as Array<{ name: string; fn: () => unknown; phase?: string }>,
@@ -92,7 +95,7 @@ vi.mock('../security/trustedAppRenderer.js', () => ({
 vi.mock('../authManager', () => ({
   getAccessToken: () => null,
   getActiveAuthRealm: () => 'cn',
-  getCurrentUserId: () => harness.userId,
+  getCurrentUserId: () => harness.delegated ? null : harness.userId,
   getDeviceId: () => 'device-privacy-test',
   getAuthState: () =>
     harness.userId
@@ -133,6 +136,7 @@ vi.mock('../maker-host/outbound-fetch.desktop', () => ({
 
 vi.mock('../appSessionState', () => ({
   activeOwnerScopeKey: () => harness.userId ?? 'anonymous',
+  isAppSessionBoundaryPending: () => harness.boundaryPending,
 }));
 
 vi.mock('../performance-trace/upload', () => ({
@@ -296,6 +300,8 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     harness.appVersion = '1.4.0';
     harness.userId = 'user-privacy-1';
     harness.localMode = false;
+    harness.boundaryPending = false;
+    harness.delegated = false;
     harness.logUploadTarget = {
       project: 'p',
       logstore: 'l',
@@ -344,6 +350,53 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     while (cleanups.length > 0) {
       cleanups.pop()?.();
     }
+  });
+
+  it('keeps signed-out consent local and resumes the delegated reporter only after an explicit verified change', async () => {
+    const { root, appDataDir, profileDir } = createTempProfile('attached-analytics-native-');
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const m = await loadModules();
+    attachClient(m.attachedCore, appDataDir, profileDir, 'cn');
+    const file = path.join(profileDir, 'analytics-settings.json');
+    fs.writeFileSync(file, JSON.stringify({ analyticsEnabled: false }));
+    harness.delegated = true;
+    harness.userId = null;
+    const reporter = {
+      prepare: m.reporting.prepareTokenReporting, interrupt: m.reporting.interruptTokenReporting,
+      revokeAll: m.reporting.revokeAllTokenReporting, report: m.reporting.reportTokenUsage,
+    };
+    m.analyticsService.initAnalyticsSettingsService(reporter, true);
+    expect(harness.handlers.has('analytics:settings-set-enabled')).toBe(false);
+    expect(harness.handlers.has('analytics:settings-reset-enabled')).toBe(false);
+    const accept = harness.handlers.get('analytics:consent-accept')!;
+    expect(await accept({})).toMatchObject({ privacyConsentAccepted: true, allowed: false });
+    expect(harness.handlers.get('analytics:legal-terms-accept')!({})).toMatchObject({ legalTermsUpdateRequired: false });
+    harness.userId = 'user-privacy-1';
+    const owner = { dataOwnerId: harness.userId, ownerGeneration: 7 };
+    const lifetime = new AbortController();
+    const stream = { id: 'synthetic', instance: 'host', owner, signal: lifetime.signal };
+    const calls: string[] = [];
+    const submit = (enabled: boolean) => m.analyticsService.invokeAnalyticsPreference({
+      scope: () => owner, connection: () => stream,
+    }, lifetime.signal, 'analytics:settings-set-enabled', [enabled], async body => {
+      const step = (body as { step: string }).step;
+      calls.push(step);
+      if (step === 'finish') fs.writeFileSync(file, JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: enabled }));
+      expect((body as { reporting: boolean }).reporting).toBe(true);
+      return { step, ticket: step + calls.length, batch: false, enabled, consent: true, customized: true };
+    });
+    await expect(submit(true)).resolves.toMatchObject({ allowed: true });
+    expect(calls).toEqual(['drain', 'apply', 'finish']);
+    await expect(submit(false)).resolves.toMatchObject({ allowed: false });
+    await expect(submit(true)).resolves.toMatchObject({ allowed: true });
+    expect(() => reporter.revokeAll()).toThrow();
+    expect(m.reporting.captureModelChoice('auto')).toBeUndefined();
+    lifetime.abort();
+    await expect(submit(true)).rejects.toThrow();
+    expect(calls).toHaveLength(9);
+    await reporter.report();
+    expect(harness.netFetch).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(profileDir, m.revocationCore.TOKEN_GRANTS_FILE))).toBe(false);
   });
 
   it('P1-1: revoking analytics in attached mode clears business product-token-grants and SQLite window, verifies receipt, leaves isolated decoys untouched, and persists across restart', async () => {
@@ -1129,5 +1182,169 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
         crashAutoUploadEnabled: false,
       });
     }
+  });
+
+  it('allows disabling analytics in local mode without prior grants and keeps it off across restart and subsequent cloud login', async () => {
+    const { root, profileDir } = createTempProfile('local-mode-analytics-disable-');
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    setElectronPaths(profileDir);
+
+    const m = await loadModules();
+    const dbHarness = createTokenReportingDb(path.join(root, 'cindy-local-v1.sqlite'));
+    cleanups.push(() => dbHarness.db.close());
+    dbHarness.db
+      .prepare('INSERT INTO token_reporting_window(id,generation,day,starts_at) VALUES(1,?,?,?)')
+      .run('c'.repeat(64), '2026-12-18', 1);
+    dbHarness.db
+      .prepare('INSERT INTO token_reporting_first_day(provider,billing,model,generation,input,output,cache_read,cache_write,harness) VALUES(?,?,?,?,1,1,0,0,?)')
+      .run('cindy', 'plan', 'auto', 'c'.repeat(64), 'codex');
+
+    harness.userId = null;
+    harness.localMode = true;
+    m.currentDb.setCurrentDbClient(dbHarness.client, LOCAL_PROFILE_DATA_OWNER_ID);
+
+    m.analyticsService.initAnalyticsSettingsService({
+      prepare: m.reporting.prepareTokenReporting,
+      interrupt: m.reporting.interruptTokenReporting,
+      revokeAll: m.reporting.revokeAllTokenReporting,
+      report: m.reporting.reportTokenUsage,
+    });
+
+    const analyticsFile = path.join(profileDir, 'analytics-settings.json');
+    const grantsFile = path.join(profileDir, m.revocationCore.TOKEN_GRANTS_FILE);
+    expect(fs.existsSync(grantsFile)).toBe(false);
+
+    const setEnabled = harness.handlers.get('analytics:settings-set-enabled')!;
+    expect(setEnabled({}, false)).toMatchObject({
+      privacyConsentAccepted: false,
+      analyticsEnabled: false,
+      analyticsEnabledCustomized: true,
+      allowed: false,
+    });
+    expect(fs.existsSync(grantsFile)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(analyticsFile, 'utf8'))).toMatchObject({
+      analyticsEnabled: false,
+    });
+
+    await runQuitHooks();
+    expect(dbHarness.db.prepare('SELECT count(*) AS n FROM token_reporting_window').get()).toEqual({ n: 0 });
+    expect(dbHarness.db.prepare('SELECT count(*) AS n FROM token_reporting_first_day').get()).toEqual({ n: 0 });
+    expect(m.reporting.reportTokenUsage.control?.revoked()).toBe(false);
+
+    const restarted = await loadModules();
+    expect(restarted.analyticsStore.readAnalyticsSettings()).toMatchObject({
+      analyticsEnabled: false,
+      privacyConsentAccepted: false,
+    });
+
+    harness.userId = 'cloud-user-after-local';
+    harness.localMode = false;
+    restarted.currentDb.setCurrentDbClient(dbHarness.client, 'cloud-user-after-local');
+    restarted.analyticsService.initAnalyticsSettingsService({
+      prepare: restarted.reporting.prepareTokenReporting,
+      interrupt: restarted.reporting.interruptTokenReporting,
+      revokeAll: restarted.reporting.revokeAllTokenReporting,
+      report: restarted.reporting.reportTokenUsage,
+    });
+    const acceptConsent = harness.handlers.get('analytics:consent-accept')!;
+    expect(acceptConsent({})).toMatchObject({
+      privacyConsentAccepted: true,
+      analyticsEnabled: false,
+      allowed: false,
+    });
+    await restarted.reporting.reportTokenUsage();
+    expect(harness.netFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects analytics disable on stale DB, cross-account mismatch, inconsistent local mode, active boundary, and mid-revocation mode flip without POSIX swaps', async () => {
+    const { root, profileDir } = createTempProfile('analytics-mismatch-controls-');
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    setElectronPaths(profileDir);
+
+    const m = await loadModules();
+    const dbHarness = createTokenReportingDb(path.join(root, 'account.sqlite'));
+    cleanups.push(() => dbHarness.db.close());
+
+    const analyticsFile = path.join(profileDir, 'analytics-settings.json');
+    const grantsFile = path.join(profileDir, m.revocationCore.TOKEN_GRANTS_FILE);
+    const grantsJson = JSON.stringify({
+      otherGrant: { secret: '66'.repeat(32), day: '2026-12-18', baseline: {}, acknowledged: {} },
+    });
+    const settingsJson = JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: true });
+    fs.writeFileSync(analyticsFile, settingsJson);
+    fs.writeFileSync(grantsFile, grantsJson);
+
+    m.analyticsService.initAnalyticsSettingsService({
+      prepare: m.reporting.prepareTokenReporting,
+      interrupt: m.reporting.interruptTokenReporting,
+      revokeAll: m.reporting.revokeAllTokenReporting,
+      report: m.reporting.reportTokenUsage,
+    });
+    const setEnabled = harness.handlers.get('analytics:settings-set-enabled')!;
+
+    const expectRejected = (userId: string | null, localMode: boolean, dbOwner: string) => {
+      harness.userId = userId;
+      harness.localMode = localMode;
+      m.currentDb.setCurrentDbClient(dbHarness.client, dbOwner);
+      expect(() => setEnabled({}, false)).toThrow('[INTERNAL]');
+      expect(fs.readFileSync(grantsFile, 'utf8')).toBe(grantsJson);
+      expect(fs.readFileSync(analyticsFile, 'utf8')).toBe(settingsJson);
+    };
+
+    expectRejected(null, true, 'user-privacy-1');
+    expectRejected(null, false, 'user-privacy-1');
+    expectRejected(null, false, LOCAL_PROFILE_DATA_OWNER_ID);
+    expectRejected('user-privacy-1', false, LOCAL_PROFILE_DATA_OWNER_ID);
+    expectRejected('other-account', false, 'user-privacy-1');
+    expectRejected('user-privacy-1', true, LOCAL_PROFILE_DATA_OWNER_ID);
+
+    harness.userId = null;
+    harness.localMode = true;
+    harness.boundaryPending = true;
+    m.currentDb.setCurrentDbClient(dbHarness.client, LOCAL_PROFILE_DATA_OWNER_ID);
+    expect(() => setEnabled({}, false)).toThrow('[INTERNAL]');
+    expect(fs.readFileSync(grantsFile, 'utf8')).toBe(grantsJson);
+    expect(fs.readFileSync(analyticsFile, 'utf8')).toBe(settingsJson);
+    harness.boundaryPending = false;
+
+    harness.userId = null;
+    harness.localMode = false;
+    m.currentDb.clearCurrentDbClient();
+    expect(setEnabled({}, false)).toMatchObject({ analyticsEnabled: false, allowed: false });
+    expect(fs.readFileSync(grantsFile, 'utf8')).toBe('{}');
+
+    const flipCase = await loadModules();
+    const flipDb = createTokenReportingDb(path.join(root, 'flip-local.sqlite'));
+    cleanups.push(() => flipDb.db.close());
+    flipDb.db
+      .prepare('INSERT INTO token_reporting_window(id,generation,day,starts_at) VALUES(1,?,?,?)')
+      .run('d'.repeat(64), '2026-12-18', 1);
+    flipDb.db
+      .prepare('INSERT INTO token_reporting_first_day(provider,billing,model,generation,input,output,cache_read,cache_write,harness) VALUES(?,?,?,?,1,1,0,0,?)')
+      .run('cindy', 'plan', 'auto', 'd'.repeat(64), 'codex');
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    flipDb.setSqlHook(async (query) => {
+      if (query.startsWith('DELETE FROM token_reporting_first_day')) {
+        paused.resolve();
+        await resume.promise;
+      }
+    });
+    harness.userId = null;
+    harness.localMode = true;
+    flipCase.currentDb.setCurrentDbClient(flipDb.client, LOCAL_PROFILE_DATA_OWNER_ID);
+    flipCase.analyticsService.initAnalyticsSettingsService({
+      prepare: flipCase.reporting.prepareTokenReporting,
+      interrupt: flipCase.reporting.interruptTokenReporting,
+      revokeAll: flipCase.reporting.revokeAllTokenReporting,
+      report: flipCase.reporting.reportTokenUsage,
+    });
+    flipCase.reporting.revokeAllTokenReporting();
+    await paused.promise;
+    harness.localMode = false;
+    resume.resolve();
+    await runQuitHooks();
+    expect(flipDb.db.prepare('SELECT count(*) AS n FROM token_reporting_first_day').get()).toEqual({ n: 1 });
+    expect(flipCase.reporting.reportTokenUsage.control?.revoked()).toBe(true);
   });
 });

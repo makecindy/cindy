@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -17,7 +17,7 @@ import type { BotProfileSourceFailure } from '../../../shared/botProfileSources'
 import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { BotAvatar } from './BotAvatar';
 import { BotDeleteDialog } from './BotDeleteDialog';
-import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
+import { BotGroupMessageAttachments, useBotGroupInlineAttachments } from './BotGroupMessageAttachments';
 import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import { BotSessionContentHeaderRegistration, type BotChatIdentity } from './BotSessionContentHeader';
 import { ensureBotProfilesLoaded } from './botStore';
@@ -351,8 +351,28 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
             </article>
           ) : (
             <article key={message.id} className={`flex min-w-0 flex-col gap-2 text-[var(--msg-assistant-text)] ${CHAT_BODY_CLASS}`}>
-              {message.text ? <MarkdownRenderer renderRichAnswers streamFadeKey={`cloud:${botId}:${message.id}`} workingDir="" content={message.text} allowPrivilegedLinks={false} /> : null}
-              {message.attachments?.length ? <CloudMessageAttachments botId={botId} files={message.attachments} align="start" /> : null}
+              {message.attachments?.length ? (
+                <CloudMessageAttachments
+                  botId={botId}
+                  files={message.attachments}
+                  align="start"
+                  renderText={message.text
+                    ? (inline) => (
+                        <MarkdownRenderer
+                          renderRichAnswers
+                          streamFadeKey={`cloud:${botId}:${message.id}`}
+                          workingDir=""
+                          content={message.text}
+                          allowPrivilegedLinks={false}
+                          resolveInlineAttachment={inline.resolveInlineAttachment}
+                          onOpenInlineAttachment={inline.openInlineAttachment}
+                        />
+                      )
+                    : undefined}
+                />
+              ) : message.text ? (
+                <MarkdownRenderer renderRichAnswers streamFadeKey={`cloud:${botId}:${message.id}`} workingDir="" content={message.text} allowPrivilegedLinks={false} />
+              ) : null}
             </article>
           ))}
         </div>
@@ -412,10 +432,11 @@ function useNearView(ref: { current: Element | null }): boolean {
   return near;
 }
 
-function CloudMessageAttachments({ botId, files, align }: {
+function CloudMessageAttachments({ botId, files, align, renderText }: {
   botId: string;
   files: ReadonlyArray<{ mediaId: string; name: string }>;
   align: 'start' | 'end';
+  renderText?: (inline: ReturnType<typeof useBotGroupInlineAttachments>) => ReactNode;
 }) {
   const [loaded, setLoaded] = useState<Record<string, BotGroupAttachment | 'unavailable'>>({});
   const key = files.map((file) => file.mediaId).join(',');
@@ -495,7 +516,20 @@ function CloudMessageAttachments({ botId, files, align }: {
     return { id: file.mediaId, name: file.name, category: 'file', mimeType: '', size: 0, url: null, path: null,
       state: value === 'unavailable' ? 'unavailable' : 'loading' };
   });
-  return <div ref={box} className="min-w-0 max-w-full"><BotGroupMessageAttachments attachments={attachments} align={align}
-    resolveAttachmentPath={resolveAttachmentPath} recoverAttachmentImage={recoverAttachmentImage}
-    resolveAttachmentImage={resolveAttachmentImage} /></div>;
+  const inline = useBotGroupInlineAttachments({
+    attachments,
+    resolveAttachmentPath,
+    resolveAttachmentImage,
+  });
+  return (
+    <>
+      {renderText ? renderText(inline) : null}
+      <div ref={box} className="min-w-0 max-w-full">
+        <BotGroupMessageAttachments attachments={attachments} align={align}
+          resolveAttachmentPath={resolveAttachmentPath} recoverAttachmentImage={recoverAttachmentImage}
+          resolveAttachmentImage={resolveAttachmentImage} />
+      </div>
+      {inline.previewNode}
+    </>
+  );
 }

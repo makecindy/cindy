@@ -1,14 +1,28 @@
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  collaborationSettingsDefaults,
+  notifyBotRotationIntervalChanged,
+  readHostCollaborationSettings,
+} from '../../../maker-host/collaborationSettingsCore.js';
+import { defaultBotRotation } from '../../../../shared/botRotationSettings.js';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../client/current.js';
+import { contextSnapshotForEvent } from '../../../maker-ipc/sessionContextSnapshot.js';
+import { rememberRotationContext } from '../../../maker-ipc/botRotationContext.js';
 import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../../scheduler-host/replyOrigin.js';
 import * as grants from '../../../scheduler-host/feishuDeliveryStore.js';
 import { scheduleReplyOrigins } from '../../../scheduler-host/replyOriginFilesCore.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { DbClient } from '../../client/DbClient.js';
 import { currentDbRpcAdmissionClass } from '../../client/rpcAdmission.js';
 import type { DbTxName } from '../../client/tx/types.js';
 import { tx } from '../../worker/opHandlers/tx.js';
+import { createAgentHandoffPendingRegistry } from '../../../maker-ipc/agentHandoff.js';
 import { configureBotCanonicalReplacementCoordinator } from '../../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js';
 import { throwIpcError } from '../../../utils/ipcValidate.js';
 import {
   BOT_CANONICAL_ROTATE_AGE_MIN_MESSAGES,
@@ -32,9 +46,18 @@ import {
   syncPostCanonicalRotationRuntime,
 } from '../botCanonicalRotationHandoff.js';
 import { bindingStore, SqliteBindingStore } from '../../../im/binding.js';
+import { createCompanionMirror, type CompanionMirrorRow } from '../../../companion-cloud/mirror.js';
+import { importCloudHistoryDetailed } from '../../../companion-cloud/materialize.js';
+import { fakeApi, memoryState } from '../../../companion-cloud/__tests__/fakes.js';
+import { buildLocalCloudMessageMatcher } from '../../../mcp-integrations/companionCloudHistory.js';
+
+function createPendingHandoff() {
+  return createAgentHandoffPendingRegistry(async () => null);
+}
 
 function idleRestorePorts() {
   return {
+    pendingHandoff: createPendingHandoff(),
     ensureQueueRestored: async () => true,
     hasPendingInput: () => false,
     onScheduleChanged: vi.fn(),
@@ -322,7 +345,11 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       const closeSession = vi.fn(async () => {});
       const onSessionPatched = vi.fn();
 
+      const query = vi.fn(async () => null);
+      const pendingHandoff = createAgentHandoffPendingRegistry(query);
+      expect(await pendingHandoff.peek('sess-rotate')).toBeNull();
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff,
         client,
         assertCurrent: () => {},
         closeSession,
@@ -380,10 +407,145 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       expect(parsed.reason).toBe('canonical-rotation');
       expect(parsed.sourceSdkSessionId).toBe('sdk-sess-rotate');
       expect(parsed.handoff).toContain('full conversation history intact');
+      expect(await pendingHandoff.peek('sess-rotate')).toBe(parsed.handoff);
+      pendingHandoff.consume('sess-rotate');
+      expect(await pendingHandoff.peek('sess-rotate')).toBeNull();
+      expect(query).toHaveBeenCalledTimes(1);
     } finally {
       sqlite.close();
     }
   });
+
+  it('rotates only idle current native contexts, preserving history and links', async () => {
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, { botId: 'b', sessionId: 's', createdAt: 1000, lastActivityAt: 5000,
+      messageCount: 2, contextTokens: 82_000 });
+    sqlite.exec(`INSERT INTO schedules VALUES ('job', 'active', 's', 1);
+      CREATE TABLE im_bindings (target_session_id TEXT);
+      INSERT INTO im_bindings VALUES ('s');`);
+    let now = 5999;
+    let draft = false;
+    let running = false;
+    configureBotCanonicalReplacementCoordinator(async (_, operation) => {
+      if (running) throwIpcError('SESSION_RUNNING', 'Running');
+      return operation();
+    });
+    const closeSession = vi.fn(async () => {});
+    setCurrentDbClient(client, 'owner');
+    onTestFinished(() => clearCurrentDbClient(client));
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const session = { id: 's', sdkSessionId: 'old', instanceId: 'i', agentKind: 'pi' as const, getTurnGeneration: () => 1 };
+    const record = (data: Record<string, number>) => {
+      const event = { type: 'status' as const, data: { status: 'Done', isRunning: false, ...data } };
+      const snapshot = contextSnapshotForEvent(session, event);
+      if (snapshot) rememberRotationContext(session, event, snapshot.contextTokens);
+    };
+    const scan = () => rotateOversizedBotCanonicalSessions({
+      client, pendingHandoff: createPendingHandoff(), assertCurrent() {}, now: () => now,
+      policy: { ...policy, contextTokens: 80_000 }, closeSession, hasDraft: () => draft,
+    });
+    await expect(scan()).resolves.toEqual([]);
+    now++;
+    record({ contextTokens: 82_000 });
+    await expect(scan()).resolves.toEqual([]);
+    session.sdkSessionId = 'sdk-s';
+    record({ totalTokens: 100_000, cacheReadTokens: 90_000 });
+    await expect(scan()).resolves.toEqual([]);
+    now--;
+    record({ contextTokens: 82_000, cacheReadTokens: 70_000 });
+    await expect(scan()).resolves.toEqual([]);
+    now++;
+    running = true;
+    await expect(scan()).resolves.toEqual([]);
+    running = false;
+    draft = true;
+    await expect(scan()).resolves.toEqual([]);
+    draft = false;
+    sqlite.exec("INSERT INTO bot_delegations (id, parent_session_id, status) VALUES ('d', 's', 'running')");
+    await expect(scan()).resolves.toEqual([]);
+    sqlite.exec("UPDATE bot_delegations SET status = 'completed'");
+    expect(closeSession).not.toHaveBeenCalled();
+    await expect(scan()).resolves.toMatchObject([{ sessionId: 's', reason: 'context-tokens' }]);
+    expect(sqlite.prepare('SELECT canonical_session_id FROM bot_profiles').pluck().get()).toBe('s');
+    expect(sqlite.prepare('SELECT target_session_id FROM schedules').pluck().get()).toBe('s');
+    expect(sqlite.prepare('SELECT target_session_id FROM im_bindings').pluck().get()).toBe('s');
+    expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 's'").pluck().get()).toBe(3);
+    expect(sqlite.prepare('SELECT sdk_session_id FROM sessions').pluck().get()).toBeNull();
+    sqlite.exec("UPDATE sessions SET sdk_session_id = 'sdk-s', context_tokens = 82000");
+    now += 5000;
+    await expect(scan()).resolves.toEqual([]);
+  });
+
+  it('leaves a session alone during clear and abandons a rotation cleared while closing', async () => {
+    const { sqlite, client } = createFixtureDb();
+    const id = 'clearing';
+    const pendingHandoff = createPendingHandoff();
+    const closeSession = vi.fn(async () => pendingHandoff.sealClearBoundary(id));
+    const rotate = () => rotateOversizedBotCanonicalSessions({
+      client, pendingHandoff, policy, closeSession, assertCurrent() {}, now: () => 50_000,
+    });
+    try {
+      seedCompanion(sqlite, { botId: 'bot', sessionId: id, createdAt: 1, lastActivityAt: 2, messageCount: 10 });
+      const release = tryBeginSessionWrite(id, 'clear');
+      if (!release) throw new Error('Could not start clear');
+      try {
+        expect(await rotate()).toEqual([]);
+        expect(closeSession).not.toHaveBeenCalled();
+      } finally {
+        release();
+      }
+      expect(await rotate()).toEqual([]);
+      expect(closeSession).toHaveBeenCalledOnce();
+      expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE role = 'context_rebuild'").pluck().get()).toBe(0);
+      expect(await pendingHandoff.peek(id)).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['rollback', 'clear started', 'clear sealed', 'owner changed', 'link moved'])(
+    'never publishes a stale handoff when the rotation is interrupted (%s)', async interruption => {
+      const { sqlite, client } = createFixtureDb();
+      const id = 'rotating';
+      const pendingHandoff = createPendingHandoff();
+      let current = true;
+      try {
+        seedCompanion(sqlite, { botId: 'bot', sessionId: id, createdAt: 1, lastActivityAt: 2, messageCount: 10 });
+        expect(await pendingHandoff.peek(id)).toBeNull();
+        if (interruption === 'rollback') {
+          sqlite.exec(`CREATE TRIGGER reject_marker BEFORE INSERT ON messages WHEN NEW.role = 'context_rebuild'
+            BEGIN SELECT RAISE(ABORT, 'marker failed'); END`);
+        }
+        const commit = client.tx.bind(client);
+        vi.spyOn(client, 'tx').mockImplementationOnce(async (...args) => {
+          const result = await commit(...args);
+          if (interruption === 'owner changed') current = false;
+          if (interruption === 'link moved') sqlite.prepare("UPDATE bot_session_links SET role = 'history'").run();
+          if (interruption === 'clear started') {
+            const release = tryBeginSessionWrite(id, 'clear');
+            if (!release) throw new Error('Could not start clear');
+            onTestFinished(release);
+            pendingHandoff.invalidate(id);
+          }
+          if (interruption === 'clear sealed') pendingHandoff.sealClearBoundary(id);
+          return result;
+        });
+        const rotation = rotateOversizedBotCanonicalSessions({
+          client, pendingHandoff, policy, closeSession: async () => {}, now: () => 50_000,
+          assertCurrent() { if (!current) throw new Error('Account changed'); },
+        });
+        if (interruption === 'owner changed') await expect(rotation).rejects.toThrow('Account changed');
+        else await rotation;
+        expect(client.tx).toHaveBeenCalledOnce();
+        expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE role = 'context_rebuild'").pluck().get())
+          .toBe(interruption === 'rollback' ? 0 : 1);
+        expect(await pendingHandoff.peek(id)).toBeNull();
+      } finally {
+        sqlite.close();
+      }
+    },
+  );
 
   it('measures message counts and age strictly after the latest context_rebuild boundary', async () => {
     const { sqlite, client } = createFixtureDb();
@@ -407,6 +569,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -431,6 +594,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -469,6 +633,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       });
 
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -515,7 +680,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
         return result;
       });
       const closeSession = vi.fn(async () => {});
-      const ports = { client, assertCurrent: () => {}, closeSession, now: () => 50_000, policy };
+      const ports = { client, pendingHandoff: createPendingHandoff(), assertCurrent: () => {}, closeSession, now: () => 50_000, policy };
 
       expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
       expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
@@ -539,6 +704,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
         active = false;
       });
       await expect(rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {
           if (!active) throw new Error('Account changed');
@@ -614,6 +780,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       ).run(utf8Payload, utf8Payload);
 
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),
@@ -665,6 +832,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       } as unknown as DbClient;
 
       await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client: wrappedClient,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),
@@ -691,6 +859,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       } as unknown as DbClient;
 
       await expect(rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client: abortClient,
         assertCurrent: () => {
           if (!active) throw new Error('Account switched mid-sweep');
@@ -796,6 +965,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff: createPendingHandoff(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -1005,6 +1175,97 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       expect(sqlite.prepare(`SELECT l.session_id, l.profile_version, s.permission_mode, s.sdk_session_id
         FROM bot_session_links l JOIN sessions s ON s.id = l.session_id WHERE l.bot_id = 'bot-legacy'`).all())
         .toEqual([{ session_id: 'sess-1', profile_version: 2, permission_mode: 'ask', sdk_session_id: null }]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('keeps colliding cloud history copies recognizable so restored rows are never uploaded as new messages', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot-cloud', sessionId: 'old', createdAt: 1_000, lastActivityAt: 1_000, messageCount: 0 });
+      sqlite.exec(`
+        UPDATE sessions SET status = 'archived' WHERE id = 'old';
+        UPDATE bot_session_links SET role = 'history', archived_at = 2000 WHERE session_id = 'old';
+        UPDATE bot_profiles SET canonical_session_id = 'new' WHERE id = 'bot-cloud';
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('mid', 'archived', 2000, 2500), ('new', 'active', 3000, 3000);
+        INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at, archived_at)
+          VALUES ('mid', 'bot-cloud', 'mid', 'history', 2000, 3000), ('new', 'bot-cloud', 'new', 'canonical', 3000, NULL);
+        INSERT INTO bot_lifecycle_events VALUES
+          ('ev-mid', 'bot-cloud', 'mid', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 2000),
+          ('ev-new', 'bot-cloud', 'new', 'canonical-rotated', '{"previousCanonicalSessionId":"mid"}', 3000);
+      `);
+      const withFile = JSON.stringify({ text: 'see file', images: [], files: [{ name: 'a.txt', path: '/synthetic/new.txt' }] });
+      const insert = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      const seeded: Array<[string, string, string, string, string, number, number | null]> = [
+        ['old-copy', 'cloud-history:c1', 'old', 'user', 'see file', 1_100, null],
+        ['mid-copy', 'cloud-history:c1', 'mid', 'user', withFile, 1_100, null],
+        ['new-copy', 'cloud-history:c1', 'new', 'user', 'edited', 1_100, null],
+        ['old-gone', 'cloud-history:c2', 'old', 'assistant', 'withdrawn', 1_200, 1_300],
+        ['new-gone', 'cloud-history:c2', 'new', 'assistant', 'withdrawn copy', 1_200, 1_300],
+        ['new-only', 'cloud-history:c3', 'new', 'user', 'single copy', 1_400, null],
+        ['old-local', 'typed', 'old', 'user', 'typed before', 1_500, null],
+        ['new-local', 'typed', 'new', 'user', 'typed after', 3_100, null],
+      ];
+      for (const row of seeded) insert.run(...row);
+
+      const ports = { ...idleRestorePorts(), client, assertCurrent: () => {}, closeSession: async () => {}, now: () => 9_000 };
+      await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toHaveLength(1);
+
+      const { api, calls } = fakeApi((route) => {
+        if (route === '/conversations') return { id: 'abc-1' };
+        if (!route.includes('/messages?')) return {};
+        return ['c1', 'c2', 'c3', 'c4'].map((id, index) => ({
+          id, seq: String(index + 1), authorId: id === 'c2' ? 'actor' : 'human',
+          createdAt: new Date([1_100, 1_200, 1_400, 1_100][index]!).toISOString(), content: [{ type: 'text', text: id }],
+        }));
+      });
+      const columns = 'id, client_id AS clientId, role, content, agent_meta AS agentMeta, created_at AS createdAt';
+      const mirror = createCompanionMirror({
+        api, state: memoryState().state, humanActorId: () => 'human', canonicalSession: async () => 'old',
+        rowsAfter: async (sessionId, cursor, limit) => sqlite.prepare(`SELECT ${columns} FROM messages WHERE session_id = ? AND rewind_at IS NULL
+          AND (created_at > ? OR (created_at = ? AND id > ?)) ORDER BY created_at, id LIMIT ?`)
+          .all(sessionId, cursor.createdAt, cursor.createdAt, cursor.id, limit) as CompanionMirrorRow[],
+        latestRows: async (sessionId, limit) => sqlite.prepare(`SELECT ${columns} FROM messages WHERE session_id = ? AND rewind_at IS NULL
+          ORDER BY created_at DESC, id DESC LIMIT ?`).all(sessionId, limit) as CompanionMirrorRow[],
+      });
+      await mirror.syncBot('bot-cloud', 'actor', 'Bot');
+      expect(calls.filter(call => call.route.endsWith('/import'))
+        .flatMap(call => (call.data as { messages: Array<{ sourceId: string }> }).messages.map(message => message.sourceId)))
+        .toEqual(['cindy:old:old-local', 'cindy:old:new-local']);
+
+      const inserted: string[] = [];
+      await importCloudHistoryDetailed({
+        api, sessionId: 'old', botActorId: 'actor', roomId: 'abc-1', mode: 'full',
+        host: {
+          localMessageTimes: async (sessionId, from) => (sqlite.prepare(`SELECT role, created_at AS createdAt, client_id AS clientId, rewind_at AS rewindAt
+            FROM messages WHERE session_id = ? AND created_at >= ? AND role IN ('user', 'assistant')`).all(sessionId, from) as
+            Array<{ role: string; createdAt: number; clientId: string; rewindAt: number | null }>)
+            .map(({ rewindAt, ...row }) => ({ ...row, ...(rewindAt !== null ? { removed: true } : {}) })),
+          insertHistory: async (_sessionId, row) => { inserted.push(row.clientId); },
+        },
+      });
+      expect(inserted).toEqual([]);
+
+      const restored = sqlite.prepare(`SELECT id, client_id AS clientId, session_id AS sessionId, role, content, created_at AS createdAt,
+        rewind_at AS rewindAt FROM messages WHERE role != 'context_rebuild'`).all() as Array<{ id: string; clientId: string }>;
+      expect(new Map(restored.map(row => [row.id, row.clientId]))).toEqual(new Map([
+        ['old-copy', 'cloud-history:c1'],
+        ['mid-copy', 'restored:mid:mid-copy:cloud-history:c1'],
+        ['new-copy', 'restored:new:new-copy:cloud-history:c1'],
+        ['old-gone', 'cloud-history:c2'],
+        ['new-gone', 'restored:new:new-gone:cloud-history:c2'],
+        ['new-only', 'cloud-history:c3'],
+        ['old-local', 'typed'],
+        ['new-local', 'restored:new:new-local:typed'],
+      ]));
+      const onlyCopyMatched = buildLocalCloudMessageMatcher([
+        { role: 'user', createdAt: 1_100, clientId: restored.find(row => row.id === 'new-copy')!.clientId },
+      ]);
+      expect(onlyCopyMatched.has({ id: 'c1', role: 'user', createdAt: 1_100 })).toBe(true);
+      for (const [id, , , role, content, createdAt, rewindAt] of seeded) {
+        expect(restored.find(row => row.id === id)).toMatchObject({ sessionId: 'old', role, content, createdAt, rewindAt });
+      }
     } finally {
       sqlite.close();
     }
@@ -1321,6 +1582,109 @@ describe('startBotCanonicalRotationMaintenance', () => {
       },
     };
   }
+
+  it('reschedules a pending check when rotation settings change', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 0 });
+    const botRotation = { ...defaultBotRotation, intervalMinutes: 1 };
+    const stop = startBotCanonicalRotationMaintenance(harness.read, {
+      initialDelayMs: 10, restoreInitialDelayMs: 10,
+      readSettings: async () => botRotation,
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    notifyBotRotationIntervalChanged({ ...collaborationSettingsDefaults, botRotation });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(harness.rotateCandidateCalls).toHaveLength(2);
+    stop();
+    notifyBotRotationIntervalChanged(collaborationSettingsDefaults);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('falls back to default rotation policy and logs error code when settings file cannot be read', async () => {
+    vi.useFakeTimers();
+    const profileDir = await mkdtemp(path.join(os.tmpdir(), 'bot-rotation-eisdir-'));
+    const { sqlite, client } = createFixtureDb();
+    let stop: (() => void) | undefined;
+    try {
+      await mkdir(path.join(profileDir, 'collaboration-settings.json'));
+      const now = 10_000_000;
+      seedCompanion(sqlite, {
+        botId: 'bot-eisdir',
+        sessionId: 'sess-eisdir',
+        createdAt: now - 2 * 60 * 60_000,
+        lastActivityAt: now - 60 * 60_000,
+        messageCount: BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+      });
+      const log = { warn: vi.fn() };
+      let markReadSettled!: () => void;
+      const readSettled = new Promise<void>(resolve => { markReadSettled = resolve; });
+      let readAttempts = 0;
+      stop = startBotCanonicalRotationMaintenance(() => ({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: async () => false,
+        now: () => now,
+        log,
+      }), {
+        initialDelayMs: 10,
+        restoreInitialDelayMs: 10,
+        log,
+        readSettings: async () => {
+          readAttempts += 1;
+          try {
+            return (await readHostCollaborationSettings(profileDir)).botRotation;
+          } finally {
+            markReadSettled();
+          }
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(10);
+      await readSettled;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(readAttempts).toBe(1);
+      expect(log.warn).toHaveBeenCalledWith(
+        'Companion canonical rotation settings unavailable, using defaults',
+        { error: 'EISDIR' },
+      );
+      expect(JSON.stringify(log.warn.mock.calls)).not.toContain(profileDir);
+      expect(sqlite.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'sess-eisdir'").pluck().get()).toBeNull();
+      expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'sess-eisdir' AND role = 'context_rebuild'").pluck().get())
+        .toBe(1);
+    } finally {
+      stop?.();
+      sqlite.close();
+      await rm(profileDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the latest interval after each sweep and returns to hourly checks on reset', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 0 });
+    let intervalMinutes: number | undefined = 2;
+    const stop = startBotCanonicalRotationMaintenance(harness.read, {
+      initialDelayMs: 10, restoreInitialDelayMs: 10,
+      readSettings: async () => intervalMinutes ? {
+        intervalMinutes, idleMinutes: 30, softMessages: 800, hardMessages: 2000,
+        softBytes: 8388608, hardBytes: 16777216,
+      } : undefined,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      intervalMinutes = undefined;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(harness.rotateCandidateCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(3599999);
+      expect(harness.rotateCandidateCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.rotateCandidateCalls).toHaveLength(3);
+    } finally {
+      stop();
+    }
+  });
 
   it('runs quick restore, periodic scans, and stops cleanly when disposed', async () => {
     vi.useFakeTimers();

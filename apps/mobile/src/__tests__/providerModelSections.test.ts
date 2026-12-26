@@ -366,8 +366,10 @@ describe('resolveRowSelection —— 选行落点(effort 优先级与桌面共�
   const memoryWith = (effort?: string, fast?: boolean | 'ultrafast'): MobileModelMemoryAccessors => ({
     getEffort: () => effort,
     setEffort: () => undefined,
+    clearEffort: () => undefined,
     getFast: () => fast,
     setFast: () => undefined,
+    clearFast: () => undefined,
   });
 
   it('换模型:有 (来源, 模型) 记忆 → 精确恢复', () => {

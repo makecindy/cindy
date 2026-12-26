@@ -111,4 +111,5 @@ export type HostFamilyAssembly = HostFamilyReplyScope & FamilyPortRegistration &
   readonly nativeOwnerPushChannels?: readonly [NativeOwnerPushChannel, ...NativeOwnerPushChannel[]];
   readonly resultFields: HostIpcResultFields;
   readonly bind: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
+  readonly nativeInternal?: (ctx: HostAssemblyContext) => Record<string, HostIpcBinding>;
 };

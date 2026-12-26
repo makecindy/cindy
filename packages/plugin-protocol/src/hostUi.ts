@@ -37,12 +37,15 @@ export interface GhostHostUiContribution extends GhostHostUiAction {
   title: string;
   position: string;
   kind?: 'button' | 'select' | 'status';
+  remoteSessions?: boolean;
   presentation?: 'sidebar' | 'popover';
   composerAction?: 'inline';
   concurrency?: 'queue' | 'replace';
   visible?: boolean;
   dynamicItems?: boolean;
   icon?: string;
+  iconOnly?: boolean;
+  messageAccess?: 'read' | 'append' | 'transform';
   showPluginName?: boolean;
   fontSize?: 12 | 13 | 14;
   options?: { label: string; value: string }[];
@@ -113,6 +116,11 @@ export function isInlineComposerAction(item: GhostHostUiContribution, views: Gho
 export function isDynamicComposerContribution(item: GhostHostUiContribution): boolean {
   return item.dynamicItems === true && item.position === 'composer.header' && (item.kind === undefined || item.kind === 'button');
 }
+export function isMessageAction(item: GhostHostUiContribution): boolean {
+  return item.position === 'message.actions' && (!item.kind || item.kind === 'button') && !!item.tool &&
+    item.remoteSessions !== true && (!item.match?.roles || item.match.roles.every(role => role === 'assistant')) &&
+    (item.messageAccess === 'read' || item.messageAccess === 'append' || item.messageAccess === 'transform');
+}
 export function matchesGhostHostUiAttachment(accept: GhostHostUiContribution['accept'], file: { name: string; mimeType: string }): boolean {
   const name = file.name.toLowerCase(), mime = file.mimeType.toLowerCase().split(';')[0].trim();
   return !!accept && (accept.extensions?.some(ext => name.endsWith(ext)) === true || accept.mimeTypes?.some(type =>
@@ -169,6 +177,7 @@ export function parseGhostHostUi(
     for (const item of raw.contributions) {
       if (!object(item) || !id(item.id) || ids.has(item.id) || !title(item.title) || !position(item.position) ||
           (item.icon !== undefined && !id(item.icon)) ||
+          (item.remoteSessions !== undefined && typeof item.remoteSessions !== 'boolean') ||
           (item.visible !== undefined && typeof item.visible !== 'boolean') ||
           (item.dynamicItems !== undefined && typeof item.dynamicItems !== 'boolean') ||
           (item.concurrency !== undefined && typeof item.concurrency !== 'string') ||
@@ -206,6 +215,9 @@ export function parseGhostHostUi(
         if (item.match.tools !== undefined && !strings(item.match.tools)) return null;
         if (item.match.plugins !== undefined && !strings(item.match.plugins)) return null;
       }
+      if (source === 'package' && item.messageAccess !== undefined && !isMessageAction(item as GhostHostUiContribution)) return null;
+      if (source === 'package' && item.iconOnly !== undefined && (typeof item.iconOnly !== 'boolean' ||
+          item.position !== 'message.actions' || !item.icon || item.kind !== undefined && item.kind !== 'button')) return null;
     }
   }
   if (raw.settings !== undefined) {
@@ -286,8 +298,19 @@ export function composerPetApproval(host?: GhostHostUi): string | undefined {
     overhang: pet.overhang, hitArea: pet.hitArea?.map(({ x, y }) => [x, y]), menu: pet.menu?.map(item => item.id) });
 }
 
+export function messageActionApproval(host?: GhostHostUi): string | undefined {
+  const actions = host?.contributions?.filter(isMessageAction);
+  if (actions?.length) return JSON.stringify(actions.map(item => [item.id, item.tool, item.messageAccess]).sort());
+}
+
 export function hostUiApprovalSubjects(host: GhostHostUi): { key: string; detail: string }[] {
   const result: { key: string; detail: string }[] = [];
+  const messages = messageActionApproval(host);
+  if (messages) {
+    const level = ['transform', 'append', 'read'].find(access =>
+      host.contributions?.some(item => isMessageAction(item) && item.messageAccess === access));
+    result.push({ key: `messageAccess:${level}`, detail: messages });
+  }
   const pet = composerPetApproval(host);
   if (pet) result.push({ key: 'composerPet', detail: pet });
   for (const view of host.views ?? []) result.push({ key: `view:${view.id}`,

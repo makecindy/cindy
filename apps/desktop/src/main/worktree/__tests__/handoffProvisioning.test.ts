@@ -191,6 +191,8 @@ describe('handoffProvisioning', () => {
       status: 'provisioning',
       name: 'eager-turing',
     });
+    expect(h.service.listRunningAndProvisioningSessionIds(['another-task'])).toEqual(new Set(['another-task', 's-slow']));
+    expect(h.service.listRunningAndProvisioningSessionIds(['s-slow', 'another-task'])).toEqual(new Set(['s-slow', 'another-task']));
 
     const meta = makeMeta('s-slow', '/repo/.cindy-worktrees/eager-turing', [
       'Unity Client/Library/ was skipped because the Unity versions differ',
@@ -204,6 +206,7 @@ describe('handoffProvisioning', () => {
     expect(h.locks.get('s-slow')).toBe(false);
     expect(h.service.isBlocked('s-slow')).toBe(false);
     expect(h.service.getSnapshot('s-slow')).toBeNull();
+    expect(h.service.listRunningAndProvisioningSessionIds(['another-task'])).toEqual(new Set(['another-task']));
     expect(h.changes.at(-1)).toEqual({ sessionId: 's-slow', snapshot: null });
   });
 

@@ -31,6 +31,7 @@ function fixture() {
       mask: vi.fn(async () => ({ state: {} })),
       listThreads: vi.fn(async () => ({ threads: [], hasMore: false, nextBefore: null })),
       readers: vi.fn(async () => ({ readers: [] })),
+      reactorsPage: vi.fn(async () => ({ reactors: [] })),
 
     },
     reactorPage: vi.fn<ChatRoomPorts['reactorPage']>(async () => []),

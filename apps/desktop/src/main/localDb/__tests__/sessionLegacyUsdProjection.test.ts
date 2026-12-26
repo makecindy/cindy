@@ -279,6 +279,52 @@ describe('sessionToCamel runtime projection', () => {
     });
   });
 
+  it.each([
+    { name: 'legacy-missing-map', agentKind: 'acp' as const, sdkSessionId: 'legacy-native', nativeMap: new Map<string, string>(), taskPin: 'manual-b', autoSwitch: true, expected: 'default' },
+    { name: 'explicit-native-map', agentKind: 'acp' as const, sdkSessionId: 'mapped-native', nativeMap: new Map([['mapped-native', 'acct-a']]), taskPin: 'manual-b', autoSwitch: true, expected: 'acct-a' },
+    { name: 'unstarted', agentKind: 'acp' as const, sdkSessionId: null, nativeMap: new Map<string, string>(), taskPin: 'manual-b', autoSwitch: true, expected: 'manual-b' },
+    { name: 'paused-source', agentKind: 'acp' as const, sdkSessionId: 'legacy-native', nativeMap: new Map<string, string>(), taskPin: 'manual-b', autoSwitch: false, expected: 'default' },
+    { name: 'non-acp-native-differs', agentKind: 'cc' as const, sdkSessionId: 'cc-native', nativeMap: new Map([['cc-native', 'acct-a']]), taskPin: 'manual-b', autoSwitch: true, expected: 'acct-a' },
+  ])('forwards sdkSessionId to modelGroupBinding projection for $name', ({ agentKind, sdkSessionId, nativeMap, taskPin, autoSwitch, expected }) => {
+    const { projectScheduledPreferences } = createSessionRuntimeProjection({ broadcastSessionPatched: vi.fn() });
+    const resolveAccount = (nativeId: string | null | undefined) => {
+      if (nativeId) {
+        const mapped = nativeMap.get(nativeId);
+        if (mapped) return mapped;
+        if (agentKind === 'acp') return 'default';
+      }
+      return taskPin;
+    };
+    setSessionRuntimeProjector(createSessionRuntimeProjector({
+      projectScheduledPreferences,
+      runtimePluginsSelected: () => false,
+      projectModelGroupBinding: (_id, target) => ({
+        modelGroupBinding: {
+          selection: { type: 'route', id: 'synthetic-source' },
+          routeName: 'Synthetic source',
+          autoSwitch,
+          currentAccountId: resolveAccount('sdkSessionId' in target ? target.sdkSessionId : undefined),
+        },
+        modelGroupCurrentBinding: null,
+      }),
+    }));
+    const session = sessionToCamel(sessionRow({
+      sdkSessionId,
+      agentKind,
+      providerId: agentKind === 'acp' ? 'acp-plugin:test:engine' : 'openai',
+    }));
+    expect(session.modelGroupBinding?.currentAccountId).toBe(expected);
+    if (agentKind === 'acp' && sdkSessionId === 'mapped-native') {
+      nativeMap.set('mapped-native', 'acct-b');
+      const switched = sessionToCamel(sessionRow({
+        sdkSessionId,
+        agentKind,
+        providerId: 'acp-plugin:test:engine',
+      }));
+      expect(switched.modelGroupBinding?.currentAccountId).toBe('acct-b');
+    }
+  });
+
   it('removes the injected runtime projection when the composition root is reset', () => {
     setSessionRuntimeProjector(() => ({ model: 'temporary-model' }));
     setSessionRuntimeProjector(null);

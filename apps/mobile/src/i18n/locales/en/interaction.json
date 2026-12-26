@@ -45,6 +45,8 @@
     "alwaysAllow": "Always allow this session",
     "alwaysAllowAccessibility": "Always allow permission requests this session",
     "alwaysAllowConfirm": "Confirm allow this session",
+    "alwaysAllowForgePlugin": "Always allow",
+    "alwaysAllowForgePluginAccessibility": "Always allow installing and updating this locally developed plugin",
     "allowOnce": "Allow once",
     "allowOnceAccessibility": "Allow permission request once",
     "allowOnceConfirm": "Confirm allow once",

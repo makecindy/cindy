@@ -35,6 +35,7 @@ import {
 } from '../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon/src/service/release.js';
 import {
+  type InstallServiceOptions,
   installDaemonSupervisor,
   installPlatformService,
   installSupervisorRuntime,
@@ -397,6 +398,7 @@ async function connectDesktopBridge(
 export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBridgeOptions & {
   autoStart?: boolean;
   registerService?: boolean;
+  macStandby?: InstallServiceOptions['macStandby'];
   nodeExecutable?: string;
 }): Promise<boolean> {
   if (!options.rootDir && !isIndependentRemoteDaemonOptIn()) {
@@ -440,7 +442,8 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
         if (await attachExisting()) return true;
 
         if (options.authorized && !options.authorized()) return false;
-        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService, options.serviceName);
+        const ready = await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options);
+        if (!ready) return false;
         return attachAfterStart();
       },
     );
@@ -456,11 +459,10 @@ async function bootstrapIndependentRemoteDaemon(
   store: VersionedDaemonStore,
   bundled: BundledRemoteDaemonRelease,
   nodeExecutable: string | undefined,
-  registerService?: boolean,
-  brandSlug?: string,
-): Promise<void> {
-  if (registerService) {
-    await installPlatformService({
+  options: { registerService?: boolean; serviceName?: string; macStandby?: InstallServiceOptions['macStandby'] },
+): Promise<boolean> {
+  if (options.registerService) {
+    const result = await installPlatformService({
       daemonRoot: store.paths.root,
       nodeExecutable,
       release: {
@@ -469,12 +471,13 @@ async function bootstrapIndependentRemoteDaemon(
         sha256: bundled.sha256,
       },
       registerWithOs: true,
-      brandSlug,
+      brandSlug: options.serviceName,
+      macStandby: options.macStandby,
       ...(process.platform === 'darwin' ? {
         appBundleExecutable: path.join(store.paths.currentLink, 'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon'),
       } : {}),
     });
-    return;
+    return !result.deferred;
   }
 
   await store.ensureLayout();
@@ -489,6 +492,7 @@ async function bootstrapIndependentRemoteDaemon(
   }
   await installDaemonSupervisor(store);
   spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable: nodeExecutable ?? await installSupervisorRuntime(store) });
+  return true;
 }
 
 export function syncSettingsToRemoteDaemon(): void {

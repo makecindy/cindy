@@ -410,6 +410,10 @@ function buildProjectGroups<T extends Pick<RemoteSessionListItem,
     .sort((a, b) => compareSessionListStrings(b.latestActivityAt, a.latestActivityAt));
 }
 
+export function mobileHomeSessionProjectKey(session: RemoteSessionListSessionLike): string | null {
+  return isDialogueSession(session) ? null : projectGroupKey(session);
+}
+
 function projectGroupKey(session: RemoteSessionListSessionLike): string {
   const deviceId = sessionDeviceKey(session as MobileHomeSessionLike)?.trim() || '__unknown_device__';
   if (isCindyMakeSession(session)) return `cindy-make:${encodeURIComponent(deviceId)}`;

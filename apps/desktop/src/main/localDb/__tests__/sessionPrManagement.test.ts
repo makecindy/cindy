@@ -8,6 +8,7 @@ import type { CurrentDbClientSnapshot } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import { tx as runTx } from '../worker/opHandlers/tx';
 import { navigateAndRehydrateSessionTree, assertSessionTreeOwner } from '../../maker-ipc/sessionTreeNavigation';
+import { createWireNoteMemory } from '../../maker-ipc/wireNoteMemory';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
 import { manageSessionPrs } from '../../git-context/manageSessionPrs';
 import { callGithubHelper, handleGithubReadInvoke } from '../../git-context/githubToolRouting';
@@ -728,6 +729,24 @@ describe('native tree navigation PR projection', () => {
   });
   const navigate = (result: NavigateSessionTreeResult) =>
     navigateAndRehydrateSessionTree('s', h.owner!, async () => result);
+  it('reasserts the next trusted device only after native navigation back to the phone branch', async () => {
+    const memory = createWireNoteMemory();
+    const local = () => memory.plan('s', {}, { confirmedLocal: true });
+    memory.plan('s', { 'client-environment': 'phone' }).commit();
+    local().commit();
+    const phone = branch('phone', 111);
+    const switchBranch = (cancelled: boolean) => navigateAndRehydrateSessionTree('s', h.owner!,
+      async () => ({ ...phone, cancelled }), undefined, memory.markDeviceForReassertion);
+    await switchBranch(true);
+    expect(local().notes).toEqual({});
+    await switchBranch(false);
+    memory.plan('s', {}).commit();
+    const returning = local();
+    expect(returning.notes['client-environment']).toContain('切回本机');
+    returning.commit();
+    expect(local().notes).toEqual({});
+  });
+
   async function seedA() {
     const result = branch('a', 111);
     const message = result.messages[0];

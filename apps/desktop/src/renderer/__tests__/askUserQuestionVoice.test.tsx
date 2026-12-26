@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import i18n from '@/i18n';
 import type { AskUserQuestionItem, PendingAskUser } from '@/lib/makerChatStore';
+import type { AttachedFile } from '@/lib/fileTypes';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
 import { ImageLightbox } from '../components/chat/ImageLightbox';
 
@@ -624,7 +625,9 @@ describe('companion voice mode integration', () => {
       expect(stop).toHaveBeenCalledOnce();
       expect(f.view.queryByTestId('ask-user-voice')).toBeNull();
       f.say('第一项');
-      expect(f.props.onAnswer).toHaveBeenCalledWith('question-1', { 'Choose a plan': '简洁' });
+      expect(f.props.onAnswer).toHaveBeenCalledWith('question-1', {
+        'Choose a plan': JSON.stringify(['简洁', '完整回答']),
+      });
     });
 
     it.each(['第一项', '第一个', '我选简洁。', '简洁', 'first option', 'option 1', '第一個'])(
@@ -641,6 +644,114 @@ describe('companion voice mode integration', () => {
       const f = setup({ options: [{ label: 'Other' }, { label: '简洁' }, { label: '详细' }] });
       f.say('第一项');
       expect(f.props.onAnswer).toHaveBeenCalledWith('question-1', { 'Choose a plan': '简洁' });
+    });
+
+    it('merges prefilled supplement text when speaking a single-select option on a blocking question', () => {
+      const voiceBridge: VoiceQuestionBridge = { current: null };
+      const onAnswer = vi.fn();
+      render(createElement(AskUserQuestionPrompt, {
+        sessionId: 'task',
+        pending: {
+          requestId: 'question-1',
+          questions: [{ question: 'Choose a plan', options: [{ label: '简洁' }, { label: '详细' }] }],
+        },
+        onAnswer,
+        viewerState: 'expanded',
+        onViewerStateChange: vi.fn(),
+        draft: {
+          requestId: 'question-1',
+          currentIndex: 0,
+          answers: {},
+          selectedLabels: [],
+          customInput: '  附带评论链接  ',
+          showCustomInput: true,
+          started: true,
+        },
+        onDraftChange: vi.fn(),
+        voiceBridge,
+      }));
+      act(() => voiceBridge.current?.receive('第一项'));
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith('question-1', {
+        'Choose a plan': JSON.stringify(['简洁', '附带评论链接']),
+      });
+    });
+
+    it('merges prefilled supplement text and attached images when speaking a single-select option on an async question', () => {
+      const voiceBridge: VoiceQuestionBridge = { current: null };
+      const onAnswer = vi.fn();
+      const imageAttachment: AttachedFile = {
+        id: 'att-1',
+        name: 'layout.png',
+        originalName: 'layout.png',
+        path: '/tmp/layout.png',
+        ext: '.png',
+        size: 128,
+        category: 'image',
+        mimeType: 'image/png',
+        url: `cindy-media://blobs/${'1'.repeat(64)}.png`,
+      };
+      render(createElement(AskUserQuestionPrompt, {
+        sessionId: 'task',
+        allowImageAttachments: true,
+        pending: {
+          requestId: 'question-async',
+          delivery: 'async',
+          questions: [{ question: 'Choose a plan', options: [{ label: '简洁' }, { label: '详细' }] }],
+        },
+        onAnswer,
+        viewerState: 'expanded',
+        onViewerStateChange: vi.fn(),
+        draft: {
+          requestId: 'question-async',
+          currentIndex: 0,
+          answers: {},
+          selectedLabels: [],
+          customInput: '参考附图',
+          showCustomInput: true,
+          started: true,
+          attachments: [imageAttachment],
+        },
+        onDraftChange: vi.fn(),
+        voiceBridge,
+      }));
+      act(() => voiceBridge.current?.receive('第一项'));
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith(
+        'question-async',
+        { 'Choose a plan': JSON.stringify(['简洁', '参考附图']) },
+        [imageAttachment],
+      );
+    });
+
+    it('keeps constrained single-select spoken answers pure even if draft text exists', () => {
+      const voiceBridge: VoiceQuestionBridge = { current: null };
+      const onAnswer = vi.fn();
+      render(createElement(AskUserQuestionPrompt, {
+        sessionId: 'task',
+        pending: {
+          requestId: 'question-constrained',
+          questions: [{
+            question: 'Choose a plan',
+            options: [{ label: '简洁' }, { label: '详细' }],
+            answerConstraints: { required: true, choices: ['简洁', '详细'] },
+          }],
+        },
+        onAnswer,
+        viewerState: 'expanded',
+        onViewerStateChange: vi.fn(),
+        draft: {
+          requestId: 'question-constrained',
+          currentIndex: 0,
+          answers: {},
+          selectedLabels: [],
+          customInput: '不应合并',
+          showCustomInput: true,
+          started: true,
+        },
+        onDraftChange: vi.fn(),
+        voiceBridge,
+      }));
+      act(() => voiceBridge.current?.receive('第一项'));
+      expect(onAnswer).toHaveBeenCalledExactlyOnceWith('question-constrained', { 'Choose a plan': '简洁' });
     });
 
     it('selects spoken display and raw labels and confirms the exact offered values', () => {

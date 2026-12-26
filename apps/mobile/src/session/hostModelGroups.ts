@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
+import { sameModelKey } from '@cindy/model-providers/model-identity';
 
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import type { MobileMakerTransport as MakerTransport } from '@/device-link/mobileMakerTransport';
+import type { ProviderShareCatalogEntry } from '@/device-link/providerShareCatalogCache';
 import * as selfHostedRelayRouting from '@/device-link/selfHostedRelayRouting';
 import { MODEL_GROUP_EFFORTS, type CompanionModelGroup } from './companionProfileData';
 import {
@@ -499,6 +502,7 @@ export interface HostModelGroupSkippedSource {
   agentDeviceId?: string;
   why: 'off' | 'unavailable' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
   reservePercent?: number;
+  limitedUntilMs?: number;
 }
 
 const SKIPPED_WHY = new Set<HostModelGroupSkippedSource['why']>(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
@@ -541,12 +545,14 @@ function parseSkippedSource(item: unknown): HostModelGroupSkippedSource | null {
   const reservePercent = rawReserve !== null && Number.isInteger(rawReserve) && rawReserve >= 1 && rawReserve <= 99
     ? rawReserve
     : undefined;
+  const limitedUntilMs = why === 'limited' ? num(entry.limitedUntilMs) : null;
   return {
     modelName: str(entry.modelName, 256) || model,
     sourceName: str(entry.sourceName, 256) || providerId,
     ...(agentDeviceId ? { agentDeviceId } : {}),
     why: why as HostModelGroupSkippedSource['why'],
     ...(reservePercent !== undefined ? { reservePercent } : {}),
+    ...(limitedUntilMs !== null && limitedUntilMs > 0 ? { limitedUntilMs } : {}),
   };
 }
 
@@ -699,9 +705,6 @@ export function parseHostModelGroupSwitchOffer(raw: unknown): HostModelGroupSwit
   };
 }
 
-const SAFETY_VENDOR_ID_PREFIX =
-  /^(?:chatgpt|codex|openai-codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
-
 export function canonicalSafetyModelId(raw: string | null | undefined): string | null {
   const cleaned = (raw ?? '')
     .trim()
@@ -709,16 +712,7 @@ export function canonicalSafetyModelId(raw: string | null | undefined): string |
     .replace(/^byok-[^/]+\//i, '')
     .toLowerCase();
   if (!cleaned) return null;
-  let id = stripCodexGatewayWirePrefix(cleaned).replace(/\[\d+[km]\]$/i, '');
-  id = id
-    .replace(/^x-ai\//i, 'xai/')
-    .replace(/^(?:global|us|eu|jp|au|ap)\./i, '')
-    .replace(/^(?:anthropic|meta|amazon|cohere|mistral|deepseek|ai21|twelvelabs|writer)\./i, '')
-    .replace(/^(?:@cf\/|workers-ai\/(?:@cf\/)?|accounts\/fireworks\/(?:models|routers)\/)/i, '')
-    .replace(SAFETY_VENDOR_ID_PREFIX, '')
-    .replace(/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)\.(\d+)/i, '$1-$2')
-    .replace(/v(\d+)p(\d+)/i, 'v$1.$2');
-  return id || cleaned;
+  return sameModelKey(stripCodexGatewayWirePrefix(cleaned)) || cleaned;
 }
 
 export function useHostModelGroupSwitchOffer(
@@ -816,6 +810,7 @@ export function hostModelGroupUnavailableText(
   fallbackName: string,
   t: TFunction,
   deviceName: (agentDeviceId: string) => string,
+  locale: string,
   detailsOnly = false,
 ): string {
   const name = result?.groupName || fallbackName;
@@ -824,7 +819,9 @@ export function hostModelGroupUnavailableText(
     source: formatHostModelGroupSwitchOfferModel(entry, t, deviceName),
     reason: entry.why === 'belowReserve' && entry.reservePercent
       ? t('models.modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
-      : t(`models.modelGroups.why.${entry.why}`),
+      : entry.why === 'limited' && entry.limitedUntilMs
+        ? t('models.modelGroups.why.limitedUntil', { reset: formatReset(entry.limitedUntilMs, locale) })
+        : t(`models.modelGroups.why.${entry.why}`),
   })).join(detailsOnly ? '\n' : t('models.modelGroups.why.separator'));
   if (detailsOnly) return reasons;
   return reasons
@@ -880,14 +877,58 @@ function exceptionText(result: Extract<HostModelGroupResult, { outcome: 'routed'
     : t(`models.modelGroups.why.${item.type === 'image' ? 'exceptionImage' : 'exceptionImageFallback'}`))).join(t('models.modelGroups.why.separator'));
 }
 
+export interface HostModelGroupLocationSources {
+  requireKnownDeviceName?: boolean;
+  remoteAgentCatalogs?: readonly { deviceId: string; name?: string | null }[];
+  extraCatalogs?: readonly { deviceId: string; name?: string | null }[];
+  remotePluginEngines?: readonly { deviceId?: string | null; deviceName?: string | null }[];
+  cachedShares?: readonly Pick<ProviderShareCatalogEntry, 'agentDeviceId' | 'ownerName'>[];
+  devices?: readonly { deviceId: string; name?: string | null }[];
+}
+
+export function resolveHostModelGroupLocationName(
+  agentDeviceId: string,
+  sources: HostModelGroupLocationSources,
+  t: TFunction,
+): string {
+  for (const catalogs of [sources.remoteAgentCatalogs, sources.extraCatalogs]) {
+    for (const catalog of catalogs ?? []) {
+      if (catalog.deviceId !== agentDeviceId) continue;
+      const name = knownMobileDeviceName(agentDeviceId, catalog.name);
+      if (name) return name;
+    }
+  }
+  for (const engine of sources.remotePluginEngines ?? []) {
+    if (engine.deviceId !== agentDeviceId) continue;
+    const name = knownMobileDeviceName(agentDeviceId, engine.deviceName);
+    if (name) return name;
+  }
+  const share = sources.cachedShares?.find((entry) => entry.agentDeviceId === agentDeviceId);
+  const ownerName = share?.ownerName?.trim();
+  if (ownerName) return t('providerShare.picker.shareName', { owner: ownerName });
+  const known = knownMobileDeviceName(agentDeviceId, undefined, sources.devices ?? []);
+  if (known) return known;
+  return sources.requireKnownDeviceName ? t('devices.cloudCompanion.unknownDevice') : t('models.modelGroups.anotherDevice');
+}
+
+function formatSourceWithDevice(
+  sourceName: string,
+  agentDeviceId: string | undefined,
+  t: TFunction,
+  deviceName: (agentDeviceId: string) => string,
+): string {
+  if (!agentDeviceId) return sourceName;
+  const device = deviceName(agentDeviceId);
+  if (device.startsWith(`${sourceName} · `)) return device;
+  return t('models.modelGroups.sourceOnDevice', { provider: sourceName, device });
+}
+
 export function formatHostModelGroupSwitchOfferModel(
   offer: Pick<HostModelGroupSwitchOffer, 'modelName' | 'sourceName' | 'agentDeviceId'>,
   t: TFunction,
   deviceName: (agentDeviceId: string) => string,
 ): string {
-  const source = offer.agentDeviceId
-    ? t('models.modelGroups.sourceOnDevice', { provider: offer.sourceName, device: deviceName(offer.agentDeviceId) })
-    : offer.sourceName;
+  const source = formatSourceWithDevice(offer.sourceName, offer.agentDeviceId, t, deviceName);
   return `${offer.modelName} · ${source}`;
 }
 
@@ -902,9 +943,7 @@ export function buildHostModelGroupRouteNote(
   if (result.outcome !== 'routed') {
     return { pluginName: result.groupName, outcome: 'kept', modelName: keptModelName, why: 'unavailable-route', source: 'model-group' };
   }
-  const source = result.route.agentDeviceId
-    ? t('models.modelGroups.sourceOnDevice', { provider: result.sourceName, device: deviceName(result.route.agentDeviceId) })
-    : result.sourceName;
+  const source = formatSourceWithDevice(result.sourceName, result.route.agentDeviceId, t, deviceName);
   const reason = [exceptionText(result, t), whyText(result, t, locale)].filter(Boolean).join(t('models.modelGroups.why.separator'));
   return {
     pluginName: result.groupName,

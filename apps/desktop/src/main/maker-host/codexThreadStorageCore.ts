@@ -32,6 +32,22 @@ export function createCodexThreadStorage(ports: CodexThreadStoragePorts) {
     return new ports.CodexThreadLocations(directory, ports.prepareCodexRolloutForResume, {
       locate: async id => ownerId ? ports.locateDamagedCodexIndex(id, ownerId, path.dirname(indexHome)) : undefined,
       check,
+      checkHistoryHome: home => {
+        check();
+        const accounts = path.dirname(indexHome);
+        const relative = path.relative(accounts, home);
+        const shared = path.relative(ports.getCodexHome(), home) === '';
+        if (!shared && (!/^[a-z0-9_-]{1,40}$/.test(relative) || relative === path.basename(indexHome))) {
+          throw new Error('Codex history belongs to another storage scope');
+        }
+        const profile = path.dirname(ports.getCodexHome());
+        const fromProfile = path.relative(profile, home);
+        if (!fromProfile || fromProfile === '..' || fromProfile.startsWith('..' + path.sep) ||
+            path.isAbsolute(fromProfile) ||
+            path.relative(path.join(realpathSync.native(profile), fromProfile), realpathSync.native(home)) !== '') {
+          throw new Error('Codex history directory has changed');
+        }
+      },
       checkDirectory: () => {
         check();
         const profile = path.dirname(ports.getCodexHome());

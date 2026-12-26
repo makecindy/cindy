@@ -1,6 +1,6 @@
 import { createOutboxWatchdog } from '@/session/outboxWatchdog';
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
@@ -26,7 +26,7 @@ export function useChatOutboxDelivery(accountId: string) {
     let active = true;
     const current = () => active && api.current() && isMobileAuthOwnerCurrent(owner)
       && owner.accountKey === accountId && owner.accountId === api.userId;
-    let foreground = AppState.currentState === 'active';
+    let foreground = getEffectiveAppState() === 'active';
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDueAt = 0;
     let bgLease: {
@@ -201,7 +201,7 @@ export function useChatOutboxDelivery(accountId: string) {
       if (current()) void suspendChatOutbox(mobileDurableOutbox, roomId).catch(() => undefined);
     });
     const offBgUploadComplete = subscribeNativeBackgroundUploadComplete(() => resume(true));
-    const app = AppState.addEventListener('change', state => {
+    const app = subscribeAppForegroundState(state => {
       if (foreground === (state === 'active')) return;
       foreground = state === 'active';
       if (!foreground) {

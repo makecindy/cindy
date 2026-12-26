@@ -15,11 +15,13 @@ import { containsManagedImageReference, HISTORY_IMAGE_VIEW_HINT } from './histor
 const DEFAULT_WORKDIR_WINDOW_DAYS = 180;
 const DEFAULT_WORKDIR_WINDOW_MS = DEFAULT_WORKDIR_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
-const DESCRIPTION = [
+const describe = (history: XdtHelperHistoryDeps): string => [
   'sessions 元数据中的 sessionUrl 是可直接引用的任务链接；用 [任务标题](sessionUrl) 返回给用户。',
-  'Cross-device read-only history accepts exactly one session_id in the form deviceId::sessionId.',
-  'The source device must be online with an active authorized device-link; remote ids cannot be mixed with local or other remote ids.',
-  'Remote reads preserve the same filters, ordering, and cursor pagination. If a payload is too large, retry with a smaller limit.',
+  ...(history.remote ? [
+    'Cross-device read-only history accepts exactly one session_id in the form deviceId::sessionId.',
+    'The source device must be online with an active authorized device-link; remote ids cannot be mixed with local or other remote ids.',
+    'Remote reads preserve the same filters, ordering, and cursor pagination. If a payload is too large, retry with a smaller limit.',
+  ] : ['Reads tasks on this computer only. This host does not support cross-device history queries as an initiator yet; reconnecting or updating other computers does not help.']),
   '拉取本地数据库里的原始 message 数据 (raw role + JSON.parse 后的 content + agentMeta),',
   '按 session_ids / workdir / 时间段 / agent_kind / roles 任意组合过滤。',
   '',
@@ -77,7 +79,7 @@ export function registerGetChatHistoryTool(
   registry.register({
     name: 'get_chat_history',
     category: 'history',
-    description: DESCRIPTION,
+    description: describe(deps.history),
     inputShape: {
       session_ids: stringArrayParam(z.array(z.string().min(1)).max(50))
         .optional()

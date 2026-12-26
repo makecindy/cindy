@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "Recomeçar";
 "watch.dispatch.sent" = "Enviado";
 "watch.dispatch.sentDetail" = "Pode abaixar o pulso.";
+"watch.dispatch.unconfirmed" = "Envio não confirmado. Confira suas tarefas ou tente de novo.";
 "watch.dispatch.failed" = "Não enviado. Tente novamente.";
 "watch.dispatch.messageFailed" = "Tarefa criada, mensagem não enviada.";
 "watch.dispatch.needsPhone" = "Sem conexão. Aproxime-se do iPhone ou verifique a rede.";

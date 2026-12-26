@@ -1,0 +1,16 @@
+{
+  "created": 1797833073,
+  "data": [
+    {
+      "background": "opaque",
+      "output_format": "png",
+      "size": "2496x1664",
+      "url": "https://aigc-output-image-1326893053.cos.ap-guangzhou.myqcloud.com/1000000000/1000000000-seedream_image_v5_5-00000000000000000000000000000001_0.png"
+    }
+  ],
+  "model": "doubao-seedream-5-5-261028",
+  "tokenhub_usage": {
+    "total_tokens": 23000
+  },
+  "request_id": "00000000-0000-4000-8000-000000000002"
+}

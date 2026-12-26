@@ -76,6 +76,7 @@ class XdtMobileRealtimeAudioModule : Module() {
   private var previousAudioMode: Int? = null
   private var previousSpeakerphone: Boolean? = null
   private var audioFocusRequest: AudioFocusRequest? = null
+  private var voiceCallRoute: VoiceCallRoute? = null
 
   override fun definition() = ModuleDefinition {
     Name("XdtMobileRealtimeAudio")
@@ -225,7 +226,7 @@ class XdtMobileRealtimeAudioModule : Module() {
     return context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
   }
 
-  private fun hasExternalAudioRoute(manager: AudioManager): Boolean {
+  private fun hasLegacyExternalAudioRoute(manager: AudioManager): Boolean {
     val outputs = runCatching { manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull() ?: return false
     return outputs.any { device ->
       when (device.type) {
@@ -235,7 +236,7 @@ class XdtMobileRealtimeAudioModule : Module() {
         AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
         AudioDeviceInfo.TYPE_USB_HEADSET,
         AudioDeviceInfo.TYPE_USB_DEVICE -> true
-        else -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && device.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        else -> false
       }
     }
   }
@@ -246,7 +247,7 @@ class XdtMobileRealtimeAudioModule : Module() {
     if (previousAudioMode == null) {
       previousAudioMode = manager.mode
     }
-    if (previousSpeakerphone == null) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && previousSpeakerphone == null) {
       previousSpeakerphone = manager.isSpeakerphoneOn
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -262,22 +263,21 @@ class XdtMobileRealtimeAudioModule : Module() {
       runCatching { manager.requestAudioFocus(focusReq) }
     }
     runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
-    if (!hasExternalAudioRoute(manager)) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val speaker = manager.availableCommunicationDevices.firstOrNull {
-          it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-        }
-        if (speaker != null) {
-          runCatching { manager.setCommunicationDevice(speaker) }
-        }
-      } else {
-        runCatching { manager.isSpeakerphoneOn = true }
-      }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val route = VoiceCallRoute(manager, stateExecutor)
+      voiceCallRoute = route
+      route.start()
+    } else if (!hasLegacyExternalAudioRoute(manager)) {
+      runCatching { manager.isSpeakerphoneOn = true }
     }
   }
 
   @Suppress("DEPRECATION")
   private fun restoreVoiceCommunicationAudioLocked() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      voiceCallRoute?.stop()
+      voiceCallRoute = null
+    }
     val manager = getAudioManager()
     val prevMode = previousAudioMode
     val prevSpeaker = previousSpeakerphone
@@ -286,9 +286,7 @@ class XdtMobileRealtimeAudioModule : Module() {
     previousSpeakerphone = null
     audioFocusRequest = null
     if (manager == null) return
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      runCatching { manager.clearCommunicationDevice() }
-    } else if (prevSpeaker != null) {
+    if (prevSpeaker != null) {
       runCatching { manager.isSpeakerphoneOn = prevSpeaker }
     }
     if (prevMode != null) {

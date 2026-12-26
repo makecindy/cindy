@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:bots:workspace-migration:startup-progress",
+  "row": "| `local-db:bots:workspace-migration:startup-progress` | invoke | contract | — | 0 | `bootstrap-electron.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

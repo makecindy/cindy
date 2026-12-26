@@ -2,6 +2,66 @@ import { expect, it, vi } from 'vitest';
 import { createRuntimePluginControl } from '../runtimeControl.js';
 import type { RuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 
+function modelRequests(waitMs: number, agentKind: 'pi' | 'codex' | 'cc' = 'pi') {
+  let clock = 0;
+  const settings: RuntimePluginSettings = {
+    'will-model-request': [{ pluginId: 'fold', onFailure: 'skip-optimization' }],
+  };
+  const timeouts: number[] = [];
+  const control = createRuntimePluginControl({
+    readSettings: () => settings,
+    captureOwner: () => () => true,
+    now: () => clock,
+    screen: async (_point, _data, _target, timeoutMs) => {
+      timeouts.push(timeoutMs!);
+      clock += Math.min(waitMs, timeoutMs!);
+      return { action: 'allow' };
+    },
+  });
+  control.beginTurn('task');
+  const request = (independentTurnBudget = false) => control.run('will-model-request', 'task',
+    async () => ({ sessionId: 'task', route: { agentKind, providerId: 'p', model: 'm' },
+      phase: 'payload' as const, request: {} }),
+    async () => undefined,
+    undefined, undefined, control.requestBudget(), { independentTurnBudget });
+  return { request, settings, timeouts, advance: (ms: number) => { clock += ms; } };
+}
+
+it.each(['pi', 'codex', 'cc'] as const)('keeps payload optimization available through a long %s turn', async agent => {
+  const { request, timeouts, advance } = modelRequests(280, agent);
+  for (let i = 0; i < 37; i++) {
+    await request();
+    advance(6_000);
+  }
+  expect(timeouts).toEqual(Array(37).fill(1_000));
+});
+
+it('limits bursts, skips tiny deadlines and restores only idle credit up to the turn cap', async () => {
+  const { request, timeouts, advance } = modelRequests(1_000);
+  for (let i = 0; i < 5; i++) await request();
+  await expect(request()).rejects.toMatchObject({ action: 'skip-optimization' });
+  advance(10_000);
+  await expect(request()).rejects.toMatchObject({ action: 'skip-optimization' });
+  expect(timeouts).toHaveLength(5);
+  advance(10_000);
+  await request();
+  await expect(request()).rejects.toMatchObject({ action: 'skip-optimization' });
+  advance(600_000);
+  for (let i = 0; i < 5; i++) await request();
+  await expect(request()).rejects.toMatchObject({ action: 'skip-optimization' });
+  expect(timeouts).toEqual(Array(11).fill(1_000));
+});
+
+it('preserves cumulative limits for mixed policies and isolates descendant requests', async () => {
+  const { request, settings, timeouts, advance } = modelRequests(500);
+  settings['will-model-request']!.unshift({ pluginId: 'required', onFailure: 'block' });
+  for (let i = 0; i < 5; i++) await request();
+  advance(600_000);
+  await expect(request()).rejects.toMatchObject({ action: 'block', pluginId: 'required' });
+  await request(true);
+  expect(timeouts).toEqual(Array(6).fill([1_000, 500]).flat());
+});
+
 it('isolates Codex descendant request waits from the parent turn budget', async () => {
   let now = 0;
   const settings: RuntimePluginSettings = {

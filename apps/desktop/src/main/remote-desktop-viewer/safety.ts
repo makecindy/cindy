@@ -62,10 +62,11 @@ export class ViewerSafety {
     this.localPermissionDenied = false;
     this.retryAt = 0;
     this.failures = 0;
-    if (resetBaseline) {
-      this.baseline = { local: '', remote: '' };
-      this.localReadCache = {};
-    }
+    if (resetBaseline) this.resetClipboardBaseline();
+  }
+  resetClipboardBaseline(): void {
+    this.baseline = { local: '', remote: '' };
+    this.localReadCache = {};
   }
   snapshot(): RemoteViewerSafety {
     return {

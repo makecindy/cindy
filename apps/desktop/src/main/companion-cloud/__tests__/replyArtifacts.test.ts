@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { collectReplyReferences, replyArtifactAttachments, replyPathToLookup, replyTextWithFiles, toolResultImageUrls, REPLY_ARTIFACTS_MAX } from '../replyArtifacts.js';
@@ -61,6 +62,22 @@ describe('replyArtifactAttachments', () => {
   afterEach(async () => {
     await fs.rm(root, { recursive: true, force: true });
     await fs.rm(outside, { recursive: true, force: true });
+  });
+
+  it('mirrors delivered files before prose links, once, with a bounded list and explicit omissions', async () => {
+    const paths = Array.from({ length: REPLY_ARTIFACTS_MAX + 1 }, (_, i) => path.join(root, '文件 ' + i + '.pdf'));
+    await Promise.all(paths.map(file => fs.writeFile(file, 'pdf')));
+    const external = path.join(outside, 'excluded.pdf');
+    await fs.writeFile(external, 'private');
+    const notes: string[] = [];
+    const text = '[open](' + pathToFileURL(paths[0]!).href + ')';
+    expect(collectReplyReferences(text).paths).toContain(paths[0]);
+    const files = await replyArtifactAttachments({ id: 'm', createdAt: 200 }, text, 's1', deps({
+      turnArtifacts: async () => ({ images: [], files: [external, ...paths].map(file => 'xdt-file://local/?path=' + encodeURIComponent(file)) }),
+      unavailable: name => notes.push(name),
+    }));
+    expect(files.map(file => file.path)).toEqual(paths.slice(0, REPLY_ARTIFACTS_MAX));
+    expect(notes).toEqual(['excluded.pdf', path.basename(paths[REPLY_ARTIFACTS_MAX]!)]);
   });
 
   it('lists the existing files inside the work folder that the reply names, by relative or absolute path', async () => {

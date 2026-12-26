@@ -106,8 +106,20 @@ export class GhostBrowserExtensionSlot {
   private disposed = false;
   private roster: InstalledGhost[] = [];
   private readonly updating = new Set<string>();
+  private inFlightRequests = 0;
+  private startingCount = 0;
+  private pendingWrites = 0;
 
   constructor(private readonly deps: BrowserExtensionSlotDeps) {}
+
+  inFlightCount(): number {
+    let count = this.inFlightRequests + this.startingCount + this.pendingWrites + this.stopping.size + this.updating.size;
+    for (const entry of this.entries.values()) {
+      if (entry.nativeRetry) count += 1;
+      count += entry.bridge.activeOperationCount();
+    }
+    return count;
+  }
 
   reconcile(ghosts: InstalledGhost[]): void {
     if (this.disposed) return;
@@ -225,6 +237,7 @@ export class GhostBrowserExtensionSlot {
       cacheDir,
     };
     const previous = this.stopping.get(instanceId);
+    this.startingCount += 1;
     entry.ready = (async () => {
       await previous?.catch(() => undefined);
       let saved = await this.readSaved(cacheDir, instanceId, entry.source);
@@ -259,6 +272,8 @@ export class GhostBrowserExtensionSlot {
         instanceId,
         error: errorText(err),
       });
+    }).finally(() => {
+      this.startingCount -= 1;
     });
     this.entries.set(instanceId, entry);
   }
@@ -379,6 +394,15 @@ export class GhostBrowserExtensionSlot {
   }
 
   private async relay(instanceId: string, notice: BrowserExtensionRelayNotice): Promise<void> {
+    this.inFlightRequests += 1;
+    try {
+      await this.runRelay(instanceId, notice);
+    } finally {
+      this.inFlightRequests -= 1;
+    }
+  }
+
+  private async runRelay(instanceId: string, notice: BrowserExtensionRelayNotice): Promise<void> {
     const entry = this.entries.get(instanceId);
     if (!entry) return;
     const payload = {
@@ -452,6 +476,15 @@ export class GhostBrowserExtensionSlot {
   }
 
   async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeBrowserExtensionResult> {
+    this.inFlightRequests += 1;
+    try {
+      return await this.runHandleRequest(ghostId, payload);
+    } finally {
+      this.inFlightRequests -= 1;
+    }
+  }
+
+  private async runHandleRequest(ghostId: string, payload: unknown): Promise<GhostPipeBrowserExtensionResult> {
     const gate = this.entryFor(ghostId);
     if (!gate.ok) return gate.result;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload))
@@ -660,9 +693,14 @@ export class GhostBrowserExtensionSlot {
   private persist(entry: Entry, change: Partial<SavedBrowserExtensionState>): Promise<void> {
     entry.saved = { ...entry.saved, ...change };
     const snapshot = entry.saved;
-    entry.writes = entry.writes.then(() =>
-      this.writeSaved(entry.cacheDir, entry.instanceId, entry.source, snapshot),
-    );
+    this.pendingWrites += 1;
+    entry.writes = entry.writes.then(async () => {
+      try {
+        await this.writeSaved(entry.cacheDir, entry.instanceId, entry.source, snapshot);
+      } finally {
+        this.pendingWrites -= 1;
+      }
+    });
     return entry.writes;
   }
 

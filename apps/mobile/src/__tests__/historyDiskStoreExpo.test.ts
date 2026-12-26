@@ -53,6 +53,7 @@ vi.mock('expo-file-system/legacy', () => ({
 import { createHistoryDiskIO } from '../session/historyDiskStoreExpo';
 import { HistoryDiskStore } from '../session/historyDiskStore';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { observeCrashWork } from '../debug/androidCrashWork';
 
 beforeEach(() => {
   state.files.clear();
@@ -63,6 +64,45 @@ beforeEach(() => {
   writeAsStringAsync.mockClear();
 });
 describe('Expo history disk IO', () => {
+  it('keeps writes and original disk errors independent of a failing diagnostic clock', async () => {
+    const io = createHistoryDiskIO();
+    observeCrashWork(() => undefined);
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => { throw new Error('clock unavailable'); });
+    try {
+      await io.write('view-clock.json', 'first');
+      expect(await io.read('view-clock.json')).toBe('first');
+      state.failWrite = true;
+      await expect(io.write('view-clock.json', 'second')).rejects.toThrow('write failed');
+      expect(await io.read('view-clock.json')).toBe('first');
+      expect([...state.files.keys()].some(path => path.endsWith('.tmp'))).toBe(false);
+    } finally {
+      clock.mockRestore();
+      observeCrashWork();
+    }
+  });
+
+  it('preserves queued writes and disk failures when the diagnostic observer throws', async () => {
+    const notify = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    observeCrashWork(notify);
+    try {
+      const io = createHistoryDiskIO();
+      const store = new HistoryDiskStore(io, sha256);
+      expect(await Promise.all([
+        store.write('task', 'first', () => true),
+        store.write('task', 'second', () => true),
+      ])).toEqual([true, true]);
+      expect(await store.read('task', () => true)).toBe('second');
+      expect(notify).toHaveBeenCalled();
+      state.failWrite = true;
+      await expect(io.write('view-failed.json', 'failed')).rejects.toThrow('write failed');
+      expect([...state.files.keys()].some(path => path.endsWith('.tmp'))).toBe(false);
+      state.failWrite = false;
+      expect(await store.write('task', 'recovered', () => true)).toBe(true);
+      expect(await store.read('task', () => true)).toBe('recovered');
+    } finally {
+      observeCrashWork();
+    }
+  });
   it('enumerates missing and existing primary/legacy directories without creating anything', async () => {
     const io = createHistoryDiskIO('session-messages-v1');
     expect(await io.files()).toEqual([]);
@@ -233,5 +273,12 @@ describe('Expo history disk IO', () => {
     await io.remove('entry.json');
     await io.write('entry.json', '{"items":[1,2,3]}');
     expect(writeAsStringAsync).toHaveBeenCalledTimes(4);
+  });
+  it('writes every time for a store that already skips unchanged content itself', async () => {
+    const io = createHistoryDiskIO('chat-history-v1', { storage: 'cache', skipIdenticalWrites: false });
+    await io.write('room.json', '{"version":1}');
+    await io.write('room.json', '{"version":1}');
+    expect(writeAsStringAsync).toHaveBeenCalledTimes(2);
+    expect(await io.read('room.json')).toBe('{"version":1}');
   });
 });

@@ -1,9 +1,11 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { Animated, Easing, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Check, ChevronDown, ChevronRight, CircleAlert, LoaderCircle } from 'lucide-react-native';
 import type { WorkTimelineNode } from '@cindy/maker-shared/work-activity-projection';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { LoopMotion } from '@/components/LoopMotion';
+import { SPIN_TRACKS } from '@/components/loopMotionTracks';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { playHaptic } from '@/platform/haptics';
@@ -76,31 +78,11 @@ export const toolActivityStyles = (colors: ThemeColors) => ({
 export function CompactActivityIndicator({ color, size }: { color: string; size: number;
 }) {
   const animate = useLoopingAnimation(useContext(MessageListItemViewableContext) !== false);
-  const [rotation] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    if (!animate) return;
-    const loop = Animated.loop(Animated.timing(rotation, {
-      duration: motionDuration.spinnerCycle,
-      easing: Easing.linear,
-      isInteraction: false,
-      toValue: 1,
-      useNativeDriver: true,
-    }));
-    loop.start();
-    return () => {
-      loop.stop();
-      rotation.setValue(0);
-    };
-  }, [animate, rotation]);
-  const rotate = rotation.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
-  });
   return (
     <View style={[stylesStatic.compactActivityIndicator, { height: size, width: size }]}>
-      <Animated.View style={animate ? { transform: [{ rotate }] } : undefined}>
+      <LoopMotion duration={motionDuration.spinnerCycle} playing={animate} tracks={SPIN_TRACKS}>
         <LoaderCircle color={color} size={size} strokeWidth={iconStroke.regular} />
-      </Animated.View>
+      </LoopMotion>
     </View>
   );
 }
@@ -165,11 +147,12 @@ export function ToolActivityRow({ label, status, hasError, hasDetails, blockId, 
     playHaptic('selection');
     toggle();
   }, [toggle]);
+  const state = node?.state ?? (status === 'running' ? 'running' : hasError ? 'error' : 'completed');
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return <View style={styles.toolRow} testID="message.toolRow">
     <Pressable accessibilityRole="button"
       accessibilityLabel={t(expanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', { label })}
-      accessibilityValue={node && { text: t(workStepStatusKey[node.state]) }}
+      accessibilityValue={{ text: t(workStepStatusKey[state]) }}
       accessibilityState={{ expanded, selected: node?.live || undefined }} disabled={!hasDetails} hitSlop={{ bottom: 10, top: 10 }}
       onPress={handleToggle} style={({ pressed }) => [styles.toolRowHeader, node && workStepLayout.header, pressed && hasDetails && { opacity: 0.72 }]}
       testID="message.toolRowToggle">

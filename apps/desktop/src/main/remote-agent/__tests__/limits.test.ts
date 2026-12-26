@@ -201,7 +201,60 @@ describe('provider computer session limits', () => {
     await host.handle('device-b', request());
     await expect(host.handle('device-c', request())).rejects.toThrow('[REMOTE_AGENT_BUSY] [TOTAL_LIMIT]');
   });
+  it('keeps the shared slot available when direct owner runs fill their override', async () => {
+    limits = { perDevice: 1, total: 1, ownerPerDevice: 2, ownerTotal: 2, idleMinutes: 0 };
+    const started = whenStarted(3);
+    const host = makeHost({}, started.onStarted);
+    const guest = providerShareGuestPeer('share-a', 'member-a', 'device-a');
+    const other = providerShareGuestPeer('share-b', 'member-b', 'device-b');
+    const first = request();
+    await host.handle('owner-a', request());
+    await host.handle('owner-a', request());
+    await host.handle(guest, first);
+    await started.promise;
+    expect(host.limitUsage()).toEqual({ total: 1, devices: 1, largestDevice: 1 });
+    await expect(host.handle('owner-a', request())).rejects.toThrow('[DEVICE_LIMIT]');
+    await expect(host.handle('owner-b', request())).rejects.toThrow('[TOTAL_LIMIT]');
+    await expect(host.handle(guest, request())).rejects.toThrow('[DEVICE_LIMIT]');
+    await expect(host.handle(other, request())).rejects.toThrow('[TOTAL_LIMIT]');
+    await host.handle(guest, { op: 'close', runId: first.runId, mode: 'close', reason: 'navigation' });
+    expect(host.limitUsage()).toEqual({ total: 0, devices: 0, largestDevice: 0 });
+    expect(await host.handle(other, { op: 'caps' })).toMatchObject({ runCapacityAvailable: true });
+    expect(await host.handle('owner-b', { op: 'caps' })).toMatchObject({ runCapacityAvailable: false });
+    const contenders = await Promise.allSettled([host.handle(guest, request()), host.handle(other, request())]);
+    expect(contenders.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(contenders.find(result => result.status === 'rejected')?.reason).toMatchObject({
+      message: expect.stringContaining('[TOTAL_LIMIT]'),
+    });
+    expect(host.limitUsage().total).toBe(1);
+  });
+  it('shares guest and relay slots across authenticated devices when only the owner total is set', async () => {
+    limits = { perDevice: 1, total: 2, ownerTotal: 1, idleMinutes: 0 };
+    const host = makeHost();
+    const guest = providerShareGuestPeer('share-a', 'member-a', 'device-a');
+    await host.handle(guest, request());
+    await host.handle('device-a', request());
+    await expect(host.handle('device-a', request(undefined, { relay: 'aaaaaaaaaaaaaaaa' }))).rejects.toThrow('[DEVICE_LIMIT]');
+    await host.handle('device-b', request(undefined, { relay: 'bbbbbbbbbbbbbbbb' }));
+    await expect(host.handle(providerShareGuestPeer('share-c', 'member-c', 'device-c'), request())).rejects.toThrow('[TOTAL_LIMIT]');
+    expect(host.limitUsage()).toEqual({ total: 2, devices: 2, largestDevice: 1 });
+  });
+  it('recounts live runs when enabling and clearing a per-device owner override', async () => {
+    limits = { perDevice: 1, total: 1, idleMinutes: 0 };
+    const host = makeHost();
+    const guest = providerShareGuestPeer('share-a', 'member-a', 'device-a');
+    await host.handle('owner', request());
+    await expect(host.handle(guest, request())).rejects.toThrow('[TOTAL_LIMIT]');
+    limits = { ...limits, ownerPerDevice: 1 };
+    expect(await host.handle(guest, { op: 'caps' })).toMatchObject({ runCapacityAvailable: true });
+    await host.handle(guest, request());
+    await expect(host.handle('other-owner', request())).rejects.toThrow('[TOTAL_LIMIT]');
+    limits = { perDevice: 1, total: 1, idleMinutes: 0 };
+    expect(host.limitUsage()).toEqual({ total: 2, devices: 2, largestDevice: 1 });
+    await expect(host.handle('other-owner', request())).rejects.toThrow('[TOTAL_LIMIT]');
+  });
   it('does not multiply capacity with different relay identifiers', async () => {
+    limits = { perDevice: 2, total: 3, ownerPerDevice: 100, ownerTotal: 100 };
     const host = makeHost();
     await host.handle('group-device', request(undefined, { relay: 'aaaaaaaaaaaaaaaa' }));
     await host.handle('group-device', request(undefined, { relay: 'bbbbbbbbbbbbbbbb' }));

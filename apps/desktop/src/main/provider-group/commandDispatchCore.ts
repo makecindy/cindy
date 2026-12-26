@@ -5,6 +5,7 @@ import { captureProviderManagementScope } from './managementScope.js';
 import { recoverProviderGroupViewShares } from './remoteClient.js';
 
 export function createProviderGroupCommandDispatch(deps: ProviderGroupCommandDeps, ports: {
+  withWriter?<T>(run: () => Promise<T>): Promise<T>;
   keyChecks(): ReturnType<typeof import('./localOpenAiAccounts.js').localOpenAiKeyChecks>;
   captureShareRecovery(): (deviceIds: readonly string[]) => Promise<void>;
   manage(deviceId: string, request: ProviderManagementRequest): Promise<unknown>;
@@ -30,6 +31,9 @@ export function createProviderGroupCommandDispatch(deps: ProviderGroupCommandDep
       assertOwner();
       return view;
     }
-    return executeProviderGroupCommand(deps, command);
+    const run = () => executeProviderGroupCommand(deps, command);
+    if (!ports.withWriter || ['list', 'get', 'session-group', 'rebalance-suggestion', 'remote-view', 'candidates',
+      'account-list', 'account-detail'].includes(command.action)) return run();
+    return ports.withWriter(run);
   };
 }

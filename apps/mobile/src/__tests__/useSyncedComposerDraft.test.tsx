@@ -119,6 +119,56 @@ describe('useSyncedComposerDraft', () => {
     };
   }
 
+  it('leaves the attachment list alone when the computer echoes typed text and still applies real attachment changes', async () => {
+    const sessionKey = 'typing-task';
+    const photo: ComposerDraftAttachment = {
+      id: 'photo', name: 'photo.png', ext: 'png', size: 12, category: 'image', mimeType: 'image/png',
+      mediaUrl: 'cindy-media://photo.png', addedAt: 1,
+    } as ComposerDraftAttachment;
+    let text = '';
+    let attachments: RemoteSerializedAttachment[] = [];
+    let hostAttachments: ComposerDraftAttachment[] = [];
+    let revision = 1;
+    const applied: string[][] = [];
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, draft: null, revision };
+      const mutation = args[0] as { text?: string };
+      revision += 1;
+      const draft = { sessionKey, text: mutation.text ?? '', attachments: hostAttachments.map((item) => ({ ...item })),
+        revision, updatedAt: revision, sourceDeviceId: 'phone' };
+      emitPush('mac', { sessionKey, op: 'setText', revision, updatedAt: revision, sourceDeviceId: 'phone', draft });
+      return { sessionKey, applied: true, revision, draft };
+    });
+    const hook = mountHook({
+      deviceId: 'mac', localDeviceId: 'phone', sessionKey, connected: true, invoke: invoke as unknown as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => attachments,
+      onApplyRemoteText: next => { text = next; },
+      onApplyRemoteAttachments: next => { attachments = next; applied.push(next.map(({ id }) => id)); },
+      onRemoteCleared: () => { text = ''; },
+    });
+    const type = async (next: string) => {
+      text = next;
+      act(() => hook.current.syncText(next));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    };
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await type('h');
+    await type('he');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(2);
+    expect(applied).toEqual([]);
+
+    hostAttachments = [photo];
+    await type('hel');
+    expect(applied).toEqual([['photo']]);
+    await type('hell');
+    expect(applied).toEqual([['photo']]);
+
+    hostAttachments = [];
+    await type('hello');
+    expect(applied).toEqual([['photo'], []]);
+    expect(attachments).toEqual([]);
+  });
+
   it('keeps unsent edits during transport rebind and accepts subsequent live changes on the new link', async () => {
     const sessionKey = 'companion-main';
     let text = 'unsent on phone';

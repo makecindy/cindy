@@ -9,6 +9,7 @@ export interface SessionScrollSnapshot {
   messageOffset?: number;
   itemHeights?: { width: number; byKey: Record<string, number> };
   isNearBottom: boolean;
+  bottomReplyKey?: string;
   readingTail?: HistoryReadingTail;
   windowFloorClientId?: string;
   renderFloorsByView?: Record<string, string>;

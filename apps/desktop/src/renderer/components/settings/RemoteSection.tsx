@@ -42,6 +42,7 @@ type RemoteSshListResult = {
 
 interface RowProps {
   snap: RemoteHostSnapshot;
+  canManageHosts: boolean;
   busy: boolean;
   expanded: boolean;
   onToggleExpanded: () => void;
@@ -129,6 +130,7 @@ function statusVariables(status: Status): { dot: string; label: string } {
 
 function HostRow({
   snap,
+  canManageHosts,
   busy,
   expanded,
   onToggleExpanded,
@@ -165,6 +167,10 @@ function HostRow({
     ? formatRemoteAuthFailureCause(t, snap.authFailure)
     : undefined;
   const subtitleTitle = authFailureCause ? `${subtitle}\n${authFailureCause}` : subtitle;
+
+  const clientModeAutoConnectTip = canManageHosts
+    ? undefined
+    : t('settings.remote.button.autoConnectClientModeTip');
 
   return (
     <div className="flex flex-wrap items-center gap-3 px-5 py-4">
@@ -270,7 +276,7 @@ function HostRow({
       </div>
 
       <div className="ml-auto flex items-center gap-2">
-        <Tip text={t('settings.remote.button.autoConnectTip')}>
+        <Tip text={clientModeAutoConnectTip ?? t('settings.remote.button.autoConnectTip')}>
           <div
             className="flex h-8 select-none items-center gap-2 px-2"
             style={{ color: 'var(--settings-integration-subtitle)' }}
@@ -278,13 +284,14 @@ function HostRow({
             <span className="text-12">{t('settings.remote.button.autoConnect')}</span>
             <Switch data-settings-search-action="Toggle auto-connect for this SSH host"
               checked={snap.autoConnect}
-              disabled={busy}
+              disabled={busy || !canManageHosts}
               onCheckedChange={onToggleAutoConnect}
               aria-label={t('settings.remote.button.autoConnect')}
+              aria-description={clientModeAutoConnectTip}
             />
           </div>
         </Tip>
-        {keyMismatch && (
+        {canManageHosts && keyMismatch && (
           <Button variant="secondary" size="md" compact type="button" onClick={onReviewHostKey} disabled={busy}>
             {t('settings.remote.hostKey.review')}
           </Button>
@@ -327,35 +334,39 @@ function HostRow({
             <span className="relative top-px">{t('settings.remote.button.disconnect')}</span>
           </Button>
         )}
-        <Tip text={t('settings.remote.button.edit')}>
-          <Button data-settings-search-action="Edit this SSH host configuration"
-            variant="secondary"
-            tone="quiet"
-            size="md"
-            type="button"
-            onClick={onEdit}
-            disabled={busy}
-            aria-label={t('settings.remote.button.edit')}
-            className="w-8 px-0"
-          >
-            <Pencil size={14} aria-hidden />
-          </Button>
-        </Tip>
-        {snap.config.managedByCindy && (
-          <Tip text={t('settings.remote.button.remove')}>
-            <Button data-settings-search-action="Remove this SSH host configuration"
-              variant="secondary"
-              tone="danger"
-              size="md"
-              type="button"
-              onClick={onRemove}
-              disabled={busy}
-              aria-label={t('settings.remote.button.remove')}
-              className="w-8 px-0"
-            >
-              <Trash2 size={16} aria-hidden />
-            </Button>
-          </Tip>
+        {canManageHosts && (
+          <>
+            <Tip text={t('settings.remote.button.edit')}>
+              <Button data-settings-search-action="Edit this SSH host configuration"
+                variant="secondary"
+                tone="quiet"
+                size="md"
+                type="button"
+                onClick={onEdit}
+                disabled={busy}
+                aria-label={t('settings.remote.button.edit')}
+                className="w-8 px-0"
+              >
+                <Pencil size={14} aria-hidden />
+              </Button>
+            </Tip>
+            {snap.config.managedByCindy && (
+              <Tip text={t('settings.remote.button.remove')}>
+                <Button data-settings-search-action="Remove this SSH host configuration"
+                  variant="secondary"
+                  tone="danger"
+                  size="md"
+                  type="button"
+                  onClick={onRemove}
+                  disabled={busy}
+                  aria-label={t('settings.remote.button.remove')}
+                  className="w-8 px-0"
+                >
+                  <Trash2 size={16} aria-hidden />
+                </Button>
+              </Tip>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -1023,13 +1034,16 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
   const latestSnapshotsRef = useRef(new Map<string, RemoteHostSnapshot>());
   const [configWarningCount, setConfigWarningCount] = useState(0);
   const [configDiagnostic, setConfigDiagnostic] = useState<SshConfigDiagnosticKind | null>(null);
-  const [adding, setAdding] = useState(false);
+  const canManageHosts = !window.electronAPI.hostClientMode;
+  const [addFormOpen, setAddFormOpen] = useState(false);
+  const adding = canManageHosts && addFormOpen;
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [addBusy, setAddBusy] = useState(false);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [keySetupHostId, setKeySetupHostId] = useState<string | null>(null);
   const [keysManagerOpen, setKeysManagerOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editFormId, setEditFormId] = useState<string | null>(null);
+  const editingId = canManageHosts ? editFormId : null;
   const [editBusy, setEditBusy] = useState(false);
 
   const toggleExpanded = useCallback((id: string) => {
@@ -1207,7 +1221,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
         agentProxy: proxyPayload.agentProxy,
       });
       await refresh();
-      setEditingId(null);
+      setEditFormId(null);
       toast.success(t('settings.remote.toast.edited'));
     } catch (err) {
       const code = extractIpcError(err)?.code;
@@ -1216,7 +1230,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
         || (prefsWriteFailed && connectionFieldsChanged))
         && await reloadCommittedMutationOnce();
       if (recovered) {
-        setEditingId(null);
+        setEditFormId(null);
         if (prefsWriteFailed) toast.error(t('ipcError.SSH_HOST_PREFS_WRITE_FAILED'));
         else toast.success(t('settings.remote.toast.edited'));
       } else {
@@ -1248,7 +1262,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
         agentProxy: proxyPayload.agentProxy,
       });
       await refresh();
-      setAdding(false);
+      setAddFormOpen(false);
       toast.success(t('settings.remote.toast.added'));
     } catch (err) {
       const code = extractIpcError(err)?.code;
@@ -1261,7 +1275,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
       const recovered = (code === 'SSH_CONFIG_RELOAD_REQUIRED' || prefsWriteFailed)
         && await reloadCommittedMutationOnce();
       if (recovered) {
-        setAdding(false);
+        setAddFormOpen(false);
         if (prefsWriteFailed) toast.error(t('ipcError.SSH_HOST_PREFS_WRITE_FAILED'));
         else toast.success(t('settings.remote.toast.added'));
       } else {
@@ -1308,18 +1322,27 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
             <KeyRound size={14} />
             <span className="relative top-px">{t('settings.remote.button.manageKeys')}</span>
           </Button>
-          <Button
-            variant="secondary"
-            size="md"
-            compact
-            type="button"
-            onClick={() => setAdding((v) => !v)}
-          >
-            <Plus size={14} />
-            <span className="relative top-px">{t('settings.remote.button.add')}</span>
-          </Button>
+          {canManageHosts && (
+            <Button
+              data-settings-search-action="Toggle the form to add an SSH host"
+              variant="secondary"
+              size="md"
+              compact
+              type="button"
+              onClick={() => setAddFormOpen((v) => !v)}
+            >
+              <Plus size={14} />
+              <span className="relative top-px">{t('settings.remote.button.add')}</span>
+            </Button>
+          )}
         </div>
       </div>
+
+      {!canManageHosts && hosts.length > 0 && (
+        <p className="text-12 text-[var(--settings-integration-subtitle)]">
+          {t('settings.remote.clientModeHint')}
+        </p>
+      )}
 
       {(configDiagnostic !== null || configWarningCount > 0) && (
         <div className="flex items-start gap-2 rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2.5">
@@ -1345,7 +1368,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
             mode="add"
             busy={addBusy}
             onSubmit={handleAdd}
-            onCancel={() => setAdding(false)}
+            onCancel={() => setAddFormOpen(false)}
           />
         )}
         {hosts.length === 0 && !adding && (
@@ -1357,7 +1380,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
               className="text-12 mt-1"
               style={{ color: 'var(--settings-integration-subtitle)' }}
             >
-              {t('settings.remote.empty.hint')}
+              {canManageHosts ? t('settings.remote.empty.hint') : t('settings.remote.clientModeHint')}
             </p>
           </div>
         )}
@@ -1372,6 +1395,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
             >
               <HostRow
                 snap={snap}
+                canManageHosts={canManageHosts}
                 busy={busyIds.has(snap.config.id)}
                 expanded={expanded}
                 onToggleExpanded={() => toggleExpanded(snap.config.id)}
@@ -1380,7 +1404,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
                 onRemove={() => handleRemove(snap.config.id)}
                 onSetupKey={() => setKeySetupHostId(snap.config.id)}
                 onReviewHostKey={() => void handleReviewHostKey(snap.config.id)}
-                onEdit={() => setEditingId(snap.config.id)}
+                onEdit={() => setEditFormId(snap.config.id)}
                 onToggleAutoConnect={(next) => void handleSetAutoConnect(snap.config.id, next)}
               />
               {editingId === snap.config.id && (
@@ -1413,7 +1437,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
                   managedAliasConflict={snap.config.managedAliasConflict}
                   deviceHost={snap.config.deviceHost === true}
                   onSubmit={handleEdit}
-                  onCancel={() => setEditingId(null)}
+                  onCancel={() => setEditFormId(null)}
                 />
               )}
               {expanded && editingId !== snap.config.id && (

@@ -1,4 +1,4 @@
-import { CTenantAccessToken, type Cache, type Client } from '@larksuiteoapi/node-sdk';
+import type { Cache, Client } from '@larksuiteoapi/node-sdk';
 
 export type FeishuHttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
 export interface FeishuRequestGuard {
@@ -157,6 +157,7 @@ function isFeishuTenantTokenHttpRejection(error: unknown): boolean {
 }
 
 export function createFeishuTenantRest(
+  sdk: Pick<typeof import('@larksuiteoapi/node-sdk'), 'CTenantAccessToken'>,
   createHttp: () => HttpInstance,
   getCurrentToken: () => Promise<string | undefined>,
 ): { cache: Cache; httpInstance: HttpInstance } {
@@ -170,11 +171,11 @@ export function createFeishuTenantRest(
 
   const cache: Cache = {
     async get(key) {
-      if (key !== CTenantAccessToken || !cached) return undefined;
+      if (key !== sdk.CTenantAccessToken || !cached) return undefined;
       return cached.expiresAt === undefined || cached.expiresAt > Date.now() ? cached.value : undefined;
     },
     async set(key, value, expiresAt) {
-      if (key !== CTenantAccessToken || typeof value !== 'string' || exchange?.value !== value) return false;
+      if (key !== sdk.CTenantAccessToken || typeof value !== 'string' || exchange?.value !== value) return false;
       cached = { value, expiresAt };
       exchange = undefined;
       return true;

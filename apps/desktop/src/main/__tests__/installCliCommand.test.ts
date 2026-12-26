@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -163,5 +165,28 @@ describe('随包分发的启动器脚本 resources/cli/cindy', () => {
   it('把单个参数解析为绝对路径(支持 cindy .)', () => {
     expect(script).toContain('abs=$(cd "$arg" >/dev/null 2>&1 && pwd)');
     expect(script).toContain('arg="$1"');
+  });
+
+  it.skipIf(process.platform === 'win32')('从调用目录解析相对路径，不受 OLDPWD 和 CDPATH 影响', () => {
+    const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-cli-')));
+    try {
+      const shadow = path.join(workdir, 'shadow');
+      mkdirSync(path.join(workdir, '-'));
+      mkdirSync(path.join(workdir, 'project'));
+      mkdirSync(path.join(shadow, 'project'), { recursive: true });
+      writeFileSync(path.join(workdir, 'project', '-note'), '');
+      writeFileSync(path.join(workdir, 'open'), '#!/bin/sh\nprintf "%s\\n" "$4"\n', { mode: 0o755 });
+      const openedPath = (arg: string) => execFileSync('/bin/sh', [scriptPath, arg], {
+        cwd: workdir,
+        env: { ...process.env, PATH: `${workdir}:/usr/bin:/bin`, OLDPWD: shadow, CDPATH: shadow },
+        encoding: 'utf8',
+      });
+      for (const arg of ['-', 'project', 'project/-note']) {
+        expect(openedPath(arg)).toBe(`${path.join(workdir, arg)}\n`);
+      }
+      expect(openedPath('missing')).toBe('missing\n');
+    } finally {
+      rmSync(workdir, { recursive: true });
+    }
   });
 });

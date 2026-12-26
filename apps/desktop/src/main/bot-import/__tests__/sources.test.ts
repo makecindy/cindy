@@ -149,6 +149,34 @@ it('retains cwd references and their selection dependency until import', async (
   expect(JSON.stringify(server.view)).not.toContain(home);
 });
 
+it('expands ~\\ skill extraDirs only on Windows', async () => {
+  await write('extra-skills/demo/SKILL.md', '# Demo');
+  await write('.openclaw/openclaw.json', JSON.stringify({ skills: { load: { extraDirs: ['~\\extra-skills'] } } }));
+  const reader = deps(); const [source] = await discoverImportSources(reader);
+  const snapshot = await inspectImportSource(source!, reader);
+  const names = snapshot.items.filter(item => item.view.category === 'skills').map(item => item.view.name);
+  if (process.platform === 'win32') expect(names).toEqual(['demo']);
+  else expect(names).toEqual([]);
+});
+
+it('expands ~\\ Hermes workdir only on Windows and keeps relative paths elsewhere', async () => {
+  await write('.hermes/config.yaml', JSON.stringify({ terminal: { cwd: '~\\project' } }));
+  const reader = deps(); const [source] = await discoverImportSources(reader);
+  const expected = process.platform === 'win32'
+    ? path.join(home, 'project')
+    : path.resolve(path.join(home, '.hermes'), '~\\project');
+  expect(source!.workspace).toBe(expected);
+});
+
+it('expands ~\\ in a referenced MCP cwd only on Windows', async () => {
+  await write('.hermes/config.yaml', JSON.stringify({ mcpServers: { data: { command: 'node', args: [], cwd: '~\\mcp-${MCP_DIR}' } } }));
+  const reader = deps(); const [source] = await discoverImportSources(reader);
+  const snapshot = await inspectImportSource(source!, reader);
+  const server = snapshot.items.find(item => item.mcp)!;
+  const expected = process.platform === 'win32' ? path.join(home, 'mcp-${MCP_DIR}') : '~\\mcp-${MCP_DIR}';
+  expect(server.mcp?.cwd).toBe(expected);
+});
+
 describe('installed agent imports', () => {
   it.each(['hermes', 'openclaw'] as const)('resolves %s connection references only from the source environment', async kind => {
     const configPath = `.${kind}/${kind === 'hermes' ? 'config.yaml' : 'openclaw.json'}`;

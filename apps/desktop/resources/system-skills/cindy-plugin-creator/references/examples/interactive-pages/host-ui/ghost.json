@@ -2,6 +2,7 @@
   "schemaVersion": 3,
   "id": "host-ui-example",
   "name": "插件界面示例",
+  "description": "从侧栏或任务菜单打开示例工作台，试用输入框补全和文本附件整理。",
   "version": "1.2.0",
   "minCindyVersion": "0.1.122-beta",
   "entry": "main.js",

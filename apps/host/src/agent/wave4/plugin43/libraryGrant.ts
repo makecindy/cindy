@@ -4,6 +4,7 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import { assertLibraryFileVersion, assertLibraryMetaOwner, type LibraryBindingStore } from '../../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import type { LibraryGrantResult } from '../../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
+import { isLibrarySlotRevoked, revokedLibrarySlots } from '../../../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
 import { invalidateSessionGetFlight } from '../../../../../desktop/src/main/localDb/ipc/sessionGetSingleFlight.js';
 import { listVisibleActiveSessionDirectoryGrants } from '../../../../../desktop/src/main/maker-host/session-storage.js';
@@ -19,6 +20,14 @@ import type { DocumentRegistration } from '../../../assembly/request-document.js
 import { inspectLibrary, libraryPaths, physicalId, pinDirectory, requireLibrary } from '../../../plugins/presweep/libraryRecovery.js';
 import type { LibraryRefreshWriter } from '../../../plugins/presweep/libraryOperations.js';
 import type { SessionRequestPorts } from '../helpAskRuntime.js';
+import {
+  completePendingLibraryGrantRevocations,
+  drainPendingLibraryGrantRevocations,
+  findSessionIdsHoldingLibrarySlots,
+  hasDisallowedSessionHoldingSlot,
+  loadPendingLibraryGrantRevocations,
+  type DrainPendingLibraryGrantRevocationsResult,
+} from './libraryGrantRevocationCore.js';
 
 type Check = () => void;
 type Origin = { registration: DocumentRegistration; id: string; signal: AbortSignal; check: Check; refreshFrom?: string };
@@ -96,7 +105,7 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
     const original = focus && read(focus.sessionId);
     const live = focus && ports.session(focus.sessionId);
     let invoked = false;
-    return (root, check, previous) => {
+    return (root, check, previous, currentRevocationId) => {
       requireLibrary(!invoked);
       invoked = true;
       const write = () => { admit(); check(); };
@@ -111,14 +120,40 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
         try {
           write();
           const expected = refreshFrom ?? previous;
-          if (expected === null) return 'not-granted';
-          const oldSlot = expected === undefined ? undefined : libraryExtraDirSlot(expected);
+          const pending = await loadPendingLibraryGrantRevocations({ paths, ownerId: runtime.ownerId, ghostId: id });
+          write();
+          requireLibrary(!pending.corrupt);
+          const effectiveSlots = revokedLibrarySlots(pending.effective);
+          const priorEffectiveSlots = revokedLibrarySlots(pending.effective.filter(entry => entry.id !== currentRevocationId));
+          if (expected === null && effectiveSlots.size === 0) {
+            if (pending.uncommitted.length > 0) {
+              stage = 'revocation-clear';
+              await completePendingLibraryGrantRevocations({
+                paths,
+                ownerId: runtime.ownerId,
+                removeIds: new Set(pending.uncommitted.map(entry => entry.id)),
+                check: write,
+                signal,
+              });
+            }
+            return 'not-granted';
+          }
+          const targeted = expected !== undefined;
+          const revokeSlots = new Set<string>(effectiveSlots);
+          if (expected !== undefined && expected !== null) for (const slot of revokedLibrarySlots([{ root: expected }])) revokeSlots.add(slot);
           stage = 'targets';
           const visible = await listVisibleActiveSessionDirectoryGrants();
           write();
           const targets = libraryExtraDirSyncTargets(visible, new Set(ports.active().map(s => s.id)), focus?.sessionId ?? null);
+          if (effectiveSlots.size > 0) {
+            for (const extraId of findSessionIdsHoldingLibrarySlots(sql as Parameters<typeof findSessionIdsHoldingLibrarySlots>[0], effectiveSlots)) {
+              targets.add(extraId);
+            }
+          }
           if (focus) { targets.delete(focus.sessionId); targets.add(focus.sessionId); }
           let granted = false, failed: Error | undefined;
+          let renewedSessionId: string | null = null;
+          let renewedRoot: string | null = null;
           for (const key of targets) {
             sessionId = key;
             stage = 'lock';
@@ -129,15 +164,20 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
                 if (!row || row.source === 'review') return;
                 stage = 'read';
                 const before = decode(row.extra);
-                if (oldSlot !== undefined && !before.includes(oldSlot)) return;
-                const user = oldSlot === undefined ? nextLibraryExtraDirs(before, null) : before.filter(dir => dir !== oldSlot);
+                if (targeted && !before.some(dir => isLibrarySlotRevoked(dir, revokeSlots))) return;
+                const user = !targeted ? nextLibraryExtraDirs(before, null) : before.filter(dir => !isLibrarySlotRevoked(dir, revokeSlots));
                 const focused = focus && focus.sessionId === key && ports.focus() === focus;
-                if (oldSlot === undefined) {
+                if (!targeted) {
                   if (!focused && ports.focus()?.sessionId === key && ports.focus() !== focus) return;
                   if (focused && focus.pluginId !== id) return;
                 }
-                const canRenew = oldSlot === undefined ||
-                  (focus?.pluginId === id && isDeepStrictEqual(row, original) && libraryRootForRuntime(before) === expected);
+                const holdsPriorRevoked = before.some(dir => isLibrarySlotRevoked(dir, priorEffectiveSlots));
+                const canRenew = !holdsPriorRevoked && (!targeted || (
+                  expected !== null
+                  && focus?.pluginId === id
+                  && isDeepStrictEqual(row, original)
+                  && libraryRootForRuntime(before) === expected
+                ));
                 const same = () => {
                   write();
                   requireLibrary(session === ports.session(key) && isDeepStrictEqual(row, read(key)));
@@ -208,7 +248,11 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
                   stage = 'persist';
                   if (changed) persist(after, verify);
                   else verify();
-                  granted ||= !!next;
+                  if (next) {
+                    granted = true;
+                    renewedSessionId = key;
+                    renewedRoot = next;
+                  }
                 } catch (error) {
                   if (committed) throw error;
                   const stale = before.length !== user.length;
@@ -229,6 +273,27 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
             deliver();
           }
           if (failed) throw failed;
+          if (pending.effective.length > 0 || pending.uncommitted.length > 0) {
+            stage = 'revocation-clear';
+            sessionId = null;
+            write();
+            const removeIds = new Set<string>(pending.uncommitted.map(entry => entry.id));
+            for (const entry of pending.effective) {
+              const allowedSessionId = entry.id === currentRevocationId && granted && renewedRoot === entry.root
+                ? renewedSessionId
+                : null;
+              if (!hasDisallowedSessionHoldingSlot(sql as Parameters<typeof hasDisallowedSessionHoldingSlot>[0], revokedLibrarySlots([entry]), allowedSessionId)) {
+                removeIds.add(entry.id);
+              }
+            }
+            await completePendingLibraryGrantRevocations({
+              paths,
+              ownerId: runtime.ownerId,
+              removeIds,
+              check: write,
+              signal,
+            });
+          }
           deliver();
           return ports.focus() !== focus ? 'superseded' : granted ? 'granted' : 'not-granted';
         } catch (error) {
@@ -241,5 +306,40 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
       return task;
     };
   }
-  return { grant, reconcile };
+  function drainPendingRevocations(options?: {
+    readonly ghostId?: string;
+    readonly signal?: AbortSignal;
+    readonly lockGhost?: <T>(ghostId: string, run: () => Promise<T>) => Promise<T>;
+  }): Promise<DrainPendingLibraryGrantRevocationsResult> {
+    const run = async (): Promise<DrainPendingLibraryGrantRevocationsResult> => {
+      const runtime = ports.plugins(), lease = ports.admission();
+      if (!runtime || !lease) return { drainedEntries: 0, remainingEntries: 0 };
+      const generation = ports.holdGeneration();
+      return drainPendingLibraryGrantRevocations({
+        profileDir: lease.profile,
+        ownerId: runtime.ownerId,
+        ghostId: options?.ghostId,
+        signal: options?.signal,
+        lockGhost: options?.lockGhost,
+        assertWritable() {
+          requireLibrary(
+            ports.plugins() === runtime
+            && ports.admission() === lease
+            && ports.holdGeneration() === generation,
+          );
+          runtime.assertCurrent();
+          lease.assertCurrent();
+        },
+        session: key => ports.session(key),
+        active: () => ports.active(),
+        terminateIfCurrent: session => ports.terminateIfCurrent(session as Live),
+        changed: key => ports.changed(key),
+        report: event => ports.report(event),
+      });
+    };
+    const task = queue.then(run, run);
+    queue = task.then(() => undefined, () => undefined);
+    return task;
+  }
+  return { grant, reconcile, drainPendingRevocations };
 }

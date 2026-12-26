@@ -21,6 +21,7 @@ export async function navigateAndRehydrateSessionTree(
   owner: CurrentDbClientSnapshot,
   navigate: () => Promise<NavigateSessionTreeResult>,
   assertWritable?: (committed?: boolean) => void,
+  onBranchChanged?: (sessionId: string) => void,
 ) {
   assertSessionTreeOwner(owner);
   assertWritable?.();
@@ -29,6 +30,7 @@ export async function navigateAndRehydrateSessionTree(
   assertSessionTreeOwner(owner);
   const now = Date.now();
   if (result.cancelled) return { result, hiddenClientIds: [] as string[], now };
+  onBranchChanged?.(sessionId);
   const args = {
     sessionId,
     now,

@@ -8,6 +8,7 @@ import type { BotLifecycleActionRequest, BotWorktreeDisposition } from '../../sh
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
+import { withWin32TransientRetry } from '../utils/renameWithTransientRetry.js';
 import { upsertRecentWorkdir, removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
 import { upsertProjectAlias } from '../localDb/ipc/projectAliasesCore.js';
 import { restoreLocalProjectVisibility } from '../sidebarSettingsStoreCore.js';
@@ -70,12 +71,25 @@ async function allocateRetainedProjectDir(
   throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
 }
 
-async function moveDirectory(source: string, target: string): Promise<void> {
-  try {
-    await fs.rename(source, target);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'EXDEV') throw error;
+async function moveDirectory(source: string, target: string, assertCurrent: () => void): Promise<void> {
+  const moved = await withWin32TransientRetry(async () => {
+    assertCurrent();
+    try {
+      await fs.rename(source, target);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+      return false;
+    }
+  }, {
+    sourcePath: source,
+    anchorPaths: [path.dirname(source), path.dirname(target)],
+    assertCurrent: async () => {
+      assertCurrent();
+      if (await entry(target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    },
+  });
+  if (!moved) {
     await fs.cp(source, target, { recursive: true, verbatimSymlinks: true });
     await fs.rm(source, { recursive: true, force: true });
   }
@@ -177,7 +191,7 @@ export async function promoteBotWorkspaceToProject(
   if (await entry(targetDir)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
   deps.assertCurrent();
   if (!previousTarget) atomicWriteFileSync(receiptPath, targetDir, { durable: true });
-  await moveDirectory(oldProjectDir, targetDir);
+  await moveDirectory(oldProjectDir, targetDir, deps.assertCurrent);
   deps.assertCurrent();
   retainedProjectDir = normalizeWorkingDirForStorage(targetDir) ?? targetDir;
   await detachTeammateModelFromProjectAutomations(retainedProjectDir);

@@ -15,6 +15,7 @@ import { signWindows, windowsIndex, windowsStop } from './windows.mts';
 
 const base = { commit: 'c'.repeat(40), runId: '812', version: '1.2.3', region: 'cn', arch: 'x64' } as const;
 const helper = 'resources/tools/windows-atomic-rename/cindy-windows-atomic-rename.exe';
+const observer = 'resources/native/cindy-tree-observer';
 const team = 'ABCDEFGHIJ';
 const macho = Buffer.from('feedfacf', 'hex');
 const pe = Buffer.alloc(128);
@@ -38,6 +39,7 @@ async function build(t: TestContext, win: boolean) {
   await put(root, win ? 'cindy-host.cmd' : 'cindy-host', 'launcher');
   await put(root, 'bin/host.mjs', 'entry');
   await put(root, win ? helper : 'resources/native/vec0.dylib', win ? pe : macho);
+  if (!win) await put(root, observer, macho);
   if (!win) await put(root, 'resources/credential-runtime/E.app/Contents/Frameworks/F.framework/Versions/A/F', macho);
   if (win) {
     await put(root, 'resources/chromium/chrome.exe', pe);
@@ -120,6 +122,16 @@ test('未签原件包含 LFS 指针时在提交公证前拒绝', async t => {
   assert.deepEqual(calls, []);
 });
 
+test('未签原件缺少进程树观测程序时在签名和公证前拒绝', async t => {
+  const { config, deps, signed, calls } = await apple(t);
+  await rm(path.join(config.root, observer));
+  await writeChecksums(config.root);
+  config.inventorySha256 = await digest(path.join(config.root, 'SHA256SUMS.json'));
+  await assert.rejects(mac(config, deps), /Missing Mach-O: resources\/native\/cindy-tree-observer/);
+  assert.deepEqual(signed, []);
+  assert.deepEqual(calls, []);
+});
+
 test('Mac 嵌套签名、票据和签后摘要经 verifyRelease 往返，脚本也受保护', async t => {
   const { root, config, deps, signed, calls } = await apple(t);
   const hash = await mac(config, deps);
@@ -130,9 +142,12 @@ test('Mac 嵌套签名、票据和签后摘要经 verifyRelease 往返，脚本�
   assert.deepEqual(await json(path.join(config.out, 'notary-submission.json')), { id: 'apple-id', status: 'Accepted' });
   const bundle = 'resources/credential-runtime/E.app', framework = bundle + '/Contents/Frameworks/F.framework';
   assert.deepEqual(signed, ['bin/node', framework + '/Versions/A/F', bundle + '/Contents/MacOS/E',
-    'resources/native/vec0.dylib', framework, bundle]);
+    observer, 'resources/native/vec0.dylib', framework, bundle]);
   assert.equal(policy.payloadSha256, (await inventory(root)).digest);
   assert.notEqual(await digest(path.join(root, 'SHA256SUMS.json')), config.inventorySha256);
+  const resealed = await json(path.join(root, 'SHA256SUMS.json'));
+  assert.equal(resealed[observer], await digest(path.join(root, observer)));
+  assert.notEqual(resealed[observer], (await json(path.join(config.root, 'SHA256SUMS.json')))[observer]);
   await verified(root, base, 'darwin');
   await verifyRelease(root, policy, deps.run);
   await writeFile(policy.ticket!.submission, 'wrong archive');

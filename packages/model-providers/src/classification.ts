@@ -203,21 +203,27 @@ export function groupOf(model: { id: string; group?: string }): ModelCategory {
   return categorize(model.id);
 }
 
-export function classifyModel(model: { id: string; group?: string; mode?: string }): ModelCategory {
-  if (model.mode !== undefined && !CHAT_CAPABLE_MODES.has(model.mode)) {
+type ClassifiedModel = { id: string; group?: string; mode?: string; supportsChatOutput?: boolean };
+
+function hasChatMode(model: ClassifiedModel): boolean {
+  return CHAT_CAPABLE_MODES.has(model.mode ?? '') || (model.mode === 'image_generation' && model.supportsChatOutput === true);
+}
+
+export function classifyModel(model: ClassifiedModel): ModelCategory {
+  if (model.mode !== undefined && !hasChatMode(model)) {
     return MODE_TO_CATEGORY[model.mode] ?? 'other';
   }
   return groupOf(model);
 }
 
-export function isChatEligible(model: { id: string; group?: string; mode?: string }): boolean {
-  if (model.mode !== undefined) return CHAT_CAPABLE_MODES.has(model.mode);
+export function isChatEligible(model: ClassifiedModel): boolean {
+  if (model.mode !== undefined) return hasChatMode(model);
   if (isCapabilityGroup(model.group)) return false;
   return CHAT_VENDOR_CATEGORIES.has(categorize(model.id));
 }
 
 export function isAgentSelectableModel(
-  model: { id: string; group?: string; mode?: string },
+  model: ClassifiedModel,
   opts?: { userProvider?: boolean },
 ): boolean {
   if (model.mode !== undefined) return isChatEligible(model);
@@ -228,10 +234,7 @@ export function isAgentSelectableModel(
 }
 
 export function isModelSelectableForNewRoute(
-  model: {
-    id: string;
-    group?: string;
-    mode?: string;
+  model: ClassifiedModel & {
     disabled?: boolean;
     status?: string;
     availability?: 'available' | 'requires_payment';

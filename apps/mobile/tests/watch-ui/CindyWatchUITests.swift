@@ -138,6 +138,36 @@ final class CindyWatchUITests: XCTestCase {
     XCTAssertFalse(send.exists)
   }
 
+  func testDispatchSheetChecksReceiptOnForegroundReturn() {
+    continueAfterFailure = false
+    app.launchArguments = ["-CindyWatchPreview", "recover-dispatch"]
+    app.launch()
+    let send = app.buttons["watch.dispatch.send"]
+    XCTAssertTrue(send.waitForExistence(timeout: 10))
+    reveal(send).tap()
+    let sent = app.staticTexts["watch.dispatch.sent"]
+    XCTAssertFalse(sent.exists)
+    XCUIDevice.shared.press(.home)
+    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssertTrue(sent.waitForExistence(timeout: 5))
+    capture("dispatch-recovered")
+  }
+
+  func testMissingReceiptIsUnconfirmedAndCanBeRetried() {
+    app.launchArguments = ["-CindyWatchPreview", "unconfirmed"]
+    app.launch()
+    let pending = app.staticTexts[text("watch.dispatch.unconfirmed")]
+    XCTAssertTrue(pending.waitForExistence(timeout: 10))
+    XCTAssertFalse(app.staticTexts[text("watch.dispatch.failed")].exists)
+    XCTAssertFalse(app.staticTexts["watch.dispatch.sent"].exists)
+    XCTAssertTrue(reveal(app.buttons["watch.dispatch.send"]).isEnabled)
+    capture("dispatch-unconfirmed")
+    reveal(app.buttons[text("watch.dispatch.redo")]).tap()
+    XCTAssertTrue(app.buttons["watch.phrase.summary"].waitForExistence(timeout: 5))
+    XCTAssertFalse(pending.exists)
+  }
+
   func testDeviceSelectionChangesDispatchTarget() {
     launch("empty")
     reveal(app.buttons["watch.devices"]).tap()

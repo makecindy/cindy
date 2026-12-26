@@ -11,7 +11,7 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths';
 import { notifyWorktreeRecycleOpportunity } from './recycleEvents';
 import {
-  isLaterProcessThan, isReusedDesktopInstancePid, readDesktopProcessIdentity, type DesktopProcessIdentity,
+  isDesktopProcessAbsent, isLaterProcessThan, isReusedDesktopInstancePid, readDesktopProcessIdentity, type DesktopProcessIdentity,
 } from '../desktopProcessIdentity';
 import { isGitProcessTreeAlive } from './gitExec';
 
@@ -278,9 +278,11 @@ async function mayBeEvidenceWriter(pid: number, stampedAtMs: number, writerIdent
     : { processIdentity: writerIdentity };
   const key = `${pid}:${JSON.stringify(recorded)}`;
   if (goneWriterCache.has(key)) return false;
-  const identity = await readDesktopProcessIdentity(pid);
-  if (!pidMayBeAlive(pid)) return false;
-  if (!identity || !isLaterProcessThan(recorded, identity)) return true;
+  if (!startedBeforeBoot(stampedAtMs) || !isDesktopProcessAbsent(pid)) {
+    const identity = await readDesktopProcessIdentity(pid);
+    if (!pidMayBeAlive(pid)) return false;
+    if (!identity || !isLaterProcessThan(recorded, identity)) return true;
+  }
   if (goneWriterCache.size > 512) goneWriterCache.clear();
   goneWriterCache.add(key);
   return false;
@@ -292,8 +294,8 @@ async function isAbandonedLease(
   liveInstancePids: ReadonlySet<number>,
 ): Promise<boolean> {
   if (!isPid(lease.pid) || (lease.pid === process.pid && heldLeaseFiles.has(file))) return false;
-  if (lease.pid !== process.pid && liveInstancePids.has(lease.pid)) return false;
   const { mtimeMs } = await fs.stat(file);
+  if (lease.pid !== process.pid && liveInstancePids.has(lease.pid) && !startedBeforeBoot(mtimeMs)) return false;
   if (lease.pid !== process.pid && await mayBeEvidenceWriter(lease.pid, mtimeMs, lease.processIdentity)) return false;
   const children = [lease.childPid, ...(Array.isArray(lease.childPids) ? lease.childPids : [])];
   for (const child of children) {
@@ -335,7 +337,9 @@ async function readCompatibleInstancePids(): Promise<Set<number> | null> {
         const identity = await readDesktopProcessIdentity(pid);
         if (await readRecord(name) !== raw) return null;
         if (!pidMayBeAlive(pid)) continue;
-        if (identity ? isReusedDesktopInstancePid(record, identity) : startedBeforeBoot(record.startedAtMs)) {
+        const staleRegistration = startedBeforeBoot(record.startedAtMs)
+          && (!identity || (!startedBeforeBoot(identity.startedAtMs) && isLaterProcessThan(record, identity)));
+        if (staleRegistration || (identity && isReusedDesktopInstancePid(record, identity))) {
           reusedInstanceRecords.set(pid, raw);
           continue;
         }

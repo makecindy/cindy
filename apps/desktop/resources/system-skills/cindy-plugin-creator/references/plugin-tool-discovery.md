@@ -45,9 +45,10 @@ tools**——本插件的 `ghost_info` 单条详情会被撑大,不知道装了�
   `list_tools(category)` 的提示;收到不合法的 args 时,失败结果必须附该工具正确的
   参数 schema **和本次自纠必需的规则**(规则正文或能在本结果中解析的引用)——AI 会照着
   自纠重试,比干巴巴报错省一轮追问;
-- 能力透明的代价自己补:插件详情只会逐条列出 list_tools / call_tool 两个元工具,用户
-  看不出背后有多少操作。把给人看的能力范围如实写进 ghost.json 的 description,
-  再把模型应在什么场景发现你的场景枚举写进 whenToUse,别让人或模型装完才发现。
+- 详情页只列出 `list_tools` 和 `call_tool` 两个元工具。按[§2.0](plugin-manifest.md#20-插件简介与详情)
+  用一句简介概括主要业务和读写范围，例如「查看项目进度，创建和分派任务」。有发布、删除等
+  重要影响时在介绍里说清楚。可选详情用代表性场景举例，完整操作列表留在实时目录。
+  元工具说明如实概括可执行的操作和副作用，各操作在目录中写清具体影响。`whenToUse` 只写发现线索。
 
 `list_tools` 是插件声明的顶层工具,不是 Host 固定工具;实际通过
 `ghost_call({ ghost_id: "my-ghost", tool: "list_tools", args: { category: "deploy" } })`

@@ -177,5 +177,16 @@ describe('TaskListCell 并发等待提示', () => {
     );
     expect(screen.getByText('scheduler.cell.subtitlePaused')).toBeTruthy();
     expect(screen.queryByText(/scheduler.cell.subtitleDeferredForSession/)).toBeNull();
+
+    rerender(
+      createElement(TaskListCell, {
+        schedule: { ...schedule, status: 'expired' },
+        selected: false,
+        onSelect: vi.fn(),
+        deferredForSession: { count: 3, firstAt: Date.now() - 600_000 },
+      }),
+    );
+    expect(screen.getByText(/scheduler.deadline.expired/)).toBeTruthy();
+    expect(screen.queryByText(/scheduler.cell.subtitleDeferredForSession/)).toBeNull();
   });
 });

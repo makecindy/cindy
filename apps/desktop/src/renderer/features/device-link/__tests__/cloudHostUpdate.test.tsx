@@ -346,6 +346,14 @@ describe('DeviceUpdateDialog for a cloud Host', () => {
     expect(screen.queryByText(/settings\.devices\.updateDialog\.installNow/)).toBeNull();
   });
 
+  it('says a Host too old to take updates online needs one reinstall, instead of calling the computer unsupported', async () => {
+    installApi({ status: async () => statusResult({ available: false, reason: 'host_outdated' }) });
+    renderCloudHostDialog();
+    expect(await screen.findByText('settings.devices.updateDialog.cloudHost.reasonHostOutdated')).toBeTruthy();
+    expect(screen.queryByText('settings.devices.updateDialog.cloudHost.reasonUnsupported')).toBeNull();
+    expect(screen.queryByText(/settings\.devices\.updateDialog\.installNow/)).toBeNull();
+  });
+
   it('asks the service to update after confirming, with a fresh operation id', async () => {
     let current = statusResult();
     const { updateSpy } = installApi({

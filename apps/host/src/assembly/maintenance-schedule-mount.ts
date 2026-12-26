@@ -46,9 +46,11 @@ export function bindMaintenanceScheduleMount(sources: () => MaintenanceScheduleM
     return current;
   };
   const webhook = (channel: typeof WEBHOOK_CHANNELS[number]): HostIpcBinding => async args => {
-    const receiver = captured().webhookReceiver();
+    const current = captured();
+    const plugins = channel === 'maker:schedule:webhook-status' && await current.isPluginEventSchedule(args[0]);
+    const receiver = current.webhookReceiver(plugins ? 'plugins' : 'webhooks');
     if (!receiver) throwIpcError('PRECONDITION_FAILED', 'Schedule webhooks are unavailable');
-    await receiver.start();
+    await (plugins ? receiver.startPlugins() : receiver.start());
     const operation = receiver.operations[channel] as (...input: unknown[]) => Promise<unknown>;
     return operation(...args);
   };

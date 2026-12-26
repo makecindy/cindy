@@ -8,6 +8,7 @@ import {
   CLIPBOARD_MAX_CHARS,
 } from '@cindy/device-link';
 import { readDesktopClipboardVersion, readDesktopSelection } from './inputHost';
+import { hasFileClipboardFormat } from './fileClipboardCore';
 import {
   readLinuxClipboardSnapshot,
   writeLinuxClipboard,
@@ -68,18 +69,23 @@ async function tryReadDesktopSelection(portable = false): Promise<string> {
   }
 }
 
+function checkInputAck(result: boolean | void, check: () => void): void {
+  check();
+  if (result !== true) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+}
+
 export async function transferDesktopClipboard(
   action: 'copy' | 'paste',
   text: string | undefined,
   isCurrent: () => boolean,
-  input: (events: DesktopInput[]) => void | Promise<unknown>,
+  input: (events: DesktopInput[]) => void | Promise<boolean>,
   { transient = false }: { transient?: boolean } = {},
 ): Promise<string | void> {
   const check = () => {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
   };
   check();
-  input([{ kind: 'release' }]);
+  const released = input([{ kind: 'release' }]);
   if (action === 'copy') {
     const selected = await tryReadDesktopSelection();
     check();
@@ -100,6 +106,7 @@ export async function transferDesktopClipboard(
     if (before !== after) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
     return existing;
   }
+  checkInputAck(await released, check);
   await readDesktopClipboardVersion();
   check();
   if (!text || text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
@@ -121,8 +128,8 @@ export async function transferDesktopClipboard(
     check();
     if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
     const delivered = input(clipboardPasteShortcut());
+    checkInputAck(await (ended ? Promise.race([delivered, ended]) : delivered), check);
     if (ended) {
-      await Promise.race([delivered, ended]);
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         new Promise((resolve) => (timer = setTimeout(resolve, TRANSIENT_PASTE_SETTLE_MS))),
@@ -157,14 +164,17 @@ export async function transferDesktopClipboardContent(
   action: 'copy' | 'paste',
   content: RemoteClipboardContent | undefined,
   isCurrent: () => boolean,
-  input: (events: DesktopInput[]) => void,
+  input: (events: DesktopInput[]) => void | Promise<boolean>,
   options?: { sync?: boolean; version?: string },
 ): Promise<RemoteClipboardContent | { version: string } | void> {
   const check = () => {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
   };
   check();
-  if (!options?.sync) input([{ kind: 'release' }]);
+  if (!options?.sync) {
+    const released = input([{ kind: 'release' }]);
+    if (action === 'paste') checkInputAck(await released, check);
+  }
   if (action === 'copy') {
     const selected = options?.sync ? null : await tryReadDesktopSelection(true);
     check();
@@ -176,9 +186,7 @@ export async function transferDesktopClipboardContent(
     const linux = supportsLinuxClipboard() ? await readLinuxClipboardSnapshot() : null;
     check();
     const formats = linux?.formats ?? clipboard.availableFormats();
-    const fileBacked = formats.some((format) =>
-      /file-url|filenames|hdrop|filecontents|filegroupdescriptor|uri-list/i.test(format),
-    );
+    const fileBacked = hasFileClipboardFormat(formats);
     const image = linux ? nativeImage.createEmpty() : clipboard.readImage();
     if (fileBacked && image.isEmpty() && !linux?.content.png)
       throw new Error('CLIPBOARD_UNSUPPORTED');
@@ -235,15 +243,18 @@ export async function transferDesktopClipboardContent(
       return { version };
     }
   } else {
+    const text = value.text || value.url;
     clipboard.write({
-      ...(value.text || value.url ? { text: value.text || value.url } : {}),
+      ...(text ? { text } : {}),
       ...(value.html ? { html: value.html } : {}),
       ...(value.rtf ? { rtf: value.rtf } : {}),
       ...(image ? { image } : {}),
     });
     if (
       (image && clipboard.readImage().isEmpty()) ||
-      (value.text && clipboard.readText() !== value.text)
+      (text && clipboard.readText() !== text) ||
+      (value.html && !clipboard.readHTML()) ||
+      (value.rtf && !clipboard.readRTF())
     )
       throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
     check();
@@ -267,7 +278,7 @@ export async function transferDesktopClipboardContent(
       return { version };
     }
   }
-  input(clipboardPasteShortcut());
+  checkInputAck(await input(clipboardPasteShortcut()), check);
 }
 
 function clipboardPasteShortcut(): DesktopInput[] {

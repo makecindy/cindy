@@ -22,7 +22,10 @@ vi.mock('../../model-groups/store.js', () => ({
   readModelGroupsConfig: () => host.modelGroups(),
   readModelGroupsConfigForSelected: () => host.modelGroups(),
 }));
-vi.mock('../pluginEnginesIpc.js', () => ({ listPluginEngineViews: host.pluginEngines }));
+vi.mock('../pluginEnginesIpc.js', () => ({
+  listPluginEngineViews: () => [],
+  listPluginEngineViewsForAdmission: async () => host.pluginEngines(),
+}));
 vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
   readRemoteProviderRoute: host.remote,
   readRemoteVisibleProviders: host.remoteProviders,
@@ -52,6 +55,7 @@ const mirror = (selectedRoute: CompanionModelRoute = route, requestId?: string) 
           ...(selectedRoute.effort ? { effort: selectedRoute.effort as 'high' } : {}),
           ...(selectedRoute.agentDeviceId ? { deviceId: selectedRoute.agentDeviceId } : {}),
         },
+        ...(selectedRoute.modelGroup ? { selectedModelGroup: { type: 'route' as const, id: selectedRoute.modelGroup } } : {}),
         lastByVendor: {},
         fastModeByModel: {},
         effortByModel: {},
@@ -143,7 +147,9 @@ it('validates remote and shared plugin engine routes against the target device c
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] unavailable');
   });
   expect(await resolveAvailableTaskModels([shared, badEffort, missing])).toEqual([shared, null, null]);
-  expect(host.remotePlugin.mock.calls).toEqual([['share:friend'], ['other-device']]);
+  expect(host.remotePlugin.mock.calls).toEqual([
+    ['share:friend', { forAdmission: true }], ['other-device', { forAdmission: true }],
+  ]);
   expect(host.pluginEngines).not.toHaveBeenCalled();
 });
 
@@ -434,6 +440,78 @@ describe('model-group route validation for teammates', () => {
       effort: 'high',
       modelGroup: 'expert',
       modelGroupName: '专家',
+    });
+  });
+
+  it('exposes and sets an ACP-first custom route as the app default model', async () => {
+    const acpPreview = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false as const,
+    };
+    host.modelGroups.mockReturnValue({
+      routes: [
+        {
+          id: 'acp-first',
+          name: 'Gemini 优先',
+          note: '先走 Gemini，再回退 Codex',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'acp', providerId: acpPreview.providerId, model: acpPreview.model },
+            { agentKind: 'codex', providerId: 'openai', model: 'luna' },
+          ],
+        },
+      ],
+    });
+    configureTaskModelGroupPreview(async (groupId) => (groupId === 'acp-first' ? acpPreview : null));
+
+    const appDefault = await inspectAppDefaultModel({ includeCustomRoutes: true });
+    expect(appDefault.available[0]).toMatchObject({
+      id: 'model-group:acp-first',
+      kind: 'custom_route',
+      name: 'Gemini 优先',
+      route: { ...acpPreview, modelGroup: 'acp-first' },
+    });
+
+    configureAppDefaultModelSelection((selection) => {
+      mirror(selection.route, selection.requestId);
+    });
+    await expect(changeAppDefaultModel('model-group:acp-first', 'low')).rejects.toThrow('路由及来源');
+    const changed = await changeAppDefaultModel('model-group:acp-first');
+    expect(changed.current).toMatchObject({
+      ...acpPreview,
+      modelGroup: 'acp-first',
+      modelGroupName: 'Gemini 优先',
+    });
+
+    configureTaskModelGroupPreview(null);
+    const fallbackInspection = await inspectAppDefaultModel({ includeCustomRoutes: true });
+    expect(fallbackInspection.available[0]).toMatchObject({
+      id: 'model-group:acp-first',
+      route: { ...acpPreview, modelGroup: 'acp-first' },
+    });
+
+    host.modelGroups.mockReturnValue({
+      routes: [
+        {
+          id: 'acp-first',
+          name: 'Gemini 优先',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'acp', providerId: acpPreview.providerId, model: acpPreview.model, off: true },
+            { agentKind: 'codex', providerId: 'openai', model: 'luna' },
+          ],
+        },
+      ],
+    });
+    const skippedOffInspection = await inspectAppDefaultModel({ includeCustomRoutes: true });
+    expect(skippedOffInspection.available[0]).toMatchObject({
+      id: 'model-group:acp-first',
+      route: { harness: 'codex', providerId: 'openai', model: 'luna', effort: 'high', fastMode: false, modelGroup: 'acp-first' },
     });
   });
 });

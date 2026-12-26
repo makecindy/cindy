@@ -197,7 +197,9 @@ export function SortableList<T>({
       window.removeEventListener('blur', abortIfActive);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('drop', markDropDisposition, true);
-      document.body.classList.remove(SORTING_BODY_CLASS);
+      if (!Sortable.active || Sortable.active === instance) {
+        document.body.classList.remove(SORTING_BODY_CLASS);
+      }
       onDragActiveChangeRef.current?.(false);
       instance.destroy();
       sortableRef.current = null;

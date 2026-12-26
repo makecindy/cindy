@@ -18,6 +18,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import { remoteProjectsStore, isRemoteDeviceMarkedDisconnected } from './remoteProjectsStore';
@@ -71,7 +72,8 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const [detailError, setDetailError] = useState<string | null>(null);
   const [owned, setOwned] = useState<SharedTaskOwnedItem[] | null>(null);
   const [joined, setJoined] = useState<SharedTaskListItem[] | null>(null);
-  const [listErrors, setListErrors] = useState({ owned: false, joined: false });
+  const [standby, setStandby] = useState(false);
+  const [listErrors, setListErrors] = useState<{ owned: 'failed' | 'standby' | null; joined: 'failed' | 'standby' | null }>({ owned: null, joined: null });
   const [invitation, setInvitation] = useState('');
   const [errors, setErrors] = useState<{ invitation?: string }>({});
   const [success, setSuccess] = useState<{ sharedTaskId: string; title: string } | null>(null);
@@ -92,6 +94,27 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const confirmationOrigin = useRef<Origin>(null);
   const detailOrigin = useRef<Origin>(null);
 
+  const invalidateLists = useCallback(() => {
+    for (const slot of Object.values(lists.current)) {
+      slot.sequence++;
+      slot.loading = false;
+      slot.pendingBypass = false;
+    }
+  }, []);
+  const enterStandby = useCallback(() => {
+    epoch.current++;
+    invalidateLists();
+    pending.current = false;
+    setBusy(false);
+    setTarget(null);
+    setConfirm(null);
+    setManualOpen(false);
+    setSuccess(null);
+    setOwned(null);
+    setJoined(null);
+    setListErrors({ owned: null, joined: null });
+    setStandby(true);
+  }, [invalidateLists]);
   const loadList = useCallback(async (kind: 'owned' | 'joined', bypassRemoteDisabledCooldown = false) => {
     const slot = lists.current[kind];
     if (slot.loading) {
@@ -116,9 +139,15 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       if (!current()) return;
       if (kind === 'owned') setOwned(excludeClosedOwnedShares(visible));
       else setJoined(visible);
-      setListErrors(previous => ({ ...previous, [kind]: false }));
-    } catch {
-      if (current()) setListErrors(previous => ({ ...previous, [kind]: true }));
+      setListErrors(previous => ({ ...previous, [kind]: null }));
+    } catch (error) {
+      if (!current()) return;
+      if (extractIpcError(error)?.code === 'DEVICE_LINK_STANDBY') {
+        if (embedded) enterStandby();
+        else setListErrors(previous => ({ ...previous, [kind]: 'standby' }));
+      } else {
+        setListErrors(previous => ({ ...previous, [kind]: 'failed' }));
+      }
     } finally {
       if (sequence === slot.sequence) {
         slot.loading = false;
@@ -127,14 +156,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       }
     }
     if (rerunBypass) void loadList(kind, true);
-  }, []);
-  const invalidateLists = () => {
-    for (const slot of Object.values(lists.current)) {
-      slot.sequence++;
-      slot.loading = false;
-      slot.pendingBypass = false;
-    }
-  };
+  }, [embedded, enterStandby]);
   useEffect(() => subscribeOwnedShareClosure(() => {
     setOwned(items => items && excludeClosedOwnedShares(items));
   }), []);
@@ -190,20 +212,28 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   useEffect(() => {
     epoch.current++; targetEpoch.current++; invalidateLists();
     setTab(embedded ? 'owned' : 'join'); setManualOpen(false); setTarget(initialTarget); setState(null); setDetailError(null);
-    setOwned(null); setJoined(null); setListErrors({ owned: false, joined: false });
+    setOwned(null); setJoined(null); setListErrors({ owned: null, joined: null });
     setInvitation(isDataOwnerGenerationCurrent(invitationOwner.current) ? initialInvitation ?? '' : '');
     setErrors({}); setSuccess(null); setConfirm(null);
     pending.current = false; setBusy(false);
-    if (open && isAuthenticated) { void loadList('owned', true); void loadList('joined', true); }
-    return () => { epoch.current++; targetEpoch.current++; invalidateLists(); };
-  }, [open, dataOwnerId, ownerGeneration, isAuthenticated, initialTarget, initialInvitation, loadList, embedded]);
+    setStandby(false);
+    const refreshLists = () => { void loadList('owned', true); void loadList('joined', true); };
+    if (open && isAuthenticated) refreshLists();
+    const off = embedded && open && isAuthenticated ? window.electronAPI.deviceLink?.onOwnershipChanged?.(event => {
+      if (event.standby) return enterStandby();
+      invalidateLists();
+      setStandby(false);
+      refreshLists();
+    }) : undefined;
+    return () => { off?.(); epoch.current++; targetEpoch.current++; invalidateLists(); };
+  }, [open, dataOwnerId, ownerGeneration, isAuthenticated, initialTarget, initialInvitation, loadList, embedded, invalidateLists, enterStandby]);
   useEffect(() => {
     setState(null); setDetailError(null);
     if (open && target && isAuthenticated) void loadDetail(target, target.connect);
     return () => { targetEpoch.current++; };
   }, [open, target, dataOwnerId, ownerGeneration, isAuthenticated, loadDetail]);
   useEffect(() => {
-    if (!open || !isAuthenticated || confirm || (target?.owned && state?.detail?.status === 'closed')) return;
+    if (!open || !isAuthenticated || standby || confirm || (target?.owned && state?.detail?.status === 'closed')) return;
     const refresh = () => {
       if (pending.current) return;
       if (target) void loadDetail(target);
@@ -212,7 +242,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     const timer = setInterval(refresh, 5_000);
     window.addEventListener('focus', refresh);
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [open, isAuthenticated, target, tab, confirm, state?.detail?.status, loadList, loadDetail]);
+  }, [open, isAuthenticated, target, tab, confirm, standby, state?.detail?.status, loadList, loadDetail]);
   useEffect(() => { if (confirm) { panel.current?.scrollTo?.(0, 0); keep.current?.focus(); } }, [confirm]);
   useLayoutEffect(() => {
     if (!embedded || pending.current || searchEntry?.targetId !== sharedTasksSettings.guestDelegation.targetId) return;
@@ -234,7 +264,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     if (embedded && next === 'join') { setManualOpen(true); setInvitation(''); setErrors({}); return; }
     setManualOpen(false);
     setTarget(null); setSuccess(null); setTab(next);
-    if (next !== 'join') void loadList(next, true);
+    if (!standby && next !== 'join') void loadList(next, true);
   };
   const ask = (next: Confirmation) => {
     confirmationOrigin.current = { element: document.activeElement as HTMLElement, scroll: panel.current?.scrollTop ?? 0 };
@@ -396,7 +426,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
 
   const unaccepted = target?.owned && state?.available && !state.detail ? target.owned : null;
   const hostView = target && <>
-    {detailError || unaccepted ? <div className="py-6 text-center"><p className="mb-4 text-13 text-[var(--text-secondary)]">{t(detailError ?? 'sharedTask.statusUnconfirmed')}</p>
+    {detailError || unaccepted ? <div className="py-6 text-center"><p className="mb-4 text-balance text-13 text-[var(--text-secondary)]">{t(detailError ?? 'sharedTask.statusUnconfirmed')}</p>
       <div className="flex flex-wrap justify-center gap-3">
         <Button variant="secondary" onClick={() => void loadDetail(target, true)}>{t('sharedTask.retryAction')}</Button>
         {unaccepted && <Button variant="secondary" tone="danger" onClick={() => ask({ kind: 'close', all: false, targets: [unaccepted] })}>{t('sharedTask.cancelSharing')}</Button>}
@@ -439,10 +469,15 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       </>}
   </>;
   const listView = (kind: 'owned' | 'joined') => {
+    if (standby) return <>
+      <div role="status">{notice(t('settings.devices.standbyHint'), true)}</div>
+      {kind === 'owned' && <SharedTaskGuestDelegationSetting readOnly />}
+    </>;
     const items = kind === 'owned' ? owned : joined;
     return <>
       {!embedded && <p className="mb-5 text-13 text-[var(--text-secondary)]">{t(kind === 'owned' ? 'sharedTask.ownedManageIntro' : 'sharedTask.joinedManageIntro')}</p>}
-      {listErrors[kind] && <div className="mb-4 flex items-center justify-between gap-3 text-13" role="status"><p>{t(kind === 'owned' ? 'sharedTask.ownedLoadFailed' : 'sharedTask.joinedLoadFailed')}</p><Button variant="secondary" onClick={() => void loadList(kind)}>{t('sharedTask.retryAction')}</Button></div>}
+      {listErrors[kind] === 'standby' && <div className="mb-4" role="status">{notice(t('settings.devices.standbyHint'), true)}</div>}
+      {listErrors[kind] === 'failed' && <div className="mb-4 flex items-center justify-between gap-3 text-13" role="status"><p>{t(kind === 'owned' ? 'sharedTask.ownedLoadFailed' : 'sharedTask.joinedLoadFailed')}</p><Button variant="secondary" onClick={() => void loadList(kind)}>{t('sharedTask.retryAction')}</Button></div>}
       {items === null ? !listErrors[kind] && <p role="status" className="text-13 text-[var(--text-secondary)]">{t('sharedTask.loadingOwned')}</p>
         : !items.length ? <>{empty(kind === 'owned' ? 'sharedTask.ownedEmptyTitle' : 'sharedTask.joinedEmptyTitle', kind === 'owned' ? 'sharedTask.ownedEmptyHint' : 'sharedTask.joinedEmptyHint')}
           {kind === 'joined' && !embedded && <div className="text-center"><Button variant="secondary" onClick={() => switchTab('join')}>{t('sharedTask.joinTab')}</Button></div>}</>
@@ -509,7 +544,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
       <div><h2 className="text-20 font-medium">{t('sharedTask.title')}</h2><p className="mt-2 text-13 text-[var(--text-secondary)]">{t('sharedTask.managementIntro')}</p>
         <OwnRelayCrossAccountNotice feature="sharedTask" className="mt-1" /></div>
-      <Button variant="secondary" size="lg" disabled={!isAuthenticated || busy} onClick={() => switchTab('join')}>{t('sharedTask.join')}</Button>
+      <Button variant="secondary" size="lg" disabled={!isAuthenticated || busy || standby} onClick={() => switchTab('join')}>{t('sharedTask.join')}</Button>
     </div>
     {isAuthenticated ? hub : <p className="text-13">{t('sharedTask.login')}</p>}
   </section>}<Dialog.Root open={open && (!embedded || !!target || !!confirm || manualOpen || !!success)} onOpenChange={value => { if (!value) dismiss(); }}><Dialog.Portal>

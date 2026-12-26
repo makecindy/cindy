@@ -2,7 +2,11 @@ import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
 import { isPlaylistBuiltin } from '../shared/wallpaperPlaylist.js';
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
+import { isHostClientMode } from './host-client-mode.js';
+import { throwIpcError } from './utils/ipcValidate.js';
 import { readCustomWallpaperUrl, customWallpaperStore, configureAppearanceWallpaperReferences } from './custom-wallpaper-settings.js';
+import { portableAppearanceOptions } from './appearance/portableAppearanceCore.js';
 import { AppearanceService } from './appearance/service.js';
 import { resolveThemeAppearance, readThemeFont } from './appearance/themes.js';
 import { isPluginFontResource } from '../shared/pluginAppearance.js';
@@ -24,7 +28,7 @@ import {
 const log = desktopMakerLogger.child('appearance-settings-store');
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'appearance-settings.json');
+  return path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'appearance-settings.json');
 }
 
 const store = createOverrideSettingsFile<AppearanceSettings>({
@@ -47,11 +51,19 @@ const store = createOverrideSettingsFile<AppearanceSettings>({
   preserveUnreadableFile: true,
   logLoadedValue: false,
   logReadErrorDetails: false,
+  assertWritable: () => { if (isHostClientMode()) throwIpcError('PRECONDITION_FAILED', 'Host owns appearance settings'); },
 });
+
+export function invalidateAppearanceStoresForHost(): void {
+  store.invalidateIfChanged();
+  customWallpaperStore.invalidateIfChanged();
+  wallpaperPlaylist.invalidateIfChanged();
+}
 
 export const appearanceService = new AppearanceService({ store, resolveTheme: resolveThemeAppearance,
   wallpaper: () => ({ url: readCustomWallpaperUrl(), fallbackUrl: customWallpaperStore.read().fallbackUrl }),
   playlistSelection: () => {
+    if (isHostClientMode()) wallpaperPlaylist.invalidateIfChanged();
     const { current } = wallpaperPlaylist.read();
     if (!current) return undefined;
     return isPlaylistBuiltin(current) ? { wallpaperId: current } : { wallpaperId: 'custom', customWallpaperUrl: current };
@@ -61,17 +73,19 @@ export const appearanceService = new AppearanceService({ store, resolveTheme: re
       await wallpaperPlaylist.updateAtomic(({ value }) => value.current ? { current: null, trigger: 'manual' } : null);
     }
   },
-  cleanupMedia: recycleAppearanceWallpapers,
+  cleanupMedia: () => (isHostClientMode() ? Promise.resolve() : recycleAppearanceWallpapers()),
 });
 configureAppearanceWallpaperReferences(() => appearanceService.referencedWallpapers());
 export const inspectAppearanceSettings = store.inspect;
 export const onAppearanceSettingsChanged = store.onChanged;
 
 export function readAppearanceSettings(): AppearanceSettings {
+  if (isHostClientMode()) invalidateAppearanceStoresForHost();
   return appearanceService.read();
 }
 
 export function readAppearanceSettingsState(): OverrideSettingsState<AppearanceSettings> {
+  if (isHostClientMode()) invalidateAppearanceStoresForHost();
   return appearanceService.readState();
 }
 
@@ -102,16 +116,7 @@ export const __testing = {
   settingsFilePath,
 };
 
-const portableAppearance = portableOverrideSettings(store, {
-  omitKeys: ['customWallpaperUrl', 'customWallpaperFallbackUrl', 'uiFontResource', 'codeFontResource', 'bodyFontResource', 'terminalFontResource'],
-  optionalKeys: ['wallpaperBlur', 'wallpaperVisibility', 'desktopVisibility'],
-  filter: (values) => {
-    if (values.wallpaperId !== 'custom') return values;
-    const rest = { ...values };
-    delete rest.wallpaperId;
-    return rest;
-  },
-});
+const portableAppearance = portableOverrideSettings(store, portableAppearanceOptions);
 
 export const appearancePortableSettings = {
   ...portableAppearance,

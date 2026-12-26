@@ -65,6 +65,8 @@ export interface ThemeColors {
   borderStrong: string;
   textPrimary: string;
   groupMentionText: string;
+  groupMentionSelfBackground: string;
+  groupMentionSelfForeground: string;
   textSecondary: string;
   textTertiary: string;
   textPlaceholder: string;
@@ -316,6 +318,8 @@ export const lightColors: ThemeColors = {
   borderStrong: '#858581',
   textPrimary: '#0F0F0F',
   groupMentionText: '#1D4ED8',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#4D4D4A',
   textTertiary: '#686864',
   textPlaceholder: '#858581',
@@ -427,6 +431,8 @@ export const darkColors: ThemeColors = {
   borderStrong: '#8A8A8A',
   textPrimary: '#EDEDED',
   groupMentionText: '#93C5FD',
+  groupMentionSelfBackground: '#3463B1',
+  groupMentionSelfForeground: '#FFFFFF',
   textSecondary: '#BDBDBD',
   textTertiary: '#999999',
   textPlaceholder: '#757575',
@@ -477,6 +483,11 @@ export const darkColors: ThemeColors = {
 export const palettes: Record<ThemeMode, ThemeColors> = {
   light: lightColors,
   dark: darkColors,
+};
+
+export const androidWallpaperBlurTint: Record<ThemeMode, string> = {
+  light: '#F9F9F9',
+  dark: '#191919',
 };
 
 const accessibleStatusInks = {

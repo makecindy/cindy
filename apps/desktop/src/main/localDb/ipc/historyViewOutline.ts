@@ -17,7 +17,11 @@ export function historyOutlineContent(): SQL<string> {
     WHEN ${messages.role} = 'tool_result' AND NOT json_valid(${body})
       AND NOT (length(${body}) <= 16384
         AND (instr(${body}, 'xdt-file://') > 0 OR instr(${body}, 'cindy-media://') > 0))
-      THEN json_quote(CASE WHEN instr(${body}, '<tool_use_error>') > 0 THEN '<tool_use_error>' ELSE '' END)
+      THEN json_quote(CASE WHEN CASE
+        WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'true' THEN 1
+        WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'false' THEN 0
+        ELSE instr(${body}, '<tool_use_error>') > 0 END
+        THEN '<tool_use_error>' ELSE '' END)
     WHEN NOT json_valid(${body}) THEN ${body}
     WHEN ${messages.role} = 'thinking' THEN json_object('isRedacted', json(CASE
       WHEN (json_type(${body}, '$') = 'text' AND length(json_extract(${body}, '$')) > 0)
@@ -61,12 +65,17 @@ export function historyOutlineContent(): SQL<string> {
       -- A send_to_session receipt stays readable: the teammate chat lists the task it started.
       AND NOT (length(${body}) <= 16384 AND instr(${body}, '"target_session_id"') > 0 AND instr(${body}, '"wake_kind"') > 0)
       AND NOT (length(${body}) <= 16384 AND instr(${body}, 'cindy_process_media') > 0)
-      THEN json_quote(CASE WHEN instr(${body}, '<tool_use_error>') > 0 OR CASE
-        WHEN json_valid(json_extract(${body}, '$')) THEN
-          json_extract(json_extract(${body}, '$'), '$.ok') IS 0
-          OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
-          OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
-        ELSE 0 END THEN '<tool_use_error>' ELSE '' END)
+      THEN json_quote(CASE WHEN CASE
+        WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') IN ('true', 'false')
+          THEN json_extract(${messages.agentMeta}, '$.toolResultIsError')
+        WHEN instr(${body}, '<tool_use_error>') > 0 OR CASE
+          WHEN json_valid(json_extract(${body}, '$')) THEN
+            json_extract(json_extract(${body}, '$'), '$.ok') IS 0
+            OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
+            OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
+          ELSE 0 END THEN 1
+        ELSE 0 END
+        THEN '<tool_use_error>' ELSE '' END)
     WHEN ${messages.role} = 'assistant'
       AND length(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) > 0 THEN json_quote('')
     ELSE ${body} END`;
@@ -74,7 +83,12 @@ export function historyOutlineContent(): SQL<string> {
 
 
 const COMMAND_ARTIFACT_CACHE_LIMIT = 2048;
+const MAX_CACHE_ENTRY_CHARS = 2048;
 const commandArtifactCache = new Map<string, readonly string[]>();
+
+function fitsHistoryCache(key: string, value: unknown): boolean {
+  return key.length <= MAX_CACHE_ENTRY_CHARS && key.length + JSON.stringify(value).length <= MAX_CACHE_ENTRY_CHARS;
+}
 
 function commandArtifactCacheKey(id: string, command: string): string {
   let hash = 2166136261;
@@ -94,12 +108,14 @@ function cachedCommandArtifacts(id: string, command: string): readonly string[] 
     return hit;
   }
   const paths = extractCommandOutputPathCandidates(command);
+  if (!fitsHistoryCache(key, paths)) return paths;
   if (commandArtifactCache.size >= COMMAND_ARTIFACT_CACHE_LIMIT) {
     const oldest = commandArtifactCache.keys().next().value;
     if (oldest !== undefined) commandArtifactCache.delete(oldest);
   }
-  commandArtifactCache.set(key, paths);
-  return paths;
+  const compactPaths = paths.length && command.length > MAX_CACHE_ENTRY_CHARS ? structuredClone(paths) : paths;
+  commandArtifactCache.set(key, compactPaths);
+  return compactPaths;
 }
 
 interface CachedToolUseArtifactSpec {
@@ -172,11 +188,12 @@ function getCachedToolUseOutline(key: string): CachedToolUseOutline | undefined 
 }
 
 function setCachedToolUseOutline(key: string, entry: CachedToolUseOutline): void {
+  if (!fitsHistoryCache(key, entry)) return;
   if (toolUseOutlineCache.size >= TOOL_USE_OUTLINE_CACHE_LIMIT) {
     const oldest = toolUseOutlineCache.keys().next().value;
     if (oldest !== undefined) toolUseOutlineCache.delete(oldest);
   }
-  toolUseOutlineCache.set(key, entry);
+  toolUseOutlineCache.set(key, entry.truncatedInputHasNested ? structuredClone(entry) : entry);
 }
 
 export function commandArtifactCacheSize(): number {
@@ -260,8 +277,8 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   let truncatedInputHasNested = false;
   const truncatedInput = isCommand
     ? Object.fromEntries(Object.entries((tool.input ?? {}) as Record<string, unknown>).map(([key, value]) => {
-        const next = (key === 'command' || key === 'displayCommand') && typeof value === 'string'
-          ? value.slice(0, 256) : value;
+        const next = (key === 'command' || key === 'displayCommand') && typeof value === 'string' && value.length > 256
+          ? Buffer.from(value.slice(0, 256), 'utf16le').toString('utf16le') : value;
         if (next !== null && typeof next === 'object') truncatedInputHasNested = true;
         return [key, next];
       }))
@@ -281,7 +298,7 @@ export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T 
   ];
   const entry: CachedToolUseOutline = {
     isCommand,
-    truncatedInput: truncatedInputHasNested && truncatedInput ? structuredClone(truncatedInput) : truncatedInput,
+    truncatedInput,
     truncatedInputHasNested,
     artifacts,
   };

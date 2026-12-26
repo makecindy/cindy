@@ -70,6 +70,53 @@ describe('InterruptedTasksResumeDialog', () => {
     await waitFor(() => expect(sendUiTrigger).toHaveBeenCalledTimes(1));
     expect(sendUiTrigger).toHaveBeenCalledWith('s-a', CONTINUE_AFTER_APP_EXIT_PROMPT);
   });
+  it.each(['some', 'none', 'read failed'] as const)('refreshes obscured recovery candidates on reveal (%s)', async outcome => {
+    auth.dataOwnerId = `owner-obscured-${outcome}`;
+    const rows = ['first', 'second'].map((sessionId, index) => ({
+      sessionId, interruptedAt: Date.now() - index, activity: null,
+    }));
+    const refresh = Promise.withResolvers<typeof rows>();
+    const listCandidates = vi.fn().mockResolvedValueOnce(rows).mockReturnValueOnce(refresh.promise);
+    const onPendingChange = vi.fn();
+    Object.assign(window, {
+      electronAPI: {
+        localDb: {
+          sessions: {
+            interruptedResumeCandidates: listCandidates,
+            getMany: async (ids: string[]) => ids.map(id => ({
+              id,
+              title: id,
+              source: 'desktop',
+              agentKind: 'cc',
+              workingDir: '/code/project',
+              workspaceKind: 'project',
+              createdAt: new Date().toISOString(),
+            })),
+          },
+        },
+      },
+    });
+    const { rerender } = render(<InterruptedTasksResumeDialog suspended onPendingChange={onPendingChange} />);
+    await waitFor(() => expect(listCandidates).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    rerender(<InterruptedTasksResumeDialog onPendingChange={onPendingChange} />);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(listCandidates).toHaveBeenCalledTimes(2));
+
+    if (outcome === 'read failed') refresh.reject(new Error('temporarily unavailable'));
+    else refresh.resolve(outcome === 'some' ? rows.slice(1) : []);
+
+    if (outcome === 'none') {
+      await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    } else {
+      await screen.findByRole('alertdialog');
+      expect(screen.queryByText('first') !== null).toBe(outcome === 'read failed');
+      expect(screen.getByText('second')).toBeTruthy();
+    }
+  });
+
   it('labels companion tasks with the companion name and still opens when the roster read fails', async () => {
     const now = Date.now();
     const botSession = {
@@ -194,6 +241,53 @@ describe('InterruptedTasksResumeDialog', () => {
     expect(screen.queryByText('成功任务')).toBeNull();
     expect(screen.getByText('失败任务')).toBeTruthy();
     expect(onPendingChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it.each([false, true])('only removes visible recovery candidates after reveal (autoContinue: %s)', async autoContinue => {
+    auth.dataOwnerId = `owner-reveal-filter-${autoContinue}`;
+    sendUiTrigger.mockReset().mockImplementation(async id => {
+      if (autoContinue && id !== 'already-queued') throw new Error('trigger failed');
+    });
+    const original = ['already-queued', 'unchecked', 'selected'];
+    const fresh = autoContinue ? original : [...original.slice(1), 'new-candidate'];
+    const candidates = (ids: string[]) => ids.map((sessionId, index) => ({
+      sessionId, interruptedAt: Date.now() - index, activity: null,
+    }));
+    const listCandidates = vi.fn().mockResolvedValueOnce(candidates(original));
+    if (autoContinue) listCandidates.mockResolvedValueOnce(candidates(original));
+    listCandidates.mockResolvedValue(candidates(fresh));
+    Object.assign(window, {
+      electronAPI: {
+        localDb: {
+          sessions: {
+            interruptedResumeCandidates: listCandidates,
+            getMany: async (ids: string[]) => ids.map(id => ({
+              id,
+              title: id,
+              source: 'desktop',
+              agentKind: 'cc',
+              workingDir: '/code/project',
+              workspaceKind: 'project',
+              createdAt: new Date().toISOString(),
+            })),
+          },
+        },
+      },
+    });
+    const { rerender } = render(<InterruptedTasksResumeDialog autoContinue={autoContinue} />);
+    await screen.findByRole('alertdialog');
+    expect(screen.queryByRole('checkbox', { name: 'already-queued' }) !== null).toBe(!autoContinue);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'unchecked' }));
+    rerender(<InterruptedTasksResumeDialog autoContinue={autoContinue} suspended />);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    rerender(<InterruptedTasksResumeDialog autoContinue={autoContinue} />);
+    await screen.findByRole('alertdialog');
+
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'unchecked' }).checked).toBe(false);
+    expect(screen.queryByRole('checkbox', { name: 'new-candidate' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.interruptedResumeDialog.continueSelected' }));
+    const dispatchedIds = autoContinue ? [...original, 'selected'] : ['selected'];
+    await waitFor(() => expect(sendUiTrigger.mock.calls.map(([id]) => id)).toEqual(dispatchedIds));
   });
 
   it('falls back to manual recovery when re-checking interrupted tasks fails during auto-continue', async () => {

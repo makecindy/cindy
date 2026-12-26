@@ -1,3 +1,4 @@
+import type { OrcaWorkerFormValue } from './orcaTeam';
 import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
@@ -280,6 +281,7 @@ export interface DurableOutboxRecord {
     quote?: import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView;
     after: number;
     afterServerSequence?: string;
+    slowmodeScope?: import('@cindy/maker-shared/botGroupChat').BotGroupSlowmodeScope;
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   thread?: { rootSessionId: string; rootClientId: string };
@@ -312,6 +314,7 @@ export interface DurableOutboxRecord {
     needsHostCreation?: true;
     hostCreated?: true;
     hostCreateStarted?: true;
+    atomicEnqueueStarted?: true;
     originalWorkingDir?: string;
     cancelled?: true;
     editReady?: true;
@@ -323,6 +326,7 @@ export interface DurableOutboxRecord {
     failureKind?: OutboxCreationFailureKind;
     modelRoute?: DurableCreationModelRouteIntent;
     worktree?: DurableCreationWorktreeIntent;
+    collabDraft?: OrcaWorkerFormValue | null;
     orcaEnable?: MobileOrcaEnableOptions;
     collabApplied?: boolean;
   };
@@ -412,6 +416,10 @@ export function isDurableOutboxHandedOff(record: Pick<DurableOutboxRecord, 'stat
 export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
   return record.enqueueStarted === false || (record.enqueueStarted === undefined
     && !record.prepared && record.sendAtMs === undefined);
+}
+
+export function canRefineDurableOutboxText(record: DurableOutboxRecord): boolean {
+  return isDurableOutboxUnsent(record) && !record.creation?.atomicEnqueueStarted;
 }
 
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
@@ -633,8 +641,9 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
           key.startsWith(PREFIX + encodeURIComponent(owner) + "/"),
         );
         const loaded: DurableOutboxRecord[] = [];
-        for (const key of keys) {
-          const raw = await storage.getItem(key);
+        const raws = await Promise.all(keys.map((key) => storage.getItem(key)));
+        for (const [index, key] of keys.entries()) {
+          const raw = raws[index];
           if (!raw) continue;
           let record: unknown;
           try {
@@ -746,6 +755,7 @@ function validChatDestination(row: DurableOutboxRecord): boolean {
     || (share.body && (!chat.messageId || share.body.threadRootId || share.body.operationId !== `thread-share:${chat.messageId}`
       || !Array.isArray(share.body.content) || !Array.isArray(share.body.mentions))))) return false;
   if (chat?.afterServerSequence !== undefined && !/^[1-9][0-9]{0,18}$/.test(chat.afterServerSequence)) return false;
+  if (chat?.slowmodeScope !== undefined && chat.slowmodeScope !== 'topic_post' && chat.slowmodeScope !== 'message') return false;
   return !!chat && row.deviceId === '' && typeof chat.roomId === 'string' && !!chat.roomId
     && row.item?.sessionId === chat.roomId && chat.input?.clientId === row.item.clientId
     && typeof chat.input.text === 'string' && typeof chat.input.mentions?.all === 'boolean'

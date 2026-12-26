@@ -520,14 +520,18 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   };
   if (remote || (goal && retry) || appendedTasks) await setInitialTask(initialTasksByRole.developer);
   const chooseWorkerProject = async (withWorktree: boolean) => {
-    const projectField = await screen.findByRole('button', { name: i18n.t('orca.workerProject.label') });
+    const settings = within(screen.getByRole('complementary', { name: i18n.t('orca.teamView.memberSettings') }));
+    const projectField = await settings.findByRole('button', { name: i18n.t('orca.workerProject.label') });
     expect(projectField.textContent).toBe(i18n.t('orca.workerProject.current'));
     await user.click(projectField);
-    await user.click(await screen.findByRole('button', { name: /worker-project/ }));
-    await waitFor(() => expect(screen.getByRole('button', { name: i18n.t('orca.workerProject.label') }).textContent).toBe('worker-project'));
+    const picker = await screen.findByRole('dialog', {
+      name: (_, dialog) => dialog.id === projectField.getAttribute('aria-controls'),
+    });
+    await user.click(await within(picker).findByRole('button', { name: /worker-project/ }));
+    await waitFor(() => expect(settings.getByRole('button', { name: i18n.t('orca.workerProject.label') }).textContent).toBe('worker-project'));
     if (withWorktree) {
-      await user.click(screen.getByRole('checkbox', { name: i18n.t('orca.workerProject.newWorktree') }));
-      await user.click(screen.getByRole('button', { name: i18n.t('newChat.branchChip.label') }));
+      await user.click(settings.getByRole('checkbox', { name: i18n.t('orca.workerProject.newWorktree') }));
+      await user.click(settings.getByRole('button', { name: i18n.t('newChat.branchChip.label') }));
       await user.click(await screen.findByRole('option', { name: /^feature-worker$/ }));
       await within(await screen.findByTestId('worker-team-canvas')).findByText('worker-project', { exact: true });
     }

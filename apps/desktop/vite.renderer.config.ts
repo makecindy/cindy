@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { mainAsciiPlugin } from './main-ascii';
 import { zodLocaleSideEffectsPlugin } from './zod-locale-side-effects';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -270,13 +271,14 @@ function omitDockPreviewAssetsPlugin(): Plugin {
   };
 }
 
-export default defineConfig(({ command }) => {
+export default defineConfig(({ command, mode }) => {
   if (command === 'serve') invalidateStalePrebundleCache();
   if (command !== 'build') return rendererConfig;
   return {
     ...rendererConfig,
     plugins: [
       ...rendererConfig.plugins,
+      mode === 'production' && mainAsciiPlugin('renderer'),
       ...(['darwin', 'mas'].includes(requestedTargetPlatform())
         ? []
         : [omitDockPreviewAssetsPlugin()]),

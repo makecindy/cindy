@@ -16,7 +16,7 @@ type DesktopEffects = Pick<Brain,
   tempRoot(): string;
   selectDirectory(options: { properties: ['openDirectory']; defaultPath?: string }): Promise<{ canceled: boolean; filePaths: string[] }>;
   downloadVerifiedPlugin: typeof import('./download.js').downloadVerifiedPlugin;
-  capturePluginUsageOperationReporter: typeof import('../plugin-usage/current.js').capturePluginUsageOperationReporter;
+  capturePluginInstallationReporter: typeof import('../plugin-usage/current.js').capturePluginInstallationReporter;
 };
 
 export interface PluginMarketServicePorts {

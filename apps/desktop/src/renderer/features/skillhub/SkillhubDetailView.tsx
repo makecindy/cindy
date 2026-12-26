@@ -68,6 +68,7 @@ import {
 import { buildRecentTrendRows, formatLocalDayKey } from './lib/skillUsageTrend';
 import { type SkillUsageVersionComparison, selectSkillUsageVersionComparison } from './lib/skillUsageViewModel';
 import { PublishDialog } from './PublishDialog';
+import { readFrontmatterString } from './versionUtils';
 import { ScanResultDialog } from './ScanResultDialog';
 import { useSkillhubIdentityPolicy } from './hooks/useSkillhubIdentityPolicy';
 import { useSkillhubTarget, useSkillhubBrowseApi } from './SkillhubTargetContext';
@@ -1338,10 +1339,16 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [entry, confirm, t, target]);
 
-  const [viewingPath, setViewingPath] = useState<string | null>(entry?.mdPath ?? null);
+  const entryId = entry?.id ?? null;
+  const entryMdPath = entry?.mdPath ?? null;
+  const [viewingPath, setViewingPath] = useState<string | null>(entryMdPath);
   useEffect(() => {
-    setViewingPath(entry?.mdPath ?? null);
-  }, [entry]);
+    setViewingPath(entryMdPath);
+    setEditMode(false);
+    setDirty(false);
+    setSaveError(null);
+    initialRawRef.current = '';
+  }, [entryId, entryMdPath]);
 
   const [liveFiles, setLiveFiles] = useState<SkillhubFileEntry[] | null>(null);
   const liveFilesRequest = useMemo(() => {
@@ -1712,7 +1719,11 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
   return (
     <SkillDetailPage>
       <SkillDetailHeader
-        title={(entry.frontmatter?.displayName as string) || (entry.frontmatter?.name as string) || entry.name}
+        title={
+          readFrontmatterString(entry.frontmatter?.displayName) ??
+          readFrontmatterString(entry.frontmatter?.name) ??
+          entry.name
+        }
         badges={<>
             {entry.builtIn && <OfficialSkillBadge />}
             <KindChip kind={entry.kind} />

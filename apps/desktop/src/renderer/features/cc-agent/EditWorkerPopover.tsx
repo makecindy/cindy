@@ -7,22 +7,17 @@ import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/win
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import {
-  ORCA_PREDEFINED_WORKER_ROLES as PREDEFINED_ROLES,
-  normalizeOrcaWorkerLabel,
-} from '@cindy/maker-shared/orca-team';
-
+import { ORCA_PREDEFINED_WORKER_ROLES as PREDEFINED_ROLES } from '@cindy/maker-shared/orca-team';
 import type { WorkerInfo } from './hooks/useWorkers';
+import { validateWorkerIdentityEdit, workerIdentityFields, type EditWorkerForm } from './workerIdentityEdit';
 
-export interface EditWorkerForm {
-  role?: string;
-  label?: string;
-}
+export type { EditWorkerForm } from './workerIdentityEdit';
 
 export interface EditWorkerPopoverProps {
   open: boolean;
   worker: WorkerInfo | null;
   onClose: () => void;
+  restoreFocus?: () => void;
   onSave: (form: EditWorkerForm) => Promise<boolean>;
 }
 
@@ -30,6 +25,7 @@ export function EditWorkerPopover({
   open,
   worker,
   onClose,
+  restoreFocus,
   onSave,
 }: EditWorkerPopoverProps) {
   const { t } = useTranslation();
@@ -41,7 +37,7 @@ export function EditWorkerPopover({
   const roleInputRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const initializedWorkerIdRef = useRef<string | null>(null);
-  const baselineRef = useRef<{ role: string; label: string }>({ role: '', label: '' });
+  const baselineRef = useRef<{ role: string; label: string | null }>({ role: '', label: null });
 
   useEffect(() => {
     if (!open) {
@@ -52,31 +48,22 @@ export function EditWorkerPopover({
     }
     if (!worker || initializedWorkerIdRef.current === worker.workerId) return;
     initializedWorkerIdRef.current = worker.workerId;
-    const predefined = (PREDEFINED_ROLES as readonly string[]).includes(worker.role);
-    setRole(predefined ? worker.role : '');
-    setCustomRole(predefined ? '' : worker.role);
-    setLabel(worker.label ?? '');
-    baselineRef.current = { role: worker.role.trim(), label: (worker.label ?? '').trim() };
+    const fields = workerIdentityFields(worker);
+    setRole(fields.role);
+    setCustomRole(fields.customRole);
+    setLabel(fields.label);
+    baselineRef.current = { role: worker.role, label: worker.label };
     submittingRef.current = false;
     setIsSubmitting(false);
   }, [open, worker]);
 
   const activeRole = customRole || role;
-  const customRoleError =
-    customRole.length > 0 && (PREDEFINED_ROLES as readonly string[]).includes(customRole)
-      ? t('orca.createWorker.customRolePredefinedError')
-      : null;
-  const trimmedActiveRole = activeRole.trim();
-  const trimmedLabel = label.trim();
-  const labelValidation = trimmedLabel ? normalizeOrcaWorkerLabel(trimmedLabel) : null;
-  const labelError = labelValidation?.ok === false ? t('orca.editWorker.labelInvalid') : null;
-  const canSave =
-    !isSubmitting &&
-    !!worker &&
-    trimmedActiveRole.length >= 1 &&
-    trimmedActiveRole.length <= 32 &&
-    !customRoleError &&
-    !labelError;
+  const validation = validateWorkerIdentityEdit({ role, customRole, label }, baselineRef.current, {
+    keepLabelWhenBlank: true,
+  });
+  const customRoleError = validation.reservedRole ? t('orca.createWorker.customRolePredefinedError') : null;
+  const labelError = validation.invalidLabel ? t('orca.editWorker.labelInvalid') : null;
+  const canSave = !isSubmitting && !!worker && validation.valid;
 
   const handleClose = useCallback(() => {
     if (!submittingRef.current) onClose();
@@ -84,10 +71,7 @@ export function EditWorkerPopover({
 
   const handleSave = useCallback(async () => {
     if (!canSave || submittingRef.current) return;
-    const baseline = baselineRef.current;
-    const patch: EditWorkerForm = {};
-    if (trimmedActiveRole !== baseline.role) patch.role = trimmedActiveRole;
-    if (trimmedLabel && trimmedLabel !== baseline.label) patch.label = trimmedLabel;
+    const { patch } = validation;
     if (patch.role === undefined && patch.label === undefined) {
       onClose();
       return;
@@ -104,7 +88,9 @@ export function EditWorkerPopover({
       submittingRef.current = false;
       setIsSubmitting(false);
     }
-  }, [canSave, onClose, onSave, trimmedActiveRole, trimmedLabel]);
+  }, [canSave, onClose, onSave, validation]);
+
+  if (!open) return null;
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) handleClose(); }}>
@@ -121,7 +107,8 @@ export function EditWorkerPopover({
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
+              if (restoreFocus) restoreFocus();
+              else if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
             }}
             onEscapeKeyDown={(event) => {
               if (submittingRef.current || event.isComposing || event.keyCode === 229) event.preventDefault();

@@ -121,7 +121,35 @@ describe('Telegram group history access scope', () => {
     }
   });
 
-  it('only lets owner-triggered group turns omit the policy in Full access', () => {
+  it('resolves connectedChatForLane only for the matching live companion bot group and topic routes', () => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: '777' });
+    const owner = vi.fn().mockReturnValue('123');
+    const adapter = buildTelegramAdapter(
+      { getStatus: status, getOwnerUserId: owner } as never,
+      {} as never,
+      { companionBotId: 'bot-mimi' },
+    );
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBe('g/-1001');
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001:t:42')).toBe('g/-1001/42');
+    for (const [bot, key] of [
+      ['other', 'im:telegram:777:g:-1001'],
+      ['bot-mimi', 'im:telegram:778:g:-1001'],
+      ['bot-mimi', 'im:telegram:777:dm:555'],
+      ['bot-mimi', 'im:telegram:777:g:not-numeric'],
+      ['bot-mimi', 'im:telegram:777:g:-1001:t:x'],
+      ['bot-mimi', 'im:telegram:777:g:-1001:t:'],
+      ['bot-mimi', `im:telegram:official:${'a'.repeat(64)}`],
+    ] as const) {
+      expect(adapter.connectedChatForLane?.(bot, key)).toBeUndefined();
+    }
+    owner.mockReturnValue('');
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBeUndefined();
+    owner.mockReturnValue('123');
+    status.mockReturnValue({ kind: 'disconnected' });
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBeUndefined();
+  });
+
+  it('keeps owner-triggered group turns unrestricted while enforcing policy on guests', () => {
     const groupEvent = {
       messageId: 'm-policy',
       speaker: { id: 'guest', name: 'Guest', isOwner: false },
@@ -137,11 +165,8 @@ describe('Telegram group history access scope', () => {
       origin: { kind: 'im', channel: 'telegram', taskId: 'm-policy' },
       confirmationSurface: 'channel',
     });
-    expect(ownerPolicy).toBeDefined();
+    expect(ownerPolicy).toBeUndefined();
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', ownerPolicy!)).toBe(true);
-    expect(adapter.turnPolicyOptionalForMode?.('auto', ownerPolicy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('ask', ownerPolicy!)).toBe(false);
   });
 
   it('settings bot: a teammate chosen in 谁来回复 takes effect per message and can be switched back', () => {
@@ -153,11 +178,18 @@ describe('Telegram group history access scope', () => {
       messageId: 'm-owner',
       speaker: { id: 'owner', name: 'Owner', isOwner: true },
     } as unknown as IMMessageEvent;
-    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeDefined();
+    const guestTurn = {
+      messageId: 'm-guest',
+      speaker: { id: 'guest', name: 'Guest', isOwner: false },
+    } as unknown as IMMessageEvent;
+    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
+    const guestPersonal = adapter.turnPermissionPolicyFor?.(guestTurn);
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(false);
     companion = 'bot-mimi';
     expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(true);
     companion = null;
-    expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeDefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(false);
   });
 
   it('teammate bot: owner turns carry no policy, guest turns confirm destructive calls only, Full access wins', () => {

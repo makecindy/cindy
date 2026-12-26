@@ -1,6 +1,7 @@
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 
+import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
 import { hasUserVisibleText } from '../../shared/visibleText.js';
 import type { AgentInputToolLoopDetails, ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
@@ -13,6 +14,7 @@ import {
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   isAcpTransientExecutorStepErrorMessage,
+  isAcpUnreadableMediaRejectionMessage,
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
@@ -25,6 +27,7 @@ export interface InterruptedTurnErrorSignals {
   sdkError?: string;
   reason?: string;
   errorStatus?: number;
+  unreadableMedia?: boolean;
   pendingToolCount?: number;
   recordReconnectHandoff?: (reason: ReconnectHandoff) => void;
   toolLoop?: AgentInputToolLoopDetails;
@@ -75,6 +78,10 @@ export function isAcceptedTurnContinuationOnlyReason(reason: unknown): boolean {
     reason === 'codex_reconnect_stalled' ||
     reason === 'acp-agent-exited'
   );
+}
+
+export function isMalformedToolMarkupReason(reason: unknown): boolean {
+  return reason === 'malformed-tool-markup' || reason === 'unexecuted-tool-markup';
 }
 
 export function isUnexpectedWorkerStreamEnd(signals: InterruptedTurnErrorSignals): boolean {
@@ -262,6 +269,16 @@ function isAcpTransientRuntimeError(signals: InterruptedTurnErrorSignals): boole
     || isAcpTransientExecutorStepError(signals);
 }
 
+const ACP_SESSION_PROMPT_ERROR_PREFIX_RE = /^ACP session\/prompt failed \(-?\d+\): /;
+
+export function isAcpUnreadableMediaError(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason !== undefined && signals.reason !== '' && signals.reason !== 'acp-request-failed') return false;
+  if (signals.errorStatus != null && signals.errorStatus !== 400) return false;
+  if (signals.unreadableMedia === true) return true;
+  if (typeof signals.message !== 'string' || signals.message.length === 0) return false;
+  return isAcpUnreadableMediaRejectionMessage(signals.message.replace(ACP_SESSION_PROMPT_ERROR_PREFIX_RE, ''));
+}
+
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
   if (isAcpTransientInvalidArgumentError(signals)) return ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
@@ -313,7 +330,8 @@ export function shouldPreserveWaitingRuntimeRebuildAutoResume(input: {
 
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
   if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
-  if (isOAuthAccountPoolUnavailableError(signals)) return false;
+  if (isAcpUnreadableMediaError(signals)) return false;
+  if (isOAuthAccountPoolUnavailableError(signals) || isGatewayBudgetRejection(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
@@ -328,7 +346,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
     reason === 'empty-response' ||
-    reason === 'malformed-tool-markup' ||
+    isMalformedToolMarkupReason(reason) ||
     isAcceptedTurnContinuationOnlyReason(reason)
   ) {
     return true;
@@ -626,7 +644,7 @@ export class InterruptedTurnAutoResumeGuard {
   noteAttemptSettled(sessionId: string, attemptToken: number, terminalReason?: string): boolean {
     const s = this.sessions.get(sessionId);
     if (!s || s.currentAttemptToken !== attemptToken) return false;
-    if (terminalReason === 'malformed-tool-markup') {
+    if (isMalformedToolMarkupReason(terminalReason)) {
       s.consecutiveAttempts = Math.max(s.consecutiveAttempts, s.attemptsAtDispatch);
     }
     s.currentAttemptToken = null;

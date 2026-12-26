@@ -25,6 +25,8 @@ vi.mock('node:child_process', async importOriginal => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: (...args: unknown[]) => spawnMock(...args),
 }));
+const readReceipts = vi.hoisted(() => vi.fn());
+vi.mock('../../localDb/agentInputQueueSnapshots.js', () => ({ readInputDeliveryReceipts: readReceipts }));
 const sendToSessionMock = vi.hoisted(() => vi.fn());
 const restoreArchivedSessionForSend = vi.hoisted(() => vi.fn());
 const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
@@ -715,7 +717,8 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(byMethod.get('feishu.recent_messages')).toBe(false);
     expect(byMethod.get('sessions.dispatch')).toBe(false);
     expect(byMethod.get('jira.search_jql')).toBe(true);
-    expect(result.methods).toHaveLength(15);
+    expect(byMethod.get('sessions.delivery_status')).toBe(false);
+    expect(result.methods).toHaveLength(16);
     expect(byMethod.get('usage.get_provider_usage_history')).toBe(false);
     expect(byMethod.get('github.get_pr_status')).toBe(false);
   });
@@ -1476,4 +1479,35 @@ it('keeps dispatch retry keys stable and separates different schedules', async (
   expect(a).toMatchObject({ delivery_id: expect.stringMatching(/^schedule-delivery:/) });
   expect(b).toEqual(a); expect(c).not.toEqual(a);
   expect(sendToSessionMock.mock.calls.at(-1)?.[0]).toMatchObject({ targetSessionId: 'owner', deliveryClientId: (c as { delivery_id: string }).delivery_id });
+});
+
+it('looks up keyed scheduler delivery in a fresh broker without dispatching or restoring the target', async () => {
+  const sender = new SchedulerScriptCapabilityBroker();
+  const context = { schedule: schedule({ targetSessionId: 'owner' }) };
+  const granted = new Set(['sessions.dispatch'] as const);
+  const params = { idempotency_key: 'event-1' };
+  sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'owner', agentKind: 'codex', wakeKind: 'queued' });
+  const sent = await sender.call({ method: 'sessions.dispatch', params: { ...params, message: 'update' } },
+    granted, context) as { delivery_id: string };
+  const broker = new SchedulerScriptCapabilityBroker();
+  const request = { method: 'sessions.delivery_status', params };
+  sendToSessionMock.mockClear();
+  restoreArchivedSessionForSend.mockClear();
+  for (const state of ['pending', 'accepted', 'removed', 'unknown']) {
+    readReceipts.mockResolvedValueOnce([{ clientId: sent.delivery_id, state }]);
+    await expect(broker.call(request, granted, context)).resolves.toMatchObject({ delivery_id: sent.delivery_id, state });
+    expect(readReceipts).toHaveBeenLastCalledWith('owner', [sent.delivery_id], { readOnly: true, supportsUnsentInputs: true });
+  }
+  await expect(broker.call(request, new Set(), context)).rejects.toMatchObject({ code: 'CAPABILITY_DENIED' });
+  await expect(broker.call({ ...request, params: { ...params, target_session_id: 'other' } }, granted, context))
+    .rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  await expect(broker.call({ ...request, params: { ...params, delivery_id: sent.delivery_id } }, granted,
+    { schedule: schedule({ id: 'other', targetSessionId: 'owner' }) })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  await expect(broker.call({ ...request, params: { delivery_id: sent.delivery_id } }, granted, context))
+    .rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  expect(readReceipts).toHaveBeenCalledTimes(4);
+  readReceipts.mockRejectedValueOnce(new Error('unsettled cancellation'));
+  await expect(broker.call(request, granted, context)).rejects.toThrow('unsettled cancellation');
+  expect(sendToSessionMock).not.toHaveBeenCalled();
+  expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
 });

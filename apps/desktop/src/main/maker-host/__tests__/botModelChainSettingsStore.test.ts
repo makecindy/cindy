@@ -401,4 +401,13 @@ describe('filling model groups chosen from another device', () => {
     setBotModelGroupPreview(preview);
     expect(await fillBotModelGroupRoutes([{ ...plain, modelGroup: 'grp' }, plain])).toEqual([expected, plain]);
   });
+  it('keeps the chosen effort on a provider source route and leaves custom groups on their own effort', async () => {
+    modelGroups.config = { routes: [{ id: 'src:openai' }, { id: 'grp' }] };
+    const preview = vi.fn(async (_groupId: string, pick?: { savedEffort?: string }) => ({ ...picked, effort: pick?.savedEffort ?? 'medium' }));
+    setBotModelGroupPreview(preview);
+    const chosen = { ...plain, effort: 'max' };
+    expect(await fillBotModelGroupRoutes([
+      { ...chosen, modelGroup: 'src:openai' }, { ...plain, modelGroup: 'src:openai' }, { ...chosen, modelGroup: 'grp' },
+    ])).toMatchObject([{ effort: 'max' }, { effort: 'medium' }, { effort: 'medium' }]);
+  });
 });

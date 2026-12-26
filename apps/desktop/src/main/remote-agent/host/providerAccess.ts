@@ -6,10 +6,15 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { isProviderSharePeer } from '@cindy/device-link';
+import { adaptProviderShareToExecutionSubject } from '@cindy/maker-shared/execution-policy';
 import { registerGuestProviderRoute, guestProviderModelAllowed, guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store.js';
 import { providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource.js';
 import type { GuestRequestUsage } from '../../maker-host/guest-provider-route-store.js';
-import { isMemberBudgetPaused } from '../../../shared/providerShareBudget.js';
+import {
+  hasActiveMemberBudgetRestriction,
+  isMemberBudgetPaused,
+  isMemberTokenLimitPaused,
+} from '../../../shared/providerShareBudget.js';
 import { getSessionSubscriptionAccount, readPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import { sharedCodexTurnValue } from './sharedCodexTurnValue.js';
 import type { RemoteAgentHostDeps } from './runHost.js';
@@ -28,13 +33,22 @@ export function createGuestProviderRouteBinder(deps: {
   memberBudgetAllows?(providerId: string, model: string, memberId?: string): Promise<boolean>;
   modelAccess: {
     allows(providerId: string, model: string, memberId?: string): boolean;
-    read(providerId: string, memberId?: string): { models: readonly string[] | null; providerModels: readonly string[] | null; memberBudget?: { enabled: boolean; rules: unknown[] } | null };
+    read(providerId: string, memberId?: string): {
+      models: readonly string[] | null;
+      providerModels: readonly string[] | null;
+      memberBudget?: { enabled: boolean; rules: unknown[] } | null;
+      memberTokenLimit?: { enabled: boolean } | null;
+    };
   };
 }): NonNullable<RemoteAgentHostDeps['bindGuestProviderRoute']> {
   return async ({ kind, hostSessionId, providerId, controller, sessionId, isCurrent, relayModelAccess }) => {
     const views = await deps.readProviders();
     if (!isCurrent()) return null;
-    const sharedPeer = isProviderSharePeer(controller);
+    const providerSubject = adaptProviderShareToExecutionSubject({
+      isGuest: isProviderSharePeer(controller),
+      sessionId,
+    });
+    const sharedPeer = providerSubject.zone === 'external';
     const memberId = sharedPeer ? deps.guestAccess(controller, sessionId)?.memberId : undefined;
     const providerAllowed = (): boolean => {
       const access = sharedPeer ? deps.guestAccess(controller, sessionId) : null;
@@ -54,10 +68,15 @@ export function createGuestProviderRouteBinder(deps: {
         return localAllows(model) && (!relayModelAccess || await relayModelAccess.allows(model))
           && (!deps.memberBudgetAllows || await deps.memberBudgetAllows(providerId, model, memberId)) && localAllows(model);
       } catch (error) {
-        if (isMemberBudgetPaused(error)) relayDenials.set(model, {
+        if (isMemberTokenLimitPaused(error)) relayDenials.set(model, {
+          code: 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
+          message: '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.',
+        });
+        else if (isMemberBudgetPaused(error)) relayDenials.set(model, {
           code: 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
           message: '[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.',
         });
+        else throw error;
         return false;
       }
     };
@@ -74,7 +93,7 @@ export function createGuestProviderRouteBinder(deps: {
       if (relayModelAccess) return true;
       try {
         const rule = deps.modelAccess.read(providerId, memberId);
-        return rule.models !== null || rule.providerModels !== null || !!(rule.memberBudget?.enabled && rule.memberBudget.rules.length);
+        return rule.models !== null || rule.providerModels !== null || hasActiveMemberBudgetRestriction(rule);
       } catch { return true; }
     }, modelDenial, receiptMetering ? sample => {
       if (!isCurrent()) return;
@@ -108,27 +127,28 @@ export function resolveSharedProviderId(
   providerId: string | null | undefined,
   context: { runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>; actualModel?: string } = {},
 ): string | null {
-  if (context.runtimeAxes) {
-    const candidates = views.filter(view => (!providerId || view.id === providerId) && isAllowed(view.id));
-    const selected = effectiveSourceIdForModel(candidates, providerId, model, kind);
-    if (selected) {
-      const offered = findCatalogModel(candidates.find(view => view.id === selected), model, kind, { exact: true });
-      if (!offered) return null;
-      if (context.actualModel !== undefined && context.actualModel !== offered.id &&
-          context.actualModel !== offered.selectedInterface?.wireModelId) return null;
-      const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
-      if (!axes.ok) {
-        throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);
-      }
-    }
-    return selected;
-  }
-  if (providerId) {
+  if (providerId && !context.runtimeAxes) {
     return isAllowed(providerId) && views.some((view) => view.id === providerId) ? providerId : null;
   }
-  const shared = views.filter((view) => isAllowed(view.id));
-  return effectiveSourceIdForModel(shared, null, model, kind)
-    ?? actualSourceIdForModel(shared, null, model, kind);
+  let candidates = views.filter(view => !providerId || view.id === providerId);
+  const select = () => effectiveSourceIdForModel(candidates, providerId, model, kind)
+    ?? (context.runtimeAxes ? null : actualSourceIdForModel(candidates, null, model, kind));
+  let selected = select();
+  while (selected && !isAllowed(selected)) {
+    candidates = candidates.filter(view => view.id !== selected);
+    selected = select();
+  }
+  if (context.runtimeAxes && selected) {
+    const offered = findCatalogModel(candidates.find((view) => view.id === selected), model, kind, { exact: true });
+    if (!offered) return null;
+    if (context.actualModel !== undefined && context.actualModel !== offered.id &&
+        context.actualModel !== offered.selectedInterface?.wireModelId) return null;
+    const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
+    if (!axes.ok) {
+      throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);
+    }
+  }
+  return selected;
 }
 
 export function resolveGuestProviderId(

@@ -3,7 +3,7 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { performMessageDeletion } from '../../../desktop/src/main/maker-ipc/messageDeleteHandler.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
+import { readReplayHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { createHostSessionClose } from '../agent/session-close.js';
@@ -76,7 +76,7 @@ export function createHostMessageTurn(ports: MessageTurnPorts) {
           check();
           return row ? ports.window(sessionId, row) : null;
         },
-        listMessagesForContext: () => { check(); return listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay'); },
+        listMessagesForContext: () => { check(); return readReplayHistoryPage(sessionId); },
         readPendingHandoffGeneration: id => ports.pending.readGeneration(id),
         setPendingHandoff: (id, handoff, generation) => {
           if (sameAccount()) ports.pending.set(id, handoff, generation);

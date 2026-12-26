@@ -42,6 +42,7 @@ import './plugins';
 import { initRsbBrowserBridge } from './lib/rsbBrowserBridge';
 import { initPopupRouter, setPopupFallbackSession } from './lib/popupRouter';
 import { TabBodyErrorBoundary } from './TabBodyErrorBoundary';
+import { useRetainedPluginTaskHosts } from './hooks/useRetainedPluginTaskHosts';
 import { useRetainedBrowserTabHosts } from './hooks/useRetainedBrowserTabHosts';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/pluginViewUsage';
@@ -49,6 +50,8 @@ import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { useTabCreationMenu } from './lib/useTabCreationMenu';
 import { openGroupThreadListTab } from './lib/openTopicTab';
 import { groupIdFromBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
+import { GroupThreadEditProvider } from '@/features/bots/BotGroupMessageEditState';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   isTabPoppedOut,
   summarizeSidebarTabWindows,
@@ -72,6 +75,7 @@ import { moveTabToGroup } from './moveTab';
 import {
   DEFAULT_TAB_GROUP,
   getGroupActiveTabId,
+  getTabGroup,
   setGroupActiveTabId,
   tabGroupOf,
   subscribeTabGroups,
@@ -292,23 +296,44 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     return kept.size > 0 ? kept : EMPTY_TAB_ID_SET;
   }, [deferredMountState, pinnedTabIds, sessionId]);
 
+  const groupThreadTabIds = useMemo(
+    () => new Set(tabs.filter((tab) => tab.kind === 'group-thread').map((tab) => tab.id)),
+    [tabs],
+  );
   useEffect(() => {
     setDeferredMountState((previous) => {
-      if (previous.sessionId !== sessionId) {
-        const tabIds = selectPinnedTabIds(previous.tabIds, pinnedTabIds);
-        if (activeTabId) tabIds.add(activeTabId);
-        return { sessionId, tabIds };
+      const next = previous.sessionId !== sessionId
+        ? selectPinnedTabIds(previous.tabIds, pinnedTabIds)
+        : new Set(previous.tabIds);
+      if (activeTabId) {
+        next.delete(activeTabId);
+        next.add(activeTabId);
       }
-      if (!activeTabId || previous.tabIds.has(activeTabId)) return previous;
-      const next = new Set(previous.tabIds);
-      next.add(activeTabId);
+      const mountedGroupThreads = [...next].filter((tabId) => groupThreadTabIds.has(tabId));
+      let excess = mountedGroupThreads.length - 3;
+      if (excess > 0) {
+        for (const tabId of mountedGroupThreads) {
+          if (excess <= 0) break;
+          if (tabId === activeTabId || pinnedTabIds.has(tabId)) continue;
+          next.delete(tabId);
+          excess -= 1;
+        }
+      }
+      if (
+        previous.sessionId === sessionId
+        && next.size === previous.tabIds.size
+        && [...next].every((tabId, index) => [...previous.tabIds][index] === tabId)
+      ) {
+        return previous;
+      }
       return { sessionId, tabIds: next };
     });
-  }, [activeTabId, pinnedTabIds, sessionId]);
+  }, [activeTabId, groupThreadTabIds, pinnedTabIds, sessionId]);
 
   useEffect(() => {
     if (!shellVisible || !bucket.hydrated || !sessionId) return;
     const pendingTabIds = tabs
+      .filter((tab) => tab.kind !== 'plugin-task' && tab.kind !== 'group-thread' && tab.kind !== 'group-thread-list' && tab.kind !== 'dm-thread')
       .map((tab) => tab.id)
       .filter((tabId) => tabId !== activeTabId && !deferredMountedTabIds.has(tabId));
     if (pendingTabIds.length === 0) return;
@@ -561,8 +586,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     [activeGlobalTabId, activeTabId, deviceLinkDeviceId, groupId, installedGhosts, pinnedTabs, remoteHostId, sessionId, soloMode, tabs],
   );
 
-  const revealContextRef = useRef({ activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds });
-  revealContextRef.current = { activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds };
+  const revealContextRef = useRef({ activeGlobalTabId, pinnedTabs, hostedTabIds });
+  revealContextRef.current = { activeGlobalTabId, pinnedTabs, hostedTabIds };
   useEffect(() => {
     if (!sessionId) return undefined;
     return subscribeRevealSessionTab((targetSessionId, tabId) => {
@@ -574,7 +599,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
         }
         return;
       }
-      if (!context.inGroup(tabId) || isTabPoppedOut(tabId)) return;
+      if (getTabGroup(tabId) !== groupId || isTabPoppedOut(tabId)) return;
       setGroupActiveTabId(groupId, sessionId, tabId);
       const activeGlobal = context.activeGlobalTabId;
       if (activeGlobal && context.pinnedTabs.some((tab) => tab.id === activeGlobal)) {
@@ -711,15 +736,26 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     [activeTab, onDetachTab],
   );
 
+  const taskHosts = useRetainedPluginTaskHosts(
+    contentReady && activeTab?.kind === 'plugin-task'
+      ? { tab: activeTab, sessionId, workdir, remoteHostId, deviceLinkDeviceId }
+      : undefined,
+    { sessionId, installedGhosts, remoteHostId, deviceLinkDeviceId, hiddenTabIds },
+    (id) => inGroup(id) && (!hostedTabIds || hostedTabIds.has(id)),
+  );
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const retainedHosts = useRetainedBrowserTabHosts(
     tabs
+      .filter((tab) => tab.kind !== 'plugin-task')
       .filter((tab) => contentReady || pinnedTabIds.has(tab.id))
-      .filter((tab) => tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
+      .filter((tab) => tab.kind === 'group-thread' || tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
       .map((tab) => ({ tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId })),
+    inGroup,
   );
   const bodyHosts = [
     ...retainedHosts.filter((host) => pinnedTabIds.has(host.tab.id)),
     ...retainedHosts.filter((host) => !pinnedTabIds.has(host.tab.id)),
+    ...taskHosts,
   ];
 
   return (
@@ -861,15 +897,24 @@ export const RightSidebarShell = memo(function RightSidebarShell({
             groupId, onGlobalTabSelected: soloMode ? handleGlobalTabSelected : undefined,
           }} />
         ) : null}
-        {bodyHosts.map((host) => (
-          <PluginBodyHost
-            key={host.tab.id}
-            {...host}
-            active={host.sessionId === sessionId && host.tab.id === activeTabId}
-            shellVisible={shellVisible}
-            t={t}
-          />
-        ))}
+        {bodyHosts.map((host) => {
+          const active = host.sessionId === sessionId && host.tab.id === activeTabId;
+          const body = (
+            <PluginBodyHost
+              key={'hostKey' in host ? String(host.hostKey) : host.tab.id}
+              {...host}
+              active={active}
+              shellVisible={shellVisible}
+              t={t}
+            />
+          );
+          if (host.tab.kind !== 'group-thread') return body;
+          return (
+            <GroupThreadEditProvider key={JSON.stringify([owner.dataOwnerId, owner.generation, host.sessionId, host.tab.id])}>
+              {active || deferredMountedTabIds.has(host.tab.id) ? body : null}
+            </GroupThreadEditProvider>
+          );
+        })}
       </div>
     </div>
   );
@@ -939,6 +984,7 @@ const PluginBodyHost = memo(function PluginBodyHost({
   return (
     <div
       className={active ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'hidden'}
+      inert={(tab.kind === 'plugin-task' || tab.kind === 'plugin-view') && (!active || !shellVisible)}
       aria-hidden={!active || undefined}
     >
       {plugin ? (

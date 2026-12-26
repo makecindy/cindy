@@ -33,6 +33,7 @@ import {
 import type { RunningBashTask } from '@/hooks/useBackgroundBashTasks';
 import { useSessionTaskInputs } from '@/hooks/useSessionTaskInputs';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 const EXPANDED_OUTPUT_LINES = 8;
 const LOCAL_POLL_MS = 2_000;
@@ -173,7 +174,7 @@ function BackgroundCommandsList({
           onClick={() => {
             const focusTaskId =
               single && inputs.taskUpdates.get(single)?.taskType === 'local_bash' ? single : undefined;
-            void openBackgroundTasksTab(sessionId, focusTaskId ? { focusTaskId } : undefined);
+            void settleUserSidebarOpen(openBackgroundTasksTab(sessionId, focusTaskId ? { focusTaskId } : undefined));
             onNavigate();
           }}
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"

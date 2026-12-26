@@ -1,7 +1,36 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveDisplayContextWindow } from '@/lib/contextWindow';
+import { resolveContextWindowCatalogRoute, resolveDisplayContextWindow } from '@/lib/contextWindow';
+import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 import { makerChatStore } from '@/lib/makerChatStore';
+
+describe('resolveContextWindowCatalogRoute', () => {
+  const route = { controlledAgentLocation: false, agentDeviceId: 'share:team' };
+
+  it('uses the selected share for local tasks until the executor switches back to this computer', () => {
+    expect(resolveContextWindowCatalogRoute(route)).toEqual({ agentDeviceId: 'share:team', catalogDeviceId: 'share:team' });
+    expect(resolveContextWindowCatalogRoute({ ...route, agentDeviceId: null }))
+      .toEqual({ agentDeviceId: undefined, catalogDeviceId: undefined });
+  });
+
+  it('keeps a controlled task on its authorized catalog host and never borrows an unreadable catalog', () => {
+    const controlled = { ...route, taskDeviceId: 'task' };
+    expect(resolveContextWindowCatalogRoute(controlled)).toEqual({ agentDeviceId: 'share:team', catalogDeviceId: null });
+    const readable = resolveContextWindowCatalogRoute({
+      ...controlled, controlledAgentLocation: true, catalogHostDeviceId: 'task',
+    });
+    expect(parseModelCatalogKey(readable.catalogDeviceId!)).toEqual({ taskDeviceId: 'task', agentDeviceId: 'share:team' });
+    expect(resolveContextWindowCatalogRoute({ ...controlled, agentDeviceId: null }))
+      .toEqual({ agentDeviceId: undefined, catalogDeviceId: 'task' });
+  });
+
+  it('keeps the task catalog for SSH and ordinary remote control', () => {
+    expect(resolveContextWindowCatalogRoute({ ...route, remoteHostId: 'ssh' }))
+      .toEqual({ agentDeviceId: undefined, catalogDeviceId: undefined });
+    expect(resolveContextWindowCatalogRoute({ ...route, agentDeviceId: 'task', taskDeviceId: 'task' }))
+      .toEqual({ agentDeviceId: undefined, catalogDeviceId: 'task' });
+  });
+});
 
 describe('resolveDisplayContextWindow', () => {
   it('does not combine previous usage with a window pending CLI restart', () => {

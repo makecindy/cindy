@@ -27,7 +27,7 @@ const profiles = {
       'visual-device-detail-automation-group': [
         iosSyncBannerMask,
       ],
-      'visual-device-detail-selection': [
+      'visual-device-detail-swipe': [
         iosSyncBannerMask,
       ],
       'visual-session': [

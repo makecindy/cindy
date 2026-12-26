@@ -69,8 +69,10 @@ export function createPluginCompletion(runtime: Runtime, log: { warn(message: st
           approval.state === 'approved' && item.approval.revision === approval.revision))
         throw new Error('Plugin not visible in roster');
     });
-    effect('Plugin addition history unavailable after commit', () => recordGhostAdded(id));
+    let recorded = false;
+    effect('Plugin addition history unavailable after commit', () => { recordGhostAdded(id); recorded = fresh; });
     if (mark) effect('Plugin recommendation unavailable after commit', () => markGhostRecommendationInstalled(id));
+    if (recorded) runtime.refreshRoster(() => { verify(); scope.check(); });
     if (fresh) {
       try { await remember(id, () => { verify(); scope.check(); }); }
       catch { try { log.warn('Plugin roster installation time unavailable'); } catch {} }

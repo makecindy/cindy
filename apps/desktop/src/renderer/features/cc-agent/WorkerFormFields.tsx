@@ -372,12 +372,12 @@ export interface WorkerPermissionFieldProps {
 
 export function WorkerPermissionField({
   effectivePermission, resettingPermission, permissionState, followingPermission, restoreDefaultPermission,
-  updateWorkerPermissionMode, vendorKey, leadDeviceId, supportsWorkerPermissionModeSelection, pluginEngineModes, panel = false,
-}: WorkerPermissionFieldProps & { panel?: boolean }) {
+  updateWorkerPermissionMode, vendorKey, leadDeviceId, supportsWorkerPermissionModeSelection, pluginEngineModes, panel = false, labelEnd,
+}: WorkerPermissionFieldProps & { panel?: boolean; labelEnd?: ReactNode }) {
   const { t } = useTranslation();
   return (
     <div data-testid="worker-permission-mode" className={panel ? 'grid min-w-0 gap-1.5' : 'flex min-w-0 shrink-0 items-center'}>
-      {panel && <span className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.permission')}</span>}
+      {panel && <WorkerPanelFieldLabel label={t('orca.teamView.permission')} end={labelEnd} />}
       <PermissionSelector
         permissionMode={effectivePermission}
         disabled={resettingPermission}
@@ -426,11 +426,20 @@ export interface WorkerModelFieldProps {
   savedModelUnavailable: boolean;
 }
 
-export function WorkerModelField({ selector, fastToggle, savedModelUnavailable, panel = false }: WorkerModelFieldProps & { panel?: boolean }) {
+function WorkerPanelFieldLabel({ label, end }: { label: string; end?: ReactNode }) {
+  return <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-12 text-[var(--text-secondary)]">
+    <span>{label}</span>
+    {end}
+  </div>;
+}
+
+export function WorkerModelField({
+  selector, fastToggle, savedModelUnavailable, panel = false, labelEnd,
+}: WorkerModelFieldProps & { panel?: boolean; labelEnd?: ReactNode }) {
   const { t } = useTranslation();
   const control = selector ? (
     <ModelSelector {...selector} purpose="task-config"
-      {...(panel ? { triggerVariant: 'field', engineIconOnly: true, ariaContext: t('orca.teamView.engineAndModel') } : {})} />
+      {...(panel ? { triggerVariant: 'field', ariaContext: t('orca.teamView.engineAndModel') } : {})} />
   ) : (
     <Button type="button" size="sm" variant="secondary" disabled>
       {t('settings.remote.deviceUnavailable')}
@@ -444,7 +453,7 @@ export function WorkerModelField({ selector, fastToggle, savedModelUnavailable, 
       ) : null}
       {panel ? (
         <div className="grid min-w-0 gap-1.5">
-          <span className="text-12 text-[var(--text-secondary)]">{t('orca.rolePill.modelLabel')}</span>
+          <WorkerPanelFieldLabel label={t('orca.rolePill.modelLabel')} end={labelEnd} />
           {control}
         </div>
       ) : control}

@@ -272,10 +272,11 @@ export async function activateAutomationsCacheScope(
     const updatedAt = typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
       ? parsed.updatedAt
       : 0;
-    if (!updatedAt || Date.now() - updatedAt > AUTOMATIONS_TTL_MS) {
+    if (updatedAt <= 0 || updatedAt > Date.now()) {
       void automationsStorage.removeItem(key).catch(() => undefined);
       return;
     }
+    const fresh = Date.now() - updatedAt <= AUTOMATIONS_TTL_MS;
     const rawTargets = Array.isArray(parsed.targets) ? parsed.targets : [];
     const targets: AutomationHostTarget[] = [];
     for (const item of rawTargets) {
@@ -283,7 +284,7 @@ export async function activateAutomationsCacheScope(
       const deviceId = typeof item.deviceId === 'string' ? item.deviceId.trim() : '';
       const deviceName = typeof item.deviceName === 'string' ? item.deviceName : '';
       if (!deviceId) continue;
-      targets.push({ deviceId, deviceName, online: Boolean(item.online) });
+      targets.push({ deviceId, deviceName, online: fresh && Boolean(item.online) });
     }
     const byDevice: Record<string, DeviceAutomationsState> = {};
     if (isPlainRecord(parsed.byDevice)) {

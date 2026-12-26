@@ -409,4 +409,26 @@ describe('provider group guest relay planner', () => {
     await env.relay.forget('mini', 'a'.repeat(32));
     expect(env.invoke).toHaveBeenCalledWith([{ op: 'forget', relay: 'a'.repeat(32) }]);
   });
+
+  it('forwards cooling metadata for unavailable shared-group plans while keeping full and usageLimit precedence', async () => {
+    const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
+    const env = setup([]);
+    env.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], cooling });
+    expect(await env.relay.plan(PLAN)).toEqual({ kind: 'unavailable', cooling });
+
+    env.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], usageLimit: { resetAtMs: 5_000_000 }, cooling });
+    expect(await env.relay.plan(PLAN)).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs: 5_000_000 } });
+
+    env.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], full: true, cooling });
+    expect(await env.relay.plan(PLAN)).toEqual({ kind: 'unavailable', full: true });
+
+    env.invoke.mockResolvedValue({
+      version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 1024, runCapacityAvailable: false,
+    });
+    env.relay.noteStartFailure('anthropic', {
+      memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true,
+    }, new Error('[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] full'));
+    env.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], cooling });
+    expect(await env.relay.plan(PLAN)).toEqual({ kind: 'unavailable', full: true });
+  });
 });

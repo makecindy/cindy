@@ -315,6 +315,43 @@ describe('worktreeStorageModel', () => {
     expect(criticalVm.isDiskLow).toBe(true);
     expect(criticalVm.isDiskCritical).toBe(true);
   });
+
+  it.each([
+    ['locked', false, true, 'unchecked', false],
+    ['keep-sentinel', true, true, 'unchecked', false],
+    ['active-session', true, true, 'unchecked', false],
+    ['locked', false, false, 'locked', true],
+    ['keep-sentinel', true, false, 'keep-sentinel', true],
+    ['active-session', true, false, 'keep-sentinel', true],
+    ['active-session', false, false, null, false],
+    ['running-session', true, false, 'running', false],
+  ] as const)('offers force deletion of a protected worktree only after checking it (%s, keep: %s, unchecked: %s)', (
+    protectedReason, hasKeepSentinel, unchecked, lockReason, canForceDelete,
+  ) => {
+    const repo = '/repo/.cindy-worktrees';
+    const items: WorktreeCleanupCandidatesResponse['items'] = [
+      {
+        path: `${repo}/healthy`, name: 'healthy', managed: true, category: 'safe', sizeBytes: 4096, sizeApproximate: false,
+        sizeMeasuredAt: 1, dirtyFiles: 0, unpushedCommits: 0, merged: true, hasKeepSentinel: false, failedRecycle: false, idleDays: 0,
+      },
+      {
+        path: `${repo}/idle`, name: 'cindy/idle', branch: 'cindy/idle', managed: true, category: 'protected', protectedReason,
+        dirtyFiles: 0, unpushedCommits: 0, merged: false, hasKeepSentinel, failedRecycle: false, idleDays: 0,
+        ...(unchecked ? { unchecked } : {}),
+      },
+    ];
+    const view = computeWorktreeStorageViewModel({
+      response: makeCandidatesResponse({ items }),
+      isWorktreeSession: false,
+      currentWorktreePath: null,
+      currentSessionId: null,
+      activeSessions: [],
+      runningSessionIds: new Set(),
+    });
+    expect(view.reclaimableItems.map(item => item.candidate.path)).toEqual([`${repo}/healthy`]);
+    expect(view.inUseItems.map(item => [item.candidate.path, item.lockReason, item.canForceDelete, item.canArchive]))
+      .toEqual([[`${repo}/idle`, lockReason, canForceDelete, false]]);
+  });
 });
 
 describe('WorktreeStorageChip', () => {
@@ -383,6 +420,71 @@ describe('WorktreeStorageChip', () => {
     seedWorktreeStorageSnapshotForTests(initial ?? await candidatesMock.getMockImplementation()?.());
     return render(element);
   }
+
+  it('shows a neutral measuring segment, opens the in-use tab and falls back after a null result', async () => {
+    const base = makeCandidatesResponse();
+    const current = { ...base.items[0], sizeBytes: undefined };
+    const snapshot = { ...base, items: [current], totalIdleBytes: 0, safeReclaimableBytes: 0 };
+    const response = Promise.withResolvers<null>();
+    Object.assign(window.electronAPI, { worktreeCurrentSize: vi.fn(() => response.promise) });
+    candidatesMock.mockResolvedValue(snapshot);
+    await renderCached(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession
+      currentWorktreePath={current.path} currentSessionId="sess-cur" isRunning={false} onArchiveSession={vi.fn()} />, snapshot);
+
+    const trigger = screen.getByTestId('worktree-storage-trigger');
+    await act(() => vi.advanceTimersByTimeAsync(2499));
+    expect(trigger.textContent).toBe('未统计');
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    const measuring = screen.getByTestId('worktree-storage-seg-measuring');
+    expect(measuring.textContent).toBe('统计中');
+    expect(measuring.className).not.toContain('usage-model-1');
+    expect(trigger.className).toContain('text-[var(--text-secondary)]');
+    expect(screen.getByTestId('worktree-storage-trigger-measuring').getAttribute('class')).toContain('animate-spinner');
+    fireEvent.focus(trigger);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByRole('tooltip').textContent).toBe('正在统计当前 worktree 空间');
+
+    await act(async () => { fireEvent.click(trigger); });
+    expect(screen.getByTestId('worktree-storage-tab-inuse').getAttribute('aria-selected')).toBe('true');
+    await act(async () => response.resolve(null));
+    expect(trigger.textContent).toBe('未统计');
+  });
+
+  it.each(['current', 'disk', 'reclaimable'] as const)('keeps the %s segment ahead of measuring', async segment => {
+    const base = makeCandidatesResponse();
+    const hasDiskWarning = segment === 'disk';
+    const items = segment === 'reclaimable'
+      ? base.items.map((item, index) => index === 0 ? { ...item, sizeBytes: undefined } : item)
+      : [{ ...base.items[0], sizeBytes: segment === 'current' ? 8 * GB : undefined }];
+    const snapshot = { ...base, items, diskFreeBytes: hasDiskWarning ? 8 * GB : undefined,
+      diskTotalBytes: hasDiskWarning ? 200 * GB : undefined };
+    const response = Promise.withResolvers<null>();
+    const read = vi.fn(() => response.promise);
+    Object.assign(window.electronAPI, { worktreeCurrentSize: read });
+    await renderCached(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession
+      currentWorktreePath={items[0].path} currentSessionId="sess-cur" isRunning={false} onArchiveSession={vi.fn()} />, snapshot);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(read).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('worktree-storage-seg-' + segment)).toBeTruthy();
+    expect(screen.queryByTestId('worktree-storage-seg-measuring')).toBeNull();
+    if (segment === 'current') expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('8.0 GB');
+  });
+
+  it('shows the measured size of a borrowed checkout without archiving its registered task', async () => {
+    const base = makeCandidatesResponse();
+    const current = { ...base.items[0], sizeBytes: undefined };
+    const snapshot = { ...base, items: [current], totalIdleBytes: 0, safeReclaimableBytes: 0 };
+    const borrower = makeSession({ id: 'borrower', worktreePath: null, workingDir: current.path });
+    const archive = vi.fn().mockResolvedValue(true);
+    mockSessions.current.push(borrower);
+    Object.assign(window.electronAPI, { worktreeCurrentSize: vi.fn().mockResolvedValue({ bytes: 8 * GB, measuredAt: 100 }) });
+    await renderCached(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession
+      currentWorktreePath={current.path} currentSessionId={borrower.id} isRunning={false} onArchiveSession={archive} />, snapshot);
+    await act(() => vi.advanceTimersByTimeAsync(2500));
+    expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('8.0 GB');
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-footer-archive-btn')); });
+    expect(archive).toHaveBeenCalledExactlyOnceWith(borrower);
+  });
 
   it('shows a single labelled reclaimable segment, opens popover on the reclaimable tab with multibox badge, and cleans all safe worktrees', async () => {
     await renderCached(
@@ -884,7 +986,11 @@ describe('WorktreeStorageChip', () => {
         return () => worktreeChangeListeners.delete(listener);
       });
 
-    const initial = makeCandidatesResponse();
+    const base = makeCandidatesResponse();
+    const initial = { ...base, items: base.items.map((item, index) => index === 0 ? { ...item, sizeBytes: undefined } : item) };
+    const measurement = Promise.withResolvers<null>();
+    const read = vi.fn(() => measurement.promise);
+    Object.assign(window.electronAPI, { worktreeCurrentSize: read });
     const afterClean = makeCandidatesResponse({
       totalIdleBytes: 0,
       safeReclaimableBytes: 0,
@@ -920,7 +1026,7 @@ describe('WorktreeStorageChip', () => {
     );
 
     await act(async () => {
-      vi.advanceTimersByTime(300);
+      vi.advanceTimersByTime(2500);
     });
     vi.useRealTimers();
 
@@ -936,6 +1042,8 @@ describe('WorktreeStorageChip', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
 
     expect(await screen.findByTestId('worktree-storage-trigger-cleaning')).toBeTruthy();
+    expect(read).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId('worktree-storage-seg-measuring')).toBeNull();
     expect(trigger.textContent).toBe('正在清理…');
     expect(screen.queryByTestId('worktree-storage-seg-reclaimable')).toBeNull();
     expect(screen.getByTestId('worktree-storage-cleaning-overlay')).toBeTruthy();
@@ -1654,6 +1762,59 @@ describe('WorktreeStorageChip', () => {
     expect(read.mock.calls.filter(([request]) => !request.cacheOnly)).toHaveLength(1);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重新扫描' })); });
     expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ forceRefresh: true }));
+  });
+
+  it('fills in missing sizes one at a time while the panel is open and stops when it closes', async () => {
+    const base = makeCandidatesResponse();
+    const paths = ['/projects/ext-a', '/projects/ext-b', '/projects/ext-c'];
+    const snapshot = makeCandidatesResponse({ baseRepo: base.baseRepo, candidateCount: 3, measuredCount: 0,
+      totalIdleBytes: 0, safeReclaimableBytes: 0, items: paths.map(path => ({
+        ...base.items[1], path, name: path.split('/').pop()!, branch: undefined, managed: false, category: 'caution' as const,
+        dirtyFiles: 0, unpushedCommits: 0, sizeBytes: undefined, sizeMeasuredAt: undefined, sizeApproximate: undefined,
+      })) });
+    const listing = vi.fn(async ({ cacheOnly }: { cacheOnly?: boolean }) => cacheOnly ? null : snapshot);
+    const replies: Array<(size: { bytes: number; approximate: boolean; measuredAt: number } | null) => void> = [];
+    const measure = vi.fn((_request: { viewId: string; path: string }) =>
+      new Promise<{ bytes: number; approximate: boolean; measuredAt: number } | null>(resolve => { replies.push(resolve); }));
+    Object.assign(window.electronAPI, { worktreeCleanupCandidatesV3: listing, worktreeCandidateSize: measure });
+    render(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession={false} currentWorktreePath={null}
+      currentSessionId="session" isRunning={false} onArchiveSession={vi.fn()} />);
+    expect(measure).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText('统计中').length).toBeGreaterThan(0);
+    expect(screen.getByText('本批已统计 0/3')).toBeTruthy();
+
+    await act(async () => { replies[0]({ bytes: 2 * 1024 ** 3, approximate: false, measuredAt: Date.now() }); });
+    expect(screen.getByText('本批已统计 1/3')).toBeTruthy();
+    expect(screen.getByTestId('worktree-storage-total').textContent).toBe('2.0 GB');
+    expect(measure.mock.calls.map(([request]) => request.path)).toEqual(paths.slice(0, 2));
+
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
+    await act(async () => { replies[1]({ bytes: 1024 ** 3, approximate: false, measuredAt: Date.now() }); });
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(measure).toHaveBeenCalledTimes(2);
+    expect(listing.mock.calls.filter(([request]) => !request.cacheOnly)).toHaveLength(1);
+  });
+
+  it('retries an unavailable size once and then reports it as not measured', async () => {
+    const base = makeCandidatesResponse();
+    const snapshot = makeCandidatesResponse({ baseRepo: base.baseRepo, candidateCount: 1, measuredCount: 0, totalIdleBytes: 0,
+      safeReclaimableBytes: 0, items: [{ ...base.items[1], path: '/projects/ext', name: 'ext', managed: false, category: 'caution' as const,
+        unchecked: true, sizeBytes: undefined, sizeMeasuredAt: undefined }] });
+    const measure = vi.fn(async () => null);
+    Object.assign(window.electronAPI, {
+      worktreeCleanupCandidatesV3: vi.fn(async ({ cacheOnly }: { cacheOnly?: boolean }) => cacheOnly ? null : snapshot),
+      worktreeCandidateSize: measure,
+    });
+    render(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession={false} currentWorktreePath={null}
+      currentSessionId="session" isRunning={false} onArchiveSession={vi.fn()} />);
+    await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(measure).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('统计中')).toBeNull();
+    expect(screen.getByText('未检查')).toBeTruthy();
+    expect(screen.queryByText('今天')).toBeNull();
   });
 
   it('ignores a closed panel reply after reopening and switching repositories', async () => {

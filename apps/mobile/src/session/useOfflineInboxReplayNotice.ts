@@ -23,7 +23,7 @@ const messages = {
 export function useOfflineInboxReplayNotice() {
   const { t } = useTranslation();
   const [notices, setNotices] = useState(() => new Map<string, Notice>());
-  const report = useCallback((intent: OfflineInboxIntent, reason: ReplayReason) => {
+  const report = useCallback((intent: Pick<OfflineInboxIntent, 'deviceId' | 'sessionId' | 'sessionTitle'>, reason: ReplayReason) => {
     const key = offlineInboxIntentKey(intent.deviceId, intent.sessionId);
     setNotices(current => {
       if (current.get(key)?.reason === reason) return current;

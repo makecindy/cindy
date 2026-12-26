@@ -2,7 +2,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 import { SourceRouteModelMark } from '../components/new-chat/ModelIconMark';
@@ -472,6 +472,86 @@ describe('model selector display identity during switches', () => {
       currentSelection={{ agentKind: 'codex', model: props.modelId, providerId: null, effort: 'high', fastMode: false }} />);
     expect(trigger().title).toContain('Codex · GPT-6 · OpenAI');
     expect(trigger().title).not.toContain(props.modelId);
+  });
+
+  it('falls back to the pending member route only while all its sources are off', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const currentSelection = { agentKind: 'codex' as const, model: props.modelId, providerId: 'openai', effort: 'high', fastMode: false };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={currentSelection} modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Codex · GPT-6 · OpenAI');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false], 'chat'));
+    expectPreview('Writing');
+  });
+
+  it('falls back to the parent route name for a pending ACP member without an enabled source', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const pluginEngineSession = {
+      providerId: 'acp-plugin:test:engine', engine: null, engineName: 'Test Plugin Engine',
+      modelId: 'plugin-model', onSelectModel: vi.fn(),
+    };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={undefined} pluginEngineSession={pluginEngineSession}
+        modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Test Plugin Engine');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([], 'chat'));
+    expectPreview('Writing');
   });
 
   it('shows the accepted route before sending, then restores current or settled model identity', () => {
@@ -1102,6 +1182,25 @@ describe('ModelSelector provider groups', () => {
     expect(screen.queryByRole('group', { name: /Fable 5/ })).toBeNull();
   });
 
+  it('emits a reselect of the highlighted model only when reselectEmitsChange is enabled', async () => {
+    const onProviderChange = vi.fn();
+    const first = renderSelector({ onProviderChange, reselectEmitsChange: true });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(onProviderChange).toHaveBeenCalledWith('anthropic', 'claude-opus-4-8', 'high');
+    first.unmount();
+
+    const ignored = vi.fn();
+    renderSelector({ onProviderChange: ignored });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(ignored).not.toHaveBeenCalled();
+  });
+
   it('returns the target provider effort for the same model id', async () => {
     const modelId = 'shared-model';
     const anthropicModel = {
@@ -1145,6 +1244,30 @@ describe('ModelSelector provider groups', () => {
     } finally {
       providersRef.providers = providersRef.DEFAULT_PROVIDERS;
     }
+  });
+
+  it('selects the explicit custom source when an organization model has the same ID', async () => {
+    const modelId = 'byok-acme/astra';
+    const model = { id: modelId, name: 'Astra', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' };
+    const connection = { agents: ['claude-code'], routing: { 'claude-code': {} }, connected: true, models: { 'claude-code': [model] } };
+    providersRef.providers = [
+      { ...connection, id: 'custom-acme', name: 'Private connection', source: 'user', auth: { method: 'api-key' } },
+      { ...connection, id: 'byok-acme', name: 'Organization connection', source: 'organization', auth: { method: 'managed' } },
+    ];
+    const onUnifiedSelect = vi.fn();
+    renderSelector({ unifiedPanel: true, modelId, currentProviderId: 'byok-acme', onUnifiedSelect });
+    await openDropdown();
+
+    const popover = screen.getByTestId('model-options-popover');
+    const customSource = popover.querySelector('[data-rail-item="provider:custom-acme"]')!;
+    fireEvent.click(customSource);
+    const customModel = await within(popover).findByRole('option', { name: /Astra/ });
+    expect(customModel.querySelector('[data-byok-group-quota]')).toBeNull();
+    fireEvent.click(customModel);
+    expect(onUnifiedSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: 'custom-acme',
+      modelId,
+    }));
   });
 
   it('does not render group headings in flat mode (no onProviderChange)', async () => {
@@ -2551,6 +2674,23 @@ describe('saved user routes', () => {
     });
     expect(onSelectEffort).not.toHaveBeenCalled();
   });
+});
+
+describe('saved user routes across windows', () => {
+  type DraftWindow = typeof import('@/state/newMakerDraft');
+  let win1: DraftWindow;
+  let win2: DraftWindow;
+
+  beforeAll(async () => {
+    const loadDraftWindow = () => {
+      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
+      vi.resetModules();
+      return import('@/state/newMakerDraft');
+    };
+
+    win1 = await loadDraftWindow();
+    win2 = await loadDraftWindow();
+  });
 
   it('keeps another window’s pinned same-device ACP selection when a stale window adjusts effort from the merged ACP capsule shortcut', async () => {
     const ownerId = 'owner-dual-window-acp-capsule-pin';
@@ -2599,14 +2739,6 @@ describe('saved user routes', () => {
       }],
     };
 
-    const loadDraftWindow = async () => {
-      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
-      vi.resetModules();
-      return import('@/state/newMakerDraft');
-    };
-
-    const win1 = await loadDraftWindow();
-    const win2 = await loadDraftWindow();
     try {
       window.localStorage.clear();
       win1.__resetForTest();

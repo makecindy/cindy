@@ -1,4 +1,4 @@
-import type { SessionActionStripAction } from "./sessionOverview";
+import type { TaskShortcut } from "./taskShortcuts";
 
 export interface SessionHeaderNativeBackProps {
   label: string;
@@ -41,15 +41,10 @@ export function SessionHeaderNativeBlur(_props: SessionHeaderNativeBlurProps) {
 
 export interface SessionHeaderNativeActionsProps {
   available: boolean;
-  desktopLabel: string;
-  filesLabel: string;
+  shortcuts: TaskShortcut[];
   moreLabel: string;
-  files: Pick<SessionActionStripAction, 'disabled' | 'disabledReason'> | undefined;
   onDetails(): void;
-  onDesktop(): void;
-  onAction(id: SessionActionStripAction["id"]): void;
   detailsOnly?: boolean;
-  screen?: { label: string; onPress(): void };
 }
 
 export function SessionHeaderNativeBack(_props: SessionHeaderNativeBackProps) {

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "image-cache:from-buffer",
+  "row": "| `image-cache:from-buffer` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

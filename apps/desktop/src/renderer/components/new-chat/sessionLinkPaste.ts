@@ -7,6 +7,7 @@ import {
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import { i18n } from '@/i18n';
+import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { shortSessionId } from '@/lib/sessionId';
 
@@ -24,9 +25,20 @@ export function sanitizeSessionChipTitle(title: string): string {
   return title.replace(/[[\]]/g, ' ').replace(/@/g, '＠').replace(/\s+/g, ' ').trim();
 }
 
+function resolvedMessageAttrs(value: string) {
+  const agentText = boundAgentReferenceText(value);
+  return {
+    label: summarizeSessionMessageChipLabel(value),
+    titled: true,
+    agentText: agentText.text,
+    ...(agentText.truncated ? { agentTextTruncated: true } : {}),
+  };
+}
+
 export function pastedSessionChipAttrs(seg: {
   href: string;
   label: string | null;
+  messageText?: string;
 }): MentionChipAttrs {
   const target = parseSessionDeepLinkHref(seg.href);
   const sessionId = target?.sessionId ?? seg.href;
@@ -36,6 +48,7 @@ export function pastedSessionChipAttrs(seg: {
       label: shortSessionId(target.messageClientId),
       path: seg.href,
       titled: false,
+      ...(seg.messageText?.trim() ? resolvedMessageAttrs(seg.messageText) : {}),
     };
   }
   const label = seg.label ? sanitizeSessionChipTitle(seg.label) : '';
@@ -89,15 +102,20 @@ export async function resolvePastedSessionTitle(sessionId: string, deviceId?: st
     const title = remoteProjectsStore.getDeviceSessions(deviceId).find(session => session.id === sessionId)?.title?.trim();
     return title ? projectResolvedChipTitle(title) : null;
   }
-  const sessionService = await import('@/lib/sessionService');
-  try {
-    const session = await sessionService.get(sessionId);
-    const title = session.title?.trim();
-    if (title) return projectResolvedChipTitle(title);
-  } catch {
+  if (!deviceId || deviceId === 'local' || deviceId === getCurrentAuthDeviceId()) {
+    const sessionService = await import('@/lib/sessionService');
+    try {
+      const session = await sessionService.get(sessionId);
+      const title = session.title?.trim();
+      if (title) return projectResolvedChipTitle(title);
+    } catch {
+    }
+    if (deviceId) return null;
   }
   const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
-  const remote = remoteProjectsStore.getVisibleMergedRemoteSessions().find((s) => s.id === sessionId);
+  const remote = remoteProjectsStore.getVisibleMergedRemoteSessions().find(
+    (s) => s.id === sessionId && (!deviceId || s.deviceLinkDeviceId === deviceId),
+  );
   const remoteTitle = remote?.title?.trim();
   return remoteTitle ? projectResolvedChipTitle(remoteTitle) : null;
 }
@@ -109,9 +127,8 @@ function projectResolvedChipTitle(title: string): string {
 const pendingMessageResolutions = new WeakMap<Editor, Map<string, Promise<void>>>();
 
 function patchResolvedMessageChip(editor: Editor, path: string, value: string): void {
-  const display = summarizeSessionMessageChipLabel(value);
-  if (!display || editor.isDestroyed) return;
-  const agentText = boundAgentReferenceText(value);
+  const resolved = resolvedMessageAttrs(value);
+  if (!resolved.label || editor.isDestroyed) return;
   const tr = editor.state.tr;
   let changed = false;
   editor.state.doc.descendants((node, pos) => {
@@ -120,10 +137,7 @@ function patchResolvedMessageChip(editor: Editor, path: string, value: string): 
     if (attrs.kind !== 'session' || attrs.path !== path) return;
     tr.setNodeMarkup(pos, undefined, {
       ...attrs,
-      label: display,
-      titled: true,
-      agentText: agentText.text,
-      ...(agentText.truncated ? { agentTextTruncated: true } : {}),
+      ...resolved,
     });
     changed = true;
   });

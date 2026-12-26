@@ -174,6 +174,8 @@ export function RemoteHostDetail({ hostId }: Props) {
       const syncResult = await window.electronAPI.remoteSsh.syncCodexAuth(hostId);
       if (!syncResult.daemonRestart.ok) {
         toast.error(t('settings.remote.toast.codexSyncDoneDaemonRestartFailed'));
+      } else if (syncResult.daemonRestart.deferred) {
+        toast.success(t('settings.remote.toast.codexSyncDeferred'));
       } else {
         toast.success(t('settings.remote.toast.codexSyncDone'));
       }

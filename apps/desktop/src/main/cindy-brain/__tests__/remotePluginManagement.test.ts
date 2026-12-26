@@ -587,6 +587,54 @@ it('keeps the published package size in peer snapshots, pages, recommendations, 
   expect(await f.invoke('market-detail', { pluginId: item.pluginId })).toEqual({ ...peerItem, manifest: f.ghosts[0].manifest });
 });
 
+it('uses the platform on the original management request, including requests with an unknown channel', async () => {
+  const f = fixture();
+  f.deps.market.installSource = true;
+  const reporter = { report: vi.fn() };
+  f.deps.market.captureInstallationReporter = vi.fn(() => reporter);
+  for (const [index, platform, source, expected] of [
+    [1, 'ios', 'market_search', 'mobile'], [2, 'win32', 'market_search', 'desktop'],
+    [3, 'android', undefined, 'mobile'], [4, undefined, undefined, 'unknown'],
+  ] as const) {
+    const request = { collectionId: 'plugins', actionId: 'management:begin', client: { protocolVersion: 1 as const, primitives: ['action' as const] },
+      input: { operationId: `attribution-${index}`, kind: 'install', pluginId: 'catalog', expectedReleaseId: 'reviewed',
+        ...(source ? { installSource: source } : {}) } };
+    await f.service.invoke('synthetic-controller', request, platform);
+    await f.service.drain();
+    await f.service.invoke('synthetic-controller', request, 'ios');
+    expect(f.deps.market.install).toHaveBeenCalledTimes(index);
+    expect(f.deps.market.install).toHaveBeenLastCalledWith('catalog', expect.objectContaining({
+      expectedReleaseId: 'reviewed', ...(source ? { installSource: source } : {}),
+    }), expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Object), {
+      installInitiator: expected, installReporter: reporter,
+    });
+  }
+});
+
+it('uses one ordinary catalog request for a remote Agent search', async () => {
+  const f = fixture();
+  const item: PluginMarketItem = {
+    pluginId: 'catalog', ghostId: 'calendar', name: 'Synthetic calendar', description: null, author: null,
+    scope: 'organization', organizationId: 'synthetic-organization', defaultInstall: false, releaseId: 'reviewed',
+    version: '1.0.0', publishedAt: '', icon: null, installState: 'not-installed',
+    sourceType: 'server', sourceMarketName: null, enabled: null,
+  };
+  const query = vi.fn(async () => ({ items: [item], nextCursor: null, counts: null, unavailableReason: null,
+    customSourceNames: [], unavailableCustomSourceNames: [] }));
+  f.deps.market.query = query;
+  const invoke: Parameters<typeof createRemotePluginAgent>[0]['invoke'] = async (_device, _channel, args) => ({
+    ok: true, result: await f.service.invoke('synthetic-controller', args[0] as Parameters<typeof f.service.invoke>[1]),
+  });
+  const options = { device: 'executor', assertCurrent() {}, invoke: vi.fn(invoke) };
+  const remote = createRemotePluginAgent(options);
+  expect(await remote.search('  synthetic-catalog-term  ')).toMatchObject({ ok: true, items: [{ plugin_id: item.pluginId }] });
+  const catalogQuery = { query: 'synthetic-catalog-term', limit: 20, counts: false };
+  expect(options.invoke).toHaveBeenCalledExactlyOnceWith('executor', expect.any(String), [
+    expect.objectContaining({ actionId: 'management:snapshot', input: { read: 'catalog', query: catalogQuery } }),
+  ], expect.any(Object));
+  expect(query).toHaveBeenCalledExactlyOnceWith(catalogQuery);
+});
+
 it('keeps the team mark on installed plugins in a peer snapshot when the market cannot be read', async () => {
   const f = fixture();
   f.ghosts[0] = { ...f.ghosts[0], organizationAdopted: true, publishingSource: { kind: 'public-market', pluginId: 'weather-market' } };
@@ -1511,14 +1559,15 @@ it('prepares on the target host and binds submission and status to the preparing
     .resolves.toEqual({ errorCode: 'CONTRIBUTION_PACKAGE_CHANGED' });
   expect(prepare).not.toHaveBeenCalled();
   await expect(f.invoke('publish-prepare', input, 'desktop-a', target)).resolves.toMatchObject({ preview: prepared });
-  expect(prepare).toHaveBeenCalledWith(target, { directory: ghost.dir, approvalToken: input.expectedInstalledApproval });
+  expect(prepare).toHaveBeenCalledWith(target, { directory: ghost.dir, approvalToken: input.expectedInstalledApproval },
+    expect.objectContaining({ peer: 'desktop-a' }));
   await expect(f.invoke('publish-submit', handle, 'another-desktop')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   expect(submit).not.toHaveBeenCalled();
   await expect(f.invoke('publish-submit', handle)).resolves.toEqual({ stage: 'pending' });
   f.disconnect();
   await expect(f.invoke('publish-status', handle)).resolves.toEqual({ stage: 'submitted' });
   expect(submit).toHaveBeenCalledTimes(1);
-  expect(status).toHaveBeenCalledWith('host-transfer');
+  expect(status).toHaveBeenCalledWith('host-transfer', expect.objectContaining({ peer: 'desktop-a' }));
   status.mockImplementationOnce(() => {
     f.switchOwner();
     return { stage: 'complete', operation: { status: 'succeeded', receipt: {} } };

@@ -19,6 +19,7 @@ import {
   recordObservedSpokenText,
   resolveMobileOnDeviceSpeechLocale,
 } from '@/session/mobileSpokenLocaleStore';
+import { hydrateMobileVoiceInteractionSounds } from '@/session/mobileVoiceInteractionSoundStore';
 import {
   createMobileVoiceControllerSession,
   replayMobileVoiceAudio,
@@ -94,6 +95,7 @@ export async function startAskCardDictation(input: {
     input.signal?.removeEventListener('abort', forwardAbort);
   }
 
+  void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
   await hydrateMobileSpokenLocale();
   const deviceLanguageTag = getLocales()[0]?.languageTag;
   const onDeviceSpeechLocale = resolveMobileOnDeviceSpeechLocale({
@@ -122,7 +124,7 @@ export async function startAskCardDictation(input: {
     onCloudTranscriptObserved: (text) => {
       recordObservedSpokenText(text, { appLanguage: i18n.language, deviceLanguageTag });
     },
-    connectionProvider: (providerId) => voiceContext.createAsrConnection(providerId),
+    connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
     refinerTargetProvider: (providerId, options) => voiceContext.createRefinerTarget(providerId, options),
     warmRefiner: (request) => voiceContext.warmRefiner(request),
     refineRequestBudget: () => voiceContext.refineRequestBudget(),
@@ -181,7 +183,7 @@ export async function replayAskCardDictation(input: {
     signal: input.signal,
     credential,
     requestedAt: Date.now(),
-    connectionProvider: (providerId) => voiceContext.createAsrConnection(providerId),
+    connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
     refinerTargetProvider: (providerId, options) => voiceContext.createRefinerTarget(providerId, options),
     warmRefiner: (request) => voiceContext.warmRefiner(request),
     refineRequestBudget: () => voiceContext.refineRequestBudget(),

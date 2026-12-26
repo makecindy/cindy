@@ -43,14 +43,14 @@ const SCAN_MAX_DEPTH = 4;
 const SCAN_SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', '.git', '.next', '.cache']);
 
 export function discoverModules(repoRoot: string, config: ConfigFile): DiscoveredModule[] {
-  const roots = resolveModuleRoots(repoRoot, config);
+  const { roots, exclusions = [] } = resolveModuleRoots(repoRoot, config);
   const moduleIgnore = new Set(
     (config.module_ignore ?? []).map((p) => p.replace(/\\/g, '/').replace(/\/+$/, '')),
   );
   const modules: DiscoveredModule[] = [];
   for (const root of roots) {
     for (const dir of expandGlobToDirs(repoRoot, root)) {
-      if (moduleIgnore.has(dir)) continue;
+      if (moduleIgnore.has(dir) || exclusions.some((pattern) => micromatch.isMatch(dir, pattern))) continue;
       if (!hasSourceFiles(path.join(repoRoot, dir))) continue;
       modules.push({
         id: kebabIdFromPath(dir),
@@ -88,9 +88,9 @@ function hasSourceFiles(absDir: string, depth = 0): boolean {
   return false;
 }
 
-function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
+function resolveModuleRoots(repoRoot: string, config: ConfigFile): { roots: string[]; exclusions?: string[] } {
   if (config.module_roots && config.module_roots.length > 0) {
-    return config.module_roots;
+    return { roots: config.module_roots };
   }
 
   const pnpmWorkspacePath = path.join(repoRoot, 'pnpm-workspace.yaml');
@@ -99,7 +99,16 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
       | { packages?: string[] }
       | undefined;
     if (parsed?.packages && parsed.packages.length > 0) {
-      return parsed.packages;
+      const roots: string[] = [];
+      const exclusions: string[] = [];
+      for (const pattern of parsed.packages) {
+        if (pattern.startsWith('!')) {
+          exclusions.push(pattern.slice(1).replace(/\\/g, '/').replace(/\/+$/, ''));
+        } else {
+          roots.push(pattern);
+        }
+      }
+      return { roots, exclusions };
     }
   }
 
@@ -110,10 +119,10 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): string[] {
     };
     const ws = parsed.workspaces;
     if (Array.isArray(ws)) {
-      if (ws.length > 0) return ws;
+      if (ws.length > 0) return { roots: ws };
     } else if (ws && typeof ws === 'object') {
       if (Array.isArray(ws.packages) && ws.packages.length > 0) {
-        return ws.packages;
+        return { roots: ws.packages };
       }
     }
   }

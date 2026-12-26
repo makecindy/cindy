@@ -1,5 +1,112 @@
+const fs = require("node:fs");
 const path = require("node:path");
 const { readAlternateIcons } = require("./plugins/with-app-icons");
+
+const MOBILE_NATIVE_PATCH_FILE_RE =
+  /(?:\.(?:m|mm|h|hh|hpp|c|cc|cpp|cxx|swift|kt|kts|java|gradle|podspec|plist|xcprivacy|metal|modulemap)$|(?:^|\/)(?:CMakeLists\.txt|Podfile|AndroidManifest\.xml|app\.plugin\.(?:js|cjs)|expo-module\.config\.json|react-native\.config\.js)$)/i;
+
+const MOBILE_PACKAGE_PREFIXES = [
+  "react-native",
+  "@react-native",
+  "expo-",
+  "@expo/",
+];
+
+function parsePatchedDependenciesFromYaml(yamlText) {
+  const entries = [];
+  const lines = String(yamlText ?? "").split(/\r?\n/);
+  let inBlock = false;
+  for (const rawLine of lines) {
+    if (!inBlock) {
+      if (/^patchedDependencies:\s*$/.test(rawLine)) {
+        inBlock = true;
+      }
+      continue;
+    }
+    if (!rawLine.trim() || /^\s*#/.test(rawLine)) continue;
+    if (!/^\s+/.test(rawLine)) break;
+    const match = rawLine.match(
+      /^\s+(?:'([^']+)'|"([^"]+)"|([^:\s]+))\s*:\s*(?:'([^']+)'|"([^"]+)"|([^\s#]+))/,
+    );
+    if (!match) continue;
+    const spec = match[1] ?? match[2] ?? match[3];
+    const patchPath = match[4] ?? match[5] ?? match[6];
+    if (spec && patchPath) entries.push({ spec, patchPath });
+  }
+  return entries;
+}
+
+function splitPackageSpec(spec) {
+  const atIndex = spec.startsWith("@")
+    ? spec.indexOf("@", 1)
+    : spec.indexOf("@");
+  if (atIndex < 0) return { name: spec, version: null };
+  return { name: spec.slice(0, atIndex), version: spec.slice(atIndex + 1) };
+}
+
+function patchTouchesNativeFiles(patchText) {
+  const regex = /^(?:diff --git a\/(.+?) b\/(.+)|\+\+\+ b\/(.+))$/gm;
+  let match;
+  while ((match = regex.exec(patchText)) !== null) {
+    const filePath = match[2] || match[3] || match[1];
+    if (filePath && MOBILE_NATIVE_PATCH_FILE_RE.test(filePath)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readMobileNativePatchSources(mobileDir = __dirname) {
+  const repoRoot = path.resolve(mobileDir, "../..");
+  const workspacePath = path.join(repoRoot, "pnpm-workspace.yaml");
+  if (!fs.existsSync(workspacePath)) return [];
+
+  let mobileDeps = {};
+  const mobilePkgPath = path.join(mobileDir, "package.json");
+  if (fs.existsSync(mobilePkgPath)) {
+    const mobilePkg = JSON.parse(fs.readFileSync(mobilePkgPath, "utf8"));
+    mobileDeps = {
+      ...(mobilePkg.dependencies || {}),
+      ...(mobilePkg.devDependencies || {}),
+    };
+  }
+
+  const entries = parsePatchedDependenciesFromYaml(
+    fs.readFileSync(workspacePath, "utf8"),
+  );
+  const sources = [];
+  for (const { spec, patchPath } of entries) {
+    const { name, version } = splitPackageSpec(spec);
+    const inMobilePkg = Object.prototype.hasOwnProperty.call(mobileDeps, name);
+    const matchesPrefix = MOBILE_PACKAGE_PREFIXES.some(
+      (prefix) => name === prefix || name.startsWith(prefix),
+    );
+    if (!inMobilePkg && !matchesPrefix) continue;
+
+    if (inMobilePkg && version) {
+      const pinned = String(mobileDeps[name] ?? "").trim();
+      if (/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(pinned) && pinned !== version) {
+        continue;
+      }
+    }
+
+    const absPatchPath = path.resolve(repoRoot, patchPath);
+    if (!fs.existsSync(absPatchPath)) continue;
+    const patchText = fs.readFileSync(absPatchPath, "utf8");
+    if (!patchTouchesNativeFiles(patchText)) continue;
+
+    const relFromMobile = path
+      .relative(mobileDir, absPatchPath)
+      .split(path.sep)
+      .join("/");
+    sources.push({
+      type: "file",
+      filePath: relFromMobile,
+      reasons: ["mobile native dependency patch"],
+    });
+  }
+  return sources.sort((a, b) => a.filePath.localeCompare(b.filePath));
+}
 
 const sourceSkips = [
   "PackageJsonAndroidAndIosScriptsIfNotContainRun",
@@ -21,6 +128,11 @@ module.exports = {
   ignorePaths: [
     "../../packages/agent-net-native/dist/**/*",
     "../../packages/agent-net-native/target/**/*",
+    "../../packages/agent-net-native/node/target/**/*",
+    "../../node_modules/**/android/build/**/*",
+    "../../node_modules/**/android/.gradle/**/*",
+    "../../node_modules/**/android/.cxx/**/*",
+    "../../node_modules/**/ios/build/**/*",
     "../../packages/remote-credentials-native/.build/**/*",
     "../../packages/remote-credentials-native/Sources/CredentialHost/**/*",
     "../../packages/remote-credentials-native/Sources/UnlockInspect/**/*",
@@ -111,6 +223,7 @@ module.exports = {
           "../../packages/remote-credentials-native/CindyRemoteCredentials.podspec",
         reasons: ["remote credentials native dependencies"],
       },
+      ...readMobileNativePatchSources(),
     ]),
   fileHookTransform(source, chunk, isEndOfFile) {
     if (source.type !== "file" || source.filePath !== "eas.json") {
@@ -144,3 +257,4 @@ function stripBetaProfiles(eas) {
 }
 
 module.exports.stripBetaProfiles = stripBetaProfiles;
+module.exports.readMobileNativePatchSources = readMobileNativePatchSources;

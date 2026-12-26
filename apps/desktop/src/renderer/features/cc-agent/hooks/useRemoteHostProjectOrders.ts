@@ -305,10 +305,15 @@ export function useLocalHostProjectOrder(seed?: {
   return { apply, snapshot };
 }
 
+type RemoteProjectOrderRequest =
+  | { projectOrder: 'activity' }
+  | { projectOrder: 'custom'; initialManualProjectOrder: readonly string[] }
+  | { projectOrder: 'custom'; manualProjectOrder: readonly string[] };
+
 export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection): {
   apply(
     deviceId: string,
-    request: { manualProjectOrder: readonly string[]; projectOrder: SyncedProjectOrderMode },
+    request: RemoteProjectOrderRequest,
   ): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }>;
   orders: ReadonlyMap<string, SyncedProjectOrderSnapshot>;
 } {
@@ -406,22 +411,24 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
 
   const apply = useCallback(async (
     deviceId: string,
-    request: { manualProjectOrder: readonly string[]; projectOrder: SyncedProjectOrderMode },
+    request: RemoteProjectOrderRequest,
   ): Promise<{ kind: 'ok'; snapshot: SyncedProjectOrderSnapshot } | { kind: 'unavailable' } | { kind: 'transient' }> => {
     const owner = getDataOwnerGeneration();
     try {
-      const ownerStamp = orders.get(deviceId)?.ownerStamp;
-      if (!ownerStamp) return { kind: 'transient' };
+      const snapshot = orders.get(deviceId);
+      if (!snapshot?.ownerStamp) return { kind: 'transient' };
+      let manualProjectOrder = snapshot.authoritative ? snapshot.manualProjectOrder : [];
+      if ('manualProjectOrder' in request) {
+        manualProjectOrder = remapControllerOrderToHost(deviceId, request.manualProjectOrder, snapshot.manualProjectOrder);
+      } else if (request.projectOrder === 'custom' && manualProjectOrder.length === 0) {
+        manualProjectOrder = remapControllerOrderToHost(deviceId, request.initialManualProjectOrder);
+      }
       const raw = await window.electronAPI.deviceLink.invoke(
         deviceId,
         SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL,
         [{
-          ...ownerStamp,
-          manualProjectOrder: remapControllerOrderToHost(
-            deviceId,
-            request.manualProjectOrder,
-            orders.get(deviceId)?.manualProjectOrder ?? [],
-          ),
+          ...snapshot.ownerStamp,
+          manualProjectOrder,
           projectOrder: request.projectOrder,
         }],
       );

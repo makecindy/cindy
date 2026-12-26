@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   CLOUD_HOST_UPDATE_UNSUPPORTED,
   isCloudComputerUuid,
@@ -50,16 +51,40 @@ export function createCloudComputerApi(fetchApi: CloudComputerFetch, baseUrl: ()
     });
   }
 
+  function ownerRequests() {
+    return fetchApi<unknown>(REQUESTS_PATH, {
+      baseUrl,
+      cache: 'no-store',
+      timeoutMs: 8_000,
+      redactErrorDetails: true,
+      expectedErrors: [{ status: 403 }, { status: 404 }],
+    });
+  }
+
+  function restoredModelDevice(raw: unknown, previous: string): string | null {
+    const sourceHash = createHash('sha256').update('cindy/cloud-model-route/v1\0' + previous).digest('hex');
+    if (!raw || typeof raw !== 'object' || !('machines' in raw) || !Array.isArray(raw.machines)) return null;
+    const matches = raw.machines.filter(machine =>
+      Array.isArray(machine?.modelSourceHashes) && machine.modelSourceHashes.includes(sourceHash));
+    if (matches.length !== 1) return null;
+    const [match] = matches;
+    if (match.status !== 'linked' || !isCloudComputerUuid(match.id) || !isCloudComputerUuid(match.computerId)
+      || match.modelSourceHashes.length > 16
+      || !match.modelSourceHashes.every((hash: unknown) => typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash))
+      || typeof match.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(match.deviceId)) return null;
+    return match.deviceId !== 'local' && match.deviceId !== previous ? match.deviceId : null;
+  }
+
+  async function restoredModel(previous: unknown): Promise<{ deviceId: string | null }> {
+    if (typeof previous !== 'string' || previous === 'local' || !/^[A-Za-z0-9_-]{1,128}$/.test(previous)) {
+      return { deviceId: null };
+    }
+    return { deviceId: restoredModelDevice(await ownerRequests(), previous) };
+  }
+
   async function list(): Promise<CloudComputerListResult> {
     try {
-      const raw = await fetchApi<unknown>(REQUESTS_PATH, {
-        baseUrl,
-        cache: 'no-store',
-        timeoutMs: 8_000,
-        redactErrorDetails: true,
-        expectedErrors: [{ status: 403 }, { status: 404 }],
-      });
-      return parseCloudComputerListResponse(raw);
+      return parseCloudComputerListResponse(await ownerRequests());
     } catch (error) {
       if (error instanceof ServerApiError && (error.statusCode === 403 || error.statusCode === 404)) {
         return { supported: false, machines: [], maxComputers: 0 };
@@ -182,5 +207,5 @@ export function createCloudComputerApi(fetchApi: CloudComputerFetch, baseUrl: ()
     }
   }
 
-  return { entry, list, power, reconnect, hostUpdateStatus, requestHostUpdate };
+  return { entry, list, restoredModel, power, reconnect, hostUpdateStatus, requestHostUpdate };
 }

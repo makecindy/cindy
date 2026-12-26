@@ -1,10 +1,12 @@
-import type { OpenPathResult } from '../shared/openPathResult';
+import type { OpenPathResult, TaskEditor } from '../shared/openPathResult';
 
 export async function invokeOpenPath(
-  invoke: (channel: string, target: string) => Promise<OpenPathResult>,
+  invoke: (channel: string, target: string, editor?: TaskEditor) => Promise<OpenPathResult>,
   target: string,
+  editor?: TaskEditor,
 ): Promise<OpenPathResult> {
   try {
+    if (editor !== undefined) return await invoke('shell:open-path', target, editor);
     return await invoke('shell:open-path', target);
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);

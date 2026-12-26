@@ -7,6 +7,8 @@ import { recoveryFailure } from './handoverFailureCore.js';
 export const ATTACHED_CLIENT_DATA_PARENT = 'CindyClient';
 
 export interface AttachedClientDataLayout {
+  readonly unattendedService?: true;
+  readonly firstServiceConnection?: true;
   readonly profileDir: string;
   readonly scope: string;
   readonly root: string;
@@ -161,9 +163,10 @@ export function prepareAttachedClientDataDir(input: {
   region: CindyRegion;
   platform: NodeJS.Platform;
   sameDirectoryCutover: boolean;
+  unattendedService?: true;
   expectedScope?: string;
 }): AttachedClientDataLayout | null {
-  if (!input.sameDirectoryCutover || input.platform === 'linux') return null;
+  if (!input.unattendedService && (!input.sameDirectoryCutover || input.platform === 'linux')) return null;
   if (input.region !== 'global' && input.region !== 'cn' && input.region !== 'dev') {
     throw recoveryFailure('DIRECTORY');
   }
@@ -180,10 +183,14 @@ export function prepareAttachedClientDataDir(input: {
     throw recoveryFailure('DIRECTORY');
   }
   const parent = ensureIsolatedChildDir(realAppData, ATTACHED_CLIENT_DATA_PARENT, realProfile, input.platform);
-  const root = ensureIsolatedChildDir(parent, `${input.region}-${scope.slice(0, 16)}`, realProfile, input.platform);
+  const name = `${input.region}-${scope.slice(0, 16)}`;
+  const firstServiceConnection = input.unattendedService && !existsSync(path.join(parent, name));
+  const root = ensureIsolatedChildDir(parent, name, realProfile, input.platform);
   const sessionDataDir = ensureIsolatedChildDir(root, 'session', realProfile, input.platform);
   const crashDumpsDir = ensureIsolatedChildDir(root, 'Crashpad', realProfile, input.platform);
   return Object.freeze({
+    ...(input.unattendedService ? { unattendedService: true as const } : {}),
+    ...(firstServiceConnection ? { firstServiceConnection: true as const } : {}),
     profileDir: realProfile,
     scope,
     root,

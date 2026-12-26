@@ -10,14 +10,13 @@ import SegmentedControl from "@expo/ui/community/segmented-control";
 import { Check, ChevronDown } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import {
-  REMOTE_DESKTOP_CONNECTION_ROUTES,
   REMOTE_DESKTOP_VIDEO_QUALITIES,
-  type RemoteDesktopConnectionRoute,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoQuality,
   type RemoteDesktopVideoSettings,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
+import type { MobileVideoPreference } from "./videoRoutePreference";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import {
   NativePullDownMenu,
@@ -41,9 +40,19 @@ const QUALITY_LABELS = {
 
 const ROUTE_LABELS = {
   auto: "remoteDesktop.routeAuto",
+  preferDirect: "remoteDesktop.routePreferDirect",
   direct: "remoteDesktop.routeDirect",
   relay: "remoteDesktop.routeRelay",
-} as const satisfies Record<RemoteDesktopConnectionRoute, string>;
+} as const satisfies Record<MobileVideoPreference, string>;
+
+const ROUTE_ROWS = [["auto", "preferDirect"], ["direct", "relay"]] as const;
+
+function routeHint(route: MobileVideoPreference = "auto", hasTurn?: boolean | null) {
+  if (route === "direct") return "remoteDesktop.routeDirectHint";
+  if (route !== "auto" && hasTurn === false) return "remoteDesktop.connectionRouteRelayUnavailable";
+  if (route === "preferDirect") return "remoteDesktop.routePreferDirectHint";
+  return "remoteDesktop.connectionRouteHint";
+}
 
 type Props = {
   video: {
@@ -52,9 +61,10 @@ type Props = {
     busy: boolean;
     modesSupported: boolean;
     displayGeometry?: string;
-    connectionRoute?: RemoteDesktopConnectionRoute;
+    connectionRoute?: MobileVideoPreference;
+    directSupported?: boolean;
     turnAvailable?: boolean | null;
-    onConnectionRoute?(route: RemoteDesktopConnectionRoute): void;
+    onConnectionRoute?(route: MobileVideoPreference): void;
     onChange(settings: Partial<RemoteDesktopVideoSettings>): void;
     readModes(): Promise<RemoteDesktopDisplayMode[]>;
     onResolution(mode: RemoteDesktopDisplayMode): Promise<void>;
@@ -150,7 +160,7 @@ export function RemoteDesktopDisplaySettings({
     backgroundColor: colors.surfaceChip,
   };
   const segmented = (
-    name: "frameRate" | "quality" | "connectionRoute",
+    name: "frameRate" | "quality",
     values: string[],
     selectedIndex: number,
     onSelect: (index: number) => void,
@@ -283,27 +293,31 @@ export function RemoteDesktopDisplaySettings({
           <Text style={[title, { fontWeight: fontWeight.medium }]}>
             {t("remoteDesktop.connectionRoute")}
           </Text>
-          {segmented(
-            "connectionRoute",
-            REMOTE_DESKTOP_CONNECTION_ROUTES.map((route) =>
-              t(ROUTE_LABELS[route]),
-            ),
-            REMOTE_DESKTOP_CONNECTION_ROUTES.indexOf(
-              video.connectionRoute ?? "auto",
-            ),
-            (index) =>
-              video.onConnectionRoute?.(
-                REMOTE_DESKTOP_CONNECTION_ROUTES[index],
-              ),
-            !connected,
-          )}
-          <Text style={hint}>
-            {t(
-              video.connectionRoute === "relay" && video.turnAvailable === false
-                ? "remoteDesktop.connectionRouteRelayUnavailable"
-                : "remoteDesktop.connectionRouteHint",
-            )}
-          </Text>
+          <View
+            testID="remoteDesktop.connectionRouteControl"
+            accessibilityRole="radiogroup"
+            accessibilityLabel={t("remoteDesktop.connectionRoute")}
+            pointerEvents={connected ? "auto" : "none"}
+            style={{ gap: spacing.xs }}
+          >
+            {ROUTE_ROWS.map((row) => (
+              <View key={row[0]} style={segments}>
+                {row.map((route) => segment(
+                  t(ROUTE_LABELS[route]),
+                  route === (video.directSupported === false && video.connectionRoute === "preferDirect"
+                    ? "auto" : video.connectionRoute ?? "auto"),
+                  () => video.onConnectionRoute?.(route),
+                  !connected || (video.directSupported === false &&
+                    (route === "direct" || route === "preferDirect")),
+                ))}
+              </View>
+            ))}
+          </View>
+          <Text style={hint}>{t(video.directSupported === false && video.connectionRoute !== "relay"
+            ? video.connectionRoute === "direct"
+              ? "remoteDesktop.directUnsupported"
+              : "remoteDesktop.directLegacyHint"
+            : routeHint(video.connectionRoute, video.turnAvailable))}</Text>
         </View>
       )}
       {displayControl !== undefined && (

@@ -99,7 +99,7 @@ export function replaceAtomically(file: string, value: unknown) {
 
 export async function providerGroupFixture(context: TestContext, options: FixtureOptions = {}) {
   const t = lifoCleanup(context);
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-group-read-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-group-read-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
   const workDir = path.join(root, 'work');
@@ -251,7 +251,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     getRemoteLinkCloseEpoch: closeEpoch,
     readSubscriptionPoolUsage: async () => undefined,
     readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
-    getReceivedShares: () => options.receivedShares?.list() ?? [], providerShareAccessEpoch: () => 0,
+    getReceivedShares: () => options.receivedShares?.list() ?? [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false,
     captureCatalogAccess: null,
     listLocalProviders: async () => views, localDeviceName: () => 'This Mac', localAppVersion: () => '9.9.9',
     listDevices: async () => devices, deviceLinkEndpoint: () => 'https://device-link.invalid',

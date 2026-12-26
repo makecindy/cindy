@@ -10,6 +10,7 @@ import {
 import { toast } from '@/lib/toast';
 import type { CollabDispatchOutcome } from '../../../../main/maker-ipc/collabSendOutcome';
 import type { CreateWorkerForm } from '../CreateWorkerPopover';
+import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
 import { createOrcaEnableRequest, requestCreateOrcaMember } from '../orcaMemberCreation';
 import { submitSingleOrcaEnable } from '../singleOrcaEnable';
 
@@ -395,6 +396,28 @@ describe('remote Orca request phases', () => {
       error: { code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_NOT_CONNECTED', cause: { cause } },
     });
     expect(invoke).toHaveBeenCalledExactlyOnceWith('remote-1', 'maker:get-capabilities', ['claude-code']);
+  });
+
+  it.each(['preflight', 'duplicate-label'] as const)('stops single-member creation on an account change during %s', async stage => {
+    const { invoke } = stubIpc();
+    const reply = Promise.withResolvers<unknown>();
+    invoke.mockReturnValueOnce(reply.promise);
+    setDataOwnerGeneration('owner-a');
+    const pending = createSingleOrcaWorker({
+      leadSessionId: remote.leadSessionId,
+      deviceId: remote.deviceId,
+      form: stage === 'preflight' ? { ...form, workingDir: '/project' } : form,
+      workers: [],
+      t: createInstance().t,
+    });
+    const channel = stage === 'preflight' ? 'maker:get-capabilities' : 'maker:worker:create';
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith(remote.deviceId, channel, expect.any(Array)));
+    setDataOwnerGeneration('owner-b');
+    if (stage === 'preflight') reply.resolve({ supportsOrcaWorkerProject: true });
+    else reply.reject(new Error('[DUPLICATE_LABEL]'));
+
+    await expect(pending).resolves.toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it.each(['enable', 'append'] as const)('does not write the remote %s after switching accounts during preflight', async (kind) => {

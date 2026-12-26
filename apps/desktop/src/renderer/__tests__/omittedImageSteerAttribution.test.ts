@@ -1,0 +1,409 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AgentInputProjection,
+  AgentInputQueuedMessage,
+} from '../../shared/agentInputQueue';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
+
+vi.mock('@/lib/messageService', () => ({
+  list: vi.fn(async () => ({ items: [], hasMore: false, oldestId: null })),
+  create: vi.fn(async () => ({}) as unknown),
+  updateContent: vi.fn(async () => ({}) as unknown),
+  dismissError: vi.fn(async () => true),
+}));
+
+vi.mock('@/lib/sessionService', () => ({
+  touchUserSend: vi.fn(async () => {}),
+  update: vi.fn(async () => ({})),
+  get: vi.fn(async () => null),
+}));
+
+vi.mock('@/lib/sessionsBus', () => ({
+  emitPatch: vi.fn(),
+}));
+
+vi.mock('@/lib/userPromptStore', () => ({
+  getUserPrompt: () => 'test user prompt',
+}));
+
+vi.mock('@/lib/memorySettingsStore', () => ({
+  getMakerMemoryEnabled: () => true,
+}));
+
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  }),
+}));
+
+vi.mock('@/lib/imageRef', () => ({
+  parseUserContent: vi.fn((c: string) => ({ text: c, images: [], files: [] })),
+  stringifyUserContent: vi.fn((text: string, images = [], files = []) =>
+    JSON.stringify({ text, images, files }),
+  ),
+}));
+
+vi.mock('@/lib/composerDraftStore', () => ({
+  saveDraft: vi.fn(),
+  setRemoteOptimisticAttachmentUrls: vi.fn(),
+  plainTextToTiptapDoc: (s: string) => ({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'text', text: s }] }],
+  }),
+}));
+
+import { EMPTY_SESSION_STATE, handleStreamEvent, invalidateLiveIngressForDataOwnerBoundary, makerChatStore } from '@/lib/makerChatStore';
+import type { AttachedFile } from '@/lib/fileTypes';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
+const MODEL = 'claude-opus-4-7';
+const HASH = 'f3a9c1d27b5e4086a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4.png';
+const OTHER = '0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c.png';
+const notice = (name: string) => `Image ${JSON.stringify(name)} was omitted because its data is invalid. Send a replacement image if needed. Your text was retained.`;
+
+function projection(sessionId: string, patch: Partial<AgentInputProjection> = {}): AgentInputProjection {
+  return {
+    sessionId, pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
+    queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null, recovery: null,
+    errorRetryText: null, credentialSwitchWait: null, ...patch,
+  };
+}
+
+const image = (hash: string, originalName: string) => ({
+  url: `cindy-media://blobs/${hash}`, mimeType: 'image/png', originalName,
+});
+
+function row(clientId: string, images: ReturnType<typeof image>[], patch: Partial<AgentInputQueuedMessage> = {}): AgentInputQueuedMessage {
+  return {
+    clientId, text: clientId, persistedContent: clientId, model: MODEL, effort: 'medium', permissionMode: 'default', workingDir: '/repo',
+    chatMessage: { clientId, role: 'user', content: clientId, isStreaming: false, createdAt: '2026-12-16T00:00:00.000Z', images },
+    createOpts: {
+      agentKind: 'claude-code', workingDir: '/repo', model: MODEL, effort: 'medium', permissionMode: 'default',
+      userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized',
+    },
+    ...patch,
+  } as AgentInputQueuedMessage;
+}
+
+const attachment = (hash: string, name: string): AttachedFile => ({
+  id: `file-${name}`, name, path: `clipboard://${name}`, ext: '.png', size: 313, category: 'image', mimeType: 'image/png',
+  url: `cindy-media://blobs/${hash}`, originalName: name,
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+const steer = vi.fn<(sessionId: string, item: AgentInputQueuedMessage, opts?: unknown) => Promise<boolean>>();
+const getProjection = vi.fn(async (sessionId: string) => projection(sessionId));
+let projectionHandler: ((projection: AgentInputProjection) => void) | null = null;
+
+function installBridge(): void {
+  projectionHandler = null;
+  const w = globalThis as unknown as { window?: Record<string, unknown> };
+  if (!w.window) w.window = {};
+  w.window.electronAPI = {
+    maker: {
+      input: { steer, getProjection, enqueue: vi.fn(async (sessionId: string) => projection(sessionId)) },
+      onInputProjection: vi.fn((cb: (projection: AgentInputProjection) => void) => { projectionHandler = cb; return vi.fn(); }),
+      onEvent: vi.fn(() => vi.fn()),
+      onStatusChanged: vi.fn(() => vi.fn()),
+      onInteractionRequest: vi.fn(() => vi.fn()),
+      onInteractionDismissed: vi.fn(() => vi.fn()),
+      autoTitle: vi.fn(async () => ({})),
+      generateTitle: vi.fn(async () => ({ title: 't' })),
+      listActive: vi.fn(async () => []),
+    },
+    localDb: { messages: { onCreated: vi.fn(() => vi.fn()) } },
+    deviceLink: { invoke: vi.fn().mockResolvedValue(undefined) },
+  };
+}
+
+const settle = async () => { for (let i = 0; i < 12; i += 1) await Promise.resolve(); };
+let counter = 0;
+const newSession = () => `omit-steer-${++counter}`;
+const omit = (sessionId: string, hash = HASH) => {
+  makerChatStore.__applyStreamEventForTest(sessionId, {
+    sessionId, type: 'error', source: 'claude-code', data: { message: notice(hash), isTerminal: false },
+  } as never);
+  const snapshot = makerChatStore.getSnapshot(sessionId);
+  expect(snapshot.errorReason).toBe('claude-image-omitted');
+  return snapshot.recoverableError;
+};
+const directSteer = (sessionId: string, files: AttachedFile[]) =>
+  makerChatStore.steerMessage(sessionId, 'steer now', MODEL, 'medium', 'default', '/repo', files);
+const sessions: string[] = [];
+const track = (sessionId: string) => { sessions.push(sessionId); return sessionId; };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  remoteProjectsStore.clear();
+  __resetStickySessionOriginForTest();
+  makerChatStore.__teardownGlobalListeners();
+  installBridge();
+  makerChatStore.initGlobalListeners();
+});
+
+afterEach(() => {
+  for (const sessionId of sessions.splice(0)) makerChatStore.purgeSession(sessionId);
+  makerChatStore.__teardownGlobalListeners();
+});
+
+describe('omitted image notice during a local steer', () => {
+  it('names the attachment of a direct steer that is still being delivered, ignoring unsent queue rows', async () => {
+    const sid = track(newSession());
+    projectionHandler?.(projection(sid, { pendingQueue: [
+      row('future-unsent', [image(HASH, 'future draft.png')]),
+      row('held-row', [image(HASH, 'held draft.png')], { held: true } as never),
+    ] }));
+    const pending = deferred<boolean>();
+    steer.mockReturnValueOnce(pending.promise);
+    const sending = directSteer(sid, [attachment(OTHER, 'kept.png'), attachment(HASH, 'steer photo.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    expect(steer.mock.calls[0]![1].chatMessage.images).toHaveLength(2);
+
+    expect(omit(sid)).toBe(notice('steer photo.png'));
+
+    pending.resolve(true);
+    await expect(sending).resolves.toBe(true);
+    expect(omit(sid)).toBe(notice('steer photo.png'));
+
+    makerChatStore.__applyStreamEventForTest(sid, { sessionId: sid, type: 'done', source: 'claude-code', data: null } as never);
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('forgets an in-flight steer when the turn ends with a terminal error', async () => {
+    const sid = track(newSession());
+    steer.mockReturnValue(new Promise<boolean>(() => {}));
+    void directSteer(sid, [attachment(HASH, 'steer photo.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    makerChatStore.__applyStreamEventForTest(sid, {
+      sessionId: sid, type: 'error', source: 'claude-code', data: { message: 'synthetic terminal failure', isTerminal: true },
+    } as never);
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('never borrows a name from unsent, held or paused queue rows when no steer is in flight', () => {
+    const sid = track(newSession());
+    projectionHandler?.(projection(sid, { queuePaused: true, pendingQueue: [
+      row('future-unsent', [image(HASH, 'future draft.png')]),
+      row('held-row', [image(HASH, 'future draft.png')], { held: true } as never),
+    ] }));
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it.each(['refused', 'failed'] as const)('forgets a direct steer that was %s before a late notice arrives', async (outcome) => {
+    const sid = track(newSession());
+    const pending = deferred<boolean>();
+    steer.mockReturnValueOnce(pending.promise);
+    const sending = directSteer(sid, [attachment(HASH, 'steer photo.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    if (outcome === 'refused') pending.resolve(false);
+    else pending.reject(new Error('synthetic steer failure'));
+    await expect(sending).resolves.toBe(false);
+    await settle();
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('keeps the steer of one task out of another task and drops it when the task is purged or the account changes', async () => {
+    const first = track(newSession());
+    const second = track(newSession());
+    steer.mockReturnValue(new Promise<boolean>(() => {}));
+    void directSteer(first, [attachment(HASH, 'steer photo.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    expect(omit(second)).toBe(notice(HASH));
+    expect(omit(first)).toBe(notice('steer photo.png'));
+
+    makerChatStore.purgeSession(first);
+    expect(omit(first)).toBe(notice(HASH));
+
+    const third = track(newSession());
+    void directSteer(third, [attachment(HASH, 'steer photo.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(2));
+    expect(omit(third)).toBe(notice('steer photo.png'));
+    const owner = getDataOwnerGeneration();
+    try {
+      setDataOwnerGeneration('other-account');
+      expect(omit(third)).toBe(notice(HASH));
+    } finally {
+      setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+    }
+  });
+
+  it('falls back to the reported name when the same image is in flight or on screen under different names', async () => {
+    const sid = track(newSession());
+    steer.mockReturnValue(new Promise<boolean>(() => {}));
+    void directSteer(sid, [attachment(HASH, 'steer photo.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    const event = { sessionId: sid, type: 'error', source: 'claude-code', data: { message: notice(HASH), isTerminal: false } } as const;
+    const onScreen = (clientId: string, images: ReturnType<typeof image>[]) => ({
+      clientId, role: 'user' as const, content: clientId, isStreaming: false, createdAt: '2026-12-16T00:00:00Z', images,
+    });
+    expect(handleStreamEvent({ ...EMPTY_SESSION_STATE, messages: [onScreen('latest', [image(HASH, 'another name.png')])] }, event).recoverableError)
+      .toBe(notice(HASH));
+    expect(handleStreamEvent({ ...EMPTY_SESSION_STATE, messages: [onScreen('latest', [image(HASH, 'steer photo.png')])] }, event).recoverableError)
+      .toBe(notice('steer photo.png'));
+    expect(handleStreamEvent({ ...EMPTY_SESSION_STATE, messages: [onScreen('latest', [image(OTHER, 'unrelated.png')])] }, event).recoverableError)
+      .toBe(notice('steer photo.png'));
+
+    void directSteer(sid, [attachment(HASH, 'second name.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(2));
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('stops using the remembered steer once its message is on screen and is no longer the latest user message', async () => {
+    const sid = track(newSession());
+    steer.mockReturnValue(new Promise<boolean>(() => {}));
+    void directSteer(sid, [attachment(HASH, 'steer photo.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    const clientId = steer.mock.calls[0]![1].clientId;
+    const event = { sessionId: sid, type: 'error', source: 'claude-code', data: { message: notice(HASH), isTerminal: false } } as const;
+    const onScreen = (id: string, images: ReturnType<typeof image>[]) => ({
+      clientId: id, role: 'user' as const, content: id, isStreaming: false, createdAt: '2026-12-16T00:00:00Z', images,
+    });
+    expect(handleStreamEvent({ ...EMPTY_SESSION_STATE, messages: [
+      onScreen(clientId, [image(HASH, 'steer photo.png')]), onScreen('newer', [image(OTHER, 'unrelated.png')]),
+    ] }, event).recoverableError).toBe(notice(HASH));
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('names the attachment of a row steered from the pending menu and forgets it when the steer is refused', async () => {
+    const sid = track(newSession());
+    projectionHandler?.(projection(sid, { pendingQueue: [
+      row('menu', [image(HASH, 'menu photo.png')]),
+      row('future-unsent', [image(HASH, 'future draft.png')]),
+    ] }));
+    const pending = deferred<boolean>();
+    steer.mockReturnValueOnce(pending.promise);
+    const steering = makerChatStore.steerQueuedMessage(sid, 'menu');
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    expect(omit(sid)).toBe(notice('menu photo.png'));
+    pending.resolve(false);
+    await expect(steering).resolves.toBe(false);
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('keeps the reported name when the steered attachment has no original name or appears twice', async () => {
+    const sid = track(newSession());
+    const missing = image(HASH, 'unused.png');
+    Reflect.deleteProperty(missing, 'originalName');
+    projectionHandler?.(projection(sid, { pendingQueue: [row('menu', [missing])] }));
+    steer.mockReturnValue(new Promise<boolean>(() => {}));
+    void makerChatStore.steerQueuedMessage(sid, 'menu');
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    expect(omit(sid)).toBe(notice(HASH));
+
+    const twice = track(newSession());
+    void directSteer(twice, [attachment(HASH, 'steer photo.png'), attachment(HASH, 'steer photo.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(2));
+    expect(omit(twice)).toBe(notice(HASH));
+  });
+
+  it.each(['boundary', 'teardown'] as const)('discards names immediately on %s without waiting for another account event', async edge => {
+    const sid = track(newSession());
+    const pending = deferred<boolean>();
+    steer.mockReturnValueOnce(pending.promise);
+    const sending = directSteer(sid, [attachment(HASH, 'old image.png')]);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    expect(omit(sid)).toBe(notice('old image.png'));
+    if (edge === 'boundary') invalidateLiveIngressForDataOwnerBoundary();
+    else makerChatStore.__teardownGlobalListeners();
+    pending.resolve(true);
+    await sending;
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it.each(['direct', 'queued'] as const)('forgets a %s steer if the bridge throws synchronously', async origin => {
+    const sid = track(newSession());
+    projectionHandler?.(projection(sid, { pendingQueue: [row('menu', [image(HASH, 'menu.png')])] }));
+    steer.mockImplementationOnce(() => { throw new Error('synthetic bridge throw'); });
+    const sending = origin === 'direct'
+      ? directSteer(sid, [attachment(HASH, 'direct.png')])
+      : makerChatStore.steerQueuedMessage(sid, 'menu');
+    await expect(sending).rejects.toThrow('synthetic bridge throw');
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('forgets a refused steer before the queue readback completes', async () => {
+    const sid = track(newSession());
+    const readback = deferred<AgentInputProjection>();
+    const requested = deferred<void>();
+    getProjection.mockImplementationOnce(() => {
+      requested.resolve();
+      return readback.promise;
+    });
+    steer.mockResolvedValueOnce(false);
+    const sending = directSteer(sid, [attachment(HASH, 'refused.png')]);
+    await requested.promise;
+    try {
+      expect(omit(sid)).toBe(notice(HASH));
+    } finally {
+      readback.resolve(projection(sid));
+      await sending;
+    }
+  });
+
+  it.each(['account', 'purge'] as const)('does not register a stale name when preflight outlives the %s', async edge => {
+    const sid = track(newSession());
+    const owner = getDataOwnerGeneration();
+    const preflight = deferred<boolean>();
+    const entered = deferred<void>();
+    steer.mockResolvedValueOnce(true);
+    const sending = makerChatStore.steerMessage(sid, 'steer now', MODEL, 'medium', 'default', '/repo',
+      [attachment(HASH, 'prior.png')], undefined,
+      { beforeEnqueue: () => { entered.resolve(); return preflight.promise; } });
+    await entered.promise;
+    try {
+      if (edge === 'account') setDataOwnerGeneration('another');
+      else makerChatStore.purgeSession(sid);
+      preflight.resolve(true);
+      await sending;
+      expect(omit(sid)).toBe(notice(HASH));
+    } finally { setDataOwnerGeneration(owner.dataOwnerId, owner.generation); }
+  });
+
+  it.each(['in-flight', 'accepted'] as const)('retains ambiguity after nine %s steers until the turn ends', async mode => {
+    const sid = track(newSession());
+    const first = deferred<boolean>();
+    if (mode === 'accepted') steer.mockResolvedValue(true);
+    else steer.mockReturnValue(first.promise);
+    const sent: Promise<boolean>[] = [];
+    for (let i = 0; i < 10; i++) {
+      const hash = i === 0 || i === 8 ? HASH : OTHER;
+      const filename = i === 0 ? 'first.png' : i === 8 ? 'last.png' : 'other.png';
+      const op = directSteer(sid, [attachment(hash, filename)]);
+      sent.push(op);
+      if (mode === 'accepted') await op;
+      else await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(i + 1));
+      if (i === 7) expect(omit(sid)).toBe(notice('first.png'));
+      if (i >= 8) expect.soft(omit(sid)).toBe(notice(HASH));
+    }
+    first.resolve(true);
+    await Promise.all(sent);
+    expect(steer).toHaveBeenCalledTimes(10);
+    makerChatStore.__applyStreamEventForTest(sid, {
+      sessionId: sid, type: 'done', source: 'claude-code', data: { status: 'completed' },
+    } as never);
+    steer.mockResolvedValueOnce(true);
+    await directSteer(sid, [attachment(HASH, 'new-turn.png')]);
+    expect(omit(sid)).toBe(notice('new-turn.png'));
+  });
+
+  it.each(['folder/photo.png', 'folder\\photo.png'])('shows only the base of %s before and after display', async path => {
+    const sid = track(newSession());
+    steer.mockResolvedValueOnce(true);
+    await directSteer(sid, [attachment(HASH, path)]);
+    expect(omit(sid)).toBe(notice('photo.png'));
+    const event = { sessionId: sid, type: 'error', source: 'claude-code', data: { message: notice(HASH), isTerminal: false } } as const;
+    const message = { clientId: steer.mock.calls[0]![1].clientId, role: 'user' as const, content: 'photo',
+      isStreaming: false, createdAt: '2026-12-16T00:00:00Z', images: [image(HASH, path)] };
+    expect(handleStreamEvent({ ...EMPTY_SESSION_STATE, messages: [message] }, event).recoverableError).toBe(notice('photo.png'));
+  });
+});

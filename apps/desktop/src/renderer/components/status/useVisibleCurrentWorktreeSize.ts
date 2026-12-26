@@ -15,6 +15,8 @@ export function useVisibleCurrentWorktreeSize(sessionId: string | null, worktree
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId, worktreePath]);
   const [result, setResult] = useState<{ key: string; size: Size } | null>(null);
 
+  const [measuringKey, setMeasuringKey] = useState<string | null>(null);
+
   useEffect(() => {
     setResult(previous => previous?.key === key ? previous : null);
     const read = window.electronAPI?.worktreeCurrentSize;
@@ -24,6 +26,7 @@ export function useVisibleCurrentWorktreeSize(sessionId: string | null, worktree
     let active = true;
     const timer = window.setTimeout(() => {
       pending = true;
+      setMeasuringKey(key);
       void read(request).then(size => {
         if (!active || !isDataOwnerGenerationCurrent(owner)) return;
         setResult(previous => {
@@ -32,14 +35,21 @@ export function useVisibleCurrentWorktreeSize(sessionId: string | null, worktree
         });
       }).catch(() => {}).finally(() => {
         pending = false;
+        if (active && isDataOwnerGenerationCurrent(owner)) setMeasuringKey(null);
       });
     }, CURRENT_WORKTREE_VISIBILITY_DELAY_MS);
     return () => {
       active = false;
       window.clearTimeout(timer);
-      if (pending) void read({ ...request, cancel: true }).catch(() => {});
+      if (pending) {
+        setMeasuringKey(previous => previous === key ? null : previous);
+        void read({ ...request, cancel: true }).catch(() => {});
+      }
     };
   }, [key, owner, sessionId, visible, worktreePath]);
 
-  return result?.key === key ? result.size : null;
+  return {
+    size: result?.key === key ? result.size : null,
+    measuring: visible && measuringKey === key,
+  };
 }

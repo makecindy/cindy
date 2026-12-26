@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "remote-viewer:host-relay",
+  "row": "| `remote-viewer:host-relay` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

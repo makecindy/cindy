@@ -473,7 +473,7 @@ const capabilities = {
     ...model,
     displayName: model.name,
   })),
-  effortLevels: [],
+  effortLevels: [{ id: 'low', displayName: 'Low' }, { id: 'high', displayName: 'High' }],
   hasFastMode: false,
   supportsOrcaWorkerPermissionMode: true,
   permissionModes: [
@@ -591,7 +591,7 @@ void mountPage({
         getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
         onGlobalShortcutTrigger: subscription('shortcut'),
       } } : {}),
-      ghosts: { listSync: () => ({ ghosts: [] }) },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       deviceLink: {
         ...(newTask ? {
           getState: async () => ({ linkStatus: 'online' }),

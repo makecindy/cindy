@@ -1,3 +1,4 @@
+import { SCHEDULE_STATUS_RANK } from '@cindy/maker-shared/schedule-model';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
@@ -87,15 +88,9 @@ import {
   readPluginScheduleCreateIntent,
 } from './lib/pluginScheduleCreateIntent';
 
-const STATUS_RANK: Record<Schedule['status'], number> = {
-  active: 0,
-  expired: 0,
-  paused: 1,
-};
-
 function sortByStatusThenLastRun(list: ScopedSchedule[]): ScopedSchedule[] {
   return [...list].sort((a, b) => {
-    const r = STATUS_RANK[a.schedule.status] - STATUS_RANK[b.schedule.status];
+    const r = SCHEDULE_STATUS_RANK[a.schedule.status] - SCHEDULE_STATUS_RANK[b.schedule.status];
     if (r !== 0) return r;
     const aT = a.schedule.lastFiredAt ?? 0;
     const bT = b.schedule.lastFiredAt ?? 0;
@@ -127,13 +122,10 @@ const CLOSED_FORM_STATE: FormModalState = {
 };
 
 export function getFocusedScheduleStatusFilter(
-  schedules: readonly Pick<Schedule, 'id' | 'status'>[],
-  focusId: string | null,
+  focused: Pick<Schedule, 'status'> | undefined,
 ): StatusFilter | null {
-  if (!focusId) return null;
-  const focused = schedules.find((schedule) => schedule.id === focusId);
   if (!focused) return null;
-  return focused.status === 'paused' ? 'paused' : 'active';
+  return focused.status === 'expired' ? 'all' : focused.status;
 }
 
 export function SchedulerPage() {
@@ -245,7 +237,7 @@ export function SchedulerPage() {
 
   const closeForm = useCallback(() => {
     formHydrateSeqRef.current += 1;
-    setFormState(CLOSED_FORM_STATE);
+    setFormState((prev) => ({ ...prev, open: false }));
   }, []);
 
   const {
@@ -301,9 +293,8 @@ export function SchedulerPage() {
     const focused = matchFocusedItem(items);
     if (!focused) return;
     statusSyncedFocusKeyRef.current = focusCompositeKey;
-    const focusedStatusFilter: StatusFilter =
-      focused.schedule.status === 'paused' ? 'paused' : 'active';
-    if (statusFilter === 'all' || statusFilter === focusedStatusFilter) return;
+    const focusedStatusFilter = getFocusedScheduleStatusFilter(focused.schedule);
+    if (!focusedStatusFilter || statusFilter === 'all' || statusFilter === focusedStatusFilter) return;
     setStatusFilter(focusedStatusFilter);
   }, [focusId, items, matchFocusedItem, statusFilter, targetFocusDeviceId]);
 
@@ -407,11 +398,7 @@ export function SchedulerPage() {
 
   const filtered = useMemo(() => {
     let list = scopedByDir;
-    if (statusFilter === 'active') {
-      list = list.filter(
-        (item) => item.schedule.status === 'active' || item.schedule.status === 'expired',
-      );
-    } else if (statusFilter !== 'all') {
+    if (statusFilter !== 'all') {
       list = list.filter((item) => item.schedule.status === statusFilter);
     }
     const q = searchQuery.trim().toLowerCase();
@@ -686,6 +673,7 @@ export function SchedulerPage() {
           formState.editingItem.deviceId,
           formState.editingItem.schedule.id,
           input,
+          formState.editingItem.schedule,
         );
         toast.success(t('scheduler.toast.updated'));
         void refreshDevice(formState.editingItem.deviceId);

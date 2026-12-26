@@ -21,6 +21,8 @@ function fixture() {
       id, botId: 'bot', sessionId: id, role: 'thread', createdAt: 1, routeKey: `dm-thread:${id}:root:msg`,
     }).run();
   }
+  store.insert(schema.messages).values({ id: 'root-message', clientId: 'root:msg', sessionId: 'original',
+    createdAt: 11, role: 'user', content: JSON.stringify({ text: '' }) }).run();
   const client = createDbClientForHandle({ db: raw, drizzle: store });
   return {
     client, store,
@@ -72,7 +74,7 @@ it('reopens the original lane without preparing a model, workspace or second cre
       async syncBotLanePermission(id) { repaired.push(id); },
     }, { botId: 'bot', rootSessionId: 'original', rootClientId });
     expect(await ensure('root:msg')).toEqual({ ok: true, sessionId: 'original', created: false });
-    expect(await ensure('missing')).toMatchObject({ ok: false, errorCode: 'BOT_UNAVAILABLE' });
+    expect(await ensure('missing')).toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
     expect(repaired).toEqual(['original']);
   } finally { await f.close(); }
 });

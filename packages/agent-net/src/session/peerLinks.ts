@@ -32,6 +32,7 @@ export type PeerLinks = Pick<DeviceLinkClient,
   hasActiveOutboundLink?(dst: string): boolean;
   canCancelInvokeBeforeWrite?(dst: string): boolean;
   getInboundSessionToken?(dst: string): symbol | undefined;
+  hasDetachedInboundSession?(dst: string, token: symbol): boolean;
   connectionFor(peer: string): PeerLinks;
   crossAccountConnection(): PeerLinks;
   getPeerLinkCounters?(peer: string): {

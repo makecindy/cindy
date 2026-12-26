@@ -336,12 +336,10 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
       'sec-websocket-extensions: permessage-deflate',
     );
     expect(response.head.toLowerCase()).toContain('x-upstream: accepted');
-    expect(response.rest.toString('utf8')).toContain('SERVER_HEAD');
+    await expect(waitForSocketText(response.socket, response.rest, 'SERVER_HEAD')).resolves.toBe('SERVER_HEAD');
 
     response.socket.write('PING');
-    const clientBytes = await waitForSocketText(response.socket, response.rest, 'PONG');
-    expect(clientBytes).toContain('SERVER_HEAD');
-    expect(clientBytes).toContain('PONG');
+    await expect(waitForSocketText(response.socket, Buffer.alloc(0), 'PONG')).resolves.toBe('PONG');
 
     expect(upstream.requests).toHaveLength(1);
     expect(upstream.requests[0].url).toBe('/backend-api/codex/responses?feature=websocket');

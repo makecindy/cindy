@@ -319,7 +319,7 @@ async function importOne(
     });
 
     let materialized: NativeMaterialization | null = null;
-    if (adapter.native && adapter.materialize) {
+    if (adapter.native && adapter.materialize && !source.conversationOnly) {
       item.step = 'copy';
       emit(job);
       materialized = await adapter.materialize(source, {
@@ -698,12 +698,11 @@ export async function relocateImportedSession(sessionId: string, workingDir: str
         throw Object.assign(new Error('original Pi session is no longer available'), { code: 'NOT_FOUND' });
       }
       request.preSend();
-      sdkPatch = {
-        sdkSessionId: (await adapter.materialize({ ...source, cwd: dir }, {
-          cindySessionId: sessionId,
-          ownerId: request.ownerId, assertCurrent: request.preSend, pathFor: importExecution.getStore()?.pathFor,
-        })).sdkSessionId,
-      };
+      const copy = await adapter.materialize({ ...source, cwd: dir }, {
+        cindySessionId: sessionId,
+        ownerId: request.ownerId, assertCurrent: request.preSend, pathFor: importExecution.getStore()?.pathFor,
+      });
+      if (copy) sdkPatch = { sdkSessionId: copy.sdkSessionId };
     }
     await runImportTx({
       action: 'commit',

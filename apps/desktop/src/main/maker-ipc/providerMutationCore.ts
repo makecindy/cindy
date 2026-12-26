@@ -1,3 +1,5 @@
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { clearModelGroupCustomProviderDeletion, recordModelGroupCustomProviderDeletion } from '../model-groups/sourceStatus.js';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -237,12 +239,21 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   } = env;
 
   const modelSourceConfigGenerations = new Map<string, symbol>();
-  const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined }>();
+  const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined;
+    owner: ReturnType<typeof captureProviderOwnerSession> }>();
+  const listingReceiptIssuer = randomUUID();
   const issueListingReceipt = (providerId: string, agent: AgentKind, revision: number, configGeneration: symbol | undefined) => {
-    const receipt = randomUUID();
-    listingReceipts.set(receipt, { providerId, agent, revision, configGeneration });
+    const owner = captureProviderOwnerSession();
+    const receipt = [listingReceiptIssuer, owner?.generation ?? '', randomUUID()].join('.');
+    listingReceipts.set(receipt, { providerId, agent, revision, configGeneration, owner });
     while (listingReceipts.size > 64) listingReceipts.delete(listingReceipts.keys().next().value!);
     return receipt;
+  };
+  const assertListingReceiptOwner = (receipt: string): void => {
+    const [issuer, generation] = receipt.split('.');
+    const current = captureProviderOwnerSession();
+    assertProviderMutationOwner(listingReceipts.get(receipt)?.owner
+      ?? (current && issuer === listingReceiptIssuer ? { ...current, generation: Number(generation) } : undefined));
   };
   const consumeListingReceipt = (receipt: string, providerId: string, agent: AgentKind): boolean => {
     const entry = listingReceipts.get(receipt);
@@ -256,6 +267,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     keys: Record<string, string>, headers: CustomProviderHeaderSecrets,
     credentialAgents: ReadonlySet<string> = new Set(),
     markerAgents: ReadonlySet<string> | 'all' = new Set(),
+    freshSourceModels?: Map<AgentKind, Set<string>>,
   ): CustomProviderConfig => ({ ...config, runtimes: Object.fromEntries(
     Object.entries(config.runtimes).map(([agent, runtime]) => {
       if (!runtime) return [agent, runtime];
@@ -286,8 +298,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           }
         } catch { }
       }
+      const freshIds = new Set<string>();
+      freshSourceModels?.set(agent as AgentKind, freshIds);
       return [agent, { ...runtime, models: runtime.models.map(model => {
-        const old = sameContext ? prior?.models.find(m => m.id === model.id)?.discoveredSource : undefined;
+        const previousModel = prior?.models.find(m => m.id === model.id);
+        const priorModel = sameContext ? previousModel : undefined;
+        const old = priorModel?.discoveredSource;
         const source = model.discoveredSource;
         const accepted = signatures.length > 0
           ? signatures.some(signature => acceptsModelSourceSnapshot(
@@ -295,7 +311,13 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           : acceptsModelSourceSnapshot(
             model.id, source, config.id, agent as AgentKind, undefined, model.discoverySnapshotId ?? source?.snapshotId);
         const { discoveredSource: _source, listedUpstream: submittedListed, missingUpstream: submittedMissing, ...rest } = model;
-        const priorModel = sameContext ? prior?.models.find(m => m.id === model.id) : undefined;
+        if (accepted && signatures.length && source?.snapshotId &&
+          source.snapshotId !== previousModel?.discoveredSource?.snapshotId &&
+          (model.route?.baseUrl ?? runtime.baseUrl).trim().replace(/\/+$/, '') === runtime.baseUrl.trim().replace(/\/+$/, '') &&
+          (model.route?.wireProtocol ?? runtime.wireProtocol) === runtime.wireProtocol &&
+          (model.route?.requestPath ?? runtime.requestPath ?? '') === (runtime.requestPath ?? '')) {
+          freshIds.add(model.id);
+        }
         const proven = markerAgents === 'all' || markerAgents.has(agent);
         const listedUpstream = sameContext && ((proven && submittedListed === true) || (priorModel?.listedUpstream === true
           && JSON.stringify(priorModel.route ?? null) === JSON.stringify(model.route ?? null)));
@@ -868,6 +890,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           throw error;
         }
         assertProviderMutationOwner(ownerAtIngress);
+        clearModelGroupCustomProviderDeletion(activeOwnerScopeKey(), runtimeCustomProviderId(config.id));
         await afterChange(codexHostPrepared, commitRouteMutation);
         assertProviderMutationOwner(ownerAtIngress);
         return { ok: true };
@@ -895,6 +918,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       );
     }
     let separated = splitCustomProviderHeaders(config);
+    for (const receipt of Object.values(options.listingReceipts ?? {})) assertListingReceiptOwner(receipt);
     const ownerAtIngress = captureProviderOwnerSession();
     return withProviderConfigMutation(config.id, async (commitRouteMutation) => {
       let generation: symbol | null = null;
@@ -975,8 +999,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         const markerAgents = options.removeWithdrawnModels ? 'all' as const : new Set(
           Object.entries(options.listingReceipts ?? {}).flatMap(([agent, receipt]) =>
             receipt && consumeListingReceipt(receipt, config.id, agent as AgentKind) ? [agent] : []));
+        const freshSourceModels = new Map<AgentKind, Set<string>>();
         separated.config = sanitizeModelSources(separated.config, previous, keys, separated.headers,
-          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), markerAgents);
+          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), markerAgents, freshSourceModels);
         const codexCredentialGenerationChanged =
           keyMutations.some((mutation) => mutation.agent === 'codex') ||
           headerMutations.some((mutation) => mutation.agent === 'codex') ||
@@ -1030,7 +1055,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
               throwIpcError('INTERNAL', 'failed to remove existing OAuth credentials');
             }
           }
-          updated = await store.updateCustomProvider(config.id, separated.config);
+          updated = await store.updateCustomProvider(config.id, separated.config, undefined, { freshSourceModels });
           assertProviderMutationOwner(ownerAtIngress);
         } catch (err) {
           assertProviderMutationOwner(ownerAtIngress);
@@ -1211,6 +1236,10 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
             const credentialSnapshots = env.withDeletionPrecondition
               ? await env.withDeletionPrecondition(providerId, commitDeletion)
               : await commitDeletion();
+            assertProviderMutationOwner(ownerAtIngress);
+            if (previous) {
+              recordModelGroupCustomProviderDeletion(activeOwnerScopeKey(), runtimeProviderId, previous.name, Object.keys(previous.runtimes));
+            }
             let stopped = false;
             const stoppedBy = (error: unknown): boolean => (stopped ||= env.holdStopsWrites?.refusedAfterWrite(error) === true);
             assertProviderMutationOwner(ownerAtIngress);

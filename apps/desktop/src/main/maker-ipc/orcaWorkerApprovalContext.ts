@@ -13,7 +13,12 @@ type IsCurrent = () => boolean;
 const AGENTS: readonly AgentKind[] = ['codex', 'claude-code', 'pi'];
 const MAX_CATALOGS_PER_INPUT = 32;
 const MAX_ROUTES_PER_CATALOG = 512;
-const CREATE_WORKER_ACTION_PREFIX = '{"toolName":"mcp__cindy_orca__create_worker",';
+const CREATE_WORKER_ACTION_PREFIXES = [
+  '{"toolName":"mcp__cindy_orca__create_worker",',
+  '{"toolName":"mcp__cindy_orca__call_tool",',
+  '{"toolName":"mcp:cindy_orca:call_tool",',
+  '{"toolName":"mcp:cindy_orca",',
+] as const;
 
 export interface OrcaWorkerApprovalInput {
   owner: object;
@@ -83,17 +88,45 @@ function modelEntries(result: ModelCatalog, agent: AgentKind): Set<string> {
   return entries;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function unwrapCreateWorkerCallToolArgs(envelope: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(envelope)) return null;
+  if (!Object.keys(envelope).every((key) => key === 'name' || key === 'args')) return null;
+  if (envelope.name !== 'create_worker') return null;
+  return isPlainObject(envelope.args) ? envelope.args : null;
+}
+
+function extractCreateWorkerArgs(toolName: unknown, input: unknown): Record<string, unknown> | null {
+  if (toolName === 'mcp__cindy_orca__create_worker') {
+    return isPlainObject(input) ? input : null;
+  }
+  if (toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool') {
+    return unwrapCreateWorkerCallToolArgs(input);
+  }
+  if (toolName === 'mcp:cindy_orca') {
+    if (!isPlainObject(input)) return null;
+    if ('serverName' in input && input.serverName !== 'cindy_orca') return null;
+    if (input.toolName !== undefined && input.toolName !== 'call_tool') return null;
+    return unwrapCreateWorkerCallToolArgs(input.toolParams);
+  }
+  return null;
+}
+
 function readCreateWorkerRoute(action: AutoReviewRequest['action']) {
   if (action.kind !== 'other' || typeof action.description !== 'string' ||
       action.description.length > MAX_AUTO_REVIEW_ACTION_TEXT_CHARS ||
-      !action.description.startsWith(CREATE_WORKER_ACTION_PREFIX)) return null;
+      !CREATE_WORKER_ACTION_PREFIXES.some((prefix) => action.description!.startsWith(prefix))) return null;
   let value: unknown;
   try { value = JSON.parse(action.description); } catch { return null; }
-  if (!value || typeof value !== 'object' || !('toolName' in value) ||
-      value.toolName !== 'mcp__cindy_orca__create_worker' || !('input' in value)) return null;
-  const args = value.input;
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
-  const { execution_device_id: target, agent_device_id: source, agent, model, provider_id: provider } = args as Record<string, unknown>;
+  if (!value || typeof value !== 'object' || !('toolName' in value) || !('input' in value)) return null;
+  const args = extractCreateWorkerArgs(value.toolName, value.input);
+  if (!args) return null;
+  const { execution_device_id: target, agent_device_id: source, agent, model, provider_id: provider } = args;
   if (!remoteDeviceId(target) || (source !== 'local' && source !== target) ||
       !AGENTS.some(kind => kind === agent) || typeof model !== 'string' || !model ||
       typeof provider !== 'string' || !provider) return null;

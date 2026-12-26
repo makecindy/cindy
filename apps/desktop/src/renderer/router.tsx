@@ -172,6 +172,14 @@ export const router = createHashRouter([
                     ],
                   },
                   {
+                    path: 'messages',
+                    lazy: () =>
+                      import('@/features/peer-inbox/PeerInboxFeatureLayout').then(({ PeerInboxFeatureLayout }) => ({
+                        Component: PeerInboxFeatureLayout,
+                      })),
+                    HydrateFallback: EmptyRouteFallback,
+                  },
+                  {
                     path: 'issues',
                     lazy: () =>
                       import('@/features/issue-tracker/IssueTrackerFeatureLayout').then(({ IssueTrackerFeatureLayout }) => ({

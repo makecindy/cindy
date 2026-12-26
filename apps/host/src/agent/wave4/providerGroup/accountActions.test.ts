@@ -355,3 +355,67 @@ test('account switch, DB swap/reinstall, lease loss, document retirement, close,
   fLeg.state.afterPref = () => fLeg.hold();
   await assert.rejects(wLeg.invoke({ action: 'rebalance-preference', sessionId: 's9', enabled: false }), { status: 409 });
 });
+
+function linkedPeer(f: Awaited<ReturnType<typeof fixture>>, options: { owner?: ReturnType<typeof getActiveDataOwnerPushStamp> } = {}) {
+  const ctx = { controllerDeviceId: 'peer-1', channel: 'maker:provider-group:remote' };
+  const life = new AbortController(), state = { alive: true, writable: true };
+  const source = {
+    owner: options.owner ?? getActiveDataOwnerPushStamp(), signal: life.signal,
+    assertCurrent() { if (!state.alive) throwIpcError('PRECONDITION_FAILED', 'Peer disconnected'); },
+    assertBeforeCommit() { if (!state.alive || !state.writable) throwIpcError('PRECONDITION_FAILED', 'Write permission lost'); },
+  };
+  return {
+    state, abort: () => life.abort(),
+    run: async (command: object) => runDeviceLinkInvokeContext(ctx, () => f.actions().executeLinked(source, command)),
+    outside: async (command: object) => f.actions().executeLinked(source, command),
+  };
+}
+
+test('linked computer records rebalance choices through the same session prefs writer', async t => {
+  const f = await fixture(t), peer = linkedPeer(f);
+  assert.deepEqual(await peer.run({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), { ok: true });
+  assert.equal(readProviderGroupRebalanceDisabled('s1'), true);
+  assert.deepEqual(await peer.run({ action: 'rebalance-preference', sessionId: 's1', enabled: true }), { ok: true });
+  assert.equal(readProviderGroupRebalanceDisabled('s1'), false);
+  assert.deepEqual(await peer.run({ action: 'rebalance-decision', sessionId: 's2', memberKey: 'local', remember: true, clientId: 'c1' }), { ok: true });
+  assert.equal(readProviderGroupAutoRebalance('s2'), true);
+  assert.deepEqual(await peer.run({ action: 'rebalance-decision', sessionId: 's3', memberKey: 'local', remember: false }), { ok: true });
+  assert.equal(readProviderGroupAutoRebalance('s3'), false);
+});
+
+test('linked computer is refused for account actions, outside Device Link context and for another owner generation', async t => {
+  const f = await fixture(t), peer = linkedPeer(f), initial = f.files();
+  for (const command of [
+    { action: 'account-test', providerId: 'work-key', accountId: 'work-key' },
+    { action: 'account-quota', providerId: 'openai', accountId: 'default' },
+    { action: 'account-merge', providerId: 'work-key', targetProviderId: 'openai' },
+  ]) await assert.rejects(peer.run(command), { code: 'UNSUPPORTED_CAPABILITY' });
+  await assert.rejects(peer.outside({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), { code: 'PRECONDITION_FAILED' });
+  const stale = linkedPeer(f, { owner: { ...getActiveDataOwnerPushStamp(), ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration + 1 } });
+  await assert.rejects(stale.run({ action: 'rebalance-preference', sessionId: 's1', enabled: false }), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.state.probeCalls.length, 0); assert.equal(f.state.quotaCalls, 0);
+  assert.deepEqual(f.files(), initial);
+});
+
+test('linked rebalance writes zero bytes after hold, lost peer, lost permission, retired signal and account bump', async t => {
+  const f = await fixture(t), initial = f.files();
+  const pref = { action: 'rebalance-preference', sessionId: 's1', enabled: false };
+  f.hold();
+  await assert.rejects(linkedPeer(f).run(pref), { code: 'PRECONDITION_FAILED' });
+  f.unhold();
+  const gone = linkedPeer(f); gone.state.alive = false;
+  await assert.rejects(gone.run(pref), { code: 'PRECONDITION_FAILED' });
+  const readOnly = linkedPeer(f); readOnly.state.writable = false;
+  await assert.rejects(readOnly.run(pref), { code: 'PRECONDITION_FAILED' });
+  const aborted = linkedPeer(f); aborted.abort();
+  await assert.rejects(aborted.run(pref), { code: 'PRECONDITION_FAILED' });
+  const dropping = linkedPeer(f);
+  f.state.beforePref = () => { dropping.state.alive = false; };
+  await assert.rejects(dropping.run(pref), { code: 'PRECONDITION_FAILED' });
+  f.state.beforePref = undefined;
+  const bumped = linkedPeer(f);
+  f.bumpOwner();
+  await assert.rejects(bumped.run(pref), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(f.files(), initial);
+  assert.equal(readProviderGroupRebalanceDisabled('s1'), false);
+});

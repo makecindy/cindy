@@ -23,6 +23,7 @@ export interface BlankDocSelectionView {
 
 export function collapseBlankDocDomSelection(view: BlankDocSelectionView): boolean {
   if (view.composing) return false;
+  if (view.dom.isConnected === false) return false;
   if (!isBlankParagraphDoc(view.state.doc)) return false;
   const selection = view.dom.ownerDocument?.getSelection?.() ?? null;
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
@@ -44,9 +45,10 @@ export function collapseBlankDocDomSelection(view: BlankDocSelectionView): boole
 export function createEmptyDocSelectionGuardPlugin(): Plugin {
   return new Plugin({
     appendTransaction: (_transactions, _oldState, newState) => normalizeBlankDocSelection(newState),
-    view: (view) => ({
-      update: () => {
-        collapseBlankDocDomSelection(view);
+    view: () => ({
+      update: (nextView, prevState) => {
+        if (prevState === nextView.state) return;
+        collapseBlankDocDomSelection(nextView);
       },
     }),
   });

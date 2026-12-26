@@ -1,4 +1,4 @@
-import { useInRouterContext, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useInRouterContext, useNavigate } from 'react-router-dom';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft, type ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { buildSessionDeepLink } from '@/lib/deepLink';
@@ -99,9 +99,12 @@ export function SubagentsBody(props: SubagentsBodyProps) {
     props.ctx.remoteHostId,
   );
   const canNavigate = useInRouterContext();
-  return canNavigate
-    ? <NavigableSubagentsBody key={scopeKey} {...props} />
-    : <ScopedSubagentsBody key={scopeKey} {...props} />;
+  if (canNavigate) return <NavigableSubagentsBody key={scopeKey} {...props} />;
+  return (
+    <MemoryRouter key={scopeKey}>
+      <ScopedSubagentsBody {...props} />
+    </MemoryRouter>
+  );
 }
 
 function NavigableSubagentsBody(props: SubagentsBodyProps) {

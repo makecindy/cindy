@@ -1,3 +1,4 @@
+import { releaseOrcaWorkerRuntime } from '../../../desktop/src/main/maker-ipc/orcaMcpHydrationCache.js';
 import { eq } from 'drizzle-orm';
 
 import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -12,7 +13,7 @@ import {
 import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/handoffWorkingDir.js';
 import { admitDispatchedPluginEngineTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
-import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
@@ -30,6 +31,7 @@ export interface HostRemoteWorkerRequest {
 }
 
 interface HostRemoteWorkerPorts {
+  maker?: Parameters<typeof releaseOrcaWorkerRuntime>[0];
   input: ReturnType<typeof createInputQueue>;
   modelGroups: ReturnType<typeof createHostModelGroups>['sessionStart'];
   admitLocalRoute: ReturnType<typeof createHostRuntimeSelection>['admitLocalRoute'];
@@ -93,7 +95,9 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Choose this computer for the Worker Agent');
       try {
         if (selection.fastMode) throw new Error('Plugin engines do not support Fast');
-        const admitted = admitDispatchedPluginEngineTarget(selection, listPluginEngineViews(), readModelDisableOverrides());
+        const engines = await listPluginEngineViewsForAdmission(selection.providerId);
+        assertWrite();
+        const admitted = admitDispatchedPluginEngineTarget(selection, engines, readModelDisableOverrides());
         if (admitted.permissionMode !== selection.permissionMode)
           throw new Error('The selected plugin engine does not support the Worker permission mode');
         return { ...selection, model: admitted.model, effort: admitted.effort, fastMode: false };
@@ -147,6 +151,7 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       assertWrite();
       await ports.input.archiveWorkerRuntime(id, origin, assertWrite);
     },
+    releaseLiveWorker: sessionId => releaseOrcaWorkerRuntime(ports.maker, sessionId, assertWrite),
     async writeRemoteLead(sessionId, lead) {
       assertWrite();
       await owner!.client.drizzle.update(sessions).set({ orcaRemoteLead: serializeOrcaRemoteLead(lead) })

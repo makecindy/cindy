@@ -25,6 +25,7 @@ export interface HostRemoteModelAccess {
     models: readonly string[] | null;
     providerModels: readonly string[] | null;
     memberBudget?: { enabled: boolean; rules: readonly unknown[] } | null;
+    memberTokenLimit?: { enabled: boolean } | null;
   };
 }
 
@@ -117,7 +118,8 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
           const rule = ports.modelAccess()?.read(providerId);
           if (!rule) return true;
           return rule.models !== null || rule.providerModels !== null
-            || !!(rule.memberBudget?.enabled && rule.memberBudget.rules.length);
+            || !!(rule.memberBudget?.enabled && rule.memberBudget.rules.length)
+            || !!rule.memberTokenLimit?.enabled;
         } catch { return true; }
       },
       async resolve(kind, model, providerId, controller, _sessionId, context) {

@@ -10,11 +10,11 @@ function makeDeps(overrides: Partial<MessageDeleteHandlerDeps> = {}): MessageDel
       role: 'user' as const,
       deletedClientIds: ['target'],
     })),
-    listMessagesForContext: vi.fn(async () => [
+    listMessagesForContext: vi.fn(async () => ({ complete: true, messages: [
       { clientId: 'before', role: 'user', content: 'keep before', createdAt: 100 },
       { clientId: 'target', role: 'user', content: 'delete me', createdAt: 200 },
       { clientId: 'after', role: 'assistant', content: 'keep after', createdAt: 300 },
-    ]),
+    ] })),
     getLiveSession: vi.fn(() => ({ isTurnRunning: () => false })),
     hasBackgroundActivity: vi.fn(() => false),
     closeSession: vi.fn(async () => undefined),
@@ -112,7 +112,7 @@ describe('performMessageDeletion', () => {
       }),
       listMessagesForContext: vi.fn(async () => {
         expect(drained).toBe(true);
-        return [
+        return { complete: true, messages: [
           { clientId: 'user', role: 'user', content: 'diagnose it', createdAt: 100 },
           { clientId: 'progress', role: 'assistant', content: 'checking', createdAt: 200 },
           {
@@ -123,7 +123,7 @@ describe('performMessageDeletion', () => {
           },
           { clientId: 'final', role: 'assistant', content: 'fixed', createdAt: 600 },
           { clientId: 'next-user', role: 'user', content: 'thanks', createdAt: 700 },
-        ];
+        ] };
       }),
     });
 
@@ -157,7 +157,7 @@ describe('performMessageDeletion', () => {
           startedAtExclusive: 700,
         },
       })),
-      listMessagesForContext: vi.fn(async () => [
+      listMessagesForContext: vi.fn(async () => ({ complete: true, messages: [
         { clientId: 'user', role: 'user', content: 'diagnose it', createdAt: 100 },
         { clientId: 'progress', role: 'assistant', content: 'checking', createdAt: 200 },
         { clientId: 'thinking', role: 'thinking', content: 'analysis', createdAt: 300 },
@@ -165,7 +165,7 @@ describe('performMessageDeletion', () => {
         { clientId: 'tool', role: 'tool_result', content: 'result', createdAt: 500 },
         { clientId: 'final', role: 'assistant', content: 'fixed', createdAt: 600 },
         { clientId: 'next-user', role: 'user', content: 'thanks', createdAt: 700 },
-      ]),
+      ] })),
     });
 
     await expect(
@@ -265,9 +265,9 @@ describe('performMessageDeletion', () => {
 
   it('can delete an older visible message outside the bounded handoff window', async () => {
     const deps = makeDeps({
-      listMessagesForContext: vi.fn(async () => [
+      listMessagesForContext: vi.fn(async () => ({ complete: true, messages: [
         { clientId: 'after', role: 'assistant', content: 'visible', createdAt: 300 },
-      ]),
+      ] })),
     });
 
     await expect(

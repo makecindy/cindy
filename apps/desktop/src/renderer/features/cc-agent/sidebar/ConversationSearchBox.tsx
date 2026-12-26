@@ -1,3 +1,4 @@
+import { isSearchableSession, isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
@@ -677,6 +678,7 @@ export function useConversationSearch({
     matchAll,
     setMatchAll,
     trimmed,
+    requestQuery,
     sortBy,
     setSortBy,
     statusFilter,
@@ -706,6 +708,7 @@ export type { SearchResultTaskMenuActions };
 
 export function SearchResultsBody({
   trimmed,
+  highlightQuery,
   status,
   results,
   onSelect,
@@ -720,6 +723,7 @@ export function SearchResultsBody({
 }: {
   poolCapped?: boolean;
   trimmed: string;
+  highlightQuery?: string;
   status: 'idle' | 'searching' | 'done' | 'error';
   results: ConversationSearchResultItem[];
   onSelect: (
@@ -858,7 +862,11 @@ export function SearchResultsBody({
       const patch = isRemote
         ? activeRemotePatches?.get(`${item.session.deviceLinkDeviceId}:${item.session.id}`)
         : activeLocalPatches?.get(item.session.id);
-      const effectiveStatus = live?.status ?? patch?.status ?? item.session.status;
+      const identity = { ...(live ?? item.session), ...patch };
+      const effectiveStatus = isRemote && !isTaskListSession(identity)
+        ? patch?.status ?? item.session.status
+        : live?.status ?? patch?.status ?? item.session.status;
+      if (!isSearchableSession({ ...identity, status: effectiveStatus }, statusFilter)) return false;
       if (effectiveStatus === 'deleted') return false;
       if (statusFilter !== 'all' && effectiveStatus !== statusFilter) return false;
       return true;
@@ -890,7 +898,7 @@ export function SearchResultsBody({
             <SearchResultRow
               key={conversationSearchResultKey(item)}
               item={item}
-              query={trimmed}
+              query={highlightQuery ?? trimmed}
               onSelect={onSelect}
               taskMenu={taskMenu}
               sessionPatch={patchForItem(item)}
@@ -936,7 +944,7 @@ export function SearchResultsBody({
         <SearchResultRow
           key={conversationSearchResultKey(item)}
           item={item}
-          query={trimmed}
+          query={highlightQuery ?? trimmed}
           onSelect={onSelect}
           taskMenu={taskMenu}
           sessionPatch={patchForItem(item)}
@@ -1238,6 +1246,7 @@ export function ConversationSearchBox({
         <SearchResultsBody
           poolCapped={search.poolCapped}
           trimmed={search.trimmed}
+          highlightQuery={search.requestQuery}
           status={search.status}
           results={search.results}
           onSelect={search.handleSelect}
@@ -1649,7 +1658,6 @@ function SearchResultRow({
     [],
   );
 
-  const canOpenMenu = Boolean(taskMenu) && canOpenSearchResultTaskMenu(item.session);
   const liveSession = taskMenu?.resolveSession(item.session) ?? null;
   const remoteConnectionStatus =
     item.session.deviceLinkDeviceId && liveSession === null
@@ -1668,9 +1676,11 @@ function SearchResultRow({
     remoteConnectionStatus,
   });
 
+  const canOpenMenu = Boolean(taskMenu) && canOpenSearchResultTaskMenu(item.session, resolvedSession);
   const isSharedGuest = isSharedTaskPeer(resolvedSession.deviceLinkDeviceId ?? '');
   const remoteDisconnected = isRemoteSessionWriteBlocked(resolvedSession);
   const splitDragEnabled =
+    isTaskListSession(resolvedSession) &&
     !isSharedGuest &&
     menuPos === null &&
     isSplitGroupDragSource({

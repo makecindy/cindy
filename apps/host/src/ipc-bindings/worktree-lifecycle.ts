@@ -12,6 +12,7 @@ import type { CreateWorktreeReq, CreateWorktreeResp, WorktreeError, WorktreeMeta
 import { isValidWorktreeSparseProfileId } from '../../../desktop/src/shared/worktreeSparseProfile.js';
 import type { WorktreeProvisioningProgress } from '../../../desktop/src/shared/worktreeProvisioning.js';
 import { captureHostWorktreeWrite, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import type { HostCreatedWorktreeMeta } from '../agent/worktree-read-scope.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 
@@ -29,10 +30,10 @@ const worktreeMetaFields = {
   sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
   quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional',
   multiboxEnv: 'optional', multiboxWarnings: 'optional', pendingSessionTransfer: 'optional', ownerStamp: 'optional',
-} as const satisfies ResultFields<Omit<WorktreeMeta, 'activatingBranch'>>;
+} as const satisfies ResultFields<HostCreatedWorktreeMeta>;
 
-function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): Omit<WorktreeMeta, 'activatingBranch'> {
-  const { activatingBranch: _activatingBranch, ...wire } = meta;
+function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): HostCreatedWorktreeMeta {
+  const { activatingBranch: _activatingBranch, longPathRecovery: _longPathRecovery, ...wire } = meta;
   return wire;
 }
 const pendingSessionTransferFields = { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' } as const;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
 import {
@@ -14,6 +14,7 @@ import {
   CircleAlert,
   CircleCheck,
   Cloud,
+  Download,
   Info,
   Link2,
   Monitor,
@@ -325,7 +326,7 @@ function HostForm({
   );
 }
 
-function PendingRequests({ state, bare = false }: { state: SelfHostedRelayState; bare?: boolean }) {
+export function PendingRequests({ state, bare = false }: { state: SelfHostedRelayState; bare?: boolean }) {
   const { t } = useTranslation();
   const k = 'settings.remoteControl.relay.requests';
   if (state.pendingRequests.length === 0) return null;
@@ -782,13 +783,19 @@ function RouteSide({ switchAction, actions = [] }: { switchAction?: React.ReactN
   );
 }
 
+export const RelayUnreachable = createContext(false);
+
 function InUse() {
   const { t } = useTranslation();
-  const label = t(`${SERVER}.inUse`);
+  const unreachable = useContext(RelayUnreachable);
+  const label = t(unreachable ? 'statusDevices.network.row.down' : `${SERVER}.inUse`);
   return (
     <Tip text={label}>
       <span role="img" aria-label={label} className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
-        <span aria-hidden className="h-2 w-2 rounded-full bg-[var(--status-success)]" />
+        <span
+          aria-hidden
+          className={cn('h-2 w-2 rounded-full', unreachable ? 'bg-[var(--error-fg)]' : 'bg-[var(--status-success)]')}
+        />
       </span>
     </Tip>
   );
@@ -1751,6 +1758,12 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
         switchAction={deployment.active ? null : switchAction(deployment.name, () => void switchToDeployment(deployment))}
         actions={[
           inUse && complete ? shareAction : null,
+          complete ? (
+            <IconAction key="export" label={t(`${MANAGE}.exportBootstrap`)} disabled={busy}
+              onClick={() => void controller.run({ type: 'export-agent-net-bootstrap', relayId: deployment.relayId })}>
+              <Download aria-hidden size={14} />
+            </IconAction>
+          ) : null,
           <IconAction key="rename" label={t(`${ROUTE}.rename`)} disabled={busy} onClick={() => openRename(deployment)}>
             <Pencil aria-hidden size={14} />
           </IconAction>,

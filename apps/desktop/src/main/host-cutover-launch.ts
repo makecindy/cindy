@@ -1,3 +1,4 @@
+import { desktopTaskWriter, pluginTaskRetirementSql } from './maker-ipc/pluginTaskWriterCore.js';
 import { resolveVerifiedWindowsPhysicalPath } from './windowsPhysicalPathCore.js';
 import {
   cutoverProofV2,
@@ -246,6 +247,11 @@ const insertClose = 'INSERT INTO transport_close VALUES(?,?,?,?,?,?)';
 
 export function publishWindowsTransportClose(rawProfile: string, boot: string, owner: string, generation: number,
   assertCurrent: () => void) {
+  return publishWindowsReceipt(rawProfile, boot, owner, generation, assertCurrent);
+}
+
+function publishWindowsReceipt(rawProfile: string, boot: string, owner: string, generation: number,
+  assertCurrent: () => void, retiringPluginWriter = false) {
   assertCurrent();
   if (!/^win32:(?!00000000-0000-0000-0000-000000000000$)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot) ||
       !owner.trim() || !Number.isSafeInteger(generation) || generation < 0)
@@ -269,11 +275,16 @@ export function publishWindowsTransportClose(rawProfile: string, boot: string, o
       assertCurrent();
       checkRoot();
       db.exec('COMMIT');
+      if (retiringPluginWriter) {
+        assertCurrent();
+        db.exec(pluginTaskRetirementSql());
+      }
     } finally { db.close(); }
     assertCurrent();
     checkRoot();
     if (identity !== retirementFileIdentity(stage, 1n, true))
       throw recoveryFailure('DIRECTORY');
+    if (retiringPluginWriter) assertCurrent();
     if (process.platform === 'win32') {
       execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
         ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; [IO.File]::Move($env:CINDY_STAGE,$env:CINDY_RECEIPT)"],
@@ -300,7 +311,7 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
   let proof: void | Surrender;
   let expired!: () => void;
   try {
-    proof = await Promise.race([closeTransports(), new Promise<never>((_, reject) => {
+    proof = await Promise.race([Promise.all([desktopTaskWriter.retire(), closeTransports()]).then(([, result]) => result), new Promise<never>((_, reject) => {
       expired = () => reject(new AdmissionError('HANDOVER_UNVERIFIED'));
       deadline.addEventListener('abort', expired, { once: true });
     })]);
@@ -309,16 +320,18 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
   const after = owner();
   if (!holdsSingleton() || scope !== cutoverScope(profile) || before.dataOwnerId !== after.dataOwnerId ||
       before.generation !== after.generation) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const verifyRetirement = () => {
+    desktopTaskWriter.assertRetired();
+    const now = owner();
+    if (!holdsSingleton() || before.dataOwnerId !== now.dataOwnerId || before.generation !== now.generation ||
+        scope !== cutoverScope(profile)) throw recoveryFailure('VERIFY');
+  };
   if (managedWindows && process.platform === 'win32') {
     if (proof !== undefined) throw new AdmissionError('HANDOVER_UNVERIFIED');
-    return publishWindowsTransportClose(profile, boot, before.dataOwnerId, before.generation, () => {
-      const now = owner();
-      if (!holdsSingleton() || before.dataOwnerId !== now.dataOwnerId || before.generation !== now.generation ||
-          scope !== cutoverScope(profile)) throw recoveryFailure('VERIFY');
-    });
+    return publishWindowsReceipt(profile, boot, before.dataOwnerId, before.generation, verifyRetirement, true);
   }
   if (linux && process.platform === 'linux')
-    return publishLinuxRetirement(linux, profile, boot, before.dataOwnerId, before.generation, proof);
+    return publishLinuxRetirement(linux, profile, boot, before.dataOwnerId, before.generation, proof, verifyRetirement);
   const { id, shared } = withSharedRetirement(profile, profile, { id: randomBytes(24).toString('hex'), boot,
     owner: before.dataOwnerId, generation: before.generation }, proof);
   const file = join(profile, '.handover-' + id);
@@ -330,7 +343,7 @@ export async function retireDesktopTransports(profile: string, owner: () => { da
       timeout: 3000, maxBuffer: 4096, env: { LC_ALL: 'C' },
     });
     write.child.stdin?.on('error', () => {});
-    write.child.stdin?.end(transportCloseSql([id, boot, scope, identity, before.dataOwnerId], before.generation, shared));
+    write.child.stdin?.end(transportCloseSql([id, boot, scope, identity, before.dataOwnerId], before.generation, shared) + pluginTaskRetirementSql());
     await write;
     const current = owner();
     if (!holdsSingleton() || current.generation !== before.generation || current.dataOwnerId !== before.dataOwnerId)

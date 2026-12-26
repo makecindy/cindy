@@ -1,3 +1,5 @@
+import { isFeishuAppId } from '../../shared/feishuAppId.js';
+import { DEFAULT_FEISHU_GROUP_SETTINGS, feishuGroupListKey, parseFeishuGroupSettings, type FeishuMentionedGroup } from '../../shared/feishuGroupSettings.js';
 import type { NeutralHookProvider, SlackHookView } from '../../shared/hookControlIpc.js';
 import { requireNullableString, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import type { HookControlManager } from './manager.js';
@@ -20,10 +22,10 @@ export type OfficialSettingsManager = Pick<
   | 'revokeTeam'
   | 'refreshHello'
   | 'sync'
->;
+> & Partial<Pick<HookControlManager, 'syncFeishuGroupSettings' | 'validateFeishuGroups'>>;
 export type OfficialSettingsStore = Pick<
   SlackHookStore,
-  'get' | 'setProviderDefaultWorkspace' | 'setCompanionBotId' | 'setXCompanionBotId'
+  'get' | 'setProviderDefaultWorkspace' | 'setCompanionBotId' | 'setXCompanionBotId' | 'setFeishuGroupSettings' | 'removeFeishuMentionedGroups'
 >;
 
 const NEUTRAL_PROVIDER_DISPLAY_NAMES: Record<NeutralHookProvider, string> = {
@@ -32,6 +34,7 @@ const NEUTRAL_PROVIDER_DISPLAY_NAMES: Record<NeutralHookProvider, string> = {
   feishu: 'Feishu',
   discord: 'Discord',
   wecom: 'WeCom',
+  dingtalk: 'DingTalk',
 };
 
 export function requireNeutralProvider(payload: unknown): NeutralHookProvider {
@@ -40,7 +43,7 @@ export function requireNeutralProvider(payload: unknown): NeutralHookProvider {
     typeof p.provider !== 'string' ||
     !Object.prototype.hasOwnProperty.call(NEUTRAL_PROVIDER_DISPLAY_NAMES, p.provider)
   ) {
-    throwIpcError('INVALID_PARAMS', 'provider must be telegram, x, feishu, discord or wecom');
+    throwIpcError('INVALID_PARAMS', 'provider must be telegram, x, feishu, discord, wecom or dingtalk');
   }
   return p.provider as NeutralHookProvider;
 }
@@ -199,4 +202,144 @@ export async function changeCompanionBinding(
   const hook = m.snapshot();
   deps.broadcast(hook);
   return hook;
+}
+
+function requireFeishuGroupApp(manager: OfficialSettingsManager, payload: unknown): string {
+  const appId = requireObject(payload).appId;
+  const view = manager.snapshot().feishu;
+  if (!isFeishuAppId(appId)) return throwIpcError('INVALID_PARAMS', 'Invalid Feishu app ID');
+  if (!view.feishuGroupSettingsAvailable) {
+    return throwIpcError('UNSUPPORTED_CAPABILITY', 'Feishu group settings were not negotiated');
+  }
+  if (!([view.binding, ...(view.bindings ?? [])].some(row => row?.scopeId === appId && row.state === 'confirmed'))) {
+    return throwIpcError('HOOK_NOT_CONNECTED', 'Feishu app is not bound to this device');
+  }
+  return appId;
+}
+
+const feishuSettingsWrites = new WeakMap<OfficialSettingsStore, Promise<void>>();
+
+function writeFeishuSettings<T>(store: OfficialSettingsStore, action: () => Promise<T>): Promise<T> {
+  const write = (feishuSettingsWrites.get(store) ?? Promise.resolve()).then(action);
+  feishuSettingsWrites.set(store, write.then(() => {}, () => {}));
+  return write;
+}
+
+function feishuBindings(manager: OfficialSettingsManager, appId: string) {
+  const view = manager.snapshot().feishu;
+  const seen = new Set<string>();
+  return [view.binding, ...(view.bindings ?? [])].filter(
+    (row): row is NonNullable<typeof row> & { principalId: string } => {
+      if (row?.scopeId !== appId || row.state !== 'confirmed' || !row.principalId || seen.has(row.principalId)) {
+        return false;
+      }
+      seen.add(row.principalId);
+      return true;
+    },
+  );
+}
+
+function mergedFeishuGroups(
+  store: OfficialSettingsStore,
+  scopeId: string,
+  principalIds: readonly string[],
+): FeishuMentionedGroup[] {
+  const byKey = store.get().feishuMentionedGroups;
+  const indexByChatId = new Map<string, number>();
+  const groups: FeishuMentionedGroup[] = [];
+  for (const principalId of principalIds) {
+    for (const group of byKey?.[feishuGroupListKey(scopeId, principalId)] ?? []) {
+      const existingIndex = indexByChatId.get(group.chatId);
+      if (existingIndex === undefined) {
+        indexByChatId.set(group.chatId, groups.length);
+        groups.push(group);
+      } else if (groups[existingIndex].name === group.chatId && group.name !== group.chatId) {
+        groups[existingIndex] = group;
+      }
+    }
+  }
+  return groups;
+}
+
+export async function listOfficialFeishuGroups(
+  store: OfficialSettingsStore, manager: OfficialSettingsManager, payload: unknown,
+  assertCurrent: () => void,
+): Promise<{ groups: FeishuMentionedGroup[]; hook?: SlackHookView }> {
+  assertCurrent();
+  const scopeId = requireFeishuGroupApp(manager, payload);
+  const bindings = feishuBindings(manager, scopeId);
+  if (bindings.length === 0) return { groups: [] };
+  const principalIds = bindings.map(binding => binding.principalId);
+  const groups = () => mergedFeishuGroups(store, scopeId, principalIds);
+  const targets = principalIds
+    .map(principalId => ({
+      principalId,
+      chatIds: (store.get().feishuMentionedGroups?.[feishuGroupListKey(scopeId, principalId)] ?? [])
+        .map(group => group.chatId),
+    }))
+    .filter(target => target.chatIds.length > 0);
+  if (targets.length === 0 || !manager.validateFeishuGroups || !store.removeFeishuMentionedGroups) {
+    return { groups: groups() };
+  }
+  const removedByPrincipal = (await Promise.all(targets.map(async ({ principalId, chatIds }) => ({
+    principalId,
+    removed: await manager.validateFeishuGroups!(scopeId, principalId, chatIds).catch(() => [] as readonly string[]),
+  })))).filter(entry => entry.removed.length > 0);
+  const signature = (rows: ReadonlyArray<{ principalId: string; bindingId?: string | null }>) =>
+    rows.map(row => `${row.principalId}:${row.bindingId ?? ''}`).join(',');
+  const initialSignature = signature(bindings);
+  const assertBindings = () => {
+    assertCurrent();
+    if (signature(feishuBindings(manager, scopeId)) !== initialSignature) {
+      throwIpcError('PRECONDITION_FAILED', 'Feishu binding changed');
+    }
+  };
+  assertBindings();
+  if (removedByPrincipal.length === 0) return { groups: groups() };
+  return writeFeishuSettings(store, async () => {
+    assertBindings();
+    let changed = false;
+    for (const { principalId, removed } of removedByPrincipal) {
+      if (store.removeFeishuMentionedGroups!(scopeId, principalId, removed, principalIds)) {
+        changed = true;
+      }
+    }
+    if (changed) await manager.syncFeishuGroupSettings?.(scopeId).catch(() => undefined);
+    assertBindings();
+    return { groups: groups(), ...(changed ? { hook: manager.snapshot() } : {}) };
+  });
+}
+
+export async function setOfficialFeishuGroupSettings(
+  store: OfficialSettingsStore,
+  manager: OfficialSettingsManager,
+  payload: unknown,
+  assertCurrent: () => void,
+): Promise<{ hook: SlackHookView }> {
+  const scopeId = requireFeishuGroupApp(manager, payload);
+  const settings = parseFeishuGroupSettings(requireObject(payload).settings);
+  if (!settings) return throwIpcError('INVALID_PARAMS', 'Invalid Feishu group settings');
+  const { setFeishuGroupSettings } = store;
+  const { syncFeishuGroupSettings } = manager;
+  if (!setFeishuGroupSettings || !syncFeishuGroupSettings) {
+    return throwIpcError('UNSUPPORTED_CAPABILITY', 'Feishu group settings are unavailable');
+  }
+  return writeFeishuSettings(store, async () => {
+    assertCurrent();
+    requireFeishuGroupApp(manager, payload);
+    const previous = store.get().feishuGroupSettings?.[scopeId] ?? DEFAULT_FEISHU_GROUP_SETTINGS;
+    setFeishuGroupSettings.call(store, scopeId, settings);
+    const response = await syncFeishuGroupSettings.call(manager, scopeId).catch((error: unknown) => {
+      assertCurrent();
+      setFeishuGroupSettings.call(store, scopeId, previous);
+      throw error;
+    });
+    assertCurrent();
+    if (response.ok) return { hook: manager.snapshot() };
+    setFeishuGroupSettings.call(store, scopeId, previous);
+    if (response.error.code === 'DELIVERY_UNKNOWN') {
+      void syncFeishuGroupSettings.call(manager, scopeId).catch(() => undefined);
+    }
+    return throwIpcError('HOOK_NOT_CONNECTED', response.error.message);
+  });
 }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, isUserPendingAgentSwitchIntent, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
+import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, isUserPendingAgentSwitchIntent, rememberExplicitAgentSelection, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock';
 import { takeOverLocalAgentVisibleSession } from '../../local-agent/visibleSessions';
@@ -16,6 +16,8 @@ import { createScheduledModelScope, type ScheduledModelSelection } from '../sche
 import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
 import { runProviderGroupBeforeSend } from '../imSessionBootstrap';
+import { prepareImFreshStart } from '../imFreshStartPreparation';
+import { resolveModelGroupWithRemoteRecheck } from '../../model-groups/remoteRecheckCore';
 
 let source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true);
@@ -31,6 +33,7 @@ let subscriptionRouteMove = '';
 let directSendEntry = '';
 let archivedAdmission = '';
 let terminalGuard = '';
+let codexReselectionAdmission = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
 let workerRuntimeAdapter = '';
@@ -66,6 +69,9 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'canStageArchivedSelection') {
     archivedAdmission = node.initializer!.getText(source);
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'reselectBuiltinCodexSource' && node.initializer) {
+    codexReselectionAdmission = node.initializer.getText(source);
   }
   if (ts.isIfStatement(node) && node.expression.getText(source) === "runtimeStatus.status !== 'active' && !canStageArchivedSelection") {
     terminalGuard = node.getText(source);
@@ -125,6 +131,8 @@ function compile(expression: string, bindings: Record<string, unknown>) {
     getSessionRowSnapshotStrict: async () => null,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     runProviderGroupBeforeSend,
+    prepareImFreshStart,
+    resolveModelGroupWithRemoteRecheck,
     providerGroupService: null,
     dbToMakerEngineKind,
     log: { warn: vi.fn() },
@@ -197,6 +205,44 @@ describe('Worker model-group account handoff', () => {
     expect(h.performSessionAgentSwitch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining(axes));
     expect(h.settleAppliedModelChoice).toHaveBeenCalledExactlyOnceWith('worker-s1');
     expect(h.keepSessionTaskChoice).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks remote sources before failing a worker model-group switch', async () => {
+    let remoteReady = false;
+    const refreshAutoModelGroupRoutes = vi.fn(async (options?: { waitRemote?: boolean; forceRemote?: boolean }) => {
+      if (options?.forceRemote) remoteReady = true;
+    });
+    const resolve = vi.fn(async () => (remoteReady
+      ? { outcome: 'routed' as const, route: { agentKind: 'codex' as const, model: 'target', providerId: 'provider', accountId: 'next', effort: 'high' } }
+      : { outcome: 'unavailable' as const, groupName: 'group', trace: [{
+          agentKind: 'codex' as const, providerId: 'remote', model: 'target', agentDeviceId: 'studio', state: 'skipped' as const, why: 'unavailable' as const,
+        }] }));
+    const performSessionAgentSwitch = vi.fn(async () => ({ switched: true }));
+    const settleAppliedModelChoice = vi.fn();
+    const keepSessionTaskChoice = vi.fn();
+    const bindModelGroupSession = vi.fn();
+    const setWorkerRuntime = compile(workerRuntimeAdapter, {
+      ...axisCatalogBindings(),
+      captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
+      orcaTeamService: { resolveWorkerSession: async () => ({ ok: true, sessionId: 'worker-s1', workerId: 'w1' }) },
+      orcaRemoteWorkersForHost: undefined,
+      getSessionRowSnapshot: async () => ({ agentKind: 'codex' }),
+      getSessionRuntimeControlSnapshot: () => ({ generation: 1 }),
+      sessionRuntimeGenerationMatches: () => true,
+      refreshAutoModelGroupRoutes,
+      desktopModelGroupRuntime: { resolver: { resolve }, refreshAutoModelGroupRoutes },
+      withSendToSessionLock, readSessionBoundSubscriptionAccount: () => 'previous',
+      getMaker: () => ({ getSession: () => undefined }), isSessionInTurn: () => false,
+      modelChoiceStore: { read: async () => ({ choice: { kind: 'applied' } }) }, settleAppliedModelChoice,
+      resolveCatalogRuntimeAxes, modelGroupCandidateKey, performSessionAgentSwitch,
+      routedLocalAccountStep: vi.fn(), keepSessionTaskChoice, bindModelGroupSession,
+      recordUserSessionRuntimeMutation: () => 2,
+    });
+    expect(await setWorkerRuntime({ callerLeadSessionId: 'lead', workerId: 'w1', patch: { modelGroup: 'group' } }))
+      .toMatchObject({ ok: true, status: 'applied', modelGroup: 'group' });
+    expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true, forceRemote: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(performSessionAgentSwitch).toHaveBeenCalledOnce();
   });
 });
 
@@ -809,6 +855,7 @@ describe('Orca model-only picker intent admission', () => {
 
   it.each(['lead', 'worker'] as const)('stages %s model and axes on both execution locations until send', async orcaRole => {
     expect(branches).toHaveLength(2);
+    expect(codexReselectionAdmission).not.toBe('');
     for (const branch of branches) {
       const onOtherDevice = !branch.includes('!runtimeStatus.remoteHostId');
       const pending = new Map();
@@ -818,7 +865,7 @@ describe('Orca model-only picker intent admission', () => {
         agentKind: 'codex', model: 'old', providerId: 'old-provider', effort: 'low', fastMode: false };
       const internalOptions = { source: 'user', applyingUserSelectionOnSend: false };
       const bindings = {
-        internalOptions, runtimeStatus, sessionId: 's1', model: 'new',
+        internalOptions, runtimeStatus, sessionId: 's1', model: 'new', providerId: 'provider',
         targetProviderId: 'provider', effectiveProviderId: 'provider', currentProviderId: 'old-provider',
         agentKind: 'codex', dbToMakerAgentKind: (kind: string) => kind,
         targetEffort: 'high', targetFastMode: true, targetContextWindow: onOtherDevice ? 200000 : undefined as number | undefined,
@@ -829,19 +876,23 @@ describe('Orca model-only picker intent admission', () => {
         assertAgentDeviceRouteUsable: vi.fn(), supersededByOwnerBoundary: () => false,
         clearPendingCredentialSwitchForSession: vi.fn(), agentSwitchPending: pending,
         agentSwitchDeps: { onPendingSwitchChanged: changed },
-        projectPendingAgentSwitchIntent: (intent: unknown) => intent,
+        projectPendingAgentSwitchIntent: (intent: unknown) => intent, rememberExplicitAgentSelection,
         wakeSessionInputAfterCredentialSwitch: vi.fn(),
         isDeviceLinkInvoke: () => true, readDeviceLinkModelSelectionOrigin: () => undefined,
         parseScheduledModelBaseline,
         parsedScheduledBaseline: null,
         markRemoteSettingPersistedInsideHandler: vi.fn(), applyLive,
       };
-      const compiled = ts.transpileModule(`return async () => { ${branch}; return applyLive(); };`,
+      const compiled = ts.transpileModule(`return async () => {
+        const reselectBuiltinCodexSource = ${codexReselectionAdmission};
+        ${branch}; return applyLive();
+      };`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
       const run = () => new Function(...Object.keys(bindings), compiled)(...Object.values(bindings))();
       expect(await run()).toMatchObject({ deferred: true, pendingUntilSend: true });
       expect(pending.get('s1')).toMatchObject({ sameAgentSelection: true, targetAgentKind: 'codex',
         model: 'new', providerId: 'provider', effort: 'high', fastMode: true });
+      expect(pending.get('s1')).not.toHaveProperty('reselectBuiltinCodexSource');
       expect(changed).toHaveBeenCalledTimes(1);
       expect(bindings.markRemoteSettingPersistedInsideHandler).toHaveBeenCalledOnce();
       expect(applyLive).not.toHaveBeenCalled();

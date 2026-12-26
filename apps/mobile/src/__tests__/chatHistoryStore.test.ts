@@ -8,6 +8,8 @@ const io = vi.hoisted(() => ({
   files: vi.fn(async () => [...files.keys()]),
 }));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => io }));
+const digest = vi.hoisted(() => vi.fn(async (_algorithm: string, text: string) => `sha:${text}`));
+vi.mock('expo-crypto', () => ({ CryptoDigestAlgorithm: { SHA256: 'SHA-256' }, digestStringAsync: digest }));
 vi.mock('@/session/cacheWriteNotice', () => ({ notifyCacheWriteFailure: vi.fn() }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => disk.get(key) ?? null,
@@ -344,4 +346,30 @@ it('does not invoke onDeferredWriteError when pending writes are dropped on dele
   active = false;
   await vi.advanceTimersByTimeAsync(1_500);
   expect(onDeferredWriteError).not.toHaveBeenCalled();
+});
+
+it('keeps saving when the phone cannot compare the new content with the saved one', async () => {
+  vi.useFakeTimers();
+  const a = store();
+  await a.write('room', structuredClone(state));
+  await vi.advanceTimersByTimeAsync(1_500);
+  digest.mockRejectedValueOnce(new Error('unavailable'));
+  await a.write('room', { ...structuredClone(state), cursor: '13' });
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(io.write).toHaveBeenCalledTimes(2);
+  digest.mockRejectedValueOnce(new Error('unavailable'));
+  await a.write('room', { ...structuredClone(state), cursor: '13' });
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(io.write).toHaveBeenCalledTimes(3);
+  expect(await store().read('room')).toMatchObject({ cursor: '13' });
+});
+
+it('does not save content for an account that signed out while it was being compared', async () => {
+  let current = true;
+  const a = store(undefined, undefined, undefined, undefined, () => current);
+  await a.read('room');
+  digest.mockImplementationOnce(async (_algorithm, text) => { current = false; return `sha:${text}`; });
+  await expect(a.write('room', structuredClone(state))).rejects.toThrow('OWNER_CHANGED');
+  await flushMobileChatHistoryStore();
+  expect(files.size).toBe(0);
 });

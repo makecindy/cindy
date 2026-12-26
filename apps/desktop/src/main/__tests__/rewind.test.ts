@@ -106,7 +106,7 @@ vi.mock('../maker-host/model-context-settings.js', async (importOriginal) => {
 });
 vi.mock('../localDb/agentHandoffHistory.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../localDb/agentHandoffHistory.js')>()),
-  listMessagesForAgentHandoff: listMessagesForAgentHandoffMock,
+  readReplayHistoryPage: async (...args: unknown[]) => ({ messages: await listMessagesForAgentHandoffMock(...args), complete: true }),
 }));
 
 vi.mock('../git-context/prRefsStore.js', () => ({
@@ -1060,7 +1060,7 @@ describe('commitRewindAtMessage', () => {
 
     await commitRewindAtMessage('sess-1', 'client-id');
 
-    expect(listMessagesForAgentHandoffMock).toHaveBeenCalledWith('sess-1', 2000, undefined, 'replay', { createdAt: 3000, rowid: 10 });
+    expect(listMessagesForAgentHandoffMock).toHaveBeenCalledWith('sess-1', { createdAt: 3000, rowid: 10 });
     expect(commitRewindFilesMock).toHaveBeenCalledTimes(1);
     expect(commitRewindFilesMock).toHaveBeenCalledWith('sdk-msg-uuid-target', '', { rewindsToNativeThreadStart: true });
     expect(closeSessionMock).toHaveBeenCalledWith('sess-1');

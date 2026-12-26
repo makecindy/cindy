@@ -98,7 +98,7 @@ describe('输入框模型药丸的展示名缓存', () => {
     expect(await show({ target, catalog: loading })).toBe('Claude Opus 5.5 (1M)');
   });
 
-  it('目录失败、已就绪但没有该模型、显式换来源都不借用缓存名', async () => {
+  it('超时时保留同一模型的可读名称，撤权、目录确认缺失或切换来源时停止使用', async () => {
     await act(async () => {
       setMobileAuthOwner('user-1');
       await flushModelDisplayNameCache();
@@ -106,6 +106,8 @@ describe('输入框模型药丸的展示名缓存', () => {
     await show({ target, catalogName: 'Claude Opus 5.5', catalog: { loading: false, error: null, ready: true } });
 
     expect(await show({ target, catalog: { loading: false, error: 'DEVICE_LINK_TIMEOUT', ready: false } }))
+      .toBe('Claude Opus 5.5');
+    expect(await show({ target, catalog: { loading: false, error: 'ACCESS_DENIED', ready: false } }))
       .toBe('claude-opus-5-5');
     expect(await show({ target, catalog: { loading: false, error: null, ready: true } })).toBe('claude-opus-5-5');
     expect(await show({ target: { ...target, providerId: 'byok-anthropic' }, catalog: loading })).toBe('claude-opus-5-5');

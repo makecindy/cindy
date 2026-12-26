@@ -65,6 +65,7 @@ const state = await import('../../appSessionState.js');
 const db = await import('../../localDb/client/current.js');
 const { withCrossProcessLock } = await import('../../device-link/crossProcessLock.js');
 const { readCollaborationSettingsState } = await import('../../maker-host/collaboration-settings-store.js');
+const { configureUserDataDir } = await import('../../userDataPath.js');
 const { isPassiveSharedUserDataInstance } = await import('../../authManager.js');
 const { PluginWriteAccessGate } = await import('../pluginWriteAccessGate.js');
 const { withChatServer } = await import('../chatServer.js');
@@ -226,6 +227,43 @@ describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(grant).toHaveBeenCalledTimes(change === 'stable' ? 1 : 0);
   });
+
+  it.each(['unobserved', 'navigation', 'replacement', 'receipt', 'revision', 'install', 'retry'])(
+    'binds the plugin retry to the original task observation: %s', async change => {
+      const { event, navigate, documents } = documentFixture();
+      const gate = new PluginWriteAccessGate();
+      const key = JSON.stringify(['plugin', 'task']);
+      let revision = 1, identity = 'installed';
+      const decline = () => gate.request(key, identity, 'auto', false, async () => ({ granted: false }));
+      await decline();
+      const get = vi.fn(async () => ({ revision } as never));
+      const confirm = vi.fn(async () => ({ granted: true }));
+      registerTaskWriteRecovery(documents, gate, () => identity, () => ({ get }), async (_, request, explicit, check) => {
+        expect(request).toMatchObject({ kind: 'requestWriteAccess', mode: 'auto' });
+        check();
+        return gate.request(key, identity, 'auto', explicit, confirm);
+      });
+      const observe = () => handlers.get('maker:get-plugin-write-access-recovery')!({ ...event }, 'task');
+      const retry = () => handlers.get('maker:retry-plugin-write-access')!({ ...event }, 'task');
+      if (change !== 'unobserved') await expect(observe()).resolves.toMatchObject({ available: true });
+      if (change === 'navigation') navigate();
+      if (change === 'receipt') receipt.payload = '{"different":true}';
+      if (change === 'revision') revision++;
+      if (change === 'install') identity = 'installed-again';
+      if (change === 'replacement' || change === 'install') {
+        await gate.request(key, 'other', 'auto', false, async () => ({ granted: false }));
+        await decline();
+      }
+      if (change !== 'retry') {
+        await expect(retry()).rejects.toThrow();
+        expect(confirm).not.toHaveBeenCalled();
+        await expect(observe()).resolves.toMatchObject({ available: true });
+      }
+      await expect(retry()).resolves.toMatchObject({ granted: true });
+      await expect(retry()).resolves.toEqual({ granted: false, available: false });
+      expect(confirm).toHaveBeenCalledOnce();
+    },
+  );
 
   it('stops the avatar cache write after document navigation', async () => {
     const { documents, event, navigate } = documentFixture();
@@ -472,6 +510,7 @@ describe.each(Array.from({ length: process.env.H1B_STRESS === '1' ? 20 : 1 }, (_
   function settings() {
     const profile = mkdtempSync(join(root, 'profile-'));
     vi.spyOn(app, 'getPath').mockReturnValue(profile);
+    configureUserDataDir(profile);
     vi.spyOn(state, 'getActiveDataOwnerPushStamp').mockReturnValue({ dataOwnerId: 'alice', ownerGeneration: 1 });
     vi.mocked(isPassiveSharedUserDataInstance).mockReturnValue(false);
     const { event, documents, navigate } = documentFixture();
@@ -499,6 +538,7 @@ describe.each(Array.from({ length: process.env.H1B_STRESS === '1' ? 20 : 1 }, (_
         if (change === 'owner') owner += ':next';
         if (change === 'profile') {
           vi.mocked(app.getPath).mockReturnValue(successor);
+          configureUserDataDir(successor);
           expect(readCollaborationSettingsState().value.workerIdleReleaseMinutes).toBe(37);
         }
         if (change === 'navigation') navigate();

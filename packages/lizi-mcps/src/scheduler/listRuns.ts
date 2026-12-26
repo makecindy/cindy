@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { readDeviceShape, readOnDevices } from './_devices.js';
+import { deviceScope, readDeviceShape, readOnDevices } from './_devices.js';
 import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import type { ScheduleRun } from '@cindy/maker-scheduler';
@@ -13,7 +13,7 @@ export function registerScheduleListRunsTool(
     name: 'schedule_list_runs',
     category: 'scheduler',
     description:
-      '列出某条定时任务的历史触发记录（按 firedAt 倒序）。默认查本机；其它电脑传 device=<deviceId>。可用 runId 从近期历史核对一轮。插件单主机任务可返回主机校验原因，完成时 execution_device_id 取自该轮已验证的设备。',
+      '列出某条定时任务的历史触发记录（按 firedAt 倒序）。' + deviceScope(deps, '默认查本机；其它电脑传 device=<deviceId>') + '。可用 runId 从近期历史核对一轮。插件单主机任务可返回主机校验原因，完成时 execution_device_id 取自该轮已验证的设备。',
     inputShape: {
       scheduleId: z.string().min(1).describe('Schedule id'),
       runId: z.string().min(1).optional().describe('Constrain the returned history to one exact recent run'),
@@ -24,7 +24,7 @@ export function registerScheduleListRunsTool(
         .max(500)
         .optional()
         .describe('返回最近 N 条；省略 = storage 默认 50'),
-      ...readDeviceShape,
+      ...readDeviceShape(deps),
     },
     handler: async ({ scheduleId, limit, device, runId }) => {
       return readOnDevices(deps, device, (scheduler) => scheduler.listRuns(scheduleId, limit), {

@@ -354,6 +354,20 @@ async function fetchConsolePublicOrigin(authBaseUrl: string): Promise<string | n
   return parsedOrigin;
 }
 
+export async function buildOrganizationConsoleUsageUrl(
+  authBaseUrl: string | null,
+  organizationId: string,
+  discover: (authOrigin: string) => Promise<string | null> = fetchConsolePublicOrigin,
+): Promise<string | null> {
+  const auth = parseAllowedOrigin(authBaseUrl);
+  if (!auth || !organizationId) return null;
+  const consoleOrigin = parseAllowedOrigin(await discover(auth.origin).catch(() => null));
+  const standalone = consoleOrigin && consoleOrigin.origin !== auth.origin
+    && sharesConsoleDiscoverySite(consoleOrigin.hostname, auth.hostname);
+  const path = '/orgs/' + encodeURIComponent(organizationId) + '/personal/overview';
+  return standalone ? new URL(path, consoleOrigin).href : new URL('/console' + path, auth).href;
+}
+
 export async function resolveConsoleExternalUrlForDesktop(
   rawUrl: string,
   trustedSender: boolean,

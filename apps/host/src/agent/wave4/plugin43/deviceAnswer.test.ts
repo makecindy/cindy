@@ -126,6 +126,7 @@ function fixture(t: TestContext) {
   const calls = new Set<string>();
   const runtime = {
     profileDir: profile, ownerId, dispatcher: pipe, getGhost, getHostToolGhost: getGhost,
+    root: (...parts: string[]) => join(profile, ...parts), bindPluginPageViews: () => () => {},
     current: () => !state.boundary,
     assertCurrent: () => assert.equal(state.boundary, false),
     assertPluginAvailable: () => lease.assertCurrent(),

@@ -1,3 +1,4 @@
+import type { OrcaWorkerStatus } from '../../../shared/orca-worker-status';
 import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { DEFAULT_WORKER_CREATION_PREFS, type WorkerSavedModelRoute } from '@/state/workerCreationPrefs';
@@ -44,6 +45,9 @@ export interface WorkerTeamExistingMember {
   effort?: string | null;
   projectLabel?: string;
   projectPath?: string;
+  worktreeBranch?: string;
+  worktreePath?: string;
+  status?: OrcaWorkerStatus;
   avatar?: BotAvatarProps['bot'];
 }
 
@@ -58,6 +62,10 @@ export interface WorkerTeamCanvas {
     name: string;
     agent?: CreateWorkerForm['agent'];
     engineName?: string;
+    providerId?: string | null;
+    modelId?: string;
+    agentDeviceId?: string | null;
+    modelGroup?: string | null;
     modelLabel?: string;
     computer?: { name: string; platform: string | null; isCurrent: boolean; nameIsFallback?: boolean };
   };

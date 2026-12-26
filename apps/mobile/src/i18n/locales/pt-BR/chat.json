@@ -264,12 +264,17 @@
     "limitedUntil": "A conta de assinatura desta tarefa atingiu o limite de uso. Redefinição prevista: {{resetAt}}. Aguarde até lá ou escolha outra origem de modelos.",
     "loginRequired": "A conta de assinatura desta tarefa exige um novo login. Entre novamente no computador que executa a tarefa e tente de novo.",
     "verificationRequired": "A conta do Google desta tarefa precisa ser verificada. Entre no Google com essa conta em um navegador, conclua a verificação e tente de novo. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
+    "sourceUnavailable": "O provedor do modelo atual não está disponível. Escolha outro provedor ou tente novamente mais tarde.",
     "licenseRequired": "A conta do Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, peça ao administrador para atribuir uma licença. Se for uma conta pessoal, atualize o Antigravity para a versão mais recente, entre de novo e tente outra vez. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
     "signingIn": "O login na conta de assinatura desta tarefa está em andamento. Tente de novo quando terminar.",
     "unavailable": "A conta de assinatura atribuída a esta tarefa não pode ser usada nesta solicitação. Verifique a conta nas configurações do provedor de modelos no computador que executa a tarefa ou escolha outra origem de modelos.",
     "providerGroupMemberPaused": "O computador atribuído a esta tarefa está pausado no grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
     "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
     "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está pausado ou não está mais disponível no grupo de computadores. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
+    "providerGroupModelCoolingUntil": "O modelo {{model}} está em período de espera no grupo de computadores até {{resetAt}}. Troque de modelo ou tente novamente quando ele terminar.",
+    "providerGroupModelCooling": "O modelo {{model}} está em período de espera no grupo de computadores. Troque de modelo ou tente novamente quando ele terminar.",
+    "providerGroupCoolingUntil": "Os computadores do grupo de computadores estão em período de espera até {{resetAt}}. Troque de modelo ou tente novamente quando ele terminar.",
+    "providerGroupCooling": "Os computadores do grupo de computadores estão em período de espera. Troque de modelo ou tente novamente quando ele terminar.",
     "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
   }
 }

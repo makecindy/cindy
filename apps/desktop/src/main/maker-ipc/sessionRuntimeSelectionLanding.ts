@@ -19,7 +19,7 @@ import {
   sessionRuntimeGenerationMatches,
   type SessionRuntimeProfile,
 } from './sessionRuntimeControl.js';
-import { pendingHarnessRuntimeMutation } from './sessionRuntimeHarnessSelection.js';
+import { pendingHarnessRuntimeMutation, userStagedSelectionProjection } from './sessionRuntimeHarnessSelection.js';
 import { projectAcpRuntimeProfiles } from './localSessionRuntimeReader.js';
 import type { ApplySessionRuntimeSelection, createHandleSetModel } from './sessionRuntimeSelectionApply.js';
 
@@ -39,6 +39,7 @@ export function createSelectSameAgentModel(ports: {
         ? { expected: intent.persistedModelChoice, binding: null } : undefined),
       ...(applyNow && intent.rememberLocalSelection ? { requireStoredLocalModel: true as const } : {}),
       runtimeSource: intent.runtimeSource, configStaged: intent.configStaged === true,
+      reselectBuiltinCodexSource: intent.reselectBuiltinCodexSource,
       ...(intent.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
       ...(intent.modelGroupPickedKey ? { modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
       ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
@@ -74,6 +75,7 @@ export function createReadSessionRuntimeProfiles(ports: {
   const readSessionRuntimeProfiles = async (sessionId: string) => {
     const meta = await maker.getSessionMeta(sessionId);
     if (!meta || !hasBuiltinAgentKind(meta)) return null;
+    const pendingIntent = agentSwitchPending.get(sessionId);
     let baseline: SessionRuntimeProfile = {
       agentDeviceId: null,
       agentKind: meta.agentKind,
@@ -129,7 +131,8 @@ export function createReadSessionRuntimeProfiles(ports: {
             (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? meta.effort ?? null,
           fastMode: live ? getSessionFastMode(sessionId) : (meta.fastMode ?? false),
         };
-    const pendingMutation = pendingHarnessRuntimeMutation(agentSwitchPending.get(sessionId), control.generation, effective.agentDeviceId)
+    const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, effective.agentDeviceId)
+      ?? userStagedSelectionProjection(pendingIntent, control.generation, effective.agentDeviceId)
       ?? control.pending;
     return { baseline, effective, control, pendingMutation };
   };

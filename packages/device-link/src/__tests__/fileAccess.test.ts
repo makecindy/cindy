@@ -21,6 +21,25 @@ describe("shared file read policy", () => {
     expect(peer).not.toHaveBeenCalled();
     expect(fallback).toHaveBeenCalledTimes(mode === 'old-host' ? 1 : 0);
   });
+  it.each(['download', 'cancel'] as const)('revalidates the original when the preview player is unavailable: %s', async mode => {
+    const video = { ...metadata, mimeType: 'video/mp4', version: 'a'.repeat(64), size: 9_000_000 };
+    const preview = { ...video, size: 1_000_000, version: 'b'.repeat(64), playbackPreview: 'mobile' as const };
+    const abort = new AbortController();
+    const peer = vi.fn(async () => ({ ...video, transferRequired: false }));
+    const fallback = vi.fn();
+    const result = readDeviceFile({
+      prepare: async () => preview, peerStream: async () => null, peer, fallback, signal: abort.signal,
+      revalidate: async () => { if (mode === 'cancel') abort.abort(); return video; },
+    });
+    if (mode === 'cancel') {
+      await expect(result).rejects.toThrow('CANCELLED');
+      expect(peer).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toMatchObject({ size: video.size, version: video.version });
+      expect(peer).toHaveBeenCalledWith(video);
+    }
+    expect(fallback).not.toHaveBeenCalled();
+  });
   it.each(['same', 'version', 'size', 'unversioned', 'explicit-type'] as const)(
     'reconciles generic peer media only for the authorized version: %s', async mode => {
       const prepared = { ...metadata, version: 'a'.repeat(64), mimeType: 'video/mp4' };

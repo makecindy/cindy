@@ -125,6 +125,8 @@ export struct SettingsPage {
 
   private notificationStatus(): ResourceStr {
     switch (this.pushStatus) {
+      case 'push_task_only': return $r('app.string.feedback_push_task_only');
+      case 'push_chat_only': return $r('app.string.feedback_push_chat_only');
       case 'push_enabled': return $r('app.string.feedback_push_enabled');
       case 'push_signature': return $r('app.string.feedback_push_signature');
       case 'push_unconfigured': return $r('app.string.feedback_push_unconfigured');

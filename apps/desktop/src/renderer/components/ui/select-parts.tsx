@@ -8,6 +8,7 @@ import {
 } from 'react';
 
 import { cn } from '@/lib/utils';
+import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import {
   MENU_OWN_HIGHLIGHT_ATTR,
   MENU_ROW_ATTR,
@@ -71,6 +72,7 @@ const Content = forwardRef<
   (
     {
       className,
+      style,
       onPointerDownCapture,
       onKeyDownCapture,
       onPointerDownOutside,
@@ -86,6 +88,7 @@ const Content = forwardRef<
         sideOffset={4}
         collisionPadding={8}
         {...props}
+        style={{ ...WINDOW_NO_DRAG_STYLE, ...style }}
         ref={ref}
         onPointerDownCapture={(event) => {
           focus.setPointer(true);

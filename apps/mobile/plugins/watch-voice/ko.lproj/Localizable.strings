@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "다시 말하기";
 "watch.dispatch.sent" = "보냈습니다";
 "watch.dispatch.sentDetail" = "손목을 내려도 됩니다.";
+"watch.dispatch.unconfirmed" = "전송이 확인되지 않았어요. 작업을 확인하거나 다시 시도하세요.";
 "watch.dispatch.failed" = "보내지 못했습니다. 다시 시도하세요.";
 "watch.dispatch.messageFailed" = "작업은 만들었지만 메시지를 보내지 못했습니다.";
 "watch.dispatch.needsPhone" = "연결되지 않았습니다. iPhone 가까이로 이동하거나 네트워크를 확인하세요.";

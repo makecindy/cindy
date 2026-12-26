@@ -1,12 +1,14 @@
 import { z } from 'zod';
 
 const docsHosts = ['docs.github.com', 'developer.mozilla.org', 'docs.python.org', 'react.dev', 'nodejs.org', 'git-scm.com'];
+function allowsBrowserReadUrl(url: string): boolean {
+  if (!/^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9._/-]*$/.test(url)) return false;
+  const authority = url.split('/')[2];
+  return docsHosts.includes(authority) && new URL(url).href === url;
+}
+
 const browserRead = z.strictObject({
-  url: z.string().max(2048).refine(value => {
-    if (!/^https:\/\/[a-z0-9.-]+\/[A-Za-z0-9._/-]*$/.test(value)) return false;
-    const authority = value.split('/')[2];
-    return docsHosts.includes(authority) && new URL(value).href === value;
-  }),
+  url: z.string().max(2048),
   offset: z.number().int().min(0).max(1_000_000).optional(),
   maxChars: z.number().int().min(1).max(12_000).optional(),
 });
@@ -47,7 +49,7 @@ export const businessDescription = 'browser_status uses {}. browser_read takes u
   'bitable_list_fields or bitable_list_records(app_token,table_id). Use bare IDs, no media. Use xd_ for the enabled legacy plugin only.';
 
 export function parseBusinessQuery(
-  operation: string, args: Record<string, unknown>,
+  operation: string, args: Record<string, unknown>, onBrowserUrlRejected?: () => void,
 ): { serverName: string; toolName: string; toolParams: Record<string, unknown> } | undefined {
   if (!args || typeof args !== 'object' || Array.isArray(args)
     || ![null, Object.prototype].includes(Object.getPrototypeOf(args))) return;
@@ -55,6 +57,11 @@ export function parseBusinessQuery(
     const read = operation === 'browser_read';
     const parsed = (read ? browserRead : z.strictObject({})).safeParse(args);
     if (!parsed.success) return;
+    const { url } = parsed.data;
+    if (typeof url === 'string' && !allowsBrowserReadUrl(url)) {
+      onBrowserUrlRejected?.();
+      return;
+    }
     return { serverName: 'cindy_browser', toolName: 'call_tool',
       toolParams: { name: 'browser', args: { action: read ? 'read' : 'status', ...parsed.data } } };
   }

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { stepMobileFocusSettle, type MobileFocusSettleSample } from '@/session/messageHistoryAnchor';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
@@ -10,6 +11,7 @@ let effect = '';
 let seek = '';
 let correction = '';
 let paddingEffect = '';
+let holdEffect = '';
 function visit(node: ts.Node) {
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
     && node.arguments[0]?.getText(source).includes('const prev = prevTopPaddingRef.current;')) {
@@ -18,6 +20,10 @@ function visit(node: ts.Node) {
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect'
     && node.arguments[0]?.getText(source).includes('if (initialAnchorDoneRef.current) return')) {
     effect = node.arguments[0].getText(source);
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useLayoutEffect'
+    && node.arguments[0]?.getText(source).includes('committedReadingRowsRef.current = readingRows')) {
+    holdEffect = node.arguments[0].getText(source);
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'seekReadingBookmark'
     && node.initializer && ts.isCallExpression(node.initializer)) {
@@ -40,7 +46,7 @@ function restore(
   const scrollToEndProgrammatically = vi.fn();
   const listData = options?.listData ?? [{ key: 'message' }];
   const bindings = {
-    historyPositioning: true,
+    historyPositioning: true, companion: false,
     initialAnchorDoneRef: { current: false },
     listData, listDataRef: { current: listData },
     initialRevealProgress: { setValue: vi.fn() },
@@ -116,6 +122,9 @@ describe('reading position after real row measurements', () => {
       historyPositioningRef: { current: true },
       reopeningAnchorRef: { current: { anchor: { key: 'saved', viewportOffset: -30 }, expires: Date.now() + 1500, corrections: 0 } as null | { anchor: object; expires: number; corrections: number } },
       reopeningFrameRef: { current: null as number | null },
+      scrollMetricsRef: { current: { offsetY: 200, contentHeight: 1400, viewportHeight: 600 } },
+      stepMobileFocusSettle,
+      loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: null }, focusOwnershipKeyRef: { current: 'jump' }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef: { current: false }, detachedReading: false, previousWindowDetachedRef: { current: false },
       requestAnimationFrame: vi.fn((callback: () => void) => { frame = callback; return 1; }),
       listRef: { current: { getState: () => list, scrollToOffset } },
       mobileMessageHistoryRowKeyByIdentity: vi.fn(),
@@ -146,6 +155,81 @@ describe('reading position after real row measurements', () => {
     r.reopeningAnchorRef.current = { anchor: { key: 'saved' }, expires: Date.now() - 1, corrections: 0 };
     r.run(); r.flush(); expect(r.scrollToOffset).not.toHaveBeenCalled();
     expect(r.reopeningAnchorRef.current).toBeNull();
+  });
+  const focusing = (r: ReturnType<typeof setup>) => {
+    r.reopeningAnchorRef.current = {
+      anchor: { key: 'saved', viewportOffset: 120 },
+      expires: Date.now() + 10_000,
+      corrections: 0,
+      source: 'focus',
+    } as { anchor: object; expires: number; corrections: number; source: string; settle?: MobileFocusSettleSample };
+  };
+  it('converges focus anchors even before the target row itself measures and clamps near the bottom', () => {
+    const r = setup();
+    focusing(r);
+    r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(950);
+    r.run(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 800, animated: false });
+    r.scrollMetricsRef.current.offsetY = 800;
+    r.flush(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenCalledTimes(1);
+  });
+  it('keeps following a focus target while rows above it are still being measured', () => {
+    const r = setup();
+    focusing(r);
+    r.list.sizeAtIndex.mockReturnValue(100);
+    r.scrollMetricsRef.current.contentHeight = 9000;
+    r.run();
+    for (let batch = 0; batch < 30; batch++) {
+      const target = 5000 - batch * 100;
+      r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(target);
+      r.flush();
+      expect(r.scrollToOffset).toHaveBeenLastCalledWith({ offset: target, animated: false });
+      r.list.scroll = target;
+      r.scrollMetricsRef.current.offsetY = target;
+    }
+    expect(r.reopeningAnchorRef.current).not.toBeNull();
+    for (let frame = 0; frame < 40; frame++) r.flush();
+    expect(r.reopeningAnchorRef.current).toBeNull();
+    expect(r.scrollToOffset).toHaveBeenCalledTimes(30);
+  });
+  it('trusts the native offset when the list has only updated its own scroll position', () => {
+    const r = setup();
+    focusing(r);
+    r.list.sizeAtIndex.mockReturnValue(100);
+    r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(700);
+    r.list.scroll = 700;
+    r.run(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 700, animated: false });
+  });
+  const holding = (r: ReturnType<typeof setup>) => {
+    r.reopeningAnchorRef.current = {
+      anchor: { key: 'saved', viewportOffset: 40 }, expires: Date.now() + 10_000, corrections: 0, source: 'focus', held: true,
+    } as { anchor: object; expires: number; corrections: number; source: string; held: boolean };
+    r.list.sizeAtIndex.mockReturnValue(100);
+  };
+  it('puts the row being read back when the native view fell behind the list', () => {
+    const r = setup();
+    holding(r);
+    r.scrollMetricsRef.current.offsetY = 2455;
+    r.scrollMetricsRef.current.contentHeight = 2494;
+    r.list.scroll = 3491;
+    r.resolveMobileMessageHistoryAnchorOffset.mockReturnValue(3491);
+    r.run(); r.flush();
+    expect(r.scrollToOffset).toHaveBeenLastCalledWith({ offset: 1894, animated: false });
+    expect(r.requestLoadNewer).not.toHaveBeenCalled();
+    r.scrollMetricsRef.current.contentHeight = 5985;
+    r.flush();
+    expect(r.scrollToOffset).toHaveBeenLastCalledWith({ offset: 3491, animated: false });
+  });
+  it('gives up a focus target as soon as the user takes over', () => {
+    const r = setup();
+    focusing(r);
+    r.run(); r.flush();
+    r.scrollToOffset.mockClear();
+    r.reopeningAnchorRef.current = null;
+    r.flush(); r.flush();
+    expect(r.scrollToOffset).not.toHaveBeenCalled();
   });
 });
 
@@ -187,5 +271,39 @@ describe('top padding during bookmark restoration', () => {
   });
   it('leaves latest-message positioning to the tail follower', () => {
     expect(run(false, 1, true).scrollToOffsetProgrammatically).not.toHaveBeenCalled();
+  });
+});
+
+describe('holding the row being read across a history change', () => {
+  function commit(options: { active?: { source: string; held?: boolean } | null } = {}) {
+    const anchor = { key: 'reading', viewportOffset: 12 };
+    const bindings = {
+      readingRows: { detached: false },
+      committedReadingRowsRef: { current: { detached: true } },
+      heldReadingRowRef: { current: anchor as typeof anchor | null },
+      reopeningAnchorRef: { current: (options.active ?? null) as Record<string, unknown> | null },
+      MOBILE_FOCUS_SETTLE_MAX_MS: 10_000,
+      reconcileReopeningAnchor: vi.fn(),
+    };
+    if (!holdEffect) throw new Error('Missing production reading-row effect');
+    const compiled = ts.transpileModule(`const run = ${holdEffect};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    }).outputText;
+    new Function(...Object.keys(bindings), `${compiled}\nrun();`)(...Object.values(bindings));
+    return { ...bindings, anchor };
+  }
+  it('keeps the captured row in place after the new rows are committed', () => {
+    const h = commit();
+    expect(h.reopeningAnchorRef.current).toMatchObject({ anchor: h.anchor, source: 'focus', held: true });
+    expect(h.reconcileReopeningAnchor).toHaveBeenCalledOnce();
+    expect(h.heldReadingRowRef.current).toBeNull();
+    expect(h.committedReadingRowsRef.current).toBe(h.readingRows);
+  });
+  it('lets a jump that is still aligning finish on its target', () => {
+    const jumping = { source: 'focus' };
+    const h = commit({ active: jumping });
+    expect(h.reopeningAnchorRef.current).toBe(jumping);
+    expect(h.reconcileReopeningAnchor).not.toHaveBeenCalled();
+    expect(commit({ active: { source: 'focus', held: true } }).reconcileReopeningAnchor).toHaveBeenCalledOnce();
   });
 });

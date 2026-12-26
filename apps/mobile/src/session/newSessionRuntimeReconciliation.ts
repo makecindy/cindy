@@ -14,9 +14,11 @@ import {
   buildMobileModelSections,
   flattenProviderSections,
   isFastRestorable,
+  reconcileEffortForModel,
   type ProviderModelRow,
 } from "./providerModelSections";
 import type { draftModelMemoryFor } from "./draftModelMemory";
+import type { MobileModelOption } from "./agentCapabilities";
 
 type HiddenModelText = (key: string, options: { model: string }) => string;
 
@@ -266,6 +268,57 @@ export function restoreNewSessionFastPreference({
     current.model === draft.model &&
     current.providerId === draft.providerId
       ? { ...current, fastMode: rememberedFast }
+      : current,
+  );
+}
+
+export function restoreNewSessionEffortPreference({
+  selectedDeviceId,
+  draft,
+  activeSourceId,
+  modelRows,
+  availableModels,
+  draftMemory,
+  getRememberedEffort,
+  userTouched,
+  setDraft,
+}: {
+  selectedDeviceId: string;
+  draft: NewSessionDraft;
+  activeSourceId: string | null;
+  modelRows: readonly ProviderModelRow[];
+  availableModels?: readonly MobileModelOption[];
+  draftMemory: Pick<ReturnType<typeof draftModelMemoryFor>, "getEffort">;
+  getRememberedEffort?: (
+    agentKind: NewSessionDraft["agentKind"],
+    providerId: string | null,
+    model: string,
+  ) => string | undefined;
+  userTouched: boolean;
+  setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
+}): void {
+  if (!selectedDeviceId || userTouched) return;
+  if (draft.modelGroup?.id || draft.pluginEngine) return;
+  const pid = draft.providerId ?? activeSourceId;
+  if (!pid || !draft.model) return;
+  const remembered =
+    getRememberedEffort?.(draft.agentKind, pid, draft.model) ??
+    draftMemory.getEffort(draft.agentKind, pid, draft.model);
+  if (!remembered) return;
+  const model = modelRows.find((entry) => entry.provider.id === pid && entry.model.id === draft.model)?.model
+    ?? modelRows.find((entry) => entry.model.id === draft.model)?.model
+    ?? availableModels?.find((entry) => entry.id === draft.model);
+  if (!model) return;
+  const effort = reconcileEffortForModel(model, remembered);
+  if (!effort || effort !== remembered || effort === draft.effort) return;
+  setDraft((current) =>
+    current.agentKind === draft.agentKind &&
+    current.model === draft.model &&
+    (current.providerId ?? activeSourceId) === pid &&
+    !current.modelGroup?.id &&
+    !current.pluginEngine &&
+    current.effort !== effort
+      ? { ...current, effort }
       : current,
   );
 }

@@ -75,7 +75,7 @@ async function fetchQuota(binding: Binding): Promise<Result> {
   }
 }
 
-export function createQianfanPersonalUsageAdapter(currentOwner: () => string, isEligible: (providerId: string) => boolean) {
+export function createQianfanPersonalUsageAdapter(currentOwner: () => string, isEligible: (providerId: string) => boolean, quit: typeof onQuit | null = onQuit) {
   let active: Binding | undefined;
   let clearing: Promise<void> | undefined;
   const current = (binding: Binding) => active === binding && binding.owner === currentOwner() && isEligible(binding.providerId);
@@ -94,7 +94,7 @@ export function createQianfanPersonalUsageAdapter(currentOwner: () => string, is
     return operation;
   }
 
-  onQuit('qianfan-personal-usage', clear, 'async');
+  quit?.('qianfan-personal-usage', clear, 'async');
 
   async function read(owner: string, providerId: string, force: boolean): Promise<Result> {
     const binding = active;

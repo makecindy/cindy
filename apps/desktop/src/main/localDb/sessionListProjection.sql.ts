@@ -53,8 +53,17 @@ FROM (
 ) AS payload
 WHERE sessions.id = payload.id`;
 
+const PLUGIN_TASK_IM_PROJECT_SQL = `(
+        SELECT CASE
+          WHEN json_valid(r.payload) AND json_extract(r.payload, '$.imProject') IS NOT NULL THEN 'im'
+        END
+        FROM plugin_task_requests r
+        WHERE r.id = sessions.id AND r.operation = 'create'
+      )`;
+
 export const SESSION_LIST_IM_CHANNEL_SQL = `(
   CASE
+    WHEN sessions.im_channel = '' THEN CASE WHEN sessions.source = 'plugin' THEN ${PLUGIN_TASK_IM_PROJECT_SQL} END
     WHEN sessions.source = 'plugin' THEN COALESCE(
       NULLIF(NULLIF(trim(sessions.im_channel), ''), 'im'),
       (
@@ -67,13 +76,7 @@ export const SESSION_LIST_IM_CHANNEL_SQL = `(
         ORDER BY m.created_at ASC, m.rowid ASC LIMIT 1
       ),
       NULLIF(trim(sessions.im_channel), ''),
-      (
-        SELECT CASE
-          WHEN json_valid(r.payload) AND json_extract(r.payload, '$.imProject') IS NOT NULL THEN 'im'
-        END
-        FROM plugin_task_requests r
-        WHERE r.id = sessions.id AND r.operation = 'create'
-      )
+      ${PLUGIN_TASK_IM_PROJECT_SQL}
     )
     WHEN sessions.source = 'desktop' THEN COALESCE(
       NULLIF(trim(sessions.im_channel), ''),
@@ -92,3 +95,14 @@ export const SESSION_LIST_IM_CHANNEL_SQL = `(
     ELSE NULLIF(trim(sessions.im_channel), '')
   END
 )`;
+
+export const SESSION_LIST_IM_CHANNEL_NONE_BACKFILL_SQL = `UPDATE sessions
+SET im_channel = ''
+FROM (
+  SELECT json_extract(value, '$.id') AS id FROM json_each(?)
+) AS payload
+WHERE sessions.id = payload.id
+  AND sessions.im_channel IS NULL
+  AND sessions.source IN ('desktop', 'plugin')
+  AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id AND m.role = 'user')
+  AND ${SESSION_LIST_IM_CHANNEL_SQL} IS NULL`;

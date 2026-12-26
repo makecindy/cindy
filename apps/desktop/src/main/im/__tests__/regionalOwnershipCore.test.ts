@@ -3,9 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRegionalOwnership, type RegionalEvidence, type RegionalGuard } from '../regionalOwnershipCore.js';
+import { heldRegionalLocks } from './regionalLockProbe.js';
 
 const roots: string[] = [];
-afterEach(() => { vi.restoreAllMocks(); for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  const dirs = roots.splice(0);
+  expect(heldRegionalLocks(dirs), 'regional lock still held at teardown').toEqual([]);
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
 
 function fixture() {
   const profile = mkdtempSync(join(tmpdir(), 'regional-ledger-'));
@@ -171,4 +177,60 @@ it('shares credential locks across accounts and realms on the same profile until
   for (const file of readdirSync(profile)) {
     expect(file + readFileSync(join(profile, file)).toString('latin1')).not.toMatch(/shared-bot-id|distinct-bot-id/);
   }
+});
+
+it('verifies the full hash-chained ledger history on inspectRecovery and writes abort on retireCleanly', async () => {
+  const { desktop, host, d, h, state, profile, identity, guard, proof } = fixture();
+  expect(desktop.inspectRecovery(d)).toEqual({ epoch: 0, previous: null });
+
+  desktop.recover(d, 'boot', 0);
+  desktop.active(d, 'boot', 1);
+  desktop.prepare(d, 'move', 1);
+  state.drained = true;
+  desktop.drained(d, 'move', 2);
+  await host.take(h, 'move', 2);
+  host.active(h, 'move', 2);
+
+  state.drained = false;
+  expect(() => host.retireCleanly()).toThrow();
+  state.drained = true;
+  const retired = host.retireCleanly();
+  expect(retired).toMatchObject({ operationId: 'move', epoch: 2, phase: 'abort', holder: 'host' });
+
+  const inspected = desktop.inspectRecovery(d);
+  expect(inspected.epoch).toBe(2);
+  expect(inspected.previous).toMatchObject({ operationId: 'move', epoch: 2, phase: 'abort', holder: 'host' });
+
+  const ledgerFile = join(profile, readdirSync(profile).find(f => f.endsWith('.receipts'))!);
+  const originalContent = readFileSync(ledgerFile, 'utf8');
+  const lines = originalContent.trim().split('\n');
+  const [firstRow, firstHash] = JSON.parse(lines[0]) as [Record<string, unknown>, string];
+  lines[0] = JSON.stringify([{ ...firstRow, operationId: 'tampered' }, firstHash]);
+  fs.writeFileSync(ledgerFile, lines.join('\n') + '\n', 'utf8');
+  expect(() => desktop.inspectRecovery(d)).toThrow(/Regional IM ownership could not be verified/);
+
+  fs.writeFileSync(ledgerFile, originalContent, 'utf8');
+  const desktopRestart = createRegionalOwnership('desktop', { ...identity, instance: 'desktop-2' }, guard, proof);
+  const d2 = { ...d, peerInstance: 'host-2', connectionId: 'conn-2' };
+  expect(desktopRestart.inspectRecovery(d2).epoch).toBe(2);
+  const next = desktopRestart.recover(d2, 'boot-2', 2);
+  expect(next.receipt).toMatchObject({ operationId: 'boot-2', epoch: 3, phase: 'take', holder: 'desktop' });
+  desktopRestart.active(d2, 'boot-2', 3);
+  desktopRestart.releaseRetired();
+});
+
+it('retires a previously drained host receipt via retireCleanly(previous) without stealing an occupied lock', async () => {
+  const { desktop, host, d, h, state } = fixture();
+  desktop.recover(d, 'boot', 0);
+  desktop.active(d, 'boot', 1);
+  desktop.prepare(d, 'move', 1);
+  state.drained = true;
+  desktop.drained(d, 'move', 2);
+  await host.take(h, 'move', 2);
+  const active = host.active(h, 'move', 2);
+
+  host.releaseRetired();
+  expect(host.retireCleanly(active)).toMatchObject({ operationId: 'move', epoch: 2, phase: 'abort', holder: 'host' });
+  expect(desktop.inspectRecovery(d).epoch).toBe(2);
+  expect(desktop.inspectRecovery(d).previous?.phase).toBe('abort');
 });

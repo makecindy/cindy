@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY, parseByokProvidersResponse } from '@cindy/model-providers';
 import { ServerApiError } from '../../serverApiClient.js';
 import { byokCacheKey, createByokCache, sha256Hex } from '../byokCache.js';
 import { createByokSync } from '../byokSync.js';
@@ -80,10 +81,10 @@ describe('encrypted BYOK snapshot contract', () => {
     sync.setOwner({ ...owner, scope: 'generation-2' });
     expect(replace.mock.lastCall?.[3]).toBe(false);
     await sync.sync();
-    expect(fetch.mock.calls[0]?.[1].headers).toEqual({ 'X-Cindy-Model-Capabilities': 'byok_plugin_engines' });
+    expect(fetch.mock.calls[0]?.[1].headers).toEqual({ 'X-Cindy-Model-Capabilities': 'byok_plugin_engines,byok_upstream_guide_copy' });
     expect(replace.mock.lastCall?.[2][0].pluginEngine).toEqual(binding);
     expect(replace.mock.lastCall?.[3]).toBe(true);
-    expect(h.cache.load(owner)?.capabilities).toEqual(['byok_plugin_engines']);
+    expect(h.cache.load(owner)?.capabilities).toEqual([BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY]);
     const restored = vi.fn();
     createByokSync({ cache: h.cache, fetch: vi.fn(), replace: restored }).setOwner({ ...owner, scope: 'generation-3' });
     expect(restored.mock.lastCall?.[2][0].pluginEngine).toEqual(binding);
@@ -120,13 +121,58 @@ describe('encrypted BYOK snapshot contract', () => {
       expect.objectContaining({ pluginEngine: binding, models: [
         expect.objectContaining({ name: 'Updated chat' }), expect.objectContaining({ id: pluginModel.id, agents: [], pluginEngine: pluginModel.pluginEngine }),
       ] }),
-    ], source === 'live', false]);
+    ], source === 'live', false, new Set()]);
     expect(onDirectoryAccepted).not.toHaveBeenCalled();
     fetch.mockResolvedValueOnce({ ...confirmed, revision: '2', providers: [] });
     await runtime.sync();
-    expect(replace.mock.lastCall?.slice(2)).toEqual([[], true, true]);
+    expect(replace.mock.lastCall?.slice(2)).toEqual([[], true, true, new Set()]);
     expect(onDirectoryAccepted).toHaveBeenCalledOnce();
   });
+
+  it.each(['v2', 'v3-empty', 'v3-copy-only'] as const)(
+    'keeps the last confirmed binding without restoring its guide copy on %s', async legacy => {
+      const { cache, values } = fixture();
+      const plugin = BYOK_PLUGIN_ENGINES_CAPABILITY;
+      const guide = BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY;
+      const capabilities = [plugin, guide];
+      const pluginEngine = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
+      const upstreamAccess = { state: 'requires_application', reason: 'revoked' };
+      const confirmed = { ...directory, schemaVersion: 3, capabilities,
+        providers: [{ ...provider, pluginEngine, upstreamAccess, upstreamGuide: { hint: 'Previous guide' },
+          models: [{ ...provider.models[0]!, agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+        }],
+      };
+      const fetch = vi.fn().mockResolvedValueOnce(confirmed).mockResolvedValueOnce(credentials);
+      const replace = vi.fn();
+      const onDirectoryAccepted = vi.fn();
+      const sync = createByokSync({ cache, fetch, replace, onDirectoryAccepted });
+      sync.setOwner(owner);
+      await expect(sync.sync()).resolves.toBe(true);
+      const snapshot = JSON.parse(values.get(byokCacheKey(owner))!);
+      expect(snapshot.catalog.providers[0].upstreamGuide).toEqual({ hint: 'Previous guide' });
+      const oldReader = parseByokProvidersResponse(snapshot.catalog, [plugin], true);
+      expect(oldReader).toMatchObject({ ok: true, value: { providers: [{ id: provider.id, pluginEngine, upstreamAccess }] } });
+      if (oldReader.ok) expect(oldReader.value.providers[0]).not.toHaveProperty('upstreamGuide');
+      onDirectoryAccepted.mockClear();
+      if (legacy === 'v2') fetch.mockRejectedValueOnce(new ServerApiError('INVALID_PARAMS', 400, 'old schema'));
+      const returned = legacy === 'v3-copy-only' ? [{ ...provider, upstreamAccess, upstreamGuide: { hint: 'Current guide' } }] : [];
+      fetch.mockResolvedValueOnce({ ...directory, schemaVersion: legacy === 'v2' ? 2 : 3,
+        capabilities: legacy === 'v3-copy-only' ? [guide] : [], providers: returned,
+      }).mockResolvedValueOnce(credentials);
+      await expect(sync.sync()).resolves.toBe(false);
+      const projected = replace.mock.lastCall?.[2][0];
+      expect(projected.pluginEngine).toEqual(pluginEngine);
+      expect(projected.upstreamGuide).toEqual(legacy === 'v3-copy-only' ? { hint: 'Current guide' } : undefined);
+      expect(projected.upstreamAccess).toEqual(legacy === 'v3-copy-only' ? upstreamAccess : undefined);
+      expect(replace.mock.lastCall?.slice(3)).toEqual([true, false, new Set([provider.id])]);
+      expect(onDirectoryAccepted).not.toHaveBeenCalled();
+      const cached = cache.load(owner)!;
+      expect(cached.catalog.capabilities).toEqual([plugin]);
+      expect(cached.catalog.providers[0]).toMatchObject({ id: provider.id, pluginEngine });
+      expect(cached.catalog.providers[0]).not.toHaveProperty('upstreamGuide');
+      expect(JSON.parse(values.get(byokCacheKey(owner))!).savedAt).toBe(snapshot.savedAt);
+    },
+  );
 
   it('keeps an incompatible plugin route paused across old replicas until a confirmed directory arrives', async () => {
     const binding = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };

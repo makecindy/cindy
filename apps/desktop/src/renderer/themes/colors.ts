@@ -862,6 +862,18 @@ const GENERATED_DEFAULTS = {
     "light": "#FFFFFF",
     "dark": "#FFFFFF"
   },
+  "bot-group-mention-self-bg": {
+    "light": "#3463B1",
+    "dark": "#3463B1"
+  },
+  "bot-group-mention-self-fg": {
+    "light": "#FFFFFF",
+    "dark": "#FFFFFF"
+  },
+  "bot-group-mention-all-fg": {
+    "light": "#1D4ED8",
+    "dark": "#93C5FD"
+  },
   "chat-input-chip-bg": {
     "light": "var(--surface-chip)",
     "dark": "var(--surface-chip)"
@@ -2708,6 +2720,9 @@ registerColor('bot-avatar-pink-bg', GENERATED_DEFAULTS["bot-avatar-pink-bg"], 'B
 registerColor('bot-avatar-graphite-bg', GENERATED_DEFAULTS["bot-avatar-graphite-bg"], 'Bot 头像底色 — graphite 中性档(旧 graphite 数据映射到这里)');
 registerColor('bot-unread-bg', GENERATED_DEFAULTS["bot-unread-bg"], '伙伴列表未读徽标底色 — IM 未读语义(登记例外,theme-invariant;× bot-unread-fg = 4.53:1)');
 registerColor('bot-unread-fg', GENERATED_DEFAULTS["bot-unread-fg"], '伙伴列表未读徽标前景 — 恒白(不能借 accent-pure-cta-fg:那个会在 Dark 翻成黑)');
+registerColor('bot-group-mention-self-bg', GENERATED_DEFAULTS["bot-group-mention-self-bg"], '伙伴群正文个人提及底色');
+registerColor('bot-group-mention-self-fg', GENERATED_DEFAULTS["bot-group-mention-self-fg"], '伙伴群正文个人提及文字');
+registerColor('bot-group-mention-all-fg', GENERATED_DEFAULTS["bot-group-mention-all-fg"], '伙伴群正文全员提及文字');
 registerColor('chat-input-chip-bg', GENERATED_DEFAULTS["chat-input-chip-bg"], 'Light Gray — docs/design-rules/cindy-design-system.md Chip');
 registerColor('chat-input-chip-border', GENERATED_DEFAULTS["chat-input-chip-border"], 'Board — 1px outline');
 registerColor('chat-input-chip-text', GENERATED_DEFAULTS["chat-input-chip-text"], 'Near Black');

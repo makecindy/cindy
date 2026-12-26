@@ -9,7 +9,7 @@ import { listProjectsForControl } from '../../../desktop/src/main/im/shared/cont
 import { imProjectAliasForDir, syncImProjectWorkspaces } from '../../../desktop/src/main/im/shared/imProjectPorts.js';
 import type { PersonalChannelCoreDeps } from '../../../desktop/src/main/im/shared/personalChannelCore.js';
 import {
-  clearPersonalChannelChoice, listPersonalChannelsForCompanion, readPersonalChannelChoice, writePersonalChannelChoice,
+  clearPersonalChannelChoice, clearPersonalChannelCompanion, listPersonalChannelsForCompanion, readPersonalChannelChoice, writePersonalChannelChoice,
 } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
@@ -56,11 +56,17 @@ export function createHostPersonalChannelSource(
     projectAlias: imProjectAliasForDir,
     projectModel: async alias => (await resolveImProjectRoute(alias))?.model ?? null,
     readChoice: channel => { check(); return readPersonalChannelChoice(channel, root); },
-    writeChoice: (channel, patch) => { write(); writePersonalChannelChoice(channel, patch, root); committed = true; },
+    writeChoice: (channel, patch) => { write(); writePersonalChannelChoice(channel, patch, root, write); committed = true; },
     clearChoice: channel => {
       write();
-      committed = clearPersonalChannelChoice(channel, root);
+      committed = clearPersonalChannelChoice(channel, root, write);
       return committed;
+    },
+    clearCompanion: (channel, botId) => {
+      write();
+      const cleared = clearPersonalChannelCompanion(channel, botId, root, write);
+      committed ||= cleared;
+      return cleared;
     },
     listChannelsForCompanion: botId => { check(); return listPersonalChannelsForCompanion(botId, root); },
     readBotStatus: account.readBotStatus, withBotLocks: withBotProfileLocks,

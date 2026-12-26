@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "400002",
+    "message": "Key: 'T2AV2Request.Text' Error:Field validation for 'Text' failed on the 'required' tag",
+    "message_zh": "请求参数无效或缺失，请检查该参数取值是否正确。",
+    "type": "CodeInvalidParameter",
+    "source": "client",
+    "request_id": "00000000-0000-4000-8000-000000000020"
+  }
+}
