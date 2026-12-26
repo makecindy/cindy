@@ -448,12 +448,30 @@ test('restore: the task list and a send make an archived task active through the
     assert.ok(row.updatedAt > 1, 'the transaction stamps updated_at');
   }
   assert.deepEqual(f.events.map(e => [e.sessionId, e.patch]), [
-    ['restore-list', { status: 'active', title: 'Back', archivedAt: null, snoozedUntil: null, snoozedAt: null }],
-    ['restore-send', { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null }],
+    ['restore-list', { status: 'active', title: 'Back', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null }],
+    ['restore-send', { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null }],
   ]);
   assert.deepEqual(f.restoreCalls, [['task list', 'restore-list']]);
   await f.taskRestore.restoreArchivedSessionForSend('restore-send');
   assert.equal(f.events.length, 2);
+});
+
+test('restore: clearing a silent turn policy is announced to clients', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await archivedTask(f, 'restore-silent');
+  await f.database.drizzle.update(sessions).set({ lastTurnInboxPolicy: 'silent' }).where(eq(sessions.id, 'restore-silent'));
+  await f.update('restore-silent', { status: 'active' });
+  assert.equal((await f.row('restore-silent')).lastTurnInboxPolicy, null);
+  assert.deepEqual(f.events.filter(e => e.type === 'session_changed' && e.sessionId === 'restore-silent').map(e => e.patch),
+    [{ status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null }]);
+
+  await archivedTask(f, 'restore-send-silent');
+  await f.database.drizzle.update(sessions).set({ lastTurnInboxPolicy: 'silent' }).where(eq(sessions.id, 'restore-send-silent'));
+  f.events.length = 0;
+  await f.taskRestore.restoreArchivedSessionForSend('restore-send-silent');
+  assert.equal((await f.row('restore-send-silent')).lastTurnInboxPolicy, null);
+  assert.deepEqual(f.events.filter(e => e.type === 'session_changed' && e.sessionId === 'restore-send-silent').map(e => e.patch),
+    [{ status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null, lastTurnInboxPolicy: null }]);
 });
 
 test('restore: both routes record the restore, so later idle archiving keeps the task', { timeout: 30_000 }, async t => {

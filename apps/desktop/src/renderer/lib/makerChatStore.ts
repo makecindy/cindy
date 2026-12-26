@@ -524,6 +524,7 @@ import {
   clearIssueConfirmDraftsForSession,
   type IssueConfirmDraft,
 } from '@/lib/issueConfirmDraftStore';
+import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
   canStartComposerSteer,
   canStartQueuedSteer,
@@ -3524,7 +3525,10 @@ function _purgeSession(
   sessionId: string,
   opts?: { keepPersistedOutbox?: boolean; remoteSession?: boolean; keepWindowCards?: boolean },
 ): void {
-  if (!opts?.keepWindowCards) windowSystemCards.delete(sessionId);
+  if (!opts?.keepWindowCards) {
+    windowSystemCards.delete(sessionId);
+    clearUserMessageEditDrafts(sessionId);
+  }
   localHistoryClears.delete(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
@@ -10760,11 +10764,11 @@ function subscribeToMessageRemovals(sessionId: string, listener: MessageRemovalL
 }
 
 function notifyMessageRemovals(sessionId: string, clientIds: Iterable<string>): void {
+  clearUserMessageEditDrafts(sessionId, clientIds);
   for (const listener of messageRemovalListeners.get(sessionId) ?? []) listener(clientIds);
 }
 
 function notifyRewoundMessages(sessionId: string, clientId: string): void {
-  if (!messageRemovalListeners.has(sessionId)) return;
   const messages = sessions.get(sessionId)?.messages ?? [];
   const index = messages.findIndex((message) => message.clientId === clientId);
   if (index >= 0) {
@@ -14327,13 +14331,20 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           await Promise.all([view.refresh(false, !opts?.activationRead), reconcilePendingInteractions(sessionId)]);
         }
         if (getRemoteHistoryView(sessionId) !== view || !view.isActive()) return false;
-        if (isHistoryViewUnavailable(view.getSnapshot().error)) {
+        const refreshSnapshot = view.getSnapshot();
+        if (isHistoryViewUnavailable(refreshSnapshot.error)) {
           releaseRemoteHistoryView(sessionId, view);
           return runRemoteReconcile(sessionId, { ...opts, force: true }, noteHydration);
         }
+        if (refreshSnapshot.error) {
+          const failure = classifyHistoryPrefetchError(refreshSnapshot.error);
+          if (failure.kind === 'session-terminal' || failure.kind === 'device-unsupported') {
+            throw refreshSnapshot.error;
+          }
+        }
         {
           const liveRows = opts?.force ? [...rowsAtStart.values()].filter((row) => row.isStreaming) : [];
-          const summaries = historyWorkSummaries(view.getSnapshot().items);
+          const summaries = historyWorkSummaries(refreshSnapshot.items);
           const recoveryKeys = new Set(summaries.filter((summary) => liveRows.some((row) => {
             if (summary.parentToolUseId && !row.parentToolUseId) return false;
             const createdAt = Date.parse(row.createdAt ?? '');

@@ -313,21 +313,19 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
   const uniquePartnerCount = new Set(entries.map((entry) => entry.teammateKey)).size;
   const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
   const hasError = entries.some((entry) => entry.item.status === 'error');
-  const hasAwaiting = entries.some((entry) => entry.item.status === 'awaiting');
+  const awaitingCount = entries.filter((entry) => entry.item.status === 'awaiting').length;
+  const hasAwaiting = awaitingCount > 0;
   const hasUnreadDone = entries.some((entry) => entry.item.unreadDone);
 
-  const summaryLabel =
-    workingCount > 0 && workingCount < entries.length
-      ? `${t('devices.sessionImport.groupTasks', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
-      : workingCount > 0
-        ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
-        : t('devices.sessionImport.groupTasks', { count: entries.length });
-  const summaryStatusLabels = [
-    ...(hasError ? [t(mobileTaskStatusLabelKey('error'))] : []),
-    ...(hasAwaiting ? [t(mobileTaskStatusLabelKey('awaiting'))] : []),
-    ...(hasUnreadDone ? [t(mobileTaskStatusLabelKey('pending', true))] : []),
-  ];
-  const toggleAccessibilityLabel = [summaryLabel, ...summaryStatusLabels].filter(Boolean).join(', ');
+  const summaryLabel = hasAwaiting
+    ? t('devices.companions.needsResponse', { count: awaitingCount })
+    : '';
+  const toggleAccessibilityLabel = [
+    summaryLabel || (expanded ? t('devices.companions.collapseNested') : t('devices.companions.expandNested')),
+    hasError && t(mobileTaskStatusLabelKey('error')),
+    workingCount > 0 && t(mobileTaskStatusLabelKey('running')),
+    hasUnreadDone && t(mobileTaskStatusLabelKey('pending', true)),
+  ].filter(Boolean).join(', ');
 
   const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
   const hiddenCount = entries.length - visibleEntries.length;

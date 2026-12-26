@@ -6998,7 +6998,9 @@
         "lowest": "최저"
       },
       "capThreads": "툴체인 병렬 처리 제한",
-      "capThreadsHint": "VITEST_MAX_FORKS, MAKEFLAGS 등의 환경 변수를 주입하여 단일 테스트나 빌드 명령이 모든 CPU 코어를 점유하지 않도록 합니다. 새로 시작된 Agent에만 적용되며, 직접 설정한 동일한 변수는 덮어쓰지 않습니다."
+      "capThreadsHint": "VITEST_MAX_FORKS, MAKEFLAGS 등의 환경 변수를 주입하여 단일 테스트나 빌드 명령이 모든 CPU 코어를 점유하지 않도록 합니다. 새로 시작된 Agent에만 적용되며, 직접 설정한 동일한 변수는 덮어쓰지 않습니다.",
+      "delegationDepth": "위임 깊이 상한",
+      "delegationDepthHint": "소스 체인을 따라 중첩된 작업 위임의 최대 단계입니다. 기본값은 4이며, 0으로 설정하면 깊이 검사를 비활성화합니다(동시성 및 빈도 제한은 계속 적용됩니다). 변경 사항은 즉시 적용됩니다."
     },
     "piPackages": {
       "title": "Pi 확장",
@@ -11155,7 +11157,8 @@
             "composer_completion": "입력 자동 완성",
             "composer_attachment": "첨부 파일 작업",
             "sidebar_section": "사이드바 콘텐츠",
-            "window_titlebar": "창 제목 표시줄"
+            "window_titlebar": "창 제목 표시줄",
+            "message_selection": "AI 응답 선택 부분"
           },
           "kinds": {
             "button": "버튼",
@@ -20394,6 +20397,7 @@
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
       "acpModelNotOffered": "플러그인 엔진을 시작할 때 선택한 모델을 사용할 수 없었습니다.",
       "piModelUnavailable": "선택한 모델이 현재 Pi 모델 카탈로그에 없습니다. 다른 모델을 선택한 후 다시 시도하세요.",
+      "modelToolsUnsupported": "현재 모델은 도구 호출을 지원하지 않습니다. 도구 호출을 지원하는 모델로 전환한 후 다시 시도하세요.",
       "turnPolicyUnsupported": "이 엔진은 이 채팅에서 필요한 메시지별 권한 확인을 지원하지 않습니다. Codex 등 다른 엔진으로 바꾼 뒤 원래 채팅에서 다시 보내세요.",
       "chooseAnotherModel": "다른 모델 선택",
       "imageOmitted": "이미지 ‘{{name}}’이(가) 손상되어 건너뛰었습니다. 텍스트는 유지됩니다. 필요하면 다른 이미지를 보내세요.",

@@ -143,6 +143,17 @@ describe('remote schedule event store', () => {
     } finally { off(); }
   });
 
+  it('refreshes the schedule list when a manual start moves lastFiredAt or is reverted', () => {
+    remoteScheduleEventStore.apply('dev-1', { type: 'fired', scheduleId: 'sched-1', runId: 'run-1', lastFiredAt: 20 });
+    expect(remoteScheduleEventStore.getSnapshot('dev-1')).toMatchObject({ scheduleListVersion: 1 });
+    remoteScheduleEventStore.apply('dev-1', {
+      type: 'deferred', scheduleId: 'sched-1', runId: 'run-1', revertedFire: { firedAt: 20, lastFiredAt: 10 },
+    });
+    expect(remoteScheduleEventStore.getSnapshot('dev-1')).toMatchObject({ scheduleListVersion: 2 });
+    remoteScheduleEventStore.apply('dev-1', { type: 'fired', scheduleId: 'sched-1', runId: 'run-1' });
+    expect(remoteScheduleEventStore.getSnapshot('dev-1')).toMatchObject({ scheduleListVersion: 2 });
+  });
+
   it('projects run lifecycle and read events into targeted refresh versions', () => {
     remoteScheduleEventStore.apply('dev-1', { type: 'fired', scheduleId: 'sched-1', runId: 'run-1' });
     expect(remoteScheduleEventStore.getSnapshot('dev-1')).toMatchObject({
