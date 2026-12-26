@@ -196,6 +196,9 @@ import {
   resolveCollabDispatchResult,
 } from '../../maker-ipc/collabSendOutcome.js';
 import { admitTaskAction, TaskActionAuthorizationError, type TaskActionScope } from '../../maker-ipc/taskActionAuthorization.js';
+import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
+import * as deviceSettings from '../../device-link/settings-store.desktop.js';
+import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
 import { getDeviceId } from '../../authManager.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createDesktopMcpProviders } from '../mcp-providers.js';
@@ -464,6 +467,43 @@ describe('collab send outcome semantics', () => {
     mockState.invitationInput = null;
     mockState.invitationOwner = true;
     vi.clearAllMocks();
+  });
+
+  it('uses the same guest delegation setting for task authorization and dispatch', async () => {
+    const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+    const release = markSharedGuestSteer({ id: 'source', instanceId: 'instance' });
+    const settings = vi.spyOn(deviceSettings, 'readDeviceLinkSettings');
+    try {
+      commitVolatileAppSession('cloud', 'delegation-owner');
+      setCurrentDbClient(db, 'delegation-owner');
+      await db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, source TEXT, cleared_at INTEGER, remote_host_id TEXT)');
+      await db.exec('CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER)');
+      await db.exec('CREATE TABLE bot_profiles(id TEXT PRIMARY KEY, status TEXT)');
+      await db.exec("INSERT INTO sessions VALUES ('source','active','desktop',NULL,NULL)");
+      mockState.invitationInput = {
+        key: 'guest-input', boundary: 'instance:1', accountScoped: false, ownerInput: false,
+        permission: { isCurrent: () => true, planModeEnabled: false, permissionMode: 'auto' },
+      };
+      const { helper, send } = movedDelivery({});
+      const accepted = { ok: true, targetSessionId: 'target', agentKind: 'codex', wakeKind: 'already-active' };
+      send.mockResolvedValue(accepted);
+      const dispatch = () => withToolCallAuthority(helper.authorizeCall, {
+        sessionId: 'source', server: 'cindy_helper', tool: 'send_to_session',
+        args: { target_session_id: 'target', message: 'hello' },
+      }, () => helper.sendToSession!({ dispatcherSessionId: 'source', targetSessionId: 'target', message: 'hello' }));
+      settings.mockReturnValue(deviceSettings.__testing.normalize({ sharedTaskGuestDelegation: false }));
+      expect(await dispatch()).toMatchObject({ isError: true });
+      expect(send).not.toHaveBeenCalled();
+      settings.mockReturnValue(deviceSettings.__testing.normalize({ sharedTaskGuestDelegation: true }));
+      expect(await dispatch()).toEqual(accepted);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      settings.mockRestore();
+      release();
+      commitVolatileAppSession('signed-out');
+      clearCurrentDbClient(db);
+      await db.dispose();
+    }
   });
 
   it('preserves genuine authorization errors from local send_to_session', async () => {

@@ -1164,8 +1164,10 @@ export function startCompanionCloud(input: {
 
   function syncFailure(error: unknown): CompanionCloudActionResult {
     const code = errorCode(error);
+    const status = error instanceof Error && 'status' in error ? error.status : undefined;
+    const clientError = typeof status === 'number' && status >= 400 && status < 500;
     return ['NOT_HOME', COMPANION_VALUE_TOO_LARGE, COMPANION_READ_INCOMPLETE, 'COMPANION_STILL_CHANGING', 'INVALID_AVATAR', 'AVATAR_UPLOAD_FAILED'].includes(code)
-      ? { ok: false, code: 'FAILED' } : actionFailure(error, 'OFFLINE');
+      ? { ok: false, code: 'FAILED' } : actionFailure(error, clientError ? 'FAILED' : 'OFFLINE');
   }
 
   async function flushOwn(botId: string, options: { preferencesOnly?: boolean } = {}): Promise<CompanionCloudActionResult> {

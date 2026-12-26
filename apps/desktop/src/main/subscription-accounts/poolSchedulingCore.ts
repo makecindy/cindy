@@ -86,6 +86,13 @@ export function poolAccountModelAvailable(input: PoolAccountAvailabilityInput): 
   return !!scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now;
 }
 
+export function poolBoundBelowReserve(
+  provider: SubscriptionProvider, usage: UsageInput, model: string, reservePercent: number, now: number,
+): boolean | undefined {
+  const facts = providerGroupMemberUsageState(usage, nativeModel(provider, model), now, provider === 'openai' ? 'codex' : 'claude-code');
+  return facts.limited || (facts.minWindowLeft != null ? facts.minWindowLeft <= reservePercent : undefined);
+}
+
 export function poolProfileGroups<T extends { id: string }>(
   accounts: readonly T[], ownerOf: (account: T) => string, identityOf: (account: T) => string | undefined,
 ): T[][] {

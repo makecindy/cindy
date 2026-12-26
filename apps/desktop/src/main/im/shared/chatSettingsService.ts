@@ -112,6 +112,7 @@ function viewOf(
     route: stored?.route ?? null,
     permissionMode: (companionBotId === botId ? stored : readImChatSettings(channel, companionBotId, chat.chatId))?.permissionMode ?? null,
     members,
+    ...(channel === 'feishu' && !dm && companionBotId === botId ? { receiveTopicVideos: stored?.receiveTopicVideos === true } : {}),
     membersPaused: members && memberSettings?.membersPaused === true,
     memberLimit: memberSettings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT,
   };
@@ -230,6 +231,12 @@ export async function saveImChatSettings(
   const memberBotId = imChatMemberSettingsBotId(channel, botId);
   const projects = await projectOptions();
   const update: ImChatSettingsUpdate = {};
+  if (patch.receiveTopicVideos !== undefined) {
+    if (channel !== 'feishu' || chatId === IM_CHAT_DM_KEY || companionBotId !== botId) {
+      throw new Error('IM_CHAT_SETTINGS_INVALID');
+    }
+    update.receiveTopicVideos = patch.receiveTopicVideos;
+  }
   if (patch.projectToken !== undefined) {
     if (patch.projectToken === null) update.projectDir = null;
     else {

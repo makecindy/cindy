@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceStartupCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
+import { reconcileStaleAsyncAskUserRowsAtStartup } from './staleAsyncAskUserReconcile.js';
 
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -19,6 +20,7 @@ import {
 import { ownerDatabasePath, prepareModelDefaultsProfile } from './modelDefaultsProfile';
 import { ensureCjkFtsTempTriggersInstalled } from './registerCjkSeg';
 import { installHistorySessionWriteCounters } from './historySessionWrites.js';
+import { installScheduleIndexWriteCounters } from './scheduleIndexWrites.js';
 import { acquireSchemaStartupLease, type SchemaMigrationLease } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
 import { configureSqliteVecExtPath, loadSqliteVec, resetSqliteVecState } from './sqliteVecLoader';
@@ -137,6 +139,11 @@ export async function openOwnerDatabase(
     if (vec.loaded) installDeletedTaskVectorCleanup(db);
     ensureCjkFtsTempTriggersInstalled(db);
     installHistorySessionWriteCounters(db);
+    installScheduleIndexWriteCounters(db);
+    if (writerLease) {
+      assertAdmission?.();
+      reconcileStaleAsyncAskUserRowsAtStartup(db);
+    }
     writerLease?.release();
     writerLease = null;
     repairImportedSessionTitlesAtStartup(db);

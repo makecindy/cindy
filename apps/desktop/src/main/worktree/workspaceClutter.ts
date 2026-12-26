@@ -5,7 +5,7 @@ import {
   type WorkspaceClutterSummary,
 } from '../../shared/worktreeWorkspaceClutter';
 import { getDbClient } from '../localDb/client/current';
-import { resolveExistingDirectory } from './existingDirectory';
+import { isExistingDirectory, resolveExistingDirectory } from './existingDirectory';
 import { gitExec } from './gitExec';
 import { estimateDirectoryDiskBytes, readLastWorktreeSizeEstimate } from './idleWorktreeCleanup';
 import { listRecycleRecords } from './recycleJournal';
@@ -124,7 +124,7 @@ export async function readWorkspaceClutterSummary(
   const repoRootKey = normalizePathKey(physicalRepo);
 
   const [branchesRes, worktreesRes, activePathsRaw, failedRecyclePathsRaw] = await Promise.all([
-    exec(['for-each-ref', '--format=%(refname:short)', 'refs/heads'], physicalRepo, {
+    exec(['for-each-ref', '--format=%(refname)', 'refs/heads'], physicalRepo, {
       timeoutMs: 5_000,
     }),
     exec(['worktree', 'list', '--porcelain', ...(deps?.resolveCheckout ? ['-z'] : [])], physicalRepo, {
@@ -137,7 +137,8 @@ export async function readWorkspaceClutterSummary(
   const branchNames = branchesRes.stdout
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((ref) => (ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref));
   const localBranchCount = branchNames.length;
   const cindyBranchCount = branchNames.filter((name) => CINDY_BRANCH_PATTERN.test(name)).length;
 
@@ -247,11 +248,11 @@ export async function readWorkspaceClutterSummary(
   };
 }
 
-export function readRegisteredWorkspaceClutter(
+export async function readRegisteredWorkspaceClutter(
   baseRepo: string,
   registry: readonly { sessionId: string; path: string; baseRepo: string; ephemeral?: boolean }[],
   refs: readonly { id: string; status?: string | null; projectDir?: string | null; worktreePath?: string | null }[],
-): WorkspaceClutterSummary {
+): Promise<WorkspaceClutterSummary> {
   const owned = new Map(refs.map(ref => [ref.id, ref.status]));
   const root = normalizePathKey(baseRepo);
   const byPath = new Map<string, { directory: string; active: boolean }>();
@@ -269,6 +270,9 @@ export function readRegisteredWorkspaceClutter(
     const status = owned.get(entry.sessionId);
     record(entry.path, status !== 'archived' && status !== 'deleted');
   }
+  await mapBounded([...byPath], REALPATH_CONCURRENCY, async ([key, entry]) => {
+    if (!entry.active && !await isExistingDirectory(entry.directory)) byPath.delete(key);
+  });
   const protectedWorktreePaths = [...byPath.values()].filter(entry => entry.active).map(entry => entry.directory);
   const counts = {
     localBranchCount: 0, cindyBranchCount: 0, worktreeCount: byPath.size,

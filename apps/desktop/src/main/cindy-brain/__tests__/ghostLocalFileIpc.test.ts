@@ -232,6 +232,7 @@ function harness(
   );
   const pluginPageActivityCleaner = vi.fn(async () => {});
   const gate = new PluginRetirement({
+    log: { warn() {} },
     identity: id => { const current = installed.get(id); return current?.enabled && current.approval.state === 'approved'
       ? { owner: session.dataOwnerId, revision: current.approval.revision } : null; },
     scopeOwner: () => session.dataOwnerId, invalidate() {}, revoke: options.revoke ?? (async () => {}),
@@ -374,6 +375,7 @@ describe('local file recovery and source gates through production IPC callbacks'
     const old = f.gate.begin(id);
     const update = () => f.callbacks['ghosts:update']({}, '/local.cindy', f.updateOptions);
     await expect(update()).rejects.toThrow('process wait expired');
+    expect(f.gate.hasFailed(id)).toBe(false);
     expect(f.installed.get(id)).toBe(f.ghost);
     expect(f.manager.update).not.toHaveBeenCalled();
     expect(f.gate.admit(id)).not.toBeNull();
@@ -386,6 +388,39 @@ describe('local file recovery and source gates through production IPC callbacks'
     expect(revoke).toHaveBeenCalledTimes(2);
     expect(f.manager.update).toHaveBeenCalledOnce();
     expect(old.generationCurrent()).toBe(false);
+  });
+
+  it.each(['deadline', 'revoke-error'] as const)('requires restart after permanent update retirement failure: %s', async failure => {
+    vi.useFakeTimers();
+    const exit = Promise.withResolvers<void>();
+    const f = harness({ revoke: async (_id, _reason, wait) => {
+      if (failure === 'revoke-error') throw new Error('exit unknown');
+      wait!.onTimeout(new Error('process wait expired'), () => true);
+      await exit.promise;
+    } });
+    const id = f.target.expectedInstalledInstanceId;
+    const old = f.gate.begin(id);
+    const update = () => f.callbacks['ghosts:update']({}, '/local.cindy', f.updateOptions);
+    try {
+      if (failure === 'deadline') {
+        await expect(update()).rejects.toThrow('process wait expired');
+        await vi.advanceTimersByTimeAsync(15_000);
+      } else {
+        await expect(update()).rejects.toMatchObject({ code: 'GHOST_RESTART_REQUIRED' });
+      }
+      exit.resolve();
+      old.release();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(update()).rejects.toMatchObject({ code: 'GHOST_RESTART_REQUIRED' });
+      expect(f.gate.admit(id)).not.toBeNull();
+      expect(f.installed.get(id)).toBe(f.ghost);
+      expect(f.spawnIfResident).not.toHaveBeenCalled();
+      expect(f.manager.update).not.toHaveBeenCalled();
+    } finally {
+      exit.resolve();
+      old.release();
+      vi.useRealTimers();
+    }
   });
 
   it.each(['commit', 'rollback', 'stop-error', 'post-commit-error'] as const)(

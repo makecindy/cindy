@@ -726,12 +726,13 @@ function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
   const attachmentsRef = { current: [] as string[] };
   const bindings = {
     ...voiceDictationBindings(), draftRef, composerDocumentRef, composerInputRef: ref, Platform,
-    attachmentsRef, getPendingUploadCount: () => 0, composerDocumentsEqual, deviceId: 'phone',
+    composerDocumentsEqual, deviceId: 'phone',
     getPendingCompanionReplyQuote: () => null, companionReplyQuoteScope: () => 'target',
-    holdToTalkDraftSnapshotRef: { current: { initialDocument, initialAttachments: attachmentsRef.current, initialUploadCount: 0, initialReply: null, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
+    holdToTalkDraftSnapshotRef: { current: { initialDocument, hasNewAttachments: () => attachmentsRef.current.length > 0, initialReply: null, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
     resolveVoiceDraftAtFinish, replaceComposerTextRange,
     applyTypedComposerChange, holdToTalkDriverDepsRef: { current: { applyTypedComposerChange } },
     requestAnimationFrame: nextFrame, sendLatestRef: { current: sendLatest },
+    sendVoiceBubble: (_transcript: string, run: (clientId?: string) => Promise<unknown>) => { void run('voice-bubble'); },
     outboxSessionAliveRef, sessionId: 'here', navigation,
   };
   const handle = pageCallback('handleHoldToTalkAction', bindings);
@@ -747,15 +748,14 @@ it('preserves edits made while a released voice message is finishing on both scr
   expect(composerDocumentProjectedText(existing.composerDocumentRef.current)).toBe('新输入\n语音');
   expect(existing.sendLatest).not.toHaveBeenCalled();
 
-  const attachmentsRef = { current: [] };
   const holdToTalkCreatePendingRef = { current: null };
   const patchDraft = vi.fn();
   const create = pageCallback('newHoldToTalkAction', {
-    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, patchDraft, resolveVoiceDraftAtFinish,
-    getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    ...voiceDictationBindings(), holdToTalkCreatePendingRef, patchDraft, resolveVoiceDraftAtFinish,
+    firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
     firstMessageRef: { current: '新输入' },
     holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
-      initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
+      hasNewAttachments: () => false } },
   });
   create(action);
   expect(patchDraft).toHaveBeenCalledWith({ firstMessage: '新输入\n语音' });
@@ -767,24 +767,27 @@ it('sends released words together with their polished text on both screens', () 
   const action = { type: 'send', text: '语音', lateRefinement };
   const existing = mountVoiceOverlayEdit('ios');
   existing.handle(action);
-  expect(existing.sendLatest).toHaveBeenCalledExactlyOnceWith({ documentOverride: textComposerDocument('a语音b'), lateRefinement });
+  expect(existing.sendLatest).toHaveBeenCalledExactlyOnceWith({
+    documentOverride: textComposerDocument('a语音b'), lateRefinement, clientId: 'voice-bubble',
+  });
 
-  const attachmentsRef = { current: [] };
   const holdToTalkCreatePendingRef = { current: null };
   pageCallback('newHoldToTalkAction', {
-    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, patchDraft: vi.fn(), resolveVoiceDraftAtFinish,
-    getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    ...voiceDictationBindings(), holdToTalkCreatePendingRef, patchDraft: vi.fn(), resolveVoiceDraftAtFinish,
+    firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
     firstMessageRef: { current: '' },
     holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
-      initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
+      hasNewAttachments: () => false } },
   })(action);
-  expect(holdToTalkCreatePendingRef.current).toEqual({ firstMessage: '语音', lateRefinement });
+  expect(holdToTalkCreatePendingRef.current).toEqual({ firstMessage: '语音', transcript: '语音', lateRefinement });
 });
 
 it('sends an unchanged original draft when a minimized recording heard no speech', () => {
   const composer = mountVoiceOverlayEdit('ios');
   composer.handle({ type: 'send', text: '' });
-  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({ documentOverride: textComposerDocument('ab') });
+  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({
+    documentOverride: textComposerDocument('ab'), clientId: 'voice-bubble',
+  });
 
   composer.sendLatest.mockClear();
   composer.applyTypedComposerChange(textComposerDocument('new draft'));
@@ -793,12 +796,24 @@ it('sends an unchanged original draft when a minimized recording heard no speech
   expect(composerDocumentProjectedText(composer.composerDocumentRef.current)).toBe('new draft');
 });
 
-it('keeps a new attachment out of the automatic voice submission', () => {
+it('keeps a new attachment out of the automatic voice submission on both screens', () => {
   const existing = mountVoiceOverlayEdit();
   existing.attachmentsRef.current = ['photo'];
   existing.handle({ type: 'send', text: '语音' });
   expect(existing.sendLatest).not.toHaveBeenCalled();
   expect(composerDocumentProjectedText(existing.composerDocumentRef.current)).toBe('ab\n语音');
+
+  const holdToTalkCreatePendingRef = { current: null };
+  const patchDraft = vi.fn();
+  pageCallback('newHoldToTalkAction', {
+    ...voiceDictationBindings(), holdToTalkCreatePendingRef, patchDraft, resolveVoiceDraftAtFinish,
+    firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    firstMessageRef: { current: 'ab' },
+    holdToTalkDraftSnapshotRef: { current: { initialDraft: 'ab', initialSelection: { start: 2, end: 2 },
+      hasNewAttachments: () => true } },
+  })({ type: 'send', text: '语音' });
+  expect(patchDraft).toHaveBeenCalledWith({ firstMessage: 'ab\n语音' });
+  expect(holdToTalkCreatePendingRef.current).toBeNull();
 });
 
 it.each(['edit', 'focused', 'send', 'restore', 'left'] as const)('opens the iOS composer and recovers focus only for a current voice edit (%s)', action => {
@@ -1290,7 +1305,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   await running;
 });
 
-it('keeps the polished words on their way to a new task it saves', async () => {
+it('keeps the polished words and the bubble already on screen when a new task is saved', async () => {
   const noop = () => undefined;
   const ref = <T,>(current: T) => ({ current });
   const persistNewSessionCreationDraft = vi.fn(async ({ record }: { record: DurableOutboxRecord }) => record);
@@ -1328,13 +1343,13 @@ it('keeps the polished words on their way to a new task it saves', async () => {
     voiceDictionaryLearningTrackerRef: ref(null), composerAnnotationsRef: ref(null), mobileDebugLog: noop,
   });
   const refinedText = Promise.resolve('Polished words');
-  await createMessageSession({ submittedText: 'spoken words', refinedText });
+  await createMessageSession({ submittedText: 'spoken words', refinedText }, 'voice-bubble');
   expect(setError).toHaveBeenCalledExactlyOnceWith(null);
   expect(replaceCreatedSessionRoute).toHaveBeenCalledOnce();
   const saved = persistNewSessionCreationDraft.mock.calls[0]![0].record;
   expect(saved.creation?.draft.firstMessage).toBe('spoken words');
   expect(lateVoiceRefinementPatch(saved)).toMatchObject({
-    item: { clientId: 'new-task-message', text: 'Polished words' }, creation: { draft: { firstMessage: 'Polished words' } },
+    item: { clientId: 'voice-bubble', text: 'Polished words' }, creation: { draft: { firstMessage: 'Polished words' } },
   });
 });
 

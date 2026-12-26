@@ -20,6 +20,7 @@ import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
 import { useTranslation } from 'react-i18next';
+import { RendererOomRecoveryNotice } from './RendererOomRecoveryNotice';
 
 import { BrowserWebviewPool } from '@/components/layout/BrowserWebviewPool';
 import { ChromeActions } from '@/components/layout/ChromeActions';
@@ -794,7 +795,8 @@ function MainLayoutContent() {
         remoteProjectsStore.getVisibleMergedRemoteSessions().find((s) =>
           s.id === sessionId && (!deviceId || s.deviceLinkDeviceId === deviceId)) ?? null;
       const route = deviceId === 'local'
-        ? Promise.resolve(standardSessionRoute(sessionId))
+        ? resolveBotRouteForSessionEntry(sessionId, { readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded })
+          .then(entry => entry?.dmThread ? entry.route : standardSessionRoute(sessionId))
         : deviceId
         ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
@@ -2261,7 +2263,6 @@ function MainLayoutContent() {
               isRail={sidebarPeek.isPeekVisible ? false : isRailMode}
               width={sidebarWidth}
               isDragging={isDragging}
-              forceMountFeatureContent={location.pathname === '/cc-agent/new'}
               onDragStart={handleDragStart}
               onResetWidth={resetWidth}
               onOpenUpdateNotice={openNotice}
@@ -2487,6 +2488,7 @@ function MainLayoutContent() {
         ownsPrerequisiteDialogs={isSettingsRoute}
         onOpenVersionNotice={openVersionNotice}
       />
+      {!isSecondaryWindow() && <RendererOomRecoveryNotice />}
       <VoiceCallFloatingSlot />
       {releaseNotes && (
         <Suspense fallback={null}>

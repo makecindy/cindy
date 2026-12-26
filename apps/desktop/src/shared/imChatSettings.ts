@@ -55,6 +55,7 @@ export interface ImChatSettingsView {
   members: boolean;
   membersPaused: boolean;
   memberLimit?: ImChatMemberLimit;
+  receiveTopicVideos?: boolean;
 }
 
 export type ImChatListSource = 'remote' | 'local';
@@ -79,6 +80,7 @@ export interface ImChatSettingsPatch {
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean;
   memberLimit?: ImChatMemberLimit;
+  receiveTopicVideos?: boolean;
 }
 
 const TOKEN_RE = /^[0-9a-f]{24}$/;
@@ -185,6 +187,10 @@ export function parseImChatSettingsPatch(value: unknown): ImChatSettingsPatch {
   if ('members' in raw) {
     if (typeof raw.members !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');
     patch.members = raw.members;
+  }
+  if ('receiveTopicVideos' in raw) {
+    if (typeof raw.receiveTopicVideos !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');
+    patch.receiveTopicVideos = raw.receiveTopicVideos;
   }
   if ('memberLimit' in raw) {
     if (!isImChatMemberLimit(raw.memberLimit)) throw new Error('IM_CHAT_SETTINGS_INVALID');

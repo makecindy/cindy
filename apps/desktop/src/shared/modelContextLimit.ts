@@ -5,6 +5,11 @@ import type { AgentKind, ProviderView } from '@cindy/model-providers';
 export const DEFAULT_MODEL_COMPACTION_PCT = 90;
 export const MIN_MODEL_COMPACTION_PCT = 50;
 export const MAX_MODEL_COMPACTION_PCT = 95;
+export const CODEX_MAX_COMPACTION_PCT = 90;
+
+export function codexAutoCompactCeiling(contextWindow: number): number {
+  return Math.floor(contextWindow * (CODEX_MAX_COMPACTION_PCT / 100));
+}
 
 export function parseContextTokenInput(input: string): number | null {
   const match = input.trim().match(/^(\d+(?:\.\d+)?)\s*(k|m|万|萬|tokens?)?$/i);
@@ -27,6 +32,7 @@ export function modelCompactionTarget(
 }
 
 export interface ModelContextLimitTarget extends ModelPriceOverrideTarget {
+  agentDeviceId?: string | null;
   sessionId?: string;
   relatedTargets?: ModelPriceOverrideTarget[];
 }

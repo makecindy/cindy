@@ -69,7 +69,7 @@ export const remoteControlSettings = defineSettings({
     titleKey: 'settings.devices.remotePowerControl',
     descriptionKey: 'settings.devices.remotePowerControlHint',
     sectionKey: 'settings.remoteControl.sections.myDevices',
-    aliases: ['远程休眠', '远程重启', '电源', 'wol', 'wake', 'sleep', 'restart', 'power'],
+    aliases: ['远程休眠', '远程重启', '远程关机', '电源', 'wol', 'wake', 'sleep', 'restart', 'shutdown', 'power'],
   },
   unattended: {
     id: 'remoteControl.unattended',

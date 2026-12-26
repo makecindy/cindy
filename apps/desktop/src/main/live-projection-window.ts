@@ -5,7 +5,7 @@ import { createSecureWebPreferences } from './security/secureWebPreferences.js';
 const FRAME_NAME = 'CindyLiveProjection';
 const TITLE = 'Cindy Live';
 
-export function restoreHiddenProjectionSource(owner: BrowserWindow): void {
+export function restoreHiddenWindowVisibility(owner: BrowserWindow): void {
   if (owner.isVisible() && !owner.isMinimized()) return;
   const contents = owner.webContents;
   if (!contents.getBackgroundThrottling() || contents.mainFrame.visibilityState !== 'visible') return;

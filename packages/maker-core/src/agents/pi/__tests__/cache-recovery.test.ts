@@ -704,4 +704,36 @@ describe('Pi native cache recovery', () => {
     h.fresh(); await h.request([success]);
     expect(h.sent[0]).toHaveProperty('prompt_cache_key');
   });
+
+  it.each([
+    '400: {"error":{"type":"api_error","message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes"}}',
+    '400: {"error":{"type":"api_error","message":"Upstream request failed: BadRequest.TooLarge"}}',
+    'fixture API error (400): {"error":{"message":"Exceeded limit on max bytes to request body: 16777216"}}',
+    '400: {"error":{"message":"Failed to buffer the request body: length limit exceeded"}}',
+  ])('skips cache recovery retry for request-body-limit 400: %s', async (errorMessage) => {
+    const h = fixture();
+    h.fresh();
+    const output = await h.request([failure(errorMessage), success]);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]).toEqual(body);
+    expect(output).toEqual([expect.objectContaining({
+      type: 'error',
+      error: expect.objectContaining({ errorMessage, cindyCacheRecoveryHandled: true }),
+    })]);
+    expect(h.record()).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'explicit cache parameter rejection', errorMessage: emptyParamRejection, evidence: 'explicit' },
+    { label: 'opaque 400 invalid parameter', errorMessage: '400: {"error":{"message":"invalid parameter"}}', evidence: 'opaque' },
+  ])('still recovers genuine cache-compatible 400 errors ($label)', async ({ errorMessage, evidence }) => {
+    const h = fixture();
+    h.fresh();
+    const output = await h.request([failure(errorMessage), success]);
+    expect(output).toEqual([success]);
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[0]).toHaveProperty('prompt_cache_key');
+    expect(h.sent[1]).not.toHaveProperty('prompt_cache_key');
+    expect(h.record()).toMatchObject({ evidence });
+  });
 });

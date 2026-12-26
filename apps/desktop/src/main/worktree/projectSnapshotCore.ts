@@ -5,7 +5,12 @@ const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const maxBytes = 24 * 1024;
 const maxReadItemBytes = 12 * 1024;
 const maxFileBytes = 4 * 1024 * 1024;
-type Item = { path: string; kind: 'file' | 'directory' } | { path: string; line: number; text: string; part?: number };
+type Item =
+  | { sha: string; subject: string }
+  | { path: string; status: string }
+  | { branch: string }
+  | { path: string; kind: 'file' | 'directory' }
+  | { path: string; line: number; text: string; part?: number };
 
 function safePath(value: string): boolean {
   if (Buffer.byteLength(value) > 2048 || /[\\:\p{Cc}\p{Cf}\uFFFD]/u.test(value)) return false;
@@ -102,12 +107,27 @@ function* readLines(path: string, source: string): Generator<Item> {
   }
 }
 
+function* changes(output: string): Generator<Item> {
+  const fields = output.split('\0');
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const header = /^:(\d{6}) (\d{6}) [a-f0-9]+ [a-f0-9]+ ([AMD])$/.exec(fields[i]);
+    const path = fields[i + 1];
+    if (!header || !safePath(path)) continue;
+    if ([header[1], header[2]].every(mode => ['000000', '100644', '100755'].includes(mode))) {
+      yield { path, status: header[3] };
+    }
+  }
+}
+
 export async function readProjectSnapshot(
   baseRepo: string, commit: string, operation: string, args: Record<string, unknown>,
 ): Promise<string> {
   const search = operation === 'snapshot_search';
-  if (!sha.test(commit) || (!search && operation !== 'snapshot_list' && operation !== 'snapshot_read')
-    || Object.keys(args).some(key => !['path', 'limit', 'offset'].includes(key) && !(search && key === 'query'))) {
+  const history = ['snapshot_log', 'snapshot_show', 'snapshot_branches'].includes(operation);
+  const target = history && args.sha !== undefined ? args.sha : commit;
+  if (typeof commit !== 'string' || !sha.test(commit) || typeof target !== 'string'
+    || !sha.test(target) || target.length !== commit.length || (!history && !search && operation !== 'snapshot_list' && operation !== 'snapshot_read')
+    || Object.keys(args).some(key => ![history ? 'sha' : 'path', 'limit', 'offset'].includes(key) && !(search && key === 'query'))) {
     throw new Error('Invalid project snapshot request');
   }
   const path = args.path === undefined || args.path === '.' ? '' : args.path;
@@ -129,8 +149,41 @@ export async function readProjectSnapshot(
     }
   }
   if ((await git(['cat-file', '-t', commit])).trim() !== 'commit') throw new Error('Snapshot requires a commit');
+  if (target !== commit) {
+    if ((await git(['cat-file', '-t', target])).trim() !== 'commit') throw new Error('Snapshot requires a commit');
+    await git(['merge-base', '--is-ancestor', target, commit]);
+  }
   let result: Iterable<Item>;
-  if (operation === 'snapshot_list') {
+  let skip = offset;
+  if (operation === 'snapshot_log') {
+    if (offset > 2_147_483_647) throw new Error('Invalid snapshot page');
+    const log = await git(['log', '--no-patch', '--no-color', '--no-decorate', '--no-notes', '--no-show-signature',
+      '--format=%H%x09%s', '--skip=' + offset, '--max-count=' + (limit + 1), target, '--']);
+    skip = 0;
+    result = (function* (): Generator<Item> {
+      for (const line of log.split('\n')) {
+        const oid = line.slice(0, commit.length);
+        if (sha.test(oid) && line[commit.length] === '\t') yield { sha: oid, subject: snippet(line.slice(commit.length + 1), 0) };
+      }
+    })();
+  } else if (operation === 'snapshot_show') {
+    const [resolved, parent] = (await git(['rev-list', '--parents', '-n', '1', target])).trim().split(' ');
+    if (resolved !== target || (parent !== undefined && (!sha.test(parent) || parent.length !== commit.length))) {
+      throw new Error('Invalid snapshot parent');
+    }
+    const revisions = [target];
+    if (parent !== undefined) {
+      await git(['merge-base', '--is-ancestor', parent, target]);
+      revisions.unshift(parent);
+    }
+    result = changes(await git(['diff-tree', '--root', '--no-commit-id', '-r', '--raw', '-z',
+      '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', ...revisions, '--']));
+  } else if (operation === 'snapshot_branches') {
+    const refs = await git(['for-each-ref', '--format=%(refname:strip=2)', '--sort=refname', '--contains', target, 'refs/heads/']);
+    result = (function* (): Generator<Item> {
+      for (const branch of refs.split('\n')) if (safePath(branch)) yield { branch };
+    })();
+  } else if (operation === 'snapshot_list') {
     const tree = await git(['ls-tree', '-z', path ? commit + ':' + path : commit]);
     result = (function* (): Generator<Item> {
       for (const entry of entries(tree, path)) yield { path: entry.path, kind: entry.directory ? 'directory' : 'file' };
@@ -153,7 +206,7 @@ export async function readProjectSnapshot(
   let bytes = Buffer.byteLength(path) + 256;
   let nextOffset: number | null = null;
   for (const item of result) {
-    if (seen++ < offset) continue;
+    if (seen++ < skip) continue;
     bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
     if (bytes > maxBytes || items.length >= limit) {
       nextOffset = offset + items.length;
@@ -161,5 +214,5 @@ export async function readProjectSnapshot(
     }
     items.push(item);
   }
-  return JSON.stringify({ commit, path, offset, items, nextOffset });
+  return JSON.stringify({ commit, ...(history ? { sha: target } : { path }), offset, items, nextOffset });
 }

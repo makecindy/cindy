@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
 import {
   cacheHomeListSnapshot,
+  prefetchCachedHomeListState,
   getHomeDeviceDirectoryScopeKey,
   getCachedHomeListSnapshot,
   getHomeDeviceDeletions,
@@ -638,6 +639,7 @@ describe('mobileHomeListCache', () => {
 
     await cacheHomeListSnapshot(USER_ID, [makeSession('s-1', 'dev-a')]);
     expect(store.size).toBe(1);
+    prefetchCachedHomeListState(USER_ID);
     await cacheHomeListSnapshot(USER_ID, []);
     expect(store.size).toBe(0);
     await expect(getCachedHomeListSnapshot(USER_ID)).resolves.toEqual([]);
@@ -703,6 +705,54 @@ describe('mobileHomeListCache', () => {
     await Promise.all([removal, clear]);
     expect(store.size).toBe(0);
   });
+
+  it('drops a missing session from both deep links and the prefetched Home list', async () => {
+    const { findCachedHomeSession, getCachedHomeListState, removeMissingHomeSession } =
+      await import('@/session/mobileHomeListCache');
+    const scope = getHomeDeviceDirectoryScopeKey('global:missing-task');
+    await cacheHomeListSnapshot(USER_ID, [makeSession('missing', 'mac')], scope);
+    prefetchCachedHomeListState(USER_ID, scope);
+    expect(await findCachedHomeSession(USER_ID, 'missing', scope)).toMatchObject({ deviceId: 'mac' });
+
+    await removeMissingHomeSession(USER_ID, 'mac', 'missing', () => true, scope);
+
+    expect(await findCachedHomeSession(USER_ID, 'missing', scope)).toBeNull();
+    expect((await getCachedHomeListState(USER_ID, scope)).devices).toEqual([]);
+  });
+
+  it.each(['status', 'snapshot', 'logout'] as const)(
+    'rejects a late prefetched deep link after a %s write',
+    async change => {
+      const { cacheConfirmedHomeSessionStatus, clearCachedHomeListSnapshot, findCachedHomeSession } =
+        await import('@/session/mobileHomeListCache');
+      const storage = (await import('@react-native-async-storage/async-storage')).default;
+      const task = makeSession('late-task', 'mac');
+      const scope = getHomeDeviceDirectoryScopeKey('global:late-' + change);
+      await cacheHomeListSnapshot(USER_ID, [task], scope);
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      vi.mocked(storage.getItem).mockImplementationOnce(async key => {
+        const old = store.get(key) ?? null;
+        started.resolve();
+        await release.promise;
+        return old;
+      });
+      prefetchCachedHomeListState(USER_ID, scope);
+      const lookup = findCachedHomeSession(USER_ID, task.id, scope);
+      try {
+        await started.promise;
+        if (change === 'logout') await clearCachedHomeListSnapshot();
+        if (change === 'snapshot') await cacheHomeListSnapshot(USER_ID, [makeSession('new-task', 'mac')], scope);
+        if (change === 'status') {
+          await cacheConfirmedHomeSessionStatus(USER_ID, 'mac', task.id, { status: 'archived' }, () => true, scope);
+        }
+      } finally {
+        release.resolve();
+      }
+      if (change === 'status') expect((await lookup)?.session.status).toBe('archived');
+      else expect(await lookup).toBeNull();
+    },
+  );
 
   it('does not restore an archived task as pending when reopening from the prefetched Home cache', async () => {
     const { prefetchCachedHomeListState } = await import('@/session/mobileHomeListCache');
@@ -1133,6 +1183,143 @@ describe('cached Home display order', () => {
     }
   });
 
+  it('keeps the offline computer in a Home restore already waiting on the prefetch when a snapshot is queued', async () => {
+    const {
+      cacheHomeListSnapshot,
+      clearCachedHomeListSnapshot,
+      getCachedHomeListState,
+      prefetchCachedHomeListState,
+    } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    await cacheHomeListSnapshot(USER_ID, [makeSession('online-task', 'online-dev'), makeSession('offline-task', 'offline-dev')]);
+    prefetchCachedHomeListState(USER_ID);
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    let releaseSlowRead = () => {};
+    const slowRead = new Promise<void>(resolve => { releaseSlowRead = resolve; });
+    const getItemSpy = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(async (key: string) => {
+      await slowRead;
+      return store.get(key) ?? null;
+    });
+    let restored;
+    try {
+      const restore = getCachedHomeListState(USER_ID);
+      const snapshot = cacheHomeListSnapshot(USER_ID, [makeSession('online-task', 'online-dev', { title: 'Fresh' })]);
+      await snapshot;
+      releaseSlowRead();
+      restored = await restore;
+    } finally {
+      getItemSpy.mockRestore();
+    }
+    expect(restored.devices.map(({ deviceId }) => deviceId).sort()).toEqual(['offline-dev', 'online-dev']);
+    expect((await getCachedHomeListState(USER_ID)).devices.map(({ deviceId }) => deviceId)).toEqual(['online-dev']);
+  });
+
+  it.each(['committed', 'rejected', 'failed'] as const)(
+    'restores only accepted session changes after the write guard flips (%s)',
+    async outcome => {
+      const { cacheConfirmedHomeSessionStatus, clearCachedHomeListSnapshot, removeMissingHomeSession } =
+        await import('@/session/mobileHomeListCache');
+      const storage = (await import('@react-native-async-storage/async-storage')).default;
+      await clearCachedHomeListSnapshot();
+      const original = [makeSession('missing', 'mac'), makeSession('archive', 'mac')];
+      await cacheHomeListSnapshot(USER_ID, original);
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const getItem = vi.spyOn(storage, 'getItem');
+      const setItem = vi.spyOn(storage, 'setItem');
+      getItem.mockImplementationOnce(async key => {
+        const raw = store.get(key) ?? null;
+        started.resolve();
+        await release.promise;
+        return raw;
+      });
+      prefetchCachedHomeListState(USER_ID);
+      const restore = getCachedHomeListSnapshot(USER_ID);
+      let current = true;
+      const isCurrent = () => current;
+      const prepareWrite = () => {
+        current = true;
+        if (outcome === 'rejected') {
+          getItem.mockImplementationOnce(async key => {
+            current = false;
+            return store.get(key) ?? null;
+          });
+        }
+        if (outcome === 'failed') setItem.mockRejectedValueOnce(new Error('write failed'));
+      };
+      try {
+        await started.promise;
+        prepareWrite();
+        await removeMissingHomeSession(USER_ID, 'mac', 'missing', isCurrent);
+        prepareWrite();
+        await cacheConfirmedHomeSessionStatus(USER_ID, 'mac', 'archive', { status: 'archived' }, isCurrent);
+        current = outcome !== 'committed';
+      } finally {
+        release.resolve();
+        getItem.mockRestore();
+        setItem.mockRestore();
+      }
+      const expected = outcome === 'committed' ? { archive: 'archived' } : { missing: 'active', archive: 'active' };
+      for (const devices of [await restore, await getCachedHomeListSnapshot(USER_ID)]) {
+        expect(Object.fromEntries(devices[0].sessions.map(row => [row.id, row.status]))).toEqual(expected);
+      }
+    },
+  );
+
+  it.each(['status', 'missing-session', 'deleted-device'] as const)(
+    'keeps the offline computer and applies a %s write in a Home restore waiting on the prefetch',
+    async kind => {
+      const {
+        cacheConfirmedHomeSessionStatus,
+        cacheHomeListSnapshot,
+        clearCachedHomeListSnapshot,
+        getCachedHomeListState,
+        prefetchCachedHomeListState,
+        removeDeletedHomeDevice,
+        removeMissingHomeSession,
+      } = await import('@/session/mobileHomeListCache');
+      await clearCachedHomeListSnapshot();
+      await cacheHomeListSnapshot(USER_ID, [
+        makeSession('online-task', 'online-dev'),
+        makeSession('ghost-task', 'online-dev'),
+        makeSession('offline-task', 'offline-dev'),
+        makeSession('gone-task', 'gone-dev'),
+      ]);
+      const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+      let releaseSlowRead = () => {};
+      const slowRead = new Promise<void>(resolve => { releaseSlowRead = resolve; });
+      const getItemSpy = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(async (key: string) => {
+        const raw = store.get(key) ?? null;
+        await slowRead;
+        return raw;
+      });
+      let restored;
+      try {
+        prefetchCachedHomeListState(USER_ID);
+        const restore = getCachedHomeListState(USER_ID);
+        await cacheHomeListSnapshot(USER_ID, [makeSession('online-task', 'online-dev')]);
+        if (kind === 'status') {
+          await cacheConfirmedHomeSessionStatus(USER_ID, 'online-dev', 'online-task', { status: 'archived', archivedAt: isoAt(5) }, () => true);
+        } else if (kind === 'missing-session') {
+          await removeMissingHomeSession(USER_ID, 'offline-dev', 'offline-task', () => true);
+        } else {
+          await removeDeletedHomeDevice(USER_ID, 'gone-dev');
+        }
+        releaseSlowRead();
+        restored = await restore;
+      } finally {
+        getItemSpy.mockRestore();
+      }
+      const rows = restored.devices.flatMap(({ deviceId, sessions }) => sessions.map(row => `${deviceId}/${row.id}/${row.status}`)).sort();
+      const expected = {
+        status: ['gone-dev/gone-task/active', 'offline-dev/offline-task/active', 'online-dev/ghost-task/active', 'online-dev/online-task/archived'],
+        'missing-session': ['gone-dev/gone-task/active', 'online-dev/ghost-task/active', 'online-dev/online-task/active'],
+        'deleted-device': ['offline-dev/offline-task/active', 'online-dev/ghost-task/active', 'online-dev/online-task/active'],
+      }[kind];
+      expect(rows).toEqual(expected);
+    },
+  );
+
   it('preserves confirmed ordinary source: null while keeping unknown source undefined', async () => {
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('confirmed-null', 'mac', { source: null }),
@@ -1302,7 +1489,7 @@ describe('cached Home display order', () => {
     }
   });
 
-  it('filters a prefetched stale deep-link read after a queued deletion completes', async () => {
+  it.each(['queued', 'writing'])('keeps a device deleted after reconciliation when prefetch overlaps removal (%s)', async phase => {
     const storage = (await import('@react-native-async-storage/async-storage')).default;
     const {
       cacheHomeListSnapshot,
@@ -1311,10 +1498,12 @@ describe('cached Home display order', () => {
       prefetchCachedHomeListState,
       removeDeletedHomeDevice,
     } = await import('@/session/mobileHomeListCache');
-    const accountId = 'prefetched-deep-link-deletion';
-    const accountKey = 'global:prefetched-deep-link-deletion';
+    const accountId = 'prefetched-deep-link-deletion-' + phase;
+    const accountKey = 'global:' + accountId;
     const scopeKey = getHomeDeviceDirectoryScopeKey(accountKey);
-    await cacheHomeListSnapshot(accountId, [makeSession('same-task', 'shared-device')], scopeKey);
+    await cacheHomeListSnapshot(accountId, [
+      makeSession('same-task', 'shared-device'), makeSession('keep-task', 'other-device'),
+    ], scopeKey);
 
     const writeStarted = Promise.withResolvers<void>();
     const releaseWrite = Promise.withResolvers<void>();
@@ -1324,14 +1513,21 @@ describe('cached Home display order', () => {
       store.set(key, value);
     });
     try {
-      const blocker = cacheHomeListSnapshot('other-account', [makeSession('blocker', 'other-device')]);
-      await writeStarted.promise;
+      const blocker = phase === 'queued'
+        ? cacheHomeListSnapshot('other-account', [makeSession('blocker', 'other-device')])
+        : null;
+      if (blocker) await writeStarted.promise;
       const removal = removeDeletedHomeDevice(accountId, 'shared-device', scopeKey);
+      await writeStarted.promise;
       prefetchCachedHomeListState(accountId, scopeKey);
       releaseWrite.resolve();
       await Promise.all([blocker, removal]);
 
       await expect(findCachedHomeSession(accountId, 'same-task', scopeKey)).resolves.toBeNull();
+      reconcileHomeDeviceDeletions(scopeKey, [{ deviceId: 'shared-device' }], getHomeDeviceDeletions(scopeKey));
+      expect(getHomeDeviceDeletions(scopeKey).size).toBe(0);
+      await expect(findCachedHomeSession(accountId, 'same-task', scopeKey)).resolves.toBeNull();
+      expect((await getCachedHomeListSnapshot(accountId, scopeKey)).map(d => d.deviceId)).toEqual(['other-device']);
     } finally {
       releaseWrite.resolve();
       setItemSpy.mockRestore();

@@ -177,9 +177,9 @@ export async function selectSessionWithCount(
 }
 
 export async function selectOrdinarySessionWithCount(
-  db: DbClient['drizzle'], id: string,
+  db: DbClient['drizzle'], id: string, includePluginSession = false,
 ): Promise<SessionRowWithCount | undefined> {
-  const [row] = await db.select(sessionReadSelection(false)).from(sessions)
+  const [row] = await db.select(sessionReadSelection(includePluginSession)).from(sessions)
     .where(and(eq(sessions.id, id), ne(sessions.status, 'deleted'), ordinaryTaskListFilter()))
     .limit(1);
   return row && flattenSessionReadRow(hideSilentGroupPreview(row, createSilentGroupRunLookup()));
@@ -223,6 +223,7 @@ export async function selectOrdinarySessionListRows(
     cap: number;
     statusFilter: 'active' | 'archived' | null;
     includePinned?: boolean;
+    separatePinned?: boolean;
     includePluginSession?: boolean;
     before?: { updatedAt: number; id: string };
     ids?: readonly string[];
@@ -235,7 +236,8 @@ export async function selectOrdinarySessionListRows(
     query.ids ? inArray(sessions.id, [...query.ids]) : undefined,
   );
   const isSilent = createSilentGroupRunLookup();
-  const rows = await selectSessionListRows(db, where, query.cap, query.before, query.includePluginSession, isSilent);
+  const windowFilter = query.separatePinned ? and(where, isNull(sessions.pinnedAt)) : where;
+  const rows = await selectSessionListRows(db, windowFilter, query.cap, query.before, query.includePluginSession, isSilent);
   if (query.includePinned) {
     const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession, isSilent);
     const seen = new Set(rows.map(row => row.session.id));

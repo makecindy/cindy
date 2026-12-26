@@ -91,3 +91,38 @@ it('keeps the visible external badge in the Android member action name', () => {
   expect(container.querySelector('[data-testid="botGroup.settings.memberMenu.self"]')).toBeNull();
   expect(byId('botGroup.settings.member.self').getAttribute('aria-label')).toBe('self, groupChat.externalBadge, groupChat.settings.roles.owner');
 });
+
+it.each([
+  { role: 'owner', filled: false, direct: true },
+  { role: 'admin', filled: true, direct: true },
+  { role: 'member', filled: true, direct: true },
+  { role: 'member', filled: false, direct: true },
+  { role: 'admin', filled: true, direct: false },
+  { role: 'admin', filled: false, direct: false },
+] as const)('shows only available group info for $role when filled=$filled and direct=$direct', ({ role, filled, direct }) => {
+  const data = {
+    ...group,
+    supportsSettingsManagement: true,
+    members: [{ ...group.members[0]!, role }],
+    ...(filled ? { topic: 'Release topic', description: 'Release description' } : {}),
+  };
+  act(() => root.render(el(ChatGroupSettingsSheet, {
+    visible: true, group: data, online: true, host: { deviceId: 'host' } as never, identityFor: (() => ({})) as never,
+    act: vi.fn(), onClose: vi.fn(),
+    ...(direct ? { management: { editable: role !== 'member', ready: true, act: vi.fn() } as never } : {}),
+  })));
+
+  const about = container.querySelector('[data-testid="botGroup.settings.about"]');
+  const edit = container.querySelector('[data-testid="botGroup.settings.editAbout"]');
+  expect(!!about).toBe(filled || (direct && role !== 'member'));
+  if (!about) return;
+  const title = direct ? 'groupChat.groupSettings.info' : 'groupChat.groupSettings.about';
+  expect(Array.from(about.querySelectorAll('span')).some(text => text.textContent === title)).toBe(true);
+  expect(edit?.getAttribute('aria-label')).toBe(role === 'member' ? undefined : 'groupChat.groupSettings.edit');
+  if (filled) {
+    expect(about.textContent).toContain('Release topic');
+    expect(about.textContent).toContain('Release description');
+  } else {
+    expect(about.textContent).toContain('groupChat.groupSettings.infoEmpty');
+  }
+});

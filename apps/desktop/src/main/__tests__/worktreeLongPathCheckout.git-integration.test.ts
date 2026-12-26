@@ -7,7 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { app } from 'electron';
 import { getBranchName } from '../../shared/managedWorktreeBranches';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
-import { _resetInMemoryBackgroundCheckoutStateForTests, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
+import {
+  _resetInMemoryBackgroundCheckoutStateForTests, ensureBackgroundCheckoutReady, ensureLocalTurnCheckoutReady,
+} from '../worktree/WorktreeManager';
 import { clearBackgroundCheckoutFailure, recordBackgroundCheckoutFailure } from '../worktree/backgroundCheckoutFailure';
 import * as gitCommands from '../worktree/gitExec';
 import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
@@ -38,7 +40,7 @@ beforeEach(async () => {
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
   }
-  vi.stubEnv('GIT_CONFIG_GLOBAL', os.devNull);
+  vi.stubEnv('GIT_CONFIG_GLOBAL', process.platform === 'win32' ? 'NUL' : os.devNull);
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-checkout-')));
   vi.spyOn(app, 'getPath').mockReturnValue(root);
@@ -76,7 +78,7 @@ afterEach(async () => {
 
 function checkoutFailure(stderr: string) {
   return new gitCommands.GitExecError({
-    args: ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'],
+    args: ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'],
     exitCode: 255, stdout: '', stderr,
   });
 }
@@ -93,12 +95,21 @@ it.each(['cached', 'restart'])('repairs only never-written long files after %s f
   await expect(ensureBackgroundCheckoutReady(id)).resolves.toBeUndefined();
 });
 
+it('allows a local turn after recovering missing long paths without overwriting edits', async () => {
+  const local = { id, workDir: tree, agentKind: 'codex', agentDeviceId: null, remoteHostId: null } as const;
+  await ensureLocalTurnCheckoutReady(local);
+  expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
+  expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
+  await expect(ensureLocalTurnCheckoutReady(local)).resolves.toBeUndefined();
+});
+
 it('preserves a failed post-checkout hook after restart even when all long paths are present', async () => {
   const hooks = path.join(root, 'custom hooks');
   await fs.mkdir(hooks);
   await git(root, 'config', 'core.hooksPath', hooks);
   await fs.writeFile(path.join(hooks, 'post-checkout'), '#!/bin/sh\nprintf ran >> hook-ran\nexit 1\n', { mode: 0o755 });
-  await expect(git(tree, 'checkout', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'))
+  await expect(git(tree, 'checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'))
     .rejects.toMatchObject({ code: 1 });
   expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
   expect(await fs.readFile(path.join(tree, secondLongFile), 'utf8')).toBe('second missing contents');

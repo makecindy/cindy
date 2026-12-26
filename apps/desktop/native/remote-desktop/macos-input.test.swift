@@ -157,6 +157,22 @@ do {
   precondition(!confineHit(target, point, primaryHeight: 900) { _ in 0 }, "An unknown recipient must block input")
 }
 do {
+  let target = HandoffConfine(window: 71, pid: 20)
+  let bounds = CGRect(x: -400, y: 100, width: 201, height: 101)
+  let center = CGPoint(x: -300, y: 150)
+  func editable(_ x: Double = 0.5, _ y: Double = 0.5, frame: CGRect? = bounds,
+                owned: Bool = true, field: Bool = true) -> Bool {
+    confinedEditableAt(target, x, y, frame: { _ in frame },
+                       owns: { $0.window == 71 && $1 == center && owned },
+                       editable: { $0.pid == 20 && $1 == center && field })
+  }
+  precondition(editable(), "A field is looked up where the window is, not where the display starts")
+  precondition(!editable(field: false))
+  precondition(!editable(owned: false), "A field in a window on top is never reported")
+  precondition(!editable(frame: nil), "No window, no field")
+  precondition(!editable(1.2, 0.5) && !editable(.nan, 0.5), "Points outside the window are refused")
+}
+do {
   let absent = HandoffConfine(window: 0xFFFF_FFF0, pid: 99_999_999)
   keys = []; buttons = []; location = CGPoint(x: 40, y: 50)
   precondition(confined(["kind": "move", "x": 0.5, "y": 0.5], absent) == nil, "No window, no pointer")

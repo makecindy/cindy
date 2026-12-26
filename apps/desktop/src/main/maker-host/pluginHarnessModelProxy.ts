@@ -14,7 +14,7 @@ import {
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
-import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
+import { matchesHostModelProviderAllowlist, stripXaiSubscriptionModelPrefix } from '../../shared/pluginEngines.js';
 import { getActiveCatalog, getBaseOfficialCatalog, getPublishedProviderPresets } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
@@ -688,14 +688,6 @@ function resolveCustomRuntimeTarget(
     baseUrl,
     ...(descriptor.requestPath ? { requestPath: descriptor.requestPath } : {}),
   };
-}
-
-function stripXaiSubscriptionModelPrefix(modelId: string, providerId: string): string {
-  const trimmed = modelId.trim();
-  if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
-  if (trimmed.startsWith('x-ai/')) return trimmed.slice('x-ai/'.length);
-  if (trimmed.startsWith(`${providerId}/`)) return trimmed.slice(providerId.length + 1);
-  return trimmed;
 }
 
 function stripCustomProviderModelPrefix(modelId: string, providerId: string, storedId: string): string {

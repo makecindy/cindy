@@ -13,6 +13,7 @@ import type { ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines';
 import { useImBotNav } from './ImBotPageParts';
 import { ImBotDefaultsField, ImDefaultSettingsSection } from './ImDefaultSettingsSection';
+import { ImExistingTasksNote, useImExistingTasks } from './ImExistingTasksNote';
 
 import { imBotSettings } from './ImBotSection.settings-search';
 
@@ -97,6 +98,7 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
   const { supported, state, project, pending, change, refresh } = usePersonalChannelProject(channel);
   const [projectPref, setProjectPref] = useState<HookWorkspacePrefs | null>(null);
   const { providers } = useProviders();
+  const existingTasks = useImExistingTasks();
 
   useEffect(() => {
     if (!project) {
@@ -192,11 +194,15 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
           <ImDefaultSettingsSection channel={channel} variant="fields" />
         )}
       </div>
-      <p className="px-4 pb-3.5 text-12 leading-[1.5] text-[var(--text-secondary)]">
-        {project
-          ? t('settings.imBot.rows.defaultsProjectHint', { name: project.name })
-          : t('settings.imBot.rows.defaultsDialogueHint')}
-      </p>
+      <div className="flex flex-col gap-2 px-4 pb-3.5 text-12 leading-[1.5] text-[var(--text-secondary)]">
+        <p>
+          {project
+            ? t('settings.imBot.rows.defaultsProjectHint', { name: project.name })
+            : t('settings.imBot.rows.defaultsDialogueHint')}
+        </p>
+        <ImExistingTasksNote state={existingTasks}
+          covers={(task) => task.personal && task.channel === channel && task.workspace === (project?.name ?? null)} />
+      </div>
     </SettingsCard>
   );
 }

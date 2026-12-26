@@ -25,6 +25,10 @@ describe('version handoff entry arguments', () => {
       file,
     ]);
   });
+  it('forwards mixed-case registered schemes without rewriting the target', () => {
+    const url = 'Cindy://session/Task-A?device=PC';
+    expect(versionEntryArguments(['CINDY-MEDIA://x', url, '--url=Cindy://'])).toEqual([url]);
+  });
   it('rejects unrecognized schemes and relative file paths', () => {
     expect(
       versionEntryArguments([

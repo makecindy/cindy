@@ -138,7 +138,7 @@ export async function downloadWechatMedia(
     throw new WechatIlinkError(
       "HTTP_ERROR",
       `iLink media download failed with HTTP ${response.status}.`,
-      response.status >= 500,
+      isRetryableHttpStatus(response.status),
     );
   }
   const encrypted = await readBoundedBytes(

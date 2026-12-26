@@ -36,6 +36,7 @@ import { useReceivedShareNoteOwner } from './receivedShareNotes';
 import { useProviderShareSource } from './providerShareSource';
 import { ShareAvatar } from './ShareAvatar';
 import { SharedProviderGroupStatus } from './SharedProviderGroupStatus';
+import { ProviderShareModelSettingsDialog } from './ProviderShareModelSettingsDialog';
 
 type ReceivedStatus = 'active' | 'paused' | 'offline' | 'needs-update';
 
@@ -227,6 +228,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [leaving, setLeaving] = useState(false);
+  const [configuringModel, setConfiguringModel] = useState<{ id: string; name: string } | null>(null);
   const credentialConsent = useCredentialConsent(share.shareId, leaving);
   const source = useProviderShareSource();
   const status = receivedStatus(share);
@@ -418,6 +420,10 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
           title={t('providerShare.received.modelsTitle')}
           models={models}
           note={body}
+          onConfigure={!isPluginEngine && !source?.readOnly && provider
+            ? (model) => setConfiguringModel(model)
+            : undefined}
+          configureLabel={t('providerShare.received.modelSettings.configureAction')}
           onRefresh={status === 'active'
             ? (isPluginEngine
                 ? () => pluginCatalogue.refresh()
@@ -438,6 +444,19 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
           testId="provider-share-received-models"
         />
       </div>
+      {provider && configuringModel && (
+        <ProviderShareModelSettingsDialog
+          open={true}
+          onOpenChange={(next) => {
+            if (!next) setConfiguringModel(null);
+          }}
+          provider={provider}
+          providerLabel={share.providerLabel}
+          agentDeviceId={catalogDeviceId}
+          modelId={configuringModel.id}
+          modelName={configuringModel.name}
+        />
+      )}
     </div>
   );
 }

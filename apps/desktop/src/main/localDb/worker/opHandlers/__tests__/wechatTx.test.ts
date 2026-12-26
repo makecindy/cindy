@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { tx } from '../tx.js';
+import { WECHAT_OUTBOX_AGE_LIMIT_MS, WECHAT_OUTBOX_ATTEMPT_LIMIT } from '../../../client/tx/types.js';
 
 const HASH = 'a'.repeat(64);
 const CONTEXT = {
@@ -872,6 +873,51 @@ describe('WeChat reliable worker transactions', () => {
       }),
     ).toEqual({ changed: true, taskId: 'task-1', taskFailed: true });
     expect(readTaskStatus(db, 'task-1')).toBe('failed_terminal');
+  });
+
+  it('enforces cumulative attempt and age limits for pending and sending outbox rows', () => {
+    const db = createDb();
+    activate(db, 'epoch-1', null);
+    commitBatch(db, {
+      bindingEpoch: 'epoch-1', expectedCursor: '', nextCursor: 'cursor-1',
+      messages: [message('task-1', 'platform-1', 'session-1')],
+    });
+    lease(db, 'epoch-1', 200);
+    runTx(db, 'wechatMarkAccepted', { bindingEpoch: 'epoch-1', taskId: 'task-1' });
+    runTx(db, 'wechatCommitTerminal', {
+      bindingEpoch: 'epoch-1', taskId: 'task-1', now: 300,
+      outbox: [outbox('outbox-1', 'client-1', 0, 'result')],
+    });
+    db.prepare("UPDATE wechat_outbox SET status = 'sending', attempts = ? WHERE id = 'outbox-1'")
+      .run(WECHAT_OUTBOX_ATTEMPT_LIMIT);
+    expect(runTx(db, 'wechatRecordOutboxFailure', {
+      bindingEpoch: 'epoch-1', outboxId: 'outbox-1', nextRetryAt: 400, terminal: false,
+      errorCode: 'NETWORK_TIMEOUT', now: 310,
+    })).toEqual({ changed: true, taskId: 'task-1', taskFailed: true });
+    expect(db.prepare("SELECT status, attempts FROM wechat_outbox WHERE id = 'outbox-1'").get())
+      .toEqual({ status: 'failed_terminal', attempts: WECHAT_OUTBOX_ATTEMPT_LIMIT });
+    expect(db.prepare("SELECT status, last_error_code FROM wechat_inbox WHERE id = 'task-1'").get())
+      .toEqual({ status: 'failed_terminal', last_error_code: 'NETWORK_TIMEOUT' });
+
+    commitBatch(db, {
+      bindingEpoch: 'epoch-1', expectedCursor: 'cursor-1', nextCursor: 'cursor-2',
+      messages: [message('task-2', 'platform-2', 'session-2')],
+    });
+    lease(db, 'epoch-1', 500);
+    runTx(db, 'wechatMarkAccepted', { bindingEpoch: 'epoch-1', taskId: 'task-2' });
+    runTx(db, 'wechatCommitTerminal', {
+      bindingEpoch: 'epoch-1', taskId: 'task-2', now: 600,
+      outbox: [outbox('outbox-2', 'client-2', 0, 'aged result')],
+    });
+    const expiredAt = 600 + WECHAT_OUTBOX_AGE_LIMIT_MS;
+    expect(runTx(db, 'wechatRecordOutboxFailure', {
+      bindingEpoch: 'epoch-1', outboxId: 'outbox-2', nextRetryAt: expiredAt, terminal: true,
+      fromPending: true, errorCode: 'WECHAT_OUTBOX_EXPIRED', now: expiredAt,
+    })).toEqual({ changed: true, taskId: 'task-2', taskFailed: true });
+    expect(db.prepare("SELECT status, attempts FROM wechat_outbox WHERE id = 'outbox-2'").get())
+      .toEqual({ status: 'failed_terminal', attempts: 0 });
+    expect(db.prepare("SELECT status, last_error_code FROM wechat_inbox WHERE id = 'task-2'").get())
+      .toEqual({ status: 'failed_terminal', last_error_code: 'WECHAT_OUTBOX_EXPIRED' });
   });
 
   it('closes an epoch before cleanup and cascades durable rows', () => {

@@ -95,10 +95,13 @@ export class SessionActivityRelay {
     }
   }
 
-  ensureSessionTerminalClear(sessionId: string): void {
-    if (this.entries.has(sessionId)) return;
+  ensureSessionTerminalClear(sessionId: string, options: { sessionRemoved?: boolean } = {}): void {
+    if (this.entries.has(sessionId)) {
+      if (options.sessionRemoved) this.clear(sessionId);
+      return;
+    }
     const payload = this.terminalPayload(sessionId);
-    if (isOrcaWorkerActivityPayload(payload)) return;
+    if (!options.sessionRemoved && isOrcaWorkerActivityPayload(payload)) return;
     this.rememberTerminalReplayPayload(payload);
     this.emit(payload);
   }
@@ -263,6 +266,8 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     ...(activity.completionToken ? { completionToken: activity.completionToken } : {}),
     ...(activity.completionNotification ? { completionNotification: activity.completionNotification } : {}),
     ...(activity.turnInboxPolicy ? { turnInboxPolicy: activity.turnInboxPolicy } : {}),
+    ...(activity.phase === 'running' && activity.autoRunStartedAtMs !== undefined
+      ? { autoRunStartedAtMs: activity.autoRunStartedAtMs } : {}),
     sessionId: activity.sessionId,
     phase: activity.phase,
     workingPhase: activity.workingPhase,
@@ -297,6 +302,7 @@ function activitySignature(payload: SessionActivityPayload): string {
     payload.phase,
     payload.completionNotification ?? '',
     payload.turnInboxPolicy ?? '',
+    payload.autoRunStartedAtMs ?? '',
     payload.compactDetail,
     payload.summaryFormat ?? '',
     payload.workingPhase,

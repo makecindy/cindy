@@ -499,6 +499,37 @@ describe('remote agent channel', () => {
     expect(read({ model, resetAtMs }, 'OTHER')).toEqual({ code: 'OTHER', message });
   });
 
+  it('keeps only allowlisted dispatch diagnostics for call rejections', () => {
+    const parse = (t: 'result' | 'start-failed', error: Record<string, unknown>) => parseRemoteAgentStreamItem(JSON.stringify(
+      t === 'result' ? { t, callId: otherId, ok: false, error } : { t, error },
+    ));
+    expect(parse('result', {
+      code: 'TURN_DISPATCH_REJECTED',
+      message: 'test refusal',
+      dispatchDiagnostic: 'acp-image-prompt-too-large',
+      upstreamStatus: 418,
+      privateDetail: 'example',
+    })).toEqual({
+      t: 'result',
+      callId: otherId,
+      ok: false,
+      error: { code: 'TURN_DISPATCH_REJECTED', message: 'test refusal', dispatchDiagnostic: 'acp-image-prompt-too-large' },
+    });
+    for (const [frameType, code, dispatchDiagnostic] of [
+      ['result', 'TURN_DISPATCH_REJECTED', undefined],
+      ['result', 'TURN_DISPATCH_REJECTED', 'future-diagnostic'],
+      ['result', 'TURN_DISPATCH_REJECTED', 'arbitrary peer text'],
+      ['result', 'AGENT_ERROR', 'acp-image-prompt-too-large'],
+      ['start-failed', 'TURN_DISPATCH_REJECTED', 'acp-image-prompt-too-large'],
+    ] as const) {
+      expect(parse(frameType, {
+        code, message: 'test refusal', dispatchDiagnostic, upstreamStatus: 418, privateDetail: 'example',
+      })).toEqual(frameType === 'result'
+        ? { t: 'result', callId: otherId, ok: false, error: { code, message: 'test refusal' } }
+        : { t: 'start-failed', error: { code, message: 'test refusal' } });
+    }
+  });
+
   it('validates host replies and read results', () => {
     expect(parseRemoteAgentReply({ type: 'http', status: 200, headers: [], body: 'YQ==' })).toEqual({ type: 'http', status: 200, headers: [], body: 'YQ==' });
     expect(() => parseRemoteAgentReply({ type: 'http', status: 42, headers: [] })).toThrow();

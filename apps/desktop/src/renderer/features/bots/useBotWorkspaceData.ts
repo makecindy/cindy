@@ -4,6 +4,11 @@ import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import {
+  isTeammateOwnInboxTask,
+  parseTurnInboxPolicy,
+  taskInboxHandled,
+} from '@cindy/maker-shared/live-task-priority';
+import {
   classifyPartnerTaskList,
   type ClassifiedPartnerTask,
   type PartnerTaskBucket,
@@ -14,7 +19,8 @@ import { usePrActions, usePrRefsForSessions } from '@/contexts/PrRefsContext';
 import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
-import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
+import { sessionInboxActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
+import { useInboxAutoRunStart, type InboxAutoRunStartReader } from '@/features/cc-agent/lib/inboxAutoRunStart';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   useRemoteProjectSessions,
@@ -108,6 +114,7 @@ export interface BotWorkspaceTasksSummary {
   working: BotWorkspaceTaskItem[];
   snoozed: BotWorkspaceTaskItem[];
   archived: BotWorkspaceTaskItem[];
+  silentTasks: BotWorkspaceTaskItem[];
   inboxCount: number;
   workingCount: number;
   snoozedCount: number;
@@ -125,6 +132,7 @@ export interface BotWorkspaceInboxContext {
   isProjectMuted?: (session: Session) => boolean;
   getTurnInboxPolicy?: (session: Session) => 'silent' | 'notify' | undefined;
   getAutoRuns?: InboxAutoRunReader;
+  getAutoRunStart?: InboxAutoRunStartReader;
 }
 
 export type BotWorkspaceIdentity = Pick<
@@ -216,7 +224,7 @@ function buildTaskInput(
     rawAttention === 'done' ||
     (remoteActivity?.phase === 'completed' && remoteActivity.attention === true);
 
-  const activityAt = sessionActivityMs(session);
+  const activityAt = sessionInboxActivityMs(session);
   const workingPhase = isRemote
     ? (remoteActivity?.workingPhase ?? null)
     : (localActivity?.workingPhase ?? null);
@@ -240,6 +248,7 @@ function buildTaskInput(
         turnInboxPolicy:
           inboxContext?.getTurnInboxPolicy?.(session) ?? remoteActivity?.turnInboxPolicy,
         autoRuns: inboxContext?.getAutoRuns?.(session),
+        autoRunStartedAtMs: inboxContext?.getAutoRunStart?.(session),
       },
     },
     meta: {
@@ -314,6 +323,21 @@ export function classifyBotWorkspaceTasks(
   const working = shared.working.map(toDesktopItem);
   const snoozed = shared.snoozed.map(toDesktopItem);
   const archived = shared.archived.map(toDesktopItem);
+  const signalsBySession = new Map(inputs.map((input) => [input.session, input.signals]));
+  const silentTasks = shared.allTasks
+    .filter((classified) => {
+      const session = classified.session;
+      if (session.status !== 'active' || classified.bucket !== null || classified.inboxSection !== null) {
+        return false;
+      }
+      const signals = signalsBySession.get(session);
+      const turnInboxPolicy = signals?.turnInboxPolicy ?? parseTurnInboxPolicy(session.lastTurnInboxPolicy);
+      if (turnInboxPolicy !== 'silent') return false;
+      if (isTeammateOwnInboxTask(session)) return false;
+      if (signals?.projectMuted) return false;
+      return !(session.pinnedAt && taskInboxHandled(session));
+    })
+    .map(toDesktopItem);
   const allTasks = [...inbox, ...working, ...snoozed, ...archived,
     ...shared.allTasks.filter((item) => item.bucket === null).map(toDesktopItem)];
   const desktopItemBySession = new Map(allTasks.map((item) => [item.session, item]));
@@ -328,6 +352,7 @@ export function classifyBotWorkspaceTasks(
     working,
     snoozed,
     archived,
+    silentTasks,
     inboxCount: shared.inboxCount,
     workingCount: shared.workingCount,
     snoozedCount: shared.snoozedCount,
@@ -342,6 +367,7 @@ export function classifyBotWorkspaceTasks(
 function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspaceInboxContext {
   const followingSessions = useActiveFollowUpSessions(sessions);
   const getAutoRuns = useInboxAutoRuns();
+  const getAutoRunStart = useInboxAutoRunStart();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -363,10 +389,12 @@ function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspace
           ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
           : localInboxPolicies.get(session.id),
       getAutoRuns,
+      getAutoRunStart,
     }),
     [
       followingSessions,
       getAutoRuns,
+      getAutoRunStart,
       inflightSilencedSessions,
       localInboxPolicies,
       localProjectInfo,

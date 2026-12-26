@@ -41,7 +41,10 @@ vi.mock('electron', async (importOriginal) => {
   } };
 });
 
-vi.mock('../../secrets/providerSecretStore.js', () => ({ readCustomMcpToken: () => null }));
+vi.mock('../../secrets/providerSecretStore.js', () => ({
+  readCustomMcpToken: () => null,
+  customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
+}));
 
 const CREATE_SQL = `
   CREATE TABLE custom_mcp_servers (
@@ -102,6 +105,21 @@ afterEach(() => {
 });
 
 describe('mcp:custom:* CRUD handlers', () => {
+  it('only authorizes from a trusted local renderer and refreshes tools on success', async () => {
+    const harness = new IpcHarness();
+    const authorizeMcp = vi.fn(async () => {});
+    const deps = makeDeps({ authorizeMcp });
+    registerMcpHandlers(harness, deps);
+    const { id, url, transport } = validConfig;
+    const input = { id, url, transport };
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, input)).rejects.toThrow('PERMISSION_DENIED');
+    expect(authorizeMcp).not.toHaveBeenCalled();
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, input)).toBe(true);
+    expect(authorizeMcp).toHaveBeenCalledOnce();
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
   it('rejects untrusted duplicate reads and writes before accessing preferences', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listDuplicates: vi.fn(), chooseDuplicate: vi.fn() });
@@ -129,6 +147,21 @@ describe('mcp:custom:* CRUD handlers', () => {
     await expect(harness.invoke(MAKER_INVOKE.MCP_DUPLICATES_CHOOSE, input)).rejects.toThrow(/NOT_FOUND/);
     expect(deps.broadcastChanged).toHaveBeenCalledOnce();
   });
+  it('only attaches temporary initialization issues to the settings list', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const harness = new IpcHarness();
+    const issue = { category: 'oauth', httpStatus: 401 } as const;
+    registerMcpHandlers(harness, makeDeps({ readInitializeIssue: id => id === validConfig.id ? issue : undefined }));
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).toEqual({
+      servers: [{ ...validConfig, initializeIssue: issue }],
+    });
+    expect(await listCustomMcpServers()).toEqual([validConfig]);
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, { agentKind: 'codex' })).toEqual({
+      agentKind: 'codex', servers: [{ ...validConfig, available: false }],
+    });
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)(
     'projects registered MCP availability for %s while preserving the configuration list',
     async (agentKind) => {
@@ -447,6 +480,63 @@ describe('mcp:custom:* CRUD handlers', () => {
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, '')).rejects.toThrow(
       /INVALID_PARAMS/,
     );
+  });
+});
+
+describe('mcp:custom OAuth disconnect and state', () => {
+  it('disconnects OAuth from a trusted renderer without deleting the server configuration', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const before = await listCustomMcpServers();
+    const forgetMcpOAuth = vi.fn();
+    const deps = makeDeps({ forgetMcpOAuth });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => {
+      throw new Error('PERMISSION_DENIED');
+    });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, 'mytools')).rejects.toThrow('PERMISSION_DENIED');
+    expect(forgetMcpOAuth).not.toHaveBeenCalled();
+
+    for (const bad of [undefined, '', 'UPPER', '../escape', 'a'.repeat(41)]) {
+      await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, bad)).rejects.toThrow(/INVALID_PARAMS/);
+    }
+    expect(forgetMcpOAuth).not.toHaveBeenCalled();
+
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, 'mytools')).resolves.toBe(true);
+    expect(forgetMcpOAuth).toHaveBeenCalledExactlyOnceWith('mytools');
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+    expect(deps.invalidateCodex).toHaveBeenCalledOnce();
+    expect(await listCustomMcpServers()).toEqual(before);
+  });
+
+  it('rejects and skips refresh when disconnect cleanup fails', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const deps = makeDeps({
+      forgetMcpOAuth: vi.fn(() => {
+        throw new Error('storage failed');
+      }),
+    });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, 'mytools')).rejects.toThrow('storage failed');
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+    expect(deps.broadcastChanged).not.toHaveBeenCalled();
+  });
+
+  it('reports needs_relogin in the custom MCP list', async () => {
+    mountDb();
+    await createCustomMcpServer(validConfig);
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, makeDeps({
+      oauthState: (config) => (config.id === 'mytools' ? 'needs_relogin' : undefined),
+    }));
+    expect(await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).toEqual({
+      servers: [{ ...validConfig, oauthState: 'needs_relogin' }],
+    });
   });
 });
 

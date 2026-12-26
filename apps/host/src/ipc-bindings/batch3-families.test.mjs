@@ -83,6 +83,9 @@ async function setupBatch3Harness(t, opts = {}) {
   const ownerId = opts.ownerId ?? 'owner-batch3-a';
   configureUserDataDir(profileDir);
   configureHostOwner({ userDataDir: profileDir, ownerId });
+  fs.mkdirSync(path.join(profileDir, 'codex-home'), { recursive: true });
+  fs.writeFileSync(path.join(profileDir, 'codex-home', 'auth.json'),
+    JSON.stringify({ account: { email: 'dash@example.com' }, tokens: { access_token: 'synthetic', account_id: 'acct-12345678' } }));
   t.after(() => {
     clearModelVisibilityMirror();
     configureHostOwner({ userDataDir: profileDir, ownerId: null });
@@ -169,8 +172,9 @@ async function setupBatch3Harness(t, opts = {}) {
     fetchedAt: 1_700_000_100_000,
   };
   const claudeSubSnapshot = {
-    fiveHour: { utilization: 25, resetsAt: 1_900_000_000 },
-    sevenDay: { utilization: 40, resetsAt: 1_900_500_000 },
+    fiveHour: { utilization: 25, resetsAt: 1_900_000_000, updatedAt: 1_700_000_200_000 },
+    sevenDay: { utilization: 40, resetsAt: 1_900_500_000, updatedAt: 1_700_000_200_000 },
+    scoped: [{ modelDisplayName: 'Sonnet', utilization: 15, resetsAt: 1_900_500_000, updatedAt: 1_700_000_200_000 }],
     updatedAt: 1_700_000_200_000,
   };
   const xaiSubSnapshot = {
@@ -784,6 +788,9 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
 
   const claudeSub = await h.invoke('maker:usage:claude-subscription');
   assert.equal(claudeSub?.fiveHour?.utilization, 25);
+  assert.equal('updatedAt' in (claudeSub?.fiveHour ?? {}), false);
+  assert.equal('updatedAt' in (claudeSub?.sevenDay ?? {}), false);
+  assert.equal('updatedAt' in (claudeSub?.scoped?.[0] ?? {}), false);
   const xaiSub = await h.invoke('maker:usage:xai-subscription');
   assert.equal(xaiSub?.planLabel, 'SuperGrok');
 

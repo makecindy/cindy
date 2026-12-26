@@ -11,8 +11,8 @@ import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDat
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
-  type SetupPreviewSkill,
+  setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  type SetupPreviewSkill, type TargetSkillFact,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -76,7 +76,7 @@ export interface SetupHostExecutionSources {
   platform: string;
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
-  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, { enabled: boolean }>>;
+  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, TargetSkillFact>>;
   network?: SetupSkillNetwork;
   settingsGroups(ports: Parameters<SetupHostExecutor>[0], source: Parameters<SetupHostExecutor>[1], writer: () => void): readonly SetupSettingsGroup[];
   ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];
@@ -89,7 +89,7 @@ function unsupported(): never {
   return throwIpcError('PRECONDITION_FAILED', 'Only a single local Skill can move to this service');
 }
 
-function transferCall(link: SetupLink, peer: string, admission: () => void) {
+function transferCall(link: SetupLink, peer: string, admission: () => void, setupWindow?: AbortSignal) {
   return async (target: string, request: unknown) => {
     if (target !== peer) unsupported();
     admission();
@@ -97,7 +97,7 @@ function transferCall(link: SetupLink, peer: string, admission: () => void) {
     const reply = await link.invokeRemoteWorker(peer, SETUP_TRANSFER_CHANNEL, [request], () => {
       admission();
       sent = link.captureRemoteAgentAccess(peer, true);
-    }, true);
+    }, true, setupWindow);
     admission();
     (sent ?? unsupported()).assertDeliveryCurrent();
     return reply;
@@ -105,8 +105,7 @@ function transferCall(link: SetupLink, peer: string, admission: () => void) {
 }
 
 export function createSetupHostExecution(sources: SetupHostExecutionSources): SetupHostExecutor {
-  const list = async (requireUnique?: string) => setupGlobalSkills(await sources.scanSkills(), requireUnique);
-  const findSkill = setupSkillLookup(list, getSkillInstallLockOwner);
+  const findSkill = setupSkillLookup(sources.scanSkills, getSkillInstallLockOwner);
   const setSkillEnabled = setupSkillEnabledSetter({
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
     setEnabled: sources.setSkillEnabled,
@@ -158,7 +157,10 @@ export function createSetupHostExecution(sources: SetupHostExecutionSources): Se
           readBuiltinToolOverrides: unsupported, readAccess: unsupported, readHints: unsupported, readSshHosts: unsupported,
         },
         transfer: deviceId => ({
-          transfer: setupTransferClient(deviceId, transferCall(link, peer, ports.admission)),
+          transfer: setupTransferClient(
+            deviceId,
+            transferCall(link, peer, ports.admission, source.grant.registration.signal),
+          ),
           importLocalSkill: setupLocalSkillImporter({
             identity: sources.identity, inspect: inspectLocalSkill, changed: sources.changed,
             install: params => importLocalSkill({ userDataDir: sources.userDataDir,

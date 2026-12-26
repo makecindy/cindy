@@ -71,6 +71,11 @@ export struct RoomConversation {
   @State private historyPosition: MessageScrollPosition = new MessageScrollPosition();
   private rowsChanged(): void {
     this.history.replace(this.rows);
+    const focus = this.workspace?.takeRoomFocus(this.buddy.key, this.root?.id || '');
+    if (focus) {
+      this.historyPosition.following = false;
+      setTimeout(() => { if (this.active) this.locate(focus); }, 16);
+    }
     const last = this.rows[this.rows.length - 1];
     if (last?.id !== this.lastMessage?.id) {
       this.historyPosition.observeTail(this.lastMessage, this.rows, true);

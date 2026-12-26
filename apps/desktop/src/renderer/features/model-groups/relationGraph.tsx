@@ -21,7 +21,7 @@ import {
 import { earliestExpiringPerAccount, labelHasModelScope, windowsRemainingPercent, type PluginWindowMatchOptions } from '@cindy/maker-shared/mixed-balance';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isOpenAiSubscriptionProvider } from '@cindy/model-providers';
-import { modelBrand } from '@cindy/model-providers/model-brand';
+import { isGeminiModel, recognizedModelFamily } from '@cindy/model-providers/model-identity';
 import {
   computeWeightedQuotaPool,
   isShortQuotaWindow,
@@ -100,7 +100,7 @@ import {
   type ProviderGroupConfig,
   type ProviderGroupMember,
 } from '../../../shared/providerGroup';
-import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isPayAsYouGoProvider } from '../../../shared/providerQuotaSource';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { remoteProviderGroupOf } from '../../../shared/remoteProviderGroups';
@@ -182,13 +182,7 @@ export const mapMemberKey = (item: { agentDeviceId?: string; providerId: string;
 };
 
 function isGoogleGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
-  const id = model.id?.trim() ?? '';
-  if (id) {
-    const brand = modelBrand({ id });
-    if (brand) return brand.key === 'google';
-    if (/^gemini(?:-|$)/i.test(id)) return true;
-  }
-  return /\bgemini\b/i.test(model.displayName ?? '');
+  return isGeminiModel(model);
 }
 
 function geminiModelsFromWindows(
@@ -595,7 +589,10 @@ export function useLiveSourceQuota(routes: readonly ModelGroupRoute[], refreshKe
 
 export const SHARE_ACCOUNT_CELLS = 12;
 
-export function withEngineWhenAmbiguous(nodes: MapNode[]): MapNode[] {
+export function withEngineWhenAmbiguous(
+  nodes: MapNode[],
+  harnessNameOf?: (candidate: CandidateRef) => string | undefined,
+): MapNode[] {
   const keyOf = (node: MapNode) => `${node.name}\u0000${node.detail ?? ''}`;
   const seen = new Map<string, number>();
   for (const node of nodes) seen.set(keyOf(node), (seen.get(keyOf(node)) ?? 0) + 1);
@@ -604,7 +601,7 @@ export function withEngineWhenAmbiguous(nodes: MapNode[]): MapNode[] {
         ...node,
         name: `${node.name} · ${
           node.candidate.agentKind === 'acp'
-            ? node.candidate.providerId
+            ? (harnessNameOf?.(node.candidate) ?? node.candidate.providerId)
             : agentOptionOf(node.candidate.agentKind).label
         }`,
       }
@@ -907,8 +904,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           return true;
         }
       }
-      const probeModel = (candidate.model || scopedModel?.id || '').replace(/^chatgpt\//i, '');
-      return Boolean(probeModel && modelBrand({ id: probeModel })?.key === 'openai');
+      return recognizedModelFamily(candidate.model || scopedModel?.id || '') === 'openai';
     };
     const observedSeparateCodexBuckets: Record<string, BucketSnapshotLike> = {};
     let observedSeparateBucketCount = 0;
@@ -1481,15 +1477,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     });
     for (const node of sources.values()) {
       const candidate = node.candidate!;
-      Object.assign(node, openProvider(candidate, namesOf(candidate).sourceLabel));
+      const hostProviderId = !candidate.agentDeviceId ? pluginEngineHostProviderIdFromProviderId(candidate.providerId) : null;
+      const effectiveProviderId = hostProviderId ?? candidate.providerId;
+      Object.assign(node, openProvider(hostProviderId ? { ...candidate, providerId: hostProviderId } : candidate, namesOf(candidate).sourceLabel));
       if (candidate.agentDeviceId) {
         addRemoteLanding(node, candidate);
         continue;
       }
       const name = namesOf(candidate).sourceLabel;
       const scope = scopeForNode(node);
-      if (candidate.accountId) addAccounts(node.id, candidate.providerId, name, new Map([[candidate.accountId!, false]]), false, scope);
-      else addLanding(node.id, candidate.providerId, name, scope);
+      if (candidate.accountId) addAccounts(node.id, effectiveProviderId, name, new Map([[candidate.accountId!, false]]), false, scope);
+      else addLanding(node.id, effectiveProviderId, name, scope);
     }
     const members = new Map<string, MapNode>();
     const memberAccounts = new Map<string, Map<string, boolean>>();
@@ -2607,7 +2605,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     return {
       groups: [
         { key: 'model', title: providerNodes.length > 0 ? t('modelGroups.kinds.byModel') : t('modelGroups.routes'), routes,
-          sources: [...withEngineWhenAmbiguous([...sources.values()]), ...references.values()]
+          sources: [...withEngineWhenAmbiguous([...sources.values()], (candidate) => namesOf(candidate).harnessName), ...references.values()]
             .sort((a, b) => (placed.get(a.id) ?? 0) - (placed.get(b.id) ?? 0)) },
         { key: 'provider', title: routes.length > 0 ? t('modelGroups.kinds.byProvider') : t('modelGroups.routes'), routes: providerNodes,
           sources: [...members.values()] },
