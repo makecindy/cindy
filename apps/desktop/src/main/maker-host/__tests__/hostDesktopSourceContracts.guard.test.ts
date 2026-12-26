@@ -706,9 +706,9 @@ describe('Host copies of desktop expressions', () => {
   });
 
   it('refuses the tokens the subscription bridge would renew, with the bridge\'s own margin', () => {
-    const bridge = /^const REFRESH_MARGIN_SEC = (\d+);$/m.exec(read(path.join(desktopMain, 'maker-host/anthropicResponsesBridgeHostCore.ts')))?.[1];
+    const bridge = /^const REFRESH_MARGIN_SEC = (\d+);$/m.exec(read(path.join(desktopMain, 'maker-host/codexLoginRenewalCore.ts')))?.[1];
     const host = /^export const BRIDGE_REFRESH_MARGIN_SEC = (\d+);$/m.exec(read(path.join(hostAgent, 'codex-runtime.ts')))?.[1];
-    assert.ok(bridge, 'REFRESH_MARGIN_SEC is declared in anthropicResponsesBridgeHostCore.ts');
+    assert.ok(bridge, 'REFRESH_MARGIN_SEC is declared in codexLoginRenewalCore.ts');
     assert.ok(host, 'BRIDGE_REFRESH_MARGIN_SEC is declared in apps/host/src/agent/codex-runtime.ts');
     assert.equal(host, bridge, `桥的续期提前量是 ${bridge} 秒，Host 的 BRIDGE_REFRESH_MARGIN_SEC 是 ${host} 秒：两边要一起改`);
   });

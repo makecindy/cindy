@@ -1,19 +1,16 @@
 import { requireProviderIdle, runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import path from 'node:path';
+import { createCodexAccountHomes } from './codexAccountHomesCore.js';
 import { revokeOpenAiAccounts } from './openAiPause.js';
-import { parse as parseToml } from 'smol-toml';
 import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { subscriptionUsageFingerprint } from './usageFingerprint.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
-import { getActiveAppSession } from '../appSessionState.js';
-import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
 import { getCodexHome } from '../maker-host/codex-home-path.js';
-import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { hardenLocalCredentialDirectory } from '../security/localCredentialDirProtection.js';
 import { type AuthState, type NativeSubscriptionAccount } from '@cindy/maker-core';
@@ -78,7 +75,6 @@ import {
 } from '../../shared/subscriptionAccounts.js';
 import type { CodexRateLimitResetServiceDeps } from '../usage/codexRateLimitReset.js';
 import {
-  accountDirectory,
   accountOwnerPrefix,
   defaultPool,
   deleteAccountBindings,
@@ -164,7 +160,7 @@ import { getSystemPresence } from '../sleepAware.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
 import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
-  clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
+  clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
 import { poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
@@ -868,115 +864,13 @@ function clearOverloadProbation(
     else state.overloadProbation.delete(key);
   }
 }
-function legacyCodexDefault(provider: SubscriptionProvider): boolean {
-  if (provider !== 'openai') return false;
-  const pool = readPool(provider);
-  return pool
-    ? pool.legacyCodexDefault === true
-    : isNativeProviderAuthBound(provider) && !isNativeProviderAuthSharedSystemCredential(provider);
-}
-function directoryFor(provider: SubscriptionProvider, id: string): string {
-  return id === 'default' && legacyCodexDefault(provider)
-    ? getCodexHome()
-    : accountDirectory(provider, id);
-}
-function resolveCanonicalPath(target: string, depth = 0): string {
-  const resolved = path.resolve(target);
-  const tail: string[] = [];
-  let cursor = resolved;
-  while (true) {
-    try {
-      const real = realpathSync.native(cursor);
-      const full = tail.length ? path.join(real, ...tail.reverse()) : real;
-      return process.platform === 'win32' ? full.toLowerCase() : full;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' && depth < 16) {
-        try {
-          if (lstatSync(cursor, { bigint: true }).isSymbolicLink()) {
-            const linkTarget = path.resolve(path.dirname(cursor), readlinkSync(cursor));
-            const next = tail.length ? path.join(linkTarget, ...tail.reverse()) : linkTarget;
-            return resolveCanonicalPath(next, depth + 1);
-          }
-        } catch {
-        }
-      }
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-      }
-      const parent = path.dirname(cursor);
-      if (parent === cursor) {
-        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-      }
-      tail.push(path.basename(cursor));
-      cursor = parent;
-    }
-  }
-}
-
-function samePhysicalPath(a: string, b: string): boolean {
-  if (resolveCanonicalPath(a) === resolveCanonicalPath(b)) return true;
-  try {
-    const statA = statSync(a, { bigint: true });
-    const statB = statSync(b, { bigint: true });
-    return statA.ino !== 0n && statA.dev === statB.dev && statA.ino === statB.ino;
-  } catch {
-    return false;
-  }
-}
-
-function isFileBackedCodexCredentialStore(directory: string): boolean {
-  const readStore = (filePath: string): { store?: unknown; profile?: string; missing?: boolean } => {
-    let text: string;
-    try {
-      text = readFileSync(filePath, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { missing: true };
-      throw error;
-    }
-    const parsed = parseToml(text) as Record<string, unknown>;
-    const profileName = typeof parsed.profile === 'string' && parsed.profile.trim().length > 0
-      ? parsed.profile.trim()
-      : undefined;
-    const profiles = parsed.profiles && typeof parsed.profiles === 'object'
-      ? (parsed.profiles as Record<string, unknown>)
-      : undefined;
-    const profileTable = profileName && profiles?.[profileName] && typeof profiles[profileName] === 'object'
-      ? (profiles[profileName] as Record<string, unknown>)
-      : undefined;
-    return {
-      store: profileTable?.cli_auth_credentials_store ?? parsed.cli_auth_credentials_store,
-      profile: profileName,
-    };
-  };
-  try {
-    const root = readStore(path.join(directory, 'config.toml'));
-    let effectiveStore = root.store;
-    if (root.profile && !root.profile.includes('/') && !root.profile.includes('\\') && !root.profile.includes('..')) {
-      const layered = readStore(path.join(directory, `${root.profile}.config.toml`));
-      if (!layered.missing && layered.store !== undefined) effectiveStore = layered.store;
-    }
-    return effectiveStore === undefined || effectiveStore === 'file';
-  } catch {
-    return false;
-  }
-}
-
-function isolatedCodexHistoryDir(provider: SubscriptionProvider, id: string, authDir: string): string | undefined {
-  if (provider !== 'openai') return undefined;
-  const appHome = getCodexHome();
-  if (id === 'default') {
-    if (legacyCodexDefault(provider)) return undefined;
-    const candidate = samePhysicalPath(appHome, authDir)
-      ? legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, 'default-history')
-      : appHome;
-    return samePhysicalPath(candidate, authDir) ? undefined : candidate;
-  }
-  if (!readPool(provider)?.accounts.find(account => account.id === id)?.linkedLogin) return undefined;
-  const key = createHash('sha256').update(JSON.stringify([id, authDir])).digest('hex').slice(0, 32);
-  const candidate = legacyCodexAccountHome(path.dirname(appHome), getActiveAppSession().dataOwnerId, `linked-${key}`);
-  return samePhysicalPath(candidate, authDir) ? undefined : candidate;
-}
+const codexAccountHomes = createCodexAccountHomes({
+  getCodexHome: () => getCodexHome(),
+  isNativeProviderAuthBound: provider => isNativeProviderAuthBound(provider),
+  isNativeProviderAuthSharedSystemCredential: provider => isNativeProviderAuthSharedSystemCredential(provider),
+});
+const { legacyCodexDefault, directoryFor, defaultAccountBound, isFileBackedCodexCredentialStore, isolatedCodexHistoryDir } = codexAccountHomes;
+export const { isOrphanedCodexAccount, codexSubscriptionAccountForHistoryHome } = codexAccountHomes;
 
 export async function refreshCodexSubscriptionAccountAfterReset(scope = 'openai'): Promise<void> {
   const target = pooledCodexResetTarget(scope);
@@ -1097,30 +991,6 @@ export async function hasRestoredPooledCodexQuota(scope: string, taskId: string,
   const usage = providerGroupMemberUsageState(info.usage ?? {}, model?.replace(/^chatgpt\//, ''), Date.now(), 'codex');
   return usage.quota !== null && !usage.limited;
 }
-function canInferCodexAccount(taskId: string, id: string): boolean {
-  return !apiKeyPoolMembers('openai').length && !legacyApiKeyPoolBinding(taskId, 'openai')
-    && accountProviderId('openai', id) === 'openai';
-}
-
-export function isOrphanedCodexAccount(taskId: string, id: string): boolean {
-  const pool = readPool('openai');
-  if (!pool || pool.disconnected || !canInferCodexAccount(taskId, id)) return false;
-  const original = pool.accounts.find(account => account.id === id);
-  return original ? original.paused : id === 'default' || id.startsWith(`cindy-${accountOwnerPrefix()}-`);
-}
-
-export function codexSubscriptionAccountForHistoryHome(historyHome: string, localTaskId?: string): string | undefined {
-  const pool = readPool('openai');
-  if (!pool) return;
-  const ids = new Set([...pool.accounts.map(a => a.id), ...Object.values(pool.legacyCodexAccounts ?? {})]);
-  const matches = [...ids].filter(id => path.resolve(directoryFor('openai', id)) === path.resolve(historyHome));
-  if (matches.length > 1) throw new Error('Codex history account is ambiguous');
-  if (matches.length || !localTaskId || pool.disconnected) return matches[0];
-  if (!samePhysicalPath(historyHome, getCodexHome()) || !canInferCodexAccount(localTaskId, 'default')) return;
-  const system = pool.accounts.find(account => account.id === 'default');
-  if (!system || system.paused) return 'default';
-  if (ids.size === 1 && !system.linkedLogin && !legacyCodexDefault('openai') && defaultAccountBound('openai')) return 'default';
-}
 function updatePool(
   provider: SubscriptionProvider,
   edit: Parameters<typeof updateStoredPool>[1],
@@ -1131,14 +1001,6 @@ function updatePool(
       ...pool,
       ...(preserveLegacy ? { legacyCodexDefault: true } : {}),
     }),
-  );
-}
-function defaultAccountBound(provider: SubscriptionProvider): boolean {
-  return (
-    isNativeProviderAuthBound(provider) &&
-    (provider !== 'openai' ||
-      legacyCodexDefault(provider) ||
-      isNativeProviderAuthSharedSystemCredential(provider))
   );
 }
 export function disconnectedFor(
