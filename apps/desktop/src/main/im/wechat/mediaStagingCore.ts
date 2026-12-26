@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { IMAttachment } from '@cindy/im';
 import { asWechatIlinkError, type WechatMediaRef, type WechatTransport } from '@cindy/wechat-ilink';
 
+import { truncateFileName } from '../../../shared/pathText.js';
 import type { createBlobStore } from '../../cindy-media/blobStore.js';
 import type { createMediaIngest } from '../../cindy-media/ingestCore.js';
 import type {
@@ -286,6 +287,10 @@ function detectWechatMedia(ref: WechatMediaRef, bytes: Uint8Array): DetectedMedi
   }
 }
 
+const MAX_NAME_CHARS = 180;
+const TASK_AND_UUID_PREFIX_BYTES = 74;
+const MAX_NAME_BYTES = 255 - TASK_AND_UUID_PREFIX_BYTES;
+
 function sanitizeAttachmentName(input: string | undefined, fallback: string): string {
   const normalized = (input ?? '')
     .normalize('NFKC')
@@ -293,7 +298,7 @@ function sanitizeAttachmentName(input: string | undefined, fallback: string): st
     .replace(/[<>:"/\\|?*]/g, '_')
     .replace(/[. ]+$/g, '')
     .trim();
-  const leaf = path.basename(normalized).slice(0, 180);
+  const leaf = truncateFileName(path.basename(normalized), MAX_NAME_CHARS, MAX_NAME_BYTES);
   return leaf && leaf !== '.' && leaf !== '..' ? leaf : fallback;
 }
 

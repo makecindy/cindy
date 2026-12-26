@@ -120,4 +120,42 @@ describe('sanitizeAttachmentName', () => {
   it('超长截断到 120 字符', () => {
     expect(sanitizeAttachmentName('a'.repeat(300)).length).toBe(120);
   });
+
+  it('超长时截主名、保留扩展名(含双扩展名)', () => {
+    expect(sanitizeAttachmentName(`${'a'.repeat(150)}.pdf`)).toBe(`${'a'.repeat(116)}.pdf`);
+    expect(sanitizeAttachmentName(`${'a'.repeat(150)}.tar.gz`)).toBe(`${'a'.repeat(113)}.tar.gz`);
+    expect(sanitizeAttachmentName(`${'a'.repeat(118)}.docx`)).toBe(`${'a'.repeat(115)}.docx`);
+  });
+
+  it('中文名按 UTF-8 字节收短，为落盘前缀留位置', () => {
+    const name = sanitizeAttachmentName(`${'报'.repeat(130)}.txt`);
+    expect(name).toBe(`${'报'.repeat(71)}.txt`);
+    expect(Buffer.byteLength(`${'0'.repeat(36)}-${name}`)).toBeLessThanOrEqual(255);
+    expect(sanitizeAttachmentName(`${'报'.repeat(71)}.txt`)).toBe(`${'报'.repeat(71)}.txt`);
+  });
+
+  it('不在表情中间截断', () => {
+    expect(sanitizeAttachmentName(`${'a'.repeat(114)}😀😀.pdf`)).toBe(`${'a'.repeat(114)}😀.pdf`);
+    expect(sanitizeAttachmentName(`${'a'.repeat(115)}😀.pdf`)).toBe(`${'a'.repeat(115)}.pdf`);
+    expect(sanitizeAttachmentName(`${'a'.repeat(110)}👨‍👩‍👧.pdf`)).toBe(`${'a'.repeat(110)}.pdf`);
+  });
+
+  it('过长或不像扩展名的末段按普通名字截', () => {
+    expect(sanitizeAttachmentName(`a.${'b'.repeat(200)}`)).toBe(`a.${'b'.repeat(118)}`);
+    expect(sanitizeAttachmentName(`${'a'.repeat(119)}. notes and more`)).toBe('a'.repeat(119));
+    expect(sanitizeAttachmentName('x.'.repeat(100) + 'y')).toBe(`${'x.'.repeat(58)}x.y`);
+  });
+
+  it('单个超长组合字符仍保留可读主名与扩展名', () => {
+    const name = sanitizeAttachmentName(`a${'\u0301'.repeat(200)}.pdf`);
+    expect(name.startsWith('a')).toBe(true);
+    expect(name.endsWith('.pdf')).toBe(true);
+    expect(name.length).toBeLessThanOrEqual(120);
+  });
+
+  it('超长的设备保留名加前缀后仍保留扩展名且不超限', () => {
+    const name = sanitizeAttachmentName(`CON.${'a'.repeat(150)}.pdf`);
+    expect(name).toBe(`_CON.${'a'.repeat(111)}.pdf`);
+    expect(name.length).toBe(120);
+  });
 });
