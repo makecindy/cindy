@@ -441,10 +441,10 @@ async function invokeUpdate(id: string, patch: Record<string, unknown>): Promise
   return handler({}, id, patch);
 }
 
-async function invokePatchMeta(id: string, patch: Record<string, unknown>): Promise<unknown> {
+async function invokePatchMeta(id: string, patch: Record<string, unknown>, ...options: unknown[]): Promise<unknown> {
   const handler = h.handlers.get('local-db:sessions:patch-meta');
   if (!handler) throw new Error('patch-meta handler not registered');
-  return handler({}, id, patch);
+  return handler({}, id, patch, ...options);
 }
 
 async function invokeCreate(body: Record<string, unknown>): Promise<unknown> {
@@ -1120,6 +1120,41 @@ describe('local-db:sessions:update handler wiring', () => {
       h.sqlite!.prepare("UPDATE sessions SET title = 'New Maker' WHERE id = 'codex-local'").run();
       vi.mocked(notifyGhostSessionEvent).mockClear();
       h.tapWindowBroadcast.mockClear();
+    });
+
+    const remoteRename = (title: string, ...options: unknown[]) => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'peer', channel: 'local-db:sessions:patch-meta' },
+      () => invokePatchMeta('codex-local', { title }, ...options),
+    );
+
+    it('withholds remote automatic titles before the first message is stored', async () => {
+      const placeholder = opening.slice(0, 40).trimEnd();
+      await remoteRename(placeholder, { titleRepeatsInput: true });
+      await remoteRename('Reply: Celadon lighthouse', { titleRepeatsInput: true });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe('Reply: Celadon lighthouse');
+      expect(windowTitles()).toEqual([placeholder, 'Reply: Celadon lighthouse']);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it('recognizes a legacy remote automatic title from the stored opening message', async () => {
+      h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('opening', 'opening', 'codex-local', 'user', ?, 1000)").run(opening);
+      const placeholder = opening.slice(0, 40).trimEnd();
+      await remoteRename(placeholder);
+      await remoteRename('Reply: Celadon lighthouse');
+      await remoteRename('Release notes');
+      await remoteRename('Celadon lighthouse');
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([placeholder, 'Reply: Celadon lighthouse', 'Release notes', 'Celadon lighthouse']);
+      expect(pluginTitles()).toEqual(['Release notes', 'Celadon lighthouse']);
+    });
+
+    it('reports a remote manual rename even when it repeats the stored opening message', async () => {
+      h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('opening', 'opening', 'codex-local', 'user', ?, 1000)").run(opening);
+      await remoteRename('Celadon lighthouse', { titleRepeatsInput: false });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe('Celadon lighthouse');
+      expect(pluginTitles()).toEqual(['Celadon lighthouse']);
     });
 
     it.each([
