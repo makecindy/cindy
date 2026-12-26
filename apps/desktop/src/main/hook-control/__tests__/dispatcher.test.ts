@@ -7246,6 +7246,28 @@ describe('官方渠道交给伙伴但伙伴不能接活', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    { reason: 'no-model', name: 'Nova', ownerLocale: 'ja', key: 'imBot.text.hook.dispatch.companionNoModel' },
+    { reason: 'companion-unavailable', name: null, ownerLocale: 'en', key: 'imBot.text.hook.dispatch.companionUnavailable' },
+    { reason: 'model-unavailable', name: 'Nova', ownerLocale: 'ja', key: MODEL_KEY },
+  ] as const)('Telegram /new 建任务遇到伙伴不能接活 ($reason) 也给出本地化说明, 不暴露内部原因', async ({ reason, name, ownerLocale, key }) => {
+    const failure = reason === 'model-unavailable'
+      ? new CompanionDispatchFailure(reason, name, new Error('codex 当前没有已连接的供应商提供模型 "byok-example/model-a"'))
+      : new CompanionDispatchFailure(reason, name);
+    const { dispatcher, resolver, connectionId } = companionDispatcher('telegram', failure);
+    const error = await dispatcher.createSession(connectionId, {
+      previousExternalKey: 'telegram:dm:bot:user:g1',
+      externalKey: 'telegram:dm:bot:user:g2',
+      workspace: 'xdmaker',
+      source: { im: 'telegram', userText: '', ownerLocale },
+    }).catch((err: unknown) => err);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(imTextIn(ownerLocale, key, { name }));
+    expect((error as Error).message).not.toMatch(/companion no-model|companion-unavailable|companion model-unavailable|byok-example|model-a/);
+    dispatcher.dispose();
+  });
 });
 
 describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {
@@ -7442,6 +7464,29 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
 });
 
 describe('on-demand official project dispatch', () => {
+  it('keeps a Feishu group in its non-Git P4 workspace without a read-only query', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-p4-'));
+    writeFileSync(path.join(root, '.p4config'), 'P4CLIENT=test');
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep, onDemandWorktree: true,
+      prepareWorktree: async () => ({ ok: false, message: 'not a git repo' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch({
+        externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g1', source: { im: 'feishu' },
+      }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0]).toMatchObject({ laneKind: 'group', workingDir: root });
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('hands a queued follow-up to the isolated checkout and never retries the writable project root', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
     const checkout = path.join(root, '.cindy-worktrees', 'change');

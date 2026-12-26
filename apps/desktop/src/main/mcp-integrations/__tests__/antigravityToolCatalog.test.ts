@@ -1,9 +1,15 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { describe, expect, it } from 'vitest';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isJSONRPCRequest, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Logger } from '@cindy/maker-core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBrowserMcpServer, createXdtHelperMcpServer } from '@cindy/mcps';
-import { antigravityServerBudget, projectAntigravityCatalog } from '../antigravityToolCatalog.js';
+import {
+  antigravityServerBudget,
+  createCatalogTransport,
+  projectAntigravityCatalog,
+} from '../antigravityToolCatalog.js';
 
 async function listedTools(server: Pick<ReturnType<typeof createBrowserMcpServer>, 'connect' | 'close'>): Promise<Tool[]> {
   const client = new Client({ name: 'antigravity-catalog-test', version: '1' });
@@ -160,5 +166,108 @@ describe('Antigravity catalog projection', () => {
     if (tightNames.includes('ghost_market_search')) {
       expect(tightNames).toContain('ghost_manual');
     }
+  });
+});
+
+describe('Antigravity catalog transport logging', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const declarationBytes = (tools: Tool[]) => tools.reduce((total, tool) => total + Buffer.byteLength(JSON.stringify({
+    name: tool.name, description: tool.description, parameters: tool.inputSchema,
+  })), 0);
+
+  const tools: Tool[] = [
+    {
+      name: 'ghost_info',
+      description: '查看插件详情 🧩 '.repeat(30),
+      inputSchema: { type: 'object', properties: { name: { type: 'string' } } },
+    },
+    {
+      name: 'ghost_call',
+      description: '调用插件工具 🚀 '.repeat(30),
+      inputSchema: { type: 'object', properties: { name: { type: 'string' }, arguments: { type: 'object' } }, required: ['name'] },
+    },
+    {
+      name: 'rare_plugin_tool',
+      description: '隐藏的工具说明 ✨ '.repeat(30),
+      inputSchema: { type: 'object', properties: { input: { type: 'string' } } },
+    },
+  ];
+
+  it('logs whether the client hit the catalog without recording the raw client name', async () => {
+    const info = vi.fn();
+    const logger = { info } as unknown as Pick<Logger, 'info'>;
+    const rawClientName = 'private-client-name-marker';
+    const miss = createCatalogTransport(rawClientName, 'cindy', ['cindy', 'cindy_helper'], {
+      sessionIdGenerator: () => 'miss-session',
+    }, undefined, undefined, logger);
+    expect(info).toHaveBeenCalledWith('antigravity tool catalog transport', {
+      serverName: 'cindy',
+      clientHit: false,
+      serverCount: 2,
+    });
+    await miss.close();
+
+    info.mockClear();
+    const hit = createCatalogTransport('antigravity-client', 'cindy', ['cindy', 'cindy_helper'], {
+      sessionIdGenerator: () => 'hit-session',
+    }, undefined, undefined, logger);
+    expect(info).toHaveBeenCalledWith('antigravity tool catalog transport', {
+      serverName: 'cindy',
+      clientHit: true,
+      serverCount: 2,
+      budgetBytes: antigravityServerBudget('cindy', ['cindy', 'cindy_helper']),
+    });
+    await hit.close();
+    const serialized = JSON.stringify(info.mock.calls);
+    expect(serialized).not.toContain(rawClientName);
+    expect(serialized).not.toContain('antigravity-client');
+  });
+
+  it.each([
+    { trimmed: false, serverNames: ['cindy'] },
+    { trimmed: true, serverNames: ['cindy', ...Array.from({ length: 100 }, (_, index) => `extra_${index}`)] },
+  ])('logs per-server tool counts and declaration bytes before and after projection (trimmed: $trimmed)', async ({ trimmed, serverNames }) => {
+    vi.spyOn(StreamableHTTPServerTransport.prototype, 'send').mockResolvedValue(undefined);
+    const info = vi.fn();
+    const logger = { info } as unknown as Pick<Logger, 'info'>;
+    const transport = createCatalogTransport('antigravity-client', 'cindy', serverNames, {
+      sessionIdGenerator: () => 'projection-session',
+    }, undefined, undefined, logger);
+    const budgetBytes = antigravityServerBudget('cindy', serverNames);
+    const expected = projectAntigravityCatalog('cindy', tools, budgetBytes);
+    expect(expected.tools).not.toBe(tools);
+    transport.onmessage = (message) => {
+      if (!isJSONRPCRequest(message) || message.method !== 'tools/list') return;
+      void transport.send({ jsonrpc: '2.0', id: message.id, result: { tools } });
+    };
+    await transport.onmessage!({ jsonrpc: '2.0', id: 7, method: 'tools/list' }, {} as never);
+    const projectionLogs = info.mock.calls.filter(([message]) => message === 'antigravity tool catalog projection');
+    expect(projectionLogs).toHaveLength(1);
+    expect(projectionLogs[0]![1]).toEqual({
+      serverName: 'cindy',
+      toolCount: tools.length,
+      declaredToolCount: expected.tools.length,
+      hiddenToolCount: expected.hidden.length,
+      budgetBytes,
+      beforeBytes: declarationBytes(tools),
+      afterBytes: declarationBytes(expected.tools),
+    });
+    const log = projectionLogs[0]![1] as Record<string, number>;
+    if (trimmed) {
+      expect(log.afterBytes).toBeLessThan(log.beforeBytes);
+      expect(log.hiddenToolCount).toBeGreaterThan(0);
+    } else {
+      expect(log.afterBytes).toBe(log.beforeBytes);
+      expect(log.hiddenToolCount).toBe(0);
+    }
+    expect(log.beforeBytes).toBeGreaterThan(JSON.stringify(tools).length);
+    const serialized = JSON.stringify(info.mock.calls);
+    expect(serialized).not.toContain('查看插件详情');
+    expect(serialized).not.toContain('隐藏的工具说明');
+    expect(serialized).not.toContain('antigravity-client');
+    await transport.close();
   });
 });

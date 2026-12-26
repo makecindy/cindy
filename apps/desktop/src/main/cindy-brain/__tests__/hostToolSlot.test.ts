@@ -501,6 +501,7 @@ describe('plugin Host tool entry', () => {
     const noop = () => {};
     const retire = vi.fn(async () => {});
     const cancelMediaPreferences = vi.fn();
+    const invocationState = vi.fn();
     const gate = { admit: () => null, retire };
     const deps = { GhostRuntime, pluginRetirement: gate,
       electronSandboxAdapter: { create() {
@@ -522,7 +523,7 @@ describe('plugin Host tool entry', () => {
       GhostRuntime, retirement: gate, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
-      dispatcher: { onRuntimeState: noop },
+      dispatcher: { onRuntimeState: noop }, invocations: { runtimeState: invocationState },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
       routineEvents: { stateChanged: noop },
@@ -537,7 +538,10 @@ describe('plugin Host tool entry', () => {
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
-      if (environment === 'host') expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
+      if (environment === 'host') {
+        expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
+        expect(invocationState).toHaveBeenCalledWith('dashboard', action === 'crash' ? 'crashed' : 'stopping');
+      }
       expect(retire).not.toHaveBeenCalled();
       await expect(old.call('status')).rejects.toThrow('CONNECTION_CLOSED');
       if (action !== 'update') await runtime.spawn(ghost);
