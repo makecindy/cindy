@@ -537,7 +537,12 @@ async function aclCommand(command: 'getfacl' | 'setfacl' | 'ls', args: string[])
         });
       });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw aclError();
+      const code = (error as childProcess.ExecFileException).code;
+      if (code === 'ENOENT') continue;
+      const known = typeof code === 'number' || (typeof code === 'string'
+        && ['EACCES', 'EPERM', 'EIO', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE', 'E2BIG', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(code));
+      log.warn('ACL helper failed', { command, code: known ? code : 'UNKNOWN' });
+      throw aclError();
     }
   }
 }

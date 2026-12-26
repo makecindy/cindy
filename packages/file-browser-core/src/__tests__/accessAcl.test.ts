@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { expect, it, vi } from 'vitest';
 
+import { setFileBrowserCoreLoggerFactory } from '../logging';
 import { writeFile } from '../scanner';
 
 const named = process.getuid?.() === 7001 ? 7002 : 7001;
@@ -111,3 +112,31 @@ it.runIf(process.platform !== 'win32').each([undefined, '/bin/ls', '/run/current
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+it.runIf(process.platform !== 'win32')('logs only the ACL helper and controlled failure code before rejecting a save', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'acl-')));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const warn = vi.fn();
+  const noop = () => {};
+  const logger = { debug: noop, info: noop, warn: noop, error: noop };
+  setFileBrowserCoreLoggerFactory(() => ({ ...logger, warn }));
+  try {
+    const file = path.join(root, 'shared.txt');
+    await fs.writeFile(file, 'old');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    for (const code of ['EACCES', 1, file]) {
+      vi.spyOn(childProcess, 'execFile').mockImplementation(((_bin: string, _args: string[], callback: (error: Error) => void) =>
+        callback(Object.assign(new Error(file), { code }))) as never);
+      await expect(writeFile(root, 'shared.txt', 'new', 'shared.txt', { preserveAccessAcl: true }))
+        .rejects.toThrow(/^FILE_ACCESS_ACL: cannot preserve file permissions$/);
+    }
+    expect(warn.mock.calls).toEqual(['EACCES', 1, 'UNKNOWN'].map(code =>
+      ['ACL helper failed', { command: 'getfacl', code }]));
+    expect(await fs.readFile(file, 'utf8')).toBe('old');
+  } finally {
+    setFileBrowserCoreLoggerFactory(() => logger);
+    vi.restoreAllMocks();
+    Object.defineProperty(process, 'platform', platform);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
