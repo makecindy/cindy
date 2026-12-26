@@ -204,3 +204,29 @@ it('getConfigFingerprint changes when a recreated registration has a new generat
   generation = 2;
   expect(provider.getConfigFingerprint(ctx)).not.toBe(before);
 });
+
+it('appServerConfig resolves oauth from the live config', () => {
+  const initial: CustomMcpConfig = {
+    id: 'mytools',
+    name: 'My Tools',
+    transport: 'http',
+    url: 'https://example.com/mcp',
+    headers: {},
+  };
+  const edited: CustomMcpConfig = { ...initial, url: 'https://example.com/v2' };
+  let live = initial;
+  const oauthA = { read: () => 'a' } as never;
+  const oauthB = { read: () => 'b' } as never;
+  const provider = new CustomMcpProvider(
+    initial,
+    () => null,
+    undefined,
+    1,
+    () => live,
+    () => 1,
+    (config) => (config.url === edited.url ? oauthB : oauthA),
+  );
+  expect(provider.appServerConfig().oauth).toBe(oauthA);
+  live = edited;
+  expect(provider.appServerConfig()).toMatchObject({ url: edited.url, oauth: oauthB });
+});

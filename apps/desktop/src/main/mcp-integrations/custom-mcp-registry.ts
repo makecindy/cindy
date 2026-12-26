@@ -149,7 +149,7 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         serverGenerations.get(config.id),
         (id) => liveConfigs.get(id) ?? null,
         () => serverGenerations.get(config.id),
-        ports.oauth?.(config),
+        (current) => ports.oauth?.(current),
       );
       return [provider];
     });

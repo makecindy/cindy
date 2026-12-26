@@ -54,7 +54,7 @@ export class CustomMcpProvider implements McpProvider {
     generation?: number,
     liveConfig?: CustomMcpLiveConfigReader,
     liveGeneration?: () => number | undefined,
-    private readonly oauth?: AppServerConfig['oauth'],
+    private readonly oauth?: AppServerConfig['oauth'] | ((config: CustomMcpConfig) => AppServerConfig['oauth']),
   ) {
     this.config = config;
     this.liveConfig = liveConfig;
@@ -73,10 +73,15 @@ export class CustomMcpProvider implements McpProvider {
     return live && live.id === this.config.id ? live : null;
   }
 
+  private oauthFor(config: CustomMcpConfig): AppServerConfig['oauth'] {
+    return typeof this.oauth === 'function' ? this.oauth(config) : this.oauth;
+  }
+
   appServerConfig(): AppServerConfig {
     const config = this.currentConfig();
     if (!config) throw new Error('MCP_APP_SERVER_REMOVED');
     const generation = this.liveGeneration?.() ?? this.generation;
+    const oauth = this.oauthFor(config);
     return {
       id: config.id,
       name: config.name.trim(),
@@ -84,12 +89,13 @@ export class CustomMcpProvider implements McpProvider {
       transport: config.transport,
       headers: this.buildHeaders(config),
       ...(generation === undefined ? {} : { generation }),
-      ...(this.oauth && { oauth: this.oauth }),
+      ...(oauth && { oauth }),
     };
   }
 
   getConfigFingerprint(_context: McpProviderContext): string {
     const generation = this.liveGeneration?.() ?? this.generation;
+    const oauth = this.oauthFor(this.currentConfig() ?? this.config);
     return canonicalMcpFingerprint({
       id: this.config.id,
       name: this.displayName,
@@ -98,7 +104,7 @@ export class CustomMcpProvider implements McpProvider {
       headers: this.buildHeaders() ?? null,
       supportsApps: this.supportsApps,
       ...(generation === undefined ? {} : { generation }),
-      ...(this.oauth?.read() && { oauth: true }),
+      ...(oauth?.read() && { oauth: true }),
     });
   }
 
