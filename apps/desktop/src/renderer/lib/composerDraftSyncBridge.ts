@@ -560,6 +560,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     );
   }
 
+  function clearUntouchedHostProjection(key: string): void {
+    const localSynced = syncedTextByHostKey.get(hostRevisionKey(key));
+    if (localSynced?.fromHost) localSynced.fromHost = false;
+  }
+
   function hasConflictingTextWrite(key: string, text: DraftTextIdentity): boolean {
     const writing = inFlightTextByKey.get(key);
     return Boolean(writing && !matchesDraftText(writing, text));
@@ -1014,6 +1019,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
 
     adapter.applySyncedState(localKey, update);
+    if (remoteDeviceId && update.text !== undefined) clearUntouchedHostProjection(key);
     if (!remoteDeviceId && !localText.pending && syncText && !protectedFallback && !captureLocalComposerDraftStaging(key, localText.text)) {
       confirmedEdits.set(key, localEdits.get(key) ?? 0);
     }
@@ -1108,6 +1114,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     cancelledAddIdsByKey.delete(key);
     restoredHostFallbacks.delete(key);
     if (remoteDeviceId) {
+      clearUntouchedHostProjection(key);
       if (clearedAt !== undefined && remoteSessionDeviceFor(localKey, key) === remoteDeviceId) {
         updateMissingHostDraft(key, undefined, clearedAt);
         const displayedAt = displayedRecoveryByKey.get(key)?.updatedAt;
@@ -1273,11 +1280,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const key = scopedKey(localKey);
     const existing = settledEditorSnapshot(localKey);
     if (!existing) return;
+    const existingRichKey = JSON.stringify(existing.text ?? null);
     const restored = restoredHostFallbacks.get(key);
-    const replacesFallback = restored && updatedAt >= restored.updatedAt &&
-      JSON.stringify(existing.text ?? null) === JSON.stringify(restored.text);
-    if (!replacesFallback && (text === null || existing.text)) return;
+    const replacesFallback = Boolean(
+      restored && updatedAt >= restored.updatedAt && existingRichKey === JSON.stringify(restored.text),
+    );
+    const localSynced = syncedTextByHostKey.get(hostRevisionKey(key));
+    const replacesUntouchedHost = Boolean(
+      existing.text && isUntouchedHostText(key, localSynced, existingRichKey),
+    );
+    if (!replacesFallback && !replacesUntouchedHost && (text === null || existing.text)) return;
     restoredHostFallbacks.delete(key);
+    clearUntouchedHostProjection(key);
     adapter.applySyncedState(localKey, { op: 'hydrate', text, targetDeviceId: deviceId });
   }
 
@@ -2305,10 +2319,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const restored = restoredHostFallbacks.get(key);
           const untouchedFallback = restored && restored.updatedAt < entry.updatedAt &&
             currentRichKey === JSON.stringify(restored.text);
+          const synced = syncedTextByHostKey.get(revKey);
+          const untouchedHost = Boolean(
+            currentRichKey &&
+            synced?.updatedAt !== undefined &&
+            synced.updatedAt < entry.updatedAt &&
+            isUntouchedHostText(key, synced, currentRichKey),
+          );
           const supersededByLocalEdit = Boolean(
             isLocalClearPending(revKey) ||
             (currentRichKey !== itemRichKey && (
-              localEdits.has(key) || (current && current.text !== null && !untouchedFallback)
+              localEdits.has(key) || (current && current.text !== null && !untouchedFallback && !untouchedHost)
             )),
           );
           if (supersededByLocalEdit) {
@@ -2693,6 +2714,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const edit = { textDoc, plain, richKey, updatedAt: Date.now() };
 
     if (target.kind === 'remote') {
+      restoredHostFallbacks.delete(key);
+      clearUntouchedHostProjection(key);
       if (
         !dirtyRemoteTextByKey.has(key) &&
         !pendingRemoteClearsByKey.has(key) &&
@@ -3201,6 +3224,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     cancelledAddIdsByKey.delete(key);
 
     if (target.kind === 'remote') {
+      clearUntouchedHostProjection(key);
       retireRemoteLegacyDraft(key, localKey, target.deviceId);
       if (isRemoteDeviceUnsupported(target.deviceId)) {
         pendingRemoteClearsByKey.delete(key);

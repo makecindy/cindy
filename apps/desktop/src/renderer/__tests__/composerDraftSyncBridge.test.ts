@@ -3777,6 +3777,67 @@ describe('composerDraftSyncBridge', () => {
     }
   });
 
+  it.each([
+    'untouched',
+    'empty-snapshot',
+    'pending-clear',
+    'edited',
+    'retyped',
+    'pending',
+    'composing',
+  ] as const)('projects a winning remote snapshot over an untouched Host projection: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = `deferred-host-projection-${mode}`;
+    const key = ownerPrefix + sessionKey;
+    const now = Date.now();
+    const legacy = plainTextToComposerDocument('deferred legacy');
+    const hostText = plainTextToComposerDocument('stale host projection');
+    const remote = plainTextToComposerDocument('newer remote snapshot');
+    const edited = plainTextToComposerDocument('local edit');
+    const snapshotText = mode === 'empty-snapshot' || mode === 'pending-clear' ? null : remote;
+    expect(writePersistedComposerDraft(key, legacy, now)).toBe(true);
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1,
+      sessionKey,
+      deviceId: 'mac-mini',
+      text: snapshotText,
+      revision: 2,
+      updatedAt: now + 1000,
+      ...(mode === 'pending-clear'
+        ? { pendingClear: { reason: 'sent', clearedAt: now + 1000 } }
+        : { dirtyText: true }),
+    })).toBe(true);
+    let device: string | null = null;
+    const bridge = createBridge({ isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    localPushCb?.({
+      sessionKey,
+      op: 'setText',
+      revision: 1,
+      updatedAt: now + 500,
+      draft: { sessionKey, revision: 1, text: 'stale host projection', attachments: [], updatedAt: now + 500 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeText.get(sessionKey)).toEqual(hostText);
+    const current = mode === 'edited' ? edited : { ...hostText };
+    activeText.set(sessionKey, current);
+    if (mode === 'edited' || mode === 'retyped') bridge.stageLocalTextEdit(sessionKey, current);
+    if (mode === 'pending') pendingLocalTimerKeys.add(sessionKey);
+    if (mode === 'composing') bridge.setImeComposing(true, sessionKey);
+    device = 'mac-mini';
+    bridge.resumeLegacyDrafts();
+    const replacesHost = mode === 'untouched' || mode === 'empty-snapshot' || mode === 'pending-clear';
+    expect(activeText.get(sessionKey)).toEqual(replacesHost ? snapshotText : current);
+    if (mode === 'untouched') {
+      expect(bridge.hasUnacknowledgedText(sessionKey, activeText.get(sessionKey) ?? null)).toBe(true);
+      remoteInvoke.mockRejectedValueOnce(new Error('offline'));
+      await bridge.pushText(sessionKey, activeText.get(sessionKey) ?? null);
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([
+        { localKey: sessionKey, snapshot: { deviceId: 'mac-mini', text: remote, dirtyText: true } },
+      ]);
+    }
+  });
+
   it.each(['resume', 'open-direct', 'offline-stale-get', 'startup-remote', 'same-session'] as const)(
     'retargets a replay-only recovery before remote hydration: %s',
     async mode => {
