@@ -217,7 +217,19 @@ export function createHostPullRequestReader(deps: {
     listLogins: () => deps.listGhLogins(),
     readTokenForLogin: login => deps.readGhTokenForLogin(login),
     repoAccess: createRepoAccessProbe({
-      fetchImpl: (token, signal) => transportFetch(token, signal),
+      fetchImpl: (token, signal) => {
+        const inner = transportFetch(token, signal);
+        return async (input, init) => {
+          try {
+            return await inner(input, init);
+          } catch (error) {
+            if (error instanceof HostIpcOwnerScopeChangedError) {
+              throw Object.assign(new Error('GITHUB_AUTH_CHANGED'), { code: 'GITHUB_AUTH_CHANGED' });
+            }
+            throw error;
+          }
+        };
+      },
     }),
   });
   const statusServices = new Map<string, PrStatusService>();
