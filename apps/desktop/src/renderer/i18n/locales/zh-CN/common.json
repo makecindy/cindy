@@ -2759,7 +2759,18 @@
         "importWriteError": "无法保存主题，检查磁盘空间与权限",
         "importInternalError": "无法读取或处理该文件，尝试重新选择",
         "openDirFailed": "打开目录失败：{{error}}",
-        "refreshed": "已刷新本地主题"
+        "refreshed": "已刷新本地主题",
+        "installed": "已导入的主题",
+        "installedNote": "每个主题可以单独移除；同一主题包里的其他主题会保留，最后一个主题被移除后才会清理包文件。",
+        "remove": "移除 {{name}}（{{type}}）",
+        "removeConfirm": "移除 {{name}}（{{type}}）？",
+        "removeDetail": "只会移除这一套主题。同一主题包中的其他主题仍可使用；当这个包里没有任何剩余主题时，会一并清理包文件。",
+        "removeConfirmAction": "移除主题",
+        "removeSuccess": "已移除 {{name}}（{{type}}）",
+        "removeFailed": "无法移除 {{name}}（{{type}}），请检查主题目录权限后重试",
+        "removeNotFound": "{{name}}（{{type}}）已不在已安装列表中，列表已刷新",
+        "removeBusy": "另一个主题操作正在进行，请稍后重试",
+        "removeInvalid": "无法从界面移除此主题"
       },
       "font": {
         "reset": "恢复默认",
@@ -5973,6 +5984,10 @@
         "reset": "恢复默认",
         "unavailable": "已选目录当前不可访问；新对话将暂时使用 Cindy 管理的专用目录。"
       },
+      "syncDesktopReplies": {
+        "title": "同步电脑端回复到微信",
+        "hint": "开启后，绑定的个人微信对话中由电脑端发起的轮次，助手终稿也会发送给对应的微信联系人；不同步中间进度、工具调用或错误。"
+      },
       "unbind": {
         "title": "解绑个人微信？",
         "description": "解绑会停止收发、删除本机微信凭证并清理未完成的执行。已创建的 Cindy 任务、历史消息和已保存附件会保留。",
@@ -5986,7 +6001,8 @@
         "unbindFailed": "解绑失败，请稍后重试",
         "workingDirSaved": "微信新对话工作目录已更新",
         "workingDirReset": "微信新对话已恢复使用默认目录",
-        "workingDirFailed": "更新工作目录失败，请重新选择"
+        "workingDirFailed": "更新工作目录失败，请重新选择",
+        "syncDesktopRepliesFailed": "更新电脑端回复同步开关失败，请重试"
       },
       "companion": {
         "assigned": "由绑定的伙伴回复",
@@ -7210,7 +7226,7 @@
         "description": "让 Agent 通过 ADB 检查并操作已连接的 Android 设备",
         "toggleAria": "切换 Android 自动化",
         "refresh": "重新检查",
-        "toggleHint": "影响这台电脑，仅对新建的 Agent 会话生效",
+        "toggleHint": "适用于这台电脑上的所有项目。新建 Agent 会话使用当前设置，支持热同步的运行中会话会在空闲或下一轮时自动同步更改。",
         "status": {
           "checking": "正在检查 ADB 状态…",
           "disabled": "Android 自动化未启用。启用后将检测 ADB 与设备。",
@@ -7348,7 +7364,7 @@
           "windowsHint": "Windows 不需要额外系统授权。使用时请保持目标应用在当前活动桌面中可见，Agent 会接管前台操作。",
           "linuxHint": "Linux 不需要 macOS 的 TCC 授权；请确保当前桌面会话允许窗口读取和输入自动化。"
         },
-        "toggleHint": "这个开关只对之后新建的 Agent 会话生效；已在运行的 Agent 会话不受影响。",
+        "toggleHint": "新建 Agent 会话使用当前设置，支持热同步的运行中会话会在空闲或下一轮时自动同步更改；不支持自动更新的会话需要新建会话。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关直接电脑控制。",
         "update": {
           "available": "发现新版本 v{{version}}，更新后如系统权限失效需重新授权。",
@@ -10684,7 +10700,6 @@
         "debugTitle": "确认使用 Cindy 调试身份",
         "debugDescription": "安装后，这个开发副本向下列域名发送请求时，会附带用你当前个人身份签发的调试令牌。请确认这是你刚刚构建的插件；不确认也会照常安装，只是不使用调试身份。",
         "debugHostsLabel": "接收调试令牌的域名",
-        "typedIdLabel": "输入插件 id <strong>{{id}}</strong> 以确认",
         "confirm": "安装并允许自测",
         "cancel": "取消",
         "debugConfirm": "安装并使用调试身份",
@@ -14408,6 +14423,7 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任务",
+      "silentTasks": "静默任务",
       "activeTasksHint": "查看结果不会完成任务",
       "unread": "未读结果",
       "outputs": "输出内容",
@@ -15130,7 +15146,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的电脑上现在没有在线的 Cindy，暂时没法替你干活。\n打开并连接电脑上的 Cindy 后再试。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 还没选定这个群的执行电脑。\n先选一台电脑，选好后会自动继续处理。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为这个群选的执行电脑已离线。\n请先确认那台电脑上的 Cindy 已上线，或改选其他电脑。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持不调用工具的纯对话回复，其他群成员提问时无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型，或调整群成员的权限。"
         }
       },
       "settings": {
@@ -20616,6 +20633,11 @@
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
     },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "复制",
+      "copied": "已复制"
+    },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
       "legend": "高亮 = 插件注入（来自身份卡）· 其余为系统固定模板",
@@ -25445,6 +25467,8 @@
         "saveChanges": "保存更改",
         "saving": "保存中…",
         "saved": "已保存",
+        "openSession": "前往任务",
+        "openSessionAria": "前往 {{name}} 的任务",
         "saveAndContinue": "保存并继续",
         "editingMember": "正在编辑 {{name}}",
         "remainingChanges": "部分更改已保存，请重试剩余项。",
@@ -28014,6 +28038,7 @@
       "SETUP_TRANSFER_BUSY": "那台电脑正在处理另一个迁移请求，请稍后重试",
       "SETUP_TRANSFER_INVALID": "那台电脑的回复无法识别",
       "SETUP_SOURCE_OUTDATED": "那台电脑的 Cindy 版本过旧，更新后才能复制",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本机未能连接。请检查本机连接后重试。",
       "SETUP_SOURCE_UNAVAILABLE": "那台电脑现在没有回应",
       "SSH_AUTHORIZE_FAILED": "那台电脑没能把新密钥加到这台服务器上",
       "SSH_KEYGEN_FAILED": "这台电脑没能生成 SSH 密钥（需要系统自带的 ssh-keygen）",
@@ -29847,5 +29872,11 @@
     "pickUiUnsupported": "远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作",
     "localControlDisabled": "本机已关闭对目标电脑的远程控制，请在当前设备的 Cindy 设置中重新开启。",
     "localRevoked": "本机已撤销与目标电脑的远程访问授权，请在当前设备的 Cindy 设置中重新授权。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "关闭",
+    "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
+    "return": "返回原任务"
   }
 }
