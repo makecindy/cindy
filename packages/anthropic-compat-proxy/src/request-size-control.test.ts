@@ -81,6 +81,14 @@ describe('request size control', () => {
   it('classifies only a bounded prefix of an upstream error', () => {
     expect(classifyRequestSizeError('x'.repeat(4096) + 'Too many images (50)')).toEqual({ kind: 'other' });
   });
+  it('reads the Gemini request byte limit without treating token or rate limits as payload sizes', () => {
+    const rejection = JSON.stringify({ error: {
+      code: 400, status: 'INVALID_ARGUMENT', message: 'Request payload size exceeds the limit: 20971520 bytes.',
+    } });
+    expect(classifyRequestSizeError(rejection)).toEqual({ kind: 'request-too-large', limitBytes: 20 * 1024 * 1024 });
+    expect(classifyRequestSizeError('Request payload size exceeds the limit: 8192 tokens.')).toEqual({ kind: 'other' });
+    expect(classifyRequestSizeError('Request payload size exceeds the limit: 1000 bytes per minute.')).toEqual({ kind: 'other' });
+  });
   it('returns other for a 100 KiB adversarial error without digits', () => {
     const text = 'image maximum request exceeds '.repeat(4000).slice(0, 100 * 1024);
     expect(classifyRequestSizeError(text)).toEqual({ kind: 'other' });
