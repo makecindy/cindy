@@ -776,4 +776,27 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
       _clearSmartResolveCache();
     }
   });
+
+  it('没有任务画廊的富文本回复，点开图片也显示当前说明', () => {
+    const src = 'https://example.com/chart.png';
+    const content = '```cindy-ui\n' +
+      JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'pic', kind: 'image', props: { src, alt: 'Chart', caption: 'Quarterly <b>sales</b>' } }) +
+      '\n```';
+    render(
+      React.createElement(ChatSessionFileProvider, {
+        value: { sessionId: 'task', workingDir: '/work', origin: LOCAL_FILE_ORIGIN, localConfirmed: true },
+        children: React.createElement(MarkdownRenderer, {
+          renderRichAnswers: true,
+          content,
+          workingDir: '/work',
+          currentSessionId: 'task',
+          allowPrivilegedLinks: false,
+        }),
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Chart' }));
+    const viewerCaption = document.querySelector('[data-lightbox-layer] footer p');
+    expect(viewerCaption?.textContent).toBe('Quarterly <b>sales</b>');
+    expect(viewerCaption?.childElementCount).toBe(0);
+  });
 });
