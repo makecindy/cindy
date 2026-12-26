@@ -13,6 +13,7 @@ import { usePromptRecommendationPreference } from '@/hooks/usePromptRecommendati
 
 import { ChatEmbeddingCell } from './ChatEmbeddingCell';
 import { MessageNavRailCell } from './MessageNavRailCell';
+import { SessionRecapCell } from './SessionRecapCell';
 import { SilentEncryptedRetryCell } from './SilentEncryptedRetryCell';
 import { WorktreeModelNamingCell } from './WorktreeModelNamingCell';
 import { additionalSettings } from './AdditionalSettings.settings-search';
@@ -60,6 +61,7 @@ export function TipsSection() {
         <SilentEncryptedRetryCell />
         {additionalSettings.chatEmbedding.isVisible({ mode }) ? <ChatEmbeddingCell /> : null}
         <MessageNavRailCell />
+        <SessionRecapCell />
         <WorktreeModelNamingCell />
       </SettingsCard>
     </SettingsSection>

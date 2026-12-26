@@ -39,8 +39,8 @@ export const appSettingsSections: AppSettingsSection[] = [{
   id: 'preferences', title: '语言、主题与使用偏好',
   get description() {
     return isManagedCloudInstance()
-      ? '界面语言、明暗主题、主题家族、通知与飞书提醒、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页、侧栏显示样式、切回窗口防误触、网络诊断日志，以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。'
-      : '界面语言、明暗主题、主题家族、通知、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页偏好，以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。';
+      ? '界面语言、明暗主题、主题家族、通知与飞书提醒、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页、侧栏显示样式、切回窗口防误触、网络诊断日志，回到旧任务时是否显示上次进展回顾（sessionRecap），以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。'
+      : '界面语言、明暗主题、主题家族、通知、发送快捷键、运行中发送方式、链接打开方式、流式动效、消息导航、文件显示、首页偏好，回到旧任务时是否显示上次进展回顾（sessionRecap），以及新建 worktree 是否用模型按任务取名（worktreeModelNaming）。';
   },
   effective: 'immediate',
   get schema() { return isManagedCloudInstance() ? appPreferenceSchema : desktopPreferenceSchema; },

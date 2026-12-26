@@ -1,4 +1,5 @@
 import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
+import { SESSION_RECAP_CHANNEL, parseSessionRecapRequest, type SessionRecapResult } from '../../../shared/sessionRecap.js';
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
 import { getRemoteWorkerByProxySession } from '../orcaTeamStore.js';
 import type { AccountRecordPorts } from './accountRecordActionsCore.js';
@@ -1525,6 +1526,8 @@ export function registerSessionIpc(
     },
   );
 
+  const loadSessionTaskSummary = () => import('../../sessionTaskSummary.js');
+
   ipcMain.handle(
     'local-db:sessions:set-pinned-card-summaries',
     async (event, enabled: unknown): Promise<void> => {
@@ -1532,8 +1535,17 @@ export function registerSessionIpc(
       if (typeof enabled !== 'boolean') {
         throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
       }
-      const m = await import('../../sessionTaskSummary.js');
-      m.setPinnedSectionCardMode(enabled);
+      (await loadSessionTaskSummary()).setPinnedSectionCardMode(enabled);
+    },
+  );
+
+  ipcMain.handle(
+    SESSION_RECAP_CHANNEL,
+    async (event, body: unknown): Promise<SessionRecapResult> => {
+      assertTrustedAppRendererEvent(event);
+      const request = parseSessionRecapRequest(body);
+      if (!request) throwIpcError('INVALID_PARAMS', 'invalid session recap request');
+      return (await loadSessionTaskSummary()).requestSessionRecap(request);
     },
   );
 }

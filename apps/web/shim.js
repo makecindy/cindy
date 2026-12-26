@@ -555,6 +555,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'deviceLink.mirrorCache.getSessionList': () => STATIC.emptyList,
     'deviceLink.mirrorCache.putSessionList': () => undefined,
     'localDb.sessions.setPinnedCardSummaries': () => undefined,
+    'localDb.sessions.recap': () => ({ recap: null }),
     'localDb.bots.workbench.followScopes': () => STATIC.emptyList,
     'sharedTask.account': () => STATIC.emptyList,
     'sharedTask.host': () => null,

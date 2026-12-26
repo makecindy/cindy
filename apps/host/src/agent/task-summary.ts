@@ -1,9 +1,11 @@
 import type { Maker } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { createSessionRecapCore, type SessionRecapCore } from '../../../desktop/src/main/sessionRecapCore.js';
 import {
   createSessionTaskSummaryCore,
   type SessionTaskSummaryCore,
+  type SessionTaskSummaryPorts,
   type TaskSummaryScope,
 } from '../../../desktop/src/main/sessionTaskSummaryCore.js';
 import type { createHostAutoReview } from './auto-review.js';
@@ -15,6 +17,7 @@ export interface HostTaskSummaryDeps {
   getMaker(): Maker | null;
   profileHoldReason(): string | null;
   profileHoldGeneration(): number;
+  isSessionTurnPendingCompletion(sessionId: string): boolean;
   publish(event: Record<string, unknown>): void;
 }
 
@@ -22,6 +25,7 @@ export interface HostTaskSummary extends SessionTaskSummaryCore {
   turnDone(sessionId: string): Promise<void>;
   pinned(sessionId: string): void;
   sessionsListed(): Promise<void>;
+  requestRecap: SessionRecapCore['request'];
 }
 
 export function createHostTaskSummary(deps: HostTaskSummaryDeps): HostTaskSummary {
@@ -41,7 +45,7 @@ export function createHostTaskSummary(deps: HostTaskSummaryDeps): HostTaskSummar
     };
   }
 
-  const core = createSessionTaskSummaryCore({
+  const auxiliaryPorts: Pick<SessionTaskSummaryPorts, 'captureScope' | 'readAuxiliaryChain' | 'requestUtilityText'> = {
     captureScope,
     readAuxiliaryChain: () => {
       const review = deps.getAutoReview();
@@ -57,6 +61,10 @@ export function createHostTaskSummary(deps: HostTaskSummaryDeps): HostTaskSummar
       if (!review || !maker) return { ok: false };
       return review.oneShot.requestUtilityText(maker, prompt, request);
     },
+  };
+
+  const core = createSessionTaskSummaryCore({
+    ...auxiliaryPorts,
     agentSupportsOneShot: agentKind => deps.getAutoReview()?.oneShot.agentSupportsOneShot(agentKind) === true,
     isAgentOneShotRouteDisabled: async (agentKind, model) => {
       const review = deps.getAutoReview();
@@ -68,8 +76,14 @@ export function createHostTaskSummary(deps: HostTaskSummaryDeps): HostTaskSummar
     },
   });
 
+  const recaps = createSessionRecapCore({
+    ...auxiliaryPorts,
+    isSessionBusy: deps.isSessionTurnPendingCompletion,
+  });
+
   return {
     ...core,
+    requestRecap: recaps.request,
     turnDone: sessionId => core.maybeGenerate(sessionId, { force: true }),
     pinned: sessionId => { void core.maybeGenerate(sessionId, { force: true }); },
     sessionsListed: () => core.backfill(),

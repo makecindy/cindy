@@ -39,6 +39,8 @@ export interface TaskSummaryUtilityRequest {
   sessionId: string;
   maxTokens: number;
   timeoutMs: number;
+  disableReasoning?: boolean;
+  reasoningEffort?: 'minimal';
   beforeDispatch: () => Promise<boolean>;
 }
 
