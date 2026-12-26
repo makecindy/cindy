@@ -13,6 +13,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
 import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import type { SupportedLocale } from '../../shared/locale.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
@@ -39,15 +40,18 @@ async function userMessageAt(sessionId: string, clientId: string): Promise<numbe
   return Number.isFinite(at) ? at : null;
 }
 
-export function resolveDesktopModelGroupLocationName(agentDeviceId: string): string {
+export function resolveDesktopModelGroupLocationName(
+  agentDeviceId: string,
+  locale: SupportedLocale = getResolvedMainLocale(),
+): string {
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
   if (shareId) {
     const share = findReceivedShare(shareId, { retainUnavailable: true });
     const ownerName = share?.owner?.displayName?.trim();
     if (ownerName) {
-      return t('providerShare.received.fromOwner').replaceAll('{{name}}', () => ownerName);
+      return t('providerShare.received.fromOwner', locale).replaceAll('{{name}}', () => ownerName);
     }
-    return t('bots.cloud.unknownDevice' as never) as string;
+    return t('bots.cloud.unknownDevice', locale);
   }
   try {
     const raw = readLastKnownDeviceNames()[agentDeviceId];
@@ -56,7 +60,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
       return trimmed;
     }
     if (agentDeviceId === getSelfDeviceId()) {
-      return t('bots.cloud.thisComputer' as never) as string;
+      return t('bots.cloud.thisComputer', locale);
     }
   } catch (error) {
     const now = performance.now();
@@ -67,7 +71,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
       });
     }
   }
-  return t('bots.cloud.unknownDevice' as never) as string;
+  return t('bots.cloud.unknownDevice', locale);
 }
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
