@@ -9844,6 +9844,32 @@ describe('AgentInputCoordinator send transaction', () => {
     },
   );
 
+  it('counts idle time after the dispatch boundary clears following done for a rejected image steer', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const h = createHarness(), sid = 'image-steer-boundary';
+      h.coordinator.enqueue(sid, makeItem('original', 'start'));
+      await flush();
+      const item = makeItem('image', 'describe the screenshot');
+      h.coordinator.enqueue(sid, item);
+      await flush();
+      h.steerToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+      await expect(h.coordinator.steer(sid, item, { removeFromQueue: true })).resolves.toBe(false);
+      h.setLiveRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'image' });
+
+      h.setRunning(false);
+      h.coordinator.refreshTailRecovery(sid);
+      vi.setSystemTime(Date.now() + 61_000);
+      expect(h.coordinator.getQueueStall(sid)?.queuedMessageId).toBe('image');
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retries a queue-head recovery when an external live reservation clears without a terminal event', async () => {
     vi.useFakeTimers();
     try {
