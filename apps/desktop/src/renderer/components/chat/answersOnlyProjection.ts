@@ -1,6 +1,7 @@
 import {
   BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX,
   INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+  REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX,
   isRemoteExecBackgroundWakeupClientId,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
@@ -27,13 +28,22 @@ const MINIMAL_ALLOWED_SYSTEM_CARDS = new Set<NonNullable<ChatMessage['systemCard
   'review',
 ]);
 
+function isOwnerPluginRelay(message: ChatMessage): boolean {
+  return message.sourcePlugin?.relay?.sender.isOwner === true;
+}
+
 function isPersonalInput(message: ChatMessage): boolean {
-  if (message.automationOrigin || message.sourcePlugin || message.sourceGroup || message.isSyntheticTrigger) {
-    return false;
-  }
+  if (message.automationOrigin || message.sourceGroup || message.isSyntheticTrigger) return false;
+  if (message.sourcePlugin && !isOwnerPluginRelay(message)) return false;
   if (message.hookSource?.origin?.sender?.isOwner === false) return false;
   if (message.systemCardType && message.systemCardType !== 'voice-call-task') return false;
   return true;
+}
+
+function isExplicitLocalResultCard(message: ChatMessage): boolean {
+  return message.isLocalSystemCard === true
+    && message.systemCardType !== undefined
+    && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType);
 }
 
 const MCP_APP_MESSAGE_CLIENT_ID_PREFIX = 'mcp-app-message:';
@@ -48,6 +58,7 @@ function isTurnContinuation(message: ChatMessage): boolean {
   return message.isContinuationTrigger === true
     || message.clientId.startsWith(BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX)
     || message.clientId.startsWith(TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX)
+    || message.clientId.startsWith(REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX)
     || message.clientId.startsWith(INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX)
     || isRemoteExecBackgroundWakeupClientId(message.clientId)
     || isAnsweredAsyncQuestionClientId(message.clientId)
@@ -111,11 +122,20 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
   let turnHead: string | undefined;
   let humanSteered = false;
   let fallback: { items: MessageRenderItem[]; index: number } | undefined;
+  let inheritedFinals: { items: MessageRenderItem[]; index: number } | undefined;
   let answerRunOpen = false;
   const finishTurn = () => {
-    if (fallback) {
+    let fallbackIndex = fallback?.index;
+    if (inheritedFinals) {
+      result.splice(inheritedFinals.index, 0, ...inheritedFinals.items.map(answerRow));
+      if (fallbackIndex !== undefined && inheritedFinals.index <= fallbackIndex) {
+        fallbackIndex += inheritedFinals.items.length;
+      }
+      inheritedFinals = undefined;
+    }
+    if (fallback && fallbackIndex !== undefined) {
       const last = fallback.items[fallback.items.length - 1]!;
-      result.splice(fallback.index, 0, answerRow(last));
+      result.splice(fallbackIndex, 0, answerRow(last));
     }
     fallback = undefined;
     answerRunOpen = false;
@@ -169,14 +189,15 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       continue;
     }
     const groupDelivery = message.role === 'assistant' && Boolean(message.sourceGroup);
-    const inputVisibility = groupDelivery
+    const explicitLocalCard = isExplicitLocalResultCard(message);
+    const inputVisibility = explicitLocalCard || groupDelivery
       ? 'personal'
       : message.replyToClientId
         ? visibleByInput.get(message.replyToClientId) ?? (personalTurn ? 'personal' : 'hidden')
         : personalTurn ? 'personal' : 'hidden';
     const visible = inputVisibility !== 'hidden';
     const inherited = inputVisibility === 'inherited';
-    const receipt = groupDelivery
+    const receipt = explicitLocalCard || groupDelivery
       ? false
       : message.replyToClientId
         ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
@@ -210,6 +231,10 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       continue;
     }
     if (inherited && message.assistantPhase !== 'final_answer') {
+      if (!message.systemCardType && message.turnCompleted === true) {
+        if (inheritedFinals) inheritedFinals.items.push(item);
+        else inheritedFinals = { items: [item], index: result.length };
+      }
       answerRunOpen = false;
       continue;
     }
@@ -219,6 +244,7 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       || (message.assistantPhase === 'commentary' && hasRichAnswer(message.content)));
     const allowedCard = Boolean(message.systemCardType && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType));
     if (terminalAnswer || allowedCard) {
+      if (terminalAnswer) inheritedFinals = undefined;
       if (terminalAnswer && fallback && answerRunOpen) {
         result.splice(fallback.index, 0, ...fallback.items.map(answerRow));
       }
@@ -265,7 +291,7 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
       continue;
     }
     const groupDelivery = message.role === 'assistant' && Boolean(message.sourceGroup);
-    const personal = groupDelivery || (message.replyToClientId
+    const personal = groupDelivery || isExplicitLocalResultCard(message) || (message.replyToClientId
       ? personalByInput.get(message.replyToClientId) ?? personalTurn
       : personalTurn);
     if (!personal) {
@@ -278,7 +304,8 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
 }
 
 function isStandardDensityPersonalNavSender(sender: NavRailEntrySender): boolean {
-  if (sender.automationOrigin || sender.sourcePlugin) return false;
+  if (sender.automationOrigin) return false;
+  if (sender.sourcePlugin && sender.sourcePlugin.relay?.sender.isOwner !== true) return false;
   if (sender.hookSource?.origin?.sender?.isOwner === false) return false;
   return true;
 }

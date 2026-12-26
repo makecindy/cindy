@@ -1671,6 +1671,7 @@ import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   INPUT_HANDOFF_ENDED_PREFIX,
   INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+  REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX,
   UI_ACTION_TRIGGER_PREFIX,
   CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
   REMOTE_RUN_ENDED_REASON,
@@ -14189,7 +14190,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const followUp = buildReviewFollowUpMessage(result, replyLanguage);
       const sent = await sendToSessionInternal({
         targetSessionId: sourceSessionId,
-        clientId: `review-follow-up:${runId}`,
+        clientId: `${REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX}${runId}`,
         message: followUp,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${followUp}`,
         dispatcherSessionId: reviewerSessionId,

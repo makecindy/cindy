@@ -560,6 +560,105 @@ describe('latest codex review findings', () => {
   });
 });
 
+describe('eighth-round codex review findings', () => {
+  it('preserves personal plugin relay turns owned by the user in both projections', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const ownerInput = row('owner-relay', 'user', {
+      sourcePlugin: {
+        pluginId: 'plugin-1',
+        name: 'IM',
+        relay: {
+          platform: 'feishu',
+          chatType: 'direct',
+          sender: { id: 'u1', name: 'Owner', isOwner: true },
+        },
+      },
+      hookSource: { im: 'feishu', userText: 'Hello', contentFormat: 'user-text', contextSnapshot: {} },
+    });
+    const ownerAnswer = row('owner-answer', 'assistant', {
+      replyToClientId: 'owner-relay',
+      turnCompleted: true,
+    });
+    const guestInput = row('guest-relay', 'user', {
+      sourcePlugin: {
+        pluginId: 'plugin-1',
+        name: 'IM',
+        relay: {
+          platform: 'feishu',
+          chatType: 'direct',
+          sender: { id: 'u2', name: 'Guest', isOwner: false },
+        },
+      },
+      hookSource: {
+        im: 'feishu',
+        userText: 'Hello',
+        contentFormat: 'user-text',
+        contextSnapshot: {},
+        origin: { sender: { isOwner: false } },
+      },
+    });
+    const guestAnswer = row('guest-answer', 'assistant', {
+      replyToClientId: 'guest-relay',
+      turnCompleted: true,
+    });
+    const items: RenderItem[] = [ownerInput, ownerAnswer, guestInput, guestAnswer];
+    expect(projectAnswersOnly(items, false)).toEqual([ownerInput, ownerAnswer]);
+    expect(projectDensityStandard(items, false)).toEqual([ownerInput, ownerAnswer]);
+  });
+
+  it('keeps unphased completed inherited replies in minimal density', async () => {
+    const steer = row('machine-steer', 'user', {
+      automationOrigin: { kind: 'session' },
+      delivery: 'steer',
+    });
+    const progress = row('inherited-progress', 'assistant', {
+      replyToClientId: 'machine-steer',
+      content: 'Working',
+      turnCompleted: false,
+    });
+    const final = row('inherited-final', 'assistant', {
+      replyToClientId: 'machine-steer',
+      content: 'Done',
+      turnCompleted: true,
+    });
+    expect(projectAnswersOnly([question, steer, progress, final], false)).toEqual([question, final]);
+  });
+
+  it('preserves personal turns across review follow-up continuations', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const followUp = row('review-follow-up:run-1', 'user', { isSyntheticTrigger: true, content: '' });
+    const followAnswer = row('review-follow-answer', 'assistant', {
+      replyToClientId: 'review-follow-up:run-1',
+      turnCompleted: true,
+    });
+    const personal: RenderItem[] = [question, reply, followUp, followAnswer];
+    expect(projectAnswersOnly(personal, false)).toEqual([question, reply, followAnswer]);
+    expect(projectDensityStandard(personal, false)).toEqual([question, reply, followAnswer]);
+    const machine: RenderItem[] = [internal, receipt, followUp, followAnswer];
+    expect(projectAnswersOnly(machine, false)).toEqual([]);
+    expect(projectDensityStandard(machine, false)).toEqual([]);
+  });
+
+  it('keeps explicitly requested local command cards after machine activity', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const contextCard = row('ctx-local', 'assistant', {
+      systemCardType: 'context',
+      isLocalSystemCard: true,
+    });
+    const helpCard = row('help-local', 'assistant', {
+      systemCardType: 'help',
+      isLocalSystemCard: true,
+    });
+    const unrelatedCard = row('auto-local', 'assistant', {
+      systemCardType: 'auto-resume',
+      isLocalSystemCard: true,
+    });
+    const items: RenderItem[] = [internal, receipt, contextCard, helpCard, unrelatedCard];
+    expect(projectAnswersOnly(items, false)).toEqual([contextCard, helpCard]);
+    expect(projectDensityStandard(items, false)).toEqual([contextCard, helpCard]);
+  });
+});
+
 describe('seventh-round codex review findings', () => {
   it('preserves personal turns across task-move continuations', async () => {
     const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');

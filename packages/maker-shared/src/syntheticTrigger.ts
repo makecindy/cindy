@@ -6,6 +6,7 @@ export const REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX = 'remote-exec-bg:';
 export const INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX = 'input-handoff-result:';
 export const BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX = 'bot-authorization-resume:';
 export const TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX = 'task-move-continue:';
+export const REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX = 'review-follow-up:';
 
 export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX);
@@ -97,7 +98,9 @@ export function isContinuationMessage(message: {
 }): boolean {
   if (message.role !== 'user') return false;
   if (message.isContinuationTrigger === true
-    || (typeof message.clientId === 'string' && message.clientId.startsWith(TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX))
+    || (typeof message.clientId === 'string'
+      && (message.clientId.startsWith(TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX)
+        || message.clientId.startsWith(REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX)))
     || (message.agentMeta as { autoResume?: unknown } | null)?.autoResume === true
     || message.systemCardType === 'auto-resume') return true;
   return syntheticTriggerKind(readUserText(message.content)) === 'continue';

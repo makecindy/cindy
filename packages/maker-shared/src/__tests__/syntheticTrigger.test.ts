@@ -53,6 +53,16 @@ describe('synthetic trigger detection', () => {
       clientId: 'task-move-continue:task-1',
       content: '',
     })).toBe(false);
+    expect(isContinuationMessage({
+      role: 'user',
+      clientId: 'review-follow-up:run-1',
+      content: `${UI_ACTION_TRIGGER_PREFIX}[Review result] report fixes`,
+    })).toBe(true);
+    expect(isContinuationMessage({
+      role: 'assistant',
+      clientId: 'review-follow-up:run-1',
+      content: '',
+    })).toBe(false);
     expect(isContinuationMessage({ role: 'user', content: `${UI_ACTION_TRIGGER_PREFIX} regenerate` })).toBe(false);
     expect(isContinuationMessage({ role: 'user', content: null })).toBe(false);
   });
