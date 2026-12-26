@@ -27,6 +27,7 @@ import type {
   WorktreeWorkingDirFence,
 } from '../types.js';
 import {
+  MAX_WEBHOOK_COOLDOWN_MS,
   normalizePreRunPlugin,
   normalizeScheduleGroupDelivery,
   SCRIPT_CAPABILITIES,
@@ -232,13 +233,24 @@ function normalizeWebhookTrigger(
   }
   if (source?.preset === 'plugin' && events.length) throw new Error('plugin events choose event types per plugin source');
   const maxRuns = normalizeWebhookMaxRuns(input.maxRuns, existing?.maxRuns);
-  const managedScopeChanged = existing && (isManagedWebhookSource(source) || isManagedWebhookSource(existing.source))
+  const managedSource = isManagedWebhookSource(source);
+  if (input.cooldownMs != null) {
+    if (managedSource) throw new Error('webhook cooldownMs is only supported for ordinary Webhooks');
+    if (!Number.isInteger(input.cooldownMs) || input.cooldownMs < 0 || input.cooldownMs > MAX_WEBHOOK_COOLDOWN_MS) {
+      throw new Error(`invalid webhook cooldownMs: must be an integer between 0 and ${MAX_WEBHOOK_COOLDOWN_MS}`);
+    }
+  }
+  const cooldownMs = managedSource || input.cooldownMs === null
+    ? undefined
+    : input.cooldownMs ?? existing?.cooldownMs;
+  const managedScopeChanged = existing && (managedSource || isManagedWebhookSource(existing.source))
     && !sameManagedWebhookScope({ source, events }, existing);
   return {
     endpointId: !managedScopeChanged && existing?.endpointId || generateId(),
     ...(events.length ? { events } : {}),
     ...(source ? { source } : {}),
     ...(maxRuns !== undefined ? { maxRuns } : {}),
+    ...(cooldownMs !== undefined ? { cooldownMs } : {}),
   };
 }
 
