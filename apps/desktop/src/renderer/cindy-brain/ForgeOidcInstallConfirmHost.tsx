@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Trans, useTranslation } from 'react-i18next';
+import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 
@@ -65,18 +65,6 @@ export function ForgeOidcInstallConfirmHost() {
             maxWidth: 460,
             contentSelectable: true,
             describeContent: true,
-            requireTypedConfirmation: {
-              expected: payload.ghostId,
-              label: (
-                <Trans
-                  i18nKey="settings.ghosts.forgeOidcInstallConfirm.typedIdLabel"
-                  values={{ id: payload.ghostId }}
-                  components={{
-                    strong: <strong className="font-semibold text-[var(--confirm-title)]" />,
-                  }}
-                />
-              ),
-            },
             confirmText: t(debug
               ? 'settings.ghosts.forgeOidcInstallConfirm.debugConfirm'
               : 'settings.ghosts.forgeOidcInstallConfirm.confirm'),

@@ -133,14 +133,26 @@ function parseStructuredResetAt(records: readonly UnknownRecord[], nowMs: number
   return null;
 }
 
+const REPORTED_PROVIDER_STATUS_PREFIX =
+  /^\s*(?:HTTP\s+([45]\d{2})\b|([45]\d{2})\s*:|[^:{}\r\n]{1,128}? API error \(([45]\d{2})\):)/i;
+
+function hasReported429StatusPrefix(prefix: string): boolean {
+  const match = REPORTED_PROVIDER_STATUS_PREFIX.exec(prefix);
+  return match !== null && Number(match[1] ?? match[2] ?? match[3]) === 429;
+}
+
 export function readProviderInsufficientQuotaResetAt(
   message: string | undefined,
   errorStatus: number | undefined,
   nowMs: number,
 ): number | null {
-  const prefixedBody = /^\s*(?:HTTP\s+)?429:\s*(\{[\s\S]*\})\s*$/i.exec(message ?? '')?.[1];
-  const body = prefixedBody ?? (errorStatus === 429 ? message : undefined);
-  if (!body) return null;
+  if (errorStatus !== undefined && errorStatus !== 429) return null;
+  const text = message ?? '';
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace < 0 || lastBrace <= firstBrace) return null;
+  if (errorStatus === undefined && !hasReported429StatusPrefix(text.slice(0, firstBrace))) return null;
+  const body = text.slice(firstBrace, lastBrace + 1);
   let response: unknown;
   try {
     response = JSON.parse(body);

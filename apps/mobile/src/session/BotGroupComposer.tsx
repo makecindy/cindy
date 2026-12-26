@@ -19,7 +19,8 @@ import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
-import { BOT_GROUP_MESSAGE_MAX_CHARS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { useTopicTitleInput } from './useTopicTitleInput';
 import { formatMobileBotGroupSlowmodeDuration, useMobileBotGroupSlowmodeCooldown } from './botGroupSlowmode';
 import {
   ambiguousBotGroupMentionLabels,
@@ -186,6 +187,7 @@ export function BotGroupComposer({
     titleRef.current = value;
     setTitle(value);
   };
+  const titleInput = useTopicTitleInput(title, updateTitle);
   const showTopicTitleControls = topicMode && !topic;
   useEffect(() => {
     if (!showTopicTitleControls) {
@@ -772,9 +774,7 @@ export function BotGroupComposer({
       accessoryAbove={hasAttachments || showTopicTitleControls ? <View style={styles.accessoryStack}>
         {showTopicTitleControls ? <View style={styles.titleRow} testID="botGroup.composer.titleRow">
           <TextInput
-            value={title}
-            onChangeText={updateTitle}
-            maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
+            {...titleInput}
             editable={online && hasMembers && !sending}
             placeholder={t('groupChat.composer.titlePlaceholder')}
             placeholderTextColor={colors.textPlaceholder}

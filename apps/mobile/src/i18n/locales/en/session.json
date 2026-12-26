@@ -409,10 +409,12 @@
     }
   },
   "screen": {
+    "backgroundTasksRunning": "Running in the background ({{taskCount}})…",
     "thinking": "Thinking…",
     "replyStreaming": "Generating…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "Uncached input plus all output this turn. Cache reads and writes are excluded.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "Latest speed",
     "lastRequestRate": "Last request average",

@@ -27,6 +27,10 @@ import { workerTeamMemberDraft, type WorkerTeamDevice, type WorkerTeamDraft, typ
 import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, workerTeamDraftSignature, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
+const liveMembers = vi.hoisted(() => ({
+  statuses: new Map<string, { status: 'idle' | 'running' | 'done' | 'error'; running: boolean; kind: string | null }>(),
+  listeners: new Set<() => void>(),
+}));
 const refiningAfterStop = vi.hoisted(() => new Set<string>());
 const directorySnapshot = vi.hoisted(() => ({ devices: [] as DeviceLinkDeviceView[] }));
 const limitsWithRoom = { activeCount: 0, softLimit: 5, hardLimit: 8 };
@@ -37,6 +41,19 @@ const localFavoriteContext = {
   capabilities: { supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true },
 } satisfies WorkerTeamFavoritesContext;
 
+vi.mock('../teamMemberLiveStatus', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const subscribe = (listener: () => void) => {
+    liveMembers.listeners.add(listener);
+    return () => liveMembers.listeners.delete(listener);
+  };
+  return {
+    useTeamMemberLiveStatus: (leadSessionId: string | undefined, workerId: string) => {
+      const read = () => leadSessionId ? liveMembers.statuses.get(workerId) ?? null : null;
+      return useSyncExternalStore(subscribe, read, read);
+    },
+  };
+});
 vi.mock('@/components/new-chat/ModelIconMark', () => ({
   ModelIconMark: ({ providerId }: { providerId: string }) => <span data-model-icon={providerId} />,
 }));
@@ -121,7 +138,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', leadSource, firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, existingMemberRuntime, archivingExistingMember, onClose, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', leadSource, firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, existingMemberRuntime, archivingExistingMember, existingLeadSessionId, onOpenExistingMemberSession, onClose, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -140,6 +157,8 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
   onSaveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onSaveExistingMember'];
   onArchiveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onArchiveExistingMember'];
   archivingExistingMember?: boolean;
+  existingLeadSessionId?: string;
+  onOpenExistingMemberSession?: (workerId: string) => void;
   onClose?: () => void;
   activeCreationDeviceIds?: ReadonlySet<string | null>;
   leadComputer?: React.ComponentProps<typeof WorkerTeamView>['lead']['computer'];
@@ -186,6 +205,8 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
         existingMemberRuntime={existingMemberRuntime}
         onArchiveExistingMember={onArchiveExistingMember}
         archivingExistingMember={archivingExistingMember}
+        existingLeadSessionId={existingLeadSessionId}
+        onOpenExistingMemberSession={onOpenExistingMemberSession}
         submitHint={submitHint}
         onDraftChange={setDraft}
         devices={devices}
@@ -3681,4 +3702,156 @@ it('shows the provider of the lead, an existing member and a new member with the
   const member = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
   const memberMark = within(member).getByRole('img', { name: 'Claude Code' });
   expect(memberMark.querySelector('[data-remote-source-mark] [data-model-icon="anthropic"]')).toBeTruthy();
+});
+
+describe('existing member live status and session jump', () => {
+  const projectMember: WorkerTeamExistingMember = {
+    ...editingMember, id: 'project', name: 'Project developer', identity: { workerId: 'project', role: 'developer', label: null, bot: { name: 'Project developer' } },
+    agent: 'codex', providerId: 'openai', modelId: 'nova-pro', projectLabel: 'atlas', projectPath: '/demo/atlas',
+  };
+  const chatMember: WorkerTeamExistingMember = {
+    id: 'chat', name: 'Researcher', executionDeviceId: null, agent: 'codex', providerId: 'openai', modelId: 'nova-pro', status: 'idle',
+  };
+  const setLive = (workerId: string, live: { status: 'idle' | 'running' | 'done' | 'error'; running: boolean; kind: string | null } | null) => act(() => {
+    if (live) liveMembers.statuses.set(workerId, live);
+    else liveMembers.statuses.delete(workerId);
+    for (const listener of liveMembers.listeners) listener();
+  });
+  const card = (name: string) => screen.getByRole('group', { name });
+  const slot = (name: string) => card(name).querySelector<HTMLElement>('[data-team-member-status-slot]');
+  const mark = (name: string) => card(name).querySelector<HTMLElement>('[data-worker-model-source-mark]')!;
+  const openMember = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    await user.click(within(card(name)).getByRole('button', { name }));
+    return within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+  };
+
+  beforeEach(() => liveMembers.statuses.clear());
+
+  it('puts the live slot on the model row of project cards and beside the team badge on two-row cards', async () => {
+    const user = userEvent.setup();
+    render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[projectMember, chatMember]} existingLeadSessionId="lead" />);
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    expect(slot('Project developer')).toBeNull();
+    expect(slot('Researcher')).toBeNull();
+    for (const kind of ['running', 'awaiting', 'queued', 'auto-continue', 'error', 'done']) {
+      setLive('project', { status: 'idle', running: false, kind });
+      setLive('chat', { status: 'idle', running: false, kind });
+      expect(slot('Project developer')!.querySelector('[data-sidebar-right-status]')!.getAttribute('data-sidebar-right-status')).toBe(kind);
+      expect(slot('Researcher')!.querySelector('[data-sidebar-right-status]')!.getAttribute('data-sidebar-right-status')).toBe(kind);
+    }
+    const projectSlot = slot('Project developer')!;
+    expect(projectSlot.parentElement!.contains(mark('Project developer'))).toBe(true);
+    expect(projectSlot.className).toContain('-me-1.5 ms-auto grid w-6');
+    const badge = within(card('Researcher')).getByRole('img', { name: 'orca.teamView.alreadyOnTeam' });
+    expect(slot('Researcher')!.nextElementSibling).toBe(badge);
+    expect(badge.className).not.toContain('ms-auto');
+    expect(within(card('Project developer')).getByRole('img', { name: 'orca.teamView.alreadyOnTeam' }).className).toContain('ms-auto');
+    setLive('chat', null);
+    expect(slot('Researcher')).toBeNull();
+    expect(within(card('Researcher')).getByRole('img', { name: 'orca.teamView.alreadyOnTeam' }).className).toContain('ms-auto');
+  });
+
+  it('breathes the model icon only while the member is running, including with a pending confirmation', async () => {
+    const user = userEvent.setup();
+    render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[projectMember]} existingLeadSessionId="lead" />);
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    const breathing = () => mark('Project developer').classList.contains('session-status-breathing');
+    expect(breathing()).toBe(false);
+    setLive('project', { status: 'running', running: true, kind: 'running' });
+    expect(breathing()).toBe(true);
+    expect(mark('Project developer').className).toContain('text-[var(--warning-accent)]');
+    setLive('project', { status: 'running', running: true, kind: 'awaiting' });
+    expect(breathing()).toBe(true);
+    expect(slot('Project developer')!.querySelector('[data-sidebar-right-status="awaiting"]')).not.toBeNull();
+    setLive('project', { status: 'idle', running: false, kind: 'awaiting' });
+    expect(breathing()).toBe(false);
+    expect(mark('Project developer').className).not.toContain('warning-accent');
+  });
+
+  it('breathes the companion avatar when the member follows the companion default model', async () => {
+    const user = userEvent.setup();
+    const companion: WorkerTeamExistingMember = { id: 'companion', name: 'Companion', executionDeviceId: null,
+      avatar: { name: 'Companion', avatar: 'cat', avatarColor: 'blue' } };
+    render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[companion]} existingLeadSessionId="lead" />);
+    await user.click(screen.getByRole('button', { name: 'Open planner' }));
+    const avatar = () => card('Companion').querySelector('[data-team-member-avatar-breathing]');
+    expect(avatar()).toBeNull();
+    setLive('companion', { status: 'running', running: true, kind: 'running' });
+    expect(avatar()?.classList.contains('session-status-breathing')).toBe(true);
+    expect(slot('Companion')!.querySelector('[data-sidebar-right-status="running"]')).not.toBeNull();
+    setLive('companion', { status: 'error', running: false, kind: 'error' });
+    expect(avatar()).toBeNull();
+  });
+
+  it('keeps an unsaved edit while the member status changes live', async () => {
+    const user = userEvent.setup();
+    render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[projectMember]}
+      existingLeadSessionId="lead" onSaveExistingMember={vi.fn().mockResolvedValue(true)} />);
+    const editor = await openMember(user, 'Project developer');
+    expandExistingIdentity();
+    fireEvent.change(editor.getByRole('textbox', { name: 'orca.editWorker.labelLabel' }), { target: { value: 'atlas-next' } });
+    setLive('project', { status: 'running', running: true, kind: 'running' });
+    setLive('project', { status: 'done', running: false, kind: 'done' });
+    expect(editor.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' }).value).toBe('atlas-next');
+    expect(editor.getByRole('button', { name: 'orca.teamView.existingEdit.discard' })).toBeTruthy();
+    expect(editor.getByText('orca.teamView.alreadyOnTeam · orca.rolePill.status.done')).toBeTruthy();
+  });
+
+  it('goes straight to a clean member session and hides the entry when the host cannot jump', async () => {
+    const user = userEvent.setup();
+    const go = vi.fn();
+    const { unmount } = render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[projectMember]}
+      onOpenExistingMemberSession={go} />);
+    const editor = await openMember(user, 'Project developer');
+    const button = editor.getByRole('button', { name: 'orca.teamView.existingEdit.openSessionAria' });
+    expect(button.textContent).toBe('orca.teamView.existingEdit.openSession');
+    const subtitle = editor.getByText('orca.teamView.alreadyOnTeam · orca.rolePill.status.running').parentElement!;
+    expect(within(subtitle).getByText('orca.teamView.existingEdit.readOnly')).toBeTruthy();
+    expect(button.parentElement!.contains(subtitle)).toBe(false);
+    await user.click(button);
+    expect(go).toHaveBeenCalledExactlyOnceWith('project');
+    unmount();
+    render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[projectMember]} />);
+    const hidden = await openMember(user, 'Project developer');
+    expect(hidden.queryByRole('button', { name: 'orca.teamView.existingEdit.openSessionAria' })).toBeNull();
+  });
+
+  it('asks before leaving unsaved edits and only jumps after discarding or a successful save', async () => {
+    const user = userEvent.setup();
+    const go = vi.fn();
+    const save = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[projectMember]}
+      onSaveExistingMember={save} onOpenExistingMemberSession={go} />);
+    const editor = await openMember(user, 'Project developer');
+    const label = () => editor.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
+    const jump = () => user.click(editor.getByRole('button', { name: 'orca.teamView.existingEdit.openSessionAria' }));
+    const confirm = () => within(screen.getByRole('alertdialog', { name: 'orca.teamView.existingEdit.unsaved' }));
+    expandExistingIdentity();
+    fireEvent.change(label(), { target: { value: 'atlas-next' } });
+
+    await jump();
+    expect(confirm().getAllByRole('button')).toHaveLength(3);
+    await user.click(confirm().getByRole('button', { name: 'orca.teamView.existingEdit.continue' }));
+    expect(go).not.toHaveBeenCalled();
+    expect(label().value).toBe('atlas-next');
+
+    await jump();
+    await user.click(confirm().getByRole('button', { name: 'orca.teamView.existingEdit.saveAndContinue' }));
+    expect(save).toHaveBeenCalledOnce();
+    expect(go).not.toHaveBeenCalled();
+    expect(label().value).toBe('atlas-next');
+
+    await jump();
+    await user.click(confirm().getByRole('button', { name: 'orca.teamView.existingEdit.saveAndContinue' }));
+    await waitFor(() => expect(go).toHaveBeenCalledExactlyOnceWith('project'));
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(editor.getByText('orca.teamView.existingEdit.saved').parentElement!.textContent)
+      .toContain('orca.teamView.alreadyOnTeam · orca.rolePill.status.running');
+
+    fireEvent.change(label(), { target: { value: 'atlas-third' } });
+    await jump();
+    await user.click(confirm().getByRole('button', { name: 'orca.teamView.existingEdit.discard' }));
+    expect(go).toHaveBeenCalledTimes(2);
+  });
 });

@@ -351,6 +351,34 @@ describe('resolveImageSrcToUrl', () => {
 });
 
 describe('findImageTargets — carousel fences', () => {
+  it.each([
+    '    ![code](example.png)',
+    '\t![code](example.png)',
+    '    ![[example.png]]',
+    '    <img src="example.png">',
+    '    <p><img src="example.png"></p>',
+  ])('keeps an indented image example as carousel source: %s', (source) => {
+    expect(findImageTargets(docOf('~~~carousel', source, '~~~'))).toEqual([]);
+    expect(findImageTargets(docOf(
+      '~~~carousel', '![first](one.png)', '<!-- slide -->', source, '~~~',
+    ))).toEqual([]);
+  });
+
+  it('allows up to three spaces and preserves images nested in a paragraph', () => {
+    const doc = docOf(
+      '~~~carousel',
+      '   ![first](one.png)  ',
+      '<!-- slide -->',
+      '   <p>',
+      '    <img src="two.png">',
+      '   </p>',
+      '~~~',
+    );
+    expect(findImageTargets(doc)).toMatchObject([
+      { carousel: true, images: [{ src: 'one.png' }, { src: 'two.png' }] },
+    ]);
+  });
+
   it('extracts image-only carousel blocks as carousel targets', () => {
     const doc = docOf(
       '# Screenshots',

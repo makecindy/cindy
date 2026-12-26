@@ -411,10 +411,12 @@
   "screen": {
     "taskMoved": "此差事已移至 {{name}} 續行，此處唯可閱之。",
     "taskMoving": "方移至 {{name}}…移畢之前，不受新訊。",
+    "backgroundTasksRunning": "背景諸務執行中（{{taskCount}} 項）…",
     "thinking": "容吾思之…",
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "此輪未快取之輸入與全部輸出之和，不含快取讀寫。",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "近速",
     "lastRequestRate": "前請均速",

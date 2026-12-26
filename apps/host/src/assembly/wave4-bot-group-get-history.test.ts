@@ -78,6 +78,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     readers: false, othersRead: undefined as undefined | Array<{ thread_key: string; read_seq: string }>,
     threadIndex: false, threadReads: [] as Array<{ thread_key: string; read_seq: string; following?: boolean }>,
     failPage: undefined as undefined | ((route: string) => boolean),
+    chatMode: undefined as 'standard' | 'topic' | undefined, topicLock: false,
   };
   const calls: string[] = [];
   const subscribed: Array<{ scope: string; after: string }> = [];
@@ -85,12 +86,14 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
   const roomJson = () => ({
     id: room, kind, name: 'Launch', topic: '', description: '', avatar: null, state: 'joined', role: 'owner',
     response_mode: 'mentioned', speaking_mode: 'auto', revision: 1, archived: false, dissolved_at: null, latest_seq: String(state.cursor),
+    ...(state.chatMode ? { chat_mode: state.chatMode } : {}),
     created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z',
   });
   const main = () => state.messages.filter(row => !row.threadRootId);
   const routes = (route: string): unknown => {
     if (route === '/me') return { actor: { id: self, kind: 'human', name: 'Chris' }, deviceId: 'device-1',
-      capabilities: { conversationListStateVersion: 1, ...(state.readers ? { messageReaders: 1 } : {}), ...(state.threadIndex ? { groupThreadIndex: 1 } : {}) } };
+      capabilities: { conversationListStateVersion: 1, ...(state.readers ? { messageReaders: 1 } : {}), ...(state.threadIndex ? { groupThreadIndex: 1 } : {}),
+        ...(state.topicLock ? { groupTopicMode: 1, groupTopicLock: 1 } : {}) } };
     if (route === '/actors') return [{ id: self, kind: 'human', name: 'Chris' }];
     if (route.startsWith('/conversation-list-state')) return [];
     if (state.gone && (route.startsWith(`/conversations/${room}`) || route.startsWith(`/changes?scope=conversation:${room}&`))) {
@@ -174,7 +177,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     for (const ws of sockets) ws.send(JSON.stringify({ type: 'changes', scope, cursor: String(cursor), changes }));
   };
   return {
-    room, endpoint, calls, subscribed, state, message, push,
+    room, peerId: peer.id, endpoint, calls, subscribed, state, message, push,
     async request(route: string, method = 'GET', body?: unknown) {
       const response = await fetch(`${endpoint}/v1${route}`, {
         method, headers: { authorization: 'Bearer token', 'content-type': 'application/json' },
@@ -383,6 +386,31 @@ test('the first page follows the committed history: a writable live read writes 
   assert.deepEqual([forward.messages.map(view => view.sequence), forward.forwardCursor], [[101, 102, 103, 104, 105], '105']);
   assert.ok(r.cloud.calls.includes(`/conversations/${r.cloud.room}/messages?limit=5&after=100`), 'afterSequence reaches the server');
   assert.ok(!r.cloud.calls.some(call => /\/plans|\/executions/.test(call)), 'reading never starts or loads plans');
+});
+
+test('the cached first page projects topic lock permission from the committed snapshot after the room switches mode', async t => {
+  const r = await rig(t);
+  const owner = window();
+  r.cloud.state.chatMode = 'standard';
+  r.cloud.state.topicLock = true;
+  const first = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  const rootId = first.messages.at(-1)!.id;
+  assert.equal(first.chatMode, 'standard');
+  assert.equal(first.messages.find(view => view.id === rootId)?.canLock, undefined, 'a standard room root cannot be locked');
+  await r.following();
+  const switchMode = async (mode: 'standard' | 'topic') => {
+    r.cloud.state.chatMode = mode;
+    r.cloud.roomEvent([{ type: 'membership.changed', entityId: r.cloud.peerId, data: { actorId: r.cloud.peerId, state: 'joined' } }]);
+    await until(`the committed snapshot in ${mode} mode`, async () =>
+      ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority)).chatMode === mode);
+    return ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  };
+  const topic = await switchMode('topic');
+  assert.equal(topic.chatMode, 'topic');
+  assert.equal(topic.messages.find(view => view.id === rootId)?.canLock, true, 'the root follows the committed topic mode');
+  const standard = await switchMode('standard');
+  assert.equal(standard.chatMode, 'standard');
+  assert.equal(standard.messages.find(view => view.id === rootId)?.canLock, undefined, 'the root drops lock permission when the room returns to standard');
 });
 
 test('leaving, a lost scope or a fresh removal clears the committed page and the saved page; only a writable live read shows the room again', async t => {

@@ -2,6 +2,7 @@ import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import Constants from 'expo-constants';
 import { Stack, useRouter } from 'expo-router';
+import { HEADER_HIDDEN_OPTIONS } from '@/platform/stackScreenOptions';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   Alert,
@@ -563,7 +564,7 @@ export default function SettingsScreen() {
     const sideEdges = simpleScrollScreenSafeAreaEdges();
     return (
       <SafeAreaView edges={sideEdges ? ['top', ...sideEdges] : undefined} style={styles.safeArea} testID="settings.screen">
-        <Stack.Screen options={{ headerShown: false }} />
+        <Stack.Screen options={HEADER_HIDDEN_OPTIONS} />
         <WallpaperBackdrop scope="app" />
         <SettingsCardFill.Provider value={cardFill}>
           <View style={[styles.split, splitTopInset > 0 && { paddingTop: splitTopInset }]}>

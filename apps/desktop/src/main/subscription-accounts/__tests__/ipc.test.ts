@@ -744,6 +744,19 @@ describe('subscription management boundary', () => {
     await expect(invoke(command)).rejects.toThrow('PERMISSION_DENIED');
     expect(h.execute).toHaveBeenCalledTimes(2);
   });
+  it('ignores a binding-only flag that is malformed or combined with another route', async () => {
+    const plain = { action: 'session', providerId: 'anthropic', sessionId: 'task-1', nativeSessionId: 'sdk-1' };
+    for (const query of [
+      { ...plain, model: 'claude-sonnet' },
+      { ...plain, routeProviderId: 'anthropic-sub-12345678' },
+      { ...plain, providerId: 'openai' },
+    ]) {
+      await invoke({ ...query, bindingOnly: true });
+      expect(h.sessionRead).toHaveBeenLastCalledWith(query.providerId, query, { remote: false, ownComputer: false });
+    }
+    await invoke({ ...plain, bindingOnly: 'true' });
+    expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', plain, { remote: false, ownComputer: false });
+  });
   it('serves the task-account read to the owner only, with validated ids', async () => {
     const query = { action: 'session', providerId: 'openai', sessionId: 'task-1', nativeSessionId: 'sdk-1' };
     await expect(invoke(query)).resolves.toEqual({ providerId: 'anthropic', state: 'legacy' });
@@ -816,6 +829,21 @@ describe('subscription management boundary', () => {
     ])
       await expect(invoke(badPlugin)).rejects.toThrow('INVALID_PARAMS');
     expect(h.pluginSessionRead).toHaveBeenCalledTimes(1);
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+  it('keeps the stored-binding display option local to a trusted renderer', async () => {
+    const query = { action: 'session', providerId: 'anthropic', sessionId: 'task-1' };
+    const bindingOnly = { ...query, bindingOnly: true };
+    await invoke(bindingOnly);
+    expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', bindingOnly, { remote: false, ownComputer: false });
+    h.trusted = false;
+    await expect(invoke(bindingOnly)).rejects.toThrow('untrusted');
+    h.context = { controllerDeviceId: 'own-mac' };
+    await invoke(bindingOnly);
+    expect(h.sessionRead).toHaveBeenLastCalledWith('anthropic', query, { remote: true, ownComputer: true });
+    h.context = { sharedTask: {} };
+    await expect(invoke(bindingOnly)).rejects.toThrow('PERMISSION_DENIED');
+    expect(h.sessionRead).toHaveBeenCalledTimes(2);
     expect(h.execute).not.toHaveBeenCalled();
   });
   it('rejects invalid account paths, settings and login keys before any native operation', async () => {

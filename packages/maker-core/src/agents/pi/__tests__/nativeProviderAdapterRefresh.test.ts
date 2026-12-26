@@ -517,6 +517,7 @@ describe('Cindy native provider refresh bridge', () => {
     { spelling: 'the adapter JSON body', raw: limitError('opencode-go'), saved: limitError('saved-go'), retry: true },
     { spelling: 'the adapter text body', raw: 'opencode-go API error (400): 400 ' + itemLimit, saved: 'saved-go API error (400): 400 ' + itemLimit, retry: true },
     { spelling: 'the fixed OpenAI prefix', raw: limitError('OpenAI'), retry: true },
+    { spelling: 'the API Error prefix', raw: 'API Error: 400 Invalid input: Maximum of 256 items allowed in input.', retry: true },
     { spelling: 'another provider', raw: limitError('Other'), retry: false },
     { spelling: 'a longer provider name', raw: limitError('opencode-go-2'), retry: false },
     { spelling: 'a shorter provider name', raw: limitError('opencode'), retry: false },

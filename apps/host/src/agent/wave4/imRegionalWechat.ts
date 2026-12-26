@@ -282,6 +282,10 @@ export function createImRegionalWechat(ports: Ports) {
     adapter.sessions.ensureWorkingDir = bot => { writable(); return resolveWechatWorkingDir(bot, root); };
     turns = createImOrchestrator(adapter, {
       companionBotId() { writable(); return readWechatChannelSettings(root, 'write').companionBotId ?? null; },
+      mirrorLocalTurns() {
+        try { writable(); return readWechatChannelSettings(root).syncDesktopReplies === true; }
+        catch { return false; }
+      },
     });
     service.runtime.attachTurnRuntime({
       runner: turns.turnRunner, repo: turns.repo, config: ports.config,

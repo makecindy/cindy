@@ -1253,6 +1253,7 @@ export function createInputQueue(deps) {
               ? { instanceId: live.instanceId, generation } : null;
           },
           enqueue: (id, item, handoff) => withInputAttempt(() => api.enqueue(id, item, handoff)),
+          drainHistory: id => executor.drainHistory(id),
           abort: (id, guard) => {
             guard();
             autoResume.resetForExplicitStop(id);

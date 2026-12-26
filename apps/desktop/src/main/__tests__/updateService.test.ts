@@ -2762,6 +2762,43 @@ describe('app update forward-only policy', () => {
         expect(readInfo()).toMatchObject({ applyAttempts: applyAttempts + 1 });
       });
 
+      it('keeps the interrupted record when a background check is in flight', async () => {
+        const { service: first, request, readInfo } = await prepareColdStart('cached', 'idle');
+        await boot(first);
+        const before = readInfo();
+        const manifest = await fetchManifest();
+        let resolveManifest: ((value: unknown) => void) | undefined;
+        fetchManifest.mockImplementationOnce(() => new Promise((resolve) => { resolveManifest = resolve; }));
+        const check = first.checkForUpdate();
+        await vi.waitFor(() => expect(resolveManifest).toBeTypeOf('function'));
+        await retryWithoutConfirmedStop();
+        expect(readInfo()).toEqual(before);
+        resolveManifest?.(manifest);
+        await check;
+
+        await restart();
+        expect(request).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
+      });
+
+      it('abandons the in-flight check when the manual stop kept the ready patch', async () => {
+        const { service: first, request, readInfo } = await prepareColdStart('cached', 'idle');
+        await boot(first);
+        const before = readInfo();
+        const manifest = await fetchManifest();
+        let resolveManifest: ((value: unknown) => void) | undefined;
+        fetchManifest.mockImplementationOnce(() => new Promise((resolve) => { resolveManifest = resolve; }));
+        const check = first.checkForUpdate();
+        await vi.waitFor(() => expect(resolveManifest).toBeTypeOf('function'));
+        await retryWithoutConfirmedStop();
+        resolveManifest?.({ ...manifest, app: { ...manifest.app, version: '0.0.66' } });
+
+        await expect(check).resolves.toBe('idle');
+        expect(request).not.toHaveBeenCalled();
+        expect(readInfo()).toEqual(before);
+      });
+
       it('downloads a damaged archive again while keeping the interrupted record', async () => {
         const { service: first, request, readInfo } = await prepareColdStart('cached', 'idle');
         await boot(first);
@@ -2949,6 +2986,35 @@ describe('app update forward-only policy', () => {
           await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
           ipcListeners.get('update-relaunch')?.({}, 'dark');
           await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        });
+
+        it('keeps the interrupted record when a superseding download fails after the stop', async () => {
+          const { service: first, readInfo } = await prepareColdStart('cached', 'idle');
+          await boot(first);
+          const manifest = await fetchManifest();
+          fetchManifest.mockResolvedValue({ ...manifest, app: { ...manifest.app, version: '0.0.66' } });
+          const { DownloadError } = await import('../downloader/index');
+          let failDownload = () => {};
+          download.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+            failDownload = () => reject(new DownloadError('NETWORK', 'offline'));
+          }));
+          const check = first.checkForUpdate();
+          await vi.waitFor(() => expect(first.getUpdateStatus()).toBe('superseding'));
+          await retryWithoutConfirmedStop();
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          failDownload();
+          await expect(check).resolves.toBe('ready');
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          expect(fs.readFileSync(archive(), 'utf8')).toBe('update archive');
+          await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
+
+          fetchManifest.mockResolvedValue(manifest);
+          await restart();
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+          await expect(attemptAuto()).resolves.toMatchObject({ accepted: false });
+          powerMonitorGetSystemIdleState.mockReturnValue('idle');
+          await vi.advanceTimersByTimeAsync(120_000);
+          expect(spawnProcess).not.toHaveBeenCalled();
         });
 
         it('drops the record when the archive cannot be set aside', async () => {

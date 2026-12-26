@@ -6,7 +6,8 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkHomeState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getRemoteResource } from '@/device-link/remoteResources';
 import { retryRemoteSyncRead } from '@/device-link/remoteSyncTask';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -52,13 +53,10 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
     openLink,
     invoke,
     readDeviceList,
-    connectionEpoch,
     unsubscribe,
-    status: relayStatus,
     getPresenceAvailability,
-    availabilityVersion,
-    rosterVersion,
-  } = useDeviceLink();
+  } = useDeviceLinkActions();
+  const { connectionEpoch, status: relayStatus, availabilityVersion, rosterVersion } = useDeviceLinkHomeState();
   const focused = useIsFocused();
   const foreground = useSyncExternalStore(subscribeForeground, getEffectiveAppState) === 'active';
   const readStoreDeviceId = useCallback(
@@ -90,7 +88,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   const [attempt, setAttempt] = useState(0);
   const [discoveryRetry, setDiscoveryRetry] = useState(0);
   const unresponsiveDevices = useUnresponsiveDevices();
-  const discoverySignal = deviceId ? '' : JSON.stringify([availabilityVersion ?? 0, rosterVersion ?? 0, ...unresponsiveDevices]);
+  const discoverySignal = deviceId ? '' : JSON.stringify([availabilityVersion, rosterVersion, ...unresponsiveDevices]);
   const scope = JSON.stringify([sessionId, deviceId, accountGeneration]);
   const key = JSON.stringify([scope, connectionEpoch, relayStatus, presence, focused, foreground, attempt, discoveryRetry]);
   const budgetKey = deviceId ? key : JSON.stringify([scope, attempt]);
@@ -264,7 +262,8 @@ export function CompanionHomeEntryResolver({
   const { t, i18n } = useTranslation();
   const { accountGeneration } = useAuth();
   const authOwner = getMobileAuthOwner();
-  const { openLink, invoke, connectionEpoch, status: relayStatus, getPresenceAvailability } = useDeviceLink();
+  const { openLink, invoke, getPresenceAvailability } = useDeviceLinkActions();
+  const { connectionEpoch, status: relayStatus } = useDeviceLinkHomeState();
   const focused = useIsFocused();
   const router = useRouter();
   const foreground = useSyncExternalStore(subscribeForeground, getEffectiveAppState) === 'active';

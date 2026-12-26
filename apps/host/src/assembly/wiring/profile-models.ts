@@ -4,6 +4,7 @@ import type { createProviderGroupStore } from '../../../../desktop/src/main/prov
 import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import type { createByokProjection } from '../../agent/byok-projection.js';
 import { installHostByokMediaRuntime } from '../../agent/byok-media.js';
+import { bindHostPriceProviders } from '../../agent/modelPriceOverridesCore.js';
 import type { createHostProviderConfig } from '../../agent/provider-config.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
@@ -78,6 +79,7 @@ export function wireProfileModels(ports: ProfileModelsServices) {
     },
     refresh: async () => { await ports.byokProjection?.refreshMedia(); },
   });
+  bindHostPriceProviders(() => ports.agentGraph?.modelContext.getSelectableCatalog().providers);
   return {
     billing: {
       request: ports.serverApi, token: () => ports.currentSessionToken,

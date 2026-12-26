@@ -414,10 +414,12 @@
   "screen": {
     "taskMoved": "Esta tarefa continua agora em {{name}}. Esta cópia é só de leitura.",
     "taskMoving": "A mover para {{name}}… Não aceita novas mensagens até a mudança terminar.",
+    "backgroundTasksRunning": "A executar em segundo plano ({{taskCount}})…",
     "thinking": "A raciocinar…",
     "replyStreaming": "A gerar…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "Entradas não armazenadas em cache mais todas as saídas deste turno. Não inclui leituras nem escritas em cache.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "Velocidade mais recente",
     "lastRequestRate": "Média do último pedido",

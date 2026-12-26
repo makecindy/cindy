@@ -33,6 +33,23 @@ describe('Codex child transcript tool outcomes', () => {
   });
 
   it.each([
+    ['app-server camelCase', { contentItems: [{ type: 'inputText', text: 'fixture denied' }] }],
+    ['native rollout PascalCase', { content_items: [{ type: 'InputText', text: 'fixture denied' }] }],
+    ['snake_case', { content_items: [{ type: 'input_text', text: 'fixture denied' }] }],
+  ] as const)('preserves dynamic tool result text (%s)', (_label, fields) => {
+    const { both, detail } = transcript({
+      type: 'dynamicToolCall',
+      tool: 'ask_user_question',
+      arguments: { questions: [] },
+      status: 'completed',
+      success: false,
+      ...fields,
+    });
+    expect(both[1]).toMatchObject({ role: 'tool', toolPhase: 'end', content: 'fixture denied', isError: true });
+    expect(detail).toMatchObject({ kind: 'tool', done: true, isError: true, result: 'fixture denied' });
+  });
+
+  it.each([
     { type: 'commandExecution', command: 'sample', status: 'failed' },
     { type: 'commandExecution', command: 'sample', exit_code: 17 },
     { type: 'mcpToolCall', server: 'fixture', tool: 'sample', arguments: {}, error: { message: 'fixture failure' } },

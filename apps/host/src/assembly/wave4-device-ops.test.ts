@@ -188,9 +188,12 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
       const verify = () => { if (epoch !== session.epoch) throw Error('peer replaced'); };
       return Object.assign(verify, { assertDeliveryCurrent: verify });
     },
-    async invokeRemoteWorker(id: string, channel: string, args: unknown[], before: () => void, fresh: boolean) {
+    async invokeRemoteWorker(id: string, channel: string, args: unknown[], before: () => void, fresh: boolean, setupWindow?: AbortSignal) {
       assert.equal(id, 'peer');
       assert.equal(fresh, true);
+      if (channel === SETUP_TRANSFER_CHANNEL) {
+        assert.ok(setupWindow instanceof AbortSignal, 'transfer requests use the setup window readiness guard');
+      }
       if (session.viewer) {
         assert.equal(channel, 'device-link:remote-desktop:v1');
         before();

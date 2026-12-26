@@ -646,6 +646,31 @@ test('a long-lived Claude token read without a plan is compared with the saved p
   assert.deepEqual(kept, Object.fromEntries(cases.map(([name, , , expected]) => [name, expected])));
 });
 
+test('the saved long-lived plan stands in only for a long-lived token read without an identity, so an empty quota read drops the quota after a real plan change, a read with an identity or an ordinary login', async t => {
+  const email = 'p@example.invalid';
+  const cases: [string, ClaudeStatus, ClaudeStatus, string | undefined][] = [
+    ['login on pro, then a bare token saved as max', { loggedIn: true, email, subscriptionType: 'pro' }, { loggedIn: true, longLivedToken: 'settings' }, email],
+    ['login on max, then a token with an identity and no plan', { loggedIn: true, email, subscriptionType: 'max' }, { loggedIn: true, longLivedToken: 'settings', email }, email],
+    ['ordinary login on max, then without identity or plan', { loggedIn: true, subscriptionType: 'max' }, { loggedIn: true }, undefined],
+  ];
+  const f = await fixture(t, { anthropic: cases.map(() => ({ lastConfirmedIdentity: email, longLivedToken: { verification: 'verified' as const, plan: 'max' } })) });
+  const slot = (index: number) => ({ id: f.ids[`anthropic${index}`]!, dir: path.join(os.homedir(), `.claude-${f.ids[`anthropic${index}`]}`) });
+  const resetsAt = Math.floor((START + 3_600_000) / 1000);
+  for (const [index, [name, first]] of cases.entries()) {
+    const { id, dir } = slot(index);
+    f.state.claude.set(dir, first);
+    f.state.claudeUsage.set(dir, { rateLimits: { five_hour: { utilization: 40, resets_at: resetsAt } } } as unknown as ClaudeUsage);
+    assert.equal((await f.source.facts('anthropic', id, ok))?.usage?.claudeUsage?.fiveHour?.utilization, 40, name);
+  }
+  f.state.now = START + 180_000;
+  for (const [index, [name, , second, identity]] of cases.entries()) {
+    const { id, dir } = slot(index);
+    f.state.claude.set(dir, second);
+    f.state.claudeUsage.set(dir, null);
+    assert.deepEqual(await f.source.facts('anthropic', id, ok), { authenticated: true, ...(identity ? { identity } : {}) }, name);
+  }
+});
+
 test('a signed-out result from a rejected Claude login is cached only until the rejection window ends, after a hold or a cleared cache too', async t => {
   const f = await fixture(t, { anthropic: ['r', 's', 'u'].map(name => ({ lastConfirmedIdentity: `${name}@example.invalid` })) });
   const held = f.ids.anthropic0!, cleared = f.ids.anthropic1!, cached = f.ids.anthropic2!;

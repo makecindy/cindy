@@ -539,7 +539,7 @@ export function PendingSendBubble({
               />
               {letterExpanded && hasBody ? (
                 <View style={styles.letterBody} testID={`pendingSend.letterBody.${item.clientId}`}>
-                  {renderText(displayBody, 0, false)}
+                  {renderText(displayBody, 0, shouldCollapse)}
                 </View>
               ) : null}
             </View>

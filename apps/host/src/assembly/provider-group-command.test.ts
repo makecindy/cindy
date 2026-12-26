@@ -622,6 +622,7 @@ test('the provider group command assembly stays dormant until the cutover packag
     path.join('agent', 'wave4', 'providerGroup', 'rebalanceMoveCore.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'deviceDispatchCore.ts'),
     path.join('assembly', 'provider-group-device-dispatch.ts'),
+    path.join('assembly', 'provider-group-owner.ts'),
   ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
