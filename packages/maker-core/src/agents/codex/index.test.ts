@@ -1539,6 +1539,36 @@ describe('CodexAgent spawn configuration', () => {
     await agent.dispose();
   });
 
+  it.each([true, false])('reports each local model refresh phase in order when model/list succeeds: %s', async (succeeds) => {
+    const events: string[] = [];
+    const agent = new CodexAgent(createDeps());
+    installFakeHost(agent, async (method, params) => {
+      if (method !== Method.ModelList) return undefined;
+      const { cursor } = params as { cursor: string | null };
+      events.push(`request:${cursor}`);
+      if (!succeeds) throw new Error('model failure');
+      return { data: [], nextCursor: cursor === null ? 'page-2' : null };
+    });
+    const refresh = agent.refreshLocalModels({
+      credentialMode: 'oauth-bearer',
+      onModelsListed: () => { events.push('deliver'); },
+      observePhases: () => {
+        events.push('refresh');
+        return (phase, work) => {
+          events.push(phase);
+          return work();
+        };
+      },
+    });
+    if (succeeds) await expect(refresh).resolves.toBe(true);
+    else await expect(refresh).rejects.toThrow('model failure');
+    expect(events).toEqual([
+      'refresh', 'codex-host-acquire', 'codex-host-start', 'codex-model-list', 'request:null',
+      ...(succeeds ? ['codex-model-list', 'request:page-2', 'codex-models-apply', 'deliver'] : []),
+    ]);
+    await agent.dispose();
+  });
+
   it('defers MCP refresh during asynchronous control-plane host preparation', async () => {
     const started = deferred<void>();
     const finish = deferred<void>();
