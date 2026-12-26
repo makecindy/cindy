@@ -266,6 +266,12 @@ function BotConfigSyncDialogContent({
       if (result.failedPersonalSkills.length > 0) {
         warningParts.push(t('bots.configSync.partialSkillsNotice', { count: result.failedPersonalSkills.length }));
       }
+      if (result.skillsWithUncopiedFiles.length > 0) {
+        warningParts.push(t('bots.configSync.partialSkillFilesNotice', {
+          count: result.skillsWithUncopiedFiles.length,
+          items: result.skillsWithUncopiedFiles.slice(0, 4).join('、'),
+        }));
+      }
       const toastMessage = warningParts.length > 0 ? `${summaryMessage} ${warningParts.join(' ')}` : summaryMessage;
       toast.success(toastMessage, {
         duration: warningParts.length > 0 ? 8000 : 6000,

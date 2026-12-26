@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:bots:skills:list-for-sync:v2",
+  "row": "| `local-db:bots:skills:list-for-sync:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

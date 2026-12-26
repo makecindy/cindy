@@ -17729,6 +17729,7 @@
       "openBuddy": "Abrir amigo",
       "missingCapabilitiesNotice": "{{count}} capacidades referenciadas no están instaladas en el equipo de destino ({{items}}).",
       "partialSkillsNotice": "No se pudieron copiar {{count}} Skills propios.",
+      "partialSkillFilesNotice": "No se copiaron los archivos adicionales de {{count}} Skills propios ({{items}}); solo se copió SKILL.md.",
       "errors": {
         "snapshotMissing": "No hay una instantánea sincronizada en la nube para «{{name}}». Conecta su equipo principal para sincronizar o activa el control remoto.",
         "remoteUnsupported": "{{device}} necesita una versión más reciente de Cindy para copiar configuraciones.",

@@ -819,6 +819,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     }
+    if (entry.channel === 'local-db:bots:skills:list-for-sync') {
+      const extended = findHostIpcEntry('local-db:bots:skills:list-for-sync:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
       if (offered.has(extended.channel)) entry = extended;

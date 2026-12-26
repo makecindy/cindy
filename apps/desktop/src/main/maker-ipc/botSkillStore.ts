@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createBotSkillFrontmatterReader, isFrontmatterBlock } from './botSkillFrontmatter.js';
 import { invalidateBotSkillRuntime } from './botSkillRuntimeCache.js';
 import { recordBotSkillTouch } from './botSkillMigrationState.js';
-import { applySkillFolderFiles, listSkillFolderFiles, type BotSkillFile, type LocalBotSkillFile } from './botSkillFiles.js';
+import { applySkillFolderFiles, hasSkillFolderSidecarFiles, listSkillFolderFiles, type BotSkillFile, type LocalBotSkillFile } from './botSkillFiles.js';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 export { unescapeFrontmatterValue } from './botSkillFrontmatter.js';
 
@@ -615,6 +615,10 @@ export async function saveBotSkillSource(userDataDir: string, botId: string, slu
   skillWrites.set(key, pending);
   try { await pending; }
   finally { if (skillWrites.get(key) === pending) skillWrites.delete(key); }
+}
+
+export async function hasBotSkillSidecarFiles(userDataDir: string, botId: string, slug: string, enabled: boolean): Promise<boolean> {
+  return hasSkillFolderSidecarFiles(resolveSkillDir(userDataDir, botId, slug, enabled));
 }
 
 export async function listBotSkillFiles(userDataDir: string, botId: string, slug: string, enabled: boolean): Promise<LocalBotSkillFile[]> {

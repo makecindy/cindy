@@ -17425,6 +17425,7 @@
       "openBuddy": "仲間を開く",
       "missingCapabilitiesNotice": "コピー先に未導入の関連機能が {{count}} 件あります（{{items}}）。",
       "partialSkillsNotice": "{{count}} 件の固有スキルをコピーできませんでした。",
+      "partialSkillFilesNotice": "{{count}} 件の固有スキルの付属ファイルはコピーされませんでした（{{items}}）。SKILL.md のみコピーされました。",
       "errors": {
         "snapshotMissing": "クラウドに「{{name}}」の設定スナップショットがありません。メインのパソコンをオンラインにして同期するか、リモート操作を有効にしてください。",
         "remoteUnsupported": "{{device}} の Cindy が古いため設定をコピーできません。アップデートしてください。",

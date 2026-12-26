@@ -7,6 +7,7 @@ const voidResult = { type: 'void' } as const;
 const skill = {
   slug: text, name: text, description: text, updatedAt: text, enabled: { ...flag, optional: true },
 } as const;
+const syncSkill = { ...skill, unreadable: { ...flag, literal: true, optional: true } } as const;
 const object = (properties: Record<string, HostIpcSchema>): HostIpcSchema => ({ type: 'object', properties });
 const list = (items: HostIpcSchema): HostIpcSchema => ({ type: 'array', items });
 const local = { contractVersion: 1, sender: 'trusted-app-renderer', audience: ['local'] } as const;
@@ -31,7 +32,9 @@ export const BOT_RESOURCES_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'local-db:bots:skills:delete', access: 'write', params: [id, id], result: voidResult },
   { ...local, channel: 'local-db:bots:skills:list', access: 'read', params: [id], result: list(object(skill)) },
   { ...local, channel: 'local-db:bots:skills:list-for-sync', access: 'read', params: [id],
-    result: list(object({ ...skill, unreadable: { ...flag, literal: true, optional: true } })) },
+    result: list(object(syncSkill)) },
+  { ...local, channel: 'local-db:bots:skills:list-for-sync:v2', access: 'read', params: [id],
+    result: list(object({ ...syncSkill, hasSidecarFiles: { ...flag, literal: true, optional: true } })) },
   { ...local, channel: 'local-db:bots:skills:read', access: 'read', params: [id, id], result: { ...object({ ...skill, body: text }), nullable: true } },
   { ...local, channel: 'local-db:bots:skills:save', access: 'write', params: [id, object({
       slug: id, name: { ...id, maxLength: 64 }, description: { ...id, maxLength: 280 },

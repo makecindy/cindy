@@ -12,6 +12,7 @@ import { buildCompanionProfileConfigSnapshot } from '../../../../main/companion-
 import {
   COMPANION_CAPABILITIES_KEY,
   COMPANION_PROFILE_KEY,
+  COMPANION_SKILL_FILES_PREFIX,
   COMPANION_SKILL_PREFIX,
 } from '../../../../main/companion-cloud/uploader';
 import { readBotSettingsPatch } from '../../../../main/localDb/ipc/botRemoteSettingsOps';
@@ -459,6 +460,7 @@ describe('syncBotConfigAcrossDevices', () => {
       missingMcpServers: ['mcp-2'],
       missingToolsets: ['rare-toolset'],
       failedPersonalSkills: [],
+      skillsWithUncopiedFiles: [],
     });
   });
 
@@ -1770,5 +1772,130 @@ describe('BotConfigSyncDialog', () => {
     });
     expect(mocks.retryRoster).toHaveBeenCalledWith('desk-b');
     expect(screen.getByRole('button', { name: 'bots.configSync.submitUpdate' })).toBeTruthy();
+  });
+
+  it('finishes without a file warning when the source Host omits the sidecar flag', async () => {
+    mocks.hostDeclaresBotSettings.mockResolvedValue(true);
+    mocks.readBotSettingsCaps.mockResolvedValue({
+      version: 1,
+      ops: ['profile.update', 'capabilities.catalog', 'skills.save', 'skills.setEnabled'],
+    });
+    mocks.createRemoteBuddy.mockResolvedValue('bot_copy');
+    mocks.invokeBotSettings.mockImplementation(async (_device, op) => op === 'capabilities.catalog'
+      ? { entries: { skill: [], mcp: [], toolset: [] } }
+      : {});
+    const onOpenChange = vi.fn();
+    render(<BotConfigSyncDialog open onOpenChange={onOpenChange} source={{ kind: 'local', bot: makeLocalBot() }} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'bots.configSync.submitCreate' }));
+    });
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(mocks.invokeBotSettings).toHaveBeenCalledWith('desk-b', 'skills.save', 'bot_copy', expect.objectContaining({ slug: 'kpi-check' }));
+    expect(mocks.toastSuccess).toHaveBeenCalledOnce();
+    expect(mocks.toastSuccess.mock.calls[0][0]).not.toContain('bots.configSync.partialSkillFilesNotice');
+  });
+
+  it('reports personal skills with uncopied sidecar files by name across local, remote, cloud sources and in the dialog toast', async () => {
+    mocks.hostDeclaresBotSettings.mockResolvedValue(true);
+    mocks.readBotSettingsCaps.mockResolvedValue({
+      version: 1,
+      ops: ['profile.get', 'profile.update', 'capabilities.catalog', 'skills.read', 'skills.save', 'skills.setEnabled'],
+    });
+    mocks.createRemoteBuddy.mockResolvedValue('bot_remote_sidecar');
+    mocks.invokeBotSettings.mockImplementation(async (_device, op, _botId, args) => {
+      if (op === 'profile.get') return { profile: makeLocalBot({ id: 'remote-src' }) };
+      if (op === 'capabilities.catalog') {
+        return {
+          personalComplete: true,
+          personal: [
+            { slug: 'weekly-report', name: 'Weekly Report', hasSidecarFiles: true },
+            { slug: 'broken-sidecar', name: 'Broken Sidecar', hasSidecarFiles: true },
+            { slug: 'plain-note', name: 'Plain Note' },
+          ],
+          entries: { skill: [], mcp: [], toolset: [] },
+        };
+      }
+      if (op === 'skills.read') {
+        const slug = String((args as Record<string, unknown>)?.slug ?? '');
+        return { slug, name: slug === 'weekly-report' ? 'Weekly Report' : slug === 'broken-sidecar' ? 'Broken Sidecar' : 'Plain Note', description: '', body: 'Instructions.' };
+      }
+      return {};
+    });
+
+    localSkillsList.mockResolvedValue([
+      { slug: 'weekly-report', name: 'Weekly Report', description: 'Report', hasSidecarFiles: true },
+      { slug: 'plain-note', name: 'Plain Note', description: 'Plain' },
+    ]);
+    localSkillsRead.mockImplementation(async (_botId: string, slug: string) => ({
+      slug,
+      name: slug === 'weekly-report' ? 'Weekly Report' : 'Plain Note',
+      description: '',
+      body: 'Run scripts/helper.sh.',
+      enabled: true,
+    }));
+
+    const localToRemote = await syncBotConfigAcrossDevices({
+      source: { kind: 'local', bot: makeLocalBot() },
+      target: { kind: 'remote', deviceId: 'desk-b', deviceName: 'Studio Mac', mode: 'create', name: 'Analyst Copy' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    expect(localToRemote.failedPersonalSkills).toEqual([]);
+    expect(localToRemote.skillsWithUncopiedFiles).toEqual(['Weekly Report']);
+
+    localSkillsSave.mockImplementation(async (_botId: string, input: { slug: string }) => {
+      if (input.slug === 'broken-sidecar') throw new Error('disk full');
+    });
+    mocks.updateBotProfile.mockResolvedValue(makeLocalBot());
+    const remoteToLocal = await syncBotConfigAcrossDevices({
+      source: { kind: 'remote', bot: { id: 'remote-src', name: 'Source', deviceId: 'desk-b', deviceName: 'Mac', online: true }, cloudSynced: false },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_1', botName: 'Analyst' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    expect(remoteToLocal.failedPersonalSkills).toEqual(['Broken Sidecar']);
+    expect(remoteToLocal.skillsWithUncopiedFiles).toEqual(['Weekly Report']);
+
+    localSkillsSave.mockResolvedValue(undefined);
+    const cloudBuilt = await buildCompanionProfileConfigSnapshot({
+      actor: { id: 'a1', externalId: 'bot_cloud', name: 'Cloud Analyst', avatar: null },
+      restoreAvatar: vi.fn(async () => ({ portable: '' })),
+      rows: [
+        { key: COMPANION_PROFILE_KEY, value: { name: 'Cloud Analyst', description: '', soul: 'Clear.', user: '', systemPrompt: '' } },
+        { key: `${COMPANION_SKILL_PREFIX}weekly-report`, value: { content: '---\nname: Weekly Report\n---\nRun helper.' } },
+        {
+          key: `${COMPANION_SKILL_FILES_PREFIX}weekly-report`,
+          value: { files: [{ path: 'scripts/helper.sh', size: 16, sha256: 'deadbeef', mediaId: 'm1' }], omitted: [], truncated: false },
+        },
+        { key: `${COMPANION_SKILL_PREFIX}plain-note`, value: { content: '---\nname: Plain Note\n---\nNo files.' } },
+      ],
+    });
+    getCompanionProfileSnapshot.mockResolvedValueOnce(cloudBuilt);
+    const cloudToLocal = await syncBotConfigAcrossDevices({
+      source: { kind: 'remote', bot: { id: 'bot_cloud', name: 'Cloud Analyst', deviceId: 'desk-b', deviceName: 'Mac', online: false }, cloudSynced: true },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_1', botName: 'Analyst' },
+      locale: 'en',
+      localProfiles: mocks.localProfiles,
+    });
+    expect(cloudToLocal.failedPersonalSkills).toEqual([]);
+    expect(cloudToLocal.skillsWithUncopiedFiles).toEqual(['Weekly Report']);
+
+    mocks.toastSuccess.mockClear();
+    const onOpenChange = vi.fn();
+    render(
+      <BotConfigSyncDialog
+        open
+        onOpenChange={onOpenChange}
+        source={{ kind: 'local', bot: makeLocalBot({ name: 'Analyst' }) }}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'bots.configSync.submitCreate' }));
+    });
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(
+      expect.stringContaining('bots.configSync.partialSkillFilesNotice:{"count":1,"items":"Weekly Report"}'),
+      expect.objectContaining({ duration: 8000 }),
+    );
   });
 });

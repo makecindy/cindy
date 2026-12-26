@@ -17541,6 +17541,7 @@
       "openBuddy": "Freund öffnen",
       "missingCapabilitiesNotice": "{{count}} referenzierte Funktionen sind auf dem Zielcomputer nicht installiert ({{items}}).",
       "partialSkillsNotice": "{{count}} eigene Skills konnten nicht kopiert werden.",
+      "partialSkillFilesNotice": "Zusätzliche Dateien von {{count}} eigenen Skills wurden nicht kopiert ({{items}}); nur SKILL.md wurde kopiert.",
       "errors": {
         "snapshotMissing": "Für „{{name}}“ liegt kein synchronisierter Cloud-Schnappschuss vor. Bringe den Hauptcomputer online oder aktiviere Fernsteuerung.",
         "remoteUnsupported": "{{device}} benötigt eine neuere Cindy-Version zum Kopieren von Konfigurationen.",

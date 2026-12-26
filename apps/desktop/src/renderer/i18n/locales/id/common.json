@@ -17487,6 +17487,7 @@
       "openBuddy": "Buka Rekan",
       "missingCapabilitiesNotice": "{{count}} kemampuan yang direferensikan belum terpasang di komputer tujuan ({{items}}).",
       "partialSkillsNotice": "{{count}} Skill pribadi gagal disalin.",
+      "partialSkillFilesNotice": "File tambahan untuk {{count}} Skill pribadi tidak disalin ({{items}}); hanya SKILL.md yang disalin.",
       "errors": {
         "snapshotMissing": "Belum ada cuplikan konfigurasi tersinkronisasi di cloud untuk “{{name}}”. Online-kan komputer utamanya atau aktifkan kontrol jarak jauh terlebih dahulu.",
         "remoteUnsupported": "{{device}} memerlukan versi Cindy yang lebih baru untuk menyalin konfigurasi.",

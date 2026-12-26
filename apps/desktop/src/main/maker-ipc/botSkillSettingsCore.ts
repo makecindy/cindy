@@ -11,9 +11,17 @@ function botSkillSettingsSummary({ slug, name, description, updatedAt, enabled }
   return { slug, name, description, updatedAt, ...(enabled === false ? { enabled } : {}) };
 }
 
-export function botSkillSettingsList(skills: BotSkillSummary[], unreadable?: ReadonlySet<string>): BotSkillListItem[] {
-  if (!unreadable?.size) return skills.map(botSkillSettingsSummary);
-  const items: BotSkillListItem[] = skills.filter(skill => !unreadable.has(skill.slug)).map(botSkillSettingsSummary);
+export function botSkillSettingsList(
+  skills: BotSkillSummary[],
+  unreadable?: ReadonlySet<string>,
+  withSidecarFiles?: ReadonlySet<string>,
+): BotSkillListItem[] {
+  const toItem = (skill: BotSkillSummary): BotSkillListItem => ({
+    ...botSkillSettingsSummary(skill),
+    ...(withSidecarFiles?.has(skill.slug) ? { hasSidecarFiles: true as const } : {}),
+  });
+  if (!unreadable?.size) return skills.map(toItem);
+  const items: BotSkillListItem[] = skills.filter(skill => !unreadable.has(skill.slug)).map(toItem);
   for (const slug of unreadable) items.push({ slug, name: slug, description: '', updatedAt: '', unreadable: true });
   return items;
 }

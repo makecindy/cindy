@@ -17729,6 +17729,7 @@
       "openBuddy": "Ouvrir l’ami",
       "missingCapabilitiesNotice": "{{count}} capacités référencées ne sont pas installées sur l’ordinateur cible ({{items}}).",
       "partialSkillsNotice": "{{count}} Skills propres n’ont pas pu être copiés.",
+      "partialSkillFilesNotice": "Les fichiers supplémentaires de {{count}} Skills propres n’ont pas été copiés ({{items}}) ; seul SKILL.md a été copié.",
       "errors": {
         "snapshotMissing": "Aucun instantané synchronisé dans le cloud pour « {{name}} ». Mettez son ordinateur principal en ligne ou activez le contrôle à distance.",
         "remoteUnsupported": "{{device}} nécessite une version plus récente de Cindy pour copier une configuration.",

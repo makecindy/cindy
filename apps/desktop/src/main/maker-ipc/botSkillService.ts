@@ -23,6 +23,7 @@ import {
   readBotSkillSource,
   listBotSkillSources,
   applyBotSkillFiles,
+  hasBotSkillSidecarFiles,
   listBotSkillFiles,
   readBotSkillFiles,
   saveBotSkill,
@@ -253,7 +254,18 @@ export async function listBotSkillsForBot(
   const boundary = captureOwnerBoundary(deps);
   const home = await skillHomeOf(deps, botId, boundary, deps.forConfigSync);
   const unreadable = deps.forConfigSync ? new Set<string>() : undefined;
-  const result = botSkillSettingsList(await listBotSkills(home, botId, true, true, undefined, unreadable), unreadable);
+  const skills = await listBotSkills(home, botId, true, true, undefined, unreadable);
+  let withSidecarFiles: Set<string> | undefined;
+  if (deps.forConfigSync && skills.length > 0) {
+    withSidecarFiles = new Set<string>();
+    for (const skill of skills) {
+      if (unreadable?.has(skill.slug)) continue;
+      const hasSidecars = await hasBotSkillSidecarFiles(home, botId, skill.slug, skill.enabled !== false)
+        .catch(() => true);
+      if (hasSidecars) withSidecarFiles.add(skill.slug);
+    }
+  }
+  const result = botSkillSettingsList(skills, unreadable, withSidecarFiles);
   assertOwnerBoundary(deps, boundary);
   return result;
 }

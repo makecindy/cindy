@@ -28,7 +28,7 @@ import { disposeBotSkillRuntimeCache } from '../../../desktop/src/main/maker-ipc
 import { collectBotOwnSkillMounts, deleteBotSkillForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { botSkillsDir, saveBotSkill, saveBotSkillSource, setBotProjectSkillsDir, setBotSkillEnabled } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
-import type { BotCoreSkill, BotSkillDetail, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
+import type { BotCoreSkill, BotSkillDetail, BotSkillListItem, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.js';
@@ -51,7 +51,7 @@ const projectBot = 'v2-companion';
 const channel = (action: string) => `local-db:bots:${action}`;
 const seedSkill = { name: 'Existing skill', description: 'Recorded before upgrade', slug: 'legacy-skill', body: '## Old procedure' };
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, { legacySkillSync = false } = {}) {
   const cleanup = lifoCleanup(t);
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-5g2-')));
   cleanup.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -99,7 +99,9 @@ async function fixture(t: TestContext) {
     HOST_FAMILY_ASSEMBLY.filter(family => family.family === 'bot-resources'), assembly,
   ));
   const mismatches: string[] = [];
-  const route = createHostIpcRoute({ ...admission, instanceId, entries: BOT_RESOURCES_IPC, bindings,
+  const entries = legacySkillSync ? BOT_RESOURCES_IPC.filter(entry => entry.channel !== channel('skills:list-for-sync:v2')) : BOT_RESOURCES_IPC;
+  if (legacySkillSync) delete bindings[channel('skills:list-for-sync:v2')];
+  const route = createHostIpcRoute({ ...admission, instanceId, entries, bindings,
     captureReplyScope: createHostReplyScopes(assembly),
     log: event => { if (event.outcome === 'result_mismatch') mismatches.push(event.channel); },
   });
@@ -196,6 +198,35 @@ async function seedLegacy(h: Awaited<ReturnType<typeof fixture>>) {
   setBotProjectSkillsDir(h.root, projectBot, true);
   await saveBotSkill(h.root, projectBot, { ...seedSkill, slug: 'project-skill' });
 }
+
+test('config sync reports sidecar files only for skills that have them over the Host proxy', async t => {
+  const h = await fixture(t);
+  await h.addBot(projectBot, true);
+  const project = path.join(teammateWorkspaceDir(h.root, projectBot), '.agents');
+  await writeShelfSkill(project, 'plain', 'Plain');
+  const legacy = await writeShelfSkill(path.join(h.root, 'bot-skills', projectBot), 'legacy-files', 'Legacy');
+  await fsp.writeFile(path.join(path.dirname(legacy), 'reference.txt'), 'Reference');
+  const skill = await writeShelfSkill(project, 'with-files', 'With files');
+  await fsp.writeFile(path.join(path.dirname(skill), 'example.txt'), 'Example');
+
+  const items = await h.invoke<BotSkillListItem[]>('skills:list-for-sync', projectBot);
+  assert.deepEqual(items.map(item => item.slug).sort(), ['legacy-files', 'plain', 'with-files']);
+  assert.equal(items.find(item => item.slug === 'legacy-files')?.hasSidecarFiles, true);
+  assert.equal(Object.hasOwn(items.find(item => item.slug === 'plain')!, 'hasSidecarFiles'), false);
+  assert.equal(items.find(item => item.slug === 'with-files')?.hasSidecarFiles, true);
+});
+
+test('config sync reads skills from an older Host without requiring a sidecar flag', async t => {
+  const h = await fixture(t, { legacySkillSync: true });
+  await h.addBot(projectBot, true);
+  const project = path.join(teammateWorkspaceDir(h.root, projectBot), '.agents');
+  const skill = await writeShelfSkill(project, 'existing', 'Existing');
+  await fsp.writeFile(path.join(path.dirname(skill), 'example.txt'), 'Example');
+
+  const items = await h.invoke<BotSkillListItem[]>('skills:list-for-sync', projectBot);
+  assert.deepEqual(items.map(item => item.slug), ['existing']);
+  assert.equal(Object.hasOwn(items[0], 'hasSidecarFiles'), false);
+});
 
 test('only config sync reports unreadable current and legacy skills over the Host proxy', async t => {
   const h = await fixture(t);

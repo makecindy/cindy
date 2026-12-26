@@ -31,6 +31,7 @@ import {
   listBotSkillsForSession,
   readBotSkillForBot,
   saveBotSkillForSession,
+  setBotSkillEnabledForBot,
 } from '../botSkillService';
 
 let suiteRoot = '';
@@ -265,5 +266,49 @@ describe('设置页与会话挂载读的是同一份磁盘事实', () => {
   it('returns nothing to mount for a Bot that never learned anything', async () => {
     const mounts = await collectBotOwnSkillMounts('bot-fresh', { userDataDir });
     expect(mounts.skills).toEqual([]);
+  });
+
+  it('flags skills with sidecar files only when listing for config sync and ignores skipped entries', async () => {
+    await saveBotSkillForSession(SAVE, depsFor('bot-1'));
+    await saveBotSkillForSession(
+      { ...SAVE, slug: 'clean-skill', name: 'Clean Skill', body: 'Only markdown.' },
+      depsFor('bot-1'),
+    );
+    await saveBotSkillForSession(
+      { ...SAVE, slug: 'disabled-with-asset', name: 'Disabled Asset', body: 'Uses template.' },
+      depsFor('bot-1'),
+    );
+    await setBotSkillEnabledForBot('bot-1', 'disabled-with-asset', false, { userDataDir });
+
+    const weeklyScript = path.join(userDataDir, 'bots', 'bot-1', 'skills', 'weekly-report', 'scripts', 'helper.sh');
+    await fs.mkdir(path.dirname(weeklyScript), { recursive: true });
+    await fs.writeFile(weeklyScript, '#!/bin/sh\necho ok\n', 'utf8');
+
+    const cleanDir = path.join(userDataDir, 'bots', 'bot-1', 'skills', 'clean-skill');
+    await fs.writeFile(path.join(cleanDir, '.DS_Store'), 'junk', 'utf8');
+    await fs.mkdir(path.join(cleanDir, 'node_modules'), { recursive: true });
+    await fs.writeFile(path.join(cleanDir, 'node_modules', 'dep.js'), 'module.exports = 1;', 'utf8');
+    await fs.writeFile(path.join(cleanDir, 'secret.pem'), 'ignored', 'utf8');
+
+    const disabledAsset = path.join(
+      userDataDir,
+      'bots',
+      'bot-1',
+      'disabled-skills',
+      'disabled-with-asset',
+      'assets',
+      'template.txt',
+    );
+    await fs.mkdir(path.dirname(disabledAsset), { recursive: true });
+    await fs.writeFile(disabledAsset, 'template', 'utf8');
+
+    const regular = await listBotSkillsForBot('bot-1', { userDataDir });
+    expect(regular.every((item) => item.hasSidecarFiles === undefined)).toBe(true);
+
+    const forSync = await listBotSkillsForBot('bot-1', { userDataDir, forConfigSync: true });
+    const bySlug = new Map(forSync.map((item) => [item.slug, item]));
+    expect(bySlug.get('weekly-report')?.hasSidecarFiles).toBe(true);
+    expect(bySlug.get('disabled-with-asset')?.hasSidecarFiles).toBe(true);
+    expect(bySlug.get('clean-skill')?.hasSidecarFiles).toBeUndefined();
   });
 });
