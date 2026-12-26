@@ -78,7 +78,6 @@ function compatible(kind: Kind, output: string): boolean {
   return !!match && !!normalizeBinaryVersion(match[1]) && systemRuntimeVersionSupportsPin(kind, match[1]);
 }
 
-// Settings can point at a different executable until the next restart.
 const activeFailures = new Map<Kind, string>();
 const savedFailures = new Map<Kind, string>();
 
