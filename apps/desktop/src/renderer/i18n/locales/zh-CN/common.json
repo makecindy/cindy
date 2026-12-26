@@ -7227,7 +7227,7 @@
         "description": "让 Agent 通过 ADB 检查并操作已连接的 Android 设备",
         "toggleAria": "切换 Android 自动化",
         "refresh": "重新检查",
-        "toggleHint": "影响这台电脑，仅对新建的 Agent 会话生效",
+        "toggleHint": "适用于这台电脑上的所有项目。新建 Agent 会话使用当前设置，支持热同步的运行中会话会在空闲或下一轮时自动同步更改。",
         "status": {
           "checking": "正在检查 ADB 状态…",
           "disabled": "Android 自动化未启用。启用后将检测 ADB 与设备。",
@@ -7365,7 +7365,7 @@
           "windowsHint": "Windows 不需要额外系统授权。使用时请保持目标应用在当前活动桌面中可见，Agent 会接管前台操作。",
           "linuxHint": "Linux 不需要 macOS 的 TCC 授权；请确保当前桌面会话允许窗口读取和输入自动化。"
         },
-        "toggleHint": "这个开关只对之后新建的 Agent 会话生效；已在运行的 Agent 会话不受影响。",
+        "toggleHint": "新建 Agent 会话使用当前设置，支持热同步的运行中会话会在空闲或下一轮时自动同步更改；不支持自动更新的会话需要新建会话。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关直接电脑控制。",
         "update": {
           "available": "发现新版本 v{{version}}，更新后如系统权限失效需重新授权。",
@@ -15151,7 +15151,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的电脑上现在没有在线的 Cindy，暂时没法替你干活。\n打开并连接电脑上的 Cindy 后再试。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 还没选定这个群的执行电脑。\n先选一台电脑，选好后会自动继续处理。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为这个群选的执行电脑已离线。\n请先确认那台电脑上的 Cindy 已上线，或改选其他电脑。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持不调用工具的纯对话回复，其他群成员提问时无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型，或调整群成员的权限。"
         }
       },
       "settings": {
@@ -28042,6 +28043,7 @@
       "SETUP_TRANSFER_BUSY": "那台电脑正在处理另一个迁移请求，请稍后重试",
       "SETUP_TRANSFER_INVALID": "那台电脑的回复无法识别",
       "SETUP_SOURCE_OUTDATED": "那台电脑的 Cindy 版本过旧，更新后才能复制",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本机未能连接。请检查本机连接后重试。",
       "SETUP_SOURCE_UNAVAILABLE": "那台电脑现在没有回应",
       "SSH_AUTHORIZE_FAILED": "那台电脑没能把新密钥加到这台服务器上",
       "SSH_KEYGEN_FAILED": "这台电脑没能生成 SSH 密钥（需要系统自带的 ssh-keygen）",
@@ -29875,5 +29877,11 @@
     "pickUiUnsupported": "远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作",
     "localControlDisabled": "本机已关闭对目标电脑的远程控制，请在当前设备的 Cindy 设置中重新开启。",
     "localRevoked": "本机已撤销与目标电脑的远程访问授权，请在当前设备的 Cindy 设置中重新授权。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "关闭",
+    "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
+    "return": "返回原任务"
   }
 }

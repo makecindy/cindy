@@ -7368,7 +7368,7 @@
         "description": "Permitir que os Agents inspecionem e operem um dispositivo Android ligado através de ADB",
         "toggleAria": "Ativar ou desativar automatização Android",
         "refresh": "Verificar novamente",
-        "toggleHint": "Aplica-se a todo o computador, apenas a novas sessões de Agent.",
+        "toggleHint": "Aplica-se a todo este computador. As novas sessões do Agent usam a definição atual e as sessões em execução compatíveis sincronizam as alterações quando ficam inativas ou no turno seguinte.",
         "status": {
           "checking": "A verificar o estado do ADB…",
           "disabled": "A automatização Android está desativada. Ative-a para detetar o ADB e os dispositivos.",
@@ -7506,7 +7506,7 @@
           "windowsHint": "O Windows não requer permissões adicionais do sistema. Mantenha a aplicação de destino visível no ambiente de trabalho ativo enquanto o Agent trabalha.",
           "linuxHint": "O Linux não utiliza as permissões TCC do macOS; certifique-se de que a sessão atual do ambiente de trabalho permite a inspeção de janelas e a automatização de entrada."
         },
-        "toggleHint": "Esta opção aplica-se apenas a sessões do Agent iniciadas posteriormente; não afeta uma sessão já em execução.",
+        "toggleHint": "As novas sessões do Agent usam a definição atual e as sessões em execução compatíveis sincronizam as alterações quando ficam inativas ou no turno seguinte. As sessões sem atualização automática precisam de uma nova sessão.",
         "noProjectHint": "Abra as Definições a partir de uma tarefa de projeto para ativar ou desativar o controlo direto do computador nesse projeto.",
         "update": {
           "available": "Nova versão v{{version}} disponível. Poderá ter de voltar a conceder permissões do sistema após a atualização.",
@@ -15355,7 +15355,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} não tem nenhum Cindy online num computador neste momento.\nAbra e ligue o Cindy no seu computador e tente novamente.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} ainda não escolheu um computador para este grupo.\nEscolha um computador para continuar este pedido automaticamente.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador escolhido por {{name}} para este grupo está offline.\nColoque o Cindy online nesse computador ou escolha outro.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite responder sem ferramentas. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele, ou alterar as permissões para os membros do grupo."
         }
       },
       "settings": {
@@ -28521,6 +28522,7 @@
       "SETUP_TRANSFER_BUSY": "O outro computador está a tratar outro pedido. Tente novamente daqui a pouco",
       "SETUP_TRANSFER_INVALID": "Não foi possível ler a resposta do outro computador",
       "SETUP_SOURCE_OUTDATED": "Atualize o Cindy no outro computador para copiar isto",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Este computador não conseguiu ligar-se. Verifique a ligação deste computador e tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "O outro computador não está a responder",
       "SSH_AUTHORIZE_FAILED": "O outro computador não conseguiu adicionar a nova chave a este servidor",
       "SSH_KEYGEN_FAILED": "Este computador não conseguiu criar uma chave SSH (é necessário o ssh-keygen)",
@@ -30410,5 +30412,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controlo remoto para o computador de destino. Reative-o nas definições da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Volte a autorizá-lo nas definições da Cindy neste dispositivo."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Fechar",
+    "message": "A janela foi recuperada automaticamente depois de ficar sem memória. As tarefas em curso foram mantidas.",
+    "return": "Voltar à tarefa original"
   }
 }

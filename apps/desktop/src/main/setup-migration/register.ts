@@ -649,8 +649,16 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         changed: broadcastSkillsChanged,
       });
       return {
-        transfer: setupTransferClient(deviceId, (target, request) =>
-          remoteBackgroundInvoke(target, SETUP_TRANSFER_CHANNEL, [request])),
+        transfer: setupTransferClient(deviceId, async (target, request) => {
+          try {
+            return await remoteBackgroundInvoke(target, SETUP_TRANSFER_CHANNEL, [request]);
+          } catch (error) {
+            if (error instanceof DeviceLinkReadinessError) {
+              throwIpcError('SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'This computer could not connect for migration');
+            }
+            throw error;
+          }
+        }),
         createProvider: async (config, keys) => ((await createCustomProviderFromMain(config, keys)).ok ? 'done' : 'skipped'),
         createMcpServer: (config, token) => createCustomMcpServerForSetup(config, token),
         hasBuiltinKey: (id) => getProviderSecretStore().has(id as ProviderSecretId),
