@@ -106,6 +106,12 @@ describe('Bot candidate recovery', () => {
         { error: { message: wrappedReset } },
         { message: JSON.stringify({ message: wrappedReset }) },
       ].map(body => [undefined, { raw: prefix + JSON.stringify(body), exhaustedReason: 'pi-gateway-drop' }, true, null, null] as const)),
+      ...(terminal === 'auto_retry_end' ? [
+        'HTTP 400: Invalid temperature: 503 is outside the allowed range',
+        '400: Invalid temperature: 503 is outside the allowed range',
+        'provider API error (400): Invalid temperature: 503 is outside the allowed range',
+        '400: {"message":"Invalid temperature: 503 is outside the allowed range"}',
+      ].map(raw => [400, { raw }, false, null, null] as const) : []),
       [400, { raw: '400: ' + wrappedReset }, false, null, null],
       [400, { raw: '400: ' + JSON.stringify({ message: wrappedReset }) }, false, null, null],
       [400, { raw: '400: ' + JSON.stringify({ message: JSON.stringify({ type: 'invalid_request_error', message: 'Invalid field' }) }) }, false, null, null],
@@ -142,7 +148,7 @@ describe('Bot candidate recovery', () => {
       }, true, null, 'connection'],
       [undefined, {
         raw: '400 {"type":"invalid_request_error","code":"CERT_REVOKED","message":"Provider request failed"}',
-      }, terminal === 'auto_retry_end', null, 'connection'],
+      }, true, null, 'connection'],
       [undefined, { raw: '400 {"type":"invalid_request_error","detail":"Response API in-stream error"}' }, false, 'transient', 'transient'],
       [400, { raw: '400 ' + JSON.stringify({ type: 'invalid_request_error', message: JSON.stringify({
         error: { param: 'ECONNRESET', request_id: 'req-503', message: 'Invalid field' },

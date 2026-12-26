@@ -104,6 +104,7 @@ interface PiPendingAssistantError {
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
   usageResetAt?: number;
   errorStatus?: number;
+  suppressReported400?: true;
   usageLimit?: true;
   refusalCategory?: string;
   reason?:
@@ -919,7 +920,9 @@ function pi400ErrorEnvelope(rawError: string, signals: NonSecretErrorSignals) {
   if (!invalidRequest && !modelUnavailable) return undefined;
   const whitespaceDelimited = prefix[1] !== ':';
   const legacyRequest = !whitespaceDelimited && isLegacyPiColonRequest(root);
-  if (!legacyRequest && !modelUnavailable && (signals.usageLimit || hasPiRecoverySignal(root))) return undefined;
+  if (!legacyRequest && !modelUnavailable && (signals.usageLimit || hasPiRecoverySignal(root))) {
+    return { suppressReported400: true };
+  }
   return {
     errorStatus: 400,
     modelUnavailable,
@@ -1081,6 +1084,7 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
   return {
     message: readableError,
     sdkError: redactedError,
+    ...(envelope?.suppressReported400 ? { suppressReported400: true } : {}),
     ...(usageResetAt !== null ? { usageResetAt } : {}),
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(!isSafetyRefusal && signals.usageLimit ? { usageLimit: true } : {}),
@@ -1097,6 +1101,13 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
             : fallbackReason ? { reason: fallbackReason } : {}),
   };
+}
+
+function piTerminalAssistantError({ suppressReported400, ...error }: PiPendingAssistantError, reportedStatus?: number) {
+  if (error.errorStatus === undefined && reportedStatus !== undefined && !(reportedStatus === 400 && suppressReported400)) {
+    error.errorStatus = reportedStatus;
+  }
+  return error;
 }
 
 function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string; sdkError?: string }): void {
@@ -1660,7 +1671,7 @@ function translatePiEventInternal(
           : {}),
         ...(generationTrace ? { generationTrace } : {}),
       };
-      const terminalError = pendingAssistantError ?? (outputLimited ? {
+      const terminalError = pendingAssistantError ? piTerminalAssistantError(pendingAssistantError) : (outputLimited ? {
         message: 'Pi reached the model output limit. The response may be incomplete.',
         sdkError: 'Pi response stopped at the model output limit',
         reason: 'output-limit',
@@ -1829,12 +1840,10 @@ function translatePiEventInternal(
       const exhaustedReason = (!finalError.reason || finalError.reason === 'upstream-http-error') && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
-      const finalStatus = finalError.errorStatus ?? (reportedStatus !== 400 ? reportedStatus : undefined);
       queue.push({
         type: 'error',
         data: {
-          ...finalError,
-          ...(finalStatus !== undefined ? { errorStatus: finalStatus } : {}),
+          ...piTerminalAssistantError(finalError, reportedStatus),
           usage: piTurnUsageOf(ctx),
           ...(finalError.reason === UNSUPPORTED_REQUEST_OPTION_REASON ? {
             piCacheCompatibility: ctx.getCacheCompatibility?.(),
