@@ -100,7 +100,7 @@ export function SortableList<T>({
   onDragActiveChangeRef.current = onDragActiveChange;
 
   const abortNextEndRef = useRef(false);
-  const dragStartItemsRef = useRef<readonly T[] | null>(null);
+  const dragStartRef = useRef<{ items: readonly T[]; ids: string[] } | null>(null);
   const [dragFrozen, setDragFrozen] = useState(false);
 
   useEffect(() => {
@@ -132,14 +132,15 @@ export function SortableList<T>({
       },
       onStart: (event: SortableEvent & { originalEvent?: Event }) => {
         nativeDrop = event?.originalEvent?.type === 'dragstart' ? 'pending' : null;
-        dragStartItemsRef.current = itemsRef.current;
+        const items = itemsRef.current;
+        dragStartRef.current = { items, ids: items.map((item) => getIdRef.current(item)) };
         setDragFrozen(true);
         document.body.classList.add(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(true);
       },
       onEnd: (evt: SortableEvent) => {
-        const dragStartItems = dragStartItemsRef.current;
-        dragStartItemsRef.current = null;
+        const dragStart = dragStartRef.current;
+        dragStartRef.current = null;
         setDragFrozen(false);
         lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
@@ -163,11 +164,13 @@ export function SortableList<T>({
         if (aborted || (!forceFallback && dropDisposition !== null && dropDisposition !== 'internal')) return;
         if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
 
-        const currentItems = dragStartItems ?? itemsRef.current;
-        const idOf = getIdRef.current;
-        if (oldIndex >= currentItems.length || newIndex >= currentItems.length) return;
-
-        const nextIds = currentItems.map((it) => idOf(it));
+        const liveIds = itemsRef.current.map((item) => getIdRef.current(item));
+        const nextIds = dragStart?.ids ?? liveIds;
+        if (oldIndex >= nextIds.length || newIndex >= nextIds.length) return;
+        if (dragStart) {
+          const members = new Set(liveIds);
+          if (liveIds.length !== nextIds.length || nextIds.some((id) => !members.has(id))) return;
+        }
         const [moved] = nextIds.splice(oldIndex, 1);
         if (moved == null) return;
         nextIds.splice(newIndex, 0, moved);
@@ -210,7 +213,7 @@ export function SortableList<T>({
       if (!Sortable.active || Sortable.active === instance) {
         document.body.classList.remove(SORTING_BODY_CLASS);
       }
-      dragStartItemsRef.current = null;
+      dragStartRef.current = null;
       setDragFrozen(false);
       onDragActiveChangeRef.current?.(false);
       instance.destroy();
@@ -228,7 +231,7 @@ export function SortableList<T>({
     sortable.option('fallbackTolerance', fallbackTolerance);
   }, [disabled, reducedMotion, handle, filter, fallbackTolerance]);
 
-  const renderedItems = dragFrozen ? dragStartItemsRef.current ?? items : items;
+  const renderedItems = dragFrozen ? dragStartRef.current?.items ?? items : items;
   const children = useMemo(
     () => {
       if (renderChildren) return renderChildren(renderedItems);
