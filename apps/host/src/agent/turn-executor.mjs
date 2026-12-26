@@ -73,6 +73,7 @@ import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInter
 import { uiText } from '../../../desktop/src/main/uiText.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { isGatewayProxyTokenRecoveryErrorEventForProvider } from '../../../desktop/src/main/maker-ipc/gatewayProxyTokenRecovery.ts';
+import { rememberRotationContext } from '../../../desktop/src/main/maker-ipc/botRotationContext.ts';
 import { contextSnapshotForEvent } from '../../../desktop/src/main/maker-ipc/sessionContextSnapshot.ts';
 import { recordHostContextSnapshot } from './context-usage.ts';
 import { readTerminalTurnErrorSignals } from '../../../desktop/src/main/maker-ipc/terminalTurnErrorSignals.ts';
@@ -88,6 +89,12 @@ const dbKind = kind => kind === 'claude-code' ? 'cc' : kind;
 const errorText = error => error instanceof Error ? error.message : String(error);
 
 const RUNTIME_RETIREMENT_FAILED_EN = 'Pi extensions could not be refreshed. Restart Cindy before using Pi again.';
+const RUNTIME_RECOVERY_EN = {
+  'settings.piPackages.failure.runtimeRetirementFailed': RUNTIME_RETIREMENT_FAILED_EN,
+  'chat.errorBanner.codexHelperUnavailable': 'cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable.',
+  'chat.errorBanner.codexHelperUnverified': 'Could not verify cindy_helper for this session. Session result reporting may be unavailable.',
+};
+const runtimeRecoveryText = key => uiText(key, RUNTIME_RECOVERY_EN[key] ?? RUNTIME_RETIREMENT_FAILED_EN);
 
 export function publishAgentEvent(hub, sessionId, event, fields) {
   const clientEvent = redactEventForRenderer(event);
@@ -101,6 +108,7 @@ export function createTurnExecutor(deps) {
   const histories = new Map();
   const errorReceipts = new HostTurnErrorReceipts();
   const bindings = new Map();
+  const liveGroupAccount = new WeakMap();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
   const installSessionReadHint = session => {
@@ -738,6 +746,7 @@ export function createTurnExecutor(deps) {
       }
       const prepared = !event.hostProjection && deps.isCurrent();
       if (prepared) {
+        event = localizeRuntimeRecoveryEvent(event, runtimeRecoveryText);
         if (routeStandaloneTextEvent(standalonePorts, session, event, history.onStandaloneTextEvent)) return;
         const opusPlanErrorData = claudeOpusPlanTerminalErrorData({ log }, session, event);
         if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };
@@ -770,7 +779,9 @@ export function createTurnExecutor(deps) {
       if (!turn || turn.session !== session || !deps.isCurrent()) return;
       const contextSnapshot = contextSnapshotForEvent(session, event);
       const recordContextSnapshot = () => {
-        if (contextSnapshot) void recordHostContextSnapshot(sessionId, contextSnapshot.contextTokens, contextSnapshot.contextWindow);
+        if (!contextSnapshot) return;
+        rememberRotationContext(session, event, contextSnapshot.contextTokens);
+        void recordHostContextSnapshot(sessionId, contextSnapshot.contextTokens, contextSnapshot.contextWindow);
       };
       if (event.turnScope !== 'background') {
         if (event.hostProjection) return;
@@ -985,7 +996,7 @@ export function createTurnExecutor(deps) {
     });
     const unsubscribeRecovery = session.onRuntimeRecovery?.(event => {
       if (!deps.isCurrent() || bindings.get(sessionId)?.session !== session) return;
-      const localized = localizeRuntimeRecoveryEvent(event, key => uiText(key, RUNTIME_RETIREMENT_FAILED_EN));
+      const localized = localizeRuntimeRecoveryEvent(event, runtimeRecoveryText);
       const stream = history.event(session, localized);
       publishAgentEvent(deps.hub, sessionId, localized, stream);
     });
@@ -1244,6 +1255,7 @@ export function createTurnExecutor(deps) {
         const session = await (taskPlugins
           ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
           : deps.getMaker().createSession({ ...opts }, signal));
+        if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
         deps.assertCurrent();
         turn?.check();
         if (opts.requireRemoteRuntimeSelection) assertAccess?.();
@@ -1531,7 +1543,14 @@ export function createTurnExecutor(deps) {
   async function dispatchSelectedRoute(sessionId, turn, message, sendOpts) {
     const dispatch = (...args) => transaction.sendToAgentAccepted(...args);
     await turn.preparing;
-    if (!turn.group) return dispatchTurn(sessionId, turn, message, dispatch);
+    if (!turn.group) {
+      const live = deps.getMaker().getSession(sessionId);
+      if (live && liveGroupAccount.has(live)) {
+        await closeRuntime(sessionId);
+        turn.check();
+      }
+      return dispatchTurn(sessionId, turn, message, dispatch);
+    }
     let committed = false;
     const checkGroupSend = () => {
       turn.check();
@@ -1551,8 +1570,13 @@ export function createTurnExecutor(deps) {
         turn.reportStartFailure = hooks.failedStart;
         turn.createOpts.providerId = route.providerId;
         turn.createOpts.agentDeviceId = route.agentDeviceId ?? undefined;
+        const accountKey = !route.agentDeviceId && (route.accountId !== undefined || route.apiConnectionId !== undefined)
+          ? JSON.stringify([route.accountId ?? null, route.apiConnectionId ?? null]) : null;
+        turn.groupAccountKey = accountKey;
         const live = deps.getMaker().getSession(sessionId);
-        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId || (live.providerId ?? null) !== route.providerId)) {
+        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId
+          || (live.providerId ?? null) !== route.providerId
+          || (liveGroupAccount.get(live) ?? null) !== accountKey)) {
           await closeRuntime(sessionId);
           checkGroupSend();
         }

@@ -25,6 +25,7 @@ import {
   type SessionWorktreeBindingLookup,
 } from '../../../desktop/src/main/localDb/ipc/sessionWorkingDirMove.ts';
 import { explicitPorts } from './explicit-ports.ts';
+import { assertRequestCurrent } from './profile-hold.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 
@@ -187,6 +188,7 @@ export function createHostSessionUpdate(deps: {
       const result = await statement.run();
       if (result.changes === 0) throwIpcError('PRECONDITION_FAILED', 'Inbox activity changed before completion');
     } else if (Object.keys(update).length > 0) {
+      assertWriteAllowed();
       if (typeof update.title === 'string') deps.onManualTitleWrite?.(sessionId);
       await db.update(sessionTable).set(update).where(eq(sessionTable.id, sessionId));
     }
@@ -274,6 +276,7 @@ export function createHostSessionUpdate(deps: {
     };
     const assertCurrent = () => {
       assertOwnerCurrent();
+      assertRequestCurrent();
       assertWriteAllowed?.();
       assertDeleteAccess?.();
     };

@@ -411,10 +411,12 @@
   "screen": {
     "taskMoved": "此任务已移到 {{name}} 继续，这里只读。",
     "taskMoving": "正在移到 {{name}}…移动结束前不接收新消息。",
+    "backgroundTasksRunning": "后台任务运行中（{{taskCount}} 项）…",
     "thinking": "思考中…",
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "本轮未缓存的输入和全部输出之和，不含缓存读写。",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "最近速度",
     "lastRequestRate": "上次请求均速",
@@ -852,6 +854,7 @@
     "modelAccessDeniedWithProvider": "当前 {{provider}} 账号无权访问此模型。请切换模型，或确认模型访问权限",
     "claudeSessionLoginMismatch": "当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。",
     "requestBudgetExceeded": "本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。",
+    "providerRateLimited": "供应商已限制请求频率。请稍后再试。",
     "providerQuotaExhausted": "模型供应商账户配额或余额不足，请检查供应商账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账户配额或余额不足，请检查账户状态",
     "usageLimitReachedWithProvider": "{{provider}} 账号已达到用量上限"

@@ -411,10 +411,12 @@
   "screen": {
     "taskMoved": "此差事已移至 {{name}} 续行，此处唯可阅之。",
     "taskMoving": "方移至 {{name}}…移毕之前，不受新讯。",
+    "backgroundTasksRunning": "后台诸务运行中（{{taskCount}} 项）…",
     "thinking": "容吾思之…",
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "此轮未缓存之输入与全部输出之和，不含缓存读写。",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "近速",
     "lastRequestRate": "前请均速",
@@ -852,6 +854,7 @@
     "modelAccessDeniedWithProvider": "今所用 {{provider}} 账号无权用此型。请更他型，或核其权限",
     "claudeSessionLoginMismatch": "今所登录者不可续此 Claude Code 差事。请复用初建时之账号或 API 密钥，或另开差事。",
     "requestBudgetExceeded": "此请逾可用之资。宜简其请，或择资裕之模型再试。",
+    "providerRateLimited": "供方今限请求之频。请稍后再试。",
     "providerQuotaExhausted": "模型供方账中限额或余资不足，请察供方账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账中限额或余资不足，请察账户",
     "usageLimitReachedWithProvider": "{{provider}} 账号已届用量上限"

@@ -222,6 +222,27 @@ it.each(['swap', 'caught up', 'left', 'unavailable'])('moves a stalled start to 
   expect(resolve).toHaveBeenCalledTimes(3);
 });
 
+it('uses a preview that finishes preparing after a mid-play stall replaces the earlier startup wait', async () => {
+  h.platform = 'ios';
+  const closeUnusedStream = vi.fn();
+  let deliver!: (value: unknown) => void;
+  const resolve = vi.fn().mockResolvedValueOnce(result)
+    .mockImplementationOnce(() => new Promise(done => { deliver = done; }));
+  await act(async () => render(resolve));
+  await click();
+  let waitingAtStart = true;
+  const startupWait = { needed: () => waitingAtStart, playRequested: () => true, startAt: () => 0 };
+  act(() => { h.player.onSlowStart(startupWait); });
+  expect(resolve).toHaveBeenCalledTimes(2);
+  waitingAtStart = false;
+  const stalledMidPlay = { needed: () => true, playRequested: () => true, startAt: () => 41.5 };
+  act(() => { h.player.onSlowStart(stalledMidPlay); });
+  expect(resolve).toHaveBeenCalledTimes(2);
+  await act(async () => deliver({ ...result, url: 'http://127.0.0.1/small', playbackPreview: 'mobile', closeUnusedStream }));
+  expect(h.player).toMatchObject({ url: 'http://127.0.0.1/small', autoPlay: true, startAt: 41.5 });
+  expect(closeUnusedStream).not.toHaveBeenCalled();
+});
+
 it.each(['focus', 'background'])('keeps a started stream paused across %s changes', async mode => {
   const release = vi.fn();
   const resolve = vi.fn().mockResolvedValue({ ...result, isAvailable: () => true, protectLocalFile: () => release });

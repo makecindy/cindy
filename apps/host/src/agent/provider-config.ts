@@ -42,6 +42,7 @@ import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import type { ProviderSecretStore } from '../../../desktop/src/main/secrets/providerSecretStore.js';
 import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/codex-account-auth.js';
+import { bindHostCodexUsageHolds } from './codexAccountUsageCore.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 export class ProviderConfigOwnerChangedError extends Error {
@@ -124,13 +125,15 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
+  bindHostCodexUsageHolds(heldLogins);
   const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage });
-  const grok = createHeldGrokLogins({ ...heldLogins, storage: {
+  const grokStorage: GuardedOAuthStorage = {
     read: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.read(id)),
     readStrict: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.readStrict(id)),
     write: (id, value, guard) => (id === 'xai' ? builtinStore.set(id, value) : oauthStorage.write(id, value, guard)),
     remove: (id, guard) => (id === 'xai' ? builtinStore.remove(id).success : oauthStorage.remove(id, guard)),
-  } });
+  };
+  const grok = createHeldGrokLogins({ ...heldLogins, storage: grokStorage });
   const claudeNative = createClaudeNativeCli({
     binaryPath: () => { check(); return options.getClaudeBinary?.() ?? null; },
     resolveOutboundProxy: resolveHostOutboundProxy,
@@ -253,7 +256,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return hasClaudeNativeLogin();
   };
   const api = {
-    list, readKey, readHeaders, oauth, grok, builtinStore, mutationSecrets, customProviderHeaders: headers,
+    list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
         return builtinStore.get(id) !== null;

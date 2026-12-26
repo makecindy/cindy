@@ -199,7 +199,7 @@ import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelV
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, DirectMediaRouteState, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
-import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
+import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts, publishHostComposerDraftChanges } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -341,7 +341,6 @@ import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
-import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
 import { hostBlobStore } from './media-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
@@ -2068,6 +2067,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
     invalidateFileConfirmations: id => fileConfirmation.invalidate(id),
     pluginWindowPrompts: wiredConfirmations.pluginWindowPrompts, pipeInteractions: interactions,
+    deviceLink: () => deviceLink,
     appContext: () => hostAppContext({ region: resolveHostRegion(), locale: Intl.DateTimeFormat().resolvedOptions().locale,
       authenticated: account.authenticated, user: accountUser,
       boundaryPending: isAppSessionBoundaryPending(), session: getActiveAppSession() }),
@@ -2673,7 +2673,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
         log: companionProfilePorts.log,
       };
-    }, { log: companionProfilePorts.log });
+    }, {
+      log: companionProfilePorts.log,
+      readSettings: async () => (await readHostCollaborationSettings(profileDir)).botRotation,
+    });
   }
   const accountEpoch = getActiveDataOwnerPushStamp().ownerGeneration;
   const accountRealm = account.realm;
@@ -2787,6 +2790,7 @@ const { maintenance, lifecycle: maintenanceLifecycle, supervision: maintenanceSu
 });
 
 const eventHub = createEventHub();
+const stopComposerDraftPush = publishHostComposerDraftChanges(event => eventHub.publish(event));
 const projectSearch = assembleProjectSearch({
   currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   held: () => inputQueue.isHeldForDesktop(),
@@ -3358,6 +3362,7 @@ const hostScheduler = createHostScheduler({
   modelGroupStart: hostModelGroups.sessionStart,
   resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
   commitBoundModelGroupDecision: (decisionId) => hostModelGroups.commitTurnRoutePick(decisionId),
+  remoteSourceName: (agentDeviceId) => deviceLink?.getKnownDeviceName(agentDeviceId) ?? null,
   applyPiModelSelectionUnderLock: (assertSelectionCurrent, id, model, providerId, previousRoute, options) =>
     runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, {
       ...options, assertSelectionCurrent,
@@ -3598,12 +3603,7 @@ const hostSessionControl = createHostSessionControl({
       },
     );
     if (!route) return null;
-    return {
-      ...route,
-      compactionPercent: route.settledElsewhere
-        ? null
-        : resolveModelCompactionPct(getActiveCatalog(), route.agent, route.providerId, route.modelId),
-    };
+    return route;
   },
   commitSessionContextWindowBudget: async ({ sessionId, budget, beforeMutation }) => {
     await runtimeSelection.assertReviewSettingsUnlocked(sessionId);
@@ -4203,7 +4203,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   deviceLink: () => deviceLink,
   messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
-  readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, serverApi,
+  readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, runtimeSelection, serverApi,
   sessionDraftPorts, skillhubMarketFetch, startupResume, taskWriteAdmission,
   get account() { return account; },
   get accountUser() { return accountUser; },
@@ -4291,6 +4291,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
+      prepareSharedSkills: () => sharedGlobalSkills.ensureSharedGlobalSkills(),
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
       registerUninstallHandoff: (handoff, draining) => { nativeSkillHandoff = handoff; nativeSkillDraining = draining; },
       getProjectSkillMaker: () => agentGraph?.maker,
@@ -6980,6 +6981,7 @@ const runStop = (owner: HostStopOwner) => {
       maintenanceLifecycle.dispose();
       hostRegionalIm.disposeListeners();
       sessionControlAdmission?.dispose();
+      stopComposerDraftPush();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
       hostBotGroupOutbox.dispose();

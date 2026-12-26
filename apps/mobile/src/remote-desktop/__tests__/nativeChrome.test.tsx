@@ -179,6 +179,40 @@ it("keeps operations usable without control, with compact landscape order", () =
   v.close();
 });
 
+it("dims the keyboard button only while the phone has no control", () => {
+  const bar = (canControl: boolean) => (
+    <RemoteDesktopToolbar
+      landscape={false}
+      windowOnly
+      canControl={canControl}
+      keyboard={false}
+      operations={false}
+      onWindows={vi.fn()}
+      onDesktop={vi.fn()}
+      onKeyboard={vi.fn()}
+      onOperations={vi.fn()}
+    />
+  );
+  const v = mount(bar(false));
+  const look = () =>
+    [...v.host.querySelectorAll("button")].map((button) => [
+      button.dataset.testid,
+      [...button.querySelectorAll<HTMLElement>("div")].find(
+        (node) => node.style.opacity !== "",
+      )?.style.opacity,
+    ]);
+  expect(look()).toEqual([
+    ["remoteDesktop.keyboard", "0.4"],
+    ["remoteDesktop.operations", "1"],
+  ]);
+  v.render(bar(true));
+  expect(look()).toEqual([
+    ["remoteDesktop.keyboard", "1"],
+    ["remoteDesktop.operations", "1"],
+  ]);
+  v.close();
+});
+
 it.each([false, true])(
   "shows Omarchy desktop navigation with five accessible targets (landscape=%s)",
   (landscape) => {

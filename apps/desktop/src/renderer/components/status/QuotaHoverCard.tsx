@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import { ArrowRightLeft, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { remainingPercentLabel } from '@/lib/quotaHeadline';
 import { computeQuotaPace, type QuotaPace } from '@/lib/quotaPace';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -151,9 +152,8 @@ function WindowBlock({
 }) {
   const titleId = React.useId();
   const usedPercent = clampPercent(window.utilization);
-  const percentText = t(showRemaining ? 'quotaCard.remainingPercent' : 'quotaCard.usedPercent', {
-    percent: Math.round(showRemaining ? 100 - usedPercent : usedPercent),
-  });
+  const percent = showRemaining ? remainingPercentLabel(100 - usedPercent) : Math.round(usedPercent);
+  const percentText = t(showRemaining ? 'quotaCard.remainingPercent' : 'quotaCard.usedPercent', { percent });
   const severity = effectiveQuotaSeverity(window);
   const severityAnnouncement =
     severity === 'crit'
@@ -221,10 +221,8 @@ function WindowBlock({
   );
 
   if (compact) {
-    const percentValue = new Intl.NumberFormat(locale, {
-      style: 'percent',
-      maximumFractionDigits: 0,
-    }).format(Math.round(showRemaining ? 100 - usedPercent : usedPercent) / 100);
+    const formatter = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
+    const percentValue = percent === '<1' ? `<${formatter.format(0.01)}` : formatter.format(percent / 100);
     const resetDuration = formatQuotaResetDuration(window.resetsAt, nowMs, t);
     return (
       <section
