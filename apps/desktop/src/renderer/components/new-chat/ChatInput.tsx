@@ -768,6 +768,7 @@ interface ChatInputProps {
   compactToolbar?: boolean;
   narrowToolbar?: boolean;
   hideRuntimeControls?: boolean;
+  includeBuddyFiles?: boolean;
   showBuddyNewHint?: boolean;
   buddy?: SlashCommandBuddy;
   denseToolbar?: boolean;
@@ -1070,6 +1071,7 @@ export function ChatInput({
   compactToolbar = false,
   narrowToolbar = false,
   hideRuntimeControls = false,
+  includeBuddyFiles = false,
   showBuddyNewHint = false,
   buddy,
   denseToolbar = false,
@@ -4548,6 +4550,7 @@ export function ChatInput({
           requestSource: atRequestSource,
           sessionId,
           includeLocalContext,
+          includeBuddyFiles,
           includeTaskHistory: !!normalizedQuery,
           unnamedLabel: t('ccAgent.common.unnamedSession'),
           onPartial: (partial) => {
@@ -4595,7 +4598,7 @@ export function ChatInput({
           setAtState({ kind: 'error', message: m });
         });
     },
-    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, atRequestSource, t],
+    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, includeBuddyFiles, atRequestSource, t],
   );
 
   const syntheticAtQuery = useMemo(

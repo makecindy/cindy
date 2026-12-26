@@ -828,6 +828,24 @@ describe('client-mode registration', () => {
     ]);
   });
 
+  it('keeps the buddy task hint out of the Host resource scan contract', async () => {
+    const { proxy } = fakeHost();
+    const entry = findHostIpcEntry('maker:scan-at-resources')!;
+    const invoke = vi.fn(async (_event: unknown, _entry: HostIpcEntry, args: readonly unknown[]) => {
+      expect(checkHostIpcArgs(entry, args)).toBeNull();
+    });
+    registerHostIpcProxies({ ipcMain, proxy: proxy(), entries: [entry], invoke, admit: {
+      'trusted-app-renderer': assertTrustedAppRendererEvent, 'trusted-main-shell-renderer': assertTrustedAppRendererEvent,
+      'trusted-main-window-main-frame': assertTrustedAppRendererEvent,
+    } });
+    const handler = handlers.get(entry.channel)!;
+    const params = { workingDir: '/buddy/workspace', query: 'report' };
+    await handler(event('trusted'), 'codex', { ...params, sessionId: 'buddy-session' }, 'panel');
+    await handler(event('trusted'), 'codex', { ...params, sessionId: 'buddy-session' });
+    await handler(event('trusted'), 'codex', params);
+    expect(invoke.mock.calls.map(call => call[2])).toEqual([['codex', params], ['codex', params], ['codex', params]]);
+  });
+
   it('rejects Feishu confirmation locally and strips an omitted preload token from status requests', async () => {
     const { host, proxy, fetch, logs } = fakeHost();
     const entry = findHostIpcEntry('maker:schedule:feishu-delivery')!;

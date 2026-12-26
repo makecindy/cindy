@@ -1415,6 +1415,13 @@ export const DESKTOP_MAIN_PROCESS_CHANNELS: ReadonlySet<string> = new Set([devic
 type RawHandle = (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => void;
 type RawOn = (channel: string, listener: (event: IpcMainEvent, ...args: unknown[]) => void) => void;
 
+function omitBuddyTask(args: unknown[]): unknown[] {
+  const [kind, params, ...rest] = args;
+  if (!params || typeof params !== 'object' || !('sessionId' in params)) return args;
+  const { sessionId: _sessionId, ...resources } = params;
+  return [kind, resources, ...rest];
+}
+
 export function registerHostIpcProxies(input: {
   readonly ipcMain: {
     removeHandler(channel: string): void;
@@ -1595,6 +1602,7 @@ export function registerHostIpcProxies(input: {
       if (isSessionShareWindowChannel(entry.channel)) {
         return invokeSessionShareImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
       }
+      if (entry.channel === 'maker:scan-at-resources') args = omitBuddyTask(args);
       if (entry.channel === 'maker:scan-at-resources' && args.length === 3 && typeof args[2] === 'string') {
         return withAtResourceRequest(current, args[2], signal => {
           const caller = signal ? { ...document, signal: AbortSignal.any([signal, document.signal]) } : document;

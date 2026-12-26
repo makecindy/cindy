@@ -8189,6 +8189,7 @@ function CCAgentSessionContent({
                   }
                   botMentions={composerBotMentions}
                   hideRuntimeControls={hideRuntimeControls}
+                  includeBuddyFiles={Boolean(botChatIdentity) && session?.source === 'bot'}
                 />
                 </>
               )}

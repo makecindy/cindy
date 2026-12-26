@@ -93,6 +93,23 @@ describe('scanWorkspaceFileResources', () => {
     }
     expect(await find('resume')).toEqual([stored[0]]);
   });
+
+  it('honors the directory limit, file-only results and the path filter', async ({ onTestFinished }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    for (const dir of ['report-a', 'report-b']) {
+      await mkdir(path.join(root, dir));
+      await writeFile(path.join(root, dir, 'report.md'), dir);
+    }
+    const scan = async (options: Parameters<typeof scanWorkspaceFileResources>[2]) => {
+      const { items, truncated } = await scanWorkspaceFileResources(root, 20, { query: 'report', includeDirectories: false, ...options });
+      return { paths: items.map(item => item.relPath), truncated };
+    };
+    expect(await scan({})).toEqual({ paths: ['report-a/report.md', 'report-b/report.md'], truncated: false });
+    expect(await scan({ maxDirectories: 2 })).toEqual({ paths: ['report-a/report.md'], truncated: true });
+    expect(await scan({ includePath: file => !file.startsWith(path.join(root, 'report-a')) }))
+      .toEqual({ paths: ['report-b/report.md'], truncated: false });
+  });
 });
 
 describe('scanClaudeSlashCommands', () => {

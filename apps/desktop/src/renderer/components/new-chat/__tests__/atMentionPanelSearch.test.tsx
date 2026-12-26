@@ -265,4 +265,26 @@ describe('「+」面板的搜索框', () => {
     }
     expect(screen.getAllByRole('separator')).toHaveLength(2);
   });
+
+  it('shows the project and folder of a linked file instead of its absolute path', () => {
+    const file = { type: 'file' as const, name: 'report.md', relPath: '/projects/current/docs/report.md' };
+    render(
+      <AtMentionPanel
+        embedded
+        query="report"
+        state={{ kind: 'ready', items: [], truncated: false }}
+        entries={[
+          { kind: 'resource', item: { ...file, sourceLabel: 'current', sourceRelativePath: 'docs/report.md' } },
+          { kind: 'resource', item: { ...file, relPath: 'backup/report.md' } },
+        ]}
+        focusedIndex={0}
+        onFocusedIndexChange={() => {}}
+        onSelect={() => {}}
+        onClose={() => {}}
+        onRetry={() => {}}
+      />,
+    );
+    expect(screen.getAllByText('report.md').map(name => name.closest('button')!.textContent))
+      .toEqual(['report.mdcurrent · docs', 'report.mdbackup']);
+  });
 });
