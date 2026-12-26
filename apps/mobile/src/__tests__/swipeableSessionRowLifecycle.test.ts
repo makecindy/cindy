@@ -7,6 +7,8 @@ import { SwipeableProjectHeader } from '@/session/SwipeableProjectHeader.android
 import { createSwipeRowRegistry } from '@/session/swipeRowRegistry';
 import type * as SwipeRegistryModule from '@/session/swipeRowRegistry';
 import type { SwipeRowRegistry } from '@/session/swipeRowRegistry';
+import { sessionPaneLayout } from '@/session/sessionPaneLayout';
+import type { WindowGeometry } from '@/platform/windowGeometry';
 import { PaneEdgeInsetProvider } from '@/session/SessionPaneDivider';
 import type { RemoteSession } from '@/session/types';
 
@@ -19,6 +21,7 @@ interface BoundaryTranslation {
 interface BoundaryProps {
   children?: ReactNode;
   hitSlop?: unknown;
+  ignoreStaleCloseAfterDragStart?: boolean;
   renderLeftActions(progress: object, translation: BoundaryTranslation): ReactNode;
   renderRightActions?: (progress: object, translation: BoundaryTranslation) => ReactNode;
   onSwipeableOpenStartDrag(direction?: 'left' | 'right'): void;
@@ -63,6 +66,7 @@ vi.mock('react-native', async () => {
     node(() => op(value(a), value(b)));
 
   return {
+    Platform: { OS: 'android' },
     View, Pressable: ({ children, testID, onPress, accessibilityLabel }: { children?: ReactNode; testID?: string; onPress?: () => void; accessibilityLabel?: string }) => el('button', { 'data-testid': testID, onClick: onPress, 'aria-label': accessibilityLabel }, children),
     StyleSheet: { create: (value: unknown) => value }, Dimensions: { get: () => ({ width: runtime.width }), addEventListener: () => ({ remove() {} }) },
     Animated: { Value, View,
@@ -358,4 +362,70 @@ describe('Android project swipe actions', () => {
       expect(actions.onOpenTasks).not.toHaveBeenCalled();
     },
   );
+});
+
+it.each([
+  ['right', -190, 'onArchive'],
+  ['left', 190, 'onMarkRead'],
+] as const)('does not reclassify a partly revealed Android task as a full %s action during a live split resize', (
+  direction, translation, action,
+) => {
+  const frame = (width: number): WindowGeometry => ({
+    width, height: 780, insets: { top: 0, right: 0, bottom: 0, left: 0 },
+    regularHeight: true, regularWidth: true, barEdge: 'none', regions: [], reservedRegionsSupported: true,
+  });
+  const wide = sessionPaneLayout(frame(820));
+  const split = sessionPaneLayout(frame(700));
+  expect(wide.persistent && split.persistent).toBe(true);
+  expect(wide.sidebarWidth).toBe(400);
+  expect(split.sidebarWidth).toBe(300);
+  runtime.rowWidth = wide.sidebarWidth;
+  render();
+  expect(runtime.props.ignoreStaleCloseAfterDragStart).toBe(true);
+  act(() => runtime.props.onSwipeableOpenStartDrag(direction));
+  runtime.release = translation;
+  act(() => { for (const listener of runtime.listeners.values()) listener({ value: translation }); });
+  runtime.rowWidth = split.sidebarWidth;
+  render();
+  act(() => runtime.props.onSwipeableWillOpen(direction));
+  expect(controls[action]).not.toHaveBeenCalled();
+  act(() => runtime.props.onSwipeableClose());
+  act(() => runtime.props.onSwipeableOpenStartDrag(direction));
+  runtime.release = translation;
+  act(() => runtime.props.onSwipeableWillOpen(direction));
+  expect(controls[action]).toHaveBeenCalledOnce();
+});
+
+it('leaves deliberate menu buttons available when a resized drag does not auto-archive', () => {
+  runtime.rowWidth = 400;
+  render();
+  act(() => runtime.props.onSwipeableOpenStartDrag('right'));
+  runtime.release = -190;
+  act(() => { for (const listener of runtime.listeners.values()) listener({ value: runtime.release }); });
+  runtime.rowWidth = 300;
+  render();
+  act(() => runtime.props.onSwipeableWillOpen('right'));
+  expect(controls.onArchive).not.toHaveBeenCalled();
+  const options = host.querySelector<HTMLElement>('button[aria-label="session.row.moreOptions"]')!;
+  expect(options).not.toBeNull();
+  act(() => options.click());
+  expect(controls.onShowOptions).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'row' }));
+  expect(controls.onArchive).not.toHaveBeenCalled();
+});
+
+it('does not revive interrupted auto-actions when a pane resizes back before release', () => {
+  render();
+  act(() => runtime.props.onSwipeableOpenStartDrag('left'));
+  runtime.release = 240;
+  act(() => { for (const listener of runtime.listeners.values()) listener({ value: runtime.release }); });
+  runtime.rowWidth = 320;
+  render();
+  runtime.rowWidth = 400;
+  render();
+  act(() => runtime.props.onSwipeableWillOpen('left'));
+  expect(controls.onMarkRead).not.toHaveBeenCalled();
+  act(() => runtime.props.onSwipeableClose());
+  act(() => runtime.props.onSwipeableOpenStartDrag('left'));
+  act(() => runtime.props.onSwipeableWillOpen('left'));
+  expect(controls.onMarkRead).toHaveBeenCalledOnce();
 });
