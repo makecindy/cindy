@@ -22641,7 +22641,12 @@ describe('Orca report durable recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it.each(['result', 'throw'] as const)('does not arm automatic retry when an unaccepted report fails after Stop (%s)', async mode => {
+  it.each([
+    { mode: 'result', shutdown: false },
+    { mode: 'throw', shutdown: false },
+    { mode: 'result', shutdown: true },
+    { mode: 'throw', shutdown: true },
+  ])('recovers an unaccepted report only on service shutdown ($mode, shutdown=$shutdown)', async ({ mode, shutdown }) => {
     const h = createHarness();
     const failure = '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_owner]';
     let releaseSend!: () => void;
@@ -22664,15 +22669,23 @@ describe('Orca report durable recovery', () => {
     h.coordinator.enqueue('lead', report());
     await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce());
     try {
-      h.coordinator.stop('lead', { keepQueue: true, pauseQueue: true });
+      if (shutdown) h.coordinator.enqueue('lead', makeItem('ordinary', 'queued manual input'));
+      h.coordinator.stop('lead', { keepQueue: true, pauseQueue: true }, shutdown ? 'service-shutdown' : undefined);
       releaseSend();
       await flush();
-      expect(h.onResumableTurnError).not.toHaveBeenCalled();
-      expect(h.coordinator.getProjection('lead').autoResumePending).toBeUndefined();
+      if (shutdown) {
+        expect(h.coordinator.getProjection('lead').autoResumePending).toMatchObject({ reason: 'orca-report-preparation' });
+      } else {
+        expect(h.onResumableTurnError).not.toHaveBeenCalled();
+        expect(h.coordinator.getProjection('lead').autoResumePending).toBeUndefined();
+      }
     } finally {
       releaseAbort();
       await flush();
     }
+    const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+    expect(saved[0].clientId).toBe('report-1');
+    expect(saved[0].orcaReportDelivery?.recoveryBlocked).toBe(shutdown ? undefined : true);
   });
 
   it.each(['unknown', 'denied', 'budget', 'capacity', 'unsupported', 'history'])('retains a classified %s failure without automatic replay', async reason => {
