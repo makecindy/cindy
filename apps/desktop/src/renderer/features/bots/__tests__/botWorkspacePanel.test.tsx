@@ -496,6 +496,91 @@ describe('classifyBotWorkspaceTasks', () => {
     expect(botTaskLiveDetail(summary.inbox[0]!, tMock)).toBeNull();
     expect(botTaskLiveDetail({ status: 'running', workingPhase: 'thinking' }, tMock)).toBeTruthy();
   });
+  it('lists active silent tasks separately without duplicating recent, snoozed, archived or other unsectioned tasks', () => {
+    const botWorkspace = '/Users/alice/.config/Cindy/owners/owner-1/bots/bot-1/workspace';
+    const reported = makeSession({
+      id: 't-reported',
+      title: 'Reported then silent',
+      userSendAt: '2026-12-06T09:00:00Z',
+      lastActivityAt: '2026-12-06T09:05:00Z',
+    });
+    const before = classifyBotWorkspaceTasks([reported], new Set(), new Map(), new Map(), () => null);
+    expect(before.sidebarTasks.map((item) => item.session.id)).toEqual(['t-reported']);
+    expect(before.silentTasks).toEqual([]);
+
+    const silent = { ...reported, lastTurnInboxPolicy: 'silent' as const, inboxHandledAt: '2026-12-06T09:06:00Z' };
+    const pendingSilent = makeSession({
+      id: 't-pending-silent',
+      title: 'Silent still pending',
+      userSendAt: '2026-12-06T09:00:00Z',
+      lastActivityAt: '2026-12-06T09:05:00Z',
+      inboxHandledAt: null,
+      lastTurnInboxPolicy: 'silent',
+    });
+    const muted = makeSession({
+      id: 't-muted',
+      title: 'Muted project task',
+      userSendAt: '2026-12-06T09:00:00Z',
+      lastActivityAt: '2026-12-06T09:05:00Z',
+    });
+    const routine = makeSession({
+      id: 't-routine',
+      title: 'Partner routine task',
+      source: 'scheduler',
+      workingDir: botWorkspace,
+      userSendAt: '2026-12-06T09:00:00Z',
+      lastActivityAt: '2026-12-06T09:05:00Z',
+      inboxHandledAt: '2026-12-06T09:06:00Z',
+      lastTurnInboxPolicy: 'silent',
+    });
+    const pinnedHandled = makeSession({
+      id: 't-pinned',
+      title: 'Pinned handled task',
+      userSendAt: '2026-12-06T09:00:00Z',
+      lastActivityAt: '2026-12-06T09:05:00Z',
+      inboxHandledAt: '2026-12-06T09:06:00Z',
+      pinnedAt: '2026-12-06T09:07:00Z',
+    });
+    const snoozedSilent = makeSession({
+      id: 't-snoozed',
+      title: 'Snoozed silent task',
+      userSendAt: '2026-12-06T09:00:00Z',
+      lastActivityAt: '2026-12-06T09:05:00Z',
+      inboxHandledAt: '2026-12-06T09:06:00Z',
+      lastTurnInboxPolicy: 'silent',
+      snoozedUntil: '2099-12-07T00:00:00Z',
+    });
+    const archivedSilent = makeSession({
+      id: 't-archived',
+      title: 'Archived silent task',
+      status: 'archived',
+      userSendAt: '2026-12-06T09:00:00Z',
+      lastActivityAt: '2026-12-06T09:05:00Z',
+      inboxHandledAt: '2026-12-06T09:06:00Z',
+      lastTurnInboxPolicy: 'silent',
+    });
+
+    const after = classifyBotWorkspaceTasks(
+      [silent, pendingSilent, muted, routine, pinnedHandled, snoozedSilent, archivedSilent],
+      new Set(),
+      new Map(),
+      new Map(),
+      () => null,
+      undefined,
+      Infinity,
+      { isProjectMuted: (session) => session.id === 't-muted' },
+    );
+
+    expect(after.sidebarTasks.map((item) => item.session.id)).toEqual(['t-pending-silent']);
+    expect(after.silentTasks.map((item) => item.session.id)).toEqual(['t-reported']);
+    expect(after.silentTasks[0]).toMatchObject({ bucket: null, inboxSection: null });
+    expect(after.silentTasks.every((item) => item.session.status === 'active')).toBe(true);
+    expect(after.allTasks.filter((item) => item.bucket === null).map((item) => item.session.id))
+      .toEqual(expect.arrayContaining(['t-reported', 't-muted', 't-routine', 't-pinned']));
+    expect(after.inboxCount).toBe(1);
+    expect(after.snoozed.map((item) => item.session.id)).toEqual(['t-snoozed']);
+    expect(after.archived.map((item) => item.session.id)).toEqual(['t-archived']);
+  });
 });
 
 describe('BotGlanceTabBody Level-1 and Level-2', () => {
@@ -511,7 +596,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
   };
 
   const sectionToggle = (testId: string) => within(screen.getByTestId(testId))
-    .getByRole('button', { name: /^(bots\.workspace\.done|bots\.automations\.title|bots\.glance\.(outputs|recentTasks)|ccAgent\.sidebar\.inbox\.snoozed)/ });
+    .getByRole('button', { name: /^(bots\.workspace\.done|bots\.automations\.title|bots\.glance\.(outputs|recentTasks|silentTasks)|ccAgent\.sidebar\.inbox\.snoozed)/ });
   const expandSections = (...testIds: string[]) => {
     for (const testId of testIds) {
       const toggle = sectionToggle(testId);
@@ -632,6 +717,14 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       makeSession({ id: 'active-task', title: 'Active task', userSendAt: '2026-12-06T09:30:00Z' }),
       makeSession({ id: 'snoozed-task', title: 'Snoozed task', userSendAt: '2026-12-06T09:25:00Z', snoozedUntil: '2099-12-07T00:00:00Z' }),
       makeSession({ id: 'archived-task', title: 'Archived task', status: 'archived', userSendAt: '2026-12-06T09:20:00Z' }),
+      makeSession({
+        id: 'silent-task',
+        title: 'Silent task',
+        userSendAt: '2026-12-06T09:27:00Z',
+        lastActivityAt: '2026-12-06T09:28:00Z',
+        inboxHandledAt: '2026-12-06T09:29:00Z',
+        lastTurnInboxPolicy: 'silent',
+      }),
     ];
     h.prRefs = [{
       id: 'output-pr',
@@ -650,6 +743,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     );
     const allSections = [
       'bot-glance-section-active',
+      'bot-glance-section-silent',
       'bot-glance-section-snoozed',
       'bot-glance-section-archived',
       'bot-glance-automations',
@@ -660,6 +754,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       'bot-glance-section-archived',
       'bot-glance-automations',
       'bot-glance-section-outputs',
+      'bot-glance-section-silent',
     ];
     const [recent, completed] = toggledSections;
 
@@ -699,6 +794,72 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       for (const section of toggledSections.slice(2)) {
         expect(sectionToggle(section).getAttribute('aria-expanded')).toBe('true');
       }
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+      localStorage.clear();
+    }
+  });
+
+  it('shows active silent tasks in a collapsed silent section between recent tasks and outputs', () => {
+    setDataOwnerGeneration('silent-section-fixture-owner');
+    h.sessions = [
+      makeSession({ id: 'recent-1', title: 'Recent task', userSendAt: '2026-12-06T09:30:00Z' }),
+      makeSession({
+        id: 'silent-1',
+        title: 'Silent follow-up',
+        userSendAt: '2026-12-06T09:00:00Z',
+        lastActivityAt: '2026-12-06T09:05:00Z',
+        inboxHandledAt: '2026-12-06T09:06:00Z',
+        lastTurnInboxPolicy: 'silent',
+      }),
+      makeSession({ id: 'snoozed-1', title: 'Snoozed task', userSendAt: '2026-12-06T09:20:00Z', snoozedUntil: '2099-12-07T00:00:00Z' }),
+      makeSession({ id: 'archived-1', title: 'Archived task', status: 'archived', userSendAt: '2026-12-06T09:10:00Z' }),
+    ];
+    h.prRefs = [{
+      id: 'silent-output-pr',
+      sessionId: 'silent-1',
+      owner: 'example',
+      repo: 'cindy',
+      prNumber: 2,
+      url: 'https://github.com/example/cindy/pull/2',
+      firstSeenAt: 1,
+      lastSeenAt: 2,
+    }];
+    try {
+      render(
+        <UnavailableWorktreeProvider>
+          <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: null }} ctx={ctx} active shellVisible />
+        </UnavailableWorktreeProvider>,
+      );
+
+      expect(Array.from(document.querySelectorAll('[data-testid^="bot-glance-section-"]')).map((el) => el.getAttribute('data-testid')))
+        .toEqual([
+          'bot-glance-section-active',
+          'bot-glance-section-silent',
+          'bot-glance-section-snoozed',
+          'bot-glance-section-archived',
+          'bot-glance-section-outputs',
+        ]);
+      const silentToggle = sectionToggle('bot-glance-section-silent');
+      expect(silentToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(silentToggle.textContent).toContain('bots.glance.silentTasks');
+      expect(silentToggle.textContent).not.toContain('bots.workspace.done');
+      expect(screen.queryByTestId('bot-glance-panel-task')).toBeNull();
+
+      fireEvent.click(silentToggle);
+      expect(silentToggle.getAttribute('aria-expanded')).toBe('true');
+      const silentSection = screen.getByTestId('bot-glance-section-silent');
+      const silentRow = within(silentSection).getByRole('button', { name: /Silent follow-up/ });
+      expandSections('bot-glance-section-active');
+      expect(within(screen.getByTestId('bot-glance-section-active')).queryByRole('button', { name: /Silent follow-up/ })).toBeNull();
+      expect(within(screen.getByTestId('bot-glance-section-active')).getByRole('button', { name: /Recent task/ })).toBeTruthy();
+
+      fireEvent.click(silentRow);
+      expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({
+        selectedTaskId: 'silent-1',
+        selectedTaskDeviceId: null,
+      }));
     } finally {
       cleanup();
       setDataOwnerGeneration(null);

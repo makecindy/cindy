@@ -299,7 +299,7 @@ export function buildMessagesFtsPhrase(
 }
 
 export function buildFtsMatch(query: string): string | null {
-  const uniq = extractDistinctRawFtsSubTokens(query);
+  const uniq = extractMessagesFtsTokens(query.replace(/[.:-]+/gu, ' '));
   if (uniq.length === 0) return null;
   return joinQuotedTokens(uniq.map(quoteFtsToken), 'OR');
 }

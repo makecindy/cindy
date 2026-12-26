@@ -102,6 +102,41 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
+  it('sends long Markdown in ordered messages within the text limit and stops once disconnected', async () => {
+    const { im, db, transport } = restoredConnection(() => 0);
+    const context = encryptWechatContextToken('private-context', Buffer.alloc(32, 3), 'epoch', 'owner-message');
+    const query = vi.mocked(db.queryOne);
+    const originalQuery = query.getMockImplementation()!;
+    query.mockImplementation((async (sql: string, params: unknown[]) => sql.includes('context_nonce AS contextNonce')
+      ? { taskId: 'owner-message', sessionId: 'companion-canonical',
+        contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag }
+      : originalQuery(sql, params)) as DbClient['queryOne']);
+    const sent: string[] = [];
+    transport.sendMessage = vi.fn(async ({ clientId, text }) => { sent.push(text); return { clientId }; });
+    const long = '字'.repeat(8_000);
+    await im.init();
+    try {
+      const fitting = '字'.repeat(3_500);
+      await im.sendMarkdownText('owner', fitting);
+      expect(sent).toEqual([fitting]);
+      sent.length = 0;
+      const { messageId } = await im.sendMarkdownText('owner', long);
+      expect(sent.length).toBeGreaterThan(1);
+      expect(sent.every(text => Array.from(text).length <= 3_500)).toBe(true);
+      expect(sent.join('')).toBe(long);
+      expect(messageId).toBe(vi.mocked(transport.sendMessage).mock.lastCall![0].clientId);
+
+      sent.length = 0;
+      vi.mocked(transport.sendMessage).mockImplementationOnce(async ({ clientId, text }) => {
+        sent.push(text);
+        await im.dispose();
+        return { clientId };
+      });
+      await expect(im.sendMarkdownText('owner', long)).rejects.toThrow('WECHAT_NO_ACTIVE_CONTEXT');
+      expect(sent).toHaveLength(1);
+    } finally { await im.dispose(); }
+  });
+
   it('discards owner discovery when the connection ends during the inbox read', async () => {
     const { im, db } = restoredConnection(() => 0);
     await im.init();
