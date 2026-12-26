@@ -219,6 +219,7 @@ describe('model request plugin diagnostics', () => {
 
     const result = await control({ phase: 'payload', providerId: 'p', model: 'm', request: rawRequest, ...input });
 
+    await control({ phase: 'payload', providerId: 'p', model: 'm', request: rawRequest, ...input });
     if (expected.request) expect(result.request).toBe(rawRequest);
     else expect(result.degraded).toBe(true);
     expect(log.info.mock.calls.filter(([event]) => event !== 'model request plugin diagnostic')).toEqual([]);
@@ -490,6 +491,60 @@ describe('model request plugin diagnostics', () => {
     expect(log.info).not.toHaveBeenCalled();
     expect(log.warn).not.toHaveBeenCalled();
     expect(diagnose.mock.calls).toEqual([['payload', 'plugin-unchanged']]);
+  });
+
+  it.each(['before dispatch', 'after transform', 'recheck timeout'])('reports companion rollback for %s', async phase => {
+    vi.useFakeTimers();
+    try {
+      const provider = {
+        manifest: { schemaVersion: 2, id: 'fold-plugin', name: 'Fold', version: '1.0.0',
+          kind: 'chip', entry: 'main.js', subscribe: { hooks: ['will-model-request'] } },
+        dir: '/fixture/fold-plugin', enabled: true, approval: { state: 'approved', revision: 'installed-v1' },
+      } as InstalledGhost;
+      const gateway = new GhostSubscriptionGateway({
+        listGhosts: () => [provider],
+        isRunning: () => true,
+        wake: vi.fn(async () => {}),
+        sendToGhost: (id, payload) => {
+          if ('hookId' in payload && typeof payload.hookId === 'string') {
+            gateway.handleVerdict(id, { type: 'event-verdict', hookId: payload.hookId, action: 'transform',
+              request: { model: 'm', messages: [{ role: 'user', content: 'folded' }] } });
+          }
+        },
+        now: () => 0,
+      });
+      const readSettings = () => undefined;
+      const control = createRuntimePluginControl({
+        readSettings, captureOwner: () => () => true, now: () => 0,
+        screen: (...args) => gateway.screenControlPoint(...args),
+      });
+      const diagnose = vi.fn();
+      const runner = createModelRequestPayloadRunner({ control: () => control, readSettings, diagnose });
+      let checks = 0;
+      const pending = runner.runPayload({
+        sessionId: 'task',
+        route: { agentKind: 'pi', providerId: 'p', model: 'm' },
+        request: { model: 'm', messages: [{ role: 'user', content: 'history' }] },
+        companionPayloadTargets: [{
+          pluginId: 'fold-plugin', onFailure: 'allow',
+          payloadScope: {
+            grant: 'g1',
+            isGrantCurrent: () => phase !== 'before dispatch',
+            isConversationCurrent: async () => {
+              checks++;
+              if (checks === 3) return new Promise<boolean>(() => {});
+              return checks !== 2 || phase !== 'after transform';
+            },
+          },
+        }],
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toEqual({ kind: 'unchanged' });
+      expect(checks).toBe(phase === 'before dispatch' ? 1 : phase === 'after transform' ? 2 : 3);
+      expect(diagnose.mock.calls).toEqual([['payload', phase === 'recheck timeout' ? 'optimization-budget' : 'selection-changed']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('records the actual silent reason for companion onFailure=allow request-too-large and transform-rejected', async () => {

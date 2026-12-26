@@ -23,9 +23,11 @@ export type RuntimePluginDispatchTarget = RuntimePluginTarget & {
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
 export const RUNTIME_PLUGIN_RESULT_CURRENT = Symbol('runtime-plugin-result-current');
+export const RUNTIME_PLUGIN_SCOPE_CHANGED = Symbol('runtime-plugin-scope-changed');
 export const RUNTIME_PLUGIN_RESULT_LOGGED = Symbol('runtime-plugin-result-logged');
 export type RuntimePluginControlResult = GhostRuntimeControlPointResult & {
   [RUNTIME_PLUGIN_RESULT_CURRENT]?: () => boolean;
+  [RUNTIME_PLUGIN_SCOPE_CHANGED]?: true;
   [RUNTIME_PLUGIN_RESULT_LOGGED]?: true;
 };
 
@@ -262,7 +264,7 @@ export function createRuntimePluginControl(deps: {
               if (result.action === 'transform') {
                 noteSilentDiagnostic('transform-rejected');
               } else if (result.action === 'allow' && !result[RUNTIME_PLUGIN_RESULT_LOGGED]) {
-                noteSilentDiagnostic('plugin-unchanged');
+                noteSilentDiagnostic(result[RUNTIME_PLUGIN_SCOPE_CHANGED] ? 'selection-changed' : 'plugin-unchanged');
               }
             }
             data = next ?? data;
@@ -303,10 +305,10 @@ export function createRuntimePluginControl(deps: {
         }
         if (scopedTransforms.length) {
           const conversations = new Set(scopedTransforms.map(({ scope }) => scope.isConversationCurrent));
-          const isCurrent = async () => {
+          const recheckFailure = async () => {
             const remaining = Math.min(turnBudget.remaining(), requestBudget?.remaining() ?? Infinity);
             let timer: ReturnType<typeof setTimeout> | undefined;
-            const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), remaining); });
+            const timeout = new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), remaining); });
             try {
               const current = await Promise.race([
                 Promise.all([...conversations].map(check => check().catch(() => false)))
@@ -314,15 +316,17 @@ export function createRuntimePluginControl(deps: {
                 timeout,
               ]);
               assertCurrent();
+              if (current === 'timeout') return 'optimization-budget' as const;
               return current && scopedTransforms.every(({ scope, installationCurrent }) =>
-                scope.isGrantCurrent() && installationCurrent?.() !== false);
+                scope.isGrantCurrent() && installationCurrent?.() !== false) ? undefined : 'selection-changed' as const;
             } finally {
               clearTimeout(timer);
             }
           };
-          if (!await isCurrent()) {
+          const failure = await recheckFailure();
+          if (failure) {
             data = beforeScoped ?? data;
-            noteSilentDiagnostic('selection-changed');
+            noteSilentDiagnostic(failure);
           } else {
             const noteScopedApplied = () => {
               for (const [pluginId, current] of appliedScopedControls) noteApplied(pluginId, current);
@@ -330,7 +334,7 @@ export function createRuntimePluginControl(deps: {
             };
             if (scope?.onCompanionRewrite) {
               scope.onCompanionRewrite(async () => {
-                const current = await isCurrent();
+                const current = !await recheckFailure();
                 if (current) noteScopedApplied();
                 return current;
               });

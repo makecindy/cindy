@@ -119,6 +119,19 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const readOwnerId = deps.readOwnerId ?? activeOwnerScopeKey;
   const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
 
+  const lastDiagnostic = new Map<string, number>();
+  function diagnose(sessionId: string, reason: ModelRequestDiagnosticReason) {
+    if (!deps.diagnose) return;
+    const key = reason + ':' + sessionId;
+    const now = performance.now();
+    const last = lastDiagnostic.get(key);
+    if (last !== undefined && now - last < 60_000) return;
+    lastDiagnostic.delete(key);
+    if (lastDiagnostic.size >= 128) lastDiagnostic.delete(lastDiagnostic.keys().next().value!);
+    lastDiagnostic.set(key, now);
+    deps.diagnose('payload', reason);
+  }
+
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
     const activeTokens = new Set<string>();
     const releaseActive = retainActiveModelPayload(retention, input.sessionId, activeTokens);
@@ -329,7 +342,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             throw error;
           }
         })),
-        onDiagnostic: deps.diagnose ? (reason) => deps.diagnose!('payload', reason) : undefined,
+        onDiagnostic: deps.diagnose ? (reason) => diagnose(input.sessionId, reason) : undefined,
       },
     );
 
@@ -340,12 +353,12 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       finalData = await pending;
     } catch (error) {
       if (isModelRequestSelectionChanged(error)) {
-        deps.diagnose?.('payload', 'selection-changed');
+        diagnose(input.sessionId, 'selection-changed');
         return { kind: 'unchanged' };
       }
       if (error instanceof RuntimePluginControlError) {
         if (error.action === 'skip-optimization') {
-          if (error.diagnostic) deps.diagnose?.('payload', error.diagnostic);
+          if (error.diagnostic) diagnose(input.sessionId, error.diagnostic);
           return { kind: 'degraded' };
         }
         if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
