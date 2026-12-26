@@ -423,24 +423,26 @@ for (const [change, providerId, account] of [
   });
 }
 
-test('an account linked to another Codex login keeps history in Cindy\'s folder and stops when that login changes', unix, async t => {
-  const f = await fixture(t);
-  const linked = path.join(f.home, 'other-codex');
-  fs.cpSync(f.directoryOf(SECOND), linked, { recursive: true });
-  const identity = `${SECOND}@example.com`;
-  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id !== SECOND ? account
-    : { ...account, linkedLogin: { directory: linked, identity, accountKey: codexAccountDisplayKey(identity, `workspace-${SECOND}`)! } }) }));
-  await writeAccountBindings(['task:first', 'task:second'], 'openai', SECOND);
+for (const next of ['message', 'task'] as const) {
+  test(`an account linked to another Codex login keeps history in Cindy's folder and stops before the next ${next} once that login changes`, unix, async t => {
+    const f = await fixture(t);
+    const linked = path.join(f.home, 'other-codex');
+    fs.cpSync(f.directoryOf(SECOND), linked, { recursive: true });
+    const identity = `${SECOND}@example.com`;
+    await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id !== SECOND ? account
+      : { ...account, linkedLogin: { directory: linked, identity, accountKey: codexAccountDisplayKey(identity, `workspace-${SECOND}`)! } }) }));
+    await writeAccountBindings(['task:first', 'task:second'], 'openai', SECOND);
 
-  const running = await f.runTask('first', 'openai');
-  fs.cpSync(path.join(f.directoryOf(THIRD), 'auth.json'), path.join(linked, 'auth.json'));
+    const running = await f.runTask('first', 'openai');
+    fs.cpSync(path.join(f.directoryOf(THIRD), 'auth.json'), path.join(linked, 'auth.json'));
 
-  await assert.rejects(running.send('next'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
-  await assert.rejects(f.runTask('second', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    if (next === 'message') await assert.rejects(running.send('next'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    else await assert.rejects(f.runTask('second', 'openai'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
 
-  assert.deepEqual(f.launchedAs(), [SECOND]);
-  assert.ok(f.calls('launch')[0]!.home.startsWith(`${f.profile}${path.sep}`), f.calls('launch')[0]!.home);
-});
+    assert.deepEqual(f.launchedAs(), [SECOND]);
+    assert.ok(f.calls('launch')[0]!.home.startsWith(`${f.profile}${path.sep}`), f.calls('launch')[0]!.home);
+  });
+}
 
 test('a running ChatGPT task cannot change to a model its account does not offer', unix, async t => {
   const f = await fixture(t);

@@ -257,21 +257,23 @@ test('a task on a separate connection that no longer exists is refused, not move
   assert.deepEqual(f.launchedAs(), []);
 });
 
-test('an account linked to another Claude login stops before the next message once that login changes', unix, async t => {
-  const f = await fixture(t);
-  const linked = path.join(process.env.HOME!, 'other-claude');
-  await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id !== SECOND ? account
-    : { ...account, linkedLogin: { directory: linked, identity: `${SECOND}@example.com` } }) }));
-  f.setAccount(SECOND);
-  await writeAccountBindings(['task:first', 'task:second'], 'anthropic', SECOND);
+for (const next of ['message', 'task'] as const) {
+  test(`an account linked to another Claude login stops before the next ${next} once that login changes`, unix, async t => {
+    const f = await fixture(t);
+    const linked = path.join(process.env.HOME!, 'other-claude');
+    await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id !== SECOND ? account
+      : { ...account, linkedLogin: { directory: linked, identity: `${SECOND}@example.com` } }) }));
+    f.setAccount(SECOND);
+    await writeAccountBindings(['task:first', 'task:second'], 'anthropic', SECOND);
 
-  const running = await f.runTask('first', 'anthropic');
-  fs.cpSync(path.join(accountDirectory('anthropic', THIRD), 'fake-account.json'), path.join(linked, 'fake-account.json'));
+    const running = await f.runTask('first', 'anthropic');
+    fs.cpSync(path.join(accountDirectory('anthropic', THIRD), 'fake-account.json'), path.join(linked, 'fake-account.json'));
 
-  await assert.rejects(running.send('next'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
-  await assert.rejects(f.runTask('second', 'anthropic'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
-  assert.deepEqual(f.launchedAs(), [SECOND]);
-});
+    if (next === 'message') await assert.rejects(running.send('next'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    else await assert.rejects(f.runTask('second', 'anthropic'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+    assert.deepEqual(f.launchedAs(), [SECOND]);
+  });
+}
 
 test('a paused account takes no new tasks, and its old ones stop instead of moving', unix, async t => {
   const f = await fixture(t);
