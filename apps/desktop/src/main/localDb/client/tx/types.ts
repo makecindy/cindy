@@ -1445,7 +1445,11 @@ export type DbTxArgsByName = {
   'bots.deleteProfile': BotsDeleteProfileArgs;
   'bots.prepareProfileDeletion': { botId: string };
   'bots.reconcileLanePermission': { sessionId: string };
-  'bots.persistSessionPermission': { sessionId: string; mode: string };
+  'bots.persistSessionPermission': {
+    sessionId: string;
+    mode: string;
+    expected?: import('../../../../shared/batchPermission.js').BatchPermissionExpectation;
+  };
   'bots.createGroupLane': BotGroupsCreateLaneArgs;
   'bots.createChannelLane': BotsCreateChannelLaneArgs;
   'bots.createThreadLane': BotsCreateThreadLaneArgs;

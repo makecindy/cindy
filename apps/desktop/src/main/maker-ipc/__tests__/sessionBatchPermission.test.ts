@@ -1,0 +1,157 @@
+import Database from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Maker } from '@cindy/maker-core';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
+import type { DbClient } from '../../localDb/client/DbClient';
+import { tx } from '../../localDb/worker/opHandlers/tx';
+import { withSendToSessionLock } from '../sendToSessionLock';
+import { batchPermissionGuard, parseBatchPermissionRequest } from '../sessionBatchPermissionCore';
+import { commitSessionPermissionModeWith } from '../sessionPermissionSettings';
+
+const expected = {
+  dataOwnerId: 'owner', ownerGeneration: 1, agentKind: 'codex', model: 'demo', providerId: null,
+  permissionMode: 'ask', effort: 'high', fastMode: false, activeTurnStartedAt: 10,
+} as const;
+
+describe('idle-only batch permission commit', () => {
+  let db: Database.Database;
+  let client: DbClient;
+  beforeEach(() => {
+    db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_kind TEXT, model TEXT, provider_id TEXT,
+        permission_mode TEXT, effort TEXT, fast_mode INTEGER, status TEXT, active_turn_started_at INTEGER,
+        last_turn_ended_at INTEGER, agent_device_id TEXT, remote_host_id TEXT, scheduled_model_baseline TEXT,
+        orca_role TEXT, source TEXT, updated_at INTEGER, pending_model_choice TEXT);
+      INSERT INTO sessions VALUES ('task','codex','demo',NULL,'ask','high',0,'active',10,11,NULL,NULL,NULL,NULL,'desktop',0,NULL);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT);
+      CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+    `);
+    const limit = async () => db.prepare('SELECT agent_kind AS agentKind, permission_mode AS permissionMode FROM sessions').all();
+    client = {
+      query: async (sql: string, params: unknown[]) => db.prepare(sql).all(...params),
+      queryOne: async (sql: string, params: unknown[]) => db.prepare(sql).get(...params),
+      drizzle: { select: () => ({ from: () => ({ where: () => ({ limit }) }) }) },
+      tx: async (name: string, args: unknown, _transfer: unknown, preSend: () => void) => {
+        preSend();
+        return tx(db, { name, args });
+      },
+    } as unknown as DbClient;
+    setCurrentDbClient(client, 'owner');
+  });
+  afterEach(() => {
+    clearCurrentDbClient(client);
+    db.close();
+  });
+
+  function fixture() {
+    const busy = vi.fn(() => false);
+    const leased = vi.fn(async () => false);
+    const guard = batchPermissionGuard('task', expected, { owner: () => expected, busy, leased });
+    const setPermissionMode = vi.fn(async (_mode: string, check?: () => void) => { check?.(); });
+    const live = { permissionModeState: { mode: 'ask' }, setPermissionMode };
+    const patched = vi.fn();
+    const commit = () => commitSessionPermissionModeWith({
+      maker: { getSession: () => live } as unknown as Pick<Maker, 'getSession'>,
+      assertPermissionSettingsEditable: async () => {},
+      broadcastSessionPatched: patched,
+      syncBotLinkedLanePermissions: async () => {},
+      markRemoteSettingPersistedInsideHandler() {},
+      log: { warn: vi.fn() } as never,
+    }, 'task', 'bypassPermissions', false, undefined, guard);
+    const stored = () => db.prepare('SELECT permission_mode FROM sessions').pluck().get();
+    return { commit, stored, setPermissionMode, patched, busy, leased };
+  }
+
+  it('requires a complete snapshot and a supported mode in the local request', () => {
+    expect(parseBatchPermissionRequest('task', { mode: 'auto', expected })).toEqual({ id: 'task', mode: 'auto', expected });
+    expect(() => parseBatchPermissionRequest('task', { mode: 'auto' })).toThrow();
+    expect(() => parseBatchPermissionRequest('task', { mode: 'unknown', expected })).toThrow();
+    expect(() => parseBatchPermissionRequest('task', { mode: 'auto', expected: { ...expected, dataOwnerId: null } })).toThrow();
+  });
+
+  it('refuses a new owner epoch even when the task id still matches', async () => {
+    const task = fixture();
+    setCurrentDbClient(client, 'owner');
+    await expect(task.commit()).rejects.toThrow();
+    expect(task.setPermissionMode).not.toHaveBeenCalled();
+    expect(task.stored()).toBe('ask');
+  });
+
+  it('checks persisted turn leases again in the transaction', async () => {
+    const task = fixture();
+    task.setPermissionMode.mockImplementationOnce(async (_mode, check) => {
+      check?.();
+      db.exec("INSERT INTO messages VALUES ('task', 'session:turn-lease:v1:other')");
+    });
+    await expect(task.commit()).rejects.toThrow();
+    expect(task.setPermissionMode).toHaveBeenLastCalledWith('ask');
+    expect(task.stored()).toBe('ask');
+    expect(task.patched).not.toHaveBeenCalled();
+  });
+
+  it('holds the send lock through runtime mutation and persistence', async () => {
+    const task = fixture();
+    const observed: unknown[] = [];
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    task.setPermissionMode.mockImplementationOnce(async (_mode, check) => {
+      check?.();
+      entered.resolve();
+      await release.promise;
+    });
+    const commit = task.commit();
+    await entered.promise;
+    const send = withSendToSessionLock('task', async () => { observed.push(task.stored()); });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      expect(observed).toEqual([]);
+    } finally {
+      release.resolve();
+    }
+    await commit;
+    await send;
+    expect(observed).toEqual(['bypassPermissions']);
+    expect(task.patched).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a send already holding the lock', async () => {
+    const task = fixture();
+    await withSendToSessionLock('task', async () => {
+      await expect(task.commit()).rejects.toThrow();
+    });
+    expect(task.setPermissionMode).not.toHaveBeenCalled();
+    expect(task.stored()).toBe('ask');
+  });
+
+  it('refuses an active turn lease or a queued turn at the runtime boundary', async () => {
+    const task = fixture();
+    task.leased.mockResolvedValueOnce(true);
+    await expect(task.commit()).rejects.toThrow();
+    expect(task.setPermissionMode).not.toHaveBeenCalled();
+    task.setPermissionMode.mockImplementationOnce(async (_mode, check) => {
+      task.busy.mockReturnValue(true);
+      check?.();
+    });
+    await expect(task.commit()).rejects.toThrow();
+    expect(task.stored()).toBe('ask');
+    expect(task.patched).not.toHaveBeenCalled();
+  });
+
+  it.each(["model = 'other'", "pending_model_choice = '{}'", "active_turn_started_at = 12", "status = 'archived'"])(
+    'rejects stale configuration before mutation and inside the worker transaction: %s', async mutation => {
+      const task = fixture();
+      task.setPermissionMode.mockImplementationOnce(async (_mode, check) => {
+        check?.();
+        db.exec('UPDATE sessions SET ' + mutation);
+      });
+      await expect(task.commit()).rejects.toThrow();
+      expect(task.setPermissionMode).toHaveBeenLastCalledWith('ask');
+      expect(task.stored()).toBe('ask');
+      task.setPermissionMode.mockClear();
+      await expect(task.commit()).rejects.toThrow();
+      expect(task.setPermissionMode).not.toHaveBeenCalled();
+      expect(task.patched).not.toHaveBeenCalled();
+    },
+  );
+});

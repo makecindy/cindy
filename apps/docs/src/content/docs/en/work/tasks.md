@@ -4,6 +4,9 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/BulkSettingsDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkSessionSettings.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
@@ -170,6 +173,13 @@ On your phone, if a route switch fails, expand the error in the picker to see wh
 
 If Claude Code says the current sign-in can’t resume the session, switch back to the original account or API key on the computer running the task, then retry. If the message appeared after you moved the task to another computer, you can also choose **Switch back** on desktop to continue on the original one. To keep the current sign-in, choose **Continue in a copy with this account**. After you confirm, the copy sends the earlier conversation with the current account and the original task stays unchanged. You can also start a new task. Cindy won’t automatically forward the message to another account.
 
+## Change settings for multiple tasks
+
+1. In the desktop sidebar, hold Shift and click a task. Click other tasks to adjust the selection, or choose **Select all visible sessions**.
+2. Choose **Edit session settings**. Select **Change permission mode**, **Change agent and model**, or both. Leave the second option unchecked to keep each task’s agent and model.
+3. Choose **Preview changes** and check which tasks will gain permissions. Choose **Apply changes**. Granting full access requires a second confirmation.
+
+Check the result for each task. For running tasks, wait until they finish and select them again. If an agent switch is **Pending**, the batch leaves permissions unchanged. Change permissions separately after the switch takes effect on the next message. If the model changed but the permission update was not confirmed, check the task’s current permissions before retrying.
 ## Compact a plugin engine’s context
 
 For an idle plugin-engine (ACP) task that uses a shared model or an engine running on another computer, click the context ring or type `/compact` on desktop. The engine compacts the original session when it supports the command. Leave out any extra instructions.

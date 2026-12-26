@@ -40,7 +40,7 @@ function putBack(text: string, call: string, body: string): string {
 const source = putBack(registerSource, `    return commitSessionPermissionModeWith({
       maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
       markRemoteSettingPersistedInsideHandler, log,
-    }, sessionId, mode, remote, beforeMutation);`, movedBody('commitSessionPermissionModeWith'))
+    }, sessionId, mode, remote, beforeMutation, batch);`, movedBody('commitSessionPermissionModeWith'))
   .split('  const handleSetSessionPermissionMode = createSetSessionPermissionMode({ commitSessionPermissionMode });\n').join('')
   .replace('      return handleSetSessionPermissionMode(sessionId, mode);',
     () => movedHandlerBody('createSetSessionPermissionMode', 'sessionId: unknown, mode: unknown'))

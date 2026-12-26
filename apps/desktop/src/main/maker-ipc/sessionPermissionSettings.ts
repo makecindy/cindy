@@ -10,6 +10,7 @@ import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline
 import { withBotPermissionChange } from './botPermissionDispatch.js';
 import { invalidateSessionPermissionRecoveries, withSessionPermissionChange } from './sessionPermissionChange.js';
 import { isSessionPermissionMode } from './sessionPermissionModes.js';
+import type { BatchPermissionGuard } from './sessionBatchPermissionCore.js';
 
 type BroadcastSessionPatched = (sessionId: string, patch: Record<string, unknown>) => void;
 type MarkRemoteSettingPersistedInsideHandler = typeof import('../device-link/dispatch.desktop.js').markRemoteSettingPersistedInsideHandler;
@@ -28,6 +29,7 @@ export async function commitSessionPermissionModeWith(
   mode: string,
   remote = false,
   beforeMutation?: () => Promise<void>,
+  batch?: BatchPermissionGuard,
 ) {
   const {
     maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
@@ -39,7 +41,7 @@ export async function commitSessionPermissionModeWith(
       throwIpcError('PRECONDITION_FAILED', 'Account changed during permission update');
     }
   };
-  return withBotPermissionChange(sessionId, () => withSessionPermissionChange(sessionId, async () => {
+  const commit = async () => {
     await beforeMutation?.();
     assertOwnerCurrent();
     await assertPermissionSettingsEditable(sessionId);
@@ -59,16 +61,28 @@ export async function commitSessionPermissionModeWith(
     assertOwnerCurrent();
     const changed = (crossPluginTemp ? savedBaseline.permissionMode : row.permissionMode) !== mode;
     const sess = maker.getSession(sessionId);
+    const assertBatchCurrent = () => {
+      batch?.assertIdle();
+      if (batch && (maker.getSession(sessionId) !== sess || row.permissionMode !== batch.expected.permissionMode ||
+          row.agentKind !== batch.expected.agentKind || row.scheduledModelBaseline ||
+          (sess && sess.permissionModeState.mode !== batch.expected.permissionMode))) {
+        throwIpcError('PRECONDITION_FAILED', 'Task configuration changed');
+      }
+    };
+    if (batch) assertBatchCurrent();
     if (changed) invalidateSessionPermissionRecoveries(sessionId);
     let runtimeChanged = false;
     try {
       if (sess && !crossPluginTemp) {
-        await sess.setPermissionMode(mode as PermissionMode);
+        if (batch) await sess.setPermissionMode(mode as PermissionMode, assertBatchCurrent);
+        else await sess.setPermissionMode(mode as PermissionMode);
         runtimeChanged = true;
       }
       await beforeMutation?.();
       assertOwnerCurrent();
-      const saved = await snapshot!.client.tx('bots.persistSessionPermission', {sessionId, mode});
+      batch?.assertIdle();
+      const saved = await snapshot!.client.tx('bots.persistSessionPermission',
+        batch ? { sessionId, mode, expected: batch.expected } : { sessionId, mode }, undefined, batch?.assertIdle);
       if (!saved.updated) throwIpcError('NOT_FOUND', 'session not found');
       assertOwnerCurrent();
     } catch (error) {
@@ -88,7 +102,9 @@ export async function commitSessionPermissionModeWith(
       return result;
     }
     return true;
-  }));
+  };
+  return withBotPermissionChange(sessionId, () => withSessionPermissionChange(sessionId,
+    batch ? () => batch.run(commit) : commit));
 }
 
 export function createSetSessionPermissionMode(ports: {
