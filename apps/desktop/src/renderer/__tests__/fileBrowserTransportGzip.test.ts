@@ -147,6 +147,42 @@ describe('fileBrowserTransport gzip write gate', () => {
     expect(writes[0].contentGz).toBeUndefined();
   });
 
+  it.each([
+    ['compressed', BIG],
+    ['over-budget plaintext', randomBytes(1_400_000).toString('base64')],
+  ])('surfaces a failed %s write without sending the file again', async (_label, content) => {
+    const failure = new Error('invoke timeout');
+    let writes = 0;
+    invokeMock.mockImplementation(async (_d: string, _c: string, [args]: [Record<string, unknown>]) => {
+      if (args.op === 'caps') return { ok: true, gzip: true };
+      writes += 1;
+      if (writes === 1) throw failure;
+      return { ok: true, size: content.length, mtimeMs: 2 };
+    });
+    const api = transport.fileBrowserApiFor(freshDevice());
+    await expect(api.writeFile({ workdir: '/w', relPath: 'a.md', content })).rejects.toBe(failure);
+    expect(writes).toBe(1);
+  });
+
+  it('writes plaintext once when local compression fails', async () => {
+    invokeMock.mockImplementation(async (_d: string, _c: string, [args]: [Record<string, unknown>]) =>
+      args.op === 'caps' ? { ok: true, gzip: true } : { ok: true, size: 144_000, mtimeMs: 1 },
+    );
+    vi.stubGlobal('CompressionStream', class {
+      constructor() {
+        throw new Error('gzip unavailable');
+      }
+    });
+    const api = transport.fileBrowserApiFor(freshDevice());
+    await expect(api.writeFile({ workdir: '/w', relPath: 'a.md', content: BIG })).resolves.toMatchObject({ ok: true });
+    const writes = invokeMock.mock.calls
+      .map((c) => c[2][0] as Record<string, unknown>)
+      .filter((a) => a.op === 'writeFile');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].content).toBe(BIG);
+    expect(writes[0].contentGz).toBeUndefined();
+  });
+
   it('small writes skip probing and compression entirely', async () => {
     const deviceId = freshDevice();
     invokeMock.mockImplementation(async () => ({ ok: true, size: 13, mtimeMs: 1 }));
