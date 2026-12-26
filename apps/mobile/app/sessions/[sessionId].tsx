@@ -11227,10 +11227,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               return false;
             }
           }
+          const effortFence = sessionMetaWriteGuard.captureSnapshot(sessionId, ['effort']);
           const setResult = await maker.setModel(sessionId, selection.modelId, undefined, { effort, fastMode: false });
           if (isModelSetSuperseded(setResult)) {
             showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
             return false;
+          }
+          if (typeof setResult?.effectiveEffort === 'string' && !effortFence.staleFields().length) {
+            remoteSessionStore.applySessionPatch(deviceId, sessionId, { effort: setResult.effectiveEffort });
           }
           return true;
         }, {

@@ -981,6 +981,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       pendingSwitches,
       switchDeps,
       writer,
+      applySessionRuntimeSelection,
       setBusy: (busy: boolean) => { inTurn = busy; },
       settleTurnEnd: async () => {
         settlePendingSessionRuntimeControl(id, 'event:done');
@@ -988,6 +989,43 @@ describe('busy ACP session runtime deferral and settlement', () => {
       },
     };
   }
+
+  it.each(['', 'medium'] as const)(
+    'returns the persisted effectiveEffort for immediate ACP model switches: %j',
+    async (resolvedEffort) => {
+      const f = setupBusyAcp({
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        initialModel: 'gemini-4-neon',
+      });
+      f.setBusy(false);
+      f.admitPluginEngineTarget.mockReturnValueOnce({
+        model: 'gemini-4-carbon',
+        effort: resolvedEffort,
+        permissionMode: 'ask',
+        engineName: 'Plugin Engine',
+      });
+
+      const result = await f.applySessionRuntimeSelection(
+        f.id,
+        'gemini-4-carbon',
+        'acp-plugin:_root__cindy-antigravity-acp:agy',
+        { effort: null, fastMode: false },
+        { source: 'user', routeExplicit: true, effortExplicit: true, fastExplicit: true },
+      );
+
+      expect(result).toMatchObject({
+        deferred: false,
+        superseded: false,
+        effectiveModelId: 'gemini-4-carbon',
+        effectiveEffort: resolvedEffort,
+      });
+      expect(f.persistSessionFields).toHaveBeenCalledWith(
+        f.id,
+        { model: 'gemini-4-carbon', effort: resolvedEffort },
+        expect.any(Object),
+      );
+    },
+  );
 
   it('defers local ACP model and effort updates while busy and applies exactly once at turn end', async () => {
     const f = setupBusyAcp({
