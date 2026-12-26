@@ -492,7 +492,6 @@ function extractCellText(cellXml: string, ctx: ParseContext): string {
   const parts: string[] = [];
   iterateElements(cellXml, 'p', (_openTag, content) => {
     if (ctx.truncated) return false;
-    // Reserve the newline inserted by join only between nonempty paragraphs.
     const separator = parts.length > 0 ? 1 : 0;
     ctx.textLength += separator;
     const text = extractParagraphText(content, ctx);
