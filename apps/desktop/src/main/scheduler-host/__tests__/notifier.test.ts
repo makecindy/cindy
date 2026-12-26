@@ -572,6 +572,6 @@ it('localizes the permission auto-pause reason and recovery steps in Chinese', a
     notifier,
   });
   expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
-    body: '连续 2 次运行时无人批准工具权限 (Shell)，任务已自动暂停。请切换到“自动审核”或批准工具权限，然后恢复任务。',
+    body: '连续 2 次运行时无人批准工具权限 (Shell)，任务已自动暂停。请切换到“自动审批”或批准工具权限，然后恢复任务。',
   }));
 });
