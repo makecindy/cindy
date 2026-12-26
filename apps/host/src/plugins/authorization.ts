@@ -202,7 +202,7 @@ export function createHostPluginAuthorization(options: {
       assertCurrent();
       return executeGhostSetupInlineSubmission({ translate: i18n.t, getAssessment: assess,
         getManifest: id => getGhost(id)?.manifest ?? null,
-        storeSecret: (...secretArgs) => (held() ? false : secret.storeGhostSecret(...secretArgs)),
+        storeSecret: (...secretArgs) => (held() ? false : secret.storeGhostSecret(...secretArgs, { strict: true })),
         emitChange: (id, key) => changed(id, 'secret', key), logger: log }, args);
     }),
     timeoutMessage: () => i18n.t('newChat.pluginSetup.timeout'),

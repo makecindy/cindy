@@ -50,7 +50,9 @@ import {
   readCustomProviderKeyForMutation,
   readGhostSecretStrict,
   readGhostOauthManifestForUninstall,
+  readGhostSecretTail,
   readGhostSecretTailFromIo,
+  storeGhostSecret,
   migrateGhostSecrets,
   listGhostAccountReferenceKeys,
   resolveOwnerScopedSecretStorageKey,
@@ -152,6 +154,94 @@ it('quarantines only the unreadable OAuth manifest during uninstall', () => {
     Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
     fs.rmSync(userData, { recursive: true, force: true });
   }
+});
+
+describe('ghost secret tails on the production file io', () => {
+  const encrypt = (value: string) => Buffer.from(value, 'utf8').map(byte => byte ^ 0x5a) as Buffer;
+  const decrypt = (value: Buffer) => Buffer.from(value.map(byte => byte ^ 0x5a)).toString('utf8');
+
+  function withProductionIo(run: (context: {
+    decryptions(value: string): number;
+    clearDecryptions(): void;
+    failHintFiles(fail: boolean): void;
+  }) => void) {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-secret-tail-'));
+    const previousSession = { ...sessionState }, previousElectron = { ...electronState };
+    Object.assign(sessionState, { mode: 'cloud', dataOwnerId: 'tail-owner' });
+    Object.assign(electronState, { userData, encryptionAvailable: true });
+    const { writeFileSync, unlinkSync } = fs;
+    let hintFilesFail = false;
+    const guard = (file: unknown) => {
+      if (hintFilesFail && String(file).includes('ghost_hint_')) throw Object.assign(new Error('disk failure'), { code: 'EIO' });
+    };
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(encrypt);
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(decrypt);
+    const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args) => { guard(args[0]); writeFileSync(...args); });
+    const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => { guard(file); unlinkSync(file); });
+    try {
+      run({
+        decryptions: (value) => decryptSpy.mock.calls.filter(([encrypted]) => encrypted.equals(encrypt(value))).length,
+        clearDecryptions: () => { decryptSpy.mockClear(); },
+        failHintFiles: (fail) => { hintFilesFail = fail; },
+      });
+    } finally {
+      for (const spy of [unlinkSpy, writeSpy, decryptSpy, encryptSpy]) spy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(userData, { recursive: true, force: true });
+    }
+  }
+
+  it('never shows an old tail for equal-length replacements while hint files cannot be written or removed', () => {
+    withProductionIo(({ failHintFiles }) => {
+      for (let i = 1000; i < 1050; i += 2) {
+        failHintFiles(false);
+        expect(storeGhostSecret('demo', 'token', `fake-credential-${i}`, { strict: true })).toBe(true);
+        expect(readGhostSecretTail('demo', 'token')).toBe(String(i));
+        failHintFiles(true);
+        expect(storeGhostSecret('demo', 'token', `fake-credential-${i + 1}`)).toBe(true);
+        expect(readGhostSecretTail('demo', 'token')).toBe(String(i + 1));
+        expect(readGhostSecretTail('demo', 'token')).toBe(String(i + 1));
+      }
+    });
+  });
+
+  it('pairs the tail with the credential bytes it was read from when the credential is replaced and restored', () => {
+    withProductionIo(() => {
+      const oldValue = 'fake-credential-1111', newValue = 'fake-credential-2222';
+      expect(storeGhostSecret('demo', 'token', oldValue)).toBe(true);
+      const saved: string[] = [];
+      const save = (value: string) => { saved.push(value); storeGhostSecret('demo', 'token', value); };
+      const { readFileSync } = fs;
+      const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((...args: Parameters<typeof readFileSync>) => {
+        const content = readFileSync(...args);
+        if (!saved.length && String(args[0]).includes('ghost_secret_')) save(newValue);
+        return content;
+      }) as typeof readFileSync);
+      const decryptSpy = vi.mocked(safeStorage.decryptString).mockImplementation((encrypted) => {
+        if (saved.length === 1) save(oldValue);
+        return decrypt(encrypted);
+      });
+      try {
+        expect(['1111', null]).toContain(readGhostSecretTail('demo', 'token'));
+        expect(saved).toEqual([newValue, oldValue]);
+        expect(readGhostSecretTail('demo', 'token')).toBe('1111');
+        expect(readGhostSecretTail('demo', 'token')).toBe('1111');
+      } finally {
+        readSpy.mockRestore(); decryptSpy.mockImplementation(decrypt);
+      }
+    });
+  });
+
+  it.each([true, false])('does not decrypt the credential on a tail cache hit after a save with strict %s', (strict) => {
+    withProductionIo(({ decryptions, clearDecryptions }) => {
+      const value = 'fake-credential-1111';
+      expect(storeGhostSecret('demo', 'token', value, { strict })).toBe(true);
+      expect(readGhostSecretTail('demo', 'token')).toBe('1111');
+      clearDecryptions();
+      for (let i = 0; i < 3; i++) expect(readGhostSecretTail('demo', 'token')).toBe('1111');
+      expect(decryptions(value)).toBe(0);
+    });
+  });
 });
 
 describe('ghost secret relocation rollback', () => {

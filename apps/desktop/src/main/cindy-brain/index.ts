@@ -3449,7 +3449,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
             changeBus: getGhostSetupChangeBus(),
             getManifest: (ghostId) => findGhostForInstanceId(ghostId)?.manifest ?? null,
             secretSaved: ghostSecretSaved,
-            storeSecret: storeGhostSecret,
+            storeSecret: (ghostId, key, value) => storeGhostSecret(ghostId, key, value, { strict: true }),
           },
           input,
         );
@@ -7421,6 +7421,7 @@ export async function executeGhostSetupInlineAction(
           ghost ? installedGhostStoragePart(ghost) : ghostId,
           secretKey,
           value,
+          { strict: true },
         );
       },
       emitChange: (ghostId, secretKey) => {
@@ -10480,7 +10481,7 @@ export function registerGhostIpc(
         saved: (id, key) => readGhostSecret(id, key) !== null,
         tail: (id, key) => readGhostSecretTail(id, key),
         store: (id, key, value) => {
-          const stored = storeGhostSecret(id, key, value);
+          const stored = storeGhostSecret(id, key, value, { strict: true });
           if (stored) getGhostSetupChangeBus().emit(id, { source: 'secret', ref: key });
           return stored;
         },

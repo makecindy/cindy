@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createGhostSecretStore } from '../../../desktop/src/main/secrets/ghostSecretStoreCore.js';
+import { createGhostSecretStore, readGhostSecretSnapshot } from '../../../desktop/src/main/secrets/ghostSecretStoreCore.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -9,6 +9,7 @@ import { ghostSecretStorageKey } from '../../../desktop/src/shared/providerSecre
 export function createHostPluginSecrets(profileDir: string, ownerId: string, codec: {
   read(key: string): string | null;
   revision?(key: string): string | null;
+  decrypt?(ciphertext: string): string;
   write(key: string, value: string): void;
   remove(key: string): void;
 }) {
@@ -32,6 +33,8 @@ export function createHostPluginSecrets(profileDir: string, ownerId: string, cod
       try { fs.statSync(file); return true; }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
     },
+    ...(codec.decrypt && { snapshot: (value: string) =>
+      readGhostSecretSnapshot(path.join(dir, `${key(value)}.enc`), codec.decrypt!) }),
     list() {
       check();
       try { return fs.readdirSync(dir).filter(file => file.startsWith(prefix) && file.endsWith('.enc'))
