@@ -1644,6 +1644,52 @@ describe('composerDraftsCore', () => {
     },
   );
 
+  it.each([
+    ['untouched', true],
+    ['deleted', false],
+    ['newer-than-deletion', true],
+    ['cleared', false],
+  ] as const)('preserves text ordering across removal and replacement of the sole attachment: %s', async (mode, recover) => {
+    const sessionKey = 'replace-only-attachment';
+    const local = { caller: 'local' } as const;
+    const store = makeStore();
+    const savedAt = clock;
+    const attachment = {
+      id: 'first', name: 'a.png', mimeType: 'image/png', size: 128,
+      ext: '.png', category: 'image', mediaUrl: BLOB_A,
+    } as const;
+    clock += 100;
+    if (mode !== 'untouched') {
+      await store.mutate({ op: 'setText', sessionKey, text: 'other' }, local);
+    }
+    if (mode === 'cleared') {
+      await store.mutate({ op: 'clear', sessionKey, reason: 'manual' }, local);
+    }
+    await store.mutate({ op: 'addAttachment', sessionKey, attachment }, local);
+    if (mode === 'deleted' || mode === 'newer-than-deletion') {
+      await store.mutate({ op: 'setText', sessionKey, text: '' }, local);
+    }
+    const updatedAt = mode === 'newer-than-deletion' ? clock + 1 : savedAt;
+    clock += 100;
+    const removed = await makeStore().mutate({ op: 'removeAttachment', sessionKey, attachmentId: 'first' }, local);
+    expect(removed.draft).toBeNull();
+    if (!recover) {
+      const stale = await makeStore().mutate({
+        op: 'setText', sessionKey, baseRevision: 0, text: 'stale body', updatedAt,
+      }, local);
+      expect(stale.applied).toBe(false);
+      expect(stale.draft).toBeNull();
+    }
+    clock += 100;
+    await makeStore().mutate({ op: 'addAttachment', sessionKey, attachment: { ...attachment, id: 'second' } }, local);
+    const result = await makeStore().mutate({
+      op: 'setText', sessionKey, baseRevision: 0, text: 'deferred body', updatedAt,
+    }, local);
+    expect(result.applied).toBe(recover);
+    expect(result.draft?.text).toBe(recover ? 'deferred body' : '');
+    expect(result.draft?.attachments.map(item => item.id)).toEqual(['second']);
+  });
+
   it('keeps attachment timestamps separate from text conflict ordering while still protecting attachments from older clears', async () => {
     const store = makeStore({
       materializeAttachment: async ({ attachment }) => ({
