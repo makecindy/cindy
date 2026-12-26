@@ -1103,10 +1103,12 @@ function UnifiedModelPanelContent({
     if (deviceId || selectionPolicy !== 'personalized') return null;
     const providerId = pluginEngineHostProviderIdFromProviderId(item.providerId);
     if (!providerId?.startsWith('byok-')) return null;
+    const resolved = resolvePluginFavorite?.(item);
+    if (resolved && resolved.engine.boundByokModels === undefined) return null;
     const provider = providers.find(candidate => candidate.id === providerId);
     const model = provider?.byokPluginModels?.find(candidate => candidate.id === item.modelId);
     return boundPluginDisplayEntry(providerId, item.modelId, model);
-  }, [deviceId, selectionPolicy, providers]);
+  }, [deviceId, selectionPolicy, providers, resolvePluginFavorite]);
   const routeAllResolvableEntries = useMemo(
     () => (routeSub === ROUTE_ALL ? resolvableEntries.filter((entry) => isSourceRouteProviderId(entry.providerId)) : null),
     [routeSub, resolvableEntries],

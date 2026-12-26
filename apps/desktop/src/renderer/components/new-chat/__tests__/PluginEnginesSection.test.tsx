@@ -1640,6 +1640,44 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(listModelFavorites()).toEqual([]);
   });
 
+  it('keeps an unbound BYOK host-routed favorite selectable until its engine is unavailable', async () => {
+    const view: PluginEngineView = { ...droid, iconDataUrl: DSH_ICON };
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [{ ...row(sonnetId, 'Sonnet 5.5'), efforts: ['low', 'high'], defaultEffort: 'high' }] },
+    };
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const makePicker = (engines: PluginEngineView[], active: { providerId: string; modelId: string; effort?: 'high' } | null) =>
+      <ModelSelectorContent purpose="chat" modelId={sonnetId} effort="high" vendorKey="cc"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines, active, onSelect }} />;
+    const mounted = render(makePicker([view], { providerId: routedProviderId, modelId: sonnetId, effort: 'high' }));
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Sonnet 5\.5/ });
+    await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId: sonnetId, effort: 'high',
+    })]);
+    mounted.rerender(makePicker([view], null));
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: new RegExp(sonnetId) });
+    expect(favorite.getAttribute('aria-disabled')).not.toBe('true');
+    expect(within(favorite).queryByText('Unavailable')).toBeNull();
+    expect(favorite.querySelector(`img[src="${DSH_ICON}"]`)).toBeTruthy();
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({ providerId: routedProviderId, modelId: sonnetId, effort: 'high' });
+    expect(onModelChange).not.toHaveBeenCalled();
+    mounted.rerender(makePicker([{ ...view, availability: { state: 'unavailable', reason: 'not-installed', message: 'Missing' } }], null));
+    const unavailable = screen.getByRole('option', { name: new RegExp(sonnetId) });
+    expect(within(unavailable).getByText('Unavailable')).toBeTruthy();
+    expect(unavailable.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { fireEvent.click(within(unavailable).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+  });
+
   it('opens the revoked bound plugin favorite guide by mouse and keyboard and allows removal', async () => {
     const onSelect = vi.fn();
     const onModelChange = vi.fn();
