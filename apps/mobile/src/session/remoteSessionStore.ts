@@ -113,7 +113,6 @@ import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 import { projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
-import { timedStallWork } from '@/debug/stallWork';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
 import {
   projectSessionWithOfflineInboxIntent,
@@ -2162,7 +2161,7 @@ let publishedHomeSessions = homeSessions;
 let publishedHomeStatusVersion = homeStatusVersion;
 let backgroundUpdateDepth = 0;
 
-const publishHomeList = timedStallWork('storeNotifyMs', () => {
+function publishHomeList(): void {
   if (homeListPublishTimer !== null) {
     clearTimeout(homeListPublishTimer);
     homeListPublishTimer = null;
@@ -2173,7 +2172,7 @@ const publishHomeList = timedStallWork('storeNotifyMs', () => {
   homeListUpdates = [];
   for (const update of updates) update();
   for (const sub of homeListSubs) sub();
-});
+}
 
 function publishHomeListSoon(): void {
   homeListPublishTimer ??= setTimeout(publishHomeList,
@@ -2189,7 +2188,7 @@ function updateInBackground<T>(work: () => T): T {
   }
 }
 
-const emitNow = timedStallWork('storeNotifyMs', () => {
+function emitNow(): void {
   if (runningActivityEmitTimer !== null) {
     clearTimeout(runningActivityEmitTimer);
     runningActivityEmitTimer = null;
@@ -2290,7 +2289,7 @@ const emitNow = timedStallWork('storeNotifyMs', () => {
     }
   }
   for (const sub of previewCallbacks) sub();
-});
+}
 
 function emit(): void {
   if (emitBatchDepth > 0) {
@@ -2530,7 +2529,7 @@ function mergeSessionSource(
   return { merged, same };
 }
 
-const recomputeSessions = timedStallWork('storeRebuildMs', () => {
+function recomputeSessions(): void {
   const previousRetention = new Map(
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
   );
@@ -2675,7 +2674,7 @@ const recomputeSessions = timedStallWork('storeRebuildMs', () => {
   }
   if (liveRowsReanchored) bumpMessageVersion();
   emit();
-});
+}
 
 function sameElementRefs<T>(a: readonly T[], b: readonly T[]): boolean {
   if (a.length !== b.length) return false;
