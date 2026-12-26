@@ -46,9 +46,17 @@ RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加�
 
 ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
 
-V8 默认只回收长时间没有执行的字节码。仍被引用的函数一旦有了基线编译（Sparkplug）代码，机器码和字节码会继续保留，即使之后不再执行。主进程的模块函数大多一直可达，关闭会话不会让这部分变小，占用会随用过的功能增多而累积。因此 ARM64 主进程在 `startDesktop()` 开头打开 `--flush-baseline-code`：函数经过约 6 次主 GC 都没有执行后，基线代码成为回收候选，再次执行时按需重新编译。正在执行或 V8 要求保留的函数不会释放。JIT 各层编译保持开启。这个标志对同一进程的 Worker 也生效，只在启动时设置一次，不在运行中反复切换；与上面的正则策略不同，它可以在 V8 初始化后设置。新增其他运行时 V8 开关前仍需在真实 Electron 中单独验证。
+V8 默认只回收长时间没有执行的字节码。仍被引用的函数一旦有了基线编译（Sparkplug）代码，机器码和字节码会继续保留，即使之后不再执行。主进程的模块函数大多一直可达，关闭会话不会让这部分变小，占用会随用过的功能增多而累积。ARM64 主进程因此在 `startDesktop()` 开头请求 `--flush-baseline-code`，减少这一个累积来源。它不处理其他机器码来源，目前也没有证据证明它能消除机器码保留区耗尽导致的闪退。
 
-手动调用 `gc()`、`HeapProfiler.collectGarbage` 或生成堆快照触发的 GC 不会增加函数的闲置次数，不能用来验证这项回收。需要让分配自然触发主 GC，或在测试进程中临时使用 `--gc-global`。
+函数约经过 6 次符合条件的主 GC 都没有执行，基线代码才成为回收候选，再次执行时按需重新编译。正在执行或 V8 要求保留的函数不会释放。空闲本身不保证占用回落：V8 在一个空闲周期里默认最多主动发起 2 次主 GC，没有新分配时可能一直达不到回收条件。JIT 各层编译保持开启。
+
+启动参数 `--js-flags` 已包含字节码或基线代码回收开关时，应用保留该设置，不再自动请求。正反写法、连字符和下划线以及重复的 `--js-flags` 都按此处理。需要对照时，用 `--js-flags=--no-flush-baseline-code` 启动。
+
+在当前的 Electron 42.11.16 上，这个标志可以在 V8 初始化后、启动 Worker 之前设置。它对同一进程的 Worker 也生效，只设置一次，不在运行中反复切换。升级 Electron 或新增其他运行时 V8 开关时，需在真实 Electron 中重新验证。
+
+V8 编译缓存会校验标志。改变标志后，Electron 内置的 Node 模块编译缓存不再匹配，每次启动后才加载的内置模块和新建的 Worker 都要重新编译这部分代码。应用自己的主进程编译缓存在标志设置之后启用，旧缓存失效后会重新生成；打包的 macOS 应用不启用这份缓存。
+
+手动调用 `gc()`、`HeapProfiler.collectGarbage` 或生成堆快照触发的 GC 不会增加函数的闲置次数，不能用来验证这项回收。验证时需要持续分配来触发主 GC，或在测试进程中临时使用 `--gc-global`。这两种方式都会加快回收，不代表实际空闲时的回落速度。
 
 需要判断机器码空间里主要是哪些正则时，在日志目录的 `log-config.json` 中设置 `"mainRegexpDiagnostics": true`，重启后每 30 分钟在 `regexp-diagnostics` 日志类别输出一次来源汇总；该开关默认关闭，未开启时不启动堆快照解析。每条记录包含 `regexpTotalObjects`、`regexpTotalGroups`、`regexpTotalBytes`、`codeSpaceUsedBytes`、`codeSpaceCommittedBytes`、`heapUsedBytes`、`heapTotalBytes`、`heapSizeLimitBytes`、`mcpBridgeSessions`，以及按数量排序的前 20 组 `regexpGroups`。每组只包含 `hash` 前缀、`flags`、数量、脱敏截断并转义的 `summary` 和对象总字节数 `totalBytes`：`summary` 最多取原文长度减一的前缀并追加省略号，反斜杠和控制字符转义，其余字符逐个用 `*` 遮蔽，不输出完整正则原文、文件路径、会话正文或原始堆快照，也不把堆快照写入磁盘。输出组数、摘要长度和总字节数都有上限；读取或解析失败时只记录警告并省略对应字段，不按 0 记录。
 
