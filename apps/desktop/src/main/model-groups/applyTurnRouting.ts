@@ -1008,9 +1008,12 @@ export async function runModelGroupBeforeSend(
             throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
           });
           if (retired === false) {
-            unsavedRetirement = true;
-            bindingBlocked = true;
-            throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
+            const live = await ports.readSession(sessionId);
+            if (live?.scheduledModelBaseline) {
+              unsavedRetirement = true;
+              bindingBlocked = true;
+              throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
+            }
           }
         }
         if (!commitRoute()) {
