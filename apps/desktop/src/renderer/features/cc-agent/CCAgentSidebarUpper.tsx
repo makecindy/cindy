@@ -74,7 +74,7 @@ import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/Sideb
 import { shouldIgnoreSidebarBlankContextMenu } from './sidebar/sidebarBlankContextMenu';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
+import { useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -117,7 +117,7 @@ import {
   summarizeWorktreesForRemoval,
   type DeleteWorktreeWarningKey,
 } from '@/lib/worktreeRemovalWarning';
-import { isOrdinaryViewedSessionSource, useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
+import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -246,14 +246,12 @@ import {
   type AutomationSessionGroup,
 } from './lib/automationSidebarGrouping';
 import {
-  getSessionDeviceId,
   remoteProjectsStore,
   useRemoteScheduleIndex,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
-  useRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { resolveCollapsedProjectAttentionTone } from './sidebar/projectCollapsedAttention';
@@ -2563,71 +2561,6 @@ function ExpandedView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [hasSidebarSelection, handleClearSelection]);
-
-
-  const activeSessionRemoteReceiptKey = useMemo(() => {
-    if (!viewedSessionId) return undefined;
-    const deviceId = getSessionDeviceId(viewedSessionId);
-    if (!deviceId) return undefined;
-    const remote = remoteProjectSessions.find((s) => s.id === viewedSessionId);
-    return `${deviceId}:${remote?.deviceLinkConnectionStatus ?? 'unknown'}`;
-  }, [viewedSessionId, remoteProjectSessions]);
-  const activeRemoteActivity = useRemoteSessionActivity(
-    viewedSessionId ?? '',
-    getSessionDeviceId(viewedSessionId ?? ''),
-  );
-  const activeRemoteAttention = activeRemoteActivity?.attention === true;
-  const activeRemoteActivitySig = activeRemoteActivity
-    ? `${activeRemoteActivity.phase}|${activeRemoteActivity.attention === true ? 1 : 0}|${activeRemoteActivity.interactionKind ?? ''}|${activeRemoteActivity.compactDetail}`
-    : 'none';
-  const [activeRemoteAttentionRev, setActiveRemoteAttentionRev] = useState(0);
-  const prevActiveRemoteActivitySigRef = useRef<string | null>(null);
-  useEffect(() => {
-    const prevSig = prevActiveRemoteActivitySigRef.current ?? activeRemoteActivitySig;
-    if (activeRemoteAttention && activeRemoteActivitySig !== prevSig) {
-      setActiveRemoteAttentionRev((rev) => rev + 1);
-    }
-    prevActiveRemoteActivitySigRef.current = activeRemoteActivitySig;
-  }, [activeRemoteActivitySig, activeRemoteAttention]);
-  const viewingOrdinarySession = isOrdinaryViewedSessionSource(viewedSessionSource);
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession) return;
-    markAutomationSessionRunsRead(viewedSessionId, viewedSessionDeviceId);
-    if (viewedSessionDeviceId) {
-      clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
-    } else {
-      clearSystemSessionAttention(viewedSessionId);
-    }
-  }, [
-    viewedSessionId,
-    viewedSessionDeviceId,
-    activeSessionRemoteReceiptKey,
-    activeRemoteAttentionRev,
-    markAutomationSessionRunsRead,
-    scheduleSessionIndex,
-    remoteScheduleIndex,
-    viewingOrdinarySession,
-  ]);
-
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession) return;
-    const handler = () => {
-      clearSystemSessionAttention(viewedSessionId);
-    };
-    window.addEventListener('focus', handler);
-    return () => window.removeEventListener('focus', handler);
-  }, [viewedSessionId, viewingOrdinarySession]);
-
-  const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '', 'completed');
-  const activeLocalUnreadCompletion =
-    activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
-      ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
-      : null;
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
-    if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
-    clearSystemSessionAttention(viewedSessionId);
-  }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
 
   const handleSessionClick = useStableCallback(
     async (id: string, modifiers?: SessionClickModifiers) => {

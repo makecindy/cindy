@@ -6932,8 +6932,14 @@ describe('native account assignment on the executing computer', () => {
       const message = `${prefix}{"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
       expect(lease!.observeFailure({ message, errorStatus }, model, 'run')).toBe(true);
       lease?.release();
+      const expectedCooling = errorStatus === 402
+        ? {
+            '': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS,
+            'model:__account_billing_limit__': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS,
+          }
+        : { 'model:gpt-6.1-sol': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS };
       expect(h.writeCooling).toHaveBeenCalledWith(expect.objectContaining({
-        openai: { default: { 'model:gpt-6.1-sol': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } },
+        openai: { default: expectedCooling },
       }));
       vi.setSystemTime(now + 2 * 60_000);
       const during = await acquireSubscriptionAccount('openai', model, []);
@@ -14598,4 +14604,83 @@ describe('pool scheduling and model availability parity with the shared Host cor
     if (process.env.CINDY_POOL_PARITY_DUMP) console.log(`POOL_PARITY ${JSON.stringify([name, outcome])}`);
     else expect(outcome).toEqual(POOL_PARITY_GOLDEN[name]);
   });
+});
+
+it('keeps a payment-required subscription account out of selection for every model', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  const lease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(lease?.accountId).toBe('default');
+  expect(lease!.observeFailure({ errorStatus: 402, message: 'Payment Required', isTerminal: true }, 'gpt-6', 'run')).toBe(true);
+  lease!.release();
+  expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toEqual({ '': expect.any(Number) });
+  const sameModel = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(sameModel?.accountId).toBe('second');
+  sameModel?.release();
+  const otherModel = await acquireSubscriptionAccount('openai', 'gpt-6-astra', []);
+  expect(otherModel?.accountId).toBe('second');
+  otherModel?.release();
+});
+
+it('allows credits fallback while a plan-quota account is cooling for payment required', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  h.usage.mockImplementation(async (_provider: string, dir: string) => ({ codexUsage: { appServerBuckets: { codex: {
+    limitId: 'codex', updatedAt: Date.now(),
+    primary: { usedPercent: dir.endsWith('default') ? 100 : 15, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+    secondary: null,
+  } }, webSnapshot: null }, codexCredits: { hasCredits: true, unlimited: false, balance: '10000' } }));
+
+  const lease = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:a']);
+  expect(lease?.accountId).toBe('second');
+  expect(lease!.observeFailure({ errorStatus: 402, message: 'Payment Required', isTerminal: true }, 'gpt-6', 'run')).toBe(true);
+  lease!.release();
+
+  const fallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:b']);
+  expect(fallback?.accountId).toBe('default');
+  fallback!.release();
+});
+
+it('allows credits fallback when failover excludes a payment-required account', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  h.usage.mockImplementation(async (_provider: string, dir: string) => ({ codexUsage: { appServerBuckets: { codex: {
+    limitId: 'codex', updatedAt: Date.now(),
+    primary: { usedPercent: dir.endsWith('default') ? 100 : 15, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+    secondary: null,
+  } }, webSnapshot: null }, codexCredits: { hasCredits: true, unlimited: false, balance: '10000' } }));
+
+  const lease = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:a']);
+  expect(lease?.accountId).toBe('second');
+  expect(lease!.observeFailure({ errorStatus: 402, message: 'Payment Required', isTerminal: true }, 'gpt-6', 'run')).toBe(true);
+  lease!.release();
+
+  const fallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:b'], false, { exclude: new Set(['second']) });
+  expect(fallback?.accountId).toBe('default');
+  fallback!.release();
+});
+
+it('keeps payment-required cooling out of plan-quota protection after a restart', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({ codexUsage: { appServerBuckets: { codex: {
+      limitId: 'codex', updatedAt: Date.now(),
+      primary: { usedPercent: dir.endsWith('default') ? 100 : 15, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+      secondary: null,
+    } }, webSnapshot: null }, codexCredits: { hasCredits: true, unlimited: false, balance: '10000' } }));
+
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:a']);
+    expect(lease?.accountId).toBe('second');
+    expect(lease!.observeFailure({ errorStatus: 402, message: 'Payment Required', isTerminal: true }, 'gpt-6', 'run')).toBe(true);
+    lease!.release();
+    h.cooling = h.writeCooling.mock.lastCall![0];
+    clock.mockReturnValue(now + 29 * 60_000);
+    h.owner = 'owner-a:restarted-payment';
+
+    const fallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:b']);
+    expect(fallback?.accountId).toBe('default');
+    fallback!.release();
+    expect(readSubscriptionPoolAccountCoolingScopes('openai', 'second')).toEqual({ '': expect.any(Number) });
+  } finally {
+    clock.mockRestore();
+  }
 });

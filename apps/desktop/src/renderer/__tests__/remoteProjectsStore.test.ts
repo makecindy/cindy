@@ -517,6 +517,34 @@ describe('remoteProjectsStore', () => {
       expect(store.getSessionTitle('target')).toBeNull();
     });
 
+    it('keeps subscribers idle when a patch changes nothing they can show', () => {
+      const store = remoteProjectsStore;
+      store.setDeviceSessions('B', 'B', [
+        { ...mk('busy'), _count: { messages: 5 }, tags: [] },
+        { ...mk('empty'), _count: { messages: 0 } },
+      ]);
+      const read = store.captureSessionRead('B', 'busy');
+      const merged = store.getMergedRemoteSessions();
+      const visible = store.getVisibleMergedRemoteSessions();
+      const notify = vi.fn();
+      const unsubscribe = store.subscribe(notify);
+      try {
+        store.applyPatch('B', 'busy', { title: 'busy' });
+        expect(read.mergeActivity(mk('busy', { title: 'stale' })).title).toBe('busy');
+        store.applyPatch('B', 'busy', { ...store.getDeviceSessions('B')[0], _count: { messages: 6 }, tags: [] });
+        expect(notify).not.toHaveBeenCalled();
+        expect(store.getMergedRemoteSessions()).toBe(merged);
+        expect(store.getVisibleMergedRemoteSessions()).toBe(visible);
+        expect(store.getDeviceSessions('B')[0]._count).toEqual({ messages: 6 });
+
+        store.applyPatch('B', 'empty', { _count: { messages: 1 } });
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(store.getVisibleMergedRemoteSessions()[1]._count).toEqual({ messages: 1 });
+      } finally {
+        unsubscribe();
+      }
+    });
+
     it('tracks positions across replacement, duplicate ownership, deletion and nested patches', () => {
       const store = remoteProjectsStore;
       store.setDeviceSessions('A', 'A', [mk('one'), mk('two')]);

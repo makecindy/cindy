@@ -1,6 +1,6 @@
 import type { BigIntStats } from 'node:fs';
 import { lstat, readlink, realpath } from 'node:fs/promises';
-import { isAbsolute, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
 import { builtInSkillProjectionLinks } from '../../../desktop/src/main/maker-host/built-in-skills.js';
 import { getAppDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -19,6 +19,11 @@ function comparable(value: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+async function canonicalEntryKey(value: string): Promise<string | undefined> {
+  const parent = await realpath(dirname(value)).catch(() => undefined);
+  return parent === undefined ? undefined : comparable(join(parent, basename(value)));
+}
+
 function configuredAppDataDir(): string | undefined {
   try { return getAppDataDir(); } catch { return undefined; }
 }
@@ -35,16 +40,24 @@ export async function readManagedSkillLinks(
   if (!appDataDir || !isAbsolute(appDataDir)) return NO_MANAGED_LINKS;
   const appData = await realpath(appDataDir).catch(() => undefined);
   if (!appData) return NO_MANAGED_LINKS;
+  let links = await builtInSkillProjectionLinks(profile, appDataDir);
+  if (links.length === 0 && appData !== appDataDir) links = await builtInSkillProjectionLinks(profile, appData);
   const expected = new Map<string, string>();
-  for (const link of await builtInSkillProjectionLinks(profile, appData)) {
+  for (const link of links) {
     if (!isAbsolute(link.path) || !isAbsolute(link.target)) return NO_MANAGED_LINKS;
     expected.set(comparable(link.path), link.target);
+    const canonical = await canonicalEntryKey(link.path);
+    if (canonical !== undefined) expected.set(canonical, link.target);
   }
   if (expected.size === 0) return NO_MANAGED_LINKS;
   return {
     async verify(path, stat) {
       if (!stat.isSymbolicLink()) return null;
-      const target = expected.get(comparable(path));
+      let target = expected.get(comparable(path));
+      if (target === undefined) {
+        const canonical = await canonicalEntryKey(path);
+        if (canonical !== undefined) target = expected.get(canonical);
+      }
       if (target === undefined) return null;
       const raw = await readlink(path).catch(() => {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
