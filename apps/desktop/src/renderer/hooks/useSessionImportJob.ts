@@ -43,7 +43,6 @@ export function useSessionImportJob(acceptJob: AcceptJob) {
       setJob(current => {
         if (starting) return view;
         if (!current) return acceptJob(view, 'status') ? view : null;
-        // An older background job can report progress before Settings restores the latest job.
         if (request.restoreLatest && current.requestId !== view.requestId && view.startedAt > current.startedAt
           && acceptJob(view, 'status')) return view;
         return current.requestId === view.requestId ? applyProgress(current, view) : current;
