@@ -435,6 +435,28 @@ describe('recoverable fork requests', () => {
     });
   });
 
+  it('retries the same mobile side chat after shared source lookup fails before child allocation', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentDeviceId: 'share:side-chat-share' }).run();
+      const childId = randomUUID();
+      remoteInvokeMock.mockResolvedValueOnce({ ok: false, error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'unavailable' } })
+        .mockImplementation(async (_device, _channel, [request]) => {
+          if (request.op === 'direct-locate') return { ok: true, result: { deviceId: 'executor-m' } };
+          if (request.op === 'allocate') return { ok: true, result: { deviceId: 'executor-m', generation: randomUUID() } };
+          if (request.op === 'caps') return { ok: true, result: {
+            version: 1, agents: [{ kind: 'pi', available: true }], maxRuns: 16, uploadChunkBytes: 1024,
+            maxPayloadBytes: 2048, nativeFork: true, directGuestExecution: true,
+          } };
+          if (request.op === 'fork') return { ok: true, result: { newSdkSessionId: 'native-child', uuidMap: [] } };
+          throw new Error('Unexpected operation ' + request.op);
+        });
+      await expect(createSideChat('src-session', childId)).rejects.toThrow();
+      expect(remoteInvokeMock.mock.calls.map(([, , [request]]) => request.op)).toEqual(['direct-locate']);
+      await expect(createSideChat('src-session', childId)).resolves.toMatchObject({ id: childId, parentSessionId: 'src-session' });
+      expect(remoteInvokeMock.mock.calls.filter(([, , [request]]) => request.op === 'fork')).toHaveLength(1);
+    });
+  });
+
   it('retries a failed remote capability read but retains the child after a lost remote fork reply', async () => {
     await withForkReceiptDb(async db => {
       db.update(sessions).set({ agentDeviceId: 'device-b' }).run();
