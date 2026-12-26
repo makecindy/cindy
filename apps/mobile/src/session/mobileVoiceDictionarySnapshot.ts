@@ -72,8 +72,12 @@ export function buildMobileVoiceDictionaryEntryViews(
   options?: { maxAliases?: number },
 ): MobileVoiceDictionaryEntryView[] {
   const maxAliases = options?.maxAliases ?? 3;
-  const freshest = snapshots.reduce<MobileVoiceDictionarySnapshot | null>((best, snapshot) => {
-    if (!snapshot || snapshot.fetchedAt <= 0) return best;
+  const available = snapshots.filter((snapshot) => snapshot && snapshot.fetchedAt > 0);
+  const freshest = available.reduce<MobileVoiceDictionarySnapshot | null>((best, snapshot) => {
+    const vector = snapshot.stateVector;
+    if (vector && available.some(({ stateVector: other }) =>
+      other && dominates(other, vector) && !dominates(vector, other),
+    )) return best;
     return !best || isFresherMobileVoiceDictionarySnapshot(snapshot, best) ? snapshot : best;
   }, null);
   if (!freshest) return [];

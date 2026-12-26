@@ -6,6 +6,7 @@ import {
   buildMobileVoiceDictionaryEntryViews,
   collectMobileVoiceDictionaryHosts,
   isDesktopDevice,
+  type MobileVoiceDictionarySnapshot,
 } from '@/session/mobileVoiceDictionaryView';
 
 function device(overrides: Partial<DeviceView>): DeviceView {
@@ -200,6 +201,28 @@ describe('新鲜度判定', () => {
       { entries: [{ text: 'bar' }], fetchedAt: 9_000, stateVector: { b: '0000000101.0000.b' } },
     ]);
     expect(views.map((view) => view.text)).toEqual(['bar']);
+  });
+
+  it.each([
+    [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+  ] as const)('三台电脑按 %i/%i/%i 排列也不会用被覆盖的旧词条', (a, b, c) => {
+    const snapshots: MobileVoiceDictionarySnapshot[] = [
+      { entries: [{ text: '已删除的旧词' }], fetchedAt: 9_000, stateVector: { a: '0000000100.0000.a' } },
+      { entries: [{ text: '并发更新' }], fetchedAt: 5_000, stateVector: { b: '0000000101.0000.b' } },
+      { entries: [], fetchedAt: 1_000, stateVector: { a: '0000000102.0000.a' } },
+    ];
+    const views = buildMobileVoiceDictionaryEntryViews([snapshots[a]!, snapshots[b]!, snapshots[c]!]);
+    expect(views.map((view) => view.text)).toEqual(['并发更新']);
+  });
+
+  it('相同版本仍按拉取时间选取，未拉取的记录不参与覆盖判断', () => {
+    const latest = { entries: [{ text: '已拉取' }], fetchedAt: 3_000, stateVector: { a: '0000000100.0000.a' } };
+    const older = { entries: [{ text: '较早拉取' }], fetchedAt: 1_000, stateVector: { a: '0000000100.0000.a' } };
+    const unavailable = { entries: [], fetchedAt: 0, stateVector: { a: '0000000105.0000.a' } };
+    for (const valid of [[latest, older], [older, latest]]) {
+      const views = buildMobileVoiceDictionaryEntryViews([valid[0]!, unavailable, valid[1]!]);
+      expect(views.map((view) => view.text)).toEqual(['已拉取']);
+    }
   });
 
   it('跨桌面并列时不比各自主机的 emittedAt', () => {
