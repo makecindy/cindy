@@ -1283,6 +1283,8 @@ describe('shadow on the other computer', () => {
     const outer = path.join(root, 'outer');
     const project = Array.from({ length: levels }, (_, index) => `d${index}`)
       .reduce((dir, name) => path.join(dir, name), outer);
+    const home = path.join(root, 'home');
+    write(path.join(home, '.claude', 'imports'), 'personal import');
     const ancestorNote = path.join(outer, 'shared', 'notes.md');
     write(path.join(project, 'probe.txt'), 'deep probe');
     const original = `project rules\nsee ${ancestorNote}\n`;
@@ -1350,9 +1352,9 @@ describe('shadow on the other computer', () => {
       prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
       collectProjectFiles: collectProjectInstructionFiles,
       collectAncestorFiles: collectAncestorInstructionFiles,
-      collectImports: collectInstructionImports,
+      collectImports: (input) => collectInstructionImports(input, { env: {}, home }),
       collectPersonal: async () => ({
-        personal: { instructions: `personal at ${ancestorNote}`, files: [] },
+        personal: { memory: '@imports', instructions: `personal at ${ancestorNote}`, files: [] },
         roots: [],
       }),
       collectAncestorMarkers,
@@ -1369,6 +1371,9 @@ describe('shadow on the other computer', () => {
     const activeSegments = path.relative(containerDir, input.shadowDir).split(path.sep);
     expect(activeSegments).toHaveLength(levels);
     const read = (file: string) => fs.readFileSync(file, 'utf8');
+    const session = path.dirname(input.mirrorRoot);
+    expect(read(path.join(session, 'CLAUDE.md'))).toBe('@imports');
+    expect(read(path.join(session, 'imports'))).toBe('personal import');
     const remote = read(path.join(input.shadowDir, 'CLAUDE.md'));
     const rewritten = remote.match(/^@(.+),$/m)![1];
     expect(remote).toBe(`${original}@${rewritten},\n\`@${ref}\`\n`);

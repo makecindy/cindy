@@ -2016,6 +2016,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const inside = (target: string, root: string) => target.startsWith(`${root}${path.sep}`);
     const placements = new Map<string, string>();
     const relocated = new Set<string>();
+    let privateImportDir: string | undefined;
     const imports = [];
     for (const file of payload.importFiles ?? []) {
       if (file.base === 'session') {
@@ -2031,8 +2032,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!payload.virtualWorkspace || trust !== 'owner' || kind !== 'claude-code') continue;
         const ext = path.posix.extname(file.path);
         if (!/^\.[a-z0-9_-]{1,64}$/i.test(ext) && ext !== '') continue;
-        target = path.join(sessionRoot, 'imports', randomUUID() + ext);
-        if (!inside(target, path.join(sessionRoot, 'imports'))) continue;
+        // Personal imports can occupy any fixed name under the session root.
+        privateImportDir ??= path.join(sessionRoot, `imports-${randomUUID()}`);
+        target = path.join(privateImportDir, randomUUID() + ext);
+        if (!inside(target, privateImportDir)) continue;
         relocated.add(file.path);
       }
       placements.set(file.path, target);
