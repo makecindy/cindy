@@ -14,8 +14,9 @@ function isContextCompactionSnapshot(
   event: AgentEvent,
   data: ContextSnapshotStatusData,
 ): boolean {
-  return event.source === 'pi' && data.isRunning === true
-    && data.contextSnapshotAuthoritative === true && event.turnScope !== 'background'
+  return event.source === 'pi' && (data.isRunning === true || (data.isRunning === false && data.status === 'Done'))
+    && data.contextSnapshotAuthoritative === true
+    && (event.turnScope !== 'background' || data.isRunning === false)
     && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
     && (event.sessionTurnGeneration === undefined || event.sessionTurnGeneration === session.getTurnGeneration())
     && typeof data.contextTokens === 'number' && Number.isFinite(data.contextTokens) && data.contextTokens >= 0
@@ -56,7 +57,9 @@ export function contextSnapshotForEvent(
 ): { contextTokens: number; contextWindow: number } | null {
   if (event.type === 'status' && event.data) {
     const data = event.data as ContextSnapshotStatusData;
-    return contextSnapshotForStatus(isContextCompactionSnapshot(session, event, data), data);
+    const isCompactionSnapshot = isContextCompactionSnapshot(session, event, data);
+    if (event.source === 'pi' && data.contextTokens === 0 && !isCompactionSnapshot) return null;
+    return contextSnapshotForStatus(isCompactionSnapshot, data);
   }
   if (event.turnScope === 'background' || event.sessionInstanceId !== session.instanceId
     || event.sessionTurnGeneration !== session.getTurnGeneration()

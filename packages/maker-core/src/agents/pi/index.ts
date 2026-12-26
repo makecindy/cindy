@@ -6117,6 +6117,15 @@ export class PiAgent extends BaseAgent {
       }
     };
 
+    const restoreContextTokensFromTree = async (): Promise<number> => {
+      try {
+        const response = await proc.request({ type: 'get_tree' });
+        if (response.success) return piContextTokensFromTree(response.data);
+      } catch { }
+      this.deps.logger.warn('pi context usage recovery failed', { diagnostic: 'PI_CONTEXT_TREE_UNAVAILABLE' });
+      return 0;
+    };
+
     const readRetryHistory = async (compactHistory: boolean, entryId?: string) => {
       if (compactHistory) {
         const nonce = randomBytes(16).toString('hex');
@@ -6627,6 +6636,9 @@ export class PiAgent extends BaseAgent {
       };
       if (typeof stateData.model?.contextWindow === 'number' && stateData.model.contextWindow > 0) {
         ctx.contextWindow = stateData.model.contextWindow;
+      }
+      if (runtimeCaptureStage === 'switch_session') {
+        ctx.contextTokens = await restoreContextTokensFromTree();
       }
       if (
         (typeof stateData.sessionFile !== 'string' || stateData.sessionFile.length === 0) &&
@@ -8834,12 +8846,14 @@ export class PiAgent extends BaseAgent {
       },
 
       async getContextUsage() {
-        const stats = await proc.request({ type: 'get_session_stats' });
-        if (!stats.success) {
-          throw new Error(`pi get_session_stats failed: ${stats.error ?? 'unknown'}`);
+        const generation = ctx.turnGeneration;
+        const previousContextTokens = ctx.contextTokens;
+        const stats = await proc.request({ type: 'get_session_stats' }).catch(() => undefined);
+        if (!stats?.success) {
+          deps.logger.warn('pi context stats unavailable', { diagnostic: 'PI_CONTEXT_STATS_UNAVAILABLE' });
         }
         const contextUsage = (
-          stats.data as
+          (stats?.success ? stats.data : undefined) as
             | {
                 contextUsage?: {
                   tokens?: number | null;
@@ -8848,7 +8862,14 @@ export class PiAgent extends BaseAgent {
               }
             | undefined
         )?.contextUsage;
-        const totalTokens = typeof contextUsage?.tokens === 'number' && contextUsage.tokens >= 0 ? contextUsage.tokens : ctx.contextTokens;
+        const nativeTokens = contextUsage?.tokens;
+        const validNativeTokens = typeof nativeTokens === 'number' && Number.isFinite(nativeTokens) && nativeTokens >= 0;
+        const recoveredTokens = validNativeTokens
+          ? nativeTokens
+          : previousContextTokens > 0 ? previousContextTokens : await restoreContextTokensFromTree();
+        const totalTokens = generation === ctx.turnGeneration && previousContextTokens === ctx.contextTokens
+          ? recoveredTokens : ctx.contextTokens;
+        ctx.contextTokens = totalTokens;
         const nativeCapacity =
           typeof contextUsage?.contextWindow === 'number' && contextUsage.contextWindow > 0
             ? contextUsage.contextWindow

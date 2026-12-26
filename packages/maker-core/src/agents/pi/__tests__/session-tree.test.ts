@@ -313,6 +313,34 @@ describe('pi session tree adapter', () => {
     expect(piContextTokensFromTree(treeData)).toBe(69);
   });
 
+  it('retains the last positive usage across failed empty responses on the active branch', () => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 180_000 } } };
+    const failed = { ...emptyFailure, message: { ...emptyFailure.message, usage: { input: 0, cacheRead: 0, cacheWrite: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, failed, failed]))).toBe(180_000);
+    expect(piContextTokensFromTree(retryTree([failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' }, failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' },
+      { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } }, failed]))).toBe(12_000);
+  });
+
+  it.each([
+    { format: 'text', errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)' },
+    { format: 'json', errorMessage: JSON.stringify({ error: {
+      type: 'exceed_context_size_error', n_prompt_tokens: 47_011, n_ctx: 40_960,
+    } }) },
+  ])('restores a newer $format rejection measurement within the active compaction boundary', ({ errorMessage }) => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 33_375 } } };
+    const rejection = { type: 'message', message: { role: 'assistant', stopReason: 'error', errorMessage, usage: { input: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, rejection, emptyFailure]))).toBe(47_011);
+    for (const type of ['compaction', 'branch_summary']) {
+      expect(piContextTokensFromTree(retryTree([usage, rejection, { type }, emptyFailure]))).toBe(0);
+    }
+    const smaller = { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } };
+    expect(piContextTokensFromTree(retryTree([usage, rejection, smaller, emptyFailure]))).toBe(12_000);
+    expect(piContextTokensFromTree(retryTree([usage, { ...rejection,
+      message: { ...rejection.message, stopReason: 'stop' } }]))).toBe(33_375);
+  });
+
   it('drops malformed nodes rather than exposing arbitrary raw entry data', () => {
     expect(normalizePiSessionTree({ tree: [{ entry: { type: 'message' }, children: [] }] })).toEqual({
       roots: [], leafId: null, activePathIds: [],
