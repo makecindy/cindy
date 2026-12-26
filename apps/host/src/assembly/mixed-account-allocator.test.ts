@@ -34,6 +34,7 @@ import { createHostSubscriptionAccountFacts, type SubscriptionAccountAuthRead,
 import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.js';
 import { manualTimers } from '../test-support/providerGroupManualTimers.js';
 import { createHostMixedAccountAllocator, createHostSubscriptionCoolingStore } from './mixed-account-allocator.js';
 import { createHostProviderGroupAccountAllocation } from './provider-group-account-allocation.js';
@@ -65,6 +66,7 @@ async function fixture(t: TestContext, accounts: Partial<SubscriptionAccountConf
   const state = { now: Date.now(), held: false, hold: 0, changed: 0, reads: new Map<string, number>(), asked: new Map<string, number>() };
   const auth = new Map<string, string | null | Promise<string | null>>();
   const usage = new Map<string, MixedSubscriptionFacts['usage']>();
+  const clock = manualTimers();
   const disk = { gate: null as Promise<void> | null, after: null as Promise<void> | null, fail: false, stuck: false, pending: 0 };
   const coolingStore = (): MixedCoolingStore => {
     const real = createHostSubscriptionCoolingStore(() => state.hold);
@@ -123,6 +125,7 @@ async function fixture(t: TestContext, accounts: Partial<SubscriptionAccountConf
       assertWritable() { if (persist && state.held) throw new Error('profile held'); },
       now: () => state.now,
       changed: () => { state.changed++; },
+      timers: clock.timers,
     });
     cleanup.after(() => { allocator.close(); source.close(); });
     return { source, allocator, unsubscribed: () => unsubscribed };
@@ -142,7 +145,22 @@ async function fixture(t: TestContext, accounts: Partial<SubscriptionAccountConf
     return lease!.accountId;
   };
   const open = async (allocator: ReturnType<typeof make>['allocator']) => (await allocator.readSubscriptionPoolScheduling('openai', MODEL))?.accounts;
-  return { rows: rows.map(row => row.id), owner, state, auth, usage, disk, drain, make, pick, fail, open, reserve };
+  return { rows: rows.map(row => row.id), owner, state, clock, auth, usage, disk, drain, make, pick, fail, open, reserve };
+}
+
+async function cooledOnDisk(t: TestContext) {
+  const f = await fixture(t, [{}, {}, {}]);
+  const [s1, s2, s3] = f.rows as [string, string, string];
+  f.auth.set(s1, 'alice');
+  f.auth.set(s2, 'bob');
+  f.auth.set(s3, 'carol');
+  const { source, allocator } = f.make(true);
+  assert.equal(await f.fail(allocator), s1);
+  await f.drain();
+  const saved = desk()[s1];
+  assert.ok(saved);
+  const file = ownerScopedUserDataPath('subscription-account-cooling.json');
+  return { f, s1, s2, s3, source, allocator, saved, file, bytes: () => fs.readFileSync(file, 'utf8') };
 }
 
 test('a profile that switched to another account drops its old cooldown at once, while the same account signing in again keeps it', async t => {
@@ -597,6 +615,192 @@ test('an owner change or closing the allocator stops a pending cooldown write, s
   assert.equal(fs.existsSync(file), false);
 });
 
+test('closing the allocator finishes a clear still on its way to disk, so a restarted Host does not bring the old cooldown back', async t => {
+  const { f, s1, s2, allocator } = await cooledOnDisk(t);
+  const gate = deferred<void>();
+  f.disk.gate = gate.promise;
+  f.auth.set(s1, 'dave');
+  f.state.now += 31_000;
+  assert.equal(await f.fail(allocator), s1, 'the switched profile is chosen again and its new account runs out');
+  let closed = false;
+  const closing = allocator.close().then(() => { closed = true; });
+  await assert.rejects(f.reserve(allocator), /UNSUPPORTED_CAPABILITY/);
+  await tick();
+  assert.equal(closed, false, 'closing waits for the clear');
+  const desktop = { '': f.state.now + 300_000 };
+  await writeSubscriptionAccountCooling({ openai: { [s2]: desktop } });
+  gate.resolve();
+  f.disk.gate = null;
+  await closing;
+  assert.deepEqual(desk(), { [s2]: desktop }, 'only the old cooldown goes: the desktop one stays, and nothing new is saved while closing');
+  assert.equal(f.clock.pending(), 0);
+  await allocator.close();
+  assert.equal(await f.pick(f.make(true).allocator), s1);
+});
+
+test('closing the allocator tries a clear once more when saving it failed before or during closing, and gives up quietly when it fails again', async t => {
+  for (const failure of ['before', 'during', 'always'] as const) {
+    const { f, s1, source, allocator, saved } = await cooledOnDisk(t);
+    const gate = deferred<void>();
+    if (failure === 'during') f.disk.gate = gate.promise.then(() => { throw new Error('disk write failed'); });
+    else f.disk.fail = true;
+    source.invalidate('openai', s1, 'quota-reset');
+    if (failure !== 'during') await f.drain();
+    assert.deepEqual(desk()[s1], saved);
+    f.disk.fail = failure === 'always';
+    const closing = allocator.close();
+    f.disk.gate = null;
+    gate.resolve();
+    await closing;
+    assert.deepEqual(desk()[s1], failure === 'always' ? saved : undefined, failure);
+    assert.equal(f.clock.pending(), 0);
+  }
+});
+
+test('a new cooldown waiting in the same write as a clear is left out once closing starts', async t => {
+  const { f, s2, s1, source, allocator } = await cooledOnDisk(t);
+  f.disk.fail = true;
+  assert.equal(await f.fail(allocator), s2);
+  await f.drain();
+  f.disk.fail = false;
+  const gate = deferred<void>();
+  f.disk.gate = gate.promise;
+  source.invalidate('openai', s1, 'quota-reset');
+  const closing = allocator.close();
+  f.disk.gate = null;
+  gate.resolve();
+  await closing;
+  assert.deepEqual(desk(), {});
+});
+
+test('a clear queued behind a write that already landed is dropped when a hold comes and goes before its turn', async t => {
+  const { f, s1, s2, source, allocator } = await cooledOnDisk(t);
+  assert.equal(await f.fail(allocator), s2);
+  await f.drain();
+  const saved = desk()[s2];
+  assert.ok(saved);
+  const landed = deferred<void>();
+  f.disk.after = landed.promise;
+  source.invalidate('openai', s1, 'quota-reset');
+  await settle(() => !desk()[s1]);
+  source.invalidate('openai', s2, 'quota-reset');
+  const closing = allocator.close();
+  f.state.hold++;
+  f.disk.after = null;
+  landed.resolve();
+  await closing;
+  assert.deepEqual(desk(), { [s2]: saved });
+});
+
+for (const when of ['before', 'after'] as const) {
+  for (const lost of ['the desktop takes the profile', 'the desktop takes the profile and gives it back', 'the account changes'] as const) {
+    test(`when ${lost} just ${when} the allocator starts closing, a queued clear writes nothing and closing does not wait for the disk to come back`, async t => {
+      const { f, s1, source, allocator, saved, file, bytes } = await cooledOnDisk(t);
+      const before = bytes();
+      const gate = deferred<void>();
+      f.disk.gate = gate.promise;
+      source.invalidate('openai', s1, 'quota-reset');
+      const lose = () => {
+        if (lost === 'the account changes') commitVolatileAppSession('cloud', `owner-${randomUUID()}`, true);
+        else if (lost === 'the desktop takes the profile') f.state.held = true;
+        else f.state.hold++;
+      };
+      if (when === 'before') {
+        lose();
+        await allocator.close();
+      }
+      const closing = allocator.close();
+      if (when === 'after') lose();
+      gate.resolve();
+      f.disk.gate = null;
+      await closing;
+      await f.drain();
+      const current = ownerScopedUserDataPath('subscription-account-cooling.json');
+      if (lost === 'the account changes') {
+        assert.notEqual(current, file);
+        assert.equal(fs.existsSync(current), false, 'the new account gets no cooling file');
+      }
+      assert.equal(bytes(), before);
+      assert.equal(f.clock.pending(), 0);
+      commitVolatileAppSession('cloud', f.owner, true);
+      assert.deepEqual(desk()[s1], saved);
+    });
+  }
+}
+
+test('a clear left over from before a hold is not written while closing, so the desktop cooldown stands', async t => {
+  const { f, s1, source, allocator, saved, bytes } = await cooledOnDisk(t);
+  f.disk.fail = true;
+  source.invalidate('openai', s1, 'quota-reset');
+  await f.drain();
+  f.disk.fail = false;
+  f.state.hold++;
+  const before = bytes();
+  await allocator.close();
+  await f.drain();
+  assert.equal(bytes(), before);
+  assert.deepEqual(desk()[s1], saved);
+});
+
+test('a stuck disk holds closing back for five seconds at most, and a write that comes back later changes nothing', async t => {
+  const { f, s1, source, allocator, bytes } = await cooledOnDisk(t);
+  const before = bytes();
+  const gate = deferred<void>();
+  f.disk.gate = gate.promise;
+  source.invalidate('openai', s1, 'quota-reset');
+  let closed = false;
+  const closing = allocator.close().then(() => { closed = true; });
+  for (let turn = 0; turn < 20; turn++) await tick();
+  assert.equal(closed, false);
+  assert.equal(f.clock.pending(), 1);
+  f.clock.fire(5_000);
+  await closing;
+  gate.resolve();
+  f.disk.gate = null;
+  await f.drain();
+  assert.equal(bytes(), before);
+  assert.equal(f.clock.pending(), 0);
+});
+
+test('an old-style deadline the desktop rewrites just before its clear lands stays two minutes at most, because it looks exactly like the new account\'s own cooldown', async t => {
+  const f = await fixture(t, [{}, {}, {}]);
+  const [s1, s2, s3] = f.rows as [string, string, string];
+  f.auth.set(s1, 'alice');
+  f.auth.set(s2, 'bob');
+  f.auth.set(s3, 'carol');
+  const file = ownerScopedUserDataPath('subscription-account-cooling.json');
+  const left: unknown[] = [];
+  for (const genuine of [false, true]) {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(`${file}.next`, JSON.stringify({ cooling: { openai: { [s1]: f.state.now + 7 * 86_400_000 } } }));
+    await fs.promises.rename(`${file}.next`, file);
+    const { source, allocator } = f.make(true);
+    assert.equal(await f.pick(allocator), s2);
+    const gate = deferred<void>();
+    f.disk.gate = gate.promise;
+    source.invalidate('openai', s1, 'quota-reset');
+    assert.equal(await f.pick(allocator), s1);
+    const rewrittenAt = Date.now();
+    await writeSubscriptionAccountCooling({ openai: genuine
+      ? { [s1]: { '': rewrittenAt + PROVIDER_GROUP_FAILURE_COOLDOWN_MS } } : { [s3]: { [SCOPE]: rewrittenAt + 3_600_000 } } });
+    const doneAt = Date.now();
+    gate.resolve();
+    f.disk.gate = null;
+    await f.drain();
+    const value = desk()[s1] as Record<string, number>;
+    assert.deepEqual(Object.keys(value), ['']);
+    assert.ok(value['']! >= rewrittenAt + PROVIDER_GROUP_FAILURE_COOLDOWN_MS && value['']! <= doneAt + PROVIDER_GROUP_FAILURE_COOLDOWN_MS);
+    left.push(Object.keys(value));
+    f.state.now = value['']! - 1;
+    assert.equal(await f.pick(allocator), s2);
+    f.state.now = value['']! + 1;
+    assert.equal(await f.pick(allocator), s1);
+    await allocator.close();
+    f.state.now = Date.now();
+  }
+  assert.deepEqual(left[0], left[1]);
+});
+
 test('a failing or stuck cooldown write never slows a selection or fails the turn, memory cooldowns keep working and a failed write is retried', async t => {
   const f = await fixture(t, [{}, {}, {}]);
   const [s1, s2, s3] = f.rows as [string, string, string];
@@ -728,6 +932,7 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
     routeAllows: () => true,
     assertWritable() { if (state.held) throw new Error('profile held'); },
     now: () => state.now,
+    timers: manualTimers().timers,
   });
   t.after(() => allocation.close());
   const pool = hostProviderGroupOwnerPool({
@@ -749,6 +954,7 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
   const open = hostProviderGroupOwnerExecution(store, {
     isMakerTurnRunning: () => false,
     deviceLink: () => link as never,
+    executionGate: OPEN_EXECUTION_GATE,
     executionPrerequisites: { acquireAccount: allocation.acquireAccount },
   }, pool);
   const services: ProviderGroupOwnerServices = {
@@ -798,7 +1004,7 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
     withAvailabilityPolicyMutation: createAvailabilityPolicy(async () => assert.fail('unexpected share')).withAvailabilityPolicyMutation,
     inputs,
     scheduling: hostProviderGroupScheduling({ subscribe: () => () => {} }, storage),
-    openExecution: () => {
+    get execution() {
       const composed = open();
       return composed && { ...composed, sleep: async () => {} };
     },
@@ -900,6 +1106,36 @@ test('an account switch, a quota reset or a verified login heard from the owner 
     assert.equal(await f.run(await f.session(), f.fails('none', again)), 'sent');
     assert.deepEqual(again, [s1]);
   }
+});
+
+test('a login verified or a quota reset before any turn asked for an account still clears the saved cooldown, also right after the Cindy account changed', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const saved = () => writeSubscriptionAccountCooling({ openai: { [s1]: { '': f.state.now + 3_600_000 } } });
+  await saved();
+  f.pool!.loginVerified('openai', s1);
+  await settle(() => !f.saved()[s1]);
+  await f.signIn();
+  await saved();
+  f.pool!.accountFacts.invalidate('openai', null, 'quota-reset');
+  await settle(() => !f.saved()[s1]);
+  const tried: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails(s1, tried)), 'sent');
+  assert.deepEqual(tried, [s1, s2]);
+});
+
+test('closing the owner pool and then the allocation waits for a clear on its way to the cooling file, so the old cooldown is gone for the next Host', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const tried: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails(s1, tried)), 'sent');
+  assert.deepEqual(tried, [s1, s2]);
+  await settle(() => !!f.saved()[s1]);
+  f.pool!.accountFacts.invalidate('openai', s1, 'account-switch');
+  f.pool!.close();
+  assert.equal(f.allocation.acquireAccount(), null);
+  await f.allocation.close();
+  assert.equal(f.saved()[s1], undefined);
 });
 
 test('an owner change refuses the turn in flight and retires the old allocator, signing out leaves no allocator or bundle, and signing in again opens a bundle that executes on a fresh one', async t => {

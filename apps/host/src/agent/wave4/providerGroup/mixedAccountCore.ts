@@ -21,6 +21,7 @@ import { effectiveConcurrencyLimit } from '../../../../../desktop/src/shared/pro
 import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
 import type { SubscriptionAccountConfig, SubscriptionPoolConfig, SubscriptionPoolScheduling,
   SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+import { PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers } from './boundedSourceCore.js';
 import type { AcquireMixedAccount } from './mixedPoolCore.js';
 
 type Check = () => void;
@@ -58,6 +59,7 @@ export interface MixedAccountPorts {
   assertWritable(): void;
   now?(): number;
   changed?(providerId: string): void;
+  timers?: ProviderGroupBoundTimers;
 }
 
 interface Request extends Access {
@@ -85,6 +87,8 @@ interface Member extends SchedulableMember {
   belowReserve: boolean;
   planQuotaCooling: boolean;
 }
+
+export const MIXED_ACCOUNT_CLOSE_WAIT_MS = 5_000;
 
 const NO_ACCOUNT = 'No subscription account is available';
 const FULL = '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit';
@@ -156,6 +160,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   let flushing = false;
   let again = false;
   let closed = false;
+  let abandoned = false;
+  let closing: Promise<void> | undefined;
+  let flight: Promise<void> = Promise.resolve();
   const now = () => ports.now?.() ?? Date.now();
   const live = () => { if (closed || activeOwnerScopeKey() !== owner) refused(); };
   const runningOf = (id: string) => running.get(id)?.size ?? 0;
@@ -232,17 +239,17 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
 
   function flush() {
     const store = ports.coolingStore;
-    if (!store || closed) return;
+    if (!store || abandoned) return;
     if (flushing) {
       again = true;
       return;
     }
-    syncEpoch();
     flushing = true;
-    void (async () => {
+    flight = (async () => {
       try {
         do {
           again = false;
+          syncEpoch();
           const at = store.epoch();
           const fresh = (entry: { id: string; cleared: number }) => clears(entry.id) === entry.cleared;
           const batch = [...saves.values()].filter(entry => entry.epoch === at && fresh(entry));
@@ -250,14 +257,14 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           const removing = new Map(removals);
           if (!batch.length && !removing.size) break;
           const guard = () => {
-            if (closed || activeOwnerScopeKey() !== owner || store.epoch() !== at) refused();
+            if (abandoned || activeOwnerScopeKey() !== owner || store.epoch() !== at) refused();
             ports.assertWritable();
           };
           try {
             await store.update(current => {
               const delta: Record<string, Record<string, number>> = {};
               for (const entry of batch) {
-                if (!fresh(entry)) continue;
+                if (closed || !fresh(entry)) continue;
                 const scopes = delta[entry.id] ??= {};
                 scopes[entry.scope] = Math.max(scopes[entry.scope] ?? 0, entry.until);
               }
@@ -271,11 +278,49 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
             }
             break;
           }
-        } while (again && !closed);
+        } while (again && !abandoned);
       } finally {
         flushing = false;
       }
     })();
+  }
+
+  function clearable() {
+    if (activeOwnerScopeKey() !== owner) return false;
+    syncEpoch();
+    return removals.size > 0 && writable();
+  }
+
+  async function finishClears() {
+    if (flushing) await flight;
+    if (!clearable()) return;
+    flush();
+    await flight;
+  }
+
+  function shut(): Promise<void> {
+    closed = true;
+    running.clear();
+    pausedReads.clear();
+    saves.clear();
+    const abandon = () => {
+      abandoned = true;
+      removals.clear();
+    };
+    if (!clearable()) {
+      abandon();
+      return Promise.resolve();
+    }
+    const timers = ports.timers ?? PROVIDER_GROUP_REAL_TIMERS;
+    return new Promise(resolve => {
+      const limit = timers.set(() => done(), MIXED_ACCOUNT_CLOSE_WAIT_MS);
+      const done = () => {
+        timers.clear(limit);
+        abandon();
+        resolve();
+      };
+      void finishClears().then(done, done);
+    });
   }
 
   function save(id: string, scope: string, until: number) {
@@ -748,12 +793,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     load(accountId: string): number {
       return runningOf(accountId);
     },
-    close() {
-      closed = true;
-      running.clear();
-      pausedReads.clear();
-      saves.clear();
-      removals.clear();
+    close(): Promise<void> {
+      closing ??= shut();
+      return closing;
     },
   };
 }

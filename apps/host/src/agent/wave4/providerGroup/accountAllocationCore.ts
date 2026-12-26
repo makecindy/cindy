@@ -8,7 +8,7 @@ export interface GroupAccountAllocator {
   readonly acquire: AcquireMixedAccount;
   readonly readSubscriptionPoolScheduling: ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'];
   memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined;
-  close(): void;
+  close(): Promise<void>;
 }
 
 export interface GroupAccountAllocationPorts {
@@ -22,11 +22,15 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
   let adopted: { facts: HostSubscriptionAccountFactsSource; owner: SubscriptionAccountFactsOwner } | null = null;
   let live: { owner: string; facts: HostSubscriptionAccountFactsSource; allocator: GroupAccountAllocator } | null = null;
   let closed = false;
+  const retiring = new Set<Promise<void>>();
 
   function retire() {
     const previous = live;
     live = null;
-    previous?.allocator.close();
+    if (!previous) return;
+    const settled = () => { retiring.delete(work); };
+    const work: Promise<void> = previous.allocator.close().then(settled, settled);
+    retiring.add(work);
   }
 
   function current(): GroupAccountAllocator | null {
@@ -45,6 +49,14 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
         const source = factory(owner);
         const facts: HostSubscriptionAccountFactsSource = {
           ...source,
+          facts(provider, accountId, check) {
+            current();
+            return source.facts(provider, accountId, check);
+          },
+          invalidate(provider, accountId, reason) {
+            current();
+            source.invalidate(provider, accountId, reason);
+          },
           close() {
             if (adopted?.facts === facts) {
               adopted = null;
@@ -62,10 +74,11 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
     allocator: (): GroupAccountAllocator | null => current(),
     memoryCooling: (provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined =>
       current()?.memoryCooling(provider, accountId),
-    close(): void {
+    async close(): Promise<void> {
       closed = true;
       adopted = null;
       retire();
+      await Promise.all(retiring);
     },
   };
 }
