@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { DeviceView } from '@cindy/device-link';
+import { DeviceLinkError, type DeviceView } from '@cindy/device-link';
 import { projectDiagnostic } from '@/debug/diagnosticEvents';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import * as foreground from '@/widgets/foregroundTaskActivity';
@@ -57,6 +57,7 @@ function harness(devices: DeviceView[], options: { ongoingOnly?: boolean; memory
     answer: (id: string, value: unknown) => reads.set(id, async () => value),
     fail: (id: string) => reads.set(id, async () => { throw new Error('offline'); }),
     hang: (id: string) => reads.set(id, () => new Promise(() => {})),
+    reject: (id: string, error: unknown) => reads.set(id, async () => { throw error; }),
     background: () => { active = false; },
     readsOf: (id: string) => invoke.mock.calls.filter(([target]) => target === id).length,
   };
@@ -305,7 +306,76 @@ it('keeps the same rules for the ongoing-only island on Android', async () => {
   h.session.dispose();
 });
 
+const oldHost = () => new Error("[NOT_FOUND] no local IPC handler for channel 'agent-island:task-activity'");
+
+it('leaves out a computer that clearly cannot report, clears the blue dot at once and stops asking it', async () => {
+  const h = harness([device('a'), device('b')]);
+  h.reject('a', oldHost());
+  h.answer('b', report('b', 1, { waiting: 1 }));
+  await settle();
+  expect(h.last()).toMatchObject({ status: 'attention', count: 1, attentionCount: 1 });
+  receiveHostTaskActivity('b', report('b', 2, {}));
+  expect(h.writes.at(-1)?.state).toBeNull();
+  await settle(180_000);
+  expect(h.readsOf('a')).toBe(1);
+  expect(diagnostics).toContainEqual(['foreground activity read failed', { reason: 'unsupported', count: 1 }]);
+  h.session.dispose();
+});
+
+it('treats a refused channel as unsupported but keeps holding for timeouts, disconnects and other failures', async () => {
+  const refused = harness([device('a'), device('b')]);
+  refused.reject('a', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'An account-owned link is required'));
+  refused.answer('b', report('b', 1, { running: 1 }));
+  await settle();
+  expect(refused.last()).toMatchObject({ status: 'running', count: 1 });
+  refused.session.dispose();
+
+  for (const error of [
+    new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'),
+    new DeviceLinkError('NOT_CONNECTED', 'link changed'),
+    new DeviceLinkError('ACCESS_REVOKED', 'revoked'),
+    new Error('[PERMISSION_DENIED] not now'),
+    new Error('no local IPC handler for channel'),
+  ]) {
+    const h = harness([device('a'), device('b')]);
+    h.reject('a', error);
+    h.answer('b', report('b', 1, { running: 1 }));
+    await settle(2_000);
+    expect(h.writes).toEqual([]);
+    expect(h.readsOf('a')).toBe(2);
+    h.session.dispose();
+  }
+});
+
+it('asks an unsupported computer again after it reconnects and counts it once it answers', async () => {
+  const h = harness([device('a'), device('b')]);
+  h.reject('a', oldHost());
+  h.answer('b', report('b', 1, { running: 1 }));
+  await settle();
+  expect(h.last()).toMatchObject({ count: 1 });
+  h.identity.set('a', 2);
+  h.answer('a', report('a', 1, { waiting: 1 }));
+  receiveHostTaskActivity('b', report('b', 2, { running: 2 }));
+  await settle(2_000);
+  expect(h.readsOf('a')).toBe(2);
+  expect(h.last()).toMatchObject({ status: 'attention', count: 3, attentionCount: 1, runningCount: 2 });
+  h.session.dispose();
+});
+
+it('writes nothing when no computer can report', async () => {
+  const h = harness([device('a'), device('b')]);
+  h.reject('a', oldHost());
+  h.reject('b', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'An account-owned link is required'));
+  await settle(120_000);
+  expect(h.writes).toEqual([]);
+  expect(h.readsOf('a')).toBe(1);
+  expect(h.readsOf('b')).toBe(1);
+  h.session.dispose();
+});
+
 it('records foreground diagnostics with controlled reasons and counts only', () => {
+  expect(projectDiagnostic(['foreground activity read failed', { reason: 'unsupported', count: 1 }], 1))
+    .toEqual({ at: 1, event: 'foreground activity read failed', fields: { reason: 'unsupported', count: 1 } });
   expect(projectDiagnostic(['foreground activity held', { reason: 'unverified', count: 2, title: 'private' }], 1))
     .toEqual({ at: 1, event: 'foreground activity held', fields: { reason: 'unverified', count: 2 } });
   expect(projectDiagnostic(['foreground activity held', { reason: 'attention', count: 2 }], 1))

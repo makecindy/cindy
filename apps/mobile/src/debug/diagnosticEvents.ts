@@ -32,7 +32,7 @@ const names = [
   "foreground activity held",
   "foreground activity read failed",
 ] as const;
-const foregroundActivityReasons = ["unverified", "request", "invalid"];
+const foregroundActivityReasons = ["unverified", "request", "invalid", "unsupported"];
 const numericKeys = [
   "generation",
   "connection",

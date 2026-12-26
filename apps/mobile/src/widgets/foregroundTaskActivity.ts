@@ -80,6 +80,12 @@ const DIAGNOSTIC_INTERVAL_MS = 60_000;
 type RetainedPeer = { report: ForegroundHostTaskActivity; observedAt: number; staleSince: number };
 const retained = { key: undefined as string | undefined, peers: new Map<string, RetainedPeer>(), writtenObservedAt: 0 };
 
+function isUnsupportedQuery(error: unknown) {
+  const { code, message } = Object(error) as { code?: unknown; message?: unknown };
+  return code === 'CHANNEL_NOT_ALLOWED'
+    || ((code === undefined || code === 'IPC_ERROR') && typeof message === 'string' && message.startsWith('[NOT_FOUND]'));
+}
+
 export function forgetForegroundTaskActivity() {
   retained.key = undefined;
   retained.peers.clear();
@@ -105,6 +111,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     observedAt: number;
     verified: boolean;
     staleSince?: number;
+    unsupported?: number;
     reading: boolean;
     attempts: number;
     attemptIdentity: number | null;
@@ -165,6 +172,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     let missing = 0;
     let stale = 0;
     let offline = 0;
+    let participants = 0;
     let count = 0;
     let runningCount = 0;
     let attentionCount = 0;
@@ -176,6 +184,10 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
         peer.verified = false;
         offline += 1;
         continue;
+      }
+      if (peer.unsupported !== undefined) {
+        if (peer.unsupported === source.getSubscriptionIdentity?.(device, ['sessions'])) continue;
+        peer.unsupported = undefined;
       }
       if (isFresh(device, peer)) {
         peer.staleSince = undefined;
@@ -191,6 +203,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
         staleObservedAt = Math.min(staleObservedAt, peer.observedAt);
       }
       if (!peer.report) continue;
+      participants += 1;
       const { waitingCount, unreadCount, runningCount: running, selected: top, ongoingSelected: topOngoing } = peer.report;
       count += options.ongoingOnly ? waitingCount + running : waitingCount + unreadCount + running;
       runningCount += running;
@@ -207,6 +220,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       note('foreground activity held', 'unverified', missing);
       return;
     }
+    if (!participants) return;
     const hasSelected = options.ongoingOnly ? runningCount + attentionCount > 0 : Boolean(selected);
     if (!hasSelected && (offline || devices.some(device => device.remoteControlEnabled && !peers.has(device.deviceId)))) return;
     const observedAt = stale ? Math.max(lastWrittenObservedAt, staleObservedAt) : freshObservedAt;
@@ -293,6 +307,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     peer.report = report;
     peer.observedAt = observedAt;
     peer.staleSince = undefined;
+    peer.unsupported = undefined;
     peer.attempts = 0;
     if (peer.retry !== undefined) clearTimeout(peer.retry);
     peer.retry = undefined;
@@ -320,9 +335,19 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       });
       if (peer) peer.reading = false;
       if (current()) receive(device, report, started);
-    } catch {
+    } catch (error) {
       if (peer) peer.reading = false;
       if (!current()) return;
+      if (peer && isUnsupportedQuery(error)) {
+        peer.unsupported = subscription;
+        peer.report = null;
+        peer.verified = false;
+        if (peer.retry !== undefined) clearTimeout(peer.retry);
+        peer.retry = undefined;
+        note('foreground activity read failed', 'unsupported', [...peers.values()].filter(row => row.unsupported !== undefined).length);
+        publish();
+        return;
+      }
       note('foreground activity read failed', 'request', peer?.attempts ?? 0);
       retry(device);
     }
