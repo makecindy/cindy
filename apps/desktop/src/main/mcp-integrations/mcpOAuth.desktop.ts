@@ -44,7 +44,7 @@ export function forgetMcpOAuth(id: string, next?: CustomMcpConfig) {
 
 export function desktopMcpOAuth(config: CustomMcpConfig): DesktopMcpOAuth | undefined {
   const owner = getCurrentDbClientSnapshot();
-  if (!owner || hasAuthorizationHeader(config.headers) || readCustomMcpToken(config.id) ||
+  if (!owner || config.transport === 'stdio' || hasAuthorizationHeader(config.headers) || readCustomMcpToken(config.id) ||
       !oauthSecureStorageAvailable({ platform: process.platform, available: safeStorage.isEncryptionAvailable(),
         backend: safeStorage.getSelectedStorageBackend?.() })) return;
   const { id, url, transport } = config;

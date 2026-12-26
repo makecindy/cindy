@@ -130,6 +130,13 @@ it.each(['rejected', 'rotated'])('notifies only after a tool call leaves OAuth n
   }
 });
 
+it('does not expose OAuth for local stdio servers', () => {
+  expect(desktopMcpOAuth({
+    id: 'local', name: 'Local', transport: 'stdio', url: '', headers: {},
+    stdio: { command: 'node', args: [], env: {} },
+  })).toBeUndefined();
+});
+
 it('does not notify for obsolete bindings, previous owners or failed writes', () => {
   const config = { id: 'assets', name: 'Assets', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
   const changed = vi.fn();

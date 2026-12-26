@@ -23,6 +23,12 @@ describe('CustomMcpProvider', () => {
     expect(make({}).name).toBe('mytools');
   });
 
+  it('exposes remote custom MCP only for network transports', () => {
+    expect(make({ transport: 'http' }).remoteCustomMcp).toBe(true);
+    expect(make({ transport: 'sse' }).remoteCustomMcp).toBe(true);
+    expect(make({ transport: 'stdio', url: '', stdio: { command: 'node', args: [], env: {} } }).remoteCustomMcp).toBe(false);
+  });
+
   it('toClaudeSdkConfig returns native http config without token', () => {
     expect(make({ transport: 'http' }).toClaudeSdkConfig(ctx)).toEqual({
       type: 'http',
