@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger';
-import { withWorktreeGitAdmission, gitExec, GitExecError, type GitExecResult } from '../worktree/gitExec';
+import { withWorktreeGitAdmission, GitExecError } from '../worktree/gitExec';
 import {
   CodexFileRewindExecutionError,
   findBlockedGitOperationMarker,
@@ -20,6 +20,12 @@ import {
   type CreateShadowSavepointInput,
   type ShadowSavepointResult,
 } from './gitSnapshotService';
+import { isolatedGitExec } from './isolatedGitExec';
+import {
+  assertSafeMaterializedCheckout,
+  type SnapshotCheckoutCommitTarget,
+  type SnapshotCheckoutGitExec,
+} from './snapshotCheckoutSafety';
 import { resolveSnapshotGitPath } from './snapshotFileFilter';
 
 const log = createLogger('git-snapshot');
@@ -36,7 +42,7 @@ export interface CodexFileRestoreExecutionResult {
 
 interface CodexFileRestoreExecutorDeps {
   beforeWrite?: () => void;
-  gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>;
+  gitExec: SnapshotCheckoutGitExec;
   createRollbackId: () => string;
   createShadowSavepoint: (
     repoPath: string,
@@ -55,7 +61,7 @@ export interface CodexFileRestoreLockedRollbackHooks<T> {
 }
 
 const defaultDeps: CodexFileRestoreExecutorDeps = {
-  gitExec,
+  gitExec: isolatedGitExec,
   createRollbackId: randomUUID,
   createShadowSavepoint,
   createShadowMarker,
@@ -175,18 +181,24 @@ async function executeCodexFileRestorePlanLocked(
   }
 
   let applied: WorktreeApplyResult;
+  let mutationStarted = false;
   try {
-    applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d);
+    applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d, {
+      preRollbackCommit,
+      onMutationStart: () => { mutationStarted = true; },
+    });
   } catch (err) {
-    await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
-      (healErr) => {
-        log.warn('[file-restore] self-heal after failed restore also failed', {
-          repoRoot: plan.repoRoot,
-          rollbackId,
-          error: healErr instanceof Error ? healErr.message : String(healErr),
-        });
-      },
-    );
+    if (mutationStarted) {
+      await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
+        (healErr) => {
+          log.warn('[file-restore] self-heal after failed restore also failed', {
+            repoRoot: plan.repoRoot,
+            rollbackId,
+            error: healErr instanceof Error ? healErr.message : String(healErr),
+          });
+        },
+      );
+    }
     throw toRewindGitFailed(err);
   }
 
@@ -296,6 +308,7 @@ async function makeWorktreeMatchCommit(
   targetCommit: string,
   paths: readonly string[],
   deps: CodexFileRestoreExecutorDeps,
+  protection?: { preRollbackCommit: string; onMutationStart: () => void },
 ): Promise<WorktreeApplyResult> {
   const pathspecs = paths.map((p) => `:(literal)${p}`);
   const worktreeTree = await deps.writeWorktreeTree(repoRoot, paths);
@@ -325,6 +338,17 @@ async function makeWorktreeMatchCommit(
       else toRestore.push(filePath);
     }
   }
+
+  if (toRestore.length === 0 && toDelete.length === 0) return { restored: [], deleted: [] };
+
+  const changedPaths = [...toRestore, ...toDelete];
+  const checkoutTargets: SnapshotCheckoutCommitTarget[] = [
+    { commit: targetCommit, paths: changedPaths },
+  ];
+  if (protection) {
+    checkoutTargets.push({ commit: protection.preRollbackCommit, paths: changedPaths });
+  }
+  await assertSafeMaterializedCheckout(repoRoot, checkoutTargets, deps.gitExec);
 
   const repoReal = await fs.realpath(repoRoot);
   const affectedSet = new Set(paths);
@@ -364,6 +388,7 @@ async function makeWorktreeMatchCommit(
     collisionsToClear.push({ filePath, realAbs: resolved.realAbs });
   }
 
+  protection?.onMutationStart();
   for (const { realAbs } of deletions) {
     deps.beforeWrite?.();
     await fs.rm(realAbs, { recursive: true, force: true }).catch((err: unknown) => {
@@ -479,12 +504,15 @@ async function ensureNoActiveGitOperation(
   repoRoot: string,
   deps: CodexFileRestoreExecutorDeps,
 ): Promise<void> {
-  if (await findBlockedGitOperationMarker(repoRoot, deps.gitExec)) {
-    throw new CodexFileRewindExecutionError(
-      'REWIND_GIT_FAILED',
-      '文件回退需要 Git 仓库没有进行中的 merge/rebase/cherry-pick/revert，请先完成或中止当前 Git 操作',
-    );
+  try {
+    if (!(await findBlockedGitOperationMarker(repoRoot, deps.gitExec))) return;
+  } catch (err) {
+    throw toRewindGitFailed(err);
   }
+  throw new CodexFileRewindExecutionError(
+    'REWIND_GIT_FAILED',
+    '文件回退需要 Git 仓库没有进行中的 merge/rebase/cherry-pick/revert，请先完成或中止当前 Git 操作',
+  );
 }
 
 function toRewindGitFailed(err: unknown): CodexFileRewindExecutionError {
