@@ -29,7 +29,7 @@ export interface BlueBubblesMessage {
   attachments?: BlueBubblesAttachment[];
   threadOriginatorGuid?: string;
   associatedMessageGuid?: string;
-  associatedMessageType?: number;
+  associatedMessageType?: number | string;
   replyToGuid?: string | null;
   attributedBody?: unknown;
 }
@@ -213,10 +213,10 @@ export class BlueBubblesApi {
     else await this.request('DELETE', path, undefined, false, 5_000, true);
     return true;
   }
-  async react(chatGuid: string, messageGuid: string, reaction: BlueBubblesReaction, remove = false): Promise<boolean> {
+  async react(chatGuid: string, selectedMessageGuid: string, reaction: BlueBubblesReaction, remove = false): Promise<boolean> {
     if (!this.capabilities.enhanced || !BLUEBUBBLES_REACTIONS.includes(reaction)) return false;
     await this.request('POST', '/api/v1/message/react', {
-      chatGuid, messageGuid, reaction: remove ? `-${reaction}` : reaction,
+      chatGuid, selectedMessageGuid, reaction: remove ? `-${reaction}` : reaction,
     });
     return true;
   }

@@ -69,15 +69,17 @@ const TAPBACKS: Record<number, { reaction: BlueBubblesReaction; emoji: string; r
   3004: { reaction: 'emphasize', emoji: '‼️', removed: true },
   3005: { reaction: 'question', emoji: '❓', removed: true },
 };
+const TAPBACK_TYPES = new Map(Object.entries(TAPBACKS).map(([type, tapback]) =>
+  [tapback.removed ? `-${tapback.reaction}` : tapback.reaction, Number(type)] as const));
 function reactionType(message: BlueBubblesMessage): number | undefined {
-  const raw = message.associatedMessageType as unknown;
-  const value = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN;
+  const raw = message.associatedMessageType;
+  const value = typeof raw === 'string' ? TAPBACK_TYPES.get(raw.trim()) ?? Number(raw) : raw ?? NaN;
   return Number.isInteger(value) && value >= 2000 ? value : undefined;
 }
-function inboundReaction(message: BlueBubblesMessage): InboundReaction | undefined {
-  const type = reactionType(message);
-  const target = message.associatedMessageGuid;
-  if (type === undefined || typeof target !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(target)) return undefined;
+function inboundReaction(message: BlueBubblesMessage, type: number | undefined): InboundReaction | undefined {
+  if (type === undefined || typeof message.associatedMessageGuid !== 'string') return undefined;
+  const target = message.associatedMessageGuid.replace(/^(?:bp:|p:\d+\/)/, '');
+  if (!/^[A-Za-z0-9_-]{1,256}$/.test(target)) return undefined;
   const known = TAPBACKS[type];
   return known
     ? { targetMessageId: target, ...known }
@@ -691,7 +693,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
             && participants.every(person => person.service === 'iMessage');
           const service = message.handle?.service ?? (verifiedSelfService ? 'iMessage' : undefined);
           const associatedType = reactionType(message);
-          const reaction = inboundReaction(message);
+          const reaction = inboundReaction(message, associatedType);
           if (message.guid !== guid || echoChat || (message.isFromMe && (!selfAddress || sender !== selfAddress)) || !chat || !sender || service !== 'iMessage'
             || (message.service != null && message.service !== 'iMessage')
             || !Number.isFinite(message.dateCreated) || message.dateCreated < receipts.activatedAtFor(chat.guid)

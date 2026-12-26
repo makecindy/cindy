@@ -1944,14 +1944,19 @@ describe('BlueBubbles local ingress', () => {
     expect(setTyping).toHaveBeenCalledWith(f.chat.guid, false);
   });
 
-  it('delivers inbound reactions as ambient context without marking them ignored', async () => {
+  it.each([
+    [2001, 3000, 'target', 'target', undefined],
+    ['like', '-love', 'target', 'target', 'Liked "report ready"'],
+    [2001, 3000, 'p:0/target', 'bp:target', undefined],
+    ['like', '-love', 'p:12/target', 'bp:target', 'Liked "report ready"'],
+  ] as const)('delivers inbound reactions as ambient context without marking them ignored (%s, %s, %s)', async (add, remove, addTarget, removeTarget, text) => {
     const f = await fixture();
     f.message('target', { text: 'report ready' });
     await f.webhook('target');
     await vi.waitFor(() => expect(f.received).toHaveLength(1));
     f.received.length = 0;
-    f.message('reaction-add', { associatedMessageType: 2001, associatedMessageGuid: 'target', text: undefined });
-    f.message('reaction-remove', { associatedMessageType: 3000, associatedMessageGuid: 'target', text: undefined });
+    f.message('reaction-add', { associatedMessageType: add, associatedMessageGuid: addTarget, text });
+    f.message('reaction-remove', { associatedMessageType: remove, associatedMessageGuid: removeTarget, text: undefined });
     await f.webhook('reaction-add');
     await f.webhook('reaction-remove');
     await vi.waitFor(() => expect(f.received).toHaveLength(2));
@@ -2013,8 +2018,8 @@ it('gates typing, reactions and quoted replies on Private API availability', asy
     { method: 'GET', path: '/api/v1/server/info' },
     { method: 'POST', path: typingPath },
     { method: 'DELETE', path: typingPath },
-    { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, messageGuid: 'target', reaction: 'love' } },
-    { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, messageGuid: 'target', reaction: '-love' } },
+    { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, selectedMessageGuid: 'target', reaction: 'love' } },
+    { method: 'POST', path: '/api/v1/message/react', body: { chatGuid: chat, selectedMessageGuid: 'target', reaction: '-love' } },
     { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'hello', tempGuid: 'temp', method: 'private-api', selectedMessageGuid: 'target' } },
     { method: 'POST', path: '/api/v1/message/text', body: { chatGuid: chat, message: 'plain', tempGuid: 'temp2', method: 'apple-script' } },
   ]);
