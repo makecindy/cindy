@@ -225,6 +225,7 @@ async function createQueryRuntimeFixture(
   opts: {
     restart?: { profile: string; prior?: LostGrant };
     maker?: ReturnType<typeof createFakeMaker>;
+    taskControls?: Parameters<typeof createHostPluginRuntime>[0]['taskControls'];
     modelRouteSources?: Parameters<typeof createHostPluginRuntime>[0]['modelRouteSources'];
     plugins?: Array<{
       id: string;
@@ -350,6 +351,7 @@ async function createQueryRuntimeFixture(
     assets: { bridgeSource: '', executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
     credentials: opts.credentials ?? { read: () => null, write() {}, remove: () => true },
     getLoginEmail: () => null,
+    taskControls: opts.taskControls,
     modelRouteSources: opts.modelRouteSources ?? (() => ({ localViews: async () => [], localAgents: () => [] })),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     getSession: sessionId => opts.maker ? opts.maker.getSession(sessionId) : runningSessions.has(sessionId) ? ({ isTurnRunning: () => true } as never) : undefined,
@@ -620,7 +622,9 @@ test('observe-request serves project-tasks and local session-status while enforc
 });
 
 test('companions-request serves local directory plus companions homed elsewhere as offline without a device link, avatar, reply, history, watch/unwatch and fails closed on open without a window and unknown answers', async t => {
+  const taskControls: NonNullable<Parameters<typeof createHostPluginRuntime>[0]['taskControls']> = {};
   const f = await createQueryRuntimeFixture(t, {
+    taskControls,
     plugins: [
       {
         id: 'comp-full',
@@ -771,6 +775,18 @@ test('companions-request serves local directory plus companions homed elsewhere 
   assert.equal(roAnswer.ok, false);
   assert.equal(roAnswer.error.code, 'PERMISSION_DENIED');
 
+  const roModel = await roPage.send('send', {
+    type: 'companions-request', kind: 'model', companionId: 'bot-alpha',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(roModel.ok, false);
+  assert.equal(roModel.error.code, 'PERMISSION_DENIED');
+
+  const fullModel = await fullPage.send('send', {
+    type: 'companions-request', kind: 'model', companionId: 'bot-alpha',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(fullModel.ok, false);
+  assert.equal(fullModel.error.code, 'HOST_NOT_READY');
+
   const fullAnswer = await fullPage.send('send', {
     type: 'companions-request', kind: 'answer', companionId: 'bot-alpha', interactionRef: 'ref-1',
     answer: { kind: 'permission', decision: 'allow' },
@@ -783,6 +799,32 @@ test('companions-request serves local directory plus companions homed elsewhere 
   };
   assert.equal(openRes.ok, false);
   assert.equal(openRes.error.code, 'HOST_NOT_READY');
+  const route = { agentKind: 'acp', providerId: 'plugin', model: 'demo', effort: '', fastMode: false };
+  const readModel = () => fullPage.send('send', {
+    type: 'companions-request', kind: 'model', companionId: 'bot-alpha',
+  });
+  let demote = false;
+  const reads: string[] = [];
+  taskControls.runtime = {
+    async getSessionRuntime({ targetSessionId }) {
+      reads.push(targetSessionId);
+      if (demote) companionHomes.update(companionSnapshot({
+        enabled: true, selfDeviceId: 'local-dev', humanActorId: null, actors: [], demotedBotIds: ['bot-alpha'],
+      }));
+      return { ok: true, runtime: { effectiveProfile: route } } as never;
+    },
+    async readRuntimeProfiles() { return null; },
+    readPendingSwitch() { throw new Error('unexpected pending read'); },
+    async setSessionRuntime() { throw new Error('unexpected write'); },
+  };
+  assert.deepEqual(await readModel(), { ok: true, data: { route } });
+  demote = true;
+  const hidden = { ok: false, error: { code: 'TARGET_UNAVAILABLE' } };
+  assert.partialDeepStrictEqual(await readModel(), hidden);
+  assert.equal(companionHomes.isHomeHere('bot-alpha'), true);
+  assert.equal(companionHomes.isShadowed('bot-alpha'), true);
+  assert.partialDeepStrictEqual(await readModel(), hidden);
+  assert.deepEqual(reads, ['sess-bot-alpha', 'sess-bot-alpha']);
   assertSlowFsObserved(t);
 });
 
@@ -2911,6 +2953,10 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
       async sessionStatus() { return []; },
     },
     companions: {
+      async model(companionId, assertAuthorized) {
+        assertAuthorized();
+        return { agentKind: 'cc', providerId: 'anthropic', model: `model-${companionId}`, effort: 'medium', fastMode: false };
+      },
       async list() { return []; },
       async avatar() { return { src: null, fallback: 'A' }; },
       async reply() { return null; },
@@ -2940,6 +2986,14 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
 
   const queries = createHostPluginPipeQueryCore(ports);
   t.after(() => queries.close());
+
+  const modelRes = await queries.handleCompanionsRequest('p1', { type: 'companions-request', kind: 'model', companionId: 'bot-alpha' }, ctx);
+  assert.deepEqual(modelRes, {
+    ok: true,
+    data: {
+      route: { agentKind: 'cc', providerId: 'anthropic', model: 'model-bot-alpha', effort: 'medium', fastMode: false },
+    },
+  });
 
   const pendingObserve = queries.handleObserveRequest('p1', { type: 'observe-request', kind: 'project-tasks', project: '/p' }, ctx);
   await observeEntered;

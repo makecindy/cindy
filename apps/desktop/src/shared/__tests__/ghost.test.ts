@@ -5755,3 +5755,17 @@ it('lists fileOpener as its own permission, caps it to reviewed extensions and k
   expect(installed.ok).toBe(true);
   if (installed.ok) expect(installed.manifest.fileOpener).toBeUndefined();
 });
+
+it('forwards the companion model query and unwraps the route', async () => {
+  const route = { model: 'demo', providerId: 'provider' };
+  const sent: unknown[] = [];
+  const bridge = createGhostPageBridge({
+    ping: async () => ({ ok: true, id: 'demo' }),
+    send: async payload => {
+      sent.push(payload);
+      return { ok: true, data: { route } };
+    },
+  });
+  expect(await bridge.api.companions.model({ companionId: 'a' })).toEqual({ route });
+  expect(sent).toEqual([{ type: 'companions-request', kind: 'model', companionId: 'a' }]);
+});

@@ -221,6 +221,7 @@ import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionSt
 import { openPluginSession, readPluginSessionStatuses } from './pluginSessionNavigation.js';
 import { readProjectedSession } from '../localDb/sessionBatchReads.js';
 import { selectSessionWithCount } from '../localDb/sessionQueries.js';
+import { readCompanionModel } from './pluginCompanionModel.js';
 import { createPluginCompanionHost } from './pluginCompanionHost.js';
 import { createPluginTargetStore } from './pluginTargetStore.js';
 import { collectPluginAttachmentPayloadTexts, withPluginMessageAttachments } from '../cindy-media/pluginMessageAttachments.js';
@@ -20599,6 +20600,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   if (liveReader) makerSessionRegistry.handle(COMPANION_LIVE_CHANNEL, liveReader);
   const companionHub = setPluginCompanionAdapter({
     ...companionHost,
+    model: (id, guard) => readCompanionModel(id, guard, {
+      localIdentity: companionHost.localIdentity,
+      read: async targetSessionId => {
+        const current = await readSessionRuntimeWithAcp({ targetSessionId });
+        return current.ok ? current.runtime.effectiveProfile ?? null : null;
+      },
+      resolve: resolveProviderGroupImplicitProvider,
+    }),
     list: guard => {
       settleCompanionOwner();
       subscribeCompanionChanges();
