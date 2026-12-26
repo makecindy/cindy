@@ -54,7 +54,6 @@ async function internalAbsoluteLink(
   if (inside(root, raw)) return path.relative(root, raw);
   if (inside(realRoot, raw)) return path.relative(realRoot, raw);
   if (inside(logicalRoot, raw)) return undefined;
-  // A symlink before ".." can change which parent the filesystem follows.
   if (!raw.split(process.platform === 'win32' ? /[\\/]/ : '/').includes('..')) {
     const name = path.basename(logicalRoot);
     for (let dir = path.resolve(raw); dir !== path.dirname(dir); dir = path.dirname(dir)) {
