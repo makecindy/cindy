@@ -25,7 +25,6 @@ import {
 import { formatSidebarTime, formatSidebarTimeAbsolute } from '../lib/formatSidebarTime';
 import type { TaskInfoField } from '../hooks/useTaskInfoFields';
 import type { SessionWorktreeInfo } from './sessionWorktreeInfo';
-import type { UnmergedMarker } from './sessionUnmergedStore';
 
 const log = createLogger('SessionInfoMeta');
 
@@ -45,6 +44,7 @@ export function buildSessionInfoPieces(
   t: TFunc,
   hasPrRef = false,
   hasWorktree = false,
+  hasUnmerged = false,
 ): SessionInfoPiece[] {
   const pieces: SessionInfoPiece[] = [];
   for (const field of fields) {
@@ -82,6 +82,10 @@ export function buildSessionInfoPieces(
         title: formatSidebarTimeAbsolute(activityIso),
         dateTime: activityIso,
       });
+      continue;
+    }
+    if (field === 'unmerged' && hasUnmerged) {
+      pieces.push({ key: 'unmerged', text: t('ccAgent.sidebar.unmergedChanges.label') });
       continue;
     }
     if (field === 'pr' && hasPrRef) {
@@ -263,11 +267,6 @@ function WorktreePiece({ info }: { info: SessionWorktreeInfo }) {
   );
 }
 
-function UnmergedPiece() {
-  const { t } = useTranslation();
-  return <span className="shrink-0">{t('ccAgent.sidebar.unmergedChanges.label')}</span>;
-}
-
 function SidebarRelativeTime({ dateTime, fallback }: { dateTime: string; fallback: string }) {
   const { t } = useTranslation();
   useMinuteClock();
@@ -278,18 +277,16 @@ export function SessionInfoMeta({
   pieces,
   prRef,
   worktree,
-  unmerged,
   isActive,
   className,
 }: {
   pieces: readonly SessionInfoPiece[];
   prRef?: SessionPrRef;
   worktree?: SessionWorktreeInfo;
-  unmerged?: UnmergedMarker | null;
   isActive?: boolean;
   className?: string;
 }) {
-  if (pieces.length === 0 && !prRef && !worktree && !unmerged) return null;
+  if (pieces.length === 0 && !prRef && !worktree) return null;
   const leadsWithWorktree = Boolean(worktree) && !pieces.some((piece) => piece.key === 'worktree');
   return (
     <span
@@ -303,13 +300,11 @@ export function SessionInfoMeta({
         <PrNumberPiece prRef={prRef} isActive={isActive} />
       )}
       {worktree && leadsWithWorktree && <WorktreePiece info={worktree} />}
-      {unmerged && <UnmergedPiece />}
       {pieces.map((piece, index) => (
         <span key={piece.key} className="flex shrink-0 items-center gap-1" title={piece.title}>
           {(index > 0 ||
             (prRef && !pieces.some((p) => p.key === 'pr')) ||
-            leadsWithWorktree ||
-            unmerged) && (
+            leadsWithWorktree) && (
             <span aria-hidden className="opacity-50">
               ·
             </span>

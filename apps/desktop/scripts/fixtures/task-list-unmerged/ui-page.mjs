@@ -4,7 +4,7 @@ const storage = (mode, fields) => ({
   'sidebar.mainListMode': mode,
   'cc-agent.sidebar.filter.groupBy': 'flat',
   'cc-agent.sidebar.filter.sortBy': 'created',
-  'cc-agent.sidebar.filter.taskInfo': JSON.stringify({ version: 2, fields }),
+  'cc-agent.sidebar.filter.taskInfo': JSON.stringify({ version: 5, fields }),
 });
 
 export default {
@@ -33,9 +33,10 @@ export default {
     },
   },
   cases: {
-    default: { about: 'Text rows: only the two forgotten worktree tasks carry the label, hovering explains why', viewport: { width: 620, height: 330 }, storage: storage('text', ['pr', 'time']) },
-    list: { about: 'Two-line rows: the label sits beside the time', viewport: { width: 340, height: 440 }, storage: storage('list', ['pr', 'time']) },
-    narrow: { about: 'Narrow sidebar keeps the label whole and shortens the title', viewport: { width: 240, height: 330 }, storage: storage('text', ['pr', 'time']) },
+    default: { about: 'Text rows: only the two forgotten worktree tasks carry the label, hovering explains why', viewport: { width: 620, height: 330 }, storage: storage('text', ['pr', 'unmerged', 'time']) },
+    list: { about: 'Two-line rows: the label sits beside the time', viewport: { width: 340, height: 440 }, storage: storage('list', ['pr', 'unmerged', 'time']) },
+    narrow: { about: 'Narrow sidebar keeps the label whole and shortens the title', viewport: { width: 240, height: 330 }, storage: storage('text', ['pr', 'unmerged', 'time']) },
+    setting: { about: 'Upgraded choices start with the label on; turning it off in task information removes it and stops the checks', viewport: { width: 1000, height: 560 }, storage: { ...storage('text', []), 'cc-agent.sidebar.filter.taskInfo': JSON.stringify({ version: 4, fields: ['pr', 'time'] }) } },
   },
   async check(page, ui) {
     const label = await ui.t('ccAgent.sidebar.unmergedChanges.label');
@@ -47,6 +48,19 @@ export default {
       await page.evaluate(() => window.unmergedRequests.map((ids) => [...ids].sort())),
       [['merged', 'uncommitted', 'unmerged']],
     );
+    if (ui.case === 'setting') {
+      await page.getByTestId('display-settings').getByRole('button').click();
+      await page.getByRole('menuitem').filter({ hasText: await ui.t('ccAgent.sidebar.taskInfoHeading') }).first().press('ArrowRight');
+      const option = page.getByRole('menuitemcheckbox').filter({ hasText: label });
+      assert.equal(await option.getAttribute('aria-checked'), 'true');
+      await ui.capture('on');
+      await option.click();
+      assert.equal(await option.getAttribute('aria-checked'), 'false');
+      await page.waitForFunction((text) => ![...document.querySelectorAll('[data-session-id]')].some((element) => element.textContent.includes(text)), label);
+      assert.equal(await page.evaluate(() => window.unmergedRequests.length), 1);
+      await ui.capture('off');
+      return;
+    }
     for (const id of ['uncommitted', 'unmerged']) {
       const box = await row(id).getByText(label, { exact: true }).evaluate((element) => {
         const text = element.getBoundingClientRect();

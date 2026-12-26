@@ -53,7 +53,6 @@ import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
 import { buildSessionInfoPieces, SessionInfoMeta, type SessionInfoPiece } from './SessionInfoMeta';
 import { useTaskInfoWorktree, type SessionWorktreeInfo } from './sessionWorktreeInfo';
-import type { UnmergedMarker } from './sessionUnmergedStore';
 import { useSessionUnmerged } from './useSessionUnmerged';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import type { SessionPrRef } from '@/lib/gitContext.types';
@@ -428,14 +427,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const cardPrRefs = usePrRefsForSession(session.id);
   const cardInfoPrRef = taskInfoFields.includes('pr') ? cardPrRefs[0] : undefined;
   const cardInfoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
-  const cardInfoPieces = buildSessionInfoPieces(
-    session,
-    taskInfoFields,
-    activityIso,
-    t,
-    cardInfoPrRef != null,
-    cardInfoWorktree != null,
-  );
   const showCardRightStatus = inPinnedSection && rightStatusKind !== 'time';
   const { registerPrConsumer } = usePrActions();
   const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
@@ -461,11 +452,21 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const confirmPillRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const unmerged = useSessionUnmerged(session, cardRef, {
+    enabled: taskInfoFields.includes('unmerged'),
     hasPrRef: cardPrRefs.length > 0,
     isRunning: leftIconRunning,
   });
+  const cardInfoPieces = buildSessionInfoPieces(
+    session,
+    taskInfoFields,
+    activityIso,
+    t,
+    cardInfoPrRef != null,
+    cardInfoWorktree != null,
+    unmerged != null,
+  );
   const hasCardInfoMeta =
-    cardInfoPieces.length > 0 || cardInfoPrRef != null || cardInfoWorktree != null || unmerged != null;
+    cardInfoPieces.length > 0 || cardInfoPrRef != null || cardInfoWorktree != null;
   const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
     usePointerNavigationFocus(cardRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
@@ -1092,7 +1093,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 pieces={cardInfoPieces}
                 prRef={cardInfoPrRef}
                 worktree={cardInfoWorktree ?? undefined}
-                unmerged={unmerged}
                 isActive={isActive}
                 isArchived={isArchived}
                 canQuickArchive={canQuickArchive}
@@ -1368,7 +1368,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               pieces={cardInfoPieces}
               prRef={cardInfoPrRef}
               worktree={cardInfoWorktree ?? undefined}
-              unmerged={unmerged}
               isActive={isActive}
               className={cn(
                 'ml-auto text-11 font-medium leading-none',
@@ -1463,7 +1462,6 @@ function TimeActionsSlot({
   pieces,
   prRef,
   worktree,
-  unmerged,
   isActive,
   isArchived,
   canQuickArchive,
@@ -1491,7 +1489,6 @@ function TimeActionsSlot({
   pieces: readonly SessionInfoPiece[];
   prRef?: SessionPrRef;
   worktree?: SessionWorktreeInfo;
-  unmerged?: UnmergedMarker | null;
   isActive: boolean;
   isArchived: boolean;
   canQuickArchive: boolean;
@@ -1537,7 +1534,6 @@ function TimeActionsSlot({
             pieces={pieces}
             prRef={prRef}
             worktree={worktree}
-            unmerged={unmerged}
             isActive={isActive}
             className="leading-none"
           />

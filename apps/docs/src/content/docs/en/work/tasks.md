@@ -179,6 +179,8 @@ On desktop, the task list shows **Unmerged** next to the time when a local task 
 
 Cindy only compares Git records already on this computer and never goes online for this check. After your changes are merged on a site such as GitHub, fetch the latest code in the project and the label goes away shortly after. Squash merges are recognized. When Cindy cannot tell, it shows no label.
 
+The label is on by default. To hide it, open **Sidebar settings** and clear **Unmerged** under **Session info**. Cindy then stops checking these changes for the task list.
+
 ## Merge task commits locally
 
 In desktop branch review for a local worktree task, select a local target independently of the comparison branch. Preview the commit and file counts, then confirm the fast-forward. Uncommitted edits stay in the task. Nothing is pushed and the worktree is retained.

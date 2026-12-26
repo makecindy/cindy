@@ -3,7 +3,9 @@ import { useRef } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { SessionInfoMeta } from '../SessionInfoMeta';
+import type { Session } from '@/lib/ccAgent.types';
+import type { TaskInfoField } from '../../hooks/useTaskInfoFields';
+import { buildSessionInfoPieces, SessionInfoMeta } from '../SessionInfoMeta';
 import { resetSessionUnmergedStoreForTests, UNMERGED_BATCH_DELAY_MS } from '../sessionUnmergedStore';
 import { useSessionUnmerged } from '../useSessionUnmerged';
 
@@ -14,15 +16,19 @@ vi.mock('@/contexts/PrRefsContext', () => ({
 }));
 
 const LABEL = 'ccAgent.sidebar.unmergedChanges.label';
+const t = (key: string) => key;
 const read = vi.fn();
 const task = { id: 'task', worktreePath: '/demo/.cindy-worktrees/calm-river', deviceLinkDeviceId: undefined, remoteHostId: null };
 
-function Row({ session = task, hasPrRef = false, isRunning = false }: {
-  session?: Parameters<typeof useSessionUnmerged>[0]; hasPrRef?: boolean; isRunning?: boolean;
+function Row({ session = task, fields = ['unmerged', 'tokens'], hasPrRef = false, isRunning = false }: {
+  session?: Parameters<typeof useSessionUnmerged>[0]; fields?: readonly TaskInfoField[]; hasPrRef?: boolean; isRunning?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const unmerged = useSessionUnmerged(session, ref, { hasPrRef, isRunning });
-  return <div ref={ref}><SessionInfoMeta pieces={[{ key: 'tokens', text: '12K' }]} unmerged={unmerged} /></div>;
+  const unmerged = useSessionUnmerged(session, ref, { enabled: fields.includes('unmerged'), hasPrRef, isRunning });
+  const pieces = buildSessionInfoPieces(
+    { ...session, totalTokenUsage: 12_000 } as Session, fields, undefined, t, false, false, unmerged != null,
+  );
+  return <div ref={ref}><SessionInfoMeta pieces={pieces} /></div>;
 }
 
 const settle = () => act(() => vi.advanceTimersByTimeAsync(UNMERGED_BATCH_DELAY_MS));
@@ -47,7 +53,7 @@ it('labels a worktree task that has no pull request', async () => {
   expect(screen.queryByText(LABEL)).toBeNull();
   await settle();
   expect(screen.getByText(LABEL)).toBeTruthy();
-  expect(container.textContent).toBe(`${LABEL}·12K`);
+  expect(container.textContent).toMatch(new RegExp(`^${LABEL}·12`));
 });
 
 it('never asks about tasks that cannot carry the label', async () => {
@@ -61,6 +67,22 @@ it('never asks about tasks that cannot carry the label', async () => {
   await settle();
   expect(read).not.toHaveBeenCalled();
   expect(screen.queryByText(LABEL)).toBeNull();
+});
+
+it('follows the order chosen in task info and stops checking once turned off', async () => {
+  const view = render(<Row fields={['tokens', 'unmerged']} />);
+  await settle();
+  expect(view.container.textContent).toMatch(new RegExp(`·${LABEL}$`));
+  view.rerender(<Row fields={['tokens']} />);
+  expect(screen.queryByText(LABEL)).toBeNull();
+  read.mockClear();
+  view.rerender(<Row fields={['tokens']} isRunning />);
+  view.rerender(<Row fields={['tokens']} />);
+  await act(() => vi.advanceTimersByTimeAsync(30 * 60_000));
+  expect(read).not.toHaveBeenCalled();
+  view.rerender(<Row fields={['tokens', 'unmerged']} />);
+  await settle();
+  expect(screen.getByText(LABEL)).toBeTruthy();
 });
 
 it('hides at once when a pull request appears and rechecks after a run ends', async () => {

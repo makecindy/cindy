@@ -1,4 +1,6 @@
 import { mountPage, subscription } from '../../ui-page/harness';
+import { useState } from 'react';
+import { SidebarFilterPopover } from '../../../src/renderer/features/cc-agent/sidebar/SidebarFilterPopover';
 import { ProjectsSection } from '../../../src/renderer/features/cc-agent/sidebar/sections/ProjectsSection';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/useSidebarFilter';
@@ -102,6 +104,19 @@ function List() {
   );
 }
 
+function ListWithSettings() {
+  const filter = useSidebarFilter(empty, snapshot);
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex bg-sidebar">
+      <div className="w-[340px]"><List /></div>
+      <div className="p-3" data-testid="display-settings">
+        <SidebarFilterPopover filter={filter} allKnownProjects={[]} open={open} onOpenChange={setOpen} />
+      </div>
+    </div>
+  );
+}
+
 mountPage({
   route: '/cc-agent',
   host: {
@@ -134,9 +149,9 @@ mountPage({
       },
     },
   },
-  render: () => (
+  render: (ctx) => (
     <WorktreeProvider>
-      <List />
+      {ctx.case === 'setting' ? <ListWithSettings /> : <List />}
     </WorktreeProvider>
   ),
 });

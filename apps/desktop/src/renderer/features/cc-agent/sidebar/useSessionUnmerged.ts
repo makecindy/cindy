@@ -19,9 +19,9 @@ export function canShowUnmerged(
 export function useSessionUnmerged(
   session: Pick<Session, 'id' | 'worktreePath' | 'deviceLinkDeviceId' | 'remoteHostId'>,
   rowRef: RefObject<HTMLElement | null>,
-  { hasPrRef, isRunning }: { hasPrRef: boolean; isRunning: boolean },
+  { enabled: requested, hasPrRef, isRunning }: { enabled: boolean; hasPrRef: boolean; isRunning: boolean },
 ): UnmergedMarker | null {
-  const enabled = canShowUnmerged(session, hasPrRef) && !isRunning;
+  const enabled = requested && canShowUnmerged(session, hasPrRef) && !isRunning;
   const sessionId = session.id;
   const wasRunning = useRef(isRunning);
   const subscribe = useCallback(
@@ -33,8 +33,8 @@ export function useSessionUnmerged(
   useEffect(() => {
     const finished = wasRunning.current && !isRunning;
     wasRunning.current = isRunning;
-    if (finished) refreshSessionUnmerged(sessionId);
-  }, [isRunning, sessionId]);
+    if (finished && requested) refreshSessionUnmerged(sessionId);
+  }, [isRunning, requested, sessionId]);
 
   useEffect(() => {
     const element = rowRef.current;
