@@ -466,3 +466,17 @@ it('reads the conversation of a companion on another computer from there, and no
   const older = createPluginCompanionHost(deps(laptop(() => { throw Object.assign(new Error('x'), { code: 'INVALID_PARAMS' }); })));
   expect(await older.history('far', 20, () => {})).toBeNull();
 });
+
+it('lists every changed file for a plugin and says how much is left out', async () => {
+  pending.set('ada-task', [{ request: { kind: 'permission', requestId: 'r-files', toolName: 'file_change', input: { changes: [
+    { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(4000) },
+    { path: 'backup.sql', kind: { type: 'delete' }, diff: '-x' },
+  ] } } }]);
+  const host = createPluginCompanionHost(deps());
+  const ref = (await host.list(() => {}))[0]!.interactions[0]!.ref;
+  const detail = await host.interaction('ada', ref, () => {}) as { preview: string; allowHere: boolean };
+  expect(detail.allowHere).toBe(false);
+  expect(detail.preview.length).toBeLessThanOrEqual(4000);
+  expect(detail.preview).toContain('Files: 2\nEdit README.md\nDelete backup.sql');
+  expect(detail.preview).toMatch(/Characters not shown: \d+$/);
+});

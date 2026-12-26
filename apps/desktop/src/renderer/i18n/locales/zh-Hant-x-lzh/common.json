@@ -17332,7 +17332,6 @@
           "autoReviewUnavailable": "自動審批未竟，請確認是否許此操作。",
           "autoReviewReason": "自動審批待君決之：{{reason}}",
           "previewUnserializable": "<不可序列化>",
-          "previewTruncated": "…（已截）",
           "choiceReceived": "君之所擇，已收悉。",
           "allowedSession": "✅ 已許（此差事）",
           "allowedOnce": "✅ 已許（僅此一次）",
@@ -18950,6 +18949,14 @@
       "defer": "暫不取"
     },
     "permissionPrompt": {
+      "fileCount": "凡 {{total}} 文件：",
+      "fileAdd": "增",
+      "fileUpdate": "改",
+      "fileDelete": "刪",
+      "hiddenFiles": "尚有 {{hidden}} 文件未列",
+      "hiddenCharacters": "尚有 {{hidden}} 字未示",
+      "viewAll": "觀全部",
+      "showLess": "收",
       "titleStdin": "可向終端輸入乎？",
       "titleMcpUrl": "應 {{server}} 之請",
       "mcpComplete": "已畢",

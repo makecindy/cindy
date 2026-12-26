@@ -6,12 +6,17 @@ import type {
 import {
   buildPermissionDecision,
   buildPermissionReviewPresentation,
+  describePermissionAction,
+  permissionInput,
+  permissionPreviewTextWithin,
   permissionRiskSummary,
+  permissionToolName,
   readRequestId,
   remoteInteractionHandling,
   type PendingInteractionLike,
 } from '@cindy/maker-shared/interaction';
 import type { ChatActor } from '@/chat/chatServerClient';
+import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import {
   resolveRemoteVoiceOptions,
@@ -43,6 +48,8 @@ import {
   watchApprovalRequiresPhone,
   watchRequestIsCurrent,
 } from './taskProjections';
+
+const WATCH_APPROVAL_DETAIL_MAX = 320;
 
 export type WatchHostMeta = { name?: string; online?: boolean | null };
 
@@ -103,7 +110,11 @@ export function projectWatchApprovalItem(
   if (!requestId) return null;
 
   const presentation = buildPermissionReviewPresentation(item.request);
-  const detailSource = (presentation.code || presentation.description || presentation.summary.detail || '').trim();
+  const operation = permissionPreviewTextWithin(
+    describePermissionAction(permissionToolName(item.request), permissionInput(item.request)),
+    { maxLength: WATCH_APPROVAL_DETAIL_MAX, localizer: mobilePresentationLocalizer },
+  );
+  const detailSource = (operation || presentation.description || presentation.summary.detail || '').trim();
   const riskSummary = presentation.riskSummary || resolveWatchRiskSummary(item.request, presentation.code);
   const createdAtMs =
     parseTimestampMs(item.request.createdAt) ||
@@ -119,7 +130,7 @@ export function projectWatchApprovalItem(
     ...(context.hostName ? { hostName: context.hostName.slice(0, 128) } : {}),
     toolName: presentation.toolName.slice(0, 128),
     title: presentation.title.slice(0, 200),
-    detail: detailSource.slice(0, 320),
+    detail: detailSource.slice(0, WATCH_APPROVAL_DETAIL_MAX),
     ...(riskSummary ? { riskSummary: riskSummary.slice(0, 240) } : {}),
     canAlwaysAllow: false,
     requiresPhone: Boolean(riskSummary) || item.retainedDraft === true || watchApprovalRequiresPhone(item.request),

@@ -17332,7 +17332,6 @@
           "autoReviewUnavailable": "自動レビューが完了しませんでした。この操作を許可するか確認してください。",
           "autoReviewReason": "自動レビューがあなたの判断を求めています: {{reason}}",
           "previewUnserializable": "<シリアライズできません>",
-          "previewTruncated": "…（省略）",
           "choiceReceived": "選択を受け付けました。",
           "allowedSession": "✅ 許可しました（このタスク）",
           "allowedOnce": "✅ 許可しました（今回のみ）",
@@ -18950,6 +18949,14 @@
       "defer": "今はダウンロードしない"
     },
     "permissionPrompt": {
+      "fileCount": "ファイル {{total}} 件：",
+      "fileAdd": "追加",
+      "fileUpdate": "変更",
+      "fileDelete": "削除",
+      "hiddenFiles": "ほか {{hidden}} 件のファイルは未表示",
+      "hiddenCharacters": "残り {{hidden}} 文字は未表示",
+      "viewAll": "すべて表示",
+      "showLess": "折りたたむ",
       "titleStdin": "ターミナルへの入力を許可しますか？",
       "titleMcpUrl": "{{server}} のリクエストを完了",
       "mcpComplete": "完了",

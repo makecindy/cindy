@@ -10,6 +10,7 @@ import {
 
 import { composeInteractionCard } from '../../../hook-control/interactions';
 import { ui } from '../../feishu/uiText';
+import { permissionOperationPreview } from '../autoReviewUnavailablePrompt';
 import { createCardBuilders } from '../cardBuilders';
 import {
   buildAskAnswerDecision,
@@ -604,4 +605,29 @@ it.each(['once', 'session'])('IM page permission scope %s preserves the existing
     suggestions: scope === 'session' ? [{ destination: 'session' }] : undefined };
   const card = cards.buildPermissionCard(request);
   expect(card.buttons?.some(button => button.id === 'permission:allow:always')).toBe(scope === 'session');
+});
+
+describe('权限卡写明没有显示完的内容', () => {
+  const request = (toolName: string, input: Record<string, unknown>): PermissionRequest =>
+    ({ kind: 'permission', requestId: 'req-long', toolName, input });
+  const changes = [
+    { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(2000) },
+    { path: '备份.sql', kind: { type: 'delete' }, diff: '-x' },
+  ];
+  const surfaces: Array<[string, (req: PermissionRequest) => string]> = [
+    ['按钮卡片', (req) => feishuCards.buildPermissionCard(req).body ?? ''],
+    ['纯文字', permissionOperationPreview],
+  ];
+
+  it.each(surfaces)('%s先列全文件再放改动', (_name, render) => {
+    const body = render(request('file_change', { changes }));
+    expect(body).toContain('共 2 个文件：\n修改 README.md\n删除 备份.sql\n\n修改 README.md\n+x');
+    expect(body).toMatch(/还有 \d+ 个字没有显示/);
+  });
+
+  it.each(surfaces)('%s对外部工具和未知工具的长参数写明剩余字数', (_name, render) => {
+    for (const toolName of ['mcp__db__run', 'custom_tool']) {
+      expect(render(request(toolName, { sql: 'x'.repeat(3000) }))).toMatch(/还有 2\d{3} 个字没有显示/);
+    }
+  });
 });

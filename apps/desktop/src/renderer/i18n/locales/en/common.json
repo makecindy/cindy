@@ -17422,7 +17422,6 @@
           "autoReviewUnavailable": "Auto-review didn't finish. Confirm whether to allow this action.",
           "autoReviewReason": "Auto-review needs your decision: {{reason}}",
           "previewUnserializable": "<cannot be serialized>",
-          "previewTruncated": "…(truncated)",
           "choiceReceived": "Got your choice.",
           "allowedSession": "✅ Allowed (this session)",
           "allowedOnce": "✅ Allowed (this time only)",
@@ -19040,6 +19039,14 @@
       "defer": "Not now"
     },
     "permissionPrompt": {
+      "fileCount": "Files: {{total}}",
+      "fileAdd": "Add",
+      "fileUpdate": "Edit",
+      "fileDelete": "Delete",
+      "hiddenFiles": "Files not listed: {{hidden}}",
+      "hiddenCharacters": "Characters not shown: {{hidden}}",
+      "viewAll": "View all",
+      "showLess": "Show less",
       "titleStdin": "Allow input to this terminal?",
       "titleMcpUrl": "Complete the request from {{server}}",
       "mcpComplete": "Done",

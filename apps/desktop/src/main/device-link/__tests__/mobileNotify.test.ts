@@ -283,6 +283,17 @@ describe('buildPermissionAlert', () => {
     expect(buildPermissionAlert(input, question)).toBeUndefined();
   });
 
+  it('多文件改动放得下就全部写出,放不下就不带操作内容', () => {
+    const changes = (diff: string) => [
+      { path: 'README.md', kind: { type: 'update' }, diff },
+      { path: 'backup.sql', kind: { type: 'delete' } },
+    ];
+    expect(buildPermissionAlert(request('file_change', { changes: changes('+1') }), question)?.body)
+      .toBe('Q:file-write\nupdate README.md\n+1\ndelete backup.sql');
+    expect(buildPermissionAlert(request('file_change', { changes: changes('+1'.repeat(NOTIFY_BODY_MAX_LENGTH)) }), question))
+      .toBeUndefined();
+  });
+
   it('正文恰好占满通知上限时仍可批准,多一个字符就不行', () => {
     const fits = 'x'.repeat(NOTIFY_BODY_MAX_LENGTH - 'Q:command\n'.length);
     expect(buildPermissionAlert(request('Bash', { command: fits }), question)?.body).toHaveLength(NOTIFY_BODY_MAX_LENGTH);
