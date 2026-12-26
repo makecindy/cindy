@@ -734,6 +734,7 @@ export class QuotaOverviewService {
       settings: this.currentSettings,
       sources: gate ? collected.sources : [...collected.sources, ...shared],
       ...(!gate && collected.routes?.length ? { routes: collected.routes } : {}),
+      ...(!gate && collected.routing ? { routing: collected.routing } : {}),
       tasks: collected.tasks,
       usage: collected.usage,
       updatedAtMs: collected.updatedAtMs,

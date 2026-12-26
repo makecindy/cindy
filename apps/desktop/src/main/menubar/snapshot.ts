@@ -288,6 +288,7 @@ export interface MenubarBuildInput {
   settings: MenubarSettings;
   sources: MenubarSourceInput[];
   routes?: readonly MenubarRouteInput[];
+  routing?: QuotaRoutingSnapshot;
   tasks: MenubarTaskInput[];
   usage: MenubarUsageInput;
   updatedAtMs: number | null;
@@ -701,6 +702,7 @@ class Builder {
   private readonly dateFormat: Intl.DateTimeFormat;
   private readonly visible: MenubarSourceInput[];
   private readonly ordered: MenubarSourceInput[];
+  private readonly routingSources: MenubarSubscriptionInput[];
   private readonly isHidden: (source: MenubarSourceInput) => boolean;
 
   constructor(private readonly input: MenubarBuildInput) {
@@ -710,6 +712,22 @@ class Builder {
     const { ordered, isHidden } = orderSources(input.sources, input.settings);
     this.ordered = ordered;
     this.isHidden = isHidden;
+    const shownIds = new Set(ordered.map((source) => source.id));
+    const routingSeen = new Set<string>();
+    this.routingSources = (input.routing?.subscriptions ?? [])
+      .filter((source): source is MenubarSubscriptionInput =>
+        source.kind === 'subscription' && !!source.device && source.lastSeenAtMs == null
+        && (source.windows.length > 0 || (source.balances?.length ?? 0) > 0))
+      .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
+      .map((source) => {
+        const id = source.routingAgent && source.device ? ['remote', source.device.id, source.providerId].join(':') : source.id;
+        return id === source.id ? source : { ...source, id };
+      })
+      .filter((source) => {
+        if (shownIds.has(source.id) || routingSeen.has(source.id)) return false;
+        routingSeen.add(source.id);
+        return true;
+      });
     const visible = ordered.filter((source) => !isHidden(source));
     this.visible = visible.length > 0 ? visible : ordered;
     for (const source of input.sources) {
@@ -1413,9 +1431,11 @@ class Builder {
       t: this.t,
       settings: this.input.settings,
       visible: this.visible,
-      routable: this.ordered.filter(source => {
+      routable: [...this.ordered, ...this.routingSources].filter(source => {
         if (source.kind === 'subscription' && source.family === 'qianfan-personal') return false;
-        return this.visible.includes(source) || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id));
+        return this.visible.includes(source)
+          || (this.routingSources.includes(source as MenubarSubscriptionInput) && !this.isHidden(source))
+          || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id));
       }),
       read: (source, models) => this.routedReading(source, models, roomy),
       shortDuration: (ms) => this.shortDuration(ms),
@@ -1755,7 +1775,9 @@ class Builder {
 
   private details(): Record<string, MenubarDetail> {
     const details: Record<string, MenubarDetail> = {};
-    for (const source of this.ordered) details[source.id] = this.detail(source);
+    for (const source of [...this.ordered, ...this.routingSources]) {
+      if (!Object.prototype.hasOwnProperty.call(details, source.id)) details[source.id] = this.detail(source);
+    }
     return details;
   }
 

@@ -532,7 +532,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
     const accountIds = new Set<string>(sharedPoolMembers?.map(member => member.id)
-      ?? (value !== null && source.kind === 'subscription' ? [source.id] : []));
+      ?? (value !== null && source.kind === 'subscription' ? [accountKeyOf(source)] : []));
     const poolMembers = sharedPoolMembers ?? (poolMember ? [poolMember] : []);
     const ownPoolMembers = poolMember && !isShared ? [poolMember] : [];
     return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });

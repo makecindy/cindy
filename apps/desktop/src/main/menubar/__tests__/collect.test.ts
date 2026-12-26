@@ -1929,6 +1929,167 @@ describe('collectMenubarInputs', () => {
     expect(byId.get('acp-unpriced')?.valueToday).toBe(0);
     expect(byId.get('acp-missing-row')).toMatchObject({ harness: 'acp', valueToday: 0 });
   });
+
+  it('routes to the selected computer when the same account is also local', async () => {
+    const key = 'codex:identity:same@example.com';
+    const remote = (extra: Partial<MenubarSubscriptionInput> = {}): MenubarSubscriptionInput => ({
+      kind: 'subscription', id: 'remote:peer:openai', providerId: 'openai', family: 'codex', logoSvg: '', brand: 'Codex',
+      account: 'same@example.com', plan: 'Plus',
+      windows: [{ kind: 'week', usedPercent: 35, resetsAtMs: NOW + 86_400_000, windowMinutes: 10_080 }],
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      device: { id: 'peer', name: 'Peer Mac' }, accountKeys: [key], ...extra,
+    });
+    const route: ModelGroupsConfig = {
+      routes: [{
+        id: 'peer-route', name: 'Peer route', strategy: 'expiring',
+        candidates: [{ agentKind: 'codex', providerId: 'openai', agentDeviceId: 'peer', model: 'gpt-5.5' }],
+      }],
+    };
+    const remoteRouteDeps = (sources: MenubarSubscriptionInput[]) => deps({
+      listProviders: async () => [provider({ id: 'openai', openAiAccount: { identity: 'same@example.com' } as never })],
+      readCodex: async () => ({ primary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } }) as never,
+      readRemoteSubscriptions: async () => sources,
+      readRoutes: () => route,
+    });
+
+    const collected = await collectMenubarInputs(remoteRouteDeps([remote()]));
+    const view = await panel(remoteRouteDeps([remote()]), 'en', collected);
+    expect(collected.sources.map((source) => source.id)).toEqual(['openai']);
+    expect(view.sources.map((source) => source.id)).toEqual(['openai']);
+    const routing = view.routing!;
+    expect(routing.nodes['r:peer-route/c:0']?.cell).toMatchObject({ value: '65', fill: 0.65 });
+    expect(routing.nodes['r:peer-route']?.cell).toMatchObject({ value: '65', fill: 0.65 });
+
+    for (const unreadable of [[], [remote({ windows: [] })]] as MenubarSubscriptionInput[][]) {
+      const missing = await collectMenubarInputs(remoteRouteDeps(unreadable));
+      const missingView = await panel(remoteRouteDeps(unreadable), 'en', missing);
+      expect(missingView.sources.map((source) => source.id)).toEqual(['openai']);
+      expect(missingView.routing!.nodes['r:peer-route/c:0']?.cell).toMatchObject({ value: null, fill: null, when: 'No reading' });
+      expect(missingView.routing!.nodes['r:peer-route']?.cell).toMatchObject({ value: null, fill: null });
+    }
+  });
+
+  it('does not turn a single account shared by local and remote sources into a merged route', async () => {
+    const key = 'codex:identity:same@example.com';
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:codex', name: 'Codex', strategy: 'expiring',
+        sources: [{ providerId: 'openai' }, { providerId: 'openai', agentDeviceId: 'peer' }],
+      }],
+      routes: [],
+    };
+    const sharedDeps = () => deps({
+      listProviders: async () => [provider({ id: 'openai', openAiAccount: { identity: 'same@example.com' } as never })],
+      readCodex: async () => ({ primary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } }) as never,
+      readRemoteSubscriptions: async () => [{
+        kind: 'subscription', id: 'remote:peer:openai', providerId: 'openai', family: 'codex', logoSvg: '', brand: 'Codex',
+        account: 'same@example.com', plan: 'Plus',
+        windows: [{ kind: 'week', usedPercent: 35, resetsAtMs: NOW + 86_400_000, windowMinutes: 10_080 }],
+        credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+        device: { id: 'peer', name: 'Peer Mac' }, accountKeys: [key],
+      }],
+      readRoutes: () => config,
+    });
+    const collected = await collectMenubarInputs(sharedDeps());
+    const view = await panel(sharedDeps(), 'en', collected);
+    expect(view.sources.map((source) => source.id)).toEqual(['openai']);
+    const routing = view.routing;
+    expect(routing?.nodes['m:auto:codex']).toBeUndefined();
+    expect(Object.keys(routing?.nodes ?? {}).filter((id) => id.startsWith('m:'))).toEqual([]);
+    expect(Object.values(routing?.nodes ?? {}).some((node) =>
+      (node.cell.kind === 'subscription' && (node.cell.accountCount ?? 0) > 1)
+      || /2 sources|2 accounts/.test(node.cell.accessibilityLabel),
+    )).toBe(false);
+    expect(routing?.scopes ?? []).not.toContainEqual(expect.objectContaining({ id: 'merged' }));
+  });
+
+  it('does not count the same account twice across local and remote route candidates, while counting distinct accounts', async () => {
+    const route: ModelGroupsConfig = {
+      routes: [{
+        id: 'dual-route', name: 'Dual route', strategy: 'expiring',
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5' },
+          { agentKind: 'codex', providerId: 'openai', agentDeviceId: 'peer', model: 'gpt-5.5' },
+        ],
+      }],
+    };
+    const makeRemote = (email: string): MenubarSubscriptionInput => ({
+      kind: 'subscription', id: 'remote:peer:openai', providerId: 'openai', family: 'codex', logoSvg: '', brand: 'Codex',
+      account: email, plan: 'Plus',
+      windows: [{ kind: 'week', usedPercent: 35, resetsAtMs: NOW + 86_400_000, windowMinutes: 10_080 }],
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      device: { id: 'peer', name: 'Peer Mac' }, accountKeys: [`codex:identity:${email}`],
+    });
+    const dualDeps = (remoteEmail: string) => deps({
+      listProviders: async () => [provider({ id: 'openai', openAiAccount: { identity: 'same@example.com' } as never })],
+      readCodex: async () => ({ primary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } }) as never,
+      readRemoteSubscriptions: async () => [makeRemote(remoteEmail)],
+      readRoutes: () => route,
+    });
+
+    const sameCollected = await collectMenubarInputs(dualDeps('same@example.com'));
+    const sameView = await panel(dualDeps('same@example.com'), 'en', sameCollected);
+    expect(sameView.sources.map((source) => source.id)).toEqual(['openai']);
+    const sameNode = sameView.routing!.nodes['r:dual-route']!;
+    expect(sameNode.cell.kind).toBe('subscription');
+    expect(sameNode.cell.kind === 'subscription' ? sameNode.cell.accountCount : undefined).toBeUndefined();
+    expect(sameNode.cell.accessibilityLabel).not.toMatch(/2 accounts/);
+
+    const diffCollected = await collectMenubarInputs(dualDeps('other@example.com'));
+    const diffView = await panel(dualDeps('other@example.com'), 'en', diffCollected);
+    const diffNode = diffView.routing!.nodes['r:dual-route']!;
+    expect(diffNode.cell.kind === 'subscription' ? diffNode.cell.accountCount : undefined).toBe(2);
+  });
+
+  it('includes details for deduplicated remote routing nodes and expiring items without duplicating existing details', async () => {
+    const key = 'codex:identity:same@example.com';
+    const route: ModelGroupsConfig = {
+      routes: [{
+        id: 'expiring-peer', name: 'Expiring peer', strategy: 'expiring',
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', agentDeviceId: 'peer', model: 'gpt-5.5' },
+          { agentKind: 'codex', providerId: 'openai', agentDeviceId: 'peer-other', model: 'gpt-5.5' },
+        ],
+      }],
+    };
+    const expiringDeps = () => deps({
+      listProviders: async () => [provider({ id: 'openai', openAiAccount: { identity: 'same@example.com' } as never })],
+      readCodex: async () => ({ primary: { usedPercent: 95, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } }) as never,
+      readRemoteSubscriptions: async () => [
+        {
+          kind: 'subscription', id: 'remote:peer:openai', providerId: 'openai', family: 'codex', logoSvg: '', brand: 'Codex',
+          account: 'same@example.com', plan: 'Plus',
+          windows: [{ kind: 'week', usedPercent: 35, resetsAtMs: NOW + 2 * 3_600_000, windowMinutes: 10_080 }],
+          credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+          device: { id: 'peer', name: 'Peer Mac' }, accountKeys: [key],
+        },
+        {
+          kind: 'subscription', id: 'remote:peer-other:openai', providerId: 'openai', family: 'codex', logoSvg: '', brand: 'Codex',
+          account: 'other@example.com', plan: 'Plus',
+          windows: [{ kind: 'week', usedPercent: 40, resetsAtMs: NOW + 3 * 3_600_000, windowMinutes: 10_080 }],
+          credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+          device: { id: 'peer-other', name: 'Other Mac' }, accountKeys: ['codex:identity:other@example.com'],
+        },
+      ],
+      readRoutes: () => route,
+    });
+
+    const collected = await collectMenubarInputs(expiringDeps());
+    const view = await panel(expiringDeps(), 'en', collected);
+    expect(view.sources.map((source) => source.id)).toEqual(['openai', 'remote:peer-other:openai']);
+    const routing = view.routing!;
+    const routeNode = routing.nodes['r:expiring-peer']!;
+    expect(routeNode.expiringItems?.map((item) => item.detailId)).toContain('remote:peer:openai');
+    for (const node of Object.values(routing.nodes)) {
+      if (node.detailId) expect(view.details[node.detailId]).toBeDefined();
+      for (const item of node.expiringItems ?? []) {
+        expect(view.details[item.detailId]).toBeDefined();
+      }
+    }
+    expect(view.details['remote:peer:openai']).toMatchObject({ id: 'remote:peer:openai', action: { kind: 'open-app' } });
+    expect(Object.values(view.details).filter((detail) => detail.id === 'remote:peer:openai')).toHaveLength(1);
+    expect(Object.values(view.details).filter((detail) => detail.id === 'remote:peer-other:openai')).toHaveLength(1);
+  });
 });
 
 describe('distinctRemoteSubscriptions', () => {
