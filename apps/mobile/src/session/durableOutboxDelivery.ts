@@ -874,6 +874,11 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         } else if (state === "pending") {
           await update({ state: "failed", error: deps.confirmationMessage });
         } else {
+          const observed = cancellingSent(record) && deps.observedHistory?.(record);
+          if (observed) {
+            await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
+            return;
+          }
           let history: Awaited<ReturnType<typeof readHistory>>;
           try {
             history = await readHistory(record);
