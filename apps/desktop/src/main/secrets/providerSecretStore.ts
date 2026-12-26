@@ -159,6 +159,7 @@ const electronSecretIo: SecretStorageIo = {
     const filepath = path.join(secretDir(), `${scopedKey}.enc`);
     oauthAccountsManifestCache.delete(filepath);
     try {
+      fs.rmSync(`${filepath}.unreadable`, { force: true });
       fs.unlinkSync(filepath);
       return { success: true };
     } catch (err) {
@@ -528,8 +529,9 @@ const mcpAppRevisionKeyStore = createMcpAppRevisionKeyStore({
     return path.join(secretDir(), `${storageKey}.enc`);
   },
   available: () => safeStorage.isEncryptionAvailable(),
-  read: () => readPhysical(resolveOwnerScopedSecretStorageKey(MCP_APP_REVISION_KEY_STORAGE_KEY)!),
   encrypt: value => safeStorage.encryptString(value).toString('base64'),
+  decrypt: ciphertext => safeStorage.decryptString(Buffer.from(ciphertext, 'base64')),
+  onRecovered: source => log.warn('replaced unreadable MCP App revision key', { source }),
 });
 export function getMcpAppRevisionKey(): string { return mcpAppRevisionKeyStore.get(); }
 
