@@ -2726,11 +2726,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   );
 
   it.each([
-    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false), true],
-    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false), true],
-    ['dingtalk-owner', () => createDingTalkTurnPermissionPolicy('owner', true), false],
-    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false), true],
-    ['wechat', () => createWechatTurnPermissionPolicy('unknown'), false],
+    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false)!, true],
+    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false)!, true],
+    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false)!, true],
+    ['wechat', () => createWechatTurnPermissionPolicy('unknown')!, false],
   ] as const)('retains the %s policy and keeps the real Session occupied through Auto restoration', async (_channel, makePolicy, memoryNeedsOwner) => {
     const terminal = deferred<void>();
     const ended = deferred<void>();

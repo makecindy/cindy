@@ -1,5 +1,7 @@
 ## 4.18 确认弹窗(confirm 能力)
 
+> **适用边界（重要）**：常规 AI 调插件写工具（如调用企业后台/OA/云服务/第三方 API 写接口）**不要**用 `cindy.confirm()` 或自建确认卡/文字确认流在插件里叠加第二层确认，必须直接暴露写工具并在 `ghost.json` 中声明原生 `"approval": "each-call"`（只读工具声明 `"auto"`），由 Cindy 统一授权层按任务 `PermissionMode` 与 `ExecutionPolicyController` 统一裁决，业务权限由服务端直接校验。`confirm` 仅用于无法通过 `tools[].approval` 表达的本机/页面交互确认（例如插件页面按钮触发的本机破坏性操作、本机安装/下载桥接确认）。
+
 动手之前要用户点头(切分支、覆盖文件、发不可撤回的东西)时,声明 `"confirm": true`,
 经管子请主机弹一个**和 Cindy 自己一模一样**的确认框,并拿回用户的真实点击:
 

@@ -40,3 +40,8 @@ Cindy 的一切执行权限裁决统一收口到 [`packages/maker-shared/src/exe
 - 绕过控制器伪造 `SUBJECT_SEAL`。
 
 新增任何外部渠道、插件入口或工具权限边界时，必须先在 `packages/maker-shared/src/executionPolicy.ts` 注册对应适配器并补齐黄金兼容矩阵单测，禁止绕开控制器自建一套拦截逻辑。
+
+## 五、插件工具授权红线（禁止私建第二层确认门）
+
+- **禁止插件私建客户端/外部渠道二次确认门**：插件不得用 `propose_changes` / `propose_changes_text` / `confirm_text_changes`、`cindy.confirm()` 拦写或「原样贴清单等用户回复确认」等方式，在 Cindy 统一授权层之外为常规业务写操作叠建第二套强制确认机制；否则会绕开 `PermissionMode`（尤其 `bypassPermissions`）与 `ExecutionPolicyController`，造成用户在桌面端和 IM 中被反复强制确认。
+- **权责唯一归位**：插件写工具统一通过 `ghost.json` 声明 Cindy 原生 `tools[].approval: "each-call"`（只读查询声明 `"auto"`），由 Cindy 统一授权层与 `ExecutionPolicyController` 在桌面端和各 IM 渠道统一裁决放行或提示；业务级权限校验由对应企业/后端服务（RBAC / 审批流）直接裁决，无权时由服务端返回明确错误并引导走业务审批申请，不在客户端加戏。
