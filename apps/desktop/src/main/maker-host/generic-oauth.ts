@@ -103,7 +103,13 @@ export interface GenericOAuthLoginOptions {
 
 export { parseModelsListResponse } from "@cindy/model-providers";
 
-export function createGenericOAuthService(ports: { fetchImpl: typeof fetch }) {
+export type GenericOAuthRefreshes = Map<string, Promise<string | void>>;
+
+export function createGenericOAuthService(ports: {
+  fetchImpl: typeof fetch;
+  sharedRefreshes?: GenericOAuthRefreshes;
+  acceptSharedWrite?(providerId: string, raw: string): void;
+}) {
 
 
 const log = desktopMakerLogger.child('generic-oauth');
@@ -243,8 +249,6 @@ function removeGenericOAuthCredentialsReversibly(
 function syncGenericOAuthMemoryCache(providerId: string, raw: string): boolean {
   const blob = parseBlob(raw);
   if (!blob) return false;
-  const flight = refreshInFlight.get(providerId);
-  if (flight && flight.blob === blobCache.get(providerId)) flight.synced = blob;
   blobCache.set(providerId, blob);
   return true;
 }
@@ -266,7 +270,7 @@ function isExpiringSoon(b: OAuthTokenBlob): boolean {
   return io.now() >= b.expires_at - REFRESH_MARGIN_MS;
 }
 
-const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; synced?: OAuthTokenBlob; promise: Promise<void> }>();
+const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; promise: Promise<void> }>();
 
 function miniMaxExpiresAt(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
@@ -304,7 +308,7 @@ async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor,
   return { access_token: body.token, refresh_token: githubToken, expires_at: body.expires_at * 1000 - 300_000 };
 }
 
-async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Promise<void> {
+async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Promise<string | void> {
   const fresh = readBlob(providerId);
   if (fresh === null || !isExpiringSoon(fresh) || !fresh.refresh_token) return;
   const refreshToken = fresh.refresh_token;
@@ -314,8 +318,9 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
       const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
       if (readBlob(providerId) === fresh) {
         const updated = blobFromTokenResponse(tok, fresh);
-        writeBlob(providerId, updated);
+        const saved = writeBlob(providerId, updated);
         log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+        if (saved) return JSON.stringify(updated);
       }
       return;
     }
@@ -348,17 +353,38 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
     return;
   }
   if (!tok.access_token) return;
-  const current = readBlob(providerId);
-  if (current !== fresh) {
-    const flight = refreshInFlight.get(providerId);
-    if (flight?.blob !== fresh || flight.synced !== current
-      || !tok.refresh_token || tok.refresh_token === refreshToken || tok.refresh_token === current?.refresh_token) return;
-  }
-  const updated = blobFromTokenResponse(tok, current);
-  if (!writeBlob(providerId, updated)) {
+  if (readBlob(providerId) !== fresh) return;
+  const updated = blobFromTokenResponse(tok, fresh);
+  const saved = writeBlob(providerId, updated);
+  if (!saved) {
     log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
   }
   log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+  if (saved) return JSON.stringify(updated);
+}
+
+async function coordinatedRefresh(providerId: string, oauth: OAuthProviderDescriptor, blob: OAuthTokenBlob | null): Promise<void> {
+  const shared = ports.sharedRefreshes;
+  if (!shared || !blob?.refresh_token || !isExpiringSoon(blob)) {
+    await doRefresh(providerId, oauth);
+    return;
+  }
+  // Host 各入口有独立缓存。只合并同一份登录、同一续期端点的请求，换号后不等待旧请求。
+  const key = JSON.stringify([providerId, oauth.tokenUrl, oauth.clientId, blob]);
+  const pending = shared.get(key);
+  if (pending) {
+    const raw = await pending;
+    // 常驻服务由写入回调同步，临时服务还要核对自己的文档和落盘快照。
+    if (raw && ports.acceptSharedWrite && readBlob(providerId) === blob) {
+      ports.acceptSharedWrite(providerId, raw);
+      syncGenericOAuthMemoryCache(providerId, raw);
+    }
+    return;
+  }
+  const refresh = doRefresh(providerId, oauth);
+  shared.set(key, refresh);
+  try { await refresh; }
+  finally { shared.delete(key); }
 }
 
 function refreshGenericOAuthIfNeeded(
@@ -367,8 +393,8 @@ function refreshGenericOAuthIfNeeded(
 ): Promise<void> {
   const blob = readBlob(providerId);
   const inFlight = refreshInFlight.get(providerId);
-  if (inFlight && (inFlight.blob === blob || inFlight.synced === blob)) return inFlight.promise;
-  const promise = doRefresh(providerId, oauth).catch(() => {
+  if (inFlight && inFlight.blob === blob) return inFlight.promise;
+  const promise = coordinatedRefresh(providerId, oauth, blob).catch(() => {
     log.warn('generic oauth 刷新异常', { providerId });
   });
   const flight = { blob, promise };

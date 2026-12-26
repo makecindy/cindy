@@ -1,6 +1,6 @@
 import { heldCredentialError, holdCredentialFetch } from './held-credentials.js';
 import { createHeldLoginCache } from './heldLoginCacheCore.js';
-import { createGenericOAuthService, type GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
+import { createGenericOAuthService, type GenericOAuthRefreshes, type GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 
 type GenericOAuth = ReturnType<typeof createGenericOAuthService>;
 
@@ -11,10 +11,13 @@ export function createHeldGenericOAuth(ports: {
   outboundFetch: typeof fetch;
   openExternal(url: string): Promise<void>;
 }): GenericOAuth & {
+  sharedRefreshes: GenericOAuthRefreshes;
   syncRefreshedGenericOAuthToken(providerId: string, value: string, previous: string | null): void;
 } {
   const cache = createHeldLoginCache({ ...ports, forget: id => service.resetGenericOAuthMemoryCache(id) });
+  const sharedRefreshes: GenericOAuthRefreshes = new Map();
   const service = createGenericOAuthService({
+    sharedRefreshes,
     fetchImpl: holdCredentialFetch(ports.outboundFetch, () => ports.isProfileHeld(), 'this provider sign-in is not renewed'),
   });
   service.configureGenericOAuth({ storage: cache.storage, openExternal: ports.openExternal });
@@ -24,6 +27,7 @@ export function createHeldGenericOAuth(ports: {
   };
   return {
     ...service,
+    sharedRefreshes,
     hasGenericOAuthLogin: settled(service.hasGenericOAuthLogin),
     getGenericOAuthLoginGeneration: settled(service.getGenericOAuthLoginGeneration),
     readCachedGenericOAuthAccessToken: settled(service.readCachedGenericOAuthAccessToken),

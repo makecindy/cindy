@@ -4,7 +4,7 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { runtimeCustomProviderId, storedCustomProviderId, type AgentKind } from '@cindy/model-providers';
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
-import { createGenericOAuthService, type GenericOAuthStorage } from '../../../../desktop/src/main/maker-host/generic-oauth.js';
+import { createGenericOAuthService, type GenericOAuthRefreshes, type GenericOAuthStorage } from '../../../../desktop/src/main/maker-host/generic-oauth.js';
 import { bindModelSourceSnapshot } from '../../../../desktop/src/main/maker-host/model-source-snapshots.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
 import { createProviderDiagnostics } from '../../../../desktop/src/main/maker-host/providerDiagnosticsCore.js';
@@ -26,6 +26,7 @@ interface Ports {
   readKey(id: string, agent: AgentKind): string | null;
   readHeaders(id: string, agent: AgentKind): Record<string, string> | null;
   oauthStorage: GenericOAuthStorage;
+  sharedRefreshes?: GenericOAuthRefreshes;
   onOAuthWrite?(providerId: string, value: string, previous: string | null): void;
   outbound?: typeof hostOutbound.outboundFetch;
 }
@@ -109,7 +110,14 @@ export function createProviderFetchSources(ports: Ports) {
       return (ports.outbound ?? hostOutbound.outboundFetch)(url, { ...init, redirect: 'error',
         signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }, admit);
     };
-    const oauth = createGenericOAuthService({ fetchImpl: outbound });
+    const oauth = createGenericOAuthService({
+      fetchImpl: outbound,
+      sharedRefreshes: ports.sharedRefreshes,
+      acceptSharedWrite(key, value) {
+        originals.set(key, value);
+        admit();
+      },
+    });
     const read = (key: string) => {
       admit();
       const value = ports.oauthStorage.readStrict(key);
