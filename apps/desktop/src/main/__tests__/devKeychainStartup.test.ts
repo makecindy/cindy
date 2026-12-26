@@ -1,8 +1,9 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const mainDir = path.resolve(__dirname, '..');
@@ -75,18 +76,16 @@ it.each([
   { switches: { 'js-flags': '--no-flush-baseline-code,--abort-on-contradictory-flags' }, expected: [] },
   { switches: { 'disable-features': 'SomeFeature, V8FlushBaselineCode' }, expected: [] },
   { switches: { 'enable-features': 'V8Flag_no_flush_baseline_code' }, expected: [] },
-])('leaves V8 flags to launch switches: $switches', ({ switches, expected }) => {
+])('leaves V8 flags to launch switches: $switches', async ({ switches, expected }) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-v8-switches-')));
   const receipt = path.join(root, 'receipt.json');
   const env = { ...process.env, CINDY_HOST_API: 'http://127.0.0.1', STARTUP_SWITCHES: JSON.stringify(switches) };
   Reflect.deleteProperty(env, 'XDT_USER_DATA_DIR');
   try {
-    const child = spawnSync(process.execPath, [
+    await promisify(execFile)(process.execPath, [
       '--require', localRequire.resolve('tsx/cjs'),
       path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), path.join(root, 'Cindy'), receipt,
-    ], { encoding: 'utf8', env });
-    if (child.error) throw child.error;
-    expect(child.status, child.stderr).toBe(0);
+    ], { env });
     const result = JSON.parse(readFileSync(receipt, 'utf8'));
     expect(result.logDir).toBe(path.join(root, 'Cindy-dev2', 'logs'));
     expect(result.v8Flags).toEqual(expected);
