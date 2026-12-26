@@ -824,4 +824,62 @@ describe('RsbWebviewAutomation act', () => {
       expect.anything(),
     );
   });
+
+  it('preserves native guest CDP drag sequence in act drag while saving and restoring host focus', async () => {
+    const harness = debuggerHarness(async (method) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'button' }, name: { value: 'Start' }, backendDOMNodeId: 11 },
+            { nodeId: '2', role: { value: 'button' }, name: { value: 'End' }, backendDOMNodeId: 12 },
+          ],
+        };
+      }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { resources: [] } } };
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'obj-drag' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        return { result: { value: { ok: true } } };
+      }
+      if (method === 'DOM.getBoxModel') {
+        return { model: { content: [10, 10, 50, 10, 50, 50, 10, 50] } };
+      }
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 1280, clientHeight: 720 } };
+      }
+      return {};
+    });
+    const hostScripts: string[] = [];
+    Object.assign(harness.wc, {
+      hostWebContents: {
+        isDestroyed: () => false,
+        executeJavaScript: vi.fn(async (source: string) => {
+          hostScripts.push(source);
+          return true;
+        }),
+      },
+    });
+
+    const auto = automation();
+    await auto.snapshot('tab-1', harness.wc, { action: 'snapshot' });
+    harness.sendCommand.mockClear();
+    harness.executeJavaScript.mockClear();
+
+    const result = await auto.act('tab-1', harness.wc, { kind: 'drag', startRef: 'e1', endRef: 'e2' });
+    expect(result).toMatchObject({ tabId: 'tab-1', kind: 'drag' });
+    const mouseCalls = harness.sendCommand.mock.calls.filter(
+      ([method]) => method === 'Input.dispatchMouseEvent',
+    );
+    expect(mouseCalls).toHaveLength(11);
+    expect(mouseCalls[0]?.[1]).toMatchObject({ type: 'mouseMoved' });
+    expect(mouseCalls[1]?.[1]).toMatchObject({ type: 'mousePressed', button: 'left', clickCount: 1 });
+    expect(mouseCalls[2]?.[1]).toMatchObject({ type: 'mouseMoved', button: 'left', buttons: 1 });
+    expect(mouseCalls[10]?.[1]).toMatchObject({ type: 'mouseReleased', button: 'left', clickCount: 1 });
+    expect(hostScripts).toHaveLength(2);
+    expect(hostScripts[0]).toContain('cindy.rsb.saved-host-focus');
+    expect(hostScripts[1]).toContain('el.focus');
+  });
 });
