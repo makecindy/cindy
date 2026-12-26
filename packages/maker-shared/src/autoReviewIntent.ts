@@ -541,13 +541,14 @@ export function createAutoReviewIntentProjection() {
   ): boolean {
     const counts = new Map<number, number>();
     for (const entry of entries) {
+      const answer = interactionAnswer(entry.message);
+      if (answer !== null && answer.text.length === 0) continue;
       counts.set(entry.at, (counts.get(entry.at) ?? 0) + 1);
     }
-    return entries.some(
-      (entry) =>
-        interactionAnswer(entry.message) !== null &&
-        counts.get(entry.at)! > 1,
-    );
+    return entries.some((entry) => {
+      const answer = interactionAnswer(entry.message);
+      return answer !== null && answer.text.length > 0 && counts.get(entry.at)! > 1;
+    });
   }
 
   function ambiguousAnswers(
@@ -821,7 +822,8 @@ export function createAutoReviewIntentProjection() {
         (receipt &&
           typeof receipt === "object" &&
           "text" in receipt &&
-          typeof receipt.text === "string");
+          typeof receipt.text === "string" &&
+          receipt.text.length > 0);
       if (authored) {
         const at = eventTime(m);
         if (!Number.isFinite(at) || at <= 0 || times.has(at)) omitted = true;

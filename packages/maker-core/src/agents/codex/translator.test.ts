@@ -101,6 +101,24 @@ it('attributes only the unclassified terminal disconnect corroborated by the pro
   ]) expect(classifyCodexError(error, undefined, true).reason).not.toBe('upstream-server-error');
 });
 
+it('restricts the no-replay signal to the exact terminal Codex error', async () => {
+  const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  for (const [candidate, willRetry, info] of [
+    [message, false, 'other'], [message, true, 'other'],
+    [message + ' Quoted in a diagnostic.', false, 'other'],
+    [message, false, 'serverOverloaded'],
+    ['stream disconnected before completion: stream closed before response.completed', false, 'other'],
+  ] as const) {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(makeParams({ message: candidate, willRetry, codexErrorInfo: info }), q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    const e = events.find(ev => ev.type === 'error');
+    expect(e?.data).toMatchObject({ willRetry, isTerminal: !willRetry });
+    expect((e?.data as { reason?: string })?.reason === 'codex-unrecoverable-tool-call')
+      .toBe(candidate === message && !willRetry && info === 'other');
+  }
+});
+
 describe('Codex assistant text streaming contract', () => {
   it.each(['completed', 'failed', 'interrupted'])('isolates failed sampling items when the retry turn is %s', async (status) => {
     const rt = newCodexRuntimeState();
@@ -1053,6 +1071,8 @@ describe('translateErrorNotification', () => {
     { message: 'HTTP 401: user not allowed to access model' },
     { message: 'HTTP 429: user not allowed to access model' },
     { message: 'HTTP 503: user not allowed to access model' },
+    { message: 'HTTP 503: Access to Anthropic models is not allowed for this account.' },
+    { message: 'HTTP 400: {"error":{"type":"invalid_request_error","message":"max_tokens is too large"}}' },
     { message: 'HTTP 403: authentication_failed user not allowed to access model' },
     { message: 'Reconnecting... 1/5', additionalDetails: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: 'unauthorized' },
     { message: 'Reconnecting... 1/5', additionalDetails: 'HTTP 403: user not allowed to access model',
@@ -1102,6 +1122,24 @@ describe('translateErrorNotification', () => {
     });
     expect(notFound).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
     expect(notFound.message).not.toMatch(/access denied|cannot access/i);
+  });
+
+  it.each([
+    { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
+    { message: '{"code":"user_model_access_denied"}' },
+    { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+    { message: 'unexpected status 400 Bad Request: {"type":"error","error":{"type":"invalid_request_error","message":"Access to Anthropic models is not allowed for this account."}}' },
+  ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', isTerminal: true, willRetry: false,
+      message: expect.stringMatching(/access denied|cannot access/i),
+    }) })]);
   });
 
   it('classifies only the nested account-denial envelope and preserves its safe explanation', () => {

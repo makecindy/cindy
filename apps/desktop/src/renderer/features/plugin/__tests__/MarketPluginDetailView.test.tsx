@@ -744,14 +744,15 @@ describe('MarketPluginDetailView', () => {
 
   it('caps the latest notes at four lines and keeps older notes closed even as the only block', () => {
     const latestNotes = Array.from({ length: 14 }, (_, i) => `Update detail ${i + 1}`).join('\n');
+    const publishedAt = new Date('2026-07-10T00:00').toISOString();
     renderDetail({ updates: [
-      { version: '1.2.0', publishedAt: '2026-07-10T12:00:00Z', releaseNotes: latestNotes },
+      { version: '1.2.0', publishedAt, releaseNotes: latestNotes },
       { version: '1.1.0', publishedAt: '2026-07-02T12:00:00Z', releaseNotes: 'Earlier changes' },
     ] });
     const section = screen.getByRole('region', { name: 'settings.ghosts.detail.recentUpdates' });
     const notes = section.querySelector('p')!;
     expect(within(section).getByText('v1.2.0')).toBeTruthy();
-    expect(within(section).getByText('Jul 10').getAttribute('datetime')).toBe('2026-07-10T12:00:00Z');
+    expect(within(section).getByText('Jul 10').getAttribute('datetime')).toBe(publishedAt);
     expect(notes.textContent).toBe(latestNotes);
     expect(notes.classList.contains('line-clamp-4')).toBe(true);
     expect(within(section).queryByText('Earlier changes')).toBeNull();

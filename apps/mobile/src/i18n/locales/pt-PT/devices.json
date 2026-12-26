@@ -1369,6 +1369,8 @@
     "doneCount_other": "{{count}} concluídos",
     "checkMeta": "Procurar novos afazeres no correio e nas conversas ligados",
     "recentTasks": "Tarefas recentes",
+    "activeTasksHint": "Ver o resultado não conclui a tarefa.",
+    "canContinue": "Pode continuar",
     "unread": "Resultado não lido",
     "openFailed": "Não foi possível abrir esta ligação",
     "outputs": "Resultados",
