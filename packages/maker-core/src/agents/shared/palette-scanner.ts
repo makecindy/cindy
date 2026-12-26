@@ -218,6 +218,9 @@ const projectDirectories = new WorkspaceDirectoryCache();
 interface WorkspaceFileOptions {
   skipRelDirs?: Iterable<string>;
   query?: string;
+  maxDirectories?: number;
+  includeDirectories?: boolean;
+  includePath?: (absolutePath: string) => boolean;
   assertDirectory?: (dir: string) => Promise<void>;
   signal?: AbortSignal;
   current?: () => void;
@@ -296,10 +299,16 @@ export async function scanWorkspaceFileResources(
   const queue: string[] = [workingDir];
   const reusedDirectories = new Map<string, string>();
   let truncated = false;
+  let visited = 0;
 
   while (queue.length > 0 && items.length < max) {
     signal?.throwIfAborted();
     opts?.current?.();
+    if (visited >= (opts?.maxDirectories ?? Infinity)) {
+      truncated = true;
+      break;
+    }
+    visited += 1;
     const cur = queue.shift()!;
     const relativeDirectory = cur === workingDir ? '.' : toPosixRel(workingDir, cur);
     const prefix = relativeDirectory === '.' ? '' : relativeDirectory + '/';
@@ -331,10 +340,11 @@ export async function scanWorkspaceFileResources(
       if (ent.name.startsWith('.') && ent.name !== '.claude') continue;
 
       const rel = prefix + ent.name;
+      if (opts?.includePath && !opts.includePath(path.join(cur, ent.name))) continue;
       if (ent.isDirectory()) {
         if (IGNORE_DIRS.has(ent.name) || skipRelDirs.has(rel)) continue;
         const abs = path.join(cur, ent.name);
-        if (matchesResourceQuery(ent.name, rel, query)) {
+        if (opts?.includeDirectories !== false && matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'dir', name: ent.name, relPath: rel });
         }
         queue.push(abs);

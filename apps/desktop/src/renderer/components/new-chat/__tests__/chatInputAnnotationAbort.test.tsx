@@ -1609,6 +1609,15 @@ it('does not let a pending local resource scan repopulate an SSH composer', asyn
   expect(currentPanelState()).toEqual({ kind: 'ready', items: [], truncated: false });
 });
 
+it.each([true, false])('passes the buddy file option to the resource scan: %s', async (includeBuddyFiles) => {
+  h.scan.mockResolvedValue({ success: true, items: [], truncated: false });
+  renderComposer({ initialWorkingDir: '/workspace', includeBuddyFiles });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.scan).toHaveBeenCalled());
+  expect(h.scan.mock.lastCall?.[5]).toMatchObject({ includeBuddyFiles });
+});
+
 it('restores editor focus when the suggestion panel closes while focus is inside it', async () => {
   h.atPanelStandin = true;
   supplyRangeGeometry();

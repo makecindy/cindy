@@ -29,6 +29,7 @@ export interface AtResourceItem {
   relPath: string;
   description?: string;
   sourceLabel?: string;
+  sourceRelativePath?: string;
   pluginId?: string;
   iconDataUrl?: string;
   _nameLower?: string;
@@ -109,6 +110,7 @@ export interface AtResourceScanContext {
   requestSource?: string;
   sessionId?: string;
   includeLocalContext?: boolean;
+  includeBuddyFiles?: boolean;
   includeTaskHistory?: boolean;
   unnamedLabel?: string;
   onPartial?: (result: ScanResult) => void;
@@ -194,13 +196,15 @@ function normalizeWorkspaceResources(res: RawWorkspaceScan | null): AtResourceIt
   for (const item of res?.items ?? []) {
     if (item.type === 'file') {
       const bare = item.name.replace(/\.md$/, '');
-      if (agentNames.has(bare)) {
+      if (!item.sourceLabel && agentNames.has(bare)) {
         log.warn(`File "${item.relPath}" conflicts with agent "${bare}"; agent wins.`);
         continue;
       }
       files.push({
         type: 'file', name: item.name, relPath: item.relPath,
-        ...resourceSearchKeys(item.name, item.relPath),
+        ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
+        ...(item.sourceRelativePath ? { sourceRelativePath: item.sourceRelativePath } : {}),
+        ...resourceSearchKeys(item.name, item.sourceRelativePath ?? item.relPath),
       });
     } else if (item.type === 'dir') {
       dirs.push({
@@ -364,13 +368,16 @@ export async function scanAtResources(
   if (!workingDir && !includeLocalContext && !includeTaskHistory) {
     return { success: false, error: 'workingDir not bound', items: [], truncated: false };
   }
+  const buddySessionId = context?.includeBuddyFiles && includeLocalContext && query?.trim() ? context.sessionId : undefined;
   const workspacePromise: Promise<RawWorkspaceScan | null> = workingDir
     ? deviceId
       ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:scan-at-resources', [
           agentKind,
           { workingDir, cap, query },
         ]) as Promise<RawWorkspaceScan>)
-      : window.electronAPI.maker.scanAtResources(agentKind, { workingDir, cap, query }, context?.requestSource)
+      : window.electronAPI.maker.scanAtResources(agentKind, {
+          workingDir, cap, query, ...(buddySessionId ? { sessionId: buddySessionId } : {}),
+        }, context?.requestSource)
     : Promise.resolve(null);
   const contextPromise = includeLocalContext
     ? window.electronAPI.maker.listAtContext({
