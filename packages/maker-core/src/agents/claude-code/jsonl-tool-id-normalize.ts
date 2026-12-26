@@ -49,9 +49,8 @@ interface ResolvedToolIdTarget {
   deduped: boolean;
 }
 
-interface OpenToolCall extends ResolvedToolIdTarget {
+interface OpenToolCall extends AssistantCallRecord {
   originalId: string;
-  batch: number;
   parentKey?: string;
   assistantUuid?: string;
 }
@@ -320,14 +319,15 @@ function planToolIdNormalization(
           stack = [];
           openCalls.set(originalId, stack);
         }
-        stack.push({
+        const call: OpenToolCall = {
           originalId,
           finalId,
           deduped: isDeduped,
           batch: index,
           parentKey: line.parentKey,
           assistantUuid: line.uuid,
-        });
+        };
+        stack.push(call);
         if (line.uuid !== undefined) {
           let byOriginal = callsByAssistantUuid.get(line.uuid);
           if (!byOriginal) {
@@ -339,7 +339,7 @@ function planToolIdNormalization(
             records = [];
             byOriginal.set(originalId, records);
           }
-          records.push({ finalId, deduped: isDeduped, batch: index });
+          records.push(call);
         }
       } else if (role === 'user' && block.kind === 'tool_result') {
         const originalId = block.id;
@@ -347,6 +347,8 @@ function planToolIdNormalization(
         const sourceCalls = sourceAssistantUuid !== undefined
           ? callsByAssistantUuid.get(sourceAssistantUuid)?.get(originalId)
           : undefined;
+        const signature = block.resultSignature;
+        let record: AssistantCallRecord | undefined;
         let resolved: ResolvedToolIdTarget | undefined;
         if (sourceAssistantUuid !== undefined && sourceCalls && sourceCalls.length > 0) {
           const sourceBatch = sourceCalls[0].batch;
@@ -360,8 +362,6 @@ function planToolIdNormalization(
           const usedReplay = Boolean(
             replayed && replayed.batch === sourceBatch && replayed.entries.length === countInLine,
           );
-          const signature = block.resultSignature;
-          let record: AssistantCallRecord | undefined;
           if (usedReplay && replayed) {
             resolved = replayed.entries[ordinal];
             record = sourceCalls.find((c) => c.finalId === resolved?.finalId);
@@ -403,10 +403,6 @@ function planToolIdNormalization(
               recorded.push({ finalId: resolved.finalId, deduped: resolved.deduped });
             }
           }
-          if (signature !== undefined && record) {
-            if (!record.resultSignatures) record.resultSignatures = new Set();
-            record.resultSignatures.add(signature);
-          }
         } else {
           const stack = openCalls.get(originalId);
           let matched: OpenToolCall | undefined;
@@ -428,13 +424,18 @@ function planToolIdNormalization(
             }
           }
           if (matched) {
-            resolved = { finalId: matched.finalId, deduped: matched.deduped };
+            record = matched;
+            resolved = matched;
           } else {
             const firstFinal = firstFinalByOriginal.get(originalId);
             if (firstFinal !== undefined) {
               resolved = { finalId: firstFinal, deduped: false };
             }
           }
+        }
+        if (signature !== undefined && record) {
+          if (!record.resultSignatures) record.resultSignatures = new Set();
+          record.resultSignatures.add(signature);
         }
         if (resolved !== undefined) {
           if (resolved.finalId !== originalId) {

@@ -909,6 +909,20 @@ describe('normalizeClaudeJsonlToolIdsText', () => {
     expect(secondPass.text).toBe(result.text);
   });
 
+  it.each([undefined, 'unknown'])('首个结果来源为 %s 时，同内容的新 uuid 副本仍优先匹配首个调用', (source) => {
+    const text = [
+      assistantEntry('a1', [toolUse('Edit_7', 'Edit'), toolUse('Edit_7', 'Edit')]),
+      userEntry('u1', [toolResult('Edit_7', 'ok')], 'a1', source),
+      userEntry('u2', [toolResult('Edit_7', 'ok')], 'a1', 'a1'),
+      userEntry('u1-copy', [toolResult('Edit_7', 'ok')], 'a1', 'a1'),
+    ].join('\n') + '\n';
+
+    const entries = parseEntries(normalizeClaudeJsonlToolIdsText(text).text);
+    expect(entries.slice(1).map((entry) => contentOf(entry)[0].tool_use_id)).toEqual([
+      'Edit_x7', 'Edit_7_dup2', 'Edit_x7',
+    ]);
+  });
+
   it('同 uuid 重放改写内容后，其新 uuid 副本仍映射到重放所属调用', () => {
     const compactBoundary = JSON.stringify({
       type: 'system',
