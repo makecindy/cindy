@@ -818,7 +818,6 @@ test('post-dispatch network failure and unconfirmed partial commit keep anti-dup
 });
 
 function isSubmissionAdmission(): boolean {
-  // 目录固定和遍历的回调会让准入函数超出默认的 10 层调用栈。
   const previous = Error.stackTraceLimit;
   try {
     Error.stackTraceLimit = Math.max(previous, 32);
