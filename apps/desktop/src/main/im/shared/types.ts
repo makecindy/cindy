@@ -86,6 +86,8 @@ export type ImCompanionLane =
   | { kind: 'guest-dm'; userId: string }
   | { kind: 'direct-topic'; userId: string; scopeKey: string };
 
+export type OwnerReplyGuard = (() => boolean) & { readonly bindingTag?: string };
+
 export interface ImChannelAdapter {
   companionLane?: (userId: string, scopeKey?: string) => ImCompanionLane;
   steerWhileBusy?(botId: string, chatId: string): boolean;
@@ -100,6 +102,7 @@ export interface ImChannelAdapter {
   getBotContextId?(): string;
   getBotDisplayName?(): string;
   output: ImOutputDriver;
+  captureOwnerReply?(botContextId: string, userId: string, expectedBinding?: string | null): OwnerReplyGuard;
   connectedOwnerChatForInput?(botId: string, input: ImMessageSource): string | undefined;
   connectedChatForLane?(botId: string, routeKey: string): string | undefined;
   scheduledNotificationText?(text: string): string | null | undefined;

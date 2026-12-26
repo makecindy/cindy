@@ -107,6 +107,7 @@ vi.doMock('../ownerGuard.js', () => ({
 }));
 
 vi.doMock('../storage.js', () => ({
+  ownerBindingRevision: () => 0,
   readOwnerOpenId: mocks.readOwnerOpenId,
 }));
 
@@ -356,7 +357,7 @@ describe('feishu group inbound gate', () => {
 
     expect(mocks.readGroupTopicThreadId).not.toHaveBeenCalled();
     expect(mocks.resolveReplyMessage.mock.calls).toEqual([
-      ['om_root', 'oc_chat1'], ['om_dm_parent', 'oc_chat1'],
+      ['om_root', 'oc_chat1'], ['om_dm_parent', 'oc_chat1', expect.any(Function)],
     ]);
     expect(events.map(event => event.senderId)).toEqual(['g/oc_chat1', 'g/oc_chat1', 'g/oc_chat1/omt_native', OWNER]);
     expect(mocks.pushReplyAnchor).toHaveBeenLastCalledWith('g/oc_chat1/omt_native', 'om_native', 'om_native_root');
@@ -378,7 +379,7 @@ describe('feishu group inbound gate', () => {
     incoming.message.chat_type = 'p2p';
     await mocks.eventHandlers['im.message.receive_v1']!(incoming);
     expect(events[0]).toMatchObject({ senderId: OWNER, replyContext: { text: 'quoted text' } });
-    expect(mocks.resolveReplyMessage).toHaveBeenCalledWith('om_parent', 'oc_chat1');
+    expect(mocks.resolveReplyMessage).toHaveBeenCalledWith('om_parent', 'oc_chat1', expect.any(Function));
   });
 
   it('emits an unsupported entry for a private card with no readable text instead of dropping it (#9245)', async () => {
@@ -409,7 +410,7 @@ describe('feishu group inbound gate', () => {
     incoming.message.content = 'Merged and Forwarded Message';
     await mocks.eventHandlers['im.message.receive_v1']!(incoming);
     expect(events[0]).toMatchObject({ text: '[合并转发消息]', replyContext: { text: 'forwarded content' } });
-    expect(mocks.resolveReplyMessage).toHaveBeenCalledWith('om_msg1', 'oc_chat1');
+    expect(mocks.resolveReplyMessage).toHaveBeenCalledWith('om_msg1', 'oc_chat1', expect.any(Function));
   });
 
   it('main-stream reply fetch failure keeps the existing group-history fallback', async () => {

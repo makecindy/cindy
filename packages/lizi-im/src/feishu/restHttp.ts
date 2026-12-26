@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Cache, Client } from '@larksuiteoapi/node-sdk';
 
 export type FeishuHttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
@@ -6,6 +7,12 @@ export interface FeishuRequestGuard {
   assertCurrent(): void;
 }
 type HttpInstance = FeishuHttpInstance;
+
+const replyAuthorization = new AsyncLocalStorage<() => Promise<void>>();
+
+export function withFeishuReplyAuthorization<T>(check: (() => Promise<void>) | undefined, send: () => T): T {
+  return check ? replyAuthorization.run(check, send) : send();
+}
 
 const platformFailure = 'Feishu platform request failed';
 const transportCodes = new Set([
@@ -18,7 +25,7 @@ function safeCode(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
 }
 
-type FeishuFailureBody = { code?: unknown; error?: { permission_violations?: unknown } };
+type FeishuFailureBody = { code?: unknown; data?: { message_id?: unknown }; error?: { permission_violations?: unknown } };
 
 export function missingFeishuPermissions(body?: FeishuFailureBody): string[] {
   const violations = body?.error?.permission_violations;
@@ -37,6 +44,7 @@ function safeFailureBody(body?: FeishuFailureBody) {
   return {
     code: safeCode(body?.code),
     msg: platformFailure,
+    ...(body?.data?.message_id ? { hasMessageId: true } : {}),
     ...(permissions.length > 0 && {
       error: { permission_violations: permissions.map(subject => ({ subject })) },
     }),
@@ -204,6 +212,8 @@ export function createFeishuTenantRest(
     }
 
     try {
+      const authorize = replyAuthorization.getStore();
+      if (authorize && method !== 'GET') await authorize();
       const response = await http().request(opts);
       if (isFeishuTenantTokenRejection(response)) return onRejection(() => response);
       return response;

@@ -26,6 +26,7 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
   }),
 }));
 
+import * as ownerGuard from '../ownerGuard.js';
 import { splitMarkdownForCards } from '../cardSplit.js';
 import { messages } from '../messages.js';
 import {
@@ -509,9 +510,156 @@ describe('feishu streaming text', () => {
     expect(new Set(imageKeys).size).toBe(200);
   });
 
+  it('does not recreate an answer when an unknown edit is followed by a refusal', async () => {
+    const handle = await start('ou_owner');
+    mocks.patchCardRaw.mockRejectedValueOnce(new Error('lost'))
+      .mockRejectedValueOnce(Object.assign(new Error('refused'), { code: 'FEISHU_PATCH_REJECTED' }));
+    expect(await handle.finalizeDelivered!('answer')).toBe(false);
+    expect(mocks.sendCardRaw).toHaveBeenCalledOnce();
+    expect(mocks.sendText).toHaveBeenCalledOnce();
+  });
+
+  it('keeps confirmed body on the original card when removing the progress header is rejected', async () => {
+    const handle = await start('ou_owner');
+    handle.replace('working\n\nanswer', { progressBody: 'answer' });
+    await vi.waitFor(() => expect(mocks.patchCardRaw).toHaveBeenCalledOnce(), { timeout: 3500 });
+    mocks.patchCardRaw.mockRejectedValueOnce(Object.assign(new Error('refused'), { code: 'FEISHU_PATCH_REJECTED' }));
+    expect(await handle.finalizeDelivered!('answer')).toBe(true);
+    expect(mocks.sendCardRaw).toHaveBeenCalledOnce();
+    expect(mocks.sendText).not.toHaveBeenCalled();
+  });
+
+  describe('terminal plan evidence', () => {
+    const pending = { title: 'Work', items: [{ content: 'Check', status: 'pending' }] } as const;
+    const done = { title: 'Work', items: [{ content: 'Check', status: 'completed' }] } as const;
+    const rejected = Object.assign(new Error('refused'), { code: 'FEISHU_PATCH_REJECTED' });
+
+    it.each([
+      { previous: undefined, terminal: { plan: done }, confirmed: false },
+      { previous: pending, terminal: { plan: done }, confirmed: false },
+      { previous: pending, terminal: { process: { title: 'Record', lines: [], plan: done } }, confirmed: false },
+      { previous: done, terminal: { plan: done }, confirmed: true },
+      { previous: done, terminal: { process: { title: 'Record', lines: [], plan: done } }, confirmed: true },
+      { previous: done, terminal: {}, confirmed: false },
+    ])('checks the visible plan after a refused final patch: %j', async ({ previous, terminal, confirmed }) => {
+      vi.useFakeTimers();
+      try {
+        const handle = await start('ou_owner', 'waiting', { verifyDirectReply: async () => true });
+        handle.replace('working\n\nanswer', { progressBody: 'answer', plan: previous });
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(mocks.patchCardRaw).toHaveBeenCalledOnce();
+        expect(cardMarkdown(mocks.patchCardRaw.mock.calls[0][1])).toContain('answer');
+        mocks.patchCardRaw.mockRejectedValueOnce(rejected);
+        expect(await handle.finalizeDelivered!('answer', terminal)).toBe(confirmed);
+        expect(await handle.finalizeDelivered!('answer', terminal)).toBe(false);
+        expect(mocks.patchCardRaw).toHaveBeenCalledTimes(2);
+        expect(mocks.sendCardRaw).toHaveBeenCalledOnce();
+        expect(mocks.sendText).toHaveBeenCalledTimes(confirmed ? 0 : 1);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it.each([true, false])('deduplicates only an identical plan-only card (same: %s)', async same => {
+      vi.useFakeTimers();
+      try {
+        const handle = await start('ou_owner');
+        handle.replace('', { plan: same ? done : pending });
+        await vi.advanceTimersByTimeAsync(1500);
+        mocks.patchCardRaw.mockRejectedValueOnce(rejected);
+        expect(await handle.finalizeDelivered!('', { plan: done })).toBe(true);
+        expect(mocks.sendCardRaw).toHaveBeenCalledTimes(same ? 1 : 2);
+        const visible = same ? mocks.patchCardRaw.mock.calls[0][1] : mocks.sendCardRaw.mock.calls[1][1];
+        expect(JSON.stringify(visible)).toContain('✓ Check');
+        expect(mocks.sendText).not.toHaveBeenCalled();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it.each([rejected, new Error('lost')])('retains only acknowledged plan changes after %s', async error => {
+      vi.useFakeTimers();
+      try {
+        const handle = await start('ou_owner');
+        handle.replace('answer', { plan: done });
+        await vi.advanceTimersByTimeAsync(1500);
+        mocks.patchCardRaw.mockRejectedValueOnce(error).mockRejectedValueOnce(rejected);
+        handle.replace('answer', { plan: pending });
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(await handle.finalizeDelivered!('answer', { plan: done })).toBe(error === rejected);
+        expect(mocks.sendCardRaw).toHaveBeenCalledOnce();
+        expect(mocks.sendText).toHaveBeenCalledTimes(error === rejected ? 0 : 1);
+      } finally { vi.useRealTimers(); }
+    });
+  });
+
+  it('does not treat draft paragraphs as a progress header', async () => {
+    const handle = await start('ou_owner');
+    handle.replace('draft\n\nanswer');
+    await vi.waitFor(() => expect(mocks.patchCardRaw).toHaveBeenCalledOnce(), { timeout: 3500 });
+    mocks.patchCardRaw.mockRejectedValueOnce(Object.assign(new Error('refused'), { code: 'FEISHU_PATCH_REJECTED' }));
+    expect(await handle.finalizeDelivered!('answer')).toBe(true);
+    expect(mocks.sendCardRaw).toHaveBeenCalledTimes(2);
+    expect(markdownContent(mocks.sendCardRaw.mock.calls[1][1])).toBe('answer');
+  });
+
+  it.each([true, false])('keeps unresolved edits on the original card after a refusal (first acknowledged: %s)', async first => {
+    vi.useFakeTimers();
+    try {
+      const handle = await start('ou_owner');
+      let visible = '';
+      mocks.patchCardRaw.mockImplementationOnce(async (_id, card) => {
+        visible = markdownContent(card);
+        if (!first) throw new Error('lost');
+      }).mockImplementationOnce(async (_id, card) => {
+        if (first) visible = markdownContent(card);
+        throw new Error('lost');
+      }).mockRejectedValueOnce(Object.assign(new Error('refused'), { code: 'FEISHU_PATCH_REJECTED' }));
+      handle.replace('answer');
+      await vi.advanceTimersByTimeAsync(1500);
+      handle.replace('answer draft');
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(await handle.finalizeDelivered!('answer')).toBe(false);
+      expect(visible).toBe(first ? 'answer draft' : 'answer');
+      expect(mocks.patchCardRaw).toHaveBeenCalledTimes(3);
+      expect(mocks.sendCardRaw).toHaveBeenCalledOnce();
+      expect(mocks.sendText).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops an owner stream after rebinding even without a runner guard', async () => {
+    const owner = vi.spyOn(ownerGuard, 'firstAllowed').mockReturnValue('ou_owner');
+    try {
+      const handle = await start('ou_owner');
+      owner.mockReturnValue('ou_other');
+      expect(await handle.finalizeDelivered!('secret')).toBe(false);
+      expect(mocks.patchCardRaw).not.toHaveBeenCalled();
+      expect(mocks.sendCardRaw).toHaveBeenCalledOnce();
+      expect(mocks.sendText).not.toHaveBeenCalled();
+    } finally {
+      owner.mockRestore();
+    }
+  });
+
+  it('never creates a second answer on an unknown patch receipt', async () => {
+    const handle = await start('ou_owner');
+    mocks.patchCardRaw.mockRejectedValue(new Error('response lost'));
+    expect(await handle.finalizeDelivered!('answer')).toBe(false);
+    expect(mocks.sendCardRaw).toHaveBeenCalledOnce();
+    expect(mocks.patchCardRaw.mock.calls.map(call => call[0])).toEqual(['om_stream', 'om_stream']);
+  });
+
+  it('revalidates the direct reply before each following card', async () => {
+    let active = true;
+    const handle = await start('ou_owner', 'working', { verifyDirectReply: async () => active });
+    mocks.patchCardRaw.mockImplementationOnce(async () => { active = false; });
+    expect(await handle.finalizeDelivered!('a'.repeat(100_000))).toBe(false);
+    expect(mocks.patchCardRaw).toHaveBeenCalledOnce();
+    expect(mocks.sendCardRaw).toHaveBeenCalledOnce();
+    expect(mocks.sendText).not.toHaveBeenCalled();
+  });
+
   it('sends the full final only as a fallback when updating the original card fails', async () => {
     const handle = await start('ou_owner', 'working', { threadTs: 'om_root' });
-    mocks.patchCardRaw.mockRejectedValueOnce(new Error('patch unavailable'));
+    mocks.patchCardRaw.mockRejectedValueOnce(Object.assign(new Error('patch unavailable'), { code: 'FEISHU_PATCH_REJECTED' }));
     await handle.finalize('正文');
     await handle.finalize('正文');
     expect(mocks.patchCardRaw).toHaveBeenCalledExactlyOnceWith('om_stream', expect.anything());
@@ -718,7 +866,7 @@ describe('feishu streaming text', () => {
   });
 
   it('sends a delivery notice if both final editing and fallback delivery fail', async () => {
-    mocks.patchCardRaw.mockRejectedValue(new Error('card patch unavailable'));
+    mocks.patchCardRaw.mockRejectedValue(Object.assign(new Error('card patch unavailable'), { code: 'FEISHU_PATCH_REJECTED' }));
     const handle = await start('ou_owner');
     mocks.sendCardRaw.mockRejectedValueOnce(new Error('send unavailable'));
     await handle.finalize('正文');

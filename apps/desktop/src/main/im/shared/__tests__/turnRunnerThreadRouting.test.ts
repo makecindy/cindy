@@ -829,6 +829,43 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }
   });
 
+  it.each([true, false])('飞书本人回执建卡后复核绑定并只附带未交付图片 (current=%s)', async current => {
+    const stub = streamingHandleStub();
+    let bound = true;
+    mocks.slackIm.startStreamingText.mockImplementationOnce(async () => {
+      bound = current;
+      return stub;
+    });
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards);
+    const h = makeSessionHarness('feishu-guarded-media');
+    runner.attachSessionOutput(h.session, 'ou_owner', {
+      attached: false, replyInputBound: true,
+      replyRequest: { sessionId: h.session.id, clientId: 'input-1' },
+      finalRouteCurrent: async () => bound,
+    }, 'other-task');
+    const original = path.resolve('original.png');
+    const other = path.resolve('other.png');
+    mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({
+      absPath: url.includes('original') ? original : other,
+    }));
+    h.emit({ type: 'tool_result_full', data: {
+      fullText: JSON.stringify({ xdt_image_urls: ['xdt-image://original', 'xdt-image://other'] }),
+    } });
+    h.emit({ type: 'tool_result_full', data: {
+      fullText: JSON.stringify({ ok: true, messageId: 'media-1', deliveredArtifacts: [original] }),
+    } });
+    h.emit({ type: 'text', data: { text: '回执', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(current ? stub.finalize : stub.close).toHaveBeenCalledOnce());
+    if (current) {
+      expect(stub.addExtraImageAbsPath).toHaveBeenCalledExactlyOnceWith(other);
+      expect(stub.addExtraImageAbsPath).toHaveBeenCalledBefore(stub.finalize);
+    } else {
+      expect(stub.addExtraImageAbsPath).not.toHaveBeenCalled();
+      expect(stub.finalize).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['rich-card', 'chunked-text'] as const)('%s 预启动转发不附带已显式交付的成品图', async (kind) => {
     const stub = streamingHandleStub();
     mocks.slackIm.startStreamingText.mockResolvedValue(stub);

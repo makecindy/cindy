@@ -6,6 +6,7 @@ import { loadFeishuSdk } from '../sdk.js';
 import { createFeishuIM } from '../index.js';
 import { runInScope } from '../moduleScope.js';
 import { bindClient, openThread } from '../outbound.js';
+import { clear, tryClaimOwner } from '../ownerGuard.js';
 import { rememberTopicRoot } from '../storage.js';
 
 beforeAll(async () => {
@@ -123,6 +124,39 @@ const originalAdapter = defaultHttpInstance.defaults.adapter;
 
 afterEach(() => {
   defaultHttpInstance.defaults.adapter = originalAdapter;
+});
+
+it('checks each direct reply again after SDK authentication without blocking the current owner', async () => {
+  const im = createRestTestIM(true);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const recipients: string[] = [];
+  let owner = 'ou_old';
+  defaultHttpInstance.defaults.adapter = async config => {
+    const token = config.url?.endsWith('/tenant_access_token/internal');
+    if (token) {
+      entered.resolve();
+      await resume.promise;
+    } else {
+      recipients.push(JSON.parse(config.data).receive_id);
+    }
+    const data = token ? { code: 0, tenant_access_token: crypto.randomUUID(), expire: 7200 }
+      : { code: 0, data: { message_id: 'om_card' } };
+    return { config, data, status: 200, statusText: 'OK', headers: {} };
+  };
+  await runInScope(im.scope, async () => {
+    bindClient(credentials);
+    const open = (id: string) => im.startStreamingText(id, 'working', { verifyDirectReply: async () => id === owner });
+    const stale = open(owner);
+    await entered.promise;
+    expect(recipients).toEqual([]);
+    owner = 'ou_current';
+    const current = open(owner);
+    resume.resolve();
+    await expect(stale).rejects.toThrow();
+    (await current).close();
+    expect(recipients).toEqual(['ou_current']);
+  });
 });
 
 it('keeps the four permission subjects from a refused group membership check', async () => {
@@ -383,6 +417,108 @@ it.each(['sendText', 'replyText'] as const)('invalidates a rejected %s token wit
     await expect(im[method](target, 'second')).resolves.toMatchObject({ messageId: 'om_sent' });
     expect(exchanges).toBe(2);
     expect(writes).toEqual(['Bearer fixture-token-1:first', 'Bearer fixture-token-2:second']);
+  } finally {
+    await im.dispose();
+  }
+});
+
+it.each([
+  { service: 'feishu', status: 200, code: 99991663, terminal: 'answer' },
+  { service: 'lark', status: 401, code: 99991663, terminal: 'error' },
+  { service: 'feishu', status: 400, code: 230002, terminal: 'answer' },
+  { service: 'lark', status: 200, code: 230002, terminal: 'error' },
+  { service: 'feishu', status: 200, code: 99991663, terminal: 'process' },
+  { service: 'lark', status: 400, code: 230002, terminal: 'plan' },
+  { service: 'feishu', status: 401, code: 99991663, terminal: 'revoked-plan' },
+  { service: 'lark', status: 200, code: 230002, terminal: 'closed-plan' },
+  { service: 'feishu', status: 200, code: 99991663, terminal: 'revoked' },
+  { service: 'lark', status: 401, code: 99991663, terminal: 'rebound' },
+] as const)('guards final delivery after a rejected placeholder ($service $status $terminal)', async ({ service, status, code, terminal }) => {
+  const im = createRestTestIM(true, vi.fn(), new Map());
+  let current = true;
+  let exchanges = 0;
+  const posts: Array<{ receive_id: string; content: string }> = [];
+  defaultHttpInstance.defaults.adapter = async config => {
+    const url = new URL(config.url!);
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (url.pathname.endsWith('/tenant_access_token/internal')) {
+      exchanges++;
+      if ((terminal === 'revoked' || terminal === 'revoked-plan') && exchanges === 2) current = false;
+      return ok({ code: 0, tenant_access_token: crypto.randomUUID(), expire: 3600 });
+    }
+    expect(url.pathname).toBe('/open-apis/im/v1/messages');
+    expect(config.method).toBe('post');
+    posts.push(JSON.parse(config.data));
+    if (posts.length === 1) {
+      if (status === 200) return ok({ code });
+      throw Object.assign(new Error('rejected'), { response: { status, data: { code } } });
+    }
+    return ok({ code: 0, data: { message_id: 'om_final' } });
+  };
+  try {
+    await runInScope(im.scope, async () => {
+      bindClient({ ...credentials, service });
+      expect(tryClaimOwner('ou_receiver')).toBe(true);
+      const handle = await im.startStreamingText('ou_receiver', 'waiting', { verifyDirectReply: async () => current });
+      vi.useFakeTimers();
+      try {
+        handle.append('intermediate-draft');
+        await vi.advanceTimersByTimeAsync(2000);
+        handle.replace('intermediate');
+        await vi.advanceTimersByTimeAsync(2000);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(posts).toHaveLength(1);
+      if (terminal === 'rebound') {
+        clear();
+        expect(tryClaimOwner('ou_receiver')).toBe(true);
+      }
+      if (terminal === 'closed-plan') handle.close();
+      const valid = terminal === 'answer' || terminal === 'error' || terminal === 'plan' || terminal === 'process';
+      const body = 'terminal-' + terminal;
+      const plan = { title: 'Steps', items: [{ content: body, status: 'completed' }] } as const;
+      const options = terminal === 'process' ? { process: { title: 'Summary', lines: [], plan } }
+        : terminal.endsWith('plan') ? { plan } : undefined;
+      const finalText = options ? '' : body;
+      expect(await handle.finalizeDelivered!(finalText, options)).toBe(valid);
+      expect(await handle.finalizeDelivered!(finalText, options)).toBe(false);
+      expect(posts.map(p => p.receive_id)).toEqual(valid ? ['ou_receiver', 'ou_receiver'] : ['ou_receiver']);
+      expect(posts.filter(p => p.content.includes(body))).toHaveLength(valid ? 1 : 0);
+      if (terminal === 'process') expect(posts[1]?.content).toContain('Summary');
+      expect(posts.every(p => !p.content.includes('intermediate'))).toBe(true);
+      expect(exchanges).toBe(code === 99991663 && terminal !== 'rebound' ? 2 : 1);
+    });
+  } finally {
+    await im.dispose();
+  }
+});
+
+it.each([
+  { status: 503, data: { code: 99991663 } },
+  { status: 400, data: { code: 230002, data: { message_id: 'om_possible' } } },
+  { status: 200, data: { code: 99991672, data: { message_id: 'om_possible' } } },
+  { status: 200, data: { code: 0 } },
+  { status: 400, data: {} },
+] as const)('never retries an ambiguous placeholder ($status, $data)', async ({ status, data }) => {
+  const im = createRestTestIM(true, vi.fn(), new Map());
+  let posts = 0;
+  defaultHttpInstance.defaults.adapter = async config => {
+    const ok = (payload: object) => ({ config, data: payload, status: 200, statusText: 'OK', headers: {} });
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      return ok({ code: 0, tenant_access_token: crypto.randomUUID(), expire: 3600 });
+    }
+    posts++;
+    if (status === 200) return ok(data);
+    throw Object.assign(new Error('unknown'), { response: { status, data } });
+  };
+  try {
+    await runInScope(im.scope, async () => {
+      bindClient(credentials);
+      expect(tryClaimOwner('ou_receiver')).toBe(true);
+      await expect(im.startStreamingText('ou_receiver', 'waiting', { verifyDirectReply: async () => true })).rejects.toThrow();
+      expect(posts).toBe(1);
+    });
   } finally {
     await im.dispose();
   }

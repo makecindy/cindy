@@ -14,7 +14,7 @@ import { parseCardAction } from './cardActionParser.js';
 import { encodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import { coordinateDualDelivery, resetDualDeliveryForTest } from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
-import { createFeishuRestHttp } from './restHttp.js';
+import { createFeishuRestHttp, withFeishuReplyAuthorization } from './restHttp.js';
 import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
@@ -886,7 +886,7 @@ async function handleIncomingMessage(
     return;
   }
 
-  S().inboundInFlight.set(`${botAppId}:${messageId}`, { generation });
+  if (isGroup) S().inboundInFlight.set(`${botAppId}:${messageId}`, { generation });
   const { thread_id: threadId, root_id: rootId, parent_id: parentId, message_type: messageType = '' } = data.message;
   const mentionedBot = isGroup && mentionsSelf(data.message.mentions, S().botOpenId);
   let dispatched = false;
@@ -932,6 +932,12 @@ async function processClaimedMessage(
   const incomingThreadId = isGroup && isFeishuTopicId(data.message?.thread_id) ? data.message.thread_id : undefined;
   const msgType = data.message?.message_type ?? '';
   const rawContent = data.message?.content ?? '';
+  const claimed = !isGroup && ownerGuard.tryClaimOwner(senderOpenId);
+  const revision = isGroup ? undefined : storage.ownerBindingRevision();
+  const privateCurrent = () => isGroup || (
+    isActiveConnection(generation, botAppId) && S().currentService === service &&
+    storage.ownerBindingRevision() === revision && ownerGuard.check(senderOpenId)
+  );
   let commitUnpairedFlat: (() => boolean) | undefined;
   let abandonUnpairedFlat: (() => void) | undefined;
   let commitTopic: (() => boolean) | undefined;
@@ -972,36 +978,42 @@ async function processClaimedMessage(
       abandonTopic = paired.abandonTopic;
     }
   } else {
-    if (ownerGuard.tryClaimOwner(senderOpenId)) {
+    if (!privateCurrent()) {
+      log.warn('[feishu/wsClient] drop unauthorized private sender');
+      return;
+    }
+    const sendNotice = (text: string) => withFeishuReplyAuthorization(async () => {
+      if (!privateCurrent()) throw new Error('FEISHU_INBOUND_AUTHORIZATION_CHANGED');
+    }, () => outbound.sendText(senderOpenId, text));
+    if (claimed) {
       log.info(`[feishu/wsClient] TOFU: claimed owner ...${senderOpenId.slice(-8)}`);
       emitRendererStatus();
       try {
-        await outbound.sendText(senderOpenId, transportMessages.ownerBinding.welcome);
+        if (!privateCurrent()) return;
+        await sendNotice(transportMessages.ownerBinding.welcome);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         log.warn(`[feishu/wsClient] TOFU welcome send failed (non-fatal): ${msg}`);
       }
     }
 
-    if (!ownerGuard.check(senderOpenId)) {
-      log.warn(`[feishu/wsClient] drop non-whitelisted sender ...${senderOpenId.slice(-8)}`);
-      return;
-    }
+    if (!privateCurrent()) return;
 
     const pendingOfflineNoticeOwner = S().pendingOfflineNoticeOwner;
     S().pendingOfflineNoticeOwner = null;
     if (pendingOfflineNoticeOwner === senderOpenId) {
       try {
-        await outbound.sendText(senderOpenId, transportMessages.lifecycle.offlineNotice);
+        await sendNotice(transportMessages.lifecycle.offlineNotice);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         log.warn(`[feishu/wsClient] offlineNotice send failed (non-fatal): ${msg}`);
       }
+      if (!privateCurrent()) return;
     }
   }
 
   const parsed = parseIncoming(msgType, rawContent);
-  const senderIsOwner = ownerGuard.check(senderOpenId);
+  const senderIsOwner = !isGroup || ownerGuard.check(senderOpenId);
   if (!senderIsOwner && /^\s*[/!]/.test(parsed.text)) {
     abandonUnpairedFlat?.();
     abandonTopic?.();
@@ -1012,7 +1024,8 @@ async function processClaimedMessage(
   if (parsed.attachments.length > 0) {
     const c = outbound.getBoundClient();
     if (c) {
-      const downloaded = await downloadAttachments(c, messageId, parsed.attachments);
+      const downloaded = await downloadAttachments(c, messageId, parsed.attachments, { isCurrent: privateCurrent });
+      if (!privateCurrent()) return;
       attachments = downloaded.attachments;
       unsupported = [...unsupported, ...downloaded.unsupported];
     } else {
@@ -1048,12 +1061,11 @@ async function processClaimedMessage(
   }
 
   const parentMessageId = data.message?.parent_id;
-  const resolvedReply =
-    msgType === 'merge_forward'
-      ? await outbound.resolveReplyMessage(messageId, chatId)
-      : (!isGroup || !incomingThreadId) && parentMessageId
-        ? await outbound.resolveReplyMessage(parentMessageId, chatId)
-        : null;
+  const replyId = msgType === 'merge_forward' ? messageId : incomingThreadId ? undefined : parentMessageId;
+  const resolvedReply = !replyId ? null : isGroup
+    ? await outbound.resolveReplyMessage(replyId, chatId)
+    : await outbound.resolveReplyMessage(replyId, chatId, privateCurrent);
+  if (!privateCurrent()) return;
 
   if (msgType === 'merge_forward' && !resolvedReply) {
     unsupported = [...unsupported, { type: 'merge_forward', label: '合并转发内容读取失败' }];

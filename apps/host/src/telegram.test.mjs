@@ -41,6 +41,8 @@ import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
 import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
 import { createDiscordIM, DiscordIM } from '../../../packages/lizi-im/src/discord/index.ts';
+import { createFeishuScope, runInScope } from '../../../packages/lizi-im/src/feishu/moduleScope.ts';
+import { cardBindingGeneration, clearOwnerOpenId } from '../../../packages/lizi-im/src/feishu/storage.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -385,6 +387,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   let feishuMessage = null;
   let feishuConnected = 0;
   const createFeishuIm = host => {
+    const scope = createFeishuScope({ host, ipc: false });
     let status = { kind: 'idle' };
     const configured = () => Boolean(host.secrets.read('feishu_bot_app_id') && host.secrets.read('feishu_bot_app_secret'));
     const connect = async () => {
@@ -404,6 +407,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
         return connect();
       },
       async clearCredentials() {
+        runInScope(scope, clearOwnerOpenId);
         for (const name of ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service']) host.secrets.remove(name);
         status = { kind: 'idle' };
       },
@@ -413,6 +417,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       getBotAppId: () => host.secrets.read('feishu_bot_app_id'),
       getService: () => host.secrets.read('feishu_bot_service') === 'lark' ? 'lark' : 'feishu',
       getOwnerOpenId: () => configured() ? 'ou_feishu_owner' : null,
+      cardBindingGeneration: (create = false) => runInScope(scope, () => cardBindingGeneration(create)),
       onMessage(callback) { feishuMessage = callback; return () => { if (feishuMessage === callback) feishuMessage = null; }; },
       startReplyFileRecovery() { return () => {}; },
       onCardAction() { return () => {}; },

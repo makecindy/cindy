@@ -110,6 +110,7 @@ vi.doMock('../ownerGuard.js', () => ({
 }));
 
 vi.doMock('../storage.js', () => ({
+  ownerBindingRevision: () => 0,
   readOwnerOpenId: mocks.readOwnerOpenId,
 }));
 

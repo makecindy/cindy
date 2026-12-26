@@ -1,3 +1,4 @@
+import { channelReplyRequestFor } from './channelTurnSignal.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
@@ -69,8 +70,14 @@ export function queuedTurnBatchSource(item: AgentInputQueuedMessage): string | n
   return null;
 }
 
+export function sameReplySource(first: unknown, second: unknown): boolean {
+  const a = channelReplyRequestFor(first);
+  const b = channelReplyRequestFor(second);
+  return a?.sessionId === b?.sessionId && a?.clientId === b?.clientId;
+}
+
 export function sameQueueBatchDispatchOptions(a: AgentInputQueuedMessage, b: AgentInputQueuedMessage): boolean {
-  return a.model === b.model && a.effort === b.effort && a.permissionMode === b.permissionMode &&
+  return sameReplySource(a.autoReviewUserText, b.autoReviewUserText) && a.model === b.model && a.effort === b.effort && a.permissionMode === b.permissionMode &&
     a.workingDir === b.workingDir && a.userName === b.userName &&
     a.toolsDisabled === b.toolsDisabled && a.uiLanguage === b.uiLanguage &&
     a.classicalStyle === b.classicalStyle && a.fromMobileClient === b.fromMobileClient &&
