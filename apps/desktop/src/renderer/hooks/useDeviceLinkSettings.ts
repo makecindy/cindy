@@ -230,7 +230,8 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
   const statusEventVersionRef = useRef(0);
   const listBlockedByStoppedRef = useRef(initialCache?.state?.linkStatus === 'stopped');
   const listBlockedByPermissionRef = useRef(false);
-  const disabledControlDeviceIdsRef = useRef<string[]>(initialDisabledIds);
+  const savedDisabledControlDeviceIdsRef = useRef<string[]>(initialDisabledIds);
+  const pendingControlTogglesRef = useRef(new Map<string, { enabled: boolean }>());
   const ownershipEventVersion = useRef(0);
   const enabledEventVersion = useRef(0);
   const retryState = useRef<(() => void) | null>(null);
@@ -248,7 +249,8 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
     listBlockedByStoppedRef.current = false;
     listBlockedByPermissionRef.current = false;
     latestList.current = { devices: null, ok: false };
-    disabledControlDeviceIdsRef.current = [];
+    savedDisabledControlDeviceIdsRef.current = [];
+    pendingControlTogglesRef.current.clear();
     setStateKnown(false);
     setEnabledState(false);
     setLinkStatus('stopped');
@@ -262,10 +264,15 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
     setListDenied(false);
   }, [ownerGeneration]);
 
-  const applyDisabledControlDeviceIds = useCallback((ids: string[]) => {
-    disabledControlDeviceIdsRef.current = ids;
+  const applyDisabledControlDeviceIds = useCallback((savedIds: string[]) => {
+    savedDisabledControlDeviceIdsRef.current = savedIds;
+    const disabled = new Set(savedIds);
+    for (const [deviceId, toggle] of pendingControlTogglesRef.current) {
+      if (toggle.enabled) disabled.delete(deviceId);
+      else disabled.add(deviceId);
+    }
+    const ids = [...disabled];
     setDisabledControlDeviceIds(ids);
-    const disabled = new Set(ids);
     const owner = getDataOwnerGeneration();
     const api = currentDeviceLinkApi();
     writeCachedStatePatch(api, owner, { disabledControlDeviceIds: ids });
@@ -368,13 +375,13 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
         setStandby(warm.state.standby);
         setControlledBy(warm.state.controlledBy);
         setRevokedControllers(warm.state.revokedControllers);
-        disabledControlDeviceIdsRef.current = warm.state.disabledControlDeviceIds;
+        savedDisabledControlDeviceIdsRef.current = warm.state.disabledControlDeviceIds;
         setDisabledControlDeviceIds(warm.state.disabledControlDeviceIds);
       } else {
         if (warm.seedEnabled !== undefined) setEnabledState(warm.seedEnabled);
         if (warm.seedLinkStatus !== undefined) setLinkStatus(warm.seedLinkStatus);
         if (warm.seedDisabledControlDeviceIds !== undefined) {
-          disabledControlDeviceIdsRef.current = warm.seedDisabledControlDeviceIds;
+          savedDisabledControlDeviceIdsRef.current = warm.seedDisabledControlDeviceIds;
           setDisabledControlDeviceIds(warm.seedDisabledControlDeviceIds);
         }
       }
@@ -730,16 +737,17 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
 
   const setDeviceControlEnabled = useCallback(
     async (deviceId: string, next: boolean) => {
-      const prev = disabledControlDeviceIdsRef.current;
-      applyDisabledControlDeviceIds(
-        next
-          ? prev.filter((id) => id !== deviceId)
-          : prev.includes(deviceId)
-            ? prev
-            : [...prev, deviceId],
-      );
+      const toggle = { enabled: next };
+      const settle = () => {
+        if (pendingControlTogglesRef.current.get(deviceId) === toggle) {
+          pendingControlTogglesRef.current.delete(deviceId);
+        }
+      };
+      pendingControlTogglesRef.current.set(deviceId, toggle);
+      applyDisabledControlDeviceIds(savedDisabledControlDeviceIdsRef.current);
       try {
         const result = await window.electronAPI.deviceLink.setDeviceControlEnabled(deviceId, next);
+        settle();
         applyDisabledControlDeviceIds(result.disabledControlDeviceIds);
         toast.success(
           t(
@@ -750,14 +758,8 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
         );
       } catch (err) {
         log.warn('setDeviceControlEnabled failed', err);
-        const current = disabledControlDeviceIdsRef.current;
-        applyDisabledControlDeviceIds(
-          next
-            ? current.includes(deviceId)
-              ? current
-              : [...current, deviceId]
-            : current.filter((id) => id !== deviceId),
-        );
+        settle();
+        applyDisabledControlDeviceIds(savedDisabledControlDeviceIdsRef.current);
         toast.error(t('settings.devices.toast.controlToggleFailed'));
       }
     },

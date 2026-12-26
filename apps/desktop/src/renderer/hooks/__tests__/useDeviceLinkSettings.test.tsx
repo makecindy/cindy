@@ -26,10 +26,12 @@ vi.mock('@/lib/logger', () => ({
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((next) => {
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((next, fail) => {
     resolve = next;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 afterEach(() => {
@@ -134,6 +136,96 @@ describe('useDeviceLinkSettings ownership state', () => {
   });
 });
 
+describe('useDeviceLinkSettings device control toggles', () => {
+  type ToggleResult = Awaited<ReturnType<typeof window.electronAPI.deviceLink.setDeviceControlEnabled>>;
+  type TargetChanged = Parameters<typeof window.electronAPI.deviceLink.onControlTargetChanged>[0];
+
+  async function setup() {
+    const calls: ReturnType<typeof deferred<ToggleResult>>[] = [];
+    let targetChanged!: TargetChanged;
+    const subscribe = () => () => {};
+    const setDeviceControlEnabled = vi.fn(() => {
+      const call = deferred<ToggleResult>();
+      calls.push(call);
+      return call.promise;
+    });
+    Object.assign(window, { electronAPI: { deviceLink: {
+      getState: async () => ({
+        remoteControlEnabled: true, keepAwake: false, linkStatus: 'online', connectionIssue: null, standby: false,
+        controlledBy: [], revokedControllers: [], disabledControlDeviceIds: [], unresponsiveDeviceIds: [],
+      }),
+      listDevices: async () => ({ devices: [{ deviceId: 'mac', name: 'Mac', controlEnabled: true, isSelf: false }] }),
+      setDeviceControlEnabled,
+      onOwnershipChanged: subscribe, onControlEnabledChanged: subscribe, onPresenceChanged: subscribe,
+      onStatusChanged: subscribe, onConnectionIssue: subscribe, onControlledState: subscribe,
+      onControlTargetChanged: (callback: TargetChanged) => { targetChanged = callback; return () => {}; },
+    } } });
+    const view = renderHook(() => useDeviceLinkSettings());
+    await waitFor(() => expect(view.result.current.devices).toHaveLength(1));
+    const toggle = (enabled: boolean) => {
+      let done!: Promise<void>;
+      act(() => { done = view.result.current.setDeviceControlEnabled('mac', enabled); });
+      return done;
+    };
+    const saved = (enabled: boolean): ToggleResult =>
+      ({ deviceId: 'mac', enabled, disabledControlDeviceIds: enabled ? [] : ['mac'] });
+    const shown = () => ({
+      disabled: view.result.current.disabledControlDeviceIds,
+      controlEnabled: view.result.current.devices?.[0].controlEnabled,
+    });
+    return { ...view, calls, toggle, saved, shown, setDeviceControlEnabled, push: (value: ToggleResult) => targetChanged(value) };
+  }
+
+  it('keeps the second toggle visible while the first save reports back', async () => {
+    const f = await setup();
+    const first = f.toggle(false);
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    const second = f.toggle(true);
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+    expect(f.setDeviceControlEnabled.mock.calls).toEqual([['mac', false], ['mac', true]]);
+
+    act(() => f.push(f.saved(false)));
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+    await act(async () => { f.calls[0].resolve(f.saved(false)); await first; });
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+
+    act(() => f.push(f.saved(true)));
+    await act(async () => { f.calls[1].resolve(f.saved(true)); await second; });
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+    act(() => f.push(f.saved(false)));
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    f.unmount();
+  });
+
+  it.each([
+    { firstSaved: false, expected: { disabled: [], controlEnabled: true } },
+    { firstSaved: true, expected: { disabled: ['mac'], controlEnabled: false } },
+  ])('returns to the saved value when the second toggle fails: firstSaved=$firstSaved', async ({ firstSaved, expected }) => {
+    const f = await setup();
+    const first = f.toggle(false);
+    const second = f.toggle(true);
+    await act(async () => {
+      if (firstSaved) f.calls[0].resolve(f.saved(false));
+      else f.calls[0].reject(new Error('busy'));
+      await first;
+    });
+    await act(async () => { f.calls[1].reject(new Error('busy')); await second; });
+    expect(f.shown()).toEqual(expected);
+    f.unmount();
+  });
+
+  it('applies or rolls back a single toggle', async () => {
+    const f = await setup();
+    const saved = f.toggle(false);
+    await act(async () => { f.calls[0].resolve(f.saved(false)); await saved; });
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    const failed = f.toggle(true);
+    expect(f.shown()).toEqual({ disabled: [], controlEnabled: true });
+    await act(async () => { f.calls[1].reject(new Error('busy')); await failed; });
+    expect(f.shown()).toEqual({ disabled: ['mac'], controlEnabled: false });
+    f.unmount();
+  });
+});
 
 describe('useDeviceLinkSettings deletion', () => {
   it.each(['refused', 'wrong-device', 'error', 'deleted'] as const)('clears cached remote sessions only on confirmed success: %s', async outcome => {
