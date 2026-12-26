@@ -952,3 +952,49 @@ it('keeps an unhandled result in Pending at the same place while an automatic fo
   expect(sections({ scheduleInfo: { ...following, running: true, latestRunAt: now } })).toEqual(settled);
   expect(sections({ liveActivity: { phase: 'running' } }).working).toEqual(['second']);
 });
+
+it('keeps a silenced Orca lead in Working while a worker is running and preserves prior unhandled delivery afterward', () => {
+  const now = Date.parse('2026-12-25T10:00:00Z');
+  const sent = '2026-12-25T09:50:00Z';
+  const delivered = '2026-12-25T09:55:00Z';
+  const lead = (id: string, session: object) => ({
+    ...listItem(id, delivered),
+    session: {
+      id,
+      status: 'active',
+      orcaRole: 'lead',
+      inboxHandledAt: null,
+      lastTurnInboxPolicy: 'silent',
+      ...session,
+    },
+    liveActivity: { phase: 'completed', attention: false, turnInboxPolicy: 'silent' },
+  }) as unknown as RemoteSessionListItem;
+  const home = presentation({
+    chats: [
+      lead('lead-no-delivery', { userSendAt: sent, lastActivityAt: sent }),
+      lead('lead-with-delivery', { userSendAt: sent, lastActivityAt: delivered }),
+    ],
+  });
+  const sectionIds = (runningIds: string[]) => {
+    const sections = buildInboxHomeSections(
+      home,
+      new Set(),
+      { runningSessionIds: new Set(runningIds), waitingSessionIds: new Set(), unreadSessionIds: new Set() },
+      now,
+    );
+    const ids = (key: string) =>
+      sections.find(section => section.key === key)!.data
+        .flatMap(row => row.kind === 'session' ? [row.item.session.id] : [])
+        .sort();
+    return { working: ids('inbox-working'), inbox: ids('inbox-inbox') };
+  };
+
+  expect(sectionIds(['lead-no-delivery', 'lead-with-delivery'])).toEqual({
+    working: ['lead-no-delivery', 'lead-with-delivery'],
+    inbox: [],
+  });
+  expect(sectionIds([])).toEqual({
+    working: [],
+    inbox: ['lead-with-delivery'],
+  });
+});

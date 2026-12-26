@@ -6,6 +6,7 @@ import { taskInboxWakeAt } from "@cindy/maker-shared/live-task-priority";
 import { useAuth } from "@/auth/AuthContext";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata, type HomeTaskFilterMetadata } from "@/session/homeTaskFilterMetadata";
+import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from "@/session/orcaLeadRunning";
 import { projectOrcaQuestionRows } from "@/session/orcaQuestionRows";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import type { RemoteSession } from "@/session/types";
@@ -336,6 +337,10 @@ export function AgentActivityBridge() {
         remoteSessionStore,
         (session) => onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation,
       );
+      const orcaLeadRunningIds = collectOrcaLeadsWithRunningWorkers(
+        online,
+        createOrcaWorkerRunningReader(remoteSessionStore, () => false),
+      );
       const projected = projectAgentActivity(
         online,
         (session) =>
@@ -360,7 +365,9 @@ export function AgentActivityBridge() {
           ...filterInputs,
           scope: currentScope,
           ongoingOnly: isAndroid,
-          isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
+          isRunning: (session) =>
+            remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId)
+            || orcaLeadRunningIds.has(session.id),
           pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
           visibleWorkerIds: visibleWorkers,
           projectAliases: aliases,

@@ -69,6 +69,16 @@ it.each<[string, AgentIslandSessionSnapshot['phase'], boolean, Partial<SessionIn
   const full = facts && ({ status: 'active', kind: 'task', ...facts } as SessionInboxFacts);
   expect(keepInboxCountedTasks([row('t', phase, attention)], () => full, now)).toHaveLength(counted ? 1 : 0);
 });
+it('forwards live turnInboxPolicy when filtering counted inbox tasks', () => {
+  const now = Date.parse('2026-01-01T12:00:00.000Z');
+  const silentRow = { ...row('s', 'completed', true), turnInboxPolicy: 'silent' as const };
+  const notifyRow = { ...row('n', 'completed', true), turnInboxPolicy: 'notify' as const };
+  const facts: Record<string, SessionInboxFacts> = {
+    s: { status: 'active', kind: 'task', lastActivityAt: null, inboxHandledAt: null },
+    n: { status: 'active', kind: 'task', lastTurnInboxPolicy: 'silent', lastActivityAt: null, inboxHandledAt: null },
+  };
+  expect(keepInboxCountedTasks([silentRow, notifyRow], (id) => facts[id], now).map((r) => r.sessionId)).toEqual(['n']);
+});
 it('publishes a short task result after the push throttle window without waiting for the next heartbeat', async () => {
   vi.useFakeTimers();
   let lastUploadAt: number | undefined;

@@ -12,6 +12,7 @@ import { getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpo
 import { DAY_MS, LAST_ACTIVITY_DAYS } from '@/session/homeDisplaySettings';
 import { activityMsFromIso } from '@/session/homeListPriority';
 import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
+import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
 import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { homeNavigationOwner } from '@/session/useHomeMode';
@@ -107,13 +108,19 @@ function readFilteredBadgeCounts(
     remoteSessionStore,
     (session) => onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation,
   );
+  const orcaLeadRunningIds = collectOrcaLeadsWithRunningWorkers(
+    online,
+    createOrcaWorkerRunningReader(remoteSessionStore, () => false),
+  );
   return projectTaskBadgeCounts(
     online,
     (session) => remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId),
     {
       nowMs,
       scope: filterScope,
-      isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
+      isRunning: (session) =>
+        remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId)
+        || orcaLeadRunningIds.has(session.id),
       pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
       visibleWorkerIds: visibleWorkers,
       projectAliases,

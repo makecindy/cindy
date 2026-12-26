@@ -341,5 +341,33 @@ describe('automatic runs in the background', () => {
 
   it('keeps team leads in Working because their running state also covers their Workers', () => {
     expect(section(30 * minute, { ...task, orcaRole: 'lead' })).toBe('working');
+    expect(section(30 * minute, { ...task, orcaRole: 'lead', lastTurnInboxPolicy: 'silent' }, { turnInboxPolicy: 'silent' })).toBe('working');
+    expect(
+      section(
+        30 * minute,
+        {
+          status: 'active',
+          orcaRole: 'lead',
+          userSendAt: at(0),
+          lastActivityAt: at(0),
+          inboxHandledAt: null,
+          lastTurnInboxPolicy: 'silent',
+        },
+        { turnInboxPolicy: 'silent', projectMuted: true },
+      ),
+    ).toBe('working');
+    expect(
+      section(
+        30 * minute,
+        {
+          status: 'active',
+          orcaRole: 'lead',
+          lastActivityAt: at(0),
+          inboxHandledAt: at(minute),
+          lastTurnInboxPolicy: 'silent',
+        },
+        { turnInboxPolicy: 'silent' },
+      ),
+    ).toBe('working');
   });
 });
