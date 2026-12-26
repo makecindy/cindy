@@ -9,7 +9,9 @@ const h = vi.hoisted(() => ({
 vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
   return {
-    Platform: { OS: 'android' }, StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 }, View: 'div', Alert: { alert: h.alert }, Image: 'img', ScrollView: 'div', Switch: () => null,
+    Platform: { OS: 'android' }, StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
+    View: ({ children }: { children?: React.ReactNode }) => el('div', null, children),
+    Alert: { alert: h.alert }, Image: 'img', ScrollView: 'div', Switch: () => null,
     ActivityIndicator: () => null,
     Pressable: (p: any) => {
       if (p.accessibilityLabel) h.pressables[p.accessibilityLabel] = p;
@@ -29,8 +31,11 @@ vi.mock('@/device-link/remoteResources', () => ({ invokeRemoteResourceAction: (.
 vi.mock('@/components/AppText', () => ({ Text: 'span', TextInput: (p: any) => { h.inputs[p.accessibilityLabel] = p; return null; } }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: (p: any) => { h.buttons[p.action.label] = p.action; return null; } }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
-vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, NativeSwitch: () => null, usesNativePullDownMenu: () => false }));
-vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: (p: any) => { if (p.testID) h.pressables[p.testID] = p; return null; } }));
+vi.mock('@/platform/chrome', () => ({
+  NativePullDownMenu: () => null, usesNativePullDownMenu: () => false,
+  NativeSwitch: (p: { accessibilityLabel: string }) => { h.inputs[p.accessibilityLabel] = p; return null; },
+}));
+vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: (p: any) => { h.pressables[p.testID ?? p.label] = p; return null; } }));
 vi.mock('@/session/CompanionSheet', async () => {
   const { createElement: el } = await import('react');
   return { CompanionSheet: (p: any) => { h.sheet = p; return el('div', null, p.children); } };
@@ -53,9 +58,9 @@ const resource = { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, d
 const profilePanel = (disabled = false) => ({ id: 'profile', values: { name: 'Cindy' },
   action: { id: 'grant', label: 'Save', disabled, fields: [{ id: 'name', label: 'Name', kind: 'text' }] } });
 let root: Root | undefined;
-async function render(online = true) {
+async function render(online = true, visible = true) {
   root ??= createRoot(document.createElement('div'));
-  await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online, onClose: h.close, onOpenSearch() {} } as any)));
+  await act(async () => root!.render(createElement(CompanionProfileSheet, { visible, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online, onClose: h.close, onOpenSearch() {} } as any)));
 }
 async function openProfile() {
   await act(async () => h.pressables['companionProfile.profile'].onPress());
@@ -106,4 +111,54 @@ it('closes after discarding an offline draft, and still saves an online draft fi
   expect(h.alert).not.toHaveBeenCalled();
   expect(h.invoke.mock.calls[0][2].input).toEqual({ name: 'Saved on close' });
   expect(h.close).toHaveBeenCalledOnce();
+});
+
+it.each(['success', 'failure', 'reopened'] as const)('unlocks project automation switches after closing during a toggle: %s', async outcome => {
+  const id = 'settings:bot/automations';
+  let active = true;
+  h.read.mockImplementation(async (_invoke, _device, ref) => ref.id === id
+    ? { resource: { ...resource, ref }, panels: [{
+      id: 'automations', values: { morning: active, evening: false },
+      entries: [{ id: 'morning', title: 'Morning' }, { id: 'evening', title: 'Evening' }],
+      action: { id: 'toggle', label: 'Tasks', confirmation: { title: 'Pause?', confirmLabel: 'Pause' } },
+    }] }
+    : { resource, panels: [{ id: 'automations', entries: [{ id: 'automations', title: 'Tasks', resourceId: id }] }] });
+  const openTasks = async () => {
+    await render();
+    h.inputs = {};
+    await act(async () => h.pressables.Tasks.onPress());
+  };
+  let finish!: () => void;
+  h.invoke.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+    finish = () => {
+      if (outcome === 'failure') reject(new Error('offline'));
+      else { active = false; resolve(); }
+    };
+  }));
+  await openTasks();
+  await act(async () => h.inputs.Morning.onValueChange(false));
+  expect(h.invoke).not.toHaveBeenCalled();
+  await act(async () => alertButton('Pause').onPress!());
+  expect(h.invoke.mock.calls[0][2].input).toEqual({ morning: false });
+  expect(h.inputs.Evening.disabled).toBe(true);
+  expect(h.sheet.preventDismiss).toBe(false);
+  await act(async () => h.sheet.onClose());
+  expect(h.close).toHaveBeenCalledOnce();
+  await render(true, false);
+  if (outcome === 'reopened') {
+    await openTasks();
+    expect(h.inputs.Evening.disabled).toBe(true);
+  }
+  h.read.mockClear();
+  await act(async () => finish());
+  if (outcome !== 'reopened') {
+    expect(h.read).not.toHaveBeenCalled();
+    await openTasks();
+  }
+  expect(h.inputs.Morning.value).toBe(active);
+  expect(h.inputs.Morning.disabled).toBe(false);
+  expect(h.inputs.Evening.disabled).toBe(false);
+  await act(async () => h.inputs.Evening.onValueChange(true));
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.invoke.mock.calls[1][2].input).toEqual({ evening: true });
 });
