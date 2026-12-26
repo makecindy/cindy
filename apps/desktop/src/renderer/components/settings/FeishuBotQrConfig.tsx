@@ -20,11 +20,13 @@ export function FeishuBotQrConfig({
   setService,
   transport,
   onConnected,
+  onSwitchToManual,
 }: {
   service: FeishuBotService;
   setService: (service: FeishuBotService) => void;
   transport?: FeishuBotRegistrationTransport;
   onConnected?: () => void;
+  onSwitchToManual?: () => void;
 }) {
   const { t } = useTranslation();
   const registration = useFeishuBotRegistration(service, transport);
@@ -135,6 +137,18 @@ export function FeishuBotQrConfig({
           <QrCode size={16} />
           {t(canRetry ? 'settings.feishuBot.qr.retry' : 'settings.feishuBot.qr.begin')}
         </Button>
+      ) : null}
+      {onSwitchToManual && !isConnecting ? (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            data-settings-search-action="Switch Feishu / Lark onboarding to manual credential entry"
+            onClick={onSwitchToManual}
+            className="cursor-pointer bg-transparent p-0 text-12 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
+          >
+            {t('settings.feishuBot.qr.switchToManual')}
+          </button>
+        </div>
       ) : null}
     </div>
   );
