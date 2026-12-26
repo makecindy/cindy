@@ -238,6 +238,16 @@ test('a window imports the file it picked into the directory it picked, once', a
   assert.equal((await f.rows()).length, 1);
 });
 
+test('canceling a second directory pick keeps the directory picked before', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const { draftId } = await a.inspect();
+  assert.deepEqual(await a.grant(draftId), { success: true, path: f.project });
+  assert.deepEqual(await a.grant(draftId, null as never), { success: true, path: null });
+  const done = await a.commit({ draftId, workingDir: f.project });
+  assert.deepEqual(await f.rows(), [{ id: done.sessionId, working_dir: f.project }]);
+});
+
 test('the encrypted draft opens only for the inspecting window and the password never reaches disk or logs', async t => {
   const f = await fixture(t);
   const output: string[] = [];

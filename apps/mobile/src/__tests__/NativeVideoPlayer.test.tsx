@@ -108,11 +108,13 @@ vi.mock('react-i18next', async (importOriginal) => ({
 import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { markPeerPlaybackReporting, reportPeerPlaybackRange } from '@/device-link/peerPlaybackStart';
 import { NativeVideoPlayer, type SlowVideoStart } from '@/session/NativeVideoPlayer';
+import type { VideoPreviewOptions } from '@/session/VideoPreviewControls';
+import { useVideoPreviewChrome } from '@/session/useVideoPreviewChrome';
 
 let container: HTMLDivElement;
 let root: Root;
 
-function render(props: { startAt?: number; onSlowStart?: (start: SlowVideoStart) => Promise<void> | void; visible: boolean; preview?: { onControlsVisible(value: boolean): void }; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
+function render(props: { startAt?: number; onSlowStart?: (start: SlowVideoStart) => Promise<void> | void; visible: boolean; preview?: VideoPreviewOptions; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
   act(() => {
     root.render(el(NativeVideoPlayer, {
       timing: props.timing,
@@ -181,6 +183,64 @@ describe('NativeVideoPlayer', () => {
     expect(player.pause).toHaveBeenCalledOnce();
     expect(player.play).toHaveBeenCalledOnce();
     act(() => vi.advanceTimersByTime(3300));
+    expect(onControlsVisible).toHaveBeenLastCalledWith(true);
+  });
+
+  it.each(['action', 'surface', 'button'] as const)(
+    'keeps controls while the header menu is open and resumes hiding after the menu is done (%s)', finish => {
+      let chrome!: ReturnType<typeof useVideoPreviewChrome>;
+      function Preview() {
+        chrome = useVideoPreviewChrome();
+        return el(NativeVideoPlayer, { onError: vi.fn(), url: 'https://example.test/menu.mp4', visible: true, preview: chrome.preview });
+      }
+      const click = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+      act(() => root.render(el(Preview)));
+      const player = h.players[h.players.length - 1];
+      act(() => player.emit('playingChange', { isPlaying: true }));
+      act(() => vi.advanceTimersByTime(3000));
+      act(() => chrome.onMenuOpenChange(true));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(chrome.visible).toBe(true);
+
+      if (finish === 'action') act(() => chrome.onMenuOpenChange(false));
+      if (finish === 'button') click('message.attachmentPreview.audioMute');
+      if (finish === 'surface') {
+        click('files.preview.videoControls');
+        expect(chrome.visible).toBe(false);
+        click('files.preview.videoControls');
+      }
+      expect(chrome.visible).toBe(true);
+      act(() => vi.advanceTimersByTime(3000));
+      expect(chrome.visible).toBe(true);
+      act(() => vi.advanceTimersByTime(300));
+      expect(chrome.visible).toBe(false);
+    });
+
+  it('keeps the side-rail pin when a control button clears the menu flag', () => {
+    let chrome!: ReturnType<typeof useVideoPreviewChrome>;
+    function Preview() {
+      chrome = useVideoPreviewChrome();
+      return el(NativeVideoPlayer, { onError: vi.fn(), url: 'https://example.test/rail.mp4', visible: true, preview: chrome.preview });
+    }
+    act(() => root.render(el(Preview)));
+    const player = h.players[h.players.length - 1];
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    act(() => chrome.onMenuOpenChange(true, 'rail'));
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="message.attachmentPreview.audioMute"]')!.click());
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(chrome.visible).toBe(true);
+    act(() => chrome.onMenuOpenChange(false, 'rail'));
+    act(() => vi.advanceTimersByTime(3300));
+    expect(chrome.visible).toBe(false);
+  });
+
+  it('brings controls back when the header menu is touched just as they hide', () => {
+    const onControlsVisible = vi.fn();
+    const player = render({ visible: true, preview: { onControlsVisible } });
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    act(() => vi.advanceTimersByTime(3300));
+    expect(onControlsVisible).toHaveBeenLastCalledWith(false);
+    render({ visible: true, preview: { onControlsVisible, menuOpen: true } });
     expect(onControlsVisible).toHaveBeenLastCalledWith(true);
   });
 

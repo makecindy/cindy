@@ -139,7 +139,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
   }
   if (source === 'other-task' || source === 'scheduled-followup') {
     for (const { adapter, turnRunner } of registry.values()) {
-      if (request || (source === 'other-task' && adapter.channel === 'wecom'))
+      if (request || (source === 'other-task' && (adapter.channel === 'wecom' || adapter.channel === 'telegram')))
         turnRunner.noteChannelTurnSource(session, 'local-only');
     }
   }
@@ -187,8 +187,12 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     const requiresFeishuRoute = (source === 'other-task' || source === 'scheduled-followup') &&
       await hasFeishuOutputAssociation(session.id);
     if (!isImAccountGenerationCurrent(generation)) throw new ChannelReplyUnavailableError();
-    if (source === 'other-task' && (directInput || (link?.routeKey?.startsWith('im:wecom:') && !isOfficialCompanionRouteKey(link.routeKey, 'wecom')))) {
-      const targetChannel = directInput?.channel ?? 'wecom';
+    const laneRouteChannel = link?.routeKey?.startsWith('im:wecom:') ? 'wecom'
+      : link?.routeKey?.startsWith('im:telegram:') ? 'telegram' : null;
+    const companionLaneRoute = laneRouteChannel !== null && link?.routeKey !== undefined &&
+      !isOfficialCompanionRouteKey(link.routeKey, laneRouteChannel);
+    if (source === 'other-task' && (directInput || companionLaneRoute)) {
+      const targetChannel = directInput?.channel ?? laneRouteChannel ?? 'wecom';
       const currentTargets = () => {
         if (!link || requiresFeishuRoute || !isImAccountGenerationCurrent(generation)) return [];
         return [...registry.values()].flatMap(({ adapter, turnRunner }) => {
@@ -246,11 +250,12 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     let feishuRouteRestored = false;
     for (const { adapter, turnRunner } of registry.values()) {
       if (adapter.im.getStatus().kind !== 'connected') continue;
-      if (adapter.channel === 'wecom' && source === 'other-task') {
+      const strictLaneChannel = adapter.channel === 'wecom' || adapter.channel === 'telegram';
+      if (strictLaneChannel && source === 'other-task') {
         turnRunner.noteChannelTurnSource(session, 'local-only');
         continue;
       }
-      const chat = adapter.channel !== 'wecom' && link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
+      const chat = !strictLaneChannel && link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
       if (chat) {
         turnRunner.attachSessionOutput(session, chat, { attached: false, companionChannel: true }, source);
         if (adapter.channel === 'feishu') feishuRouteRestored = true;

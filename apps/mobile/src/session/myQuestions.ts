@@ -1,4 +1,4 @@
-import { answeredQuestionPreview, isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { answeredQuestionPreview, clipPreviewText, isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { queuedAsyncQuestionReplyRequestId } from '@cindy/maker-shared/interaction';
 import { sharedTaskAuthorName } from '@cindy/maker-shared';
 import { forwardedRequestPreviewText, isRealAutomationOrigin, sanitizeSourceName } from '@cindy/maker-shared/message-source';
@@ -100,7 +100,7 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     const attachmentKind = !preview && m.attachments?.length
       ? (m.attachments.every(a => a.kind === 'image') ? 'image' : 'file') : undefined;
     if (!preview) preview = (m.attachments ?? []).map(a => a.name).filter(Boolean).join(' · ');
-    preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+    preview = clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS);
     const attachments = m.attachments?.length ?? 0;
     if (!preview && !attachments) continue;
     questions.push({ clientId: m.source.clientId, rowKey: item.key, preview, isOwn, createdAtMs,

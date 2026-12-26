@@ -1655,7 +1655,8 @@ export function BranchWorktreeChip({
         onPointerDownCapture={() => {
           popoverInteractedRef.current = true;
         }}
-        onKeyDownCapture={() => {
+        onKeyDownCapture={(e) => {
+          if (e.key === 'Escape') return;
           popoverInteractedRef.current = true;
         }}
         onEscapeKeyDown={(e) => {
