@@ -2897,7 +2897,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               sessionKey: entry.sessionKey,
               text: plain,
               richDoc: entry.text as Record<string, unknown>,
-              baseRevision: listedDraft.revision,
+              baseRevision: 0,
               updatedAt: entry.updatedAt,
             }, localOwner);
             if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
@@ -2935,7 +2935,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               maxRevision = Math.max(maxRevision, setTextRes.draft.revision);
               if (
                 setTextRes.draft.text.trim().length > 0 ||
-                setTextRes.draft.revision > listedDraft.revision
+                setTextRes.draft.revision >= listedDraft.revision
               ) {
                 entry.retire();
                 if (

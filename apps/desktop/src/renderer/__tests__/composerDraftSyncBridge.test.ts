@@ -2987,7 +2987,7 @@ describe('composerDraftSyncBridge', () => {
           op: 'setText',
           sessionKey,
           text: 'unsent deferred text',
-          baseRevision: 1,
+          baseRevision: 0,
           updatedAt: legacyUpdatedAt,
         }),
         { dataOwnerId: ownerId, ownerGeneration: 1 },
@@ -3043,6 +3043,39 @@ describe('composerDraftSyncBridge', () => {
       expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
     },
   );
+
+  it('preserves a pre-existing Host text deletion with retained attachments and retires stale legacy text', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'legacy-before-host-text-deletion';
+    const deletedAt = Date.now() - 1000;
+    const savedAt = deletedAt - 2000;
+    const text = plainTextToComposerDocument('obsolete body');
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text, savedAt)).toBe(true);
+    const draft: ComposerDraftRecord = {
+      sessionKey,
+      text: '',
+      revision: 3,
+      updatedAt: deletedAt,
+      attachments: [{
+        id: 'retained', name: 'shot.png', mimeType: 'image/png', size: 128, ext: '.png',
+        category: 'image', mediaUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`, addedAt: deletedAt - 1000,
+      }],
+    };
+    localList.mockResolvedValue({ revision: draft.revision, drafts: [draft], clearedBySessionKey: {} });
+    localMutate.mockResolvedValue({ applied: false, revision: draft.revision, draft });
+
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+    expect(localMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ op: 'setText', sessionKey, baseRevision: 0, updatedAt: savedAt }),
+      { dataOwnerId: ownerId, ownerGeneration: 1 },
+    );
+    expect(activeText.get(sessionKey) ?? null).toBeNull();
+    expect(activeAttachments.get(sessionKey)?.map(file => file.id)).toEqual(['retained']);
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+  });
 
   it('reconciles adopted scoped peer text skipped by an attachment-only Host record', async () => {
     setDataOwnerGeneration(ownerId, 1);
@@ -9602,8 +9635,9 @@ describe('composerDraftSyncBridge', () => {
         expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer host push');
         expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
       } else {
+        expect(localList).toHaveBeenCalledTimes(2);
         expect(setTextCalls).toEqual([
-          [expect.objectContaining({ op: 'setText', sessionKey, baseRevision: 3, text: 'future legacy recovery' })],
+          [expect.objectContaining({ op: 'setText', sessionKey, baseRevision: 0, text: 'future legacy recovery' })],
         ]);
         expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('future legacy recovery');
         expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
@@ -10056,8 +10090,9 @@ describe('composerDraftSyncBridge', () => {
 
       const setTextCalls = localMutate.mock.calls.filter(([mutation]) => mutation.op === 'setText');
       if (mode === 'overlapping-attachment-only-hydrate') {
+        expect(localList).toHaveBeenCalledTimes(3);
         expect(setTextCalls).toEqual([
-          [expect.objectContaining({ op: 'setText', sessionKey, baseRevision: 3, text: 'unsent legacy body' })],
+          [expect.objectContaining({ op: 'setText', sessionKey, baseRevision: 0, text: 'unsent legacy body' })],
         ]);
         expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('unsent legacy body');
         expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
