@@ -1223,13 +1223,16 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
 function localInterfaceCandidates(endpoint: Endpoint): LocalCandidate[] {
   const local = endpoint.address();
   const found: LocalCandidate[] = [];
-  if (local.address === '0.0.0.0') {
-    for (const [interfaceName, entries] of Object.entries(os.networkInterfaces())) {
-      for (const entry of entries ?? []) if (entry.family === 'IPv4' && !entry.internal) found.push({ address: entry.address, port: local.port, interfaceName, netmask: entry.netmask });
+  const wildcard = local.address === '0.0.0.0';
+  for (const [interfaceName, entries] of Object.entries(os.networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.internal) continue;
+      if (wildcard ? entry.family !== 'IPv4' : entry.address !== local.address) continue;
+      found.push({ address: entry.address, port: local.port, interfaceName, netmask: entry.netmask });
+      if (!wildcard) return found;
     }
-  } else {
-    found.push(local);
   }
+  if (!wildcard) found.push(local);
   return found;
 }
 

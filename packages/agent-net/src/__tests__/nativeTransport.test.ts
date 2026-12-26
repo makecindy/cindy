@@ -1,5 +1,6 @@
 import { PathRouter } from '../pathRouter.js';
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { SendStream } from '@cindy/agent-net-core/node';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
@@ -6589,13 +6590,15 @@ it.each(['unchanged', 'reject'] as const)('wakes non-path-routing probing after 
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
-it('forwards hasRoute and routes in createCoreTransport to CoreChannel path routing', async () => {
-  const { EventEmitter } = await import('node:events');
+async function firstCoreProbes(
+  options: Pick<import('../types.js').TransportOptions, 'bindAddress' | 'hasRoute' | 'routes'>,
+  addresses: string[],
+) {
   const { Endpoint } = await import('@cindy/agent-net-core/node');
   const { createCoreTransport } = await import('../transport.js');
   const fakeEndpoint = Object.assign(new EventEmitter(), {
     publicKey: Buffer.alloc(32, 7),
-    address: () => ({ address: '127.0.0.1', port: 41000 }),
+    address: () => ({ address: options.bindAddress ?? '127.0.0.1', port: 41000 }),
     sendUdp: () => {},
     localAddressChanged: () => {},
     close: async () => {},
@@ -6604,8 +6607,7 @@ it('forwards hasRoute and routes in createCoreTransport to CoreChannel path rout
   const transport = await createCoreTransport({
     admit: () => true,
     onIncoming: () => {},
-    hasRoute: (address) => address === '100.100.0.1',
-    routes: ['10.147.20.0/24'],
+    ...options,
   });
   try {
     const probed: Array<{ address: string; port: number }> = [];
@@ -6625,20 +6627,41 @@ it('forwards hasRoute and routes in createCoreTransport to CoreChannel path rout
     fakeConn.emit('stream', controlStream);
     const payload = Buffer.concat([
       Buffer.from([0x43]),
-      Buffer.from(`${JSON.stringify({ candidates: [
-        ...Array.from({ length: 4 }, (_, i) => ({ address: `172.${16 + i}.0.1`, port: 42000 })),
-        { address: '100.100.0.1', port: 42000 },
-        { address: '10.147.20.5', port: 42000 },
-        { address: '100.96.0.1', port: 42000 },
-      ] })}\n`),
+      Buffer.from(`${JSON.stringify({ candidates: addresses.map(address => ({ address, port: 42000 })) })}\n`),
     ]);
     controlStream.emit('data', payload);
-    expect(probed).toHaveLength(4);
-    expect(probed.map((item) => item.address)).toEqual(expect.arrayContaining(['100.100.0.1', '10.147.20.5']));
-    expect(probed.map((item) => item.address)).not.toContain('100.96.0.1');
     fakeConn.emit('close');
+    return probed.map(item => item.address);
   } finally {
     await transport.close();
     spy.mockRestore();
+  }
+}
+
+it('forwards hasRoute and routes in createCoreTransport to CoreChannel path routing', async () => {
+  const probed = await firstCoreProbes({
+    hasRoute: (address) => address === '100.100.0.1',
+    routes: ['10.147.20.0/24'],
+  }, [
+    ...Array.from({ length: 4 }, (_, i) => `172.${16 + i}.0.1`),
+    '100.100.0.1', '10.147.20.5', '100.96.0.1',
+  ]);
+  expect(probed).toHaveLength(4);
+  expect(probed).toEqual(expect.arrayContaining(['100.100.0.1', '10.147.20.5']));
+  expect(probed).not.toContain('100.96.0.1');
+});
+
+it.each(['0.0.0.0', '10.147.20.2'])('uses the local subnet for first probes when bound to %s', async bindAddress => {
+  const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({
+    en0: [{ address: '10.147.20.2', family: 'IPv4', netmask: '255.255.255.0', internal: false, cidr: '10.147.20.2/24', mac: '00:00:00:00:00:00' }],
+  });
+  try {
+    const probed = await firstCoreProbes({ bindAddress }, [
+      '100.96.0.1', '100.96.0.2', '100.96.0.3', '100.96.0.4', '203.0.113.5', '10.147.20.5',
+    ]);
+    expect(probed).toHaveLength(4);
+    expect(probed.slice(0, 2)).toEqual(['10.147.20.5', '203.0.113.5']);
+  } finally {
+    interfaces.mockRestore();
   }
 });
