@@ -200,9 +200,14 @@ describeWithDb.each(['none', 'collected'] as const)('history cursors in long tas
       expectBoundedReads();
     });
 
-    it('reads one outline batch without projecting older messages', async () => {
-      await createReadMessagesList({})(task, { before: middle }, true, true);
+    it.each(['before', 'after'] as const)('yields the DB between outline chunks %s a cursor without changing the page', async direction => {
+      const listed = await createReadMessagesList({})(task, { [direction]: middle }, true, true);
+      const expected = referenceIds(task, direction, row(middle), 1000);
+      expect(listed.map(item => item.id)).toEqual(direction === 'before' ? expected : expected.reverse());
       expectBoundedReads();
+      const chunks = statements.filter(({ query }) => query.includes('"content"') && query.includes('order by'));
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const chunk of chunks) expect(chunk.params.at(-1)).toBeLessThanOrEqual(200);
     });
 
     it('returns the same rows and round costs as the expanded cursor comparison', async () => {
