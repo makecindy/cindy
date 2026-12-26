@@ -619,6 +619,7 @@ interface WechatChannelSettingsState {
   workingDir: string | null;
   workingDirAvailable: boolean;
   companionBotId?: string;
+  syncDesktopReplies?: boolean;
 }
 
 /** 服务器频道白名单：默认不开放；个人 bot 只认绑定用户，伙伴连接可显式允许成员。 */
@@ -1454,6 +1455,9 @@ interface ElectronAPI {
   // systemNetworkErrorToast.ts 负责节流 + 多语言 toast。
   onSystemTransientNetworkError: (
     callback: (payload: { code: string; address?: string; port?: number }) => void,
+  ) => () => void;
+  onMainRendererOomRecovery?: (
+    callback: (payload: { reason: 'oom'; route?: string }) => void,
   ) => () => void;
 
   // Renderer 日志转发到 main.log（全级别 + scope，main 端按 LOG_LEVEL 过滤）
@@ -3063,6 +3067,7 @@ interface ElectronAPI {
     unbind: () => Promise<{ ok: true }>;
     getChannelSettings: () => Promise<WechatChannelSettingsState>;
     setCompanion: (botId: string | null, options?: { allowReassign?: boolean }) => Promise<WechatChannelSettingsState>;
+    setSyncDesktopReplies?: (enabled: boolean) => Promise<WechatChannelSettingsState>;
     onChannelSettingsChange: (callback: (state: WechatChannelSettingsState) => void) => () => void;
     chooseWorkingDirectory: () => Promise<{
       canceled: boolean;

@@ -1,5 +1,6 @@
 import { historyViewLeaves, renderHistoryView, resolveHistoryReadingTail, type HistoryViewController, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
+import { timedStallWork } from '@/debug/stallWork';
 import { insertMobileForkOriginItem, type MobileForkOrigin, type MobileMessageRenderItem, type MobileWorkChildItem } from './messageRenderModel';
 import type { RemoteMessage, RemoteSession } from './types';
 import { buildMobileStreamingRenderWindow, committedMobileStreamingPrefixItemCount,
@@ -105,7 +106,7 @@ export function buildMobileHistoryRenderItems(options: {
   });
 }
 
-export function buildMobileSessionRenderWindow({
+export const buildMobileSessionRenderWindow = timedStallWork('messageBuildMs', ({
   history, raw, previousRenderState, forkOrigin, errorTailClientId, activeError,
 }: {
   history: Parameters<typeof buildMobileHistoryRenderItems>[0];
@@ -123,7 +124,7 @@ export function buildMobileSessionRenderWindow({
     message: string;
     reason?: string | null;
   } | null;
-}) {
+}) => {
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const { snapshot } = history;
   const builtWindow = snapshot.ready ? null : buildMobileStreamingRenderWindow({
@@ -186,4 +187,4 @@ export function buildMobileSessionRenderWindow({
     prefix: committedPrefix,
     stablePrefixItemCount,
   };
-}
+});

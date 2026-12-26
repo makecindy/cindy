@@ -357,6 +357,7 @@ import { isFocusedRecoverySession, isRecoveringTaskScreen, subscribeRecoveryFocu
 import { createLowPriorityReadGate, isLowPriorityRead, type LatestReadHandle, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { createReadInvokeDeduplicator, isDeduplicatedReadInvoke, type ReadInvokeDeduplicator } from './readInvokeDeduplicator';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
+import { timedStallWork } from '@/debug/stallWork';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
 import { ensureOnlineForRequest } from '@/device-link/connectReady';
 
@@ -3608,7 +3609,7 @@ type RouteFrameHandlers = {
   onProjectAliasesChanged?: (deviceId: string, ownerStamp: unknown) => void;
 };
 
-function routeFrameMeasured(env: Envelope, handlers: RouteFrameHandlers): void {
+const routeFrameMeasured = timedStallWork('frameHandleMs', (env: Envelope, handlers: RouteFrameHandlers): void => {
   if (!jankMetricsEnabled() || env.kind !== 'push') {
     routeFrame(env, handlers);
     return;
@@ -3620,7 +3621,7 @@ function routeFrameMeasured(env: Envelope, handlers: RouteFrameHandlers): void {
     const channel = (env.payload as PushPayload | null)?.channel;
     recordPushHandled(typeof channel === 'string' ? channel : '(unknown)', performance.now() - started);
   }
-}
+});
 
 export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): void {
   const peerLinkClosed = handlePeerLinkCloseFrame(

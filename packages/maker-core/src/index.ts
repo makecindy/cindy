@@ -118,6 +118,7 @@ export {
   memoryScopeDirName,
   buildFilename,
   parseFilename,
+  findCoreHeading,
   isSafeMemoryMarkdownFilename,
   validateSlug,
   SSH_SCOPE_KEY_PREFIX,
