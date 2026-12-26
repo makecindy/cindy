@@ -106,7 +106,10 @@ export function onAppSessionStable(listener: () => void): () => void {
 
 function notifyStableSession(): void {
   if (boundaryDepth !== 0) return;
-  for (const listener of stableSessionListeners) listener();
+  for (const listener of stableSessionListeners) {
+    try { listener(); }
+    catch (error) { log.error('app session stable listener failed', error); }
+  }
 }
 
 export function setAppSessionCommitBoundaryHook(hook: (() => void) | null): void {
