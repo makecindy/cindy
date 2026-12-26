@@ -52,6 +52,7 @@ export interface AuxiliaryTextRequest {
   responseInstructions: string;
   signal?: AbortSignal;
   sessionAgentFallback?: boolean;
+  validateResponse?: (text: string) => boolean;
 }
 
 export type AuxiliaryTextResult =
@@ -113,6 +114,7 @@ export function createAuxiliaryTitleOneShotCore(ports: AuxiliaryTitleCorePorts) 
       reasoningEffort: 'minimal',
       responseInstructions: args.responseInstructions,
       signal: args.signal,
+      ...(args.validateResponse ? { validateResponse: args.validateResponse } : {}),
       beforeDispatch,
     });
     if (result.ok) return { ok: true, text: result.text };
@@ -133,7 +135,10 @@ export function createAuxiliaryTitleOneShotCore(ports: AuxiliaryTitleCorePorts) 
           responseInstructions: args.responseInstructions,
           beforeDispatch: beforeSessionAgentDispatch,
         });
-        if (fallbackText.trim()) return { ok: true, text: fallbackText };
+        const trimmedFallback = fallbackText.trim();
+        if (trimmedFallback && (!args.validateResponse || args.validateResponse(trimmedFallback))) {
+          return { ok: true, text: fallbackText };
+        }
       } catch (error) {
         log.warn('auxiliary text session agent fallback failed', {
           errorName: error instanceof Error ? error.name : typeof error,
@@ -160,6 +165,7 @@ export function createAuxiliaryTitleOneShotCore(ports: AuxiliaryTitleCorePorts) 
         timeoutMs: AUXILIARY_TITLE_TIMEOUT_MS,
         responseInstructions: AUXILIARY_TITLE_RESPONSE_INSTRUCTIONS,
         signal: args.signal,
+        validateResponse: (text) => normalizeAuxiliaryTitle(text) !== null,
       },
       runtimeOverrides,
     );

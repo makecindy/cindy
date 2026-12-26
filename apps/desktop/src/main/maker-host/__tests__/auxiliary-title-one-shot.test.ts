@@ -11,7 +11,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ warn: vi.fn() }),
+  createLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
 }));
 
 vi.mock('../index.js', () => ({
@@ -20,6 +20,10 @@ vi.mock('../index.js', () => ({
 
 vi.mock('../model-route-guard-live.js', () => ({
   isAgentOneShotRouteDisabled: vi.fn(async () => h.oneShotRouteDisabled),
+}));
+
+vi.mock('../model-disable-store.js', () => ({
+  readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }),
 }));
 
 vi.mock('../../appSessionState.js', () => ({
@@ -38,6 +42,12 @@ import {
   generateTitleWithAuxiliaryModelResult,
   requestAuxiliaryText,
 } from '../auxiliary-title-one-shot.js';
+import { createAuxiliaryTitleOneShotCore } from '../auxiliaryTitleOneShotCore.js';
+import { createAuxiliaryModelHealthTracker } from '../../utility-model/auxiliaryModelHealth.js';
+import type { AuxiliaryChainOutcome } from '../../utility-model/auxiliaryChainOutcomeSink.js';
+import { createOneShotCandidates } from '../../utility-model/oneShotCandidatesCore.js';
+import type { Catalog } from '@cindy/model-providers';
+import type { Maker } from '@cindy/maker-core';
 
 const REQUEST = {
   sessionId: 'task-1',
@@ -266,5 +276,181 @@ describe('auxiliary task-title routing', () => {
 
     await expect(generateTitleWithAuxiliaryModel(REQUEST, {}, runtimeDeps())).resolves.toBeNull();
     expect(h.oneShot).not.toHaveBeenCalled();
+  });
+
+  describe('title output validation fallback across auxiliary candidates', () => {
+    function buildTwoCandidateHarness(responses: Array<string | { status: number }>) {
+      const calls: string[] = [];
+      const outcomes: AuxiliaryChainOutcome[] = [];
+      const catalog: Catalog = {
+        providers: [
+          {
+            id: 'aux-a',
+            name: 'Aux A',
+            source: 'user',
+            agents: ['codex'],
+            auth: { kind: 'api-key' },
+            routing: {
+              codex: {
+                upstream: 'https://aux-a.example/v1',
+                wireProtocol: 'openai-chat',
+                authStrategy: 'api-key-header',
+              },
+            },
+            models: { codex: [{ id: 'model-a', name: 'Model A', defaultEnabled: true }] },
+          },
+          {
+            id: 'aux-b',
+            name: 'Aux B',
+            source: 'user',
+            agents: ['codex'],
+            auth: { kind: 'api-key' },
+            routing: {
+              codex: {
+                upstream: 'https://aux-b.example/v1',
+                wireProtocol: 'openai-chat',
+                authStrategy: 'api-key-header',
+              },
+            },
+            models: { codex: [{ id: 'model-b', name: 'Model B', defaultEnabled: true }] },
+          },
+        ],
+      } as unknown as Catalog;
+      const refs = ['cat:aux-a:codex:model-a', 'cat:aux-b:codex:model-b'];
+      const tracker = createAuxiliaryModelHealthTracker({
+        evaluate: () => refs.map((ref) => ({ ref, label: ref, issue: null })),
+        notify: () => {},
+        now: () => 1_700_000_000_000,
+        ownerKey: () => h.ownerScope,
+      });
+      const undiciFetch = vi.fn(async (url: unknown) => {
+        const index = calls.length;
+        calls.push(String(url));
+        const spec = responses[index] ?? '';
+        if (typeof spec !== 'string') {
+          return new Response('upstream error', { status: spec.status });
+        }
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: spec } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      const oneShot = createOneShotCandidates({
+        getCatalog: () => catalog,
+        readClaudeApiKey: () => null,
+        getChatgptBridgeAuth: async () => { throw new Error('unused'); },
+        getChatgptBridgeAuthForDispatch: async () => { throw new Error('unused'); },
+        getGrokAccessToken: async () => { throw new Error('unused'); },
+        getGrokOAuthCredentialGeneration: () => 0,
+        readCachedGenericOAuthAccessToken: () => null,
+        readGenericOAuthAccessToken: async () => null,
+        getGenericOAuthLoginGeneration: () => 0,
+        undiciFetch: undiciFetch as never,
+        claudeUpstreamEndpoint: () => '',
+        reportCindyGatewayKeyRejected: () => {},
+        readCustomProviderKey: (providerId) => `${providerId}-key`,
+        ensureManagedOllamaReadyForSession: async () => {},
+        getUtilityModelChainProfiles: () => [],
+        getEffectiveAuxiliaryModelChain: () => ({ source: 'custom', refs }),
+        reportAuxiliaryChainOutcome: (outcome) => {
+          outcomes.push(outcome);
+          tracker.reportChainOutcome(outcome);
+        },
+      });
+      const maker = { oneShot: vi.fn(async () => '') } as unknown as Maker;
+      const core = createAuxiliaryTitleOneShotCore({
+        readModels: () => refs,
+        readOwnerScope: () => h.ownerScope,
+        getEffectiveAuxiliaryModelChain: () => ({ source: 'custom' }),
+        getEffectiveAuxiliaryModelChainSnapshot: () => JSON.stringify({ source: 'custom', refs }),
+        agentSupportsOneShot: () => false,
+        isAgentOneShotRouteDisabled: async () => false,
+        getMaker: () => maker,
+        requestText: (prompt, opts) => oneShot.requestUtilityText(maker, prompt, opts),
+      });
+      return { calls, core, outcomes, tracker };
+    }
+
+    it('falls back to the next auxiliary model when the first returns an invalid title', async () => {
+      const { calls, core } = buildTwoCandidateHarness(['# 标题', '修复登录超时']);
+
+      await expect(core.generateTitleWithAuxiliaryModel(REQUEST)).resolves.toBe('修复登录超时');
+      expect(calls).toEqual([
+        'https://aux-a.example/v1/chat/completions',
+        'https://aux-b.example/v1/chat/completions',
+      ]);
+    });
+
+    it('falls back for explicit title regeneration as well', async () => {
+      const { calls, core } = buildTwoCandidateHarness(['Assistant: 无效标题', '排查部署超时']);
+
+      await expect(core.generateTitleWithAuxiliaryModelResult(REQUEST)).resolves.toEqual({
+        status: 'ok',
+        title: '排查部署超时',
+      });
+      expect(calls).toEqual([
+        'https://aux-a.example/v1/chat/completions',
+        'https://aux-b.example/v1/chat/completions',
+      ]);
+    });
+
+    it('returns failure after trying all candidates when every title output is invalid', async () => {
+      const { calls, core } = buildTwoCandidateHarness(['# 标题', '第一行\n第二行']);
+
+      await expect(core.generateTitleWithAuxiliaryModelResult(REQUEST)).resolves.toEqual({
+        status: 'failed',
+      });
+      expect(calls).toEqual([
+        'https://aux-a.example/v1/chat/completions',
+        'https://aux-b.example/v1/chat/completions',
+      ]);
+    });
+
+    it('leaves non-title requestAuxiliaryText callers without validateResponse unchanged', async () => {
+      const { calls, core } = buildTwoCandidateHarness(['# 标题', '备用文本']);
+
+      await expect(core.requestAuxiliaryText({
+        source: 'worker-label',
+        agentKind: 'pi',
+        prompt: '生成标签',
+        maxTokens: 64,
+        timeoutMs: 4000,
+        responseInstructions: '输出标签',
+      })).resolves.toEqual({ ok: true, text: '# 标题' });
+      expect(calls).toEqual(['https://aux-a.example/v1/chat/completions']);
+    });
+
+    it('keeps auxiliary model health ok after 3 consecutive runs where all candidates return invalid titles', async () => {
+      const { calls, core, outcomes, tracker } = buildTwoCandidateHarness([
+        '# 标题', '第一行\n第二行',
+        '# 标题', '第一行\n第二行',
+        '# 标题', '第一行\n第二行',
+      ]);
+
+      for (let i = 0; i < 3; i += 1) {
+        await expect(core.generateTitleWithAuxiliaryModelResult(REQUEST)).resolves.toEqual({
+          status: 'failed',
+        });
+      }
+      expect(calls).toHaveLength(6);
+      expect(outcomes).toEqual([]);
+      expect(tracker.get()).toEqual({ status: 'ok' });
+    });
+
+    it('still reports chain failure to auxiliary model health when a candidate fails with an HTTP error', async () => {
+      const { core, outcomes, tracker } = buildTwoCandidateHarness([
+        '# 标题', { status: 500 },
+        '# 标题', { status: 500 },
+        '# 标题', { status: 500 },
+      ]);
+
+      for (let i = 0; i < 3; i += 1) {
+        await expect(core.generateTitleWithAuxiliaryModelResult(REQUEST)).resolves.toEqual({
+          status: 'failed',
+        });
+      }
+      expect(outcomes).toEqual(['failed', 'failed', 'failed']);
+      expect(tracker.get()).toMatchObject({ status: 'unavailable', kind: 'runtime' });
+    });
   });
 });

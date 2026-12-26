@@ -935,10 +935,12 @@ async function requestDefaultUtilityText(
   const attempts: UtilityTextAttempt[] = [];
   const settle = (result: UtilityTextResult): UtilityTextResult => {
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
+    const failures = result.ok ? [] : result.attempts.filter((attempt) => attempt.status === 'failed');
+    if (failures.length > 0 && failures.every((attempt) => attempt.outputRejected)) return result;
     reportAuxiliaryChainOutcome?.(
       result.ok
         ? 'success'
-        : result.attempts.some((attempt) => attempt.status === 'failed') ? 'failed' : 'no_candidate',
+        : failures.length > 0 ? 'failed' : 'no_candidate',
     );
     return result;
   };
