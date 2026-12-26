@@ -61,7 +61,7 @@ import {
   parseToolLoopErrorDetails,
   isTurnWatchdogLivenessEvent,
 } from './types/events.js';
-import type { ContextUsageData } from './types/context-usage.js';
+import type { ContextUsageData, ModelSwitchContextUsage } from './types/context-usage.js';
 import type { PiRuntimeCapabilityManifest } from './types/pi-runtime-capabilities.js';
 import type {
   AgentMcpServerToolsReport,
@@ -1937,6 +1937,14 @@ export class Session {
       throw new NotSupportedError('contextUsage', { supported: false, reason: 'not-implemented' });
     }
     return this.handle.getContextUsage();
+  }
+
+  async getModelSwitchContextUsage(): Promise<ModelSwitchContextUsage> {
+    this.ensureActive();
+    if (this.handle.getModelSwitchContextUsage) {
+      return this.handle.getModelSwitchContextUsage();
+    }
+    return this.getContextUsage();
   }
 
   async readMcpServerTools(serverName: string): Promise<AgentMcpServerToolsReport | null> {

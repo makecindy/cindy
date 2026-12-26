@@ -587,24 +587,95 @@ describe('Pi account-pool model window selection', () => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    const getContextUsage = vi.fn(async () => ({ totalTokens: 1200 }));
-    Object.assign(f.live, { getContextUsage });
+    const getModelSwitchContextUsage = vi.fn(async () => ({
+      totalTokens: 1200,
+      textEstimate: { method: 'text-heuristic', coversAllMessageContent: false, items: [] },
+    }));
+    Object.assign(f.live, { getModelSwitchContextUsage });
     await expect(f.apply()).resolves.toMatchObject({ deferred: false });
-    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(getModelSwitchContextUsage).toHaveBeenCalledOnce();
     expect(f.live.setModel).toHaveBeenCalledOnce();
     expect(f.row).toMatchObject({ model: target, sdkSessionId: 'native-history' });
     expect(f.closeSession).not.toHaveBeenCalled();
   });
 
-  it('checks the recovered usage against the final Pi window before accepting the switch', async () => {
+  it.each([
+    { totalTokens: 110_000 },
+    { totalTokens: 0, textEstimate: { method: 'text-heuristic', coversAllMessageContent: true,
+      serializedMessageBytes: 110_000, items: [{ source: 'native', tokens: 4_000 }, { source: 'messages', tokens: 23_000 }] } },
+  ])('checks the recovered usage against the final Pi window with totalTokens=$totalTokens', async usage => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 100_000 });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
-    Object.assign(f.live, { getContextUsage: async () => ({ totalTokens: 110_000 }) });
+    Object.assign(f.live, { getModelSwitchContextUsage: async () => usage });
     await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
     expect(f.live.setModel).toHaveBeenCalledOnce();
     expect(f.closeSession).toHaveBeenCalledOnce();
     expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it('allows a complete Pi snapshot well within the smaller window with zero usage', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getModelSwitchContextUsage = vi.fn(async () => ({
+      totalTokens: 0,
+      textEstimate: { method: 'text-heuristic', coversAllMessageContent: true,
+        serializedMessageBytes: 4_900, items: [{ source: 'messages', tokens: 1_200 }] },
+    }));
+    Object.assign(f.live, { getModelSwitchContextUsage });
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(getModelSwitchContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a numeric history that fits the text heuristic but exceeds the preview window', async () => {
+    limits.target = 128_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 128_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, {
+      getModelSwitchContextUsage: async () => ({
+        totalTokens: 0,
+        textEstimate: { method: 'text-heuristic', coversAllMessageContent: true, serializedMessageBytes: 420_100,
+          items: [{ source: 'native', tokens: 1 }, { source: 'messages', tokens: 105_000 }] },
+      }),
+    });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each([false, undefined])('protects Pi history when text coverage is %s', async coversAllMessageContent => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, {
+      getModelSwitchContextUsage: async () => ({
+        totalTokens: 0,
+        textEstimate: { method: 'text-heuristic', coversAllMessageContent, serializedMessageBytes: 4_900,
+          items: [{ source: 'messages', tokens: 1_200 }] },
+      }),
+    });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each([220_000, Number.NaN, -1])('rejects unsafe Pi estimates with a %s token item', async tokens => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, {
+      getModelSwitchContextUsage: async () => ({
+        totalTokens: 0,
+        textEstimate: { method: 'text-heuristic', coversAllMessageContent: true, serializedMessageBytes: 5_000,
+          items: [{ source: 'native', tokens: 100 }, { source: 'messages', tokens }] },
+      }),
+    });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
   });
 
   it.each(['hot', 'rebuild'] as const)('protects Pi history if a %s preview requires a rebuild at apply', async firstAction => {

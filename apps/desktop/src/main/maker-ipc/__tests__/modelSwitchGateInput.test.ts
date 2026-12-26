@@ -4,6 +4,7 @@ import {
   resolveFinalPiSwitchWindow,
   resolveModelSwitchContextTokens,
   resolveModelSwitchWindows,
+  resolvePiSwitchContextTokens,
 } from '../modelSwitchGateInput';
 
 describe('model switch gate input', () => {
@@ -45,6 +46,20 @@ describe('model switch gate input', () => {
     expect(resolveModelSwitchWindows({ ...base, runtimeAgentKind: 'codex' }).verifiedCurrentWindow).toBe(200_000);
     expect(resolveModelSwitchWindows({ ...base, runtimeAgentKind: 'codex', currentProviderId: 'other' }).verifiedCurrentWindow)
       .toBeUndefined();
+  });
+
+  it('uses one token per serialized byte only for a complete snapshot with zero native usage', () => {
+    const textEstimate = {
+      method: 'text-heuristic' as const, coversAllMessageContent: true, serializedMessageBytes: 420_100,
+      items: [{ source: 'native', tokens: 1 }, { source: 'messages', tokens: 105_000 }],
+    };
+    expect(resolvePiSwitchContextTokens({ totalTokens: 0, textEstimate })).toBe(420_100);
+    expect(resolvePiSwitchContextTokens({ totalTokens: 300, textEstimate })).toBe(300);
+    expect(resolvePiSwitchContextTokens({ totalTokens: Number.NaN, textEstimate })).toBe(0);
+    expect(resolvePiSwitchContextTokens({ totalTokens: 0, textEstimate: { ...textEstimate, items: [] } })).toBe(0);
+    for (const serializedMessageBytes of [undefined, 0, -1, 105_000, 420_100.5, Infinity, Number.NaN]) {
+      expect(resolvePiSwitchContextTokens({ totalTokens: 0, textEstimate: { ...textEstimate, serializedMessageBytes } })).toBe(0);
+    }
   });
 
   it('does not take a persisted reading that is not a valid count', () => {

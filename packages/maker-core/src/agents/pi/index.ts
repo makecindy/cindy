@@ -2,7 +2,7 @@ import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@ci
 import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
-import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
+import { estimatePiContextCoverage, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import { getPiExtensionUiCapability } from './extension-ui-capabilities.js';
 import { createPiCacheInputTracker } from './cache-input.js';
@@ -7643,6 +7643,76 @@ export class PiAgent extends BaseAgent {
       }
     };
 
+    const readContextUsage = async () => {
+      const stats = await proc.request({ type: 'get_session_stats' });
+      if (!stats.success) {
+        throw new Error(`pi get_session_stats failed: ${stats.error ?? 'unknown'}`);
+      }
+      const contextUsage = (
+        stats.data as
+          | {
+              contextUsage?: {
+                tokens?: number | null;
+                contextWindow?: number | null;
+              };
+            }
+          | undefined
+      )?.contextUsage;
+      const totalTokens = typeof contextUsage?.tokens === 'number' && contextUsage.tokens >= 0 ? contextUsage.tokens : ctx.contextTokens;
+      const nativeCapacity =
+        typeof contextUsage?.contextWindow === 'number' && contextUsage.contextWindow > 0
+          ? contextUsage.contextWindow
+          : ctx.contextWindow;
+      const maxTokens = ctx.workingContextWindow && ctx.workingContextWindow > 0
+        ? Math.min(ctx.workingContextWindow, nativeCapacity) : nativeCapacity;
+      const percentage = maxTokens > 0 ? Math.min(100, (totalTokens / maxTokens) * 100) : 0;
+      let textEstimate: import('@cindy/maker-shared/session-controls').ContextTextEstimate | undefined;
+      let switchTextEstimate: import('../../types/context-usage.js').ModelSwitchContextEstimate | undefined;
+      try {
+        const snapshot = await proc.request({ type: 'get_messages' }, { timeoutMs: 5_000 });
+        if (snapshot.success) {
+          const messages = (snapshot.data as { messages?: unknown } | undefined)?.messages;
+          const coverage = estimatePiContextCoverage(messages, promptSources);
+          if (coverage) {
+            textEstimate = coverage.estimate;
+            switchTextEstimate = {
+              ...coverage.estimate,
+              coversAllMessageContent: coverage.coversAllMessageContent,
+              ...(totalTokens === 0 && coverage.coversAllMessageContent && coverage.estimate.items.length > 0
+                ? { serializedMessageBytes: Buffer.byteLength(JSON.stringify(messages)) }
+                : {}),
+            };
+          }
+        }
+      } catch { }
+      return {
+        usage: {
+          ...(textEstimate ? { textEstimate } : {}),
+          categories: [],
+          totalTokens,
+          maxTokens,
+          rawMaxTokens: maxTokens,
+          percentage,
+          gridRows: [],
+          model: mutableModel,
+          memoryFiles: [],
+          mcpTools: [],
+          agents: [],
+          isAutoCompactEnabled: true,
+          apiUsage: {
+            input_tokens: ctx.turnInput,
+            output_tokens: ctx.turnOutput,
+            cache_creation_input_tokens: ctx.turnCacheWrite,
+            cache_read_input_tokens: ctx.turnCacheRead,
+          },
+        },
+        switchUsage: {
+          totalTokens,
+          ...(switchTextEstimate ? { textEstimate: switchTextEstimate } : {}),
+        },
+      };
+    };
+
     const handle: AgentSessionHandle = {
       reviewAutoPermissionAction: async (action) => {
         const decision = await reviewAutoAction(action);
@@ -8834,57 +8904,11 @@ export class PiAgent extends BaseAgent {
       },
 
       async getContextUsage() {
-        const stats = await proc.request({ type: 'get_session_stats' });
-        if (!stats.success) {
-          throw new Error(`pi get_session_stats failed: ${stats.error ?? 'unknown'}`);
-        }
-        const contextUsage = (
-          stats.data as
-            | {
-                contextUsage?: {
-                  tokens?: number | null;
-                  contextWindow?: number | null;
-                };
-              }
-            | undefined
-        )?.contextUsage;
-        const totalTokens = typeof contextUsage?.tokens === 'number' && contextUsage.tokens >= 0 ? contextUsage.tokens : ctx.contextTokens;
-        const nativeCapacity =
-          typeof contextUsage?.contextWindow === 'number' && contextUsage.contextWindow > 0
-            ? contextUsage.contextWindow
-            : ctx.contextWindow;
-        const maxTokens = ctx.workingContextWindow && ctx.workingContextWindow > 0
-          ? Math.min(ctx.workingContextWindow, nativeCapacity) : nativeCapacity;
-        const percentage = maxTokens > 0 ? Math.min(100, (totalTokens / maxTokens) * 100) : 0;
-        let textEstimate;
-        try {
-          const snapshot = await proc.request({ type: 'get_messages' }, { timeoutMs: 5_000 });
-          if (snapshot.success) {
-            textEstimate = estimatePiContext(
-              (snapshot.data as { messages?: unknown } | undefined)?.messages, promptSources,
-            );
-          }
-        } catch { }
-        return {
-          ...(textEstimate ? { textEstimate } : {}),
-          categories: [],
-          totalTokens,
-          maxTokens,
-          rawMaxTokens: maxTokens,
-          percentage,
-          gridRows: [],
-          model: mutableModel,
-          memoryFiles: [],
-          mcpTools: [],
-          agents: [],
-          isAutoCompactEnabled: true,
-          apiUsage: {
-            input_tokens: ctx.turnInput,
-            output_tokens: ctx.turnOutput,
-            cache_creation_input_tokens: ctx.turnCacheWrite,
-            cache_read_input_tokens: ctx.turnCacheRead,
-          },
-        };
+        return (await readContextUsage()).usage;
+      },
+
+      async getModelSwitchContextUsage() {
+        return (await readContextUsage()).switchUsage;
       },
     };
 

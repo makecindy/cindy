@@ -35,7 +35,7 @@ import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
 import { describeMissingColdPiConnection, isMissingSavedCustomProvider, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
-import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
+import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, resolvePiSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
 import { codexThreadTransferSourcePredicate, relinkCodexProviderThread, commitCodexThreadTransfer } from './codexProviderThreadRelink.js';
 import { CredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -1475,12 +1475,17 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             internalOptions.applyingUserSelectionOnSend === true ||
             internalOptions.source === 'fallback' ||
             internalOptions.configStaged === true;
+          const readPiContextUsage = liveSessionBeforeRouteChange?.getModelSwitchContextUsage
+            ? () => liveSessionBeforeRouteChange.getModelSwitchContextUsage!()
+            : liveSessionBeforeRouteChange?.getContextUsage
+              ? () => liveSessionBeforeRouteChange.getContextUsage!()
+              : undefined;
           if (runtimeAgentKind === 'pi' && canProbePiLiveUsage &&
               (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
               contextTokensKnown && contextTokens === 0 && liveContextTokens === 0 && verifiedTargetWindow &&
-              liveSessionBeforeRouteChange?.getContextUsage) {
-            const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
+              readPiContextUsage) {
+            const usage = await readPiContextUsage().catch((error: unknown) => {
               const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
                 ? 'PI_RPC_TIMEOUT' : 'PI_USAGE_READ_FAILED';
               log.warn('set-model: Pi context usage read failed', { diagnostic });
@@ -1488,10 +1493,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage &&
-                Number.isFinite(usage.totalTokens) && usage.totalTokens > 0 &&
-                shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
-              verifiedPiContextTokens = usage.totalTokens;
+            const contextTokensFromUsage = resolvePiSwitchContextTokens(usage);
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && contextTokensFromUsage > 0 &&
+                shouldSkipColdPiWindowRehydration({ contextTokens: contextTokensFromUsage, targetContextWindow: verifiedTargetWindow })) {
+              verifiedPiContextTokens = contextTokensFromUsage;
             }
           }
           if (verifiedPiContextTokens === undefined) {

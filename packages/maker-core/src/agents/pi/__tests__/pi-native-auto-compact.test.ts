@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertPiSpawnArgvFitsPlatform } from '../project-resource-cli.js';
 import { preparePinnedPiSkillInvocation } from '../runtime-capabilities.js';
-import { estimatePiContext } from '../context-estimate.js';
+import { estimatePiContext, estimatePiContextCoverage } from '../context-estimate.js';
 
 const knobs = vi.hoisted(() => ({
   spawnArgs: [] as string[],
@@ -288,6 +288,37 @@ describe("PiAgent native auto-compaction ownership", () => {
       expect(await handle.requiresModelSwitchRebuild?.('m', { providerId: 'xd' })).toBe(true);
       budget = null;
       expect(await handle.requiresModelSwitchRebuild?.('m', { providerId: 'xd' })).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it('measures the full UTF-8 snapshot only for complete Pi histories with zero usage', async () => {
+    const handle = await start();
+    try {
+      const messages = [
+        { role: 'system', sections: { preamble: 'abcd' } },
+        { role: 'user', content: '1234567890'.repeat(42_000) },
+        { role: 'assistant', content: [{ type: 'text', text: '你好🙂' }] },
+        { role: 'user', content: ' '.repeat(1_000) },
+      ];
+      knobs.contextTokens = 0;
+      knobs.contextMessages = messages;
+      knobs.rpcCalls = [];
+      const usage = await handle.getModelSwitchContextUsage!();
+      expect(knobs.rpcCalls.map(call => call.type)).toEqual(['get_session_stats', 'get_messages']);
+      expect(usage.totalTokens).toBe(0);
+      expect(usage.textEstimate?.items).toContainEqual({ source: 'messages', tokens: 105_003 });
+      expect(usage.textEstimate?.coversAllMessageContent).toBe(true);
+      expect(usage.textEstimate?.serializedMessageBytes).toBe(Buffer.byteLength(JSON.stringify(messages)));
+      const ipcUsage = await handle.getContextUsage!();
+      expect(ipcUsage.textEstimate).toEqual({ method: 'text-heuristic', items: usage.textEstimate?.items });
+      knobs.contextTokens = 42;
+      expect((await handle.getModelSwitchContextUsage!()).textEstimate?.serializedMessageBytes).toBeUndefined();
+      knobs.contextTokens = 0;
+      knobs.contextMessages = [...messages, { role: 'user', content: [{ type: 'image', data: 'abc' }] }];
+      const partial = await handle.getModelSwitchContextUsage!();
+      expect(partial.textEstimate?.coversAllMessageContent).toBe(false);
+      expect(partial.textEstimate?.serializedMessageBytes).toBeUndefined();
+      expect(partial.textEstimate?.items).toEqual(usage.textEstimate?.items);
     } finally { await handle.close(); }
   });
 
@@ -1379,7 +1410,10 @@ describe('Pi context text diagnostics', () => {
       { role: 'system', content: '', sections: { skills: 'abcd', project_context: null }, toolsRemoved: [{ name: 'gone' }], toolsAdded: [{ ...tool, description: 'updated' }] },
       { role: 'user', content: [{ type: 'text', text: '你好' }, { type: 'image', data: 'a'.repeat(10000) }] },
     ];
+    const coverage = estimatePiContextCoverage(messages, [{ source: 'host', text: 'host' }, { source: 'user', text: 'user' }]);
     const result = estimatePiContext(messages, [{ source: 'host', text: 'host' }, { source: 'user', text: 'user' }]);
+    expect(coverage?.coversAllMessageContent).toBe(false);
+    expect(result).toEqual(coverage?.estimate);
     expect(result?.items).toEqual(expect.arrayContaining([
       { source: 'host', tokens: 1 }, { source: 'user', tokens: 1 },
       { source: 'skills', tokens: 1 }, { source: 'messages', tokens: 2 },
@@ -1387,6 +1421,24 @@ describe('Pi context text diagnostics', () => {
     expect(result?.items.some(item => item.source === 'project' || item.source === 'other')).toBe(false);
     const onlyCurrentTool = estimatePiContext([{ role: 'system', toolsAdded: [{ ...tool, description: 'updated' }] }], []);
     expect(result?.items.find(item => item.source === 'tools')).toEqual(onlyCurrentTool?.items[0]);
+  });
+
+  it('tracks omitted tool output without dropping the text diagnostics', () => {
+    const history = [
+      { role: 'system', sections: { preamble: 'abcd' } },
+      { role: 'compactionSummary', summary: '摘要' },
+      { role: 'user', content: 'test' },
+      { role: 'assistant', content: [{ type: 'toolCall', name: 'read', arguments: {} }] },
+    ];
+    const text = { type: 'text', text: 'done' };
+    const complete = estimatePiContextCoverage([...history, { role: 'toolResult', content: [text] }], []);
+    expect(complete?.coversAllMessageContent).toBe(true);
+    for (const omitted of [{ type: 'image', data: 'a' }, { type: 'unknown' }]) {
+      const partial = estimatePiContextCoverage([...history, { role: 'toolResult', content: [text, omitted] }], []);
+      expect(partial?.coversAllMessageContent).toBe(false);
+      expect(partial?.estimate.items).toEqual(complete?.estimate.items);
+    }
+    expect(estimatePiContextCoverage([...history, { role: 'bashExecution', output: 'unmeasured' }], [])?.coversAllMessageContent).toBe(false);
   });
 
   it('reports no breakdown without a native system snapshot and keeps checkpoint summaries', () => {
