@@ -689,6 +689,19 @@ export function createTurnRunner(
     }
   }
 
+  function bindTurnNotices(session: MakerSession, rowId: string, userId: string, threadTs?: string): void {
+    const deliver = async (text: string) => {
+      if (sessionStates.get(rowId)?.makerSession !== session) return false;
+      try {
+        return await im.sendText(userId, text, { threadTs });
+      } catch (error) {
+        if (!receiptAlreadyLogged(error)) throw error;
+      }
+    };
+    bindRuntimeRecoveryNotice(session, deliver, log);
+    bindInputHandoffChannelNotice(session, deliver);
+  }
+
   function sendTextClaimingOpener(
     userId: string,
     text: string,
@@ -706,6 +719,15 @@ export function createTurnRunner(
   const CARD_PATCH_THROTTLE_MS = DEFAULT_PRESENTER_POLICY.intermediateThrottleMs;
 
   const log = createLogger(`im:${channel}:turn`);
+
+  function receiptAlreadyLogged(error: unknown): boolean {
+    return channel === 'wechat' && error instanceof Error && 'code' in error && error.code === 'DELIVERY_UNKNOWN';
+  }
+
+  function warnSendFailure(label: string, error: unknown): void {
+    if (receiptAlreadyLogged(error)) return;
+    log.warn(label + ': ' + (error instanceof Error ? error.message : String(error)));
+  }
 
   const sessionStates = new Map<string , SessionState>();
   const wiringInFlight = new Map<string, Promise<SessionState>>();
@@ -1084,7 +1106,7 @@ export function createTurnRunner(
           const consumed = (await args.onEarlyReject?.('companion_unavailable', notice)) ?? false;
           if (!consumed) await sendTextClaimingOpener(userId, notice, scopeKey);
         } catch (err) {
-          log.warn(`companion unavailable notice failed: ${err instanceof Error ? err.message : String(err)}`);
+          warnSendFailure('companion unavailable notice failed', err);
         }
       }
       await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
@@ -2203,7 +2225,7 @@ export function createTurnRunner(
               try {
                 await sendTextClaimingOpener(userId, text, item.turn.scopeKey);
               } catch (err) {
-                log.warn(`companion unavailable notice failed: ${err instanceof Error ? err.message : String(err)}`);
+                warnSendFailure('companion unavailable notice failed', err);
               }
             }
           }
@@ -2454,14 +2476,7 @@ export function createTurnRunner(
         beforeProviderStart: async () => {
           const noticeSession = state.makerSession;
           const noticeScope = item.turn.scopeKey;
-          bindRuntimeRecoveryNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          }, log);
-          bindInputHandoffChannelNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          });
+          bindTurnNotices(noticeSession, rowId, userId, noticeScope);
           if (effectiveTurnPolicy) {
             item.turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
           }
@@ -3255,8 +3270,7 @@ export function createTurnRunner(
         ...(item.turn.userMessageId ? { replyToMessageId: item.turn.userMessageId } : {}),
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`queuedNotice send failed (non-fatal): ${msg}`);
+      warnSendFailure('queuedNotice send failed (non-fatal)', err);
     }
   }
 
@@ -3340,8 +3354,7 @@ export function createTurnRunner(
       const message = ui.agent.authMissing?.({ ...auth, attached }) ?? ui.agent.apiKeyMissing;
       await im.sendText(userId, message, { threadTs: scopeKey });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`apiKeyMissing send failed (non-fatal): ${msg}`);
+      warnSendFailure('apiKeyMissing send failed (non-fatal)', err);
     }
   }
 
@@ -3384,8 +3397,7 @@ export function createTurnRunner(
     try {
       await im.sendText(userId, ui.agent.credentialBusy, { threadTs: turn.scopeKey });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`credentialBusy send failed (non-fatal): ${msg}`);
+      warnSendFailure('credentialBusy send failed (non-fatal)', err);
     }
   }
 
@@ -4426,6 +4438,7 @@ export function createTurnRunner(
           const sent = await im.sendMarkdownText(peerId, body, { threadTs });
           if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
         } catch (error) {
+          if (receiptAlreadyLogged(error)) return;
           const code = error && typeof error === 'object' && 'code' in error
             && typeof (error as { code?: unknown }).code === 'string'
             && /^[A-Za-z0-9_.:-]{1,64}$/.test((error as { code: string }).code)
@@ -4517,7 +4530,9 @@ export function createTurnRunner(
             if (!await routeStillCurrent()) return;
             const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
             if (!sent.ok && channel === 'imessage' && t.finalRouteCurrent) return;
-            if (!sent.ok && sent.reason !== 'SEND_FAIL' && !unsentTextPaths.has(absPath)) unsentImages += 1;
+            if (!sent.ok && sent.reason !== 'SEND_FAIL' && sent.reason !== 'DELIVERY_UNKNOWN' && !unsentTextPaths.has(absPath)) {
+              unsentImages += 1;
+            }
           }
         } catch (error) {
           await reportUnsentImages().catch(() => log.warn('unsent image notice failed'));
@@ -4544,10 +4559,11 @@ export function createTurnRunner(
         try { await adapter.reportDeliveryFailure?.(state.makerSession.id); }
         catch { log.warn('channel delivery failure notice could not be persisted'); }
       }
-      if (mirrorLocal) log.warn('mirrored local reply finalize failed (non-fatal)');
-      else log.warn(
-        `transpond finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (mirrorLocal) {
+        if (!receiptAlreadyLogged(err)) log.warn('mirrored local reply finalize failed (non-fatal)');
+      } else {
+        warnSendFailure('transpond finalize failed (non-fatal)', err);
+      }
     } finally {
       state.pendingTranspondFinals -= 1;
       if (sessionStates.get(state.makerSession.id) === state) {
@@ -5598,16 +5614,7 @@ export function createTurnRunner(
           );
         },
         beforeProviderStart: async () => {
-          const noticeSession = state.makerSession;
-          const noticeScope = turn.scopeKey;
-          bindRuntimeRecoveryNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          }, log);
-          bindInputHandoffChannelNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          });
+          bindTurnNotices(state.makerSession, rowId, userId, turn.scopeKey);
           if (effectiveTurnPolicy) {
             turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
           }
@@ -6451,7 +6458,7 @@ export function createTurnRunner(
       }
     };
     const done = completeTurnCallbackAfterAck(turn);
-    void notify().then(() => finish(), cancel);
+    void notify().then(() => finish(), error => finish(!receiptAlreadyLogged(error)));
     return done;
   }
 

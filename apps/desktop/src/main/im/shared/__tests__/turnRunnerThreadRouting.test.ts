@@ -864,7 +864,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     { name: 'images over the limit', count: 6, results: [], unsent: 2 },
     { name: 'a rejected size and a failed upload', count: 3, results: ['TOO_LARGE', 'UPLOAD_FAIL'], unsent: 2 },
     { name: 'both', count: 5, results: ['SEND_REJECTED:-1'], unsent: 2 },
-    { name: 'nothing for an unknown delivery', count: 2, results: ['SEND_FAIL'], unsent: 0 },
+    { name: 'nothing for an unknown delivery', count: 2, results: ['SEND_FAIL', 'DELIVERY_UNKNOWN'], unsent: 0 },
     { name: 'nothing when every image is sent', count: 4, results: [], unsent: 0 },
   ])('chunked-text background output reports $name', async ({ count, results, unsent }) => {
     runner = createTurnRunner({ ...fakeAdapter, output: {
@@ -974,7 +974,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       { name: 'text and overflow', tools: 5, text: bodyImage, reasons: [], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 2 张图片未能作为附件发送。'] },
       { name: 'text, overflow and a rejected file', tools: 5, text: bodyImage, reasons: ['TOO_LARGE'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 3 张图片未能作为附件发送。'] },
       { name: 'text and a rejected file', tools: 4, text: bodyImage, reasons: ['UPLOAD_FAIL'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 2 张图片未能作为附件发送。'] },
-      { name: 'text and an unknown delivery', tools: 4, text: bodyImage, reasons: ['SEND_FAIL'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 1 张图片未能作为附件发送。'] },
+      { name: 'text and an unknown delivery', tools: 4, text: bodyImage, reasons: ['SEND_FAIL', 'DELIVERY_UNKNOWN'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 1 张图片未能作为附件发送。'] },
       { name: 'text without any attachment', tools: 0, text: '说明 ![图](/synthetic/missing.png)', reasons: [], expected: ['说明 图\n\n有 1 张图片未能作为附件发送。'] },
     ])('background output reports $name once', async ({ tools, text, reasons, expected }) => {
       const pending: string[] = [...reasons];
@@ -1031,6 +1031,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       ...overlapCases.map((item) => ({ ...item, reason: 'UPLOAD_FAIL' })),
       { name: 'a missing attachment that fails to upload', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'UPLOAD_FAIL' },
       { name: 'a missing attachment with an unknown delivery', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'SEND_FAIL' },
+      { name: 'a missing attachment with an unconfirmed delivery', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'DELIVERY_UNKNOWN' },
       { name: 'different images missing from the text and the upload', tools: 4, gone: ['tool0', 'body'],
         text: `![图](${imageUrl('body')})`, body: '图', unsent: 2, reason: 'UPLOAD_FAIL' },
     ])('background output counts $name once ($reason)', async ({ tools, gone, text, body, unsent, reason }) => {
@@ -1065,7 +1066,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       { name: 'a rejected file and overflow', tools: 6, reasons: ['TOO_LARGE'], noticeFails: false, unsent: 3 },
       { name: 'overflow alone', tools: 5, reasons: [], noticeFails: false, unsent: 1 },
       { name: 'a rejected file while the notice fails too', tools: 3, reasons: ['UPLOAD_FAIL'], noticeFails: true, unsent: 1 },
-      { name: 'only an unknown delivery', tools: 3, reasons: ['SEND_FAIL'], noticeFails: false, unsent: 0 },
+      { name: 'only an unknown delivery', tools: 3, reasons: ['SEND_FAIL', 'DELIVERY_UNKNOWN'], noticeFails: false, unsent: 0 },
     ])('background output keeps the known count when a later attachment throws after $name', async ({ tools, reasons, noticeFails, unsent }) => {
       const pending: string[] = [...reasons];
       mocks.slackIm.sendFile.mockImplementation(async () => {
@@ -1995,6 +1996,31 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('transpond finalize failed')));
   });
 
+  it.each([
+    ['wechat', 'DELIVERY_UNKNOWN', 0],
+    ['wechat', 'SEND_REJECTED', 2],
+    ['slack', 'DELIVERY_UNKNOWN', 2],
+  ] as const)('reports both %s background failures but skips only recorded receipt warnings (%s)', async (channel, code, warnings) => {
+    const notice = vi.fn(async () => {});
+    runner = createTurnRunner({
+      ...fakeAdapter,
+      channel,
+      output: { kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn() },
+      reportDeliveryFailure: notice,
+    }, fakeRepo, fakeCards);
+    for (const sessionId of ['first-receipt', 'second-receipt']) {
+      const harness = makeSessionHarness(sessionId);
+      mocks.slackIm.sendMarkdownText.mockRejectedValueOnce(Object.assign(new Error('send failed'), { code }));
+      runner.attachSessionOutput(harness.session, 'U1', undefined, 'other-task');
+      harness.emit({ type: 'text', data: { text: 'result', isFinal: true } });
+      harness.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(notice).toHaveBeenCalledWith(sessionId));
+    }
+    expect(notice).toHaveBeenCalledTimes(2);
+    const failures = mocks.logger.warn.mock.calls.filter(([message]) => String(message).includes('transpond finalize failed'));
+    expect(failures).toHaveLength(warnings);
+  });
+
   it('records an unconfirmed background delivery once on the original task', async () => {
     const notice = vi.fn(async () => {});
     runner = createTurnRunner({ ...fakeAdapter, reportDeliveryFailure: notice }, fakeRepo, fakeCards);
@@ -2525,6 +2551,18 @@ describe('mirroring desktop local turns to a personal WeChat peer', () => {
     const logged = mocks.logger.warn.mock.calls.map((call) => String(call[0])).join('\n');
     expect(logged).not.toContain('wx-peer');
     expect(logged).not.toContain('secret reply');
+  });
+
+  it('skips duplicate warnings for already-recorded WeChat delivery-unknown mirror send failures', async () => {
+    const h = makeSessionHarness('wechat-mirror-delivery-unknown');
+    mocks.slackIm.sendMarkdownText.mockRejectedValueOnce(Object.assign(new Error('receipt unknown'), { code: 'DELIVERY_UNKNOWN' }));
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'secret reply', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const warnings = mocks.logger.warn.mock.calls.filter(([message]) => String(message).includes('mirrored local reply'));
+    expect(warnings).toHaveLength(0);
   });
 
   it('does not mirror toggled-off or non-mirrored turns and resets after completion', async () => {

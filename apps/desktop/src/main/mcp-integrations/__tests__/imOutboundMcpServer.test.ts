@@ -1193,6 +1193,32 @@ describe('cindy_im MCP server (v2 full surface)', () => {
 });
 
 describe('PersonalIdempotencyCache & withTempFile hardening', () => {
+  it('reuses unknown WeChat text and file outcomes without repeating either send', async () => {
+    const adapter = createDesktopImOutboundAdapter(vi.fn());
+    const target = { channel: 'wechat', transport: 'personal', kind: 'dm', scopeId: 'default',
+      chatId: 'peer', threadId: null } as const;
+    const status = vi.spyOn(wechatIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: 'fixture' });
+    const peer = vi.spyOn(wechatIm, 'getMostRecentPeerId').mockResolvedValue('peer');
+    const text = vi.spyOn(wechatIm, 'sendText').mockRejectedValue(Object.assign(new Error(), { code: 'DELIVERY_UNKNOWN' }));
+    const file = vi.spyOn(wechatIm, 'sendFile').mockImplementation(async () => {
+      status.mockReturnValue({ kind: 'offline', appId: 'fixture' });
+      return { ok: false, reason: 'DELIVERY_UNKNOWN' };
+    });
+    try {
+      const params = { idempotencyKey: 'same', threadId: null };
+      const unknown = { ok: false, errorCode: 'DELIVERY_UNKNOWN' };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(adapter.sendMessage(target, { ...params, text: 'hello' }, vi.fn())).resolves.toMatchObject(unknown);
+        await expect(adapter.sendFile(target, { ...params, bytes: Buffer.from('report'),
+          fileName: 'report.txt', mimeType: 'text/plain' }, vi.fn())).resolves.toMatchObject(unknown);
+      }
+      expect(text).toHaveBeenCalledOnce();
+      expect(file).toHaveBeenCalledOnce();
+    } finally {
+      for (const spy of [status, peer, text, file]) spy.mockRestore();
+    }
+  });
+
   it('replays identical retries, rejects conflicting payloads, and retries only definite failures', async () => {
     const cache = new PersonalIdempotencyCache(60_000, 16);
     let calls = 0;
