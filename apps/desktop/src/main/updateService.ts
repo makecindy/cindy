@@ -457,11 +457,13 @@ export async function readIdleInstallBlockReasonForPeer(
   requesterDeviceId?: string,
 ): Promise<AutoRelaunchBlockReason | null> {
   if (isSleepWorkHeld()) return 'busy';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
   if (await hasBusyTasks(requesterDeviceId)) {
     lastTaskBusyAtMs = Date.now();
     return 'busy';
   }
   if (isSleepWorkHeld()) return 'busy';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
   return getAutoRelaunchBlockReason({
     enabled: true,
     isDev: false,
@@ -583,6 +585,7 @@ async function requestAutoRelaunch(
     }
 
     if (isSleepWorkHeld()) return { accepted: false, blockReason: 'busy' };
+    if (hasUserActionInstallBlocker()) return { accepted: false, blockReason: 'not-ready' };
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
@@ -2043,6 +2046,13 @@ async function executeRelaunchUnguarded(
     }
   }
 
+  if (options?.autoPolicy !== undefined && hasUserActionInstallBlocker()) {
+    log.info('executeRelaunch() cancelled — staged update requires manual installation');
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    return;
+  }
+
   const subagentGate = await reclaimSubagentRunnersForRelaunch({
     deferIfActive: options?.autoPolicy === 'idle',
   });
@@ -2069,7 +2079,11 @@ async function executeRelaunchUnguarded(
   const sleepHeld = autoPolicy === 'scheduled'
     ? holdScheduledRelaunchForSleep('apply')
     : autoPolicy !== undefined && isSleepWorkHeld();
-  if (sleepHeld || (options?.shouldProceed && !options.shouldProceed())) {
+  if (
+    sleepHeld
+    || (autoPolicy !== undefined && hasUserActionInstallBlocker())
+    || (options?.shouldProceed && !options.shouldProceed())
+  ) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
     isRelaunching = false;
     autoRelaunchInProgress = false;
@@ -2497,6 +2511,10 @@ export async function applyConfirmedAppUpdateForAgent(options: {
     }
     return targetNotReady;
   }
+  const userActionRequired: AgentConfirmedAppUpdateResult = {
+    status: 'failed', reason: '已下载的更新需要手动确认重启后才能安装。', errorCode: 'relaunch_not_started',
+  };
+  if (options.unattended && hasUserActionInstallBlocker()) return userActionRequired;
   if (!await options.beforeRelaunch()) return relaunchCancelled;
   if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
   const changedBeforeRelaunch = versionChanged();
@@ -2504,6 +2522,7 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   if (!stagedTargetMatches() || !readyVersion) {
     return targetNotReady;
   }
+  if (options.unattended && hasUserActionInstallBlocker()) return userActionRequired;
   const targetVersion = readyVersion;
   let cancelledBeforeSpawn: AgentConfirmedAppUpdateResult | null = null;
   await executeRelaunch(resolvedRelaunchTheme, {
