@@ -603,4 +603,78 @@ describe('ImageLightbox send to chat', () => {
     );
     expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments).toMatchObject([{ url: 'cindy-media://blobs/redrawn.png' }]);
   });
+
+  it('ignores repeated send clicks while the first send is still in flight', async () => {
+    const pending: Array<(media: typeof sentMedia) => void> = [];
+    const cacheMediaForSession = vi.fn(
+      () => new Promise<typeof sentMedia>((resolve) => { pending.push(resolve); }),
+    );
+    vi.stubGlobal('electronAPI', { cacheMediaForSession });
+    const added = vi.spyOn(toast, 'success');
+    render(<ImageLightbox src={SRC} sessionId={taskId} onClose={vi.fn()} />);
+    loadImage(lightboxImage());
+    const sendBtn = screen.getByRole('button', { name: label('chat.media.sendToChat') });
+    fireEvent.click(sendBtn);
+    expect(sendBtn).toHaveProperty('disabled', true);
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      for (const resolve of pending) resolve(sentMedia);
+    });
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+    expect(getDraft(taskId)?.attachments).toHaveLength(1);
+    expect(added).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a second send request during the close fade', async () => {
+    vi.useFakeTimers();
+    const cacheMediaForSession = vi.fn(async () => sentMedia);
+    vi.stubGlobal('electronAPI', { cacheMediaForSession });
+    const added = vi.spyOn(toast, 'success');
+    const onClose = vi.fn();
+    render(<ImageLightbox src={SRC} sessionId={taskId} onClose={onClose} />);
+    loadImage(lightboxImage());
+    const sendBtn = screen.getByRole('button', { name: label('chat.media.sendToChat') });
+    await act(async () => {
+      fireEvent.click(sendBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(added).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      fireEvent.click(sendBtn);
+      pressKey({ key: 'Enter', ctrlKey: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
+    expect(getDraft(taskId)?.attachments).toHaveLength(1);
+    expect(added).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlocks send after a failure so a retry adds the image', async () => {
+    const cacheMediaForSession = vi.fn()
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockResolvedValueOnce(sentMedia);
+    vi.stubGlobal('electronAPI', { cacheMediaForSession });
+    const failed = vi.spyOn(toast, 'error');
+    const added = vi.spyOn(toast, 'success');
+    render(<ImageLightbox src={SRC} sessionId={taskId} onClose={vi.fn()} />);
+    loadImage(lightboxImage());
+    const sendBtn = screen.getByRole('button', { name: label('chat.media.sendToChat') });
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(failed).toHaveBeenCalledTimes(1));
+    expect(sendBtn).toHaveProperty('disabled', false);
+    expect(getDraft(taskId)).toBeUndefined();
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(added).toHaveBeenCalledTimes(1));
+    expect(cacheMediaForSession).toHaveBeenCalledTimes(2);
+    expect(getDraft(taskId)?.attachments).toHaveLength(1);
+  });
 });
