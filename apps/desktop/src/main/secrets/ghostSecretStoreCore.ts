@@ -8,6 +8,19 @@ export interface GhostSecretStorageIo extends SecretStorageIo {
   saved(key: string): boolean;
 }
 
+const STORAGE_ERROR_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EDQUOT', 'EROFS',
+]);
+
+function storageErrorCode(error: unknown): string {
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+  return code !== undefined && STORAGE_ERROR_CODES.has(code) ? code : 'UNKNOWN';
+}
+
+function secretKeyWithoutAccountId(secretKey: string): string {
+  return secretKey.replace(/-(rt|avatar)-.*$/s, '-$1');
+}
+
 export function createGhostSecretStore(io: GhostSecretStorageIo, log: {
   warn(details: Record<string, unknown>, message: string): void;
 }) {
@@ -20,7 +33,7 @@ function readGhostSecret(instanceKey: string, secretKey: string): string | null 
     return io.read(ghostSecretStorageKey(instanceKey, secretKey));
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'read', code: storageErrorCode(err) },
       'read ghost secret failed',
     );
     return null;
@@ -46,7 +59,7 @@ function storeGhostSecret(instanceKey: string, secretKey: string, value: string)
         else io.remove(hintKey);
       } catch (err) {
         log.warn(
-          { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+          { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'write-tail', code: storageErrorCode(err) },
           'store ghost secret tail failed',
         );
       }
@@ -54,7 +67,7 @@ function storeGhostSecret(instanceKey: string, secretKey: string, value: string)
     return ok;
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'write', code: storageErrorCode(err) },
       'store ghost secret failed',
     );
     return false;
@@ -76,7 +89,7 @@ function readGhostSecretTailFromIo(
     return tail;
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'read-tail', code: storageErrorCode(err) },
       'read ghost secret tail failed',
     );
     return null;
@@ -113,7 +126,7 @@ function removeGhostSecret(instanceKey: string, secretKey: string, options?: { s
     for (const key of keys) io.remove(key);
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutAccountId(secretKey), stage: 'remove', code: storageErrorCode(err) },
       'remove ghost secret failed',
     );
   }
@@ -134,7 +147,7 @@ function removeGhostSecrets(instanceKey: string, options?: { requireRemoved: tru
   } catch (err) {
     if (options?.requireRemoved) throw err;
     log.warn(
-      { ghostId: instanceKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, stage: 'remove-all', code: storageErrorCode(err) },
       'remove ghost secrets failed',
     );
   }

@@ -14,6 +14,7 @@ import {
   type GhostOauthVault,
 } from '../ghostOauthAccounts.js';
 import type { GhostOauthAvatarHop } from '../ghostOauthFlow.js';
+import { createGhostSecretStore } from '../../secrets/ghostSecretStoreCore.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
 const createAccountReuseIpc = createGhostProductionCallbacks<{
@@ -3509,6 +3510,62 @@ describe('账号清单操作', () => {
     await expect(h.mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({ ok: true, accessToken: 'at-1' });
     h.unwritable.clear();
     expect(h.mgr.disconnectAccount(GHOST, KEY, 'acc-1')).toBe(true);
+  });
+
+  it('断开时存储层写入抛错 → 账号管理和存储的日志都不含账号编号、路径和令牌', () => {
+    const accountId = '5f0c2d3e-8a41-4c57-9b1e-2f6d7a8b9c0d';
+    const refreshToken = 'refresh-token-sensitive-value';
+    const directory = '/fake/home/safe-storage';
+    const data = new Map<string, string>();
+    const warnings: Array<[string, unknown]> = [];
+    let writable = true;
+    const read = (key: string) => data.get(key) ?? null;
+    const store = createGhostSecretStore({
+      ownerScoped: true,
+      isAvailable: () => true,
+      read,
+      readStrict: read,
+      write: (key, value) => {
+        if (!writable) {
+          throw Object.assign(new Error(`EACCES: permission denied, open '${directory}/${key}.enc'`), { code: 'EACCES' });
+        }
+        data.set(key, value);
+        return true;
+      },
+      remove: (key) => { data.delete(key); return { success: true }; },
+      saved: (key) => data.has(key),
+      list: () => [...data.keys()],
+    }, { warn: (details, message) => { warnings.push([message, details]); } });
+    const mgr = new GhostOauthAccountManager({
+      vault: {
+        read: store.readGhostSecret,
+        readStrict: store.readGhostSecretStrict,
+        store: store.storeGhostSecret,
+        remove: store.removeGhostSecret,
+      },
+      fetchImpl: vi.fn(),
+      openExternal: vi.fn(),
+      logger: {
+        info: vi.fn(),
+        warn: (message, details) => { warnings.push([message, details]); },
+      },
+    });
+    store.storeGhostSecret(GHOST, MANIFEST, JSON.stringify({
+      defaultAccountId: accountId,
+      accounts: [{ id: accountId, label: 'one@b.com', status: 'connected', createdAt: 1 }],
+    }));
+    store.storeGhostSecret(GHOST, `${KEY}-rt-${accountId}`, refreshToken);
+
+    writable = false;
+    expect(mgr.disconnectAccount(GHOST, KEY, accountId)).toBe(false);
+    expect(mgr.listAccounts(GHOST, KEY)).toMatchObject([{ id: accountId }]);
+    expect(warnings).toEqual([
+      ['store ghost secret failed', { ghostId: GHOST, secretKey: `${KEY}-accounts`, stage: 'write', code: 'EACCES' }],
+      ['store ghost secret failed', { ghostId: GHOST, secretKey: `${KEY}-rt`, stage: 'write', code: 'EACCES' }],
+      writeWarning('TOKEN_RESTORE_UNCONFIRMED'),
+    ]);
+    const logged = JSON.stringify(warnings);
+    for (const sensitive of [accountId, directory, refreshToken]) expect(logged).not.toContain(sensitive);
   });
 
   it('断开时清单已写入但返回失败 → 视为已断开,不写回令牌', () => {
