@@ -2573,7 +2573,6 @@ export class AcpSession {
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
-    // Calls can outlive end_turn without blocking the next prompt.
     turn.inheritedToolIds = new Set(this.translator.openTools().map((tool) => tool.toolCallId));
     this.turn = turn;
     this.resetTurnChangeCaptureState();
