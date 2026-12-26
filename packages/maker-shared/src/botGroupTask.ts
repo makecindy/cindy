@@ -140,27 +140,6 @@ function stripMarkdownBlockPrefixes(raw: string): string {
 
 function replyDelimiterEnds(input: string): Map<number, number> {
   const ends = new Map<number, number>();
-  const parens: number[] = [];
-  const delimiters = /\\[\\()]|\(|\)|[ \t]["']/g;
-  const angle = /[ \t]*<(?:\\.|[^<>\\])*>/y;
-  const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))/y;
-  for (let match; (match = delimiters.exec(input)); ) {
-    const { 0: token, index } = match;
-    if (token === '(') {
-      parens.push(index);
-      angle.lastIndex = index + 1;
-      if (input[index - 1] === ']' && angle.test(input)) delimiters.lastIndex = angle.lastIndex;
-    } else if (token === ')') {
-      const open = parens.pop();
-      if (open !== undefined) ends.set(open, index);
-    } else if (!token.startsWith('\\')) {
-      const open = parens.at(-1);
-      title.lastIndex = index + 1;
-      if (open !== undefined && input[open - 1] === ']' && title.test(input)) {
-        delimiters.lastIndex = title.lastIndex;
-      }
-    }
-  }
   const ticks = new Map<number, number>();
   for (const { 0: token, index } of [...input.matchAll(/`+/g)].reverse()) {
     const close = ticks.get(token.length);
@@ -170,6 +149,35 @@ function replyDelimiterEnds(input: string): Map<number, number> {
       if (afterEscape !== undefined) ends.set(index + 1, afterEscape);
     }
     ticks.set(token.length, index);
+  }
+  const parens: number[] = [];
+  let destination = -1;
+  const delimiters = /\\[\\()`]|`+|\(|\)|[ \t]["']/g;
+  const angle = /[ \t]*<(?:\\.|[^<>\\])*>/y;
+  const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))/y;
+  for (let match; (match = delimiters.exec(input)); ) {
+    const { 0: token, index } = match;
+    if (token.startsWith('`')) {
+      const close = ends.get(index);
+      if (destination < 0 && close !== undefined) delimiters.lastIndex = close + token.length;
+    } else if (token === '(') {
+      parens.push(index);
+      if (destination < 0 && input[index - 1] === ']') {
+        destination = index;
+        angle.lastIndex = index + 1;
+        if (angle.test(input)) delimiters.lastIndex = angle.lastIndex;
+      }
+    } else if (token === ')') {
+      const open = parens.pop();
+      if (open === destination) destination = -1;
+      if (open !== undefined) ends.set(open, index);
+    } else if (!token.startsWith('\\')) {
+      const open = parens.at(-1);
+      title.lastIndex = index + 1;
+      if (open === destination && title.test(input)) {
+        delimiters.lastIndex = title.lastIndex;
+      }
+    }
   }
   return ends;
 }
@@ -225,7 +233,7 @@ function plainReplyLine(input: string): string {
   parts.push(input.slice(cursor));
   const open = new Set<string>();
   return parts.join('')
-    .replace(/https?:\/\/[^\s`<>"'，。！？；：、）】》」』”’]+|\*\*|__|~~|[*_]/gi, (token, index: number, line: string) => {
+    .replace(/https?:\/\/(?:(?!https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’])+|\*\*|__|~~|[*_]/gi, (token, index: number, line: string) => {
       if (token.length <= 2) {
         if (open.has(token) && index > 0 && !/\s/.test(line[index - 1]!)) open.delete(token);
         else if (isMarkdownWrapOpenBoundary(line[index - 1]) && /\S/.test(line.charAt(index + token.length))) {
@@ -235,6 +243,16 @@ function plainReplyLine(input: string): string {
       }
       let end = token.length;
       while (end > 0 && '.,;:!?)]'.includes(token.charAt(end - 1))) end--;
+      if (open.size) {
+        for (const run of token.matchAll(/[*_~]+/g)) {
+          const next = run.index + run[0].length;
+          if (/[—–…\u3040-\u30ff\u3400-\u9fff]/.test(token.charAt(next))
+            && [...open].some((marker) => run[0].endsWith(marker))) {
+            end = next;
+            break;
+          }
+        }
+      }
       const initial = end;
       for (const marker of open) {
         if (!token.endsWith(marker, end)) continue;
@@ -245,7 +263,7 @@ function plainReplyLine(input: string): string {
       return keep(token);
     })
     .replace(/(\*\*|__|~~)/g, '')
-    .replace(/(^|[\s(（【《「『“‘])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)，。！？；：、）】》」』”’])/g, '$1$2')
+    .replace(/(^|[\s(（【《「『“‘—–…])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)，。！？；：、）】》」』”’—–…\u3040-\u30ff\u3400-\u9fff])/g, '$1$2')
     .replace(/`(\d+)`/g, (_, index) => literals[Number(index)]);
 }
 

@@ -145,6 +145,17 @@ describe('live group task card (revision 2)', () => {
     ['~~**Created https://example.test/a__b**~~', 'Created https://example.test/a__b'],
     ['**See https://example.test/path_**!', 'See https://example.test/path_!'],
     ['See https://example.test/item***', 'See https://example.test/item***'],
+    ['See `](<`, [docs](guide), and `>)`.', 'See ](<, docs, and >).'],
+    ['Fix ``](<`` then [index](file) and ``>)``', 'Fix ](< then index and >)'],
+    ['Literal `](x "` and [docs](doc) and `")`.', 'Literal ](x " and docs and ").'],
+    ['**Created https://example.test/9**—done.', 'Created https://example.test/9—done.'],
+    ['**新增 https://example.test/9**随后继续', '新增 https://example.test/9随后继续'],
+    ['**Try https://example.test/__init__.py**—finished', 'Try https://example.test/__init__.py—finished'],
+    ['*Read https://example.test/a__b*注意', 'Read https://example.test/a__b注意'],
+    ['Unstyled https://example.test/id__中文', 'Unstyled https://example.test/id__中文'],
+    ['[a](<x`y>) then `](<` and [b](ref) `>)`', 'a then ](< and b >)'],
+    ['**See https://example.test/x**—https://example.test/v__1', 'See https://example.test/x—https://example.test/v__1'],
+    ['**See https://example.test/old**—*read*', 'See https://example.test/old—read'],
   ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
