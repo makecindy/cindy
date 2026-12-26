@@ -632,6 +632,7 @@ export function PeerFileTransport() {
         return link.invoke<unknown>(device, FILE_PEER_CHANNEL, [request]);
       };
       let probeTimedOut = false;
+      let watchdogReason: "stalled" | "slow" | undefined;
       const probe = async () => {
         if (!image) return invoke({ action: "caps" });
         let pending = true;
@@ -922,17 +923,16 @@ export function PeerFileTransport() {
         let sampling = false;
         let ended = false;
         const watch = createFileTransferWatchdog(Date.now, range ? undefined : { totalBytes: file.size });
-        let slow = false;
         const sampler = setInterval(() => {
           if (ended || !current()) return;
           const reason = watch(sinks.current.get(id)?.offset ?? 0);
-          if (reason && !slow) {
-            slow = true;
+          if (reason && !watchdogReason) {
+            watchdogReason = reason;
             mobileDebugLog('debug', 'files', 'slow transfer fallback', { trace, reason, path: connection?.path });
             rejectReceive(id, 'FILE_PEER_SLOW');
             closeLocal?.();
           }
-          if (slow || sampling) return;
+          if (watchdogReason || sampling) return;
           sampling = true;
           let settled = false;
           const budget = setTimeout(() => {
@@ -1077,7 +1077,7 @@ export function PeerFileTransport() {
           return null;
         }
         if (probeTimedOut) imageProbeCooldown.fail(device);
-        else if (step !== "open" && !(requireStream && !requireStream()))
+        else if (watchdogReason !== "slow" && step !== "open" && !(requireStream && !requireStream()))
           cooldown.current.fail(device);
         return null;
       } finally {

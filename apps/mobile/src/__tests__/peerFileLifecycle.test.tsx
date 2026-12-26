@@ -693,15 +693,33 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
-it("finishes a slow playback range while bytes keep arriving", async () => {
+it.each([false, true])("finishes a slow playback range while bytes keep arriving (queued behind slow download: %s)", async queued => {
   state.holdReceive = true;
   const size = 1024 * 1024, version = "a".repeat(64);
   state.rangeFile = { ticket: "b".repeat(36), size, mimeType: "video/mp4", version };
   const range = { start: size, end: 2 * size - 1, version };
   const progress = vi.fn();
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "text/html" })
+    : normal(...args));
+  const download = queued && state.download("device", "url");
+  await vi.advanceTimersByTimeAsync(0);
   const pending = state.download("device", "video", undefined, undefined, undefined, progress, range);
   await vi.advanceTimersByTimeAsync(0);
-  const receive = state.commands.find(c => c.action === "receive");
+  if (queued) {
+    const first = state.commands.find(c => c.action === "receive");
+    const bytes = 20 * 1024;
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    for (let second = 0; second < 15; second++) {
+      act(() => message({ type: "write", id: `write-${second}`, args: [first.args[0], second * bytes, chunk] }));
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    await expect(download).resolves.toBeNull();
+    expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+  }
+  const receive = state.commands.filter(c => c.action === "receive")[queued ? 1 : 0];
+  expect(receive).toBeDefined();
   for (let offset = 0; offset < size; offset += 20 * 1024) {
     const bytes = Math.min(20 * 1024, size - offset);
     const chunk = Buffer.alloc(bytes).toString("base64");
