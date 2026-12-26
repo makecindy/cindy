@@ -874,6 +874,11 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       return workers.get(proxySessionId)?.workingDir ?? null;
     },
 
+    runningLeadSessionIds(): string[] {
+      return [...workers.values()].flatMap(({ inTurn, ref }) =>
+        inTurn && !unreachableDevices.has(ref.deviceId) ? [ref.leadSessionId] : []);
+    },
+
     isReachable(proxySessionId: string): boolean {
       const state = workers.get(proxySessionId);
       return state ? !unreachableDevices.has(state.ref.deviceId) : true;

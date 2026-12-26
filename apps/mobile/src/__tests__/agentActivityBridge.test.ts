@@ -938,6 +938,40 @@ it('keeps Orca ownership across either computer disconnecting', async () => {
   expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(worker.title);
 });
 
+it('counts a filtered Lead as running while only its Worker runs, after a question or unread result', async () => {
+  const lead: RemoteSession = {
+    id: 'lead-task', userId: '', title: 'Lead task', orcaRole: 'lead',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const worker: RemoteSession = { ...lead, id: 'worker-task', title: 'Worker', orcaRole: 'worker', orcaLeadSessionId: lead.id };
+  const activity = (sessionId: string, phase: string, attention = false) =>
+    remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, { sessionId, phase, attention });
+  const shown = () => {
+    const state = mock.native.setState.mock.lastCall![0];
+    return state === null ? null : (({ status, title }) => ({ status, title }))(JSON.parse(state).state);
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [lead, worker]);
+  remoteSessionStore.setOrcaWorkerActivityHost('mac-a', true);
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: 'mac-a', name: 'Mac A' } }, 'tasks');
+  activity(lead.id, 'completed');
+  activity(worker.id, 'running');
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  const step = async (change: () => void) => {
+    await act(async () => {
+      change();
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    return shown();
+  };
+  expect(shown()).toEqual({ status: 'running', title: lead.title });
+  expect(await step(() => activity(lead.id, 'completed', true))).toEqual({ status: 'completed', title: lead.title });
+  expect(await step(() => activity(lead.id, 'needs-interaction', true))).toEqual({ status: 'attention', title: lead.title });
+  expect(await step(() => activity(lead.id, 'completed', false))).toEqual({ status: 'running', title: lead.title });
+  expect(await step(() => activity(worker.id, 'completed'))).toBeNull();
+});
+
 it.each([false, true])('applies a queued Inbox snooze while offline (pinned=%s)', async pinned => {
   const row: RemoteSession = {
     id: 'offline-snooze', userId: '', title: 'Inbox task',

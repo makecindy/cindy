@@ -478,6 +478,22 @@ describe('orca remote worker runtime', () => {
     expect(runtime.hasPendingReport('proxy-1')).toBe(true);
   });
 
+  it('lists the Lead of a remote Worker only while its turn runs on a reachable computer', async () => {
+    const { runtime, state } = setup();
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+    state.running = true;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual(['lead-1']);
+    state.offline = true;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+    state.offline = false;
+    state.running = false;
+    await runtime.pollNow();
+    expect(runtime.runningLeadSessionIds()).toEqual([]);
+  });
+
   it('reports the turn start once and the final reply once after the message was consumed', async () => {
     const { runtime, deps, state } = setup();
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });

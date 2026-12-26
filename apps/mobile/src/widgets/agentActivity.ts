@@ -217,8 +217,8 @@ function collectFilteredActivityCandidates(
     let status: AgentActivityState['status'];
     if (isAwaiting) status = 'attention';
     else if (!options?.ongoingOnly && isError) status = 'error';
-    else if (running) status = 'running';
     else if (!options?.ongoingOnly && isUnread) status = 'completed';
+    else if (running) status = 'running';
     else return [];
 
     return [{ session, status }];
