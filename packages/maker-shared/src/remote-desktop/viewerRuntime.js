@@ -944,9 +944,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function positionKeyboard(duration, resizing = false) {
     const view = keyboardView;
-    if (view.manual && !view.closing) return;
+    if (view.manual && !view.closing && view.wasClosing !== true) return;
     const from = keyboardShift;
-    const to = view.closing ? 0 : keyboardTarget() * (1 - (view.slide ?? 0));
+    const to = view.closing ? 0
+      : view.manual ? view.manualShift ?? from
+      : keyboardTarget() * (1 - (view.slide ?? 0));
     if (keyboardFrame !== null && view.target === to && view.wasClosing === view.closing)
       return;
     stopKeyboardAnimation();
@@ -975,6 +977,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!keyboardView || keyboardView.closing) return;
     stopKeyboardAnimation();
     keyboardView.manual = true;
+    keyboardView.manualShift = keyboardShift;
     if (mode === "touch") keepTouchPosition = true;
   }
   function revealCursor() {
