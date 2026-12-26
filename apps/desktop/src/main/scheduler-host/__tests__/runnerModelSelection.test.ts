@@ -1325,7 +1325,15 @@ describe('MakerScheduleRunner model selection', () => {
       expect(message).toMatchObject({ content: expect.not.stringContaining('CINDY_RECHECK_PENDING') });
     });
 
-    it.each(['none', 'after recovery', 'while reacquiring the lock'])('recovers a bound offline ACP task via schedule.modelGroup onto a built-in engine, and fails closed when recovery declines (archive: %s)', async (archive) => {
+    it.each([
+      ['none', 'success'],
+      ['after recovery', 'success'],
+      ['while reacquiring the lock', 'success'],
+      ['after recovery', 'restore failed'],
+      ['while reacquiring the lock', 'restore failed'],
+      ['after recovery', 'deleted'],
+      ['while reacquiring the lock', 'deleted'],
+    ])('handles offline bound ACP recovery via schedule.modelGroup (archive: %s, restore: %s)', async (archive, outcome) => {
       const h = createSessionHarness();
       const meta: { agentKind: 'acp' | 'claude-code'; model: string; effort?: string; workDir: string } = {
         agentKind: 'acp',
@@ -1334,7 +1342,7 @@ describe('MakerScheduleRunner model selection', () => {
         workDir: '/work',
       };
       let currentRow = {
-        status: 'active' as 'active' | 'archived',
+        status: 'active' as 'active' | 'archived' | 'deleted',
         archivedAt: null as number | null,
         source: 'desktop' as const,
         agentKind: 'acp' as const,
@@ -1389,7 +1397,8 @@ describe('MakerScheduleRunner model selection', () => {
         currentRow = { ...currentRow, status: 'archived', archivedAt: 500 };
       };
       mocks.restoreArchivedSessionForSend.mockReset().mockImplementationOnce(async () => {
-        currentRow = { ...currentRow, status: 'active', archivedAt: null };
+        if (outcome === 'restore failed') throw new Error('restore failed');
+        currentRow = { ...currentRow, status: outcome === 'deleted' ? 'deleted' : 'active', archivedAt: null };
       });
       const recoverBoundModelGroup = vi.fn(async () => {
         meta.agentKind = 'claude-code';
@@ -1420,7 +1429,18 @@ describe('MakerScheduleRunner model selection', () => {
         },
       });
       const onTargetRestoredFromArchive = vi.fn();
-      const okResult = await okHarness.runner.fire(boundSchedule, { ...createFireContext(), onTargetRestoredFromArchive });
+      const fire = okHarness.runner.fire(boundSchedule, { ...createFireContext(), onTargetRestoredFromArchive });
+      if (outcome !== 'success') {
+        await expect(fire).rejects.toThrow(outcome === 'deleted'
+          ? 'Scheduled target became unavailable during preparation'
+          : 'restore failed');
+        expect(okHarness.notifier.notify).toHaveBeenCalledTimes(1);
+        expect(onTargetRestoredFromArchive).not.toHaveBeenCalled();
+        expect(okHarness.createSession).not.toHaveBeenCalled();
+        expect(schedulerQueue.enqueuePrompt).not.toHaveBeenCalled();
+        return;
+      }
+      const okResult = await fire;
       if (archive === 'none') expect(onTargetRestoredFromArchive).not.toHaveBeenCalled();
       else expect(onTargetRestoredFromArchive).toHaveBeenCalledExactlyOnceWith(h.session.id, 500);
       expect(recoverBoundModelGroup).toHaveBeenCalledWith(h.session.id, 'route-expert', expect.any(AbortSignal));

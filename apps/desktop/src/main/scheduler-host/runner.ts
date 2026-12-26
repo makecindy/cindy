@@ -2121,7 +2121,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
               await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
               throw error;
             }
-            const [nextMeta, nextRow] = await readPreparedBoundSession();
+            const notifyRecoveryFailure = async (cause: unknown): Promise<never> => {
+              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, cause, confirmedBoundSessionId);
+              throw cause;
+            };
+            const [nextMeta, nextRow] = await readPreparedBoundSession().catch(notifyRecoveryFailure);
             throwIfFireAborted(ctx.signal, 'credential switch setup');
             if (!nextRow || nextRow.status === 'archived' || nextRow.status === 'deleted') {
               await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
@@ -2136,7 +2140,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
               if (this.deps.acquirePendingAgentSwitch) {
                 const reacquired = await this.deps.acquirePendingAgentSwitch(sessionId, ctx.signal);
                 holder.releaseAgentSwitchLock = typeof reacquired === 'function' ? reacquired : reacquired?.release;
-                const [lockedMeta, lockedRow] = await readPreparedBoundSession();
+                const [lockedMeta, lockedRow] = await readPreparedBoundSession().catch(notifyRecoveryFailure);
                 if (!lockedRow || lockedRow.status === 'archived' || lockedRow.status === 'deleted') {
                   await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
                   throw error;
