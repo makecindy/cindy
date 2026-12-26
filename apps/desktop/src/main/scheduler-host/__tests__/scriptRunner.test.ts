@@ -1046,6 +1046,7 @@ describe('ScriptScheduleRunner', () => {
       wecomGroupPublisher: { publishMarkdown } as never,
       logger: {}, shouldNotifyDesktop: () => false, isRunAlertShownElsewhere: () => false,
     }, {
+      captureFeishuNotificationScope: () => ({ ownsTasks: async () => true, isCurrent: () => true }),
       getMobileNotifyGeneration: () => 0, isSessionNotificationsMutedSync: () => false,
       showSessionNotification: () => {}, sendMobileSessionNotify: () => {},
     });
