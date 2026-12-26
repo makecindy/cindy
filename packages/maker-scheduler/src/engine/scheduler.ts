@@ -51,7 +51,13 @@ import type {
 import type { Clock } from '../interfaces/clock.js';
 import type { Logger } from '../interfaces/logger.js';
 import { nextCronOrMonthlyFire } from './monthlyClamp.js';
-import { GITHUB_APP_EVENTS, isManagedWebhookSource, normalizeScheduleWebhookSource, sameManagedWebhookScope } from '../webhook-formats.js';
+import {
+  DEFAULT_SCHEDULE_WEBHOOK_PRESET,
+  GITHUB_APP_EVENTS,
+  isManagedWebhookSource,
+  normalizeScheduleWebhookSource,
+  sameManagedWebhookScope,
+} from '../webhook-formats.js';
 
 function nextIntervalFire(baseMs: number, intervalMs: number, now: number): number {
   const planned = baseMs + intervalMs;
@@ -211,11 +217,15 @@ function normalizeWebhookTrigger(
   generateId: () => string,
 ): ScheduleWebhookTrigger | undefined {
   if (!input) return undefined;
-  const events = Array.from(new Set((input.events ?? []).map((name) => name.trim()).filter(Boolean)));
+  const source = input.source === undefined ? existing?.source : normalizeScheduleWebhookSource(input.source);
+  const senderChanged = existing !== undefined && input.source !== undefined
+    && (existing.source?.preset ?? DEFAULT_SCHEDULE_WEBHOOK_PRESET) !== (source?.preset ?? DEFAULT_SCHEDULE_WEBHOOK_PRESET);
+  const events = Array.from(new Set(
+    (input.events ?? (senderChanged ? [] : existing?.events ?? [])).map((name) => name.trim()).filter(Boolean),
+  ));
   if (events.length > 32 || events.some((name) => !WEBHOOK_EVENT_NAME.test(name))) {
     throw new Error('invalid webhook event filter');
   }
-  const source = input.source === undefined ? existing?.source : normalizeScheduleWebhookSource(input.source);
   if (source?.preset === 'github-app' && events.some(name =>
     !(GITHUB_APP_EVENTS as readonly string[]).includes(name.split('.')[0]!))) {
     throw new Error('unsupported GitHub App event filter');
@@ -4195,7 +4205,6 @@ export class Scheduler extends EventEmitter {
     if (this.suspendGapMs <= 0) return;
     const gap = now - last - RUN_HEARTBEAT_INTERVAL_MS;
     if (gap <= this.suspendGapMs) return;
-    let shifted = 0;
     for (const attempt of this.inflightAttempts.values()) {
       attempt.lastProgressAt += gap;
       if (attempt.stallAbortedAt !== undefined) attempt.stallAbortedAt += gap;
@@ -4203,16 +4212,12 @@ export class Scheduler extends EventEmitter {
       if (attempt.storageStallLoggedAt !== undefined) attempt.storageStallLoggedAt += gap;
       if (attempt.lastLongRunningLogAt !== undefined) attempt.lastLongRunningLogAt += gap;
       attempt.startedAt += gap;
-      shifted += 1;
     }
     const suspended = this.didSystemSuspendSince?.(last);
     const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
     const meta = {
-      schedulerInstanceId: this.schedulerInstanceId,
-      processId: this.processId,
-      gapMs: gap,
-      shiftedRuns: shifted,
-      cause,
+      stage: 'stall-accounting',
+      reason: cause,
     };
     if (cause === 'event-loop-stall') {
       this.logger?.warn?.('scheduler: absorbed event-loop stall gap into stall accounting', meta);

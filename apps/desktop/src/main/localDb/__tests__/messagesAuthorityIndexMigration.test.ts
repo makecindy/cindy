@@ -95,6 +95,7 @@ function createInstrumentedHarness(options: { withAuthorityIndex?: boolean } = {
       cleared_at INTEGER,
       pinned_at INTEGER,
       hidden_at INTEGER,
+      snoozed_until INTEGER,
       snoozed_at INTEGER,
       worktree_path TEXT,
       remote_host_id TEXT,

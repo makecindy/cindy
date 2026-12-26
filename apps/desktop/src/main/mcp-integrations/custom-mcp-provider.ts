@@ -1,3 +1,4 @@
+import { hasAuthorizationHeader } from '../../shared/customMcp.js';
 import {
   canonicalMcpFingerprint,
   type CodexHttpMcpServerConfig,
@@ -29,15 +30,11 @@ function headerEnvVar(id: string, headerName: string): string {
   return `CUSTOM_MCP_${encodeEnvSegment(id)}_HDR_${encodeEnvSegment(headerName)}`;
 }
 
-function hasAuthorizationHeader(headers: Record<string, string>): boolean {
-  return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
-}
-
 export type CustomMcpLiveConfigReader = (id: string) => CustomMcpConfig | null;
-
 export class CustomMcpProvider implements McpProvider {
   readonly name: string;
   readonly displayName: string;
+  readonly remoteCustomMcp = true;
   private readonly config: CustomMcpConfig;
   private readonly liveConfig?: CustomMcpLiveConfigReader;
   private readonly tokenReader: (id: string) => string | null;
@@ -108,7 +105,7 @@ export class CustomMcpProvider implements McpProvider {
   private buildHeaders(config: CustomMcpConfig = this.currentConfig() ?? this.config): Record<string, string> | undefined {
     const headers: Record<string, string> = { ...config.headers };
     const token = this.tokenReader(config.id);
-    if (token && !headers.Authorization && !headers.authorization) {
+    if (token && !hasAuthorizationHeader(headers)) {
       headers.Authorization = `Bearer ${token}`;
     }
     return Object.keys(headers).length > 0 ? headers : undefined;

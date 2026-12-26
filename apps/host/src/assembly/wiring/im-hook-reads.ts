@@ -6,6 +6,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { ImHookReadScope } from '../../agent/imHookReadsCore.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
+import { bindHostOrgImLanes } from '../org-im-lanes.js';
 import type { SharedWiringServices } from './services.js';
 
 export type ImHookReadsServices = Pick<
@@ -22,6 +23,7 @@ export type ImHookReadsServices = Pick<
 >;
 
 export function wireImHookReads(ports: ImHookReadsServices) {
+  bindHostOrgImLanes(ports);
   return {
     captureImHookReads(caller: HostIpcHandlerContext): ImHookReadScope {
       if (getDeviceLinkInvokeContext()) {

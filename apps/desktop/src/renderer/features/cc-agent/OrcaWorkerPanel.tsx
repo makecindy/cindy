@@ -15,6 +15,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import {
   clearSessionAttention,
@@ -207,22 +208,25 @@ export function OrcaWorkerPanel({
     workerSessionId && !remoteDevice ? workerSessionId : null,
   );
   const fallbackWorkerDeviceId = typeof deviceId === 'string' ? deviceId : undefined;
+  const localDeviceId = useCurrentAuthDeviceId();
+  const resolvedPrimaryDeviceId = remoteDevice?.deviceId ?? fallbackWorkerDeviceId;
   const viewedPrimarySessionId =
     workerSessionId && workerSessionId !== leadSessionId
       ? remoteDevice?.remoteSessionId ?? workerSessionId
       : null;
   useViewedWorkerSessionAttention(
     viewedPrimarySessionId,
-    remoteDevice?.deviceId ?? fallbackWorkerDeviceId,
+    resolvedPrimaryDeviceId === localDeviceId ? undefined : resolvedPrimaryDeviceId,
     workerConversationVisible && workerSessionId !== null && (remoteDevice !== undefined || workerOriginReady),
   );
+  const resolvedSecondaryDeviceId = secondaryRemoteDevice?.deviceId ?? fallbackWorkerDeviceId;
   const viewedSecondarySessionId =
     secondaryWorker && secondaryWorker.sessionId !== leadSessionId
       ? secondaryRemoteDevice?.remoteSessionId ?? secondaryWorker.sessionId
       : null;
   useViewedWorkerSessionAttention(
     viewedSecondarySessionId,
-    secondaryRemoteDevice?.deviceId ?? fallbackWorkerDeviceId,
+    resolvedSecondaryDeviceId === localDeviceId ? undefined : resolvedSecondaryDeviceId,
     workerConversationVisible && secondaryWorker !== null,
   );
 
