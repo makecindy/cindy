@@ -78,18 +78,22 @@ it.each([
 ])('leaves V8 flags to launch switches: $switches', ({ switches, expected }) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-v8-switches-')));
   const receipt = path.join(root, 'receipt.json');
+  const env = { ...process.env, CINDY_HOST_API: 'http://127.0.0.1', STARTUP_SWITCHES: JSON.stringify(switches) };
+  Reflect.deleteProperty(env, 'XDT_USER_DATA_DIR');
   try {
     const child = spawnSync(process.execPath, [
       '--require', localRequire.resolve('tsx/cjs'),
       path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), path.join(root, 'Cindy'), receipt,
-    ], { encoding: 'utf8', env: { ...process.env, STARTUP_SWITCHES: JSON.stringify(switches) } });
+    ], { encoding: 'utf8', env });
     if (child.error) throw child.error;
     expect(child.status, child.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(receipt, 'utf8')).v8Flags).toEqual(expected);
+    const result = JSON.parse(readFileSync(receipt, 'utf8'));
+    expect(result.logDir).toBe(path.join(root, 'Cindy-dev2', 'logs'));
+    expect(result.v8Flags).toEqual(expected);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 describe('default Desktop profile rejection', () => {
   it.each([
