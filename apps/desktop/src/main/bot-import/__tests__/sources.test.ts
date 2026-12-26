@@ -84,6 +84,14 @@ describe('discovery with unreadable sources', () => {
     await expect(discoverImportSources(deps())).rejects.toMatchObject({ code: 'SOURCE_CONFIG_INVALID' });
     expect(h.warn).toHaveBeenCalledOnce();
   });
+
+  it('excludes Grok Bot exports from the all-failed check when grokBot is disabled', async () => {
+    await write('.hermes/config.yaml', 'name: [unclosed');
+    await write('.openclaw/openclaw.json', '{ invalid');
+    await write('Downloads/cindy-grok-bot-export-scout.json', JSON.stringify({ format: 'grok-bot-export', version: 1, bots: [{ name: 'Scout', instructions: 'Watch news.' }] }));
+    await expect(discoverImportSources(deps(), undefined, { grokBot: false })).rejects.toMatchObject({ code: 'SOURCE_CONFIG_INVALID' });
+    expect((await discoverImportSources(deps())).map(source => `${source.kind}:${source.name}`)).toEqual(['grok-bot:Scout']);
+  });
 });
 
 it.each(['hermes', 'openclaw'] as const)('previews 20,000 %s jobs with complete shared dependencies', async kind => {

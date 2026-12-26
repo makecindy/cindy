@@ -83,7 +83,11 @@ function agentRows(config: Record<string, unknown>): Record<string, unknown>[] {
   return [{ id: 'main', default: true }];
 }
 
-export async function discoverImportSources(deps: SourceReaderDeps, reader = createImportSourceReader(deps)): Promise<ImportSource[]> {
+export async function discoverImportSources(
+  deps: SourceReaderDeps,
+  reader = createImportSourceReader(deps),
+  options: { grokBot?: boolean } = {},
+): Promise<ImportSource[]> {
   const results: ImportSource[] = [];
   const failures: unknown[] = [];
   const collect = async (kind: 'hermes' | 'openclaw', read: () => Promise<ImportSource[]>) => {
@@ -123,7 +127,7 @@ export async function discoverImportSources(deps: SourceReaderDeps, reader = cre
         workspace: sourcePath(deps.home, deps.env.OPENCLAW_WORKSPACE_DIR || string(row.workspace) || string(defaults.workspace) || path.join(clawRoot, id === 'main' ? 'workspace' : `workspace-${id}`), clawRoot) };
     });
   });
-  results.push(...await discoverGrokBotSources(deps.home));
+  if (options.grokBot !== false) results.push(...await discoverGrokBotSources(deps.home));
   if (!results.length && failures.length) throw failures[0];
   return results;
 }

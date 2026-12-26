@@ -161,7 +161,7 @@ export async function listCompanionImportSources(controller: string, options: { 
   const scope = owner();
   const deps = readers();
   const reader = createImportSourceReader(deps);
-  const found = await discoverImportSources(deps, reader); scope.assert();
+  const found = await discoverImportSources(deps, reader, options); scope.assert();
   prune(sources);
   const result: CompanionImportSource[] = [];
   for (const source of found) {
