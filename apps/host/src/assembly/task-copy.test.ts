@@ -931,6 +931,40 @@ test('Host moves a task with its schedules and Goal into a real peer Host and re
   assert.equal((await f.peer()).schedules.length, 3);
 });
 
+test('Host prepares a move of a running task with an active Goal after stopping its turn so the Goal continues on the peer', async t => {
+  let beforeGoalStop: ((id: string) => Promise<unknown> | undefined) | undefined;
+  let running!: ReturnType<typeof createArrivalQueue>;
+  const peer = fakePeer();
+  const host = await taskCopyHost(t, peer.link, { bindings: true, queue: (raw, lease) => {
+    running = createArrivalQueue(raw, [], { profile: lease.profile, current: () => lease }, {
+      beforeGoalStop: id => beforeGoalStop?.(id),
+    });
+    t.after(() => running.dispose());
+    return running;
+  } });
+  host.maker.getSession = id => running.maker.getSession(id);
+  const f = { ...await sourceHost(t, host), ...peer };
+  f.remote.plan = { peerCopy: 1, peerMove: 1, peerArrival: 1, peerBindings: 1 };
+  const owners = f.bindings ?? assert.fail('source has no binding owners');
+  await owners.seed('task');
+  beforeGoalStop = id => owners.goals.settle(id, () => 'pause', 'paused: stopped by user', () => {});
+  await running.send('task', 'work', { agentKind: 'acp', workingDir: f.project }, {});
+  assert.equal(running.isTurnRunning('task'), true);
+  const call = f.open();
+  const info = await call(null, { action: 'move-info', sessionId: 'task' });
+  assert.deepEqual([shown((info.moveInfo as { bindings: unknown }).bindings), (info.moveInfo as { blocked?: string }).blocked],
+    [['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  const started = await call(null, { ...f.start, move: { autoContinue: true, whenRunning: 'stop' } });
+  assert.equal(started.waitingForTurn, true);
+  await until(() => f.remote.received !== undefined, 'move reaches the peer');
+  await until(() => f.remote.calls.includes('receipt'), 'move settles with the peer');
+  const manifest = JSON.parse(f.remote.bytes!.manifest.toString()) as {
+    move?: { bindings?: { goals?: Array<{ status: string }> } };
+  };
+  assert.deepEqual(manifest.move?.bindings?.goals?.map(goal => goal.status), ['active']);
+  assert.ok(f.bindingLog.includes('goal-pause:task'));
+});
+
 test('Host keeps a moved Goal waiting when the peer Host fails to resume it once, and finishes only after a later receipt resumes it without resending the task input', { timeout: 120000 }, async t => {
   const f = await boundMove(t, 'bound+arrival');
   f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
