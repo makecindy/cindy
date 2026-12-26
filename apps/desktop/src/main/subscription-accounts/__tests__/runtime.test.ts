@@ -2992,6 +2992,13 @@ describe('duplicate subscription account profiles', () => {
     expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 1, totalRunning: 0 });
     expect(await readSubscriptionPoolScheduling('openai', 'model-b')).toMatchObject({ accounts: 1, totalRunning: 0 });
     expect(await readSubscriptionPoolScheduling('openai', 'openai/gpt-image-2', { capability: 'image.generate' }))
+      .toMatchObject({ accounts: 0, totalRunning: 0 });
+    h.owner += ':image';
+    h.tokens.mockImplementation(async (directory: string) => ({
+      accessToken: 'fixture-token', chatgptAccountId: directory.endsWith('/other') ? 'workspace-b' : 'workspace-a',
+      canDispatch: () => true,
+    }));
+    expect(await readSubscriptionPoolScheduling('openai', 'openai/gpt-image-2', { capability: 'image.generate' }))
       .toMatchObject({ accounts: 2, totalRunning: 0 });
   });
 
@@ -3117,6 +3124,75 @@ describe('duplicate subscription account profiles', () => {
         .rejects.toThrow('No subscription account is available');
     } finally {
       lease?.release();
+    }
+  });
+
+  it('lets the built-in OpenAI pool serve local images without Cindy’s own codex-home login', async () => {
+    const model = 'openai/gpt-image-2';
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.tokens.mockImplementation(async (directory: string) => ({
+      accessToken: `fixture-token:${directory}`, chatgptAccountId: `fixture-workspace:${directory}`, canDispatch: () => true,
+    }));
+    const acquire = createCodexImageAuthAcquirer({
+      resolveSubscriptionPoolProvider, acquireSubscriptionAccount,
+      async getChatgptBridgeAuthForDispatch(family, selected) {
+        if (family !== 'openai' || !selected?.readCodexTokens) {
+          throw new Error('Image dispatch did not bind a native OpenAI account');
+        }
+        const tokens = await selected.readCodexTokens();
+        return { accessToken: tokens.accessToken, accountId: tokens.chatgptAccountId, canDispatch: tokens.canDispatch! };
+      },
+      invalidateChatgptBridgeAuth: async () => false,
+    });
+    await refreshSubscriptionPool('openai', true);
+    expect(hasCreatedOpenAiImageAuth('openai')).toBe(true);
+
+    const auth = await acquire('openai', model, false);
+    try {
+      await expect(auth.getAuth()).resolves.toMatchObject({
+        accessToken: expect.stringMatching(/^fixture-token:openai\//),
+        accountId: expect.stringMatching(/^fixture-workspace:openai\//),
+      });
+      expect(() => auth.assertDispatchable()).not.toThrow();
+    } finally {
+      auth.release();
+    }
+    await expect(acquire('openai', 'openai/not-an-image-model', false))
+      .rejects.toThrow('OpenAI image account is unavailable');
+
+    h.pools.openai = { ...h.pools.openai, disconnected: true };
+    expect(hasCreatedOpenAiImageAuth('openai')).toBe(false);
+  });
+
+  it('publishes built-in OpenAI pool image readiness changes when the model catalog is unchanged', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    let imageAuth = false;
+    h.tokens.mockImplementation(async (directory: string) => ({
+      ...(imageAuth ? { accessToken: `fixture-token:${directory}` } : {}),
+      chatgptAccountId: `fixture-workspace:${directory}`, canDispatch: () => true,
+    }));
+    const observed = vi.fn(() => hasCreatedOpenAiImageAuth('openai'));
+    const unsubscribe = onSubscriptionPoolCodexModelsChanged(observed);
+    try {
+      await refreshSubscriptionPool('openai', true);
+      expect(hasCreatedOpenAiImageAuth('openai')).toBe(false);
+      const models = readSubscriptionPoolCodexModels('openai');
+      observed.mockClear();
+
+      imageAuth = true;
+      await refreshSubscriptionPool('openai', true);
+      expect(readSubscriptionPoolCodexModels('openai')).toEqual(models);
+      expect(observed).toHaveBeenCalled();
+      expect(observed).toHaveLastReturnedWith(true);
+      observed.mockClear();
+
+      imageAuth = false;
+      await refreshSubscriptionPool('openai', true);
+      expect(readSubscriptionPoolCodexModels('openai')).toEqual(models);
+      expect(observed).toHaveBeenCalled();
+      expect(observed).toHaveLastReturnedWith(false);
+    } finally {
+      unsubscribe();
     }
   });
 

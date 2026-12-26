@@ -380,7 +380,7 @@ function publishCodexCatalogChange(state: OwnerRuntime, refreshId?: string): voi
   const models = pool ? Object.fromEntries([...providers].sort().map(providerId =>
     [providerId, {
       ...subscriptionCatalogForPublication(providerId, readSubscriptionPoolCodexModels),
-      ...(providerId !== 'openai' && { imageReady: hasCreatedOpenAiImageAuth(providerId) }),
+      imageReady: hasCreatedOpenAiImageAuth(providerId),
     }])) : null;
   if (isDeepStrictEqual(state.publishedCodexCatalog ?? null, models)) return;
   if (refreshId && models) {
@@ -1928,11 +1928,15 @@ export function hasConnectedSubscriptionPool(
     .some(account => state.cache.get(keyOf(found.kind, account.id))?.auth.authenticated === true);
 }
 
+function servesLocalPoolImages(ref: SubscriptionPoolProviderRef | null | undefined): boolean {
+  return ref?.kind === 'openai' && !ref.apiKey && (ref.created === true || ref.providerId === 'openai');
+}
+
 export function hasCreatedOpenAiImageAuth(providerId: string): boolean {
   const state = runtime;
   if (!state || !isCurrentRuntime(state)) return false;
   const found = poolFor(providerId);
-  if (found?.kind !== 'openai' || !found.ref.created) return false;
+  if (found?.kind !== 'openai' || !servesLocalPoolImages(found.ref) || found.off) return false;
   return providerAccounts('openai', found.pool.accounts, providerId).some(account => {
     const cached = state.cache.get(keyOf('openai', account.id));
     const legacy = readLegacyCodexProviderId(account.id);
@@ -3813,7 +3817,9 @@ export async function acquireSubscriptionAccount(
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return null;
   const provider = ref.kind;
-  const createdImage = ref.created && provider === 'openai' && options.capability === 'image.generate';
+  const createdImage = provider === 'openai' && options.capability === 'image.generate'
+    && servesLocalPoolImages(ref) && (ref.created === true
+      || (!options.remote && model === subscriptionImageModelId(providerId)));
   if (createdImage && model !== subscriptionImageModelId(providerId))
     throw new Error('No subscription account is available');
   const pool = readPool(provider);
@@ -4252,7 +4258,7 @@ export async function acquireSubscriptionAccount(
     if (!current || disconnectedFor(current, provider, selected) || !current.accounts.some((a) => a.id === selected))
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     if (createdImage && (accountProviderId('openai', selected) !== providerId
-      || !resolveSubscriptionPoolProvider(providerId)?.created))
+      || !servesLocalPoolImages(resolveSubscriptionPoolProvider(providerId))))
       throw new Error('Subscription image account was moved or disconnected');
     if (selected === 'default' && !defaultAccountBound(provider))
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');

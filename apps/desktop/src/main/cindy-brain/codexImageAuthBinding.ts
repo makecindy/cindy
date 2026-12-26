@@ -44,16 +44,19 @@ export function createCodexImageAuthAcquirer(ports: {
 }): NonNullable<CodexImageAuthBinding['acquireAuth']> {
   return async (providerId, modelId, remote) => {
     const ref = ports.resolveSubscriptionPoolProvider(providerId);
-    const created = ref?.kind === 'openai' && ref.created;
-    if (remote === created) throw new Error('OpenAI image account is unavailable');
+    const created = ref?.kind === 'openai' && ref.created === true;
+    const builtinPool = !remote && ref?.kind === 'openai' && ref.providerId === 'openai' && !ref.apiKey
+      && modelId === subscriptionImageModelId(providerId);
+    if (created ? remote : !remote && !builtinPool) throw new Error('OpenAI image account is unavailable');
+    const poolLocal = created || builtinPool;
     const lease = await ports.acquireSubscriptionAccount(providerId, modelId, [], false, { remote, capability: 'image.generate' });
-    if (created && !lease) throw new Error('OpenAI image account is unavailable');
+    if (poolLocal && !lease) throw new Error('OpenAI image account is unavailable');
     let proof: (() => boolean) | undefined;
     return {
       async getAuth() {
-        if (created) lease?.assertDispatchable();
+        if (poolLocal) lease?.assertDispatchable();
         const auth = await ports.getChatgptBridgeAuthForDispatch(created ? 'openai' : providerId, lease?.account);
-        if (created && (!auth.accessToken.trim() || !auth.accountId?.trim()))
+        if (poolLocal && (!auth.accessToken.trim() || !auth.accountId?.trim()))
           throw new Error('OpenAI image account credentials are unavailable');
         proof = auth.canDispatch;
         return auth;
@@ -78,14 +81,54 @@ export function codexImageAccountKind(provider: Provider | undefined): 'pool' | 
   if (provider.auth.native === 'codex') return 'legacy';
 }
 
+export type PoolCodexImageOptions = Pick<CreateCodexImageChannelOptions, 'beforeDispatch'> & {
+  fetchImplementation?: (
+    input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1], beforeDispatch?: () => void,
+  ) => Promise<Response>;
+};
+
+export function hasPoolCodexImageAuth(providerId: string): boolean {
+  return binding?.hasPoolImageAuth?.(providerId) === true;
+}
+
+export async function runPoolCodexImage(
+  providerId: string,
+  model: string,
+  options: PoolCodexImageOptions,
+  assertSource: () => void,
+  invoke: (channel: ImageChannel) => Promise<ImageChannelResult>,
+): Promise<ImageChannelResult> {
+  if (model !== subscriptionImageModelId(providerId)) throw new Error('OpenAI image source or model is unavailable');
+  options.beforeDispatch?.(model);
+  const lease = await getCodexImageAuthBinding().acquireAuth?.(providerId, model, false);
+  if (!lease) throw new Error('OpenAI image account is unavailable');
+  const assertDispatchable = () => {
+    assertSource();
+    options.beforeDispatch?.(model);
+    lease.assertDispatchable();
+  };
+  const fetchImplementation = options.fetchImplementation;
+  try {
+    return await invoke(createCodexImageChannel({
+      ...options,
+      providerId,
+      hasOAuthLogin: () => true,
+      getAuth: lease.getAuth,
+      onAuthFailure: async failure => { await lease.onAuthFailure(failure); },
+      fetchImplementation: fetchImplementation
+        ? (input, init) => fetchImplementation(input, init, assertDispatchable)
+        : undefined,
+      beforeDispatch: assertDispatchable,
+    }));
+  } finally {
+    lease.release();
+  }
+}
+
 export function createAccountCodexImageChannel(
   providerId: string,
   getProvider: () => Provider | undefined,
-  options: Pick<CreateCodexImageChannelOptions, 'beforeDispatch'> & {
-    fetchImplementation?: (
-      input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1], beforeDispatch?: () => void,
-    ) => Promise<Response>;
-  },
+  options: PoolCodexImageOptions,
 ): ImageChannel {
   const modelId = subscriptionImageModelId(providerId);
   const kind = () => codexImageAccountKind(getProvider());
@@ -107,37 +150,14 @@ export function createAccountCodexImageChannel(
     signal?.throwIfAborted();
     const current = kind();
     if (current === 'legacy') return invoke(legacy);
-    if (current !== 'pool' || model !== modelId) throw new Error('OpenAI image source or model is unavailable');
-    options.beforeDispatch?.(model);
-    const lease = await getCodexImageAuthBinding().acquireAuth?.(providerId, model, false);
-    if (!lease) throw new Error('OpenAI image account is unavailable');
-    const assertDispatchable = () => {
-      assertKind('pool');
-      options.beforeDispatch?.(model);
-      lease.assertDispatchable();
-    };
-    const fetchImplementation = options.fetchImplementation;
-    try {
-      return await invoke(createCodexImageChannel({
-        ...options,
-        providerId,
-        hasOAuthLogin: () => true,
-        getAuth: lease.getAuth,
-        onAuthFailure: async failure => { await lease.onAuthFailure(failure); },
-        fetchImplementation: fetchImplementation
-          ? (input, init) => fetchImplementation(input, init, assertDispatchable)
-          : undefined,
-        beforeDispatch: assertDispatchable,
-      }));
-    } finally {
-      lease.release();
-    }
+    if (current !== 'pool') throw new Error('OpenAI image source or model is unavailable');
+    return runPoolCodexImage(providerId, model, options, () => assertKind('pool'), invoke);
   };
   return {
     imageProtocol: legacy.imageProtocol,
     ready: () => {
       const current = kind();
-      return current === 'pool' ? binding?.hasPoolImageAuth?.(providerId) === true
+      return current === 'pool' ? hasPoolCodexImageAuth(providerId)
         : current === 'legacy' && legacy.ready();
     },
     isModelReady: model => model === modelId || kind() === 'legacy',
