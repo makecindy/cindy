@@ -39,12 +39,16 @@ const familyBrands: Record<string, string> = {
 
 export function modelBrand(model: Pick<CatalogModel, 'id'>): ModelBrand | undefined {
   if (isCindyAutoModelId(model.id)) return undefined;
+  const slash = model.id.indexOf('/');
+  const namespace = slash > 0 ? model.id.slice(0, slash).toLowerCase() : undefined;
+  if (namespace === 'alibaba') {
+    const family = recognizedModelFamily(model.id.slice(slash + 1));
+    return family === 'qwen' ? brands.qwen : brands.alibaba;
+  }
   const family = recognizedModelFamily(model.id);
   const key = family && Object.hasOwn(familyBrands, family) ? familyBrands[family]! : family;
   if (key && Object.hasOwn(brands, key)) return brands[key];
-  const slash = model.id.indexOf('/');
-  if (slash <= 0) return undefined;
-  const namespace = model.id.slice(0, slash).toLowerCase();
+  if (!namespace) return undefined;
   return Object.hasOwn(brands, namespace)
     ? brands[namespace]
     : { key: `namespace:${namespace}`, label: model.id.slice(0, slash) };

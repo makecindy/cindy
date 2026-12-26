@@ -159,6 +159,22 @@ describe('provider branding', () => {
     expect(modelBrand({ id: 'minimaximal-m4' })).toBeUndefined();
   });
 
+  it.each([
+    ['alibaba/cosyvoice-v3.5-plus', 'alibaba', 'Alibaba'],
+    ['alibaba/wan2.6-i2v', 'alibaba', 'Alibaba'],
+    ['Alibaba/Wan2.6-i2v', 'alibaba', 'Alibaba'],
+    ['alibaba/qwen3-max', 'qwen', 'Qwen'],
+    ['alibaba/QWEN3-TTS', 'qwen', 'Qwen'],
+    ['qwen/qwen3.8-omni-flash', 'qwen', 'Qwen'],
+    ['xd/alibaba-qwen3-max', 'qwen', 'Qwen'],
+  ] as const)('labels %s as %s', (id, key, label) => {
+    expect(modelBrand({ id })).toEqual({ key, label, logoKind: 'alibaba' });
+  });
+
+  it('preserves a private namespace around an Alibaba model name', () => {
+    expect(modelBrand({ id: 'custom/alibaba-qwen3-max' })?.key).toBe('namespace:custom');
+  });
+
   it('keeps bare Seedream and Seedance media IDs under the ByteDance brand', () => {
     for (const id of ['seedream-5', 'seedance-2.0', 'doubao-seed-2.1-lite']) {
       expect(modelBrand({ id }), id).toEqual({ key: 'bytedance', label: 'ByteDance', logoKind: 'volcengine' });
