@@ -332,7 +332,7 @@ test('the Host share shells stay dormant and the desktop share half enters only 
   const typeOnly = ['provider-share-local-ports.ts', 'provider-share-session-hooks.ts'].map(file => path.join('host', 'src', 'assembly', file));
   assert.deepEqual(outside(eventUsers, [...hostShells, ...typeOnly]), []);
   for (const file of typeOnly) {
-    assert.deepEqual(sources.find(source => source.file === file)!.text.split('\n').filter(line => eventUsers.test(line)),
+    assert.deepEqual(sources.find(source => source.file === file)!.text.split(/\r?\n/).filter(line => eventUsers.test(line)),
       ["import type { HostProviderShareEvents } from './provider-share-events.js';"], file);
   }
   const adapters = path.join('desktop', 'src', 'main', 'host-window-adapters');
