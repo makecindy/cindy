@@ -80,3 +80,34 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+it.runIf(process.platform !== 'win32').each([undefined, '/bin/ls', '/run/current-system/sw/bin/ls'])(
+  'Linux text save without getfacl, ACL marker provider %s', async (ls) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'acl-')));
+    const file = path.join(root, 'plain.txt');
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      await fs.writeFile(file, 'old');
+      await fs.chmod(file, 0o644);
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      let marker = ' ';
+      vi.spyOn(childProcess, 'execFile').mockImplementation(((bin: string, _args: string[],
+        callback: (error: Error | null, stdout: string) => void) => {
+        if (bin === ls) callback(null, `-rw-r--r--${marker} 1 1000 1000 3 plain.txt`);
+        else callback(Object.assign(new Error('missing'), { code: 'ENOENT' }), '');
+      }) as never);
+      const save = (text: string) => writeFile(root, 'plain.txt', text, 'plain.txt', { preserveAccessAcl: true });
+      await save('new');
+      if (ls) {
+        marker = '+';
+        await expect(save('blocked')).rejects.toThrow(/FILE_ACCESS_ACL/);
+      }
+      expect(await fs.readFile(file, 'utf8')).toBe('new');
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o644);
+      expect(await fs.readdir(root)).toEqual(['plain.txt']);
+    } finally {
+      vi.restoreAllMocks();
+      Object.defineProperty(process, 'platform', platform);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });

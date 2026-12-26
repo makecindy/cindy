@@ -527,25 +527,31 @@ function aclError() {
   return new Error('FILE_ACCESS_ACL: cannot preserve file permissions');
 }
 
-function aclCommand(command: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    childProcess.execFile(command, args, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout.trim());
-    });
-  });
+async function aclCommand(command: 'getfacl' | 'setfacl' | 'ls', args: string[]): Promise<string | undefined> {
+  for (const dir of ['/usr/bin', '/bin', '/run/current-system/sw/bin']) {
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        childProcess.execFile(`${dir}/${command}`, args, (error, stdout) => {
+          if (error) reject(error);
+          else resolve(stdout.trim());
+        });
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw aclError();
+    }
+  }
 }
 
 async function readAccessAcl(file: string): Promise<string | undefined> {
-  try {
-    const acl = await aclCommand('/usr/bin/getfacl', ['-acnE', file]);
-    if (/^mask::/m.test(acl)) return acl;
-    if (acl.split('\n').length !== 3) throw aclError();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw aclError();
-    const listing = await aclCommand('/usr/bin/ls', ['-Lldn', file]).catch(() => { throw aclError(); });
-    if (!/^-.{9}[. ]/.test(listing)) throw aclError();
+  const acl = await aclCommand('getfacl', ['-acnE', file]);
+  if (acl === undefined) {
+    const listing = await aclCommand('ls', ['-Lldn', file]);
+    // Without either probe, keep the existing mode-based save path.
+    if (listing !== undefined && !/^-.{9}[. ]/.test(listing)) throw aclError();
+    return undefined;
   }
+  if (/^mask::/m.test(acl)) return acl;
+  if (acl.split('\n').length !== 3) throw aclError();
 }
 
 async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stats | BigIntStats | undefined,
@@ -574,9 +580,8 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
         if (acl) {
           if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) throw aclError();
           const target = `/proc/${process.pid}/fd/${handle.fd}`;
-          await aclCommand('/usr/bin/setfacl', ['-n', '--set=' + acl.replaceAll('\n', ','), target])
-            .catch(() => { throw aclError(); });
-          if (await readAccessAcl(target) !== acl) throw aclError();
+          const result = await aclCommand('setfacl', ['-n', '--set=' + acl.replaceAll('\n', ','), target]);
+          if (result === undefined || await readAccessAcl(target) !== acl) throw aclError();
         } else {
           await handle.chmod(Number(staged.gid) === original.gid ? original.mode : safeMode).catch(() => {});
         }
