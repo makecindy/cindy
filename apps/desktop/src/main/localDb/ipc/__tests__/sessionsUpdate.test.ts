@@ -3314,6 +3314,37 @@ it('excludes non-sidebar project sessions and non-ready or shared imports from t
   })).resolves.toMatchObject({ workspaceKind: 'project', projectDir: botTaskDir });
 });
 
+it.each([
+  ['.claude/worktrees/x', false],
+  ['.worktrees/x', false],
+  ['.claude/worktrees/x', true],
+] as const)('keeps the sidebar project when project_dir is a worktree (%s, archived import: %s)', async (suffix, imported) => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const projectDir = `${root}/repo`;
+  const workingDir = `${projectDir}/${suffix}`;
+  await mkdir(workingDir, { recursive: true });
+  db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(workingDir);
+  const task = { workspaceKind: 'project' as const, agentKind: 'codex' as const, model: 'fixture' };
+  await expect(invokeCreate({ ...task, id: 'checkout', workingDir }))
+    .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir });
+  if (imported) {
+    db.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'checkout'").run();
+    db.prepare(`
+      INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at)
+      VALUES ('checkout', 'claude-code', 'src-checkout', 'handoff', 'ready', 1, 1)
+    `).run();
+  }
+
+  const settings = path.join(root, 'sidebar-settings.json');
+  await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${projectDir}`] }));
+  expect(await readNewTaskWorkspaceKind(projectDir)).toBe('dialogue');
+  await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [] }));
+  expect(await readNewTaskWorkspaceKind(projectDir)).toBe('project');
+  await expect(invokeCreate({ ...task, id: 'sidebar', workingDir: projectDir }))
+    .resolves.toMatchObject({ workspaceKind: 'project', projectDir, workingDir: projectDir });
+});
+
 it('keeps a new local task in an existing visible project when only null-project_dir worktree sessions exist', async () => {
   const db = h.sqlite!;
   const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;

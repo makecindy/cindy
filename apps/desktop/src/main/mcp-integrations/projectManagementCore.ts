@@ -194,7 +194,9 @@ function workingDirSqlGroupsToProject(
   const normalized = normalizeWorkingDirForStorage(directory);
   const key = workingDirComparisonKey(directory, { windows });
   if (normalized === null || key === null) return sql`0 = 1`;
-  if (collapseWorktreeDirForGrouping(normalized) !== normalized) return sql`0 = 1`;
+  if (collapseWorktreeDirForGrouping(normalized) !== normalized) {
+    return column === sessions.projectDir ? workingDirSqlEquals(column, directory) : sql`0 = 1`;
+  }
   const isWin = windows && isWindowsPathLike(key);
   const target = isWin ? sql`lower(${normalizedWorkingDirSqlColumn(column, true)})` : sql`${column}`;
   const worktreeAfterPrefix = (prefix: SQL | string, isRoot: boolean): SQL => {
@@ -232,7 +234,7 @@ async function hasImportedProject(context: LocalProjectContext, directory: strin
           workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
         ),
         and(
-          workingDirSqlEquals(sessions.projectDir, logical.workingDir),
+          workingDirSqlGroupsToProject(sessions.projectDir, logical.workingDir),
           or(
             workingDirSqlEquals(sessions.workingDir, logical.workingDir),
             workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
@@ -266,7 +268,7 @@ async function hasVisibleLocalProjectSession(context: LocalProjectContext, direc
     .leftJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
     .where(and(
       or(
-        workingDirSqlEquals(sessions.projectDir, logical.workingDir),
+        workingDirSqlGroupsToProject(sessions.projectDir, logical.workingDir),
         and(
           isNull(sessions.projectDir),
           workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
