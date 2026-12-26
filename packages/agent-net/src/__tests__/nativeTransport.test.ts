@@ -6593,12 +6593,18 @@ it.each(['unchanged', 'reject'] as const)('wakes non-path-routing probing after 
 async function firstCoreProbes(
   options: Pick<import('../types.js').TransportOptions, 'bindAddress' | 'hasRoute' | 'routes'>,
   addresses: string[],
+  hooks: {
+    beforeConnection?(): void;
+    beforeCandidates?(announced: string[]): void;
+    afterCandidates?(transport: import('../types.js').Transport, probes: string[]): Promise<void>;
+  } = {},
 ) {
   const { Endpoint } = await import('@cindy/agent-net-core/node');
   const { createCoreTransport } = await import('../transport.js');
   const fakeEndpoint = Object.assign(new EventEmitter(), {
     publicKey: Buffer.alloc(32, 7),
     address: () => ({ address: options.bindAddress ?? '127.0.0.1', port: 41000 }),
+    rebind: async () => {},
     sendUdp: () => {},
     localAddressChanged: () => {},
     close: async () => {},
@@ -6607,22 +6613,32 @@ async function firstCoreProbes(
   const transport = await createCoreTransport({
     admit: () => true,
     onIncoming: () => {},
+    portMapping: false,
     ...options,
   });
   try {
     const probed: Array<{ address: string; port: number }> = [];
+    const announced: string[] = [];
+    const write = (bytes: Uint8Array) => {
+      const line = Buffer.from(bytes).toString();
+      if (!line.startsWith('{')) return;
+      const message = JSON.parse(line);
+      for (const candidate of message.candidates ?? []) announced.push(candidate.address);
+    };
     const fakeConn = Object.assign(new EventEmitter(), {
       remotePublicKey: Buffer.alloc(32, 9),
       closed: false,
       peerAddress: () => ({ link: 1 }),
-      openStream: () => ({ id: 1, pendingBytes: 0, coreBufferedBytes: 0, handedOver: false, write: () => {}, finish: () => {}, abandon: () => null, onPartialRevoke: () => {} }),
+      openStream: () => ({ id: 1, pendingBytes: 0, coreBufferedBytes: 0, handedOver: false, write, finish: () => {}, abandon: () => null, onPartialRevoke: () => {} }),
       probe: (addr: { address?: string; port?: number }) => { if (addr.address) probed.push({ address: addr.address, port: addr.port ?? 0 }); },
       measure: (addr: { address?: string; port?: number }) => { if (addr.address) probed.push({ address: addr.address, port: addr.port ?? 0 }); },
       setPreferRelay: () => {},
       stats: () => null,
       close: () => { fakeConn.closed = true; },
     });
+    hooks.beforeConnection?.();
     fakeEndpoint.emit('connection', fakeConn);
+    hooks.beforeCandidates?.(announced);
     const controlStream = Object.assign(new EventEmitter(), { id: 2 });
     fakeConn.emit('stream', controlStream);
     const payload = Buffer.concat([
@@ -6630,6 +6646,7 @@ async function firstCoreProbes(
       Buffer.from(`${JSON.stringify({ candidates: addresses.map(address => ({ address, port: 42000 })) })}\n`),
     ]);
     controlStream.emit('data', payload);
+    await hooks.afterCandidates?.(transport, probed.map(item => item.address));
     fakeConn.emit('close');
     return probed.map(item => item.address);
   } finally {
@@ -6637,6 +6654,48 @@ async function firstCoreProbes(
     spy.mockRestore();
   }
 }
+
+it.each(['beforeConnection', 'beforeCandidates', 'refresh'] as const)(
+  'updates CoreTransport VPN priority without a network change event (%s)', async stage => {
+    vi.useFakeTimers();
+    const lan = {
+      en0: [{ address: '192.168.1.10', family: 'IPv4' as const, netmask: '255.255.255.0', internal: false, cidr: '192.168.1.10/24', mac: '00:00:00:00:00:00' }],
+    };
+    const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue(lan);
+    const join = () => interfaces.mockReturnValue({
+      ...lan,
+      tailscale0: [{ ...lan.en0[0], address: '100.64.0.2', netmask: '255.255.255.255', cidr: '100.64.0.2/32' }],
+    });
+    const vpn = '100.100.0.1';
+    const others = ['203.0.113.5', '192.168.50.5', ...Array.from({ length: 6 }, (_, i) => `172.${17 + i}.0.1`)];
+    try {
+      const probes = await firstCoreProbes({ bindAddress: '0.0.0.0' }, [vpn, ...others], {
+        beforeConnection() { if (stage === 'beforeConnection') join(); },
+        beforeCandidates(announced) {
+          if (stage === 'beforeConnection') expect(announced[0]).toBe('100.64.0.2');
+          if (stage === 'beforeCandidates') join();
+        },
+        async afterCandidates(transport, first) {
+          if (stage === 'refresh') {
+            expect(first).toEqual(others.slice(0, 4));
+            join();
+            transport.refreshLocalCandidates?.();
+            await vi.advanceTimersByTimeAsync(10_000);
+          } else {
+            expect(first).toEqual([vpn, ...others.slice(0, 3)]);
+            interfaces.mockReturnValue(lan);
+            transport.networkChanged?.();
+            await vi.advanceTimersByTimeAsync(0);
+          }
+        },
+      });
+      expect(probes.slice(4)).toEqual(stage === 'refresh' ? [vpn, ...others.slice(4, 7)] : others.slice(0, 4));
+    } finally {
+      interfaces.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it('forwards hasRoute and routes in createCoreTransport to CoreChannel path routing', async () => {
   const probed = await firstCoreProbes({

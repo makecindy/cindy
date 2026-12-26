@@ -128,7 +128,7 @@ export class CoreChannel implements PeerChannel {
       relayRttMs: number | null;
     }) => void,
     onRouteEvent?: (event: PathRouteEvent) => void,
-    localNetwork?: () => LocalNetworkInfo,
+    private readonly localNetwork?: (fresh?: boolean) => LocalNetworkInfo,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
     this.outbound = this.openDataStream();
@@ -436,7 +436,10 @@ export class CoreChannel implements PeerChannel {
     const batch = this.exchange.read(message, item => this.canSendUdpTo(item) && (!this.publicOnly || !isPrivate(item.address)));
     if (!batch) return;
     if (batch.append) this.router.appendCandidates(batch.candidates);
-    else this.router.setCandidates(batch.candidates);
+    else {
+      // A daemon can outlive interface changes without receiving networkChanged.
+      this.router.setCandidates(batch.candidates, this.localNetwork?.(true));
+    }
   }
   announceCandidates(): void {
     if (this.events.closed) return;
@@ -475,6 +478,10 @@ export class CoreChannel implements PeerChannel {
 
   isPreferringRelay(): boolean {
     return this.router.effectivePreferRelay();
+  }
+
+  rerankCandidates(): void {
+    this.router.rerankCandidates();
   }
 
   onLocalNetworkChanged(): void {
@@ -867,9 +874,18 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   }
   const publicOnly = options.publicCandidatesOnly === true;
   const candidates: Address[] = [];
-  let localInterfaces: LocalNetworkInfo['interfaces'] = [];
+  let localInterfaces: LocalCandidate[] = [];
   const channels = new Set<CoreChannel>();
+  const readInterfaces = () => {
+    try {
+      return localInterfaceCandidates(endpoint);
+    } catch {
+      // A transient enumeration failure should not interrupt a handshake.
+      return localInterfaces;
+    }
+  };
   const channelFor = (connection: Connection) => {
+    if (udp) refreshInterfaces();
     const remoteId = hex(connection.remotePublicKey);
     const peerDeviceId = relay ? (options.relayIdOf?.(remoteId) ?? null) : null;
     const channel = new CoreChannel(
@@ -902,8 +918,8 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
           }
         : undefined,
       options.onLog ? (event) => options.onLog!('info', formatPeerRouteEventLog(peerDeviceId ?? remoteId, event)) : undefined,
-      () => ({
-        interfaces: localInterfaces,
+      (fresh) => ({
+        interfaces: fresh && udp ? readInterfaces() : localInterfaces,
         ...(options.hasRoute ? { hasRoute: options.hasRoute } : {}),
         ...(options.routes ? { routes: options.routes } : {}),
       }),
@@ -944,7 +960,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
 
   let activeStunServers = dedupeStunServers(options.stunServers ?? []);
   let gathering = 0;
-  let roundFound: Address[] = [];
   let stunObservations: Address[] = [];
   let portMapped: PortMappingEntry | null = null;
   let lastLoggedDiagnostics = '';
@@ -976,6 +991,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     options.onLog(level, line);
   };
   const publishCandidates = () => {
+    const roundFound = [...localInterfaces, ...stunObservations];
     const mappedCandidate = portMappingToCandidate(portMapped);
     const combined = mappedCandidate ? [...roundFound, mappedCandidate] : roundFound;
     const next = normalizeCandidates(combined, publicOnly);
@@ -1003,18 +1019,20 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
         if (closed || round !== gathering || !mapped) return;
         noteUdpAlive();
         stunObservations.push(mapped);
-        roundFound.push(mapped);
         publishCandidates();
       }).catch(() => undefined);
     }
+  };
+  const refreshInterfaces = () => {
+    localInterfaces = readInterfaces();
+    publishCandidates();
   };
   const gather = () => {
     const round = ++gathering;
     stun?.close();
     stun = null;
     stunObservations = [];
-    roundFound = localInterfaceCandidates(endpoint);
-    localInterfaces = [...roundFound];
+    localInterfaces = localInterfaceCandidates(endpoint);
     publishCandidates();
     queryStunServers(round, activeStunServers);
     portMapper?.refresh(endpoint.address().port);
@@ -1187,6 +1205,11 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       directCollapseAt = null;
       if (udp && triggerRebind('network-changed')) return;
       refreshAfterNetworkChange();
+    },
+    refreshLocalCandidates() {
+      if (closed || !udp) return;
+      refreshInterfaces();
+      for (const channel of channels) channel.rerankCandidates();
     },
     setStunServers(servers: readonly string[]) {
       if (closed) return;
