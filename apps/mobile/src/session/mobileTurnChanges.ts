@@ -70,7 +70,8 @@ export function insertMobileTurnChanges(
       const followsBatchHead = pending && !anchored && source.agentMeta?.delivery === 'turn' &&
         source.agentMeta.queuedBatchHeadClientId === pending[0]?.anchorClientId;
       if (!followsBatchHead && source.agentMeta?.delivery !== 'steer' &&
-        (!isSyntheticTrigger || anchored || isContinuationMessage(source) || isHiddenTurnBoundary(item))) {
+        (!isSyntheticTrigger || anchored || isContinuationMessage(source) ||
+          isHiddenTurnBoundary(item) || item.message.systemCardType === 'input-handoff')) {
         finishTurn();
         pending = anchored;
         byAnchor.delete(source.clientId);

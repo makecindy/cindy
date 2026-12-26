@@ -247,7 +247,8 @@ function insertAnchoredOutboxItems(
 
   for (const item of anchored) {
     if (item.historyAnchor) {
-      const insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      let insertAt = findOutboxHistoryInsertionIndex(result, minCursor, item.historyAnchor, renderItemTimelineOrder);
+      while (result[insertAt]?.type === 'turn_changes') insertAt += 1;
       result.splice(insertAt, 0, item);
       minCursor = insertAt + 1;
       continue;
@@ -265,7 +266,6 @@ function insertAnchoredOutboxItems(
 
     const idSet = new Set(anchor.precedingClientIds);
     const tailStart = result.findLastIndex(item => item.type !== 'bot_started_tasks'
-      && item.type !== 'turn_changes'
       && !(item.type === 'pending_send' && item.unsentGeneration)) + 1;
     const end = Math.max(minCursor, tailStart);
     let insertAt = findOutboxTimelineInsertionIndex(result, minCursor, end, anchor,

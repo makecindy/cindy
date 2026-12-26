@@ -7,6 +7,8 @@ import { reconcileMobileMessageRenderItems } from '../session/messageRenderRecon
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
 import {
   CONTINUE_AFTER_ERROR_PROMPT,
+  INPUT_HANDOFF_ENDED_PREFIX,
+  INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
   REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
   UI_ACTION_TRIGGER_PREFIX,
 } from '@cindy/maker-shared/synthetic-trigger';
@@ -209,6 +211,53 @@ describe('remote history preserves original folding', () => {
       [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake(2, 'steer'), row(3, 'assistant', 'Steered reply')],
       [summary('1', 'client-0')],
     )).toEqual(['message-client-0', 'work-summary-client-1', 'message-client-3', 'turnchanges-1']);
+  });
+
+  it.each([false, true])('flushes pending file summaries before visible input-handoff turn boundaries (history=%s)', async (ready) => {
+    const handoff = (index: number, delivery?: 'turn' | 'steer'): RemoteMessage => ({
+      ...row(index, 'user', `${UI_ACTION_TRIGGER_PREFIX}${INPUT_HANDOFF_ENDED_PREFIX} status=succeeded steps=1 answered_on=phone. Continue.`),
+      clientId: `${INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX}req-${index}`,
+      agentMeta: delivery ? { delivery } : null,
+    });
+    const summary = (id: string, anchorClientId: string): MobileTurnChanges => ({
+      id, anchorClientId, fileCount: 1, additions: 1, deletions: 0, fileNames: [`${id}.ts`], partial: false,
+    });
+    const render = async (rows: RemoteMessage[], summaries: MobileTurnChanges[]) => {
+      const { view } = harness(rows);
+      try {
+        if (ready) await view.refresh();
+        const { items } = buildMobileSessionRenderWindow({
+          history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session', retainSyntheticTriggers: true },
+          raw: { cacheKey: 'en', messages: rows, options: { sessionId: 'session', retainSyntheticTriggers: true } },
+        });
+        return insertMobileTurnChanges(items, summaries).map((item) => item.key);
+      } finally {
+        view.setActive(false);
+      }
+    };
+
+    const h1 = handoff(2);
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), h1, row(3, 'assistant', 'Continued after handoff')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', `message-${h1.clientId}`, 'message-client-3']);
+
+    const hTurn = handoff(2, 'turn');
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), hTurn, row(3, 'assistant', 'Continued after handoff')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', `message-${hTurn.clientId}`, 'message-client-3']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), h1, row(3, 'assistant', 'Handoff edited too')],
+      [summary('1', 'client-0'), summary('2', h1.clientId)],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', `message-${h1.clientId}`, 'message-client-3', 'turnchanges-2']);
+
+    const hSteer = handoff(2, 'steer');
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), hSteer, row(3, 'assistant', 'Steered handoff reply')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'work-summary-client-1', `message-${hSteer.clientId}`, 'message-client-3', 'turnchanges-1']);
   });
 
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
