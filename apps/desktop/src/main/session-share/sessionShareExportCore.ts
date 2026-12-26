@@ -66,6 +66,7 @@ export interface SessionShareExportOptions {
   sizeLimitBytes?: number;
   migration?: boolean;
   externalTranscripts?: { dir: string; minBytes: number };
+  pinTarget?: boolean;
 }
 
 export interface ExternalTranscript {
@@ -559,7 +560,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const ownerScope = ports.activeOwnerScopeKey();
     assertStillValid?.();
     const dir = path.dirname(path.resolve(opts.targetPath));
-    const pin = assertStillValid && pinDirectory(dir, dir);
+    const pin = assertStillValid && opts.pinTarget !== false ? pinDirectory(dir, dir) : undefined;
     const check = () => {
       assertStillValid?.();
       if (pin && !sameEntry(dir, pin.stat)) throw codedError('PRECONDITION_FAILED', 'Export directory changed');
@@ -917,10 +918,13 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
         staged = await output.stat({ bigint: true });
         check();
         await output.writeFile(fileBytes);
-      } finally { await output.close(); }
+      } finally {
+        staged = await output.stat({ bigint: true }).catch(() => staged);
+        await output.close();
+      }
       external?.check();
       check();
-      if (!sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
+      if (!staged || !sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
       if (pin) await replacePinnedSibling(tmpPath, target, staged.ino, true);
       else await fsp.rename(tmpPath, target);
     } finally {

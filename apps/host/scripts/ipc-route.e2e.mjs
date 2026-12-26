@@ -159,6 +159,7 @@ try {
     ['local-db:sessions:project-archive', [{ directory: '/e2e', operation: 'apply', action: 'archive' }]],
     ['local-db:session-share:cancel', [{ draftId: 'e2e-draft' }]],
     ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]],
+    ['local-db:session-share:export', [{ start: true, sessionId: 'e2e-session' }]],
     ['local-db:session-share:inspect', [{ start: true }]],
     ['local-db:session-share:unlock', [{ draftId: 'e2e-draft', password: 'e2e-secret' }]],
     ['maker:compact-session', ['e2e-session', 'Keep the decision']],
@@ -325,8 +326,9 @@ try {
     const foreign = { isDestroyed: () => false, webContents: { id: 2 } };
     for (const window of [null, foreign]) {
       installSessionShareWindow({ window: () => window, owner: () => 'e2e-owner', fileTypeName: 'Share',
-        dialog: { showOpenDialog: () => assert.fail('the picker must not open without the original window') } });
-      for (const [channel, args] of [['local-db:session-share:inspect', [{}]], ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]]]) {
+        dialog: { showOpenDialog: () => assert.fail('the picker must not open without the original window'),
+          showSaveDialog: () => assert.fail('the save panel must not open without the original window') } });
+      for (const [channel, args] of [['local-db:session-share:export', [{ sessionId: 'e2e-session' }]], ['local-db:session-share:inspect', [{}]], ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]]]) {
         await assert.rejects(invokeSessionShareImport(event, { id: 'e2e-document', signal: new AbortController().signal }, channel, args,
           body => { forwarded.push(body); return pinnedProxy.invoke(registry.get(channel), [body]); }), { code: 'PERMISSION_DENIED' }, channel);
       }

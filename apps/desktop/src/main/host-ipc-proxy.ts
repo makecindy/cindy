@@ -16,6 +16,7 @@ import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryP
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
+import { invokeMarketSourcePickWindow } from './host-window-adapters/marketSourcePickWindowCore.js';
 import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
@@ -1601,6 +1602,9 @@ export function registerHostIpcProxies(input: {
       }
       if (entry.channel === 'ghosts:card:action') {
         return invokeCardActionWithMailPicker(event, document, args, body => input.proxy.invoke(entry, [body], document));
+      }
+      if (entry.channel === 'plugin-market:pick-local-source') {
+        return invokeMarketSourcePickWindow(event, document, args, selection => input.proxy.invoke(entry, [selection], document));
       }
       if (isSessionShareWindowChannel(entry.channel)) {
         return invokeSessionShareImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));

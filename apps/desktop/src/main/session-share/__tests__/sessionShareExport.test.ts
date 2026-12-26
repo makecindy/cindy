@@ -332,6 +332,37 @@ describe('exportSessionShare', () => {
     expect(state.threads[0].id).toBe('thread-1');
   });
 
+  it.each([false, true])('exports to a volume that renumbers a file once it has content, leaving no copy behind (write fails: %s)', async (fails) => {
+    const folder = path.join(tmpRoot, `renumbered-${fails}`);
+    await fsp.mkdir(folder);
+    const open = fsp.open.bind(fsp);
+    const spy = vi.spyOn(fsp, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (!String(args[0]).startsWith(folder)) return handle;
+      const stat = handle.stat.bind(handle);
+      const write = handle.writeFile.bind(handle);
+      let written = false;
+      handle.stat = (async () => {
+        const result = await stat({ bigint: true });
+        return written ? result : Object.assign(result, { ino: result.ino + 1n });
+      }) as unknown as typeof handle.stat;
+      handle.writeFile = async (...data) => {
+        await write(...data);
+        written = true;
+        if (fails) throw new Error('disk full');
+      };
+      return handle;
+    });
+    try {
+      const outcome = exportSessionShare({ sessionId: 'xdt-session-1', targetPath: path.join(folder, 'task.xdtshare') });
+      if (fails) await expect(outcome).rejects.toThrow('disk full');
+      else expect((await outcome).status).toBe('ok');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fsp.readdir(folder)).toEqual(fails ? [] : ['task.xdtshare']);
+  });
+
   it('codex export reads multi-account history from the thread location index', async () => {
     const storage = {
       historyHome: path.join(tmpRoot, 'codex-accounts', 'owner', 'openai-a'),

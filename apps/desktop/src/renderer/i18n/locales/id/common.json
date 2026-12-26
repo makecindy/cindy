@@ -3643,6 +3643,7 @@
         "legacyImagesClearConfirmButton": "Bersihkan cache gambar",
         "legacyImagesCleared": "Cache gambar sudah dibersihkan",
         "legacyImagesClearFailed": "Tidak dapat membersihkan cache gambar. Coba lagi.",
+        "legacyImagesClearUnavailable": "Pembersihan cache gambar untuk sementara tidak tersedia.",
         "chatAttachmentsLabel": "Direktori cache lampiran pesan",
         "chatAttachmentsDescription": "Sebagian lampiran yang dikirim disimpan di sini. Cindy tidak memindai atau membersihkan direktori ini secara otomatis; setelah berkas dihapus, lampiran di riwayat pesan mungkin tidak bisa dibuka.",
         "chatAttachmentsOpenButton": "Buka direktori",

@@ -3608,6 +3608,7 @@
         "legacyImagesClearConfirmButton": "清理圖片快取",
         "legacyImagesCleared": "圖片快取已清理",
         "legacyImagesClearFailed": "無法清理圖片快取，請重試",
+        "legacyImagesClearUnavailable": "清理圖片快取暫時無法使用",
         "chatAttachmentsLabel": "訊息附件快取目錄",
         "chatAttachmentsDescription": "傳送的部分附件會儲存在這裡。Cindy 不會自動掃描或清理此目錄；刪除檔案後，歷史訊息中的附件可能無法開啟。",
         "chatAttachmentsOpenButton": "開啟目錄",

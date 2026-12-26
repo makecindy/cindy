@@ -3694,6 +3694,7 @@
         "legacyImagesClearConfirmButton": "Borrar caché de imágenes",
         "legacyImagesCleared": "Caché de imágenes limpiado",
         "legacyImagesClearFailed": "No se pudo limpiar el caché de imágenes. Inténtalo de nuevo.",
+        "legacyImagesClearUnavailable": "La limpieza del caché de imágenes no está disponible por el momento.",
         "chatAttachmentsLabel": "Directorio de caché de archivos adjuntos de mensajes",
         "chatAttachmentsDescription": "Algunos archivos adjuntos que envías se almacenan aquí. Cindy no escanea ni limpia este directorio automáticamente. Eliminar archivos puede hacer que los adjuntos del historial de mensajes dejen de estar disponibles.",
         "chatAttachmentsOpenButton": "Abrir directorio",

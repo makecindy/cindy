@@ -3608,6 +3608,7 @@
         "legacyImagesClearConfirmButton": "清理图片缓存",
         "legacyImagesCleared": "图片缓存已清理",
         "legacyImagesClearFailed": "无法清理图片缓存，请重试",
+        "legacyImagesClearUnavailable": "清理图片缓存暂不可用",
         "chatAttachmentsLabel": "消息附件缓存目录",
         "chatAttachmentsDescription": "发送的部分附件会保存在这里。Cindy 不会自动扫描或清理此目录；删除文件后，历史消息中的附件可能无法打开。",
         "chatAttachmentsOpenButton": "打开目录",

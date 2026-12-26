@@ -38,6 +38,17 @@ export const SESSION_SHARE_IMPORT_IPC = [
   },
   {
     ...native,
+    channel: 'local-db:session-share:export',
+    awaitsAcceptedWork: 'write',
+    timeoutMs: 270_000,
+    params: [either(object({ start: yes, sessionId: text }), object({
+      ticket: text, target: object({ document: text, file: location, dev: digits, ino: digits }),
+      password: { type: 'string', optional: true, maxLength: 4096 }, excludeMedia: flag,
+    }))],
+    result: either(object({ ticket: text, fileName: text }), { type: 'json' }),
+  },
+  {
+    ...native,
     channel: 'local-db:session-share:inspect',
     params: [either(object({ start: yes }), object({ ticket: text, selected }))],
     result: either(object({ ticket: text }),

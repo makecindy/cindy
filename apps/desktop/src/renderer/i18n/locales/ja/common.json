@@ -3608,6 +3608,7 @@
         "legacyImagesClearConfirmButton": "画像キャッシュを削除",
         "legacyImagesCleared": "画像キャッシュをクリーンアップしました",
         "legacyImagesClearFailed": "画像キャッシュをクリーンアップできませんでした。もう一度お試しください。",
+        "legacyImagesClearUnavailable": "画像キャッシュのクリーンアップは現在ご利用いただけません。",
         "chatAttachmentsLabel": "メッセージ添付ファイルのキャッシュディレクトリ",
         "chatAttachmentsDescription": "送信する一部の添付ファイルはここに保存されます。Cindy はこのディレクトリを自動でスキャンまたはクリーンアップしません。ファイルを削除すると履歴内の添付ファイルを開けなくなる場合があります。",
         "chatAttachmentsOpenButton": "ディレクトリを開く",

@@ -3608,6 +3608,7 @@
         "legacyImagesClearConfirmButton": "清图缓存",
         "legacyImagesCleared": "图缓存已清",
         "legacyImagesClearFailed": "未能清图缓存，请再试",
+        "legacyImagesClearUnavailable": "清图缓存，暂不可用",
         "chatAttachmentsLabel": "讯附件缓存目录",
         "chatAttachmentsDescription": "所遣附件，部分存于此。Cindy 不自扫描或清理此目录；删卷之后，历史讯中之附件或不能启。",
         "chatAttachmentsOpenButton": "启目录",
