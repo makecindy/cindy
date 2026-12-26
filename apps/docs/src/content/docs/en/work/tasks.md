@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -15,6 +17,7 @@ sources:
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
@@ -73,8 +76,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-23
-verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
+verified: 2026-12-26
+verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -99,6 +102,8 @@ When you turn on a separate copy on desktop or mobile, Cindy defaults to **On de
 The permission selector shows **Read-only snapshot** while a task uses the snapshot. The browser can only read approved documentation sites, and desktop tools are unavailable. If the snapshot blocks a URL, Cindy can tell you that the request never reached the site. The selected permission mode takes effect after Cindy checks out an isolated copy.
 
 For local desktop tasks, the chat shows the reserved branch while checkout is pending. The branch is created at checkout. Until then, plugin calls and external access are limited. A missing tool during this stage cannot diagnose plugin installation, authorization, or gateway health.
+
+If Git checkout fails in the background, Cindy blocks the next local turn in the incomplete copy even if its folder still exists. Check that Git can check out the selected branch locally. If sending again still fails, save any changes in the original copy, then start a new task with **New separate copy** turned on.
 
 In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are still unavailable after checkout, check that the cindy-github plugin is installed, enabled and authorized.
 
@@ -127,6 +132,12 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
+
+## Request changes from Review
+
+In a writable desktop task, open **Review** in the right sidebar and expand a file. Click a line number to add a comment. To quote a selection, select code within one side of a diff hunk, then click a line number in the selection. Use the old file for deletions and the new file for additions.
+
+Add comments across files and edit or remove them below the diff. **Send comments** sends one message to the current task and leaves your chat draft intact. Uncheck **Clear after sending** to keep the comments. If sending fails, check the task and retry. Comments stay in this window until cleared or the window reloads.
 
 ## Continue a project task from chat
 
