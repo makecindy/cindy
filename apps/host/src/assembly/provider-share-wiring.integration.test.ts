@@ -99,6 +99,7 @@ function compose(t: TestContext, existing?: { dir: string; owner: string }, stan
   let recovering = () => false;
   const relayListeners = new Set<() => void>();
   const boundaries = new Set<() => void>();
+  const membershipListeners = new Set<(member: { shareId: string; memberId: string }) => void>();
   t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, dispatch?: () => void) => {
     dispatch?.();
     if (url.endsWith('/received')) return Response.json({ shares: [] });
@@ -179,7 +180,7 @@ function compose(t: TestContext, existing?: { dir: string; owner: string }, stan
     lifecycle: {
       userDataDir: dir, connected: () => state.connected,
       onBoundary(listener) { boundaries.add(listener); return () => { boundaries.delete(listener); }; },
-      onMembershipChange: () => () => undefined,
+      onMembershipChange(listener) { membershipListeners.add(listener); return () => { membershipListeners.delete(listener); }; },
       lists,
       owned: { selfDeviceId: () => DEVICE, remoteControlEnabled: () => true, providerRemote: () => true, profileHoldGeneration: () => state.hold },
       directory: { revocation: () => null, read: async () => { throw new Error('Unexpected directory read'); } },
@@ -317,6 +318,7 @@ function compose(t: TestContext, existing?: { dir: string; owner: string }, stan
     admitted: () => 'access' in guestRuntime.admission.view.guestAccess(GUEST),
     hold(value: boolean) { state.held = value; state.hold++; for (const listener of [...boundaries]) listener(); },
     bumpPolicy() { state.policy++; for (const listener of [...boundaries]) listener(); },
+    memberChanged(member: { shareId: string; memberId: string }) { for (const listener of [...membershipListeners]) listener(member); },
     relay(online: boolean) { state.online = online; for (const listener of [...relayListeners]) listener(); },
     insights: () => guestRuntime.admission.access.insights!(GUEST, insightsRequest),
     insightsCurrent: (result: unknown) => guestRuntime.admission.access.insightsCurrent!(GUEST, result),
@@ -1846,4 +1848,145 @@ test('reconnect abort retry with owner inbound purgeControllers rejected under h
   assert.deepEqual(f.ledger.reader().listPendingMemberCleanup('cloud:' + f.owner, DEVICE), []);
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), false);
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_C), true);
+});
+
+test('membership runtime rotation across real B9, B11, and owner inbound purgeControllers recovers remaining guests and stays fenced under hold', async t => {
+  const MEMBER_B = 'member-b';
+  const GUEST_B = providerShareGuestPeer(SHARE, MEMBER_B, 'guest-pc-b');
+  const inboundState = { ownerCurrent: true, businessHold: false };
+  let f!: ReturnType<typeof compose>;
+  const ownerInbound = attachOwnerInboundHandler(() => f, inboundState);
+  f = compose(t, undefined, undefined, {
+    members: [
+      { memberId: MEMBER, status: 'active' },
+      { memberId: MEMBER_B, status: 'active' },
+    ],
+    onPurgeControllers: (remote, match, strict) => ownerInbound.handler(remote).purgeControllers!(match, strict),
+  });
+  writeGuestIndices(f.dir, [
+    { controller: GUEST, hostSessionId: randomUUID(), nativeId: 'native-rotate-a' },
+    { controller: GUEST_B, hostSessionId: randomUUID(), nativeId: 'native-rotate-b' },
+  ]);
+  assert.ok(await f.service.start());
+  const key1 = f.command.lifecycle.runtimeKey();
+  const epoch1 = f.guestRuntime.admission.state().epoch;
+  assert.ok(key1);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), true);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+  const oldGrantA = f.command.lifecycle.captureExecutionGuest(GUEST);
+  const oldGrantB = f.command.lifecycle.captureExecutionGuest(GUEST_B);
+  await f.guestRuntime.admission.access.insights!(GUEST_B, insightsRequest);
+
+  const gate = Promise.withResolvers<void>();
+  f.state.members = [{ memberId: MEMBER_B, status: 'active' }];
+  f.state.listHold = gate.promise;
+  f.state.blocked = false;
+  f.memberChanged({ shareId: SHARE, memberId: MEMBER });
+  assert.equal(await until(() => f.state.blocked), true);
+  assert.equal(f.service.current()!.reconciled(), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), false);
+  assert.throws(oldGrantA.assertCurrent);
+  assert.throws(oldGrantB.assertCurrent);
+  await assert.rejects(f.guestRuntime.admission.access.insights!(GUEST_B, insightsRequest));
+
+  f.state.listHold = null;
+  gate.resolve();
+  assert.equal(
+    await until(() => f.service.current()!.reconciled() && f.guestRuntime.admission.state().phase === 'ready'),
+    true,
+    'membership runtime rotation must reconcile wiring and recover B11 admission automatically',
+  );
+  await f.service.current()!.settled();
+  const key2 = f.command.lifecycle.runtimeKey();
+  assert.ok(key2 && key2 !== key1);
+  assert.ok(f.guestRuntime.admission.state().epoch > epoch1);
+  assert.doesNotMatch(readGuestIndex(f.dir), /native-rotate-a/);
+  assert.match(readGuestIndex(f.dir), /native-rotate-b/);
+  assert.deepEqual(f.ledger.reader().listPendingMemberCleanup('cloud:' + f.owner, DEVICE), []);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+  await f.guestRuntime.admission.access.insights!(GUEST_B, insightsRequest);
+  assert.ok(f.service.current()!.guest());
+
+  f.hold(true);
+  await f.service.current()!.settled();
+  const readsWhileHeld = f.state.listReads;
+  f.memberChanged({ shareId: SHARE, memberId: MEMBER });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(f.command.lifecycle.runtimeKey(), null);
+  assert.equal(f.service.current()!.reconciled(), false);
+  assert.equal(f.state.listReads, readsWhileHeld);
+
+  f.hold(false);
+  assert.equal(
+    await until(() => f.service.current()!.reconciled() && f.guestRuntime.admission.state().phase === 'ready'),
+    true,
+  );
+  await f.service.current()!.settled();
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+});
+
+test('membership runtime rotation combined with reconnect abort retry auto-recovers remaining guest admission once abort settles', async t => {
+  const MEMBER_B = 'member-b';
+  const GUEST_B = providerShareGuestPeer(SHARE, MEMBER_B, 'guest-pc-b');
+  const scheduled: Array<{ id: number; fn: () => void; ms: number }> = [];
+  let nextTimerId = 1;
+  const timers: ReconnectGateTimers = {
+    set(fn, ms) {
+      const id = nextTimerId++;
+      scheduled.push({ id, fn, ms });
+      return id;
+    },
+    clear(handle) {
+      const index = scheduled.findIndex(entry => entry.id === handle);
+      if (index >= 0) scheduled.splice(index, 1);
+    },
+  };
+  const f = compose(t, undefined, undefined, {
+    members: [
+      { memberId: MEMBER, status: 'active' },
+      { memberId: MEMBER_B, status: 'active' },
+    ],
+    timers,
+  });
+  assert.ok(await f.service.start());
+  const key1 = f.command.lifecycle.runtimeKey();
+  assert.ok(key1);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), true);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+
+  const gate = Promise.withResolvers<void>();
+  f.state.members = [{ memberId: MEMBER_B, status: 'active' }];
+  f.state.listHold = gate.promise;
+  f.state.blocked = false;
+  f.memberChanged({ shareId: SHARE, memberId: MEMBER });
+  assert.equal(await until(() => f.state.blocked), true);
+  f.state.abortFailRemaining = 2;
+  f.relay(false);
+  f.relay(true);
+  assert.equal(await until(() => scheduled.length === 1), true);
+  assert.equal(scheduled[0]!.ms, 1000);
+  f.state.listHold = null;
+  gate.resolve();
+  await f.service.current()!.settled();
+  assert.equal(f.command.reconnect.open(), false);
+  assert.equal(f.service.current()!.reconciled(), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), false);
+
+  scheduled.shift()!.fn();
+  assert.equal(
+    await until(() => f.service.current()!.reconciled() && f.guestRuntime.admission.state().phase === 'ready'),
+    true,
+    'after membership rotation and abort retry settlement, recoverAfterAbort must reopen admission automatically',
+  );
+  await f.service.current()!.settled();
+  const key2 = f.command.lifecycle.runtimeKey();
+  assert.ok(key2 && key2 !== key1);
+  assert.equal(f.command.reconnect.open(), true);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), false);
+  assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
+  await f.guestRuntime.admission.access.insights!(GUEST_B, insightsRequest);
 });
