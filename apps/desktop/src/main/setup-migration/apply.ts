@@ -238,7 +238,20 @@ export async function applySetupPlan(
               await effect(item.key, (...writer) => deps.setSkillEnabled(local.absolutePath, item.enabledOnSource, ...writer));
               return 'done';
             }
-            const installed = await effect(item.key, (...writer) => deps.installSkill(item.name, item.catalogScope, ...writer));
+            const installed = await effect(item.key, async (...writer) => {
+              try {
+                return await deps.installSkill(item.name, item.catalogScope, ...writer);
+              } catch (error) {
+                const code = (error as { code?: unknown } | null)?.code;
+                if (code === 'SKILL_DOWNLOAD_FAILED' || code === 'SKILL_CHECKSUM_MISMATCH') {
+                  const find: (name: string, source?: SetupSnapshot['skills'][number]) =>
+                    ReturnType<SetupApplyDeps['findSkill']> = deps.findSkill.bind(deps);
+                  writer[0]?.confirmDownloadFailure?.(async () =>
+                    await find(item.name, snapshot.skills.find(candidate => candidate.name === item.name)) === null);
+                }
+                throw error;
+              }
+            });
             deps.assertCurrent();
             if (!item.enabledOnSource) {
               await effect('disable:' + item.key, (...writer) => deps.setSkillEnabled(installed.absolutePath, false, ...writer));

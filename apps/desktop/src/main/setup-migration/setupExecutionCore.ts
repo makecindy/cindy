@@ -12,6 +12,7 @@ export type SetupWriter = {
   check(): Promise<void>;
   publishLocked: LockedPublication;
   recordWritten(names: readonly string[]): void;
+  confirmDownloadFailure?(absent: () => Promise<boolean>): void;
 };
 export type SetupRecordedWrites = { settled: boolean; has(name: string): boolean };
 export type SetupReadBack = (recorded: SetupRecordedWrites | null) => boolean | Promise<boolean | 'resume'>;
@@ -283,6 +284,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
         unchanged();
         let active = true;
         let published = false;
+        let absentAfterDownload: (() => Promise<boolean>) | undefined;
         const assertCurrent = () => {
           if (!active || !open || invalid || finished) stale();
           guard();
@@ -303,6 +305,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
           const value = await task({
             assertCurrent,
             check: recheck,
+            confirmDownloadFailure(absent) { absentAfterDownload = absent; },
             recordWritten(names) {
               assertCurrent();
               if (names.length > maxWritten) stale();
@@ -327,6 +330,17 @@ export async function captureSetupExecution(root: () => string, current: () => v
           await settle('returned');
           return value;
         } catch (error) {
+          if (absentAfterDownload && !published && entries.length === 1 && !entries[0].written) {
+            await recheck();
+            const absent = await absentAfterDownload().catch(() => false);
+            await recheck();
+            if (absent && !published && !entries[0].written) {
+              active = false;
+              run.effects = run.effects.filter(entry => entry !== entries[0]);
+              publish();
+              throw error;
+            }
+          }
           await settle('unknown');
           throw error;
         }

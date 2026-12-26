@@ -114,6 +114,7 @@ function harness(overrides: Partial<SetupMigrationServiceDeps> = {}) {
   };
   return {
     service: createSetupMigrationService(deps),
+    deps,
     remote,
     setOwner: (next: string | null) => {
       owner = next;
@@ -763,3 +764,66 @@ for (const group of HOST_OWNED_GROUPS) {
     });
   }
 }
+
+it.each(['download', 'restart', 'checksum', 'busy', 'cancel', 'partial', 'unknown', 'unreadable', 'installed', 'success'])(
+  'catalog skill retry after %s',
+  async (mode) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-retry-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const state = createOverrideSettingsFile<PersistedSetupMigrationState>({
+      filePath: () => path.join(root, 'setup-migration-state.json'),
+      defaults: { lastRun: null, suggestionDismissed: false },
+      normalize: (raw) => raw as PersistedSetupMigrationState,
+      log: { info: vi.fn(), warn: vi.fn() },
+      label: 'setup-migration',
+    });
+    const { deps, service } = harness({
+      executionRoot: () => root,
+      readState: () => state.read(),
+      updateState: (edit, assertWritable, publishLocked) =>
+        state.updateAtomic(({ value }) => edit(value), { preserveDefaults: true, assertWritable, publishLocked }),
+    });
+    const install = vi.mocked(deps.apply.installSkill);
+    if (mode !== 'success')
+      install.mockImplementationOnce(async (_name, _scope, writer) => {
+        if (mode === 'checksum') throw Object.assign(new Error('bad archive'), { code: 'SKILL_CHECKSUM_MISMATCH' });
+        if (mode === 'busy') throw Object.assign(new Error('busy'), { code: 'SKILL_BUSY' });
+        if (mode === 'cancel') throw Object.assign(new Error('cancel'), { code: 'CANCELLED' });
+        if (mode === 'partial') writer!.recordWritten(['SKILL.md']);
+        if (mode === 'unknown') throw new Error('install outcome unknown');
+        if (mode === 'unreadable')
+          deps.apply.findSkill = async () => {
+            throw new Error('cannot inspect skill');
+          };
+        if (mode === 'installed')
+          deps.apply.findSkill = async () => ({
+            absolutePath: '/s/deploy',
+            enabled: true,
+            version: '1.0.0',
+            catalogScope: 'market',
+          });
+        throw Object.assign(new Error('download failed'), { code: 'SKILL_DOWNLOAD_FAILED' });
+      });
+    async function attempt(s: typeof service) {
+      const plan = await s.preview('dev-old', 7);
+      const result = await s.applyWindowRequest(
+        { planId: plan.planId, keys: ['skill:deploy'], approvedPluginKeys: [] },
+        7,
+        async () => true,
+        () => {},
+      );
+      return result.results[0]?.outcome;
+    }
+    expect(await attempt(service)).toBe(mode === 'success' ? 'done' : 'failed');
+    expect(install).toHaveBeenCalledTimes(1);
+    if (mode === 'success') return;
+    const next = await attempt(mode === 'restart' ? createSetupMigrationService(deps) : service);
+    if (mode === 'download' || mode === 'restart' || mode === 'checksum') {
+      expect(next).toBe('done');
+      expect(install).toHaveBeenCalledTimes(2);
+    } else {
+      expect(install).toHaveBeenCalledTimes(1);
+      if (mode !== 'installed') expect(next).toBe('failed');
+    }
+  },
+);
