@@ -716,5 +716,6 @@ it('explains the Worker restriction on guest messages before sharing', async () 
   const session = { id: 'new-task', title: 'New task', source: 'desktop' } as Session;
   render(<MemoryRouter><SharedTaskDialog open session={session} onOpenChange={vi.fn()} /></MemoryRouter>);
   await screen.findByText('sharedTask.open');
+  expect(screen.getByText(/持有邀请链接/).textContent).toContain('访客的消息沿用房主为任务选择的权限设置，包括完全访问');
   expect(screen.getByText(/持有邀请链接/).textContent).toContain('访客的消息不能触发 Agent 向 Worker 派活');
 });
