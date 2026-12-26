@@ -2229,7 +2229,7 @@ function cancelRemoteOptimisticSendsForRemoteClear(
   const isRecordSupersededByClear = (record: RemoteOptimisticSendRecord): boolean => {
     if (opts.historicalHydration) {
       const awaitingProofForCurrentClear =
-        record.deliveryMode === 'queue' &&
+        (record.deliveryMode === 'queue' || record.deliveryMode === 'auto') &&
         record.needsDeliveryProof &&
         !record.accepted &&
         record.expectedClearBoundaryMs === clearBoundaryMs &&
@@ -12404,7 +12404,7 @@ async function settleRemoteQueueHeadFromHistory(
   const record = firstUnacceptedRemoteOptimisticSend(sessionId);
   const clientId = record?.queued.clientId;
   const delivery = record?.localDelivery;
-  if (!record || !clientId || record.deliveryMode !== 'queue'
+  if (!record || !clientId || (record.deliveryMode !== 'queue' && record.deliveryMode !== 'auto')
       || (delivery?.state !== 'unconfirmed'
         && !(delivery?.state === 'failed' && record.needsDeliveryProof))
       || delivery?.checking || record.dispatching) return;

@@ -1814,6 +1814,10 @@ export function createInputQueue(deps) {
           ssh?.authority.assertCurrent();
         };
         const ordinaryInput = !handoff && userInputOptions !== undefined && !caller?.sharedTask;
+        const autoSteerRequested = ordinaryInput && !schedulerContinuation
+          && typeof userInputOptions === 'object' && !Array.isArray(userInputOptions)
+          && userInputOptions.autoSteer === true
+          && !item?.origin && item?.silent !== true && !item?.botTaskCoordination;
         const authorizedQuietHandoff = handoff?.[AUTHORIZED_QUIET_SESSION_HANDOFF] === true && handoff.silent === true
           && handoff.targetSessionId === id && handoff.clientId === item?.clientId && handoff.companion === false;
         const claimsRemoteAssignment = !handoff && item?.origin?.kind === 'orca';
@@ -2038,11 +2042,19 @@ export function createInputQueue(deps) {
                   && state.quietArchiveUserActionSequence === sequence,
               });
             }
-            coordinator.enqueue(id, prepared.item, {
+            const coordinatorOptions = {
               handoffFirstInput: handoff?.handoffFirstInput === true,
               resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
               ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
-            });
+            };
+            if (autoSteerRequested) {
+              await coordinator.enqueueAutoSteer(id, prepared.item, {
+                ...coordinatorOptions,
+                allowInputWritePause: true,
+              });
+            } else {
+              coordinator.enqueue(id, prepared.item, coordinatorOptions);
+            }
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);

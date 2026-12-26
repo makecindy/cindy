@@ -7393,6 +7393,58 @@ describe('makerChatStore text delta batching', () => {
       .map(([, , args]) => (args[1] as AgentInputQueuedMessage).text)).toEqual(['check receipt', 'next']);
   });
 
+  it('settles an unconfirmed auto receipt from authoritative history without replay', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    const enqueue = vi.fn(() => { throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost'); });
+    const enqueueOptions: unknown[] = [];
+    let readable = false;
+    deviceLinkInvoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:input:enqueue') {
+        enqueueOptions.push((args[2] as { autoSteer?: boolean } | undefined));
+        return enqueue();
+      }
+      if (channel === 'local-db:messages:view' && readable) {
+        return { version: 1, hasMore: false, items: [{ type: 'messages', messages: [serverMessage({
+          id: 'stored-auto', sessionId: SESSION_ID, clientId: saved.clientId,
+          role: 'user', content: 'check auto receipt', createdAt: '2026-10-01T00:00:01Z',
+        })] }] };
+      }
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'local-db:messages:around-client-id' && readable) {
+        return [serverMessage({
+          id: 'stored-auto', sessionId: SESSION_ID, clientId: String(args[1]), role: 'user',
+          content: 'check auto receipt', createdAt: '2026-10-01T00:00:01Z',
+        })];
+      }
+      throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] unavailable');
+    });
+    await makerChatStore.sendMessage(SESSION_ID, 'check auto receipt', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR, undefined, undefined, {
+      deliveryMode: 'auto',
+    });
+    await flushPromises();
+    const pending = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
+    expect(pending()[0]?.remoteDelivery?.state).toBe('unconfirmed');
+    const saved = vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mock.lastCall![0] as DesktopRemoteOutboxMessageRecord;
+    expect(saved).toMatchObject({ deliveryMode: 'auto', state: 'confirming', needsDeliveryProof: true });
+    makerChatStore.purgeSession(SESSION_ID);
+    makerChatStore.rehydratePersistedRemoteOptimisticSend(saved);
+    onDeviceLinkStatusChanged?.({ status: 'online' });
+    await flushPromises();
+    expect(enqueue).toHaveBeenCalledOnce();
+    readable = true;
+    makerChatStore.reloadMessages(SESSION_ID);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pending()).toHaveLength(0);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.filter(row => row.clientId === saved.clientId)).toHaveLength(1);
+    expect(window.electronAPI!.remoteOutbox!.remove).toHaveBeenCalled();
+    await makerChatStore.sendMessage(SESSION_ID, 'next', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR);
+    await flushPromises();
+    expect(enqueueOptions[0]).toMatchObject({ autoSteer: true });
+    expect(deviceLinkInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')
+      .map(([, , args]) => (args[1] as AgentInputQueuedMessage).text)).toEqual(['check auto receipt', 'next']);
+  });
+
   it('keeps a failed remote dispatch intent retryable without sending until persisted', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
     let full = true;
@@ -7633,11 +7685,11 @@ describe('makerChatStore text delta batching', () => {
       deviceId: 'device-1', channel: 'maker:input:projection',
       payload: projection(SESSION_ID, { clearBoundaryMs: boundary }),
     });
-    const restore = async () => {
+    const restore = async (deliveryMode: 'queue' | 'auto' = 'queue') => {
       const saved: DesktopRemoteOutboxMessageRecord = {
         kind: 'message', id: 'saved', sessionId: SESSION_ID, deviceId: 'device-1', clientId,
         localSeq: 1, createdAt: clearBoundaryMs, updatedAt: clearBoundaryMs,
-        deliveryMode: 'queue', state: 'confirming', needsDeliveryProof: true,
+        deliveryMode, state: 'confirming', needsDeliveryProof: true,
         expectedClearBoundaryMs: clearBoundaryMs,
         queued: { clientId, content: 'check receipt', createdAt: new Date(clearBoundaryMs).toISOString() },
       };
@@ -7711,6 +7763,24 @@ describe('makerChatStore text delta batching', () => {
         ]);
       }
       expect(restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+    });
+
+    it('keeps an auto receipt through the same clear boundary and retires it on a newer clear', async () => {
+      snapshot(clearBoundaryMs);
+      await restore('auto');
+      push(clearBoundaryMs);
+      await flushPromises();
+      expect(pending()).toMatchObject([{ clientId, remoteDelivery: { state: 'unconfirmed' } }]);
+      expect(hasPersistedRemoteOutboxMessage(SESSION_ID, clientId)).toBe(true);
+      expect(window.electronAPI!.remoteOutbox!.remove).not.toHaveBeenCalled();
+      expect(restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+      expect(deviceLinkInvoke).not.toHaveBeenCalled();
+      push(clearBoundaryMs + 1);
+      await flushPromises();
+      expect(pending()).toHaveLength(0);
+      expect(restoreRemoteOptimisticDraft).toHaveBeenCalledOnce();
+      expect(hasPersistedRemoteOutboxMessage(SESSION_ID, clientId)).toBe(false);
+      expect(deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
     });
 
     it.each(['before restore', 'after restore', 'after matching history'])('retires the old message on a newer clear %s', async order => {

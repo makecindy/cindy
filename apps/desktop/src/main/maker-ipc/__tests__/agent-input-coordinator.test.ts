@@ -15062,6 +15062,54 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(discardOwner).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('auto-steer steers through an input write pause only when the caller holds it (allow %s)', async allow => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(19);
+    const sid = `auto-steer-write-pause-${allow}`;
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.setInputWritePause(sid, true);
+    const result = await h.coordinator.enqueueAutoSteer(sid, makeItem(`q-auto-wp-${allow}`, 'during write'), {
+      allowInputWritePause: allow,
+    });
+    await flush();
+
+    if (allow) {
+      expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+      expect(result.delivery).toBe('steered');
+      expect(result.projection.pendingQueue).toEqual([]);
+    } else {
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([`q-auto-wp-${allow}`]);
+    }
+    h.coordinator.setInputWritePause(sid, false);
+  });
+
+  it('auto-steer keeps an owner execution pause while the caller holds the input write pause', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(20);
+    const sid = 'auto-steer-owner-pause';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.setInputWritePause(sid, true);
+    h.coordinator.setExecutionPaused(sid, true);
+    const result = await h.coordinator.enqueueAutoSteer(sid, makeItem('q-auto-owner', 'owner paused'), {
+      allowInputWritePause: true,
+    });
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-owner']);
+    h.coordinator.setExecutionPaused(sid, false);
+    h.coordinator.setInputWritePause(sid, false);
+  });
+
   it('reconciles a stale tracker on drain and releases the queued head without Stop/steer', async () => {
     vi.useFakeTimers();
     try {

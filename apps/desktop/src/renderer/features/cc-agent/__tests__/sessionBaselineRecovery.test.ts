@@ -332,6 +332,21 @@ it.each(['queue', 'steer'] as const)(
     expect(order).toEqual(deliveryMode === 'steer' ? ['auth', 'store'] : ['store', 'auth', 'rebalance']);
   });
 
+it.each([
+  ['auto', 'cc'],
+  ['steer', 'cc'],
+  ['queue', 'pi'],
+] as const)('authenticates %s sends against the %s running engine while a Pi switch is pending', async (deliveryMode, vendor) => {
+  const { send, auth, storeSend } = setup({
+    proceed: true, agentKind: 'claude-code', pendingVendor: 'pi', switchAgentDeviceId: 'device-2',
+  });
+  await expect(send('hello', 'model', '', 'ask', undefined, undefined, {
+    literalText: true, deliveryMode,
+  })).resolves.toBe(true);
+  expect(auth).toHaveBeenCalledWith(vendor, expect.anything());
+  expect(storeSend).toHaveBeenCalledOnce();
+});
+
 it('rejects through beforeEnqueue so the store rolls the bubble back and the composer restores', async () => {
   const { send, order, recordRebalance } = setup({ proceed: false, rebalance: true });
   await expect(send('hello', 'model', '', 'ask', undefined, undefined, { literalText: true }))

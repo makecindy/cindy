@@ -1135,6 +1135,7 @@ interface SteerOptions {
   expectedTurnSession?: object;
   expectedTurnGeneration?: number;
   controlInput?: { fromQueue: boolean; touchUserSend?: boolean };
+  allowInputWritePause?: boolean;
 }
 
 function steerFallbackKind(opts: SteerOptions | undefined): 'turn' | 'tail' | 'none' {
@@ -2521,6 +2522,7 @@ export class AgentInputCoordinator {
       deferDrain?: boolean;
       onDuplicate?: () => void;
       beforeNewInput?: () => void;
+      allowInputWritePause?: boolean;
     },
   ): Promise<{ projection: AgentInputProjection; delivery: 'steered' | 'queued' }> {
     let duplicate = false;
@@ -2572,6 +2574,7 @@ export class AgentInputCoordinator {
           touchUserSend: true,
           fallbackToTurn: false,
           fallback: 'tail',
+          ...(opts?.allowInputWritePause === true ? { allowInputWritePause: true } : {}),
         });
         if (observed.accepted) {
           const nextProjection = this.getProjection(sessionId);
@@ -2591,6 +2594,7 @@ export class AgentInputCoordinator {
         touchUserSend: true,
         fallbackToTurn: false,
         fallback: 'tail',
+        ...(opts?.allowInputWritePause === true ? { allowInputWritePause: true } : {}),
       });
       if (observed.accepted) {
         const projection = this.getProjection(sessionId);
@@ -3227,7 +3231,7 @@ export class AgentInputCoordinator {
     if (
       state.steeringQueueClientIds.length > 0 ||
       state.queueAbortPending ||
-      state.queueInteractionLocks.length > 0
+      this.interactionLocksBlockSteer(state, opts)
     ) {
       log.warn('steer rejected: session input boundary is locked', {
         sessionId,
@@ -3413,7 +3417,7 @@ export class AgentInputCoordinator {
       const deliveryRuntimeCurrent = !(deliveryHint instanceof Promise)
         || ((steerVendorTurnGeneration === null || this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration)
           && (!steerRuntime || this.deps.getTurnSessionIdentity?.(sessionId) === steerRuntime));
-      if (!matchesExpectedTurn() || !deliveryRuntimeCurrent || current.queueInteractionLocks.length > 0
+      if (!matchesExpectedTurn() || !deliveryRuntimeCurrent || this.interactionLocksBlockSteer(current, opts)
         || current.queueAbortPending || inputBoundarySignal.aborted || steerAbort.signal.aborted
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
@@ -6928,6 +6932,18 @@ export class AgentInputCoordinator {
 
   private isTurnSteerable(sessionId: string, state: SessionInputState): boolean {
     return state.activeTurn !== null || this.deps.isTurnRunning(sessionId);
+  }
+
+  private interactionLocksBlockSteer(
+    state: SessionInputState,
+    opts: SteerOptions | undefined,
+  ): boolean {
+    if (state.queueInteractionLocks.length === 0) return false;
+    if (opts?.allowInputWritePause === true
+        && !state.executionPausedByOwner
+        && state.executionPauseWriteHolders > 0
+        && state.queueInteractionLocks.every(lock => lock === 'execution-pause')) return false;
+    return true;
   }
 
   private explainDrainBlockGate(
