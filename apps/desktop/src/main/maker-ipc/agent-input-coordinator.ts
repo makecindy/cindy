@@ -2569,13 +2569,14 @@ export class AgentInputCoordinator {
       const queuedItem = state.pendingQueue.find((queued) => queued.clientId === item.clientId);
       const stopBoundary = applyStopBoundaryPause();
       if (!stopBoundary && !hasStoppedQueue() && queuedItem) {
-        const observed = await this.steerObserved(sessionId, queuedItem, {
-          removeFromQueue: true,
-          touchUserSend: true,
-          fallbackToTurn: false,
-          fallback: 'tail',
-          ...(opts?.allowInputWritePause === true ? { allowInputWritePause: true } : {}),
-        });
+        const observed = await this.resumeDrainAfterSteer(sessionId, () =>
+          this.steerObserved(sessionId, queuedItem, {
+            removeFromQueue: true,
+            touchUserSend: true,
+            fallbackToTurn: false,
+            fallback: 'tail',
+            ...(opts?.allowInputWritePause === true ? { allowInputWritePause: true } : {}),
+          }));
         if (observed.accepted) {
           const nextProjection = this.getProjection(sessionId);
           const delivery = nextProjection.pendingQueue.some((queued) => queued.clientId === item.clientId)

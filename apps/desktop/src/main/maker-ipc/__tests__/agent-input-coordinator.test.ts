@@ -14891,6 +14891,49 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(latestProjection(h.projections).pendingQueue).toEqual([]);
   });
 
+  it('auto-steer with deferDrain drains the retained row when a turn ends during steering', async () => {
+    vi.useFakeTimers();
+    try {
+      const screening = deferred<void>();
+      const entered = deferred<void>();
+      const h = createHarness({ awaitQueuePersistence: async () => {} });
+      h.setScreenUserMessage(async () => {
+        entered.resolve();
+        await screening.promise;
+        return { action: 'allow' };
+      });
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(21);
+      h.steerToAgent.mockRejectedValueOnce(new Error('[NO_ACTIVE_TURN] Session has no active turn'));
+      const sid = 'auto-steer-durable-turn-done';
+      const item = { ...makeItem('q-auto-durable-done', 'turn ended mid-steer'), durableDelivery: true as const };
+
+      const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+      await entered.promise;
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+
+      screening.resolve();
+      const result = await pending;
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([item.clientId]);
+      expect(result.projection.queuePaused).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(h.coordinator.getProjection(sid).steeringQueueClientIds).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('INPUT_ENQUEUE autoSteer injects origin-less user input into the running turn', async () => {
     const h = createHarness();
     h.setAgentKind('codex');

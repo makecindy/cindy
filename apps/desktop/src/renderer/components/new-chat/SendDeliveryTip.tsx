@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type CSSProperties,
   type ReactElement,
   type Ref,
 } from 'react';
@@ -324,6 +325,12 @@ export function SendDeliveryTip({
     onDefaultChange(cycleNextDefault(defaultMode));
   };
 
+  const renderedRows: { mode: ComposerFollowUpBehavior; row: Row }[] = [];
+  if (thirdMode === 'auto') renderedRows.push({ mode: thirdMode, row: 'third' });
+  renderedRows.push({ mode: alternateMode, row: 'alternate' });
+  if (thirdMode === 'steer') renderedRows.push({ mode: thirdMode, row: 'third' });
+  renderedRows.push({ mode: defaultMode, row: 'default' });
+
   const modifierKey = platform === 'darwin' ? '⌘' : 'Ctrl';
   const modifierAria = platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter';
   const keysOf = (row: Row): { caps: string[]; aria: string } | null => {
@@ -464,11 +471,15 @@ export function SendDeliveryTip({
           <ArrowUpDown aria-hidden size={13} strokeWidth={2} style={{ transform: `rotate(${swapTurns * 180}deg)` }} />
         </button>
         <div className="send-delivery-rows">
-          <span aria-hidden className="send-delivery-glide" data-on={active} />
-          {thirdMode === 'auto' && renderRow(thirdMode, 'third')}
-          {renderRow(alternateMode, 'alternate')}
-          {thirdMode === 'steer' && renderRow(thirdMode, 'third')}
-          {renderRow(defaultMode, 'default')}
+          <span
+            aria-hidden
+            className="send-delivery-glide"
+            data-on={active}
+            style={{
+              '--send-delivery-glide-index': Math.max(0, renderedRows.findIndex((entry) => entry.row === active)),
+            } as CSSProperties}
+          />
+          {renderedRows.map(({ mode, row }) => renderRow(mode, row))}
         </div>
       </PopoverContent>
     </Popover>
