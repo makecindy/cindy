@@ -8534,6 +8534,39 @@ describe("remote desktop controls", () => {
       await viewerMessage({ type: "input", sequence: 1, events });
       expect(fixture.nativeInput).toHaveBeenCalledWith(expect.objectContaining({ events }));
     });
+    it("opens the phone keyboard in a handoff from its button or a tapped field", async () => {
+      prepareHandoff();
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const { op, sequence } = args[2][0];
+        if (op === "editableClick") return { editable: sequence === 2 };
+        const result = await original(...args);
+        return op === "capabilities" ? { ...result, editableClick: true } : result;
+      });
+      await act(async () => root.render(
+        <RemoteDesktopSession deviceId="computer" deviceName="Mac" handoff="req1" focused onBack={vi.fn()} />,
+      ));
+      await connect();
+      const panel = () => host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]');
+      const enabled = () => sent().filter((m) => m.type === "keyboard").at(-1)?.enabled;
+      expect(button("keyboard").disabled).toBe(false);
+      act(() => button("keyboard").click());
+      expect(panel()).not.toBeNull();
+      expect(enabled()).toBe(true);
+      act(() => button("close").click());
+      expect(panel()).toBeNull();
+      const tap = async (sequence: number) => {
+        await viewerMessage({ type: "input", sequence, fieldTap: true, events: [true, false].map((down) => (
+          { kind: "button", button: 0, down, x: 0.5, y: 0.4 }
+        )) });
+        await act(async () => vi.advanceTimersByTimeAsync(120));
+      };
+      await tap(1);
+      expect(panel()).toBeNull();
+      await tap(2);
+      expect(panel()).not.toBeNull();
+      expect(enabled()).toBe(true);
+    });
     it("enters without a separate control request", async () => {
       autoControl();
       await connect();
