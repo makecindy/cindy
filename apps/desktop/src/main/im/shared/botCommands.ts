@@ -168,6 +168,17 @@ export function tokenizeBotCommand(text: string): TokenizedBotCommand {
   return { definition: personalCommandByInvocation.get(invocation) ?? null, invocation, args };
 }
 
+/**
+ * `/exctr`(含别名 `/exitctr`)—— 退出接管态的自助入口。
+ *
+ * 消息门在 /ctr 流程进行期间会吞掉该身份的每一条输入, 唯独这一条必须放行:
+ * 流程里的选择卡被收口或中途出错之后, 它就是用户唯一能把自己带回正常对话的
+ * 命令(#13839)。判据走同一张注册表, 不另抄一份别名清单 —— 别名改了这里跟着改。
+ */
+export function isExitControlCommand(text: string): boolean {
+  return tokenizeBotCommand(text).definition?.command === 'exctr';
+}
+
 export interface ParsedPersonalBotCommand {
   definition: BotCommandDefinition;
   invocation: string;
