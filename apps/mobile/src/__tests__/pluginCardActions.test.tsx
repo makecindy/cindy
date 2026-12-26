@@ -912,18 +912,25 @@ describe("native plugin card deliberate actions", () => {
     await act(async () => root.render(createElement(MobileMailHtmlPreview, { html: '<p>Read this</p>', deviceId: 'device' })));
     const first = h.web;
     expect(typeof first.onContentProcessDidTerminate).toBe('function');
+    act(() => first.onLoadEnd());
+    expect(first.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(false);
     act(() => first.onContentProcessDidTerminate({ nativeEvent: {} }));
     const second = h.web;
     expect(second).not.toBe(first);
     expect(second.source.html).toContain('Read this');
-    act(() => { first.onContentProcessDidTerminate(); first.onRenderProcessGone(); });
+    expect(second.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(true);
+    act(() => { first.onContentProcessDidTerminate(); first.onRenderProcessGone(); first.onLoadEnd(); });
     expect(h.web).toBe(second);
+    expect(second.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(true);
+    act(() => second.onLoadEnd());
+    expect(second.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(false);
     act(() => second.onContentProcessDidTerminate({ nativeEvent: {} }));
     expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
     expect(container.textContent).toContain('files.preview.readFailed');
     act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'message.attachmentPreview.retry')!.click());
     expect(h.web).not.toBe(second);
     expect(h.web.source.html).toContain('Read this');
+    expect(h.web.onShouldStartLoadWithRequest({ url: 'about:blank' })).toBe(true);
     expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
   });
 
