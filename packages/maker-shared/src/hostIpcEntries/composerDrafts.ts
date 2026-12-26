@@ -4,11 +4,13 @@ const local = { audience: ['local'], contractVersion: 1, sender: 'trusted-app-re
 
 const text = { type: 'string' } as const;
 const optionalText = { ...text, optional: true };
+const optionalBool = { type: 'boolean', optional: true } as const;
 const number = { type: 'number' } as const;
 const attachment = { type: 'object', properties: {
   id: text, name: text, mimeType: text, size: number, ext: text,
   category: { ...text, enum: ['image', 'pdf', 'audio', 'video', 'text', 'file'] },
-  mediaUrl: optionalText, stagedPath: optionalText, originalName: optionalText, addedAt: number, sourceDeviceId: optionalText,
+  mediaUrl: optionalText, stagedPath: optionalText, originalName: optionalText,
+  cacheUrlShared: optionalBool, stagedPathShared: optionalBool, addedAt: number, sourceDeviceId: optionalText,
 } } as const;
 const draft = { type: 'object', properties: {
   sessionKey: text, text, richDoc: { type: 'record', values: { type: 'json' }, nullable: true, optional: true },

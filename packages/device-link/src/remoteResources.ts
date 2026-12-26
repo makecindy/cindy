@@ -194,6 +194,7 @@ export interface RemoteResourceChangedPayload {
   collectionId: string;
   resourceRefs?: RemoteResourceRef[];
   revision?: string;
+  activity?: { kind: 'message'; sessionId: string } | { kind: 'read-position' };
 }
 
 const MAX_ID_CHARS = 160;
@@ -314,10 +315,16 @@ export function parseRemoteResourceChangedPayload(
     ? undefined
     : boundedText(record.revision, MAX_CURSOR_CHARS);
   if (record.revision !== undefined && revision === null) return null;
+  const hint = recordOf(record.activity);
+  const sessionId = boundedText(hint?.sessionId, MAX_ID_CHARS);
+  const activity: RemoteResourceChangedPayload['activity'] = hint?.kind === 'message' && sessionId?.trim()
+    ? { kind: 'message', sessionId }
+    : hint?.kind === 'read-position' ? { kind: 'read-position' } : undefined;
   return {
     collectionId,
     ...(resourceRefs ? { resourceRefs } : {}),
     ...(revision ? { revision } : {}),
+    ...(activity ? { activity } : {}),
   };
 }
 

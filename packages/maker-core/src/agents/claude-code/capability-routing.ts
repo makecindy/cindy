@@ -1,3 +1,4 @@
+import { ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import type {
   HookCallback,
   HookCallbackMatcher,
@@ -24,7 +25,11 @@ export const CLAUDE_ASK_USER_QUESTION_TOOL_NAME = 'AskUserQuestion';
 export const CINDY_INPUT_HANDOFF_TOOL_NAME = 'mcp__cindy_helper__request_input_handoff';
 export const CINDY_ASYNC_QUESTION_TOOL_NAME = 'mcp__cindy_helper__ask_user_question_async';
 export const CINDY_MANAGE_QUESTIONS_TOOL_NAME = 'mcp__cindy_helper__manage_user_questions';
-const USER_QUESTION_TOOLS = [CINDY_MANAGE_QUESTIONS_TOOL_NAME, CINDY_ASYNC_QUESTION_TOOL_NAME, CLAUDE_ASK_USER_QUESTION_TOOL_NAME, CINDY_INPUT_HANDOFF_TOOL_NAME];
+const WORKER_QUESTION_TOOLS = [CINDY_MANAGE_QUESTIONS_TOOL_NAME, CINDY_ASYNC_QUESTION_TOOL_NAME, CLAUDE_ASK_USER_QUESTION_TOOL_NAME];
+const USER_QUESTION_TOOLS = [...WORKER_QUESTION_TOOLS, CINDY_INPUT_HANDOFF_TOOL_NAME];
+export function isClaudeWorkerQuestionTool(tool: string): boolean {
+  return WORKER_QUESTION_TOOLS.includes(tool);
+}
 export const CLAUDE_SUBAGENT_ASK_USER_QUESTION_DENIAL_REASON =
   'NATIVE_SUBAGENT_USER_INPUT_NOT_ALLOWED: report the question to the parent agent, which can decide whether to ask the user.';
 
@@ -46,18 +51,19 @@ export function buildClaudeOrcaCallerProvenanceHooks(): Partial<Record<HookEvent
   return { PreToolUse: [{ matcher: ORCA_SEND_TO_LEAD_TOOL_NAME, hooks: [guardTool] }] };
 }
 
-export function buildClaudeAskUserQuestionCallerProvenanceHooks(): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+export function buildClaudeAskUserQuestionCallerProvenanceHooks(isWorker?: () => boolean): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
   const guardTool: HookCallback = async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return { continue: true };
     const pre = input as PreToolUseHookInput;
     if (!USER_QUESTION_TOOLS.includes(pre.tool_name)) return { continue: true };
-    if (typeof pre.agent_id !== 'string' || pre.agent_id.length === 0) return { continue: true };
+    const nested = typeof pre.agent_id === 'string' && pre.agent_id.length > 0;
+    if (!nested && !(isWorker?.() && isClaudeWorkerQuestionTool(pre.tool_name))) return { continue: true };
     return {
       continue: true,
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason: CLAUDE_SUBAGENT_ASK_USER_QUESTION_DENIAL_REASON,
+        permissionDecisionReason: nested ? CLAUDE_SUBAGENT_ASK_USER_QUESTION_DENIAL_REASON : ORCA_WORKER_USER_QUESTION_DENIAL,
       },
     };
   };

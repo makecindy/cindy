@@ -199,6 +199,7 @@ export const desktopDirectRuntime: DirectRuntime & { confirmExecutorStopped(): P
 };
 
 export const desktopAgentNetRtcRuntime: AgentNetRtcRuntime = {
+  supportsIceTransportPolicy: true,
   create(id: string, events: AgentNetRtcSessionEvents): AgentNetRtcSession {
     if (retiring) throw new Error('DIRECT_RUNTIME_CLOSED');
     const generation = epoch;
@@ -211,7 +212,7 @@ export const desktopAgentNetRtcRuntime: AgentNetRtcRuntime = {
       return session ??= agentNetRtcBridge.runtime.create(id, events);
     };
     return {
-      offer: async (iceServers) => (await get()).offer(iceServers),
+      offer: async (iceServers, options) => (await get()).offer(iceServers, options),
       accept: async (sdp, iceServers) => (await get()).accept(sdp, iceServers),
       answer: async (sdp) => (await get()).answer(sdp),
       send: (frame) => {
