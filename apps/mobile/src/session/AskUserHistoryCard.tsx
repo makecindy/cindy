@@ -205,7 +205,6 @@ export function AskUserHistoryCard({
   const followUpToggle = allowFollowUp ? (
     <Pressable
       accessibilityRole="button"
-      hitSlop={4}
       onPress={() => setFollowUpOpen((open) => !open)}
       style={({ pressed }) => [
         followUpEntry ? styles.followUpToggleQuiet : styles.followUpToggle,
@@ -488,7 +487,8 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.borderStrong,
       borderRadius: radius.pill,
       borderWidth: StyleSheet.hairlineWidth,
-      minHeight: 32,
+      minHeight: 44,
+      minWidth: 44,
       justifyContent: 'center',
       paddingHorizontal: spacing.md,
     },
@@ -626,7 +626,7 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.borderStrong,
       borderRadius: radius.pill,
       borderWidth: StyleSheet.hairlineWidth,
-      minHeight: 36,
+      minHeight: 44,
       justifyContent: 'center',
       paddingHorizontal: spacing.md,
     },
@@ -639,7 +639,7 @@ const makeStyles = (colors: ThemeColors) =>
     primaryBtn: {
       backgroundColor: colors.cta,
       borderRadius: radius.pill,
-      minHeight: 36,
+      minHeight: 44,
       justifyContent: 'center',
       paddingHorizontal: spacing.md,
     },
@@ -674,7 +674,8 @@ const makeStyles = (colors: ThemeColors) =>
       borderRadius: radius.pill,
       paddingHorizontal: spacing.sm,
       paddingVertical: spacing.xs,
-      minHeight: 32,
+      minHeight: 44,
+      minWidth: 44,
       justifyContent: 'center',
     },
     followUpToggleQuietText: {

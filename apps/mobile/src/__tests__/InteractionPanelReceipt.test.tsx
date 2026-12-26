@@ -25,9 +25,9 @@ import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
 import { classifyChatPathLinkTarget } from '@/session/chatPathCandidate';
 import { Text } from '@/components/AppText';
 import { _clearRemotePathVerdictCache } from '@/session/remotePathVerdict';
-import { i18n } from '@/i18n';
+import { ensureLocaleResources, i18n } from '@/i18n';
 import { AskCardAuthContext } from '@/session/askCardAuth';
-import { darkColors, lightColors } from '@/theme/tokens';
+import { darkColors, lightColors, typeScale } from '@/theme/tokens';
 
 vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 
@@ -72,12 +72,13 @@ vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
 vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
-    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
+  const view = (tag: string) => ({ children, onPress, disabled, hitSlop, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
+    children?: ReactNode; onPress?: () => void; disabled?: boolean; hitSlop?: unknown; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
     accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
   }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
     'data-native-style-pressed': typeof style === 'function' ? JSON.stringify(style({ pressed: true })) : undefined,
     'data-native-style-released': typeof style === 'function' ? JSON.stringify(style({ pressed: false })) : undefined,
+    'data-hit-slop': JSON.stringify(hitSlop),
     'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
@@ -999,6 +1000,47 @@ it('merges prefilled custom supplement when speaking a single-select option duri
   } finally {
     await act(async () => mobileVoiceCallStore.reset());
   }
+});
+
+it('keeps the follow-up toggle and the footer buttons at least 44 pt tall and the toggle at least 44 pt wide', async () => {
+  const classification = classifyAskUserCard({
+    status: 'partial',
+    questions: [
+      { id: 'saved', question: 'Saved?', options: [{ label: 'Yes' }] },
+      { id: 'again', question: 'Which approach?', options: [{ label: 'A' }, { label: 'B' }] },
+    ],
+    answers: { saved: 'Yes' },
+  });
+  const resolvedStyle = (node: Element) => Object.assign(
+    {},
+    ...[JSON.parse(node.getAttribute('data-native-style-released') ?? node.getAttribute('data-native-style') ?? 'null')].flat(Infinity).filter((part) => part && typeof part === 'object'),
+  ) as Record<string, number | undefined>;
+  ensureLocaleResources(['zh-CN', 'zh-Hans-x-lzh']);
+  const toggleWidth = (node: Element, lng: string) => {
+    const style = resolvedStyle(node);
+    const label = i18n.t('interaction.panel.cancelFollowUp', { lng });
+    return Math.max(style.minWidth ?? 0, (style.paddingHorizontal ?? 0) * 2 + [...label].length * typeScale.caption);
+  };
+  const toggle = () => host.querySelector('[data-testid="message.askUserCard.followUpToggle"]')!;
+  await act(async () => root.render(<AskUserHistoryCard requestId={requestId} classification={classification} onFollowUp={vi.fn(async () => true)} />));
+  expect.soft(resolvedStyle(toggle()).minHeight).toBe(44);
+  const toggleHitSlop = toggle().getAttribute('data-hit-slop');
+  await click('message.askUserCard.followUpToggle');
+  expect(toggle().textContent).toBe('interaction.panel.cancelFollowUp');
+  expect.soft(toggleWidth(toggle(), 'zh-Hans-x-lzh')).toBeGreaterThanOrEqual(44);
+  const submit = host.querySelector('[data-testid="message.askUserCard.followUpSubmit"]')!;
+  expect.soft(resolvedStyle(submit).minHeight).toBe(44);
+  expect.soft(resolvedStyle(submit.previousElementSibling!).minHeight).toBe(44);
+  await act(async () => root.render(null));
+  await act(async () => root.render(
+    <AskUserHistoryCard requestId={requestId} classification={classification} followUpEntry={{ status: 'sent', clientId: 'msg-fu-1' }} onFollowUp={vi.fn(async () => true)} />,
+  ));
+  expect.soft(resolvedStyle(toggle()).minHeight).toBe(44);
+  await click('message.askUserCard.followUpToggle');
+  expect(toggle().textContent).toBe('interaction.panel.cancelFollowUp');
+  expect.soft(toggleWidth(toggle(), 'zh-CN')).toBeGreaterThanOrEqual(44);
+  expect.soft(toggleWidth(toggle(), 'zh-Hans-x-lzh')).toBeGreaterThanOrEqual(44);
+  expect(toggleHitSlop).toBeNull();
 });
 
 it('marks only offered answers in history and sends the original follow-up option', async () => {

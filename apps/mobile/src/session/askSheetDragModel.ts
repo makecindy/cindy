@@ -9,6 +9,19 @@ export const ASK_SHEET_OVERSCROLL_PULL_THRESHOLD = -44;
 export const ASK_PEEK_EXPAND_DISTANCE = 28;
 export const ASK_PEEK_EXPAND_VELOCITY = -420;
 export const ASK_PEEK_FULL_VELOCITY = -1100;
+export const ASK_SHEET_GRABBER_HEIGHT = 16;
+export const ASK_SHEET_GRABBER_TOUCH_HEIGHT = 44;
+export const ASK_SHEET_DRAG_ACTIVATE_OFFSET_Y = 4;
+export const ASK_SHEET_DRAG_FAIL_OFFSET_X = 14;
+
+export function askSheetGrabberTouchPadding(): { top: number; bottom: number } {
+  const padding = (ASK_SHEET_GRABBER_TOUCH_HEIGHT - ASK_SHEET_GRABBER_HEIGHT) / 2;
+  return { top: padding, bottom: padding };
+}
+
+export function shouldTakeAskSheetPanResponder(dx: number, dy: number): boolean {
+  return Math.abs(dy) >= ASK_SHEET_DRAG_ACTIVATE_OFFSET_Y && Math.abs(dx) < ASK_SHEET_DRAG_FAIL_OFFSET_X;
+}
 
 function clamp(value: number, min: number, max: number): number {
   'worklet';

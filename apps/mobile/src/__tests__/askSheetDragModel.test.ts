@@ -1,15 +1,36 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ASK_SHEET_GRABBER_HEIGHT,
+  ASK_SHEET_GRABBER_TOUCH_HEIGHT,
   applyAskSheetDrag,
   applyCollapsedAskBarDrag,
+  askSheetGrabberTouchPadding,
   normalizeAskSheetBounds,
   settleAskSheetDrag,
   settleCollapsedAskBarDrag,
   shouldCollapseFromScrollOverscroll,
+  shouldTakeAskSheetPanResponder,
 } from '@/session/askSheetDragModel';
 
 describe('askSheetDragModel', () => {
   const bounds = { half: 350, full: 720 };
+
+  it('reserves a 44 pt touch area around the grabber', () => {
+    expect(ASK_SHEET_GRABBER_TOUCH_HEIGHT).toBeGreaterThanOrEqual(44);
+    expect(askSheetGrabberTouchPadding()).toEqual({ top: 14, bottom: 14 });
+    const padding = askSheetGrabberTouchPadding();
+    expect(ASK_SHEET_GRABBER_HEIGHT + padding.top + padding.bottom).toBe(ASK_SHEET_GRABBER_TOUCH_HEIGHT);
+  });
+
+  it('hands a drag that starts on the grabber button to the drag zone only past the pan offsets', () => {
+    expect(shouldTakeAskSheetPanResponder).toBeTypeOf('function');
+    expect(shouldTakeAskSheetPanResponder(0, 0)).toBe(false);
+    expect(shouldTakeAskSheetPanResponder(6, -3)).toBe(false);
+    expect(shouldTakeAskSheetPanResponder(-6, 4)).toBe(true);
+    expect(shouldTakeAskSheetPanResponder(8, -40)).toBe(true);
+    expect(shouldTakeAskSheetPanResponder(14, -40)).toBe(false);
+    expect(shouldTakeAskSheetPanResponder(-30, 12)).toBe(false);
+  });
 
   it('normalizes bounds so full is never smaller than half', () => {
     expect(normalizeAskSheetBounds({ half: 360, full: 280 })).toEqual({ half: 360, full: 360 });
