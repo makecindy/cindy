@@ -351,7 +351,6 @@ it('rejects a previously captured writer when an approved linked userData target
   fs.symlinkSync(physical, linked, linkType);
 
   configureUserDataDir(linked);
-  // An open admission ledger would prevent renaming the directory on Windows.
   const authority = {
     lease: { profile: fs.realpathSync.native(physical), assertCurrent() {} },
     signal: new AbortController().signal,
