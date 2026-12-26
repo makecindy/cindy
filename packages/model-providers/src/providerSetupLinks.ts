@@ -14,6 +14,7 @@ const links: Record<string, ProviderSetupLink> = {
   xai: key('https://console.x.ai/team/default/api-keys'),
   openrouter: key('https://openrouter.ai/settings/keys'),
   tokenrhythm: key('https://tokenrhythm.studio/account/keys'),
+  ainestra: account('https://api.ainestracloud.com/'),
   'command-code': key('https://commandcode.ai/settings/keys'),
   openhubs: key('https://openhubs.zhidemai.com/console/api-keys'),
   hinoki: account('https://app.hinoki.security'),

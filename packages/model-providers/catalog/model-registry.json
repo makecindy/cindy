@@ -27127,6 +27127,45 @@
       "defaultFor": [
         "pi"
       ]
+    },
+    {
+      "id": "ainestra-anthropic-messages",
+      "providerId": "ainestra",
+      "api": "anthropic-messages",
+      "baseUrl": "https://api.ainestracloud.com",
+      "inputBaseUrls": [
+        "https://api.ainestracloud.com",
+        "https://api.ainestracloud.com/v1"
+      ],
+      "defaultFor": [
+        "claude-code"
+      ]
+    },
+    {
+      "id": "ainestra-openai-responses",
+      "providerId": "ainestra",
+      "api": "openai-responses",
+      "baseUrl": "https://api.ainestracloud.com/v1",
+      "inputBaseUrls": [
+        "https://api.ainestracloud.com",
+        "https://api.ainestracloud.com/v1"
+      ],
+      "defaultFor": [
+        "codex"
+      ]
+    },
+    {
+      "id": "ainestra-openai-completions",
+      "providerId": "ainestra",
+      "api": "openai-completions",
+      "baseUrl": "https://api.ainestracloud.com/v1",
+      "inputBaseUrls": [
+        "https://api.ainestracloud.com",
+        "https://api.ainestracloud.com/v1"
+      ],
+      "defaultFor": [
+        "pi"
+      ]
     }
   ],
   "recommendedAgents": [

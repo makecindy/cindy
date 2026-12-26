@@ -3456,6 +3456,30 @@
           "wireProtocol": "openai-chat"
         }
       }
+    },
+    {
+      "id": "ainestra",
+      "name": "Ainestra Cloud",
+      "docsUrl": "https://docs.ainestracloud.com/",
+      "regionHint": "global",
+      "models": [],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://api.ainestracloud.com",
+          "modelsUrl": "https://api.ainestracloud.com/v1/models",
+          "wireProtocol": "anthropic-messages"
+        },
+        "codex": {
+          "baseUrl": "https://api.ainestracloud.com/v1",
+          "modelsUrl": "https://api.ainestracloud.com/v1/models",
+          "wireProtocol": "openai-responses"
+        },
+        "pi": {
+          "baseUrl": "https://api.ainestracloud.com/v1",
+          "modelsUrl": "https://api.ainestracloud.com/v1/models",
+          "wireProtocol": "openai-chat"
+        }
+      }
     }
   ]
 }
