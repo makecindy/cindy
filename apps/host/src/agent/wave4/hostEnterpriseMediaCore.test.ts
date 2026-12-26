@@ -62,6 +62,19 @@ test('list_models keeps enterprise rows, their unavailable entries and guidance,
     retryable: false, outcomeKnown: true, allowedActions: ['use_another_tool'] });
 });
 
+test('list_models discards the downstream result after the request account retires', async () => {
+  const entered = Promise.withResolvers<void>();
+  const downstream = Promise.withResolvers<Record<string, unknown>>();
+  const g = gate({ invoke: () => { entered.resolve(); return downstream.promise; } });
+  const pending = g.call({ action: 'list_models', capability: 'audio.generate' });
+  await entered.promise;
+  g.switchAccount();
+  downstream.resolve({ ok: true, models: [{ id: enterprise.id, provider_id: enterprise.providerId }] });
+  const result = await pending;
+  assert.equal(result.errorCode, 'ACCOUNT_CHANGED');
+  assert.equal(result.models, undefined);
+});
+
 test('only enterprise bindings reach the executor, with a Host download context that refuses off-Guide hosts', async () => {
   const g = gate();
   assert.equal((await g.call({ action: 'poll', invocationId: 'personal' })).errorCode, 'UNSUPPORTED_CAPABILITY');

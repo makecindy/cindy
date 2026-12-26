@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { createByokProjection } from './byok-projection.js';
-import { installHostByokMediaRuntime } from './byok-media.js';
+import { hostEnterpriseMedia, installHostByokMediaRuntime } from './byok-media.js';
+import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.js';
 import { createHostEnterpriseMediaGate } from './wave4/hostEnterpriseMediaCore.js';
+import { wireProfileModels } from '../assembly/wiring/profile-models.js';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { resolveProviderHttpConnection } from '../../../desktop/src/main/cindy-media/providerMediaRuntime.js';
 import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.js';
@@ -389,3 +391,55 @@ test('Host prepare reports an unavailable model after a snapshot read fails', as
   assert.deepEqual(f.invoked, []);
   assert.equal(f.reads.length, 1);
 });
+
+for (const mode of ['account switch', 'logout'] as const) {
+  test(`Host media releases the ${mode} drain before the old snapshot completes`, async () => {
+    const snapshot = Promise.withResolvers<string | null>();
+    let reads = 0;
+    let stopped = false;
+    let drained = false;
+    const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => { stopped = true; } });
+    const projection = createByokProjection('member-a', {
+      readSnapshot: () => { reads += 1; return snapshot.promise; },
+      observeSnapshot: () => () => {},
+    });
+    wireProfileModels({
+      byokProjection: projection,
+      ownerBoundary,
+      refreshByokOwner: () => projection.setOwner('member-a', 'cn', 'org-a', 1),
+      hostAuxiliaryModels: { ipc: {} },
+    } as Parameters<typeof wireProfileModels>[0]);
+    const call = createHostEnterpriseMediaGate({
+      enterprise: hostEnterpriseMedia,
+      assertWritable: () => {
+        if (stopped) throw Object.assign(new Error('Account retired'), { code: 'OWNER_CHANGED' });
+      },
+      captureWriter: () => () => {},
+      readBinding: async () => null,
+      invoke: async () => assert.fail('the retired request must not invoke downstream'),
+    });
+    const pending = Promise.all([call(listImages), call(prepareImage('first'))]);
+    assert.equal(reads, 1);
+    const drain = async () => {
+      for (const result of await pending) assert.equal(result.errorCode, 'OWNER_CHANGED');
+      drained = true;
+    };
+    const dispose = async () => projection.setOwner(null, null, null, 0);
+    const transition = mode === 'account switch'
+      ? runOwnerBoundary(ownerBoundary, { beforeDispose: drain, dispose })
+      : (async () => {
+          const release = ownerBoundary.begin();
+          try { await drain(); await dispose(); } finally { release(); }
+        })();
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(stopped, true);
+      assert.equal(drained, true, 'old media must drain while the snapshot is still pending');
+    } finally {
+      snapshot.resolve(mediaRecord('member-a', 'org-a', 'first'));
+      await transition;
+    }
+    assert.equal(projection.peekMedia(), null);
+    assert.equal(reads, 1);
+  });
+}

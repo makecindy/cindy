@@ -20,7 +20,7 @@ import type { SharedWiringServices } from './services.js';
 
 export interface ProfileModelsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'hostLog' | 'inputQueue'
-  | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
+  | 'ownerBoundary' | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
 > {
   readonly byokProjection: ReturnType<typeof createByokProjection> | null;
   readonly claudeStartupProbe: { owner: string; done: Promise<void> } | undefined;
@@ -79,7 +79,14 @@ export function wireProfileModels(ports: ProfileModelsServices) {
     },
     waitForDirectory: async () => {
       ports.refreshByokOwner();
-      await ports.byokProjection?.readMedia();
+      const projection = ports.byokProjection;
+      if (!projection) return;
+      const unsubscribe = ports.ownerBoundary.onStop(() => projection.setOwner(null, null, null, 0));
+      try {
+        await projection.readMedia();
+      } finally {
+        unsubscribe();
+      }
     },
     refresh: async () => { await ports.byokProjection?.refreshMedia(); },
   });
