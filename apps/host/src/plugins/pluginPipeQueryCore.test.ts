@@ -619,7 +619,7 @@ test('observe-request serves project-tasks and local session-status while enforc
   assertSlowFsObserved(t);
 });
 
-test('companions-request serves local directory, avatar, reply, history, watch/unwatch and fails closed on open without a window and unknown answers', async t => {
+test('companions-request serves local directory plus companions homed elsewhere as offline without a device link, avatar, reply, history, watch/unwatch and fails closed on open without a window and unknown answers', async t => {
   const f = await createQueryRuntimeFixture(t, {
     plugins: [
       {
@@ -701,10 +701,12 @@ test('companions-request serves local directory, avatar, reply, history, watch/u
 
   const listRes = await fullPage.send('send', { type: 'companions-request', kind: 'list' }) as {
     ok: boolean;
-    data: { companions: Array<{ id: string; unread: boolean; status: string }> };
+    data: { companions: Array<{ id: string; unread?: boolean; status: string; home: { isSelf: boolean; online: boolean } }> };
   };
   assert.equal(listRes.ok, true);
-  assert.deepEqual(listRes.data.companions.map(item => item.id).sort(), ['bot-alpha', 'bot-beta']);
+  assert.deepEqual(listRes.data.companions.map(item => item.id), ['bot-alpha', 'bot-beta', 'bot-shadowed']);
+  const away = listRes.data.companions.find(item => item.id === 'bot-shadowed')!;
+  assert.deepEqual([away.status, away.home.isSelf, away.home.online, 'unread' in away], ['offline', false, false, false]);
   const alpha = listRes.data.companions.find(item => item.id === 'bot-alpha')!;
   const beta = listRes.data.companions.find(item => item.id === 'bot-beta')!;
   assert.equal(alpha.unread, true);
