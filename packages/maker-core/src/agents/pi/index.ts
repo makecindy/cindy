@@ -129,6 +129,7 @@ import {
 import {
   CINDY_BRIDGE_EXTENSION_FILENAME,
   CINDY_PI_PLAN_CALL_STATUS,
+  CINDY_PI_WINDOW_STATUS,
   CINDY_PI_QUESTION_SELECT_STATUS,
   CINDY_PI_TEXT_ONLY_INPUT_PREFIX,
   CINDY_PI_MODEL_REQUEST_INPUT_PREFIX,
@@ -5719,6 +5720,10 @@ export class PiAgent extends BaseAgent {
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_QUESTION_SELECT_STATUS) {
               const id = event.statusText;
               nextSelectIsCindyQuestion = ctx.isStreaming && typeof id === 'string' && ctx.toolNamesByCallId.get(id) === 'ask_user_question';
+              return;
+            }
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_WINDOW_STATUS) {
+              if (ctx.isStreaming && event.statusText === 'overflow') ctx.requestWindowExceeded = true;
               return;
             }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {

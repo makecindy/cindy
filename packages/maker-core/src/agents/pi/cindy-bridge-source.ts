@@ -66,6 +66,7 @@ const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
 )];
 
 export const CINDY_BRIDGE_EXTENSION_FILENAME = "cindy-bridge.ts";
+export const CINDY_PI_WINDOW_STATUS = 'cindy:request-window';
 export const CINDY_PI_PLAN_CALL_STATUS = 'cindy:plan-call';
 export const CINDY_PI_QUESTION_SELECT_STATUS = 'cindy:question-select';
 export const CINDY_PI_TEXT_ONLY_INPUT_PREFIX = '[CINDY_TEXT_ONLY_INPUT]:';
@@ -5799,6 +5800,102 @@ export default async function cindyBridge(piApi: any) {
     }
     return contents === payload.contents ? payload : { ...payload, contents };
   }
+  function fitToolRequest(payload: any, model: any) {
+    const window = model?.contextWindow;
+    if (!Number.isSafeInteger(window) || window <= 0) return payload;
+    const field = Array.isArray(payload?.messages) ? 'messages'
+      : Array.isArray(payload?.input) ? 'input' : Array.isArray(payload?.contents) ? 'contents' : null;
+    if (!field) return payload;
+    const rows = payload[field];
+    const toolBlock = (part: any) => part?.type === 'tool_result' || part?.functionResponse != null;
+    if (!rows.some((row: any) => row?.role === 'tool' || row?.type === 'function_call_output'
+        || (Array.isArray(row?.content) && row.content.some(toolBlock))
+        || (Array.isArray(row?.parts) && row.parts.some(toolBlock)))) return payload;
+
+    const config = field === 'contents' ? payload.config : undefined;
+    const ceiling = config?.maxOutputTokens ?? payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens;
+    const reserve = Math.min(Math.ceil(window / 8), 4096,
+      Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : 4096);
+    function measure(messages: any[]) {
+      let images = 0;
+      const json = JSON.stringify([
+        messages, payload.instructions, payload.system, payload.tools, payload.tool_choice,
+        payload.response_format, payload.text?.format, config?.systemInstruction, config?.tools,
+        config?.responseSchema, config?.responseJsonSchema,
+      ], (_key, value) => {
+        if (value?.type === 'image_url' || value?.type === 'input_image' || value?.type === 'image'
+            || value?.inlineData?.mimeType?.startsWith?.('image/')) {
+          images++;
+          return null;
+        }
+        return value;
+      });
+      let units = json.length;
+      for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) units += 7;
+      return Math.ceil(units / 4) + 1200 * images;
+    }
+    const initial = measure(rows);
+    if (initial + reserve <= window) return payload;
+
+    const notice = '\n[Tool output shortened to fit context. Request a smaller range if needed.]';
+    function preview(text: string, limit: number) {
+      if (text.length * 2 <= limit) return text;
+      let cost = 0;
+      let end = 0;
+      for (let i = 0; i < text.length; i++) {
+        cost += text.charCodeAt(i) > 127 ? 8 : 1;
+        if (cost + notice.length + 1 <= limit * 4) end = i + 1;
+        if (cost > limit * 4) {
+          if (end && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+          return text.slice(0, end) + notice;
+        }
+      }
+      return text;
+    }
+    function project(limit: number) {
+      const content = (value: any): any => {
+        if (typeof value === 'string') return preview(value, limit);
+        if (!Array.isArray(value)) return value;
+        return value.map(block => typeof block?.text === 'string' && ['text', 'input_text', 'output_text'].includes(block.type)
+          ? { ...block, text: preview(block.text, limit) } : block);
+      };
+      return rows.map((row: any) => {
+        if (row?.role === 'tool') return { ...row, content: content(row.content) };
+        if (row?.type === 'function_call_output') return { ...row, output: content(row.output) };
+        if (Array.isArray(row?.content) && row.content.some(toolBlock)) {
+          return { ...row, content: row.content.map((block: any) => block?.type === 'tool_result'
+            ? { ...block, content: content(block.content) } : block) };
+        }
+        if (Array.isArray(row?.parts) && row.parts.some(toolBlock)) {
+          return { ...row, parts: row.parts.map((part: any) => {
+            const fn = part?.functionResponse;
+            if (!fn?.response) return part;
+            const response = { ...fn.response };
+            for (const key of ['output', 'error', 'result']) {
+              if (typeof response[key] === 'string') response[key] = preview(response[key], limit);
+            }
+            return { ...part, functionResponse: { ...fn, response } };
+          }) };
+        }
+        return row;
+      });
+    }
+    for (let limit = Math.max(32, Math.floor(window / 4)); ; limit = Math.max(32, Math.floor(limit / 2))) {
+      const messages = project(limit);
+      const remaining = window - measure(messages);
+      if (remaining >= reserve) {
+        const next = { ...payload, [field]: messages };
+        if (Number.isSafeInteger(ceiling) && ceiling > remaining) {
+          if (config?.maxOutputTokens === ceiling) next.config = { ...config, maxOutputTokens: remaining };
+          else if (payload.max_output_tokens === ceiling) next.max_output_tokens = remaining;
+          else if (payload.max_completion_tokens === ceiling) next.max_completion_tokens = remaining;
+          else next.max_tokens = remaining;
+        }
+        return next;
+      }
+      if (limit === 32) return null;
+    }
+  }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
     const runtimeRequest = runtimeRequestModel();
@@ -5831,6 +5928,16 @@ export default async function cindyBridge(piApi: any) {
     next = boundedChatToolIds(next, model);
     next = lunaChatToolPayload(next, model);
     next = stripNulFromProviderPayload(next);
+    const fitted = fitToolRequest(next, model);
+    if (fitted === null) {
+      try {
+        ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)}, 'overflow');
+      } finally {
+        ctx.abort();
+      }
+      return;
+    }
+    next = fitted;
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;

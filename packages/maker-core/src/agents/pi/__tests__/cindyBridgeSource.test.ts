@@ -2560,6 +2560,81 @@ describe('cindy-bridge extension source', () => {
     expect(JSON.stringify(resolvedByAssistant.messages)).not.toContain('The previous');
   });
 
+  it('fits the whole continuation without changing saved calls, results or later small requests', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 65536 };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const calls = Array.from({ length: 4 }, (_, i) => ({
+      id: 'read_' + i, type: 'function', function: { name: 'read', arguments: '{}' },
+    }));
+    const results = calls.map(call => ({ role: 'tool', tool_call_id: call.id, content: '界'.repeat(8000) }));
+    const payload = {
+      messages: [{ role: 'system', content: 's'.repeat(4000) }, { role: 'assistant', tool_calls: calls }, ...results],
+      tools: [{ type: 'function', function: { name: 'read', description: 'x'.repeat(8000) } }],
+      max_tokens: 39766,
+    };
+    const saved = JSON.stringify(payload);
+    const prepare = (request: object) => fire('before_provider_request', { payload: request }, ctx);
+    const next = await prepare(payload);
+    expect(next.messages.slice(0, 2)).toEqual(payload.messages.slice(0, 2));
+    expect(next.messages.slice(2).map((m: typeof results[number]) => m.tool_call_id)).toEqual(calls.map(c => c.id));
+    expect(next.tools).toBe(payload.tools);
+    for (const row of next.messages.slice(2)) expect(row.content).toMatch(/^界+.*\n\[Tool output shortened/);
+    const wire = JSON.stringify([next.messages, next.tools]);
+    const units = Array.from(wire).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 2 : 0.25), 0);
+    expect(units + next.max_tokens).toBeLessThanOrEqual(model.contextWindow);
+    expect(next.max_tokens).toBeGreaterThanOrEqual(4096);
+    expect(await prepare(JSON.parse(saved))).toEqual(next);
+    expect(await prepare(next)).toBe(next);
+    expect(JSON.stringify(payload)).toBe(saved);
+    model.contextWindow = 1_048_576;
+    expect(await prepare(payload)).toBe(payload);
+    model.contextWindow = 0;
+    expect(await prepare(payload)).toBe(payload);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('counts instructions, schemas, images and output while retaining structured result parts', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const image = { type: 'input_image', image_url: 'data:image/png;base64,' + 'a'.repeat(100000) };
+    const text = '😀'.repeat(1000);
+    const ctx = { model: { api: 'openai-responses', contextWindow: 8192 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const payload = {
+      input: [{ type: 'function_call_output', call_id: 'a', output: [{ type: 'input_text', text }, image] }],
+      instructions: 'a'.repeat(4000), tools: [{ description: 'x'.repeat(4000) }], max_output_tokens: 1024,
+    };
+    const prepare = (request: object) => fire('before_provider_request', { payload: request }, ctx);
+    expect(await prepare({ ...payload, tools: [] })).toEqual({ ...payload, tools: [] });
+    const next = await prepare(payload);
+    expect(next.input[0].output[1]).toBe(image);
+    expect(next.input[0].output[0].text).toMatch(/^(?:😀)+\n\[Tool output shortened/);
+    expect(ctx.abort).not.toHaveBeenCalled();
+    await prepare({ ...payload, instructions: 'a'.repeat(40000) });
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(ctx.abort).toHaveBeenCalledTimes(1);
+    expect(payload.input[0]!.output[0]).toEqual({ type: 'input_text', text });
+  });
+
+  it('shortens only tool text in Anthropic and Google requests', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const text = '界'.repeat(5000);
+    const ctx = { model: { api: 'anthropic-messages', contextWindow: 8192 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'a', content: [{ type: 'text', text }] }, { type: 'text', text: 'continue' },
+    ] }];
+    const result = await fire('before_provider_request', { payload: { messages } }, ctx);
+    expect(result.messages[0].content[0].content[0].text).toContain('Tool output shortened');
+    expect(result.messages[0].content[1]).toEqual(messages[0]!.content[1]);
+    ctx.model.api = 'google-generative-ai';
+    const config = { maxOutputTokens: 8192, abortSignal: {} };
+    const contents = [{ role: 'user', parts: [{ functionResponse: { name: 'read', response: { output: text } } }] }];
+    const google = await fire('before_provider_request', { payload: { contents, config } }, ctx);
+    expect(google.contents[0].parts[0].functionResponse.response.output).toContain('Tool output shortened');
+    expect(google.config.abortSignal).toBe(config.abortSignal);
+    expect(google.config.maxOutputTokens).toBeLessThan(config.maxOutputTokens);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
   it('disables incompatible Luna Chat reasoning only for function tools on the first request', async () => {
     const live = await loadRejectedRequestHooks();
     const model = { api: 'openai-completions', provider: 'custom', id: 'gpt-6-luna' };
