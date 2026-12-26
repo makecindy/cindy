@@ -494,6 +494,7 @@ export type HostModelGroupResult = {
   | {
       outcome: 'missing' | 'unavailable';
       skipped?: HostModelGroupSkippedSource[];
+      blockedFallbackProviderIds?: string[];
     });
 
 export interface HostModelGroupSkippedSource {
@@ -584,7 +585,10 @@ export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | 
   };
   if (value.outcome === 'missing' || value.outcome === 'unavailable') {
     const skipped = parseSkippedSources(value.trace);
-    return { ...base, outcome: value.outcome, ...(skipped.length ? { skipped } : {}) };
+    const blocked = Array.isArray(value.blockedFallbackProviderIds)
+      ? value.blockedFallbackProviderIds.map(id => str(id, 256)).filter(Boolean) : [];
+    return { ...base, outcome: value.outcome, ...(skipped.length ? { skipped } : {}),
+      ...(blocked.length ? { blockedFallbackProviderIds: blocked } : {}) };
   }
   if (value.outcome !== 'routed') return null;
   const route = record(value.route);
@@ -746,6 +750,14 @@ export function useHostModelGroupSwitchOffer(
     return () => { cancelled = true; };
   }, [enabled, sessionId, maker, refreshKey, providerGroupExhausted, excludeCurrentModel]);
   return offer;
+}
+
+export function isHostModelGroupFallbackBlocked(result: HostModelGroupResult, draft: NewSessionDraft): boolean {
+  if (result.outcome !== 'unavailable') return false;
+  if (result.skipped?.some(entry =>
+    entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) return true;
+  return !draft.agentDeviceId && !draft.pluginEngine && !!draft.providerId
+    && result.blockedFallbackProviderIds?.includes(draft.providerId) === true;
 }
 
 export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostModelGroupResult | null): NewSessionDraft {

@@ -232,6 +232,23 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(ports.enqueueInput).not.toHaveBeenCalled();
   });
 
+  it.each(['local', 'remote'])('blocks the same unapproved credits fallback during %s atomic creation', async mode => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Daily',
+      creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
+      trace: [{ state: 'skipped', why: 'limited', agentKind: 'codex', model: 'gpt-5', providerId: 'openai',
+        modelName: 'GPT', sourceName: 'OpenAI', quota: null }],
+    };
+    const ports = makePorts({
+      resolveModelGroup: async () => mode === 'local' ? result : modelGroupResolveResultForRemote(result),
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'codex', model: 'gpt-5', providerId: 'openai', modelRoute: { routeId: 'daily', isSourceRoute: true },
+    }), ports)).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*limited/);
+    expect(ports.prepareDeferredSession).not.toHaveBeenCalled();
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
+  });
+
   it('blocks atomic creation before side effects when the selected route hits its reserve', async () => {
     const ports = makePorts({
       resolveModelGroup: vi.fn(async () => ({

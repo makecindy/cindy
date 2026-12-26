@@ -9,6 +9,7 @@ import { connectedProvidersForAgent, type ProviderView } from '@cindy/model-prov
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import {
   isBelowReserveUnavailable,
+  isCreditsExcludedFallback,
   MODEL_GROUPS_IPC,
   modelGroupResolveResultFromRemote,
   type ModelGroupResolveResult,
@@ -833,6 +834,13 @@ export async function runSessionCreateAndEnqueue(
         throwIpcError(
           'MODEL_SELECTION_UNAVAILABLE',
           formatUnavailableModelGroup(asNonEmptyString(resolvedModelRoute.groupName) ?? '', ['belowReserve']),
+        );
+      }
+      if (resolvedModelRoute && !request.agentDeviceId && !request.remoteHostId && request.agentKind !== 'acp'
+        && isCreditsExcludedFallback(resolvedModelRoute, { providerId: request.providerId ?? null })) {
+        throwIpcError(
+          'MODEL_SELECTION_UNAVAILABLE',
+          formatUnavailableModelGroup(asNonEmptyString(resolvedModelRoute.groupName) ?? '', ['limited']),
         );
       }
       if (resolvedModelRoute) {

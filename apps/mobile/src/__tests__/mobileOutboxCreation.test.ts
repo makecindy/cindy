@@ -20,6 +20,7 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { OutboxCreationError } from '@/device-link/remoteStatus';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
+import { parseHostModelGroupResult } from '@/session/hostModelGroups';
 import { buildNewSessionProjectOptions } from '@/session/newSession';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -531,6 +532,26 @@ describe('createMobileOutboxCreationHandlers', () => {
       harness.handlers.createMissingSession(harness.stored, harness.updateRecord),
     ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'auth');
     expect(harness.host.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['openai', 'other', undefined])('checks blocked fallback providers before creation (%s)', async provider => {
+    const harness = makeMockHarness(makeRecord({
+      modelRoute: { routeId: 'route-1', isSourceRoute: true, keptModelName: 'gpt-5', resolved: false },
+    }));
+    harness.resolveModelGroup.mockResolvedValueOnce(parseHostModelGroupResult({
+      outcome: 'unavailable', groupName: 'Daily',
+      ...(provider ? { blockedFallbackProviderIds: [provider] } : {}),
+      trace: [{ state: 'skipped', why: 'limited', providerId: 'openai', model: 'gpt-5' }],
+    }));
+    const creation = harness.handlers.createMissingSession(harness.stored, harness.updateRecord);
+    if (provider === 'openai') {
+      await expect(creation).rejects.toMatchObject({ failureKind: 'model' });
+      expect(harness.host.createSession).not.toHaveBeenCalled();
+      expect(harness.stored.creation?.modelRoute?.resolved).toBe(false);
+    } else {
+      await expect(creation).resolves.toBe(true);
+      expect(harness.host.createSession).toHaveBeenCalledOnce();
+    }
   });
 
   it.each([

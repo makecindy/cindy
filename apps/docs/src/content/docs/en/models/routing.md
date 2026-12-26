@@ -46,6 +46,8 @@ Within a tier, routing considers remaining quota, concurrent sessions and recent
 
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
 
+If a source has just one subscription account on the task computer and its quota runs out, new tasks from your phone won’t fall back to that account to use remaining credits without your approval. Choose another available source or retry when the quota resets.
+
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 
 If a computer disconnects while running a task you sent from a chat app and that run is gone after reconnecting, a model group with automatic switching moves to another source, reviews the progress and continues. Cindy stops and waits for you if shared access has ended, the task is paused or you have sent a new message.
