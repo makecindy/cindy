@@ -663,6 +663,24 @@ it.each(['rejected', 'missing', 'without-overlay'])(
   },
 );
 
+it('requests unprocessed stereo system audio on the first capture and every retry', async () => {
+  const h = setup();
+  h.offer();
+  await flush();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(h.capture).toHaveBeenCalledTimes(1 + DESKTOP_AUDIO_RETRY_MS.length);
+  for (const [constraints] of h.capture.mock.calls)
+    expect(constraints).toEqual({
+      audio: {
+        channelCount: { ideal: 2 },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+      video: { frameRate: { ideal: 60, max: 60 } },
+    });
+});
+
 it('exhausts audio retries without closing video or restarting capture', async () => {
   const h = setup();
   h.offer();
