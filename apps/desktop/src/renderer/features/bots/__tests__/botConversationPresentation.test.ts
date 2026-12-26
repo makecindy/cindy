@@ -11,7 +11,7 @@ import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
 import { buddyLetterReplyTargets, botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, isBuddyTaskLetterMessage, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
 import { collectBotMessageTimeGroups, findFirstUnreadBotReplyClientId } from '../botConversationTimeline';
-import { projectRemoteUsers, reserveRemoteUser } from '../../../lib/remoteUserHandoff';
+import { confirmRemoteUsers, projectRemoteUsers, reserveRemoteUser } from '../../../lib/remoteUserHandoff';
 
 const message = (id: string, role: ChatMessage['role'], content = id,
   extra: Partial<ChatMessage> = {}): MessageRenderItem => ({
@@ -1232,6 +1232,67 @@ describe('buddy letter reply capsule targets', () => {
     expect(rendered.map((row) => row.clientId)).toEqual(['letter', 'user', 'steered-letter', 'answer']);
     expect(buddyLetterReplyTargets(live, [letterRow], undefined,
       { pending: state.pending, tail: state.tail }).size).toBe(0);
+  });
+
+  it('honors confirmed-send predecessor anchors when ordering live rows against history', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letterRow = historyRow('letter', 'user', {
+      createdAt: '2026-12-25T10:00:00.000Z', automationOrigin: sender,
+    });
+    const hostUser = historyRow('user', 'user', { createdAt: '2026-12-25T10:00:05.000Z' });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt: '2026-12-25T10:00:10.000Z', replyToClientId: 'letter', turnCompleted: true,
+    });
+    const reservedUser = reserveRemoteUser(hostUser, [letterRow, answer]);
+    const historyIds = new Set(['letter', 'user']);
+    const confirmed = confirmRemoteUsers(
+      [letterRow, answer, reservedUser],
+      new Set(['letter', 'user']),
+      historyIds,
+    );
+    const confirmedUser = confirmed.find((row) => row.clientId === 'user');
+    expect(confirmedUser?.awaitingPrecedingAssistantIds).toEqual(['letter', 'answer']);
+    expect(confirmedUser?.localSendPrecedingClientIds).toBeUndefined();
+    const snapshotRows = [letterRow, hostUser];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+      stale: true,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, confirmed);
+    expect([...state.tail]).toEqual(['answer']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: confirmed,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      precedingAssistantIds: (row) => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
+      isLocalUser: (row) =>
+        row.role === 'user'
+        && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['letter', 'answer', 'user']);
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect([...buddyLetterReplyTargets(confirmed, snapshotRows, undefined, overlay).keys()]).toEqual(['answer']);
   });
 
   it('ignores a tail-only buddy letter rejected by the history overlay', () => {

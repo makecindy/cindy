@@ -2,6 +2,7 @@ import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow, isSub
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
+import { precedingAssistantAnchors } from '@cindy/maker-shared/message-window';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -419,7 +420,11 @@ function timelineOrderedMessages(
         || (a.tail !== undefined && b.tail !== undefined ? a.tail - b.tail : 0)
         || a.index - b.index)
       .map((entry) => entry.message);
-    return placeLocalHistoryRows(sorted, tailMessages, historyIds);
+    return placeLocalHistoryRows(
+      placePrecedingAssistantRows(sorted, messages, historyIds, overlay),
+      tailMessages,
+      historyIds,
+    );
   }
   const historyIndex = new Map<string, number>();
   historyMessages.forEach((message, index) => {
@@ -434,7 +439,13 @@ function timelineOrderedMessages(
       previousHistory = history;
     }
   });
-  if (anchors.length === 0) return placeLocalHistoryRows(combined, tailMessages, historyIds);
+  if (anchors.length === 0) {
+    return placeLocalHistoryRows(
+      placePrecedingAssistantRows(combined, messages, historyIds, overlay),
+      tailMessages,
+      historyIds,
+    );
+  }
   const ordered: ChatMessage[] = [];
   const emitted = new Set<string>();
   const emit = (message: ChatMessage) => {
@@ -461,7 +472,49 @@ function timelineOrderedMessages(
     if (!historyIds.has(message.clientId)) emit(message);
   }
   for (const message of combined) emit(message);
-  return placeLocalHistoryRows(ordered, tailMessages, historyIds);
+  return placeLocalHistoryRows(
+    placePrecedingAssistantRows(ordered, messages, historyIds, overlay),
+    tailMessages,
+    historyIds,
+  );
+}
+
+function placePrecedingAssistantRows(
+  ordered: readonly ChatMessage[],
+  messages: readonly ChatMessage[],
+  historyIds: ReadonlySet<string>,
+  overlay?: BuddyHistoryOverlay,
+): ChatMessage[] {
+  const liveAssistantIds = new Set(messages.filter((message) =>
+    message.role === 'assistant'
+    && (message.isStreaming === true
+      || overlay?.pending?.has(message.clientId) === true
+      || (overlay?.tail?.has(message.clientId) === true && message.isLocalSystemCard !== true)))
+    .map((message) => message.clientId));
+  const anchors = precedingAssistantAnchors(
+    messages,
+    historyIds,
+    (message) => message.awaitingPrecedingAssistantIds ?? message.localSendPrecedingClientIds,
+    (id) => liveAssistantIds.has(id),
+  );
+  if (anchors.size === 0) return ordered as ChatMessage[];
+  const byId = new Map(ordered.map((message) => [message.clientId, message]));
+  const moved = new Set<string>();
+  for (const message of messages) {
+    const anchorId = anchors.get(message.clientId);
+    if (!anchorId || historyIds.has(message.clientId) || !byId.has(message.clientId)) continue;
+    moved.add(message.clientId);
+  }
+  if (moved.size === 0) return ordered as ChatMessage[];
+  const placed = ordered.filter((message) => !moved.has(message.clientId));
+  for (const message of messages) {
+    const anchorId = anchors.get(message.clientId);
+    if (!anchorId || !moved.has(message.clientId)) continue;
+    const row = byId.get(message.clientId)!;
+    const before = placed.findIndex((candidate) => candidate.clientId === anchorId);
+    placed.splice(before < 0 ? placed.length : before, 0, row);
+  }
+  return placed;
 }
 
 function placeLocalHistoryRows(

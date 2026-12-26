@@ -14,6 +14,28 @@ function historyArtifactsFor<T extends HistoryMessageSource>(snapshot: HistoryVi
   return cached;
 }
 
+export function precedingAssistantAnchors<T extends Pick<HistoryMessageSource, 'clientId' | 'role'>>(
+  liveMessages: readonly T[],
+  historyIds: ReadonlySet<string>,
+  precedingAssistantIds: (message: T) => readonly string[] | undefined,
+  isLiveAssistant: (id: string) => boolean,
+): Map<string, string> {
+  const anchors = new Map<string, string>();
+  for (const user of liveMessages) {
+    if (user.role !== 'user' || !historyIds.has(user.clientId)) continue;
+    const preceding = precedingAssistantIds(user);
+    if (!preceding) continue;
+    let anchor = user.clientId;
+    for (let i = preceding.length - 1; i >= 0; i -= 1) {
+      const id = preceding[i];
+      if (id === undefined) continue;
+      if (historyIds.has(id)) anchor = id;
+      else if (isLiveAssistant(id) && !anchors.has(id)) anchors.set(id, anchor);
+    }
+  }
+  return anchors;
+}
+
 export function renderHistoryView<T extends HistoryMessageSource, TItem>(options: {
   view: HistoryViewController<T>;
   snapshot: HistoryViewSnapshot<T>;
@@ -126,20 +148,14 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     return row?.role === 'assistant' && !seen.has(id) ? [row] : [];
   });
   let pendingIndex = 0;
-  const beforeAnchor = new Map<string, string>();
-  if (options.precedingAssistantIds) {
-    for (const user of options.liveMessages) {
-      if (user.role !== 'user' || !seen.has(user.clientId)) continue;
-      const preceding = options.precedingAssistantIds(user);
-      if (!preceding) continue;
-      let anchor = user.clientId;
-      for (let i = preceding.length - 1; i >= 0; i--) {
-        const id = preceding[i];
-        if (seen.has(id)) anchor = id;
-        else if (live.get(id)?.role === 'assistant' && !beforeAnchor.has(id)) beforeAnchor.set(id, anchor);
-      }
-    }
-  }
+  const beforeAnchor = options.precedingAssistantIds
+    ? precedingAssistantAnchors(
+      options.liveMessages,
+      seen,
+      options.precedingAssistantIds,
+      (id) => live.get(id)?.role === 'assistant',
+    )
+    : new Map<string, string>();
   const orderedLiveMessages = options.liveMessages.map((source) =>
     isPendingHandoff(source) && !seen.has(source.clientId)
       ? pendingTail[pendingIndex++] : source);
