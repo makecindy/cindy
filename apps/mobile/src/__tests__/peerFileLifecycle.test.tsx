@@ -693,8 +693,30 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
-it.each(["resume", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
-  const size = 256 * 1024, version = "a".repeat(64), abort = new AbortController();
+it("finishes a slow playback range while bytes keep arriving", async () => {
+  state.holdReceive = true;
+  const size = 1024 * 1024, version = "a".repeat(64);
+  state.rangeFile = { ticket: "b".repeat(36), size, mimeType: "video/mp4", version };
+  const range = { start: size, end: 2 * size - 1, version };
+  const progress = vi.fn();
+  const pending = state.download("device", "video", undefined, undefined, undefined, progress, range);
+  await vi.advanceTimersByTimeAsync(0);
+  const receive = state.commands.find(c => c.action === "receive");
+  for (let offset = 0; offset < size; offset += 20 * 1024) {
+    const bytes = Math.min(20 * 1024, size - offset);
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    act(() => message({ type: "write", id: `range-${offset}`, args: [receive.args[0], offset, chunk] }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(progress).toHaveBeenLastCalledWith(offset + bytes, size);
+  }
+  act(() => message({ type: "reply", id: receive.id, ok: true, result: null }));
+  await expect(pending).resolves.toMatchObject({ size, version });
+});
+
+it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
+  const delayed = mode === "near-end" || mode === "slow";
+  const size = delayed ? (64 + 64 + 256) * 1024 + Number(mode === "slow") : 256 * 1024;
+  const version = "a".repeat(64), abort = new AbortController();
   const ranges: unknown[] = [], progress: number[] = [];
   let disconnected = false, opens = 0;
   const off = installPeerStreamTransport(() => mode !== "offline" || !disconnected, () => "direct", () => 320);
@@ -714,6 +736,8 @@ it.each(["resume", "changed", "revoked", "offline", "twice", "cancelled"])("reco
         if (mode === "cancelled") abort.abort();
         throw Object.assign(new Error("interrupted"), { code: mode === "revoked" ? "ACCESS_REVOKED" : "DEVICE_OFFLINE" });
       }
+      if (delayed && request.ticket === "b".repeat(36) && request.offset === 65536)
+        await new Promise(resolve => setTimeout(resolve, 15500));
       const remaining = size - (request.ticket === "b".repeat(36) ? 65536 : 0) - request.offset;
       return Buffer.alloc(Math.min(request.maxBytes, remaining), 7).toString("base64");
     }
@@ -726,8 +750,11 @@ it.each(["resume", "changed", "revoked", "offline", "twice", "cancelled"])("reco
       expect(opens).toBe(1);
       return;
     }
+    if (delayed) await vi.advanceTimersByTimeAsync(16000);
     const result = await job;
-    if (mode === "resume") {
+    if (mode === "slow")
+      expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+    if (mode === "resume" || mode === "near-end") {
       expect(result).toMatchObject({ size, version });
       expect(state.written.reduce((sum, n) => sum + n, 0)).toBe(size);
       expect(progress).toEqual([...progress].sort((a, b) => a - b));
