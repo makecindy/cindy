@@ -167,7 +167,7 @@ test('the guest request actions are assembled but no production module loads the
   };
   walk(src);
   assert.deepEqual(importers.sort(), [commandAssembly, liveAssembly, crossRegionAssembly]);
-  assert.deepEqual(externalDormantImporters, []);
+  assert.deepEqual(externalDormantImporters, [path.join('test-support', 'provider-share-entry-fixture.ts')]);
   const liveSource = fs.readFileSync(path.join(src, liveAssembly), 'utf8');
   assert.equal(liveSource.includes('provider-share-guest-local'), false);
   assert.equal(liveSource.includes('createProviderShareGuestLocal'), false);

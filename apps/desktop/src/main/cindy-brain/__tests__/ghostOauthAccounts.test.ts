@@ -141,7 +141,7 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
       : id === GHOST && available ? { instanceKey: GHOST, name: 'Source', manifest: sourceManifest } : null);
     const connectionSources = vi.fn(() => [{ instanceKey: consumer, name: 'Consumer', manifest: consumerManifest },
       ...(available ? [{ instanceKey: GHOST, name: 'Source', manifest: sourceManifest }] : [])]);
-    const mgr = new GhostOauthAccountManager({ vault, fetchImpl: fetchImpl as typeof fetch, openExternal: vi.fn(),
+    const mgr = new GhostOauthAccountManager({ vault, fetchImpl: fetchImpl as typeof fetch, openExternal: autoBrowser(), sleep: instantSleep,
       connectionSource, connectionSources, withMutationLock,
     });
     const selection = { instanceKey: GHOST, secretKey: KEY, accountId: 'acc-1' };
@@ -195,6 +195,30 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
     expect(() => first.assertCurrent?.()).toThrow('OAUTH_REFERENCE_CHANGED');
     expect(await h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).toMatchObject({ ok: false, error: 'AUTH_EXPIRED' });
     expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the reconnected source token for its consumer when an earlier source refresh is rejected late', async () => {
+    const h = setup();
+    const decl = h.consumerManifest.network!.secrets![0]!.oauth!;
+    const sourceDecl = h.sourceManifest.network!.secrets![0]!.oauth!;
+    await expect(h.mgr.reuseAccount(h.consumer, KEY, decl, h.selection)).resolves.toMatchObject({ ok: true });
+    let rejectRefresh!: () => void;
+    const rejection = new Promise<void>((resolve) => { rejectRefresh = resolve; });
+    h.fetchImpl.mockImplementation((async (input: unknown, init?: RequestInit) => {
+      if (String(input) === sourceDecl.identity?.url) return jsonResponse({ email: 'a@b.com' });
+      if (new URLSearchParams(String(init?.body)).get('grant_type') === 'authorization_code') {
+        return jsonResponse({ access_token: 'source-reconnected', expires_in: 3600 });
+      }
+      await rejection;
+      return jsonResponse({ error: 'invalid_grant' }, 400);
+    }) as never);
+    const refreshing = h.mgr.getFreshAccessToken(h.consumer, KEY, decl);
+    await expect(h.mgr.connectAccount(GHOST, KEY, sourceDecl)).resolves.toMatchObject({ ok: true, account: { id: 'acc-1' } });
+    rejectRefresh();
+    await expect(refreshing).resolves.toMatchObject({ ok: false, error: 'REFRESH_FAILED' });
+    await expect(h.mgr.getFreshAccessToken(h.consumer, KEY, decl)).resolves.toMatchObject({
+      ok: true, accessToken: 'source-reconnected', reused: true,
+    });
   });
 
   it('moves only incoming reused OAuth rows with source archival and removes them on uninstall', async () => {
@@ -2955,6 +2979,310 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
   });
 });
 
+describe('重连成功后,此前在途的续期迟到', () => {
+  const OTHER = { id: 'acc-2', label: 'other@b.com', status: 'connected', createdAt: 2 };
+  const RECONNECTED = { accessToken: 'at-reconnect', refreshToken: undefined as string | undefined };
+  const rejected = () => jsonResponse({ error: 'invalid_grant' }, 400);
+  const rotated = () => jsonResponse({ access_token: 'at-stale', refresh_token: 'rt-rotated', expires_in: 3600 });
+
+  function gate() {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    return { open, opened };
+  }
+
+  function reconnectSetup(options: {
+    decl?: GhostOauthDecl;
+    seed?: Record<string, string | null>;
+    late?: () => Response;
+    issued?: { accessToken: string; refreshToken: string | undefined };
+    identity?: () => { email: string; name?: string; picture?: string };
+    onSleep?: () => Promise<void>;
+    deps?: Partial<GhostOauthAccountManagerDeps>;
+  } = {}) {
+    const decl = options.decl ?? DECL;
+    const vault = seededVault('rt-old');
+    for (const [key, value] of Object.entries(options.seed ?? {})) {
+      if (value === null) vault.remove(GHOST, key);
+      else vault.store(GHOST, key, value);
+    }
+    const readFailures = new Set<string>();
+    const storeFailures = new Set<string>();
+    const refresh = gate();
+    const sent: string[] = [];
+    const onAccountStatusChanged = vi.fn();
+    const mgr = new GhostOauthAccountManager({
+      vault: {
+        ...vault,
+        store: (ghostId, key, value) => !storeFailures.has(key) && vault.store(ghostId, key, value),
+        readStrict: (ghostId, key) => {
+          if (readFailures.has(key)) throw new Error('unreadable');
+          return vault.read(ghostId, key);
+        },
+      },
+      openExternal: autoBrowser(),
+      sleep: options.onSleep ?? instantSleep,
+      onAccountStatusChanged,
+      fetchImpl: (async (input, init) => {
+        if (String(input).includes('/userinfo')) return jsonResponse(options.identity?.() ?? { email: 'a@b.com' });
+        const form = new URLSearchParams(String(init?.body ?? ''));
+        if (form.get('grant_type') === 'authorization_code') {
+          const issued = options.issued ?? RECONNECTED;
+          return jsonResponse({
+            access_token: issued.accessToken,
+            expires_in: 3600,
+            ...(issued.refreshToken ? { refresh_token: issued.refreshToken } : {}),
+          });
+        }
+        sent.push(form.get('refresh_token') ?? '');
+        if (sent.length > 1) return jsonResponse({ access_token: 'at-next', expires_in: 3600 });
+        await refresh.opened;
+        return (options.late ?? rejected)();
+      }) as typeof fetch,
+      ...options.deps,
+    });
+    const token = () => mgr.getFreshAccessToken(GHOST, KEY, decl, 'acc-1');
+    const connect = () => mgr.connectAccount(GHOST, KEY, decl);
+    const row = () => mgr.listAccounts(GHOST, KEY).find((account) => account.id === 'acc-1');
+    const refreshTokenInVault = () => vault.read(GHOST, `${KEY}-rt-acc-1`);
+    return { mgr, vault, decl, sent, refresh, readFailures, storeFailures, onAccountStatusChanged, token, connect, row, refreshTokenInVault };
+  }
+
+  it.each([
+    ['拒绝', rejected, 'rt-old'],
+    ['成功且没有轮换', () => jsonResponse({ access_token: 'at-stale', expires_in: 3600 }), 'rt-old'],
+    ['成功且已轮换', rotated, 'rt-rotated'],
+  ] as const)('重连未返回刷新令牌,旧续期迟到的%s → 保留新访问令牌和已连接状态', async (_name, late, refreshToken) => {
+    const h = reconnectSetup({ late });
+    const refreshing = h.token();
+    await expect(h.connect()).resolves.toMatchObject({ ok: true, account: { id: 'acc-1' } });
+    h.refresh.open();
+
+    await expect(refreshing).resolves.toEqual({ ok: false, error: 'REFRESH_FAILED' });
+    expect(h.row()?.status).toBe('connected');
+    expect(h.refreshTokenInVault()).toBe(refreshToken);
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-reconnect' });
+    expect(h.sent).toEqual(['rt-old']);
+    expect(h.onAccountStatusChanged).not.toHaveBeenCalled();
+
+    h.mgr.invalidateAccessToken(GHOST, KEY, 'acc-1');
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-next' });
+    expect(h.sent).toEqual(['rt-old', refreshToken]);
+  });
+
+  it.each([
+    ['拒绝', rejected],
+    ['成功', rotated],
+  ] as const)('换客户端重连并返回新刷新令牌,旧续期迟到的%s → 不覆盖新令牌,不误报需要重新登录', async (_name, late) => {
+    const h = reconnectSetup({ late, issued: { accessToken: 'at-reconnect', refreshToken: 'rt-reconnect' } });
+    const refreshing = h.token();
+    expect(h.mgr.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new')).toBe(true);
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    h.refresh.open();
+
+    await expect(refreshing).resolves.toEqual({ ok: false, error: 'REFRESH_FAILED' });
+    expect(h.sent).toEqual(['rt-old']);
+    expect(h.refreshTokenInVault()).toBe('rt-reconnect');
+    expect(h.row()?.status).toBe('connected');
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-reconnect' });
+  });
+
+  it.each(['换了客户端', '客户端密钥读不出'] as const)('重连未返回刷新令牌且%s → 仍保存轮换后的令牌,之后不重放旧令牌', async (change) => {
+    const h = reconnectSetup({ late: rotated });
+    const refreshing = h.token();
+    if (change === '换了客户端') expect(h.mgr.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new')).toBe(true);
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    if (change === '客户端密钥读不出') h.readFailures.add(`${KEY}-client-secret`);
+    h.refresh.open();
+    await expect(refreshing).resolves.toEqual({ ok: false, error: 'REFRESH_FAILED' });
+    expect(h.refreshTokenInVault()).toBe('rt-rotated');
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-reconnect' });
+
+    h.readFailures.clear();
+    h.mgr.invalidateAccessToken(GHOST, KEY, 'acc-1');
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-next' });
+    expect(h.sent).toEqual(['rt-old', 'rt-rotated']);
+  });
+
+  it('旧续期被拒后等待复读期间重连 → 不再发请求', async () => {
+    const h: ReturnType<typeof reconnectSetup> = reconnectSetup({
+      issued: { accessToken: 'at-reconnect', refreshToken: 'rt-reconnect' },
+      onSleep: async () => { await expect(h.connect()).resolves.toMatchObject({ ok: true }); },
+    });
+    h.refresh.open();
+    await expect(h.token()).resolves.toEqual({ ok: false, error: 'REFRESH_FAILED' });
+    expect(h.sent).toEqual(['rt-old']);
+    expect(h.row()?.status).toBe('connected');
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-reconnect' });
+  });
+
+  it.each([
+    ['没有刷新令牌', null],
+    ['刷新令牌被拒', 'rt-old'],
+  ] as const)('%s,等锁标记过期期间完成重连 → 账号保持已连接', async (_name, initial) => {
+    const waiting = gate();
+    const release = gate();
+    let locks = 0;
+    const h = reconnectSetup({
+      seed: { [`${KEY}-rt-acc-1`]: initial },
+      deps: {
+        withMutationLock: async (_instanceKey, task) => {
+          locks += 1;
+          if (locks === 1) {
+            waiting.open();
+            await release.opened;
+          }
+          return task();
+        },
+      },
+    });
+    h.refresh.open();
+    const refreshing = h.token();
+    await waiting.opened;
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    release.open();
+
+    await expect(refreshing).resolves.toEqual({ ok: false, error: 'REFRESH_FAILED' });
+    expect(h.row()?.status).toBe('connected');
+    expect(h.refreshTokenInVault()).toBe(initial);
+    expect(h.onAccountStatusChanged).not.toHaveBeenCalled();
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-reconnect' });
+  });
+
+  it.each([
+    ['重连失败', 'a@b.com', false],
+    ['另一个账号重连', 'other@b.com', true],
+  ] as const)('%s → 本账号的续期照常完成', async (_name, email, connected) => {
+    const h = reconnectSetup({
+      late: rotated,
+      seed: {
+        [`${KEY}-accounts`]: JSON.stringify({
+          defaultAccountId: 'acc-1',
+          accounts: [{ id: 'acc-1', label: 'a@b.com', status: 'connected', createdAt: 1 }, OTHER],
+        }),
+      },
+      identity: () => ({ email }),
+    });
+    const refreshing = h.token();
+    if (!connected) h.storeFailures.add(`${KEY}-accounts`);
+    await expect(h.connect()).resolves.toMatchObject({ ok: connected });
+    h.storeFailures.clear();
+    h.refresh.open();
+    await expect(refreshing).resolves.toMatchObject({ ok: true, accessToken: 'at-stale' });
+    expect(h.refreshTokenInVault()).toBe('rt-rotated');
+  });
+
+  it('重连已存下新刷新令牌但清单写入失败 → 旧续期的成功结果不覆盖它', async () => {
+    const h = reconnectSetup({ late: rotated, issued: { accessToken: 'at-reconnect', refreshToken: 'rt-reconnect' } });
+    const refreshing = h.token();
+    h.storeFailures.add(`${KEY}-accounts`);
+    await expect(h.connect()).resolves.toMatchObject({ ok: false, error: 'VAULT_WRITE_FAILED' });
+    h.refresh.open();
+    await expect(refreshing).resolves.toMatchObject({ ok: false });
+    expect(h.refreshTokenInVault()).toBe('rt-reconnect');
+  });
+
+  it('重连之后才开始的续期被拒 → 仍标记过期并删除刷新令牌', async () => {
+    const h = reconnectSetup();
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    h.mgr.invalidateAccessToken(GHOST, KEY, 'acc-1');
+    h.refresh.open();
+    await expect(h.token()).resolves.toMatchObject({ ok: false, error: 'AUTH_EXPIRED' });
+    expect(h.row()?.status).toBe('expired');
+    expect(h.refreshTokenInVault()).toBeNull();
+  });
+
+  it('续期途中重连后又断开 → 旧结果不恢复账号', async () => {
+    const h = reconnectSetup({ late: rotated });
+    const refreshing = h.token();
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    expect(h.mgr.disconnectAccount(GHOST, KEY, 'acc-1')).toBe(true);
+    h.refresh.open();
+    await expect(refreshing).resolves.toMatchObject({ ok: false, error: 'AUTH_EXPIRED' });
+    expect(h.row()).toBeUndefined();
+    expect(h.refreshTokenInVault()).toBeNull();
+  });
+
+  it.each([
+    ['扩大', ['scope.a'], ['scope.a', 'scope.b']],
+    ['缩小', ['scope.a', 'scope.b'], ['scope.a']],
+  ] as const)('重连%s授权范围 → 旧续期不改动账号范围和访问令牌', async (_name, before, after) => {
+    const h = reconnectSetup({
+      late: rotated,
+      decl: { ...DECL, scopes: [...after] },
+      seed: {
+        [`${KEY}-accounts`]: JSON.stringify({
+          defaultAccountId: 'acc-1',
+          accounts: [{ id: 'acc-1', label: 'a@b.com', status: 'connected', createdAt: 1, authScopes: before }],
+        }),
+      },
+    });
+    const refreshing = h.token();
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    const manifest = h.vault.read(GHOST, `${KEY}-accounts`);
+    expect(JSON.parse(manifest ?? 'null').accounts[0].authScopes).toEqual(after);
+    h.refresh.open();
+    await expect(refreshing).resolves.toMatchObject({ ok: false, error: 'REFRESH_FAILED' });
+    expect(h.vault.read(GHOST, `${KEY}-accounts`)).toBe(manifest);
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-reconnect' });
+  });
+
+  it('已连接过的账号再次重连 → 仍能识别并丢弃旧续期的访问令牌', async () => {
+    const issued = { accessToken: 'at-first', refreshToken: undefined };
+    const h = reconnectSetup({ late: rotated, issued });
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    h.mgr.invalidateAccessToken(GHOST, KEY, 'acc-1');
+    const refreshing = h.token();
+    issued.accessToken = 'at-second';
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    h.refresh.open();
+    await expect(refreshing).resolves.toEqual({ ok: false, error: 'REFRESH_FAILED' });
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-second' });
+  });
+
+  it.each([
+    ['展示名', { displayTemplate: '{name}' }],
+    ['头像', { avatarPath: 'picture' }],
+  ] as const)('旧续期回填%s等锁期间完成重连 → 不写回旧资料', async (_name, fields) => {
+    const waiting = gate();
+    const release = gate();
+    const written = gate();
+    let locks = 0;
+    let identities = 0;
+    const h = reconnectSetup({
+      decl: { ...DECL, identity: { ...DECL.identity!, ...fields } },
+      late: () => jsonResponse({ access_token: 'at-stale', expires_in: 3600 }),
+      identity: () => {
+        identities += 1;
+        return identities === 1
+          ? { email: 'a@b.com', name: 'stale', picture: 'https://img.example.com/stale.png' }
+          : { email: 'a@b.com' };
+      },
+      deps: {
+        fetchAvatarHop: avatarHopVia(async () => new Response(Buffer.from('stale'), {
+          headers: { 'Content-Type': 'image/png' },
+        })),
+        withMutationLock: async (_instanceKey, task) => {
+          locks += 1;
+          if (locks !== 2) return task();
+          waiting.open();
+          await release.opened;
+          try { return await task(); } finally { written.open(); }
+        },
+      },
+    });
+    h.refresh.open();
+    await expect(h.token()).resolves.toMatchObject({ ok: true, accessToken: 'at-stale' });
+    await waiting.opened;
+    await expect(h.connect()).resolves.toMatchObject({ ok: true });
+    const connected = new Map(h.vault.data);
+    release.open();
+    await written.opened;
+    expect(h.vault.data).toEqual(connected);
+    expect(h.row()).toMatchObject({ label: 'a@b.com', avatarDataUrl: null });
+  });
+});
+
 describe('账号清单操作', () => {
   it('disconnect:摘行 + 清 rt + 默认账号顺延;setDefault 未知账号 → false', async () => {
     const vault = memoryVault({
@@ -3829,5 +4157,389 @@ describe('identity.avatarPath 头像回填', () => {
     });
     expect(readSpy).toHaveBeenCalledTimes(1);
     expect(readSpy).toHaveBeenCalledWith(GHOST, `${KEY}-accounts`);
+  });
+});
+
+describe('expired default account promotion and fail-closed diagnostics (#14555)', () => {
+  it('connectAccount promotes a newly connected account over an expired default (including unlabeled plugins)', async () => {
+    const noIdentityDecl: GhostOauthDecl = {
+      authorizeUrl: DECL.authorizeUrl,
+      tokenUrl: DECL.tokenUrl,
+      scopes: DECL.scopes,
+    };
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-expired',
+        accounts: [{ id: 'acc-expired', label: null, status: 'expired', createdAt: 1 }],
+      }),
+    });
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ access_token: 'at-new', refresh_token: 'rt-new', expires_in: 3600 }),
+    );
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openExternal: autoBrowser(),
+    });
+
+    const connected = await mgr.connectAccount(GHOST, KEY, noIdentityDecl);
+    expect(connected.ok).toBe(true);
+    if (!connected.ok) return;
+    expect(connected.account.isDefault).toBe(true);
+    expect(connected.account.status).toBe('connected');
+
+    const accounts = mgr.listAccounts(GHOST, KEY, noIdentityDecl);
+    expect(accounts).toHaveLength(2);
+    expect(accounts.find((a) => a.id === 'acc-expired')).toMatchObject({
+      status: 'expired',
+      isDefault: false,
+    });
+    expect(accounts.find((a) => a.id === connected.account.id)).toMatchObject({
+      status: 'connected',
+      isDefault: true,
+    });
+
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, noIdentityDecl)).resolves.toMatchObject({
+      ok: true,
+      accessToken: 'at-new',
+      accountId: connected.account.id,
+    });
+  });
+
+  it('connectAccount preserves an existing healthy default when adding a second account', async () => {
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-1',
+        accounts: [{ id: 'acc-1', label: 'work@example.com', status: 'connected', createdAt: 1 }],
+      }),
+      [`${KEY}-rt-acc-1`]: 'rt-1',
+    });
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      if (String(input) === DECL.tokenUrl) {
+        return jsonResponse({ access_token: 'at-2', refresh_token: 'rt-2', expires_in: 3600 });
+      }
+      return jsonResponse({ email: 'personal@example.com' });
+    });
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openExternal: autoBrowser(),
+    });
+
+    const connected = await mgr.connectAccount(GHOST, KEY, DECL);
+    expect(connected.ok).toBe(true);
+    if (!connected.ok) return;
+    expect(connected.account.isDefault).toBe(false);
+    expect(mgr.listAccounts(GHOST, KEY, DECL).find((a) => a.id === 'acc-1')?.isDefault).toBe(true);
+  });
+
+  it('connectAccount same-identity reconnect promotes over an expired default but preserves a healthy default', async () => {
+    const vaultExpiredDefault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-1',
+        accounts: [
+          { id: 'acc-1', label: 'work@example.com', status: 'expired', createdAt: 1 },
+          { id: 'acc-2', label: 'personal@example.com', status: 'expired', createdAt: 2 },
+        ],
+      }),
+    });
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      if (String(input) === DECL.tokenUrl) {
+        return jsonResponse({ access_token: 'at-2', refresh_token: 'rt-2', expires_in: 3600 });
+      }
+      return jsonResponse({ email: 'personal@example.com' });
+    });
+    const mgrExpired = new GhostOauthAccountManager({
+      vault: vaultExpiredDefault,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openExternal: autoBrowser(),
+    });
+
+    const reconnectedOverExpired = await mgrExpired.connectAccount(GHOST, KEY, DECL);
+    expect(reconnectedOverExpired.ok).toBe(true);
+    if (!reconnectedOverExpired.ok) return;
+    expect(reconnectedOverExpired.account.id).toBe('acc-2');
+    expect(reconnectedOverExpired.account.isDefault).toBe(true);
+
+    const vaultHealthyDefault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-1',
+        accounts: [
+          { id: 'acc-1', label: 'work@example.com', status: 'connected', createdAt: 1 },
+          { id: 'acc-2', label: 'personal@example.com', status: 'expired', createdAt: 2 },
+        ],
+      }),
+      [`${KEY}-rt-acc-1`]: 'rt-1',
+    });
+    const mgrHealthy = new GhostOauthAccountManager({
+      vault: vaultHealthyDefault,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openExternal: autoBrowser(),
+    });
+
+    const reconnectedOverHealthy = await mgrHealthy.connectAccount(GHOST, KEY, DECL);
+    expect(reconnectedOverHealthy.ok).toBe(true);
+    if (!reconnectedOverHealthy.ok) return;
+    expect(reconnectedOverHealthy.account.id).toBe('acc-2');
+    expect(reconnectedOverHealthy.account.isDefault).toBe(false);
+    expect(mgrHealthy.listAccounts(GHOST, KEY, DECL).find((a) => a.id === 'acc-1')?.isDefault).toBe(true);
+  });
+
+  it('disconnectAccount removing default prefers a connected remaining account over an expired one', () => {
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-1',
+        accounts: [
+          { id: 'acc-1', label: 'old-default@example.com', status: 'expired', createdAt: 1 },
+          { id: 'acc-2', label: 'also-expired@example.com', status: 'expired', createdAt: 2 },
+          { id: 'acc-3', label: 'healthy@example.com', status: 'connected', createdAt: 3 },
+        ],
+      }),
+      [`${KEY}-rt-acc-3`]: 'rt-3',
+    });
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+      openExternal: vi.fn(),
+    });
+
+    expect(mgr.disconnectAccount(GHOST, KEY, 'acc-1')).toBe(true);
+    const remaining = mgr.listAccounts(GHOST, KEY, DECL);
+    expect(remaining.find((a) => a.id === 'acc-3')?.isDefault).toBe(true);
+    expect(remaining.find((a) => a.id === 'acc-2')?.isDefault).toBe(false);
+  });
+
+  it('getFreshAccessToken fails closed on an expired default without silently switching to a connected sibling and reports expired metadata', async () => {
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-1',
+        accounts: [
+          { id: 'acc-1', label: 'work@example.com', status: 'expired', createdAt: 1 },
+          { id: 'acc-2', label: 'personal@example.com', status: 'connected', createdAt: 2 },
+        ],
+      }),
+      [`${KEY}-rt-acc-2`]: 'rt-personal',
+    });
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ access_token: 'at-personal', expires_in: 3600 }),
+    );
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openExternal: vi.fn(),
+    });
+
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: false,
+      error: 'AUTH_EXPIRED',
+      accountId: 'acc-1',
+      accountLabel: 'work@example.com',
+      isDefault: true,
+      otherConnectedCount: 1,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(mgr.listAccounts(GHOST, KEY, DECL).find((a) => a.id === 'acc-1')?.isDefault).toBe(true);
+
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL, 'acc-2')).resolves.toMatchObject({
+      ok: true,
+      accessToken: 'at-personal',
+      accountId: 'acc-2',
+    });
+  });
+
+  it('invalid_grant on default keeps default fail-closed and reports otherConnectedCount without switching accounts', async () => {
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-1',
+        accounts: [
+          { id: 'acc-1', label: null, status: 'connected', createdAt: 1 },
+          { id: 'acc-2', label: null, status: 'connected', createdAt: 2 },
+        ],
+      }),
+      [`${KEY}-rt-acc-1`]: 'rt-revoked',
+      [`${KEY}-rt-acc-2`]: 'rt-healthy',
+    });
+    const fetchImpl = vi.fn(async () => jsonResponse({ error: 'invalid_grant' }, 400));
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      sleep: instantSleep,
+    });
+
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: false,
+      error: 'AUTH_EXPIRED',
+      accountId: 'acc-1',
+      accountLabel: null,
+      isDefault: true,
+      otherConnectedCount: 1,
+    });
+    const accounts = mgr.listAccounts(GHOST, KEY, DECL);
+    expect(accounts.find((a) => a.id === 'acc-1')).toMatchObject({ status: 'expired', isDefault: true });
+    expect(accounts.find((a) => a.id === 'acc-2')).toMatchObject({ status: 'connected', isDefault: false });
+  });
+
+  it('reused default whose source becomes unavailable fails closed with consumer metadata and never leaks source id', async () => {
+    const consumer = 'consumer-ghost';
+    const decl: GhostOauthDecl = { ...DECL };
+    const sourceManifest: GhostManifest = {
+      schemaVersion: 2,
+      id: GHOST,
+      name: 'Source Plugin',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      tools: [],
+      network: {
+        hosts: ['api.example.com'],
+        secrets: [{ key: KEY, label: 'Account', source: 'oauth', inject: { header: 'Authorization', format: 'Bearer {value}' }, oauth: decl }],
+      },
+    };
+    const consumerManifest: GhostManifest = { ...sourceManifest, id: consumer, name: 'Consumer Plugin' };
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'src-acc-secret-id',
+        accounts: [{ id: 'src-acc-secret-id', label: 'source@example.com', status: 'expired', createdAt: 1 }],
+      }),
+    });
+    vault.store(consumer, `${KEY}-client-id`, 'cid');
+    vault.store(
+      consumer,
+      `${KEY}-accounts`,
+      JSON.stringify({
+        defaultAccountId: 'consumer-reused-row',
+        accounts: [
+          {
+            id: 'consumer-reused-row',
+            label: 'source@example.com',
+            status: 'connected',
+            createdAt: 1,
+            reused: { instanceKey: GHOST, secretKey: KEY, accountId: 'src-acc-secret-id' },
+          },
+          { id: 'consumer-own-row', label: 'own@example.com', status: 'connected', createdAt: 2 },
+        ],
+      }),
+    );
+    vault.store(consumer, `${KEY}-rt-consumer-own-row`, 'rt-own');
+    const sources = new Map([
+      [GHOST, { instanceKey: GHOST, name: 'Source Plugin', manifest: sourceManifest }],
+      [consumer, { instanceKey: consumer, name: 'Consumer Plugin', manifest: consumerManifest }],
+    ]);
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      connectionSource: (id) => sources.get(id) ?? null,
+    });
+
+    await expect(mgr.getFreshAccessToken(consumer, KEY, decl)).resolves.toMatchObject({
+      ok: false,
+      error: 'AUTH_EXPIRED',
+      accountId: 'consumer-reused-row',
+      accountLabel: 'source@example.com',
+      isDefault: true,
+      otherConnectedCount: 1,
+    });
+  });
+
+  it('relocateSourceReferences selects a remaining connected reused account over expired owned or expired reused rows', async () => {
+    const consumer = 'consumer-ghost';
+    const deletedSource = 'deleted-source';
+    const expiredSource = 'expired-source';
+    const healthySource = 'healthy-source';
+    const decl: GhostOauthDecl = { ...DECL };
+    const makeManifest = (id: string, name: string): GhostManifest => ({
+      schemaVersion: 2,
+      id,
+      name,
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      tools: [],
+      network: {
+        hosts: ['api.example.com'],
+        secrets: [{ key: KEY, label: 'Account', source: 'oauth', inject: { header: 'Authorization', format: 'Bearer {value}' }, oauth: decl }],
+      },
+    });
+    const vault = memoryVault();
+    for (const id of [consumer, deletedSource, expiredSource, healthySource]) {
+      vault.store(id, `${KEY}-client-id`, 'cid');
+    }
+    vault.store(expiredSource, `${KEY}-accounts`, JSON.stringify({
+      defaultAccountId: 'src-expired-acc',
+      accounts: [{ id: 'src-expired-acc', label: 'expired-src@example.com', status: 'expired', createdAt: 1 }],
+    }));
+    vault.store(healthySource, `${KEY}-accounts`, JSON.stringify({
+      defaultAccountId: 'src-live-acc',
+      accounts: [{ id: 'src-live-acc', label: 'live-src@example.com', status: 'connected', createdAt: 1 }],
+    }));
+    vault.store(healthySource, `${KEY}-rt-src-live-acc`, 'rt-live-src');
+    vault.store(consumer, `${KEY}-accounts`, JSON.stringify({
+      defaultAccountId: 'reused-deleted-default',
+      accounts: [
+        { id: 'own-expired', label: 'own-expired@example.com', status: 'expired', createdAt: 1 },
+        {
+          id: 'reused-expired',
+          label: 'expired-src@example.com',
+          status: 'connected',
+          createdAt: 2,
+          reused: { instanceKey: expiredSource, secretKey: KEY, accountId: 'src-expired-acc' },
+        },
+        {
+          id: 'reused-live',
+          label: 'live-src@example.com',
+          status: 'connected',
+          createdAt: 3,
+          reused: { instanceKey: healthySource, secretKey: KEY, accountId: 'src-live-acc' },
+        },
+        {
+          id: 'reused-deleted-default',
+          label: 'deleted-src@example.com',
+          status: 'connected',
+          createdAt: 4,
+          reused: { instanceKey: deletedSource, secretKey: KEY, accountId: 'src-deleted-acc' },
+        },
+      ],
+    }));
+
+    const sources = new Map([
+      [consumer, { instanceKey: consumer, name: 'Consumer', manifest: makeManifest(consumer, 'Consumer') }],
+      [expiredSource, { instanceKey: expiredSource, name: 'Expired Source', manifest: makeManifest(expiredSource, 'Expired Source') }],
+      [healthySource, { instanceKey: healthySource, name: 'Healthy Source', manifest: makeManifest(healthySource, 'Healthy Source') }],
+    ]);
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ access_token: 'at-reused-live', expires_in: 3600 }),
+    );
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      connectionSource: (id) => sources.get(id) ?? null,
+    });
+
+    await mgr.relocateSourceReferences(deletedSource, null, [
+      { instanceKey: consumer, keys: [`${KEY}-accounts`] },
+    ]);
+
+    const accounts = mgr.listAccounts(consumer, KEY, decl);
+    expect(accounts.map((a) => a.id)).toEqual(['own-expired', 'reused-expired', 'reused-live']);
+    expect(accounts.find((a) => a.id === 'reused-live')?.isDefault).toBe(true);
+    expect(accounts.find((a) => a.id === 'own-expired')?.isDefault).toBe(false);
+    expect(accounts.find((a) => a.id === 'reused-expired')?.isDefault).toBe(false);
+
+    await expect(mgr.getFreshAccessToken(consumer, KEY, decl)).resolves.toMatchObject({
+      ok: true,
+      accessToken: 'at-reused-live',
+      accountId: 'reused-live',
+    });
   });
 });

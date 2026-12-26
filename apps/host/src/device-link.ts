@@ -2678,7 +2678,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         activityAttention: activity?.attention ?? false,
         ...(activity?.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
         ...(activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
-        ...(activity?.autoRunStartedAtMs !== undefined ? { activityAutoRunStartedAtMs: activity.autoRunStartedAtMs } : {}),
         ...(typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
       };
@@ -3930,6 +3929,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     relay: {
       online: () => client.getStatus() === 'online',
       onChanged: (listener: () => void) => client.onStatusChange(() => listener()),
+    },
+    settings: {
+      inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
+      onDeviceLinkSettingChanged: settings.onDeviceLinkSettingChanged,
     },
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       hostOwnsSettings() && current() && deps.canRegister()),

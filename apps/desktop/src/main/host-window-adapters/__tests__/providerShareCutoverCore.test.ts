@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { IpcMainInvokeEvent } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import { HOST_IPC_ENTRIES, type HostIpcEntry, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { PROVIDER_SHARE_IPC as HOST_SHARE_CONTRACT } from '@cindy/maker-shared/provider-share-host-contract';
 import { PROVIDER_GROUP_IPC } from '../../../shared/providerGroup';
 import { PROVIDER_SHARE_IPC } from '../../../shared/providerShare';
 import { createProviderShareLegacyControl } from '../../device-link/providerShareLegacyControlCore';
@@ -16,11 +17,7 @@ const NOW = Date.parse('2026-12-25T00:00:00.000Z');
 const OWNER = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
 const LINK = `https://cindy.example/provider-share/join#${'B'.repeat(43)}`;
 const CREATE = { action: 'create-link', providerId: 'anthropic' };
-const base = { contractVersion: 1, audience: ['local'], nativeOnly: true, sender: 'trusted-app-renderer', documentScope: 'connection' } as const;
-const H3_STANDIN_ENTRIES: readonly HostIpcEntry[] = [
-  { ...base, access: 'write', channel: PROVIDER_SHARE_IPC.COMMAND, params: [{ type: 'json' }], result: { type: 'json' } },
-  { ...base, access: 'read', channel: PROVIDER_SHARE_IPC.EXPORT_ROSTER, params: [{ type: 'string' }, { type: 'json' }], result: { type: 'json' } },
-];
+const DECLARED_ENTRIES: readonly HostIpcEntry[] = [...HOST_IPC_ENTRIES, ...HOST_SHARE_CONTRACT];
 const ROSTER = {
   providerId: 'anthropic', generation: 'share-runtime:1', membership: '[["m-1"]]',
   rows: [{ shareId: 's-1', memberId: 'm-1', displayName: 'Mia', note: '', status: 'active' }],
@@ -52,9 +49,9 @@ function electronLikeIpcMain() {
   };
 }
 
-function boot(options: { hostClientMode: boolean; entries: readonly HostIpcEntry[] }) {
+function boot(options: { hostClientMode: boolean; entries: readonly HostIpcEntry[]; control?: ReturnType<typeof createProviderShareLegacyControl> }) {
   const order: string[] = [];
-  const control = createProviderShareLegacyControl();
+  const control = options.control ?? createProviderShareLegacyControl();
   const legacy = {
     isActive: () => control.isActive(),
     retire: () => { order.push('legacy-retired'); return control.retire(); },
@@ -125,16 +122,16 @@ function boot(options: { hostClientMode: boolean; entries: readonly HostIpcEntry
 }
 
 const MODES = [
-  { name: 'client mode with the Host share contract', hostClientMode: true, entries: H3_STANDIN_ENTRIES, cutover: true },
+  { name: 'client mode with the Host share contract', hostClientMode: true, entries: DECLARED_ENTRIES, cutover: true },
   { name: 'transitional client mode without it', hostClientMode: true, entries: [] as readonly HostIpcEntry[], cutover: false },
   { name: 'client mode with the contract that ships today', hostClientMode: true, entries: HOST_IPC_ENTRIES, cutover: false },
-  { name: 'standalone desktop', hostClientMode: false, entries: H3_STANDIN_ENTRIES, cutover: false },
+  { name: 'standalone desktop', hostClientMode: false, entries: DECLARED_ENTRIES, cutover: false },
   { name: 'standalone desktop without it', hostClientMode: false, entries: [] as readonly HostIpcEntry[], cutover: false },
 ];
 
 describe('provider share desktop cutover', () => {
   it('retires the legacy runtime before any share channel is registered and leaves both channels to the Host', async () => {
-    const b = boot({ hostClientMode: true, entries: H3_STANDIN_ENTRIES });
+    const b = boot({ hostClientMode: true, entries: DECLARED_ENTRIES });
     expect(b.order).toEqual(['legacy-retired', 'cutover-built active=false', 'host-proxies-registered', 'legacy-ipc-registered']);
     expect(b.legacyStarts.count).toBe(0);
     await expect(b.invoke(PROVIDER_SHARE_IPC.COMMAND, CREATE)).resolves.toMatchObject({ link: LINK });
@@ -147,7 +144,7 @@ describe('provider share desktop cutover', () => {
   });
 
   it('keeps the Host route when a late legacy registration still tries to claim the share channels', async () => {
-    const b = boot({ hostClientMode: true, entries: H3_STANDIN_ENTRIES });
+    const b = boot({ hostClientMode: true, entries: DECLARED_ENTRIES });
     const late = vi.fn();
     for (const channel of SHARE_CHANNELS) expect(() => b.ipcMain.handle(channel, late)).not.toThrow();
     await b.invoke(PROVIDER_SHARE_IPC.COMMAND, CREATE);
@@ -188,7 +185,7 @@ describe('provider share desktop cutover', () => {
   });
 
   it('announces each Host share event once and the retired legacy runtime never announces', () => {
-    const b = boot({ hostClientMode: true, entries: H3_STANDIN_ENTRIES });
+    const b = boot({ hostClientMode: true, entries: DECLARED_ENTRIES });
     expect(b.cutover.windows.route(PROVIDER_SHARE_IPC.REQUESTED, requested(1), OWNER)).toBe(true);
     expect(b.cutover.windows.route(PROVIDER_SHARE_IPC.REQUESTED, requested(1), OWNER)).toBe(true);
     expect(b.cutover.windows.route(PROVIDER_SHARE_IPC.REQUESTED, requested(2), OWNER)).toBe(true);
@@ -196,6 +193,36 @@ describe('provider share desktop cutover', () => {
     expect(b.sent.filter(([channel]) => channel === PROVIDER_SHARE_IPC.REQUESTED)).toHaveLength(2);
     expect(b.legacyStarts.count).toBe(0);
     expect(b.control.isActive()).toBe(false);
+  });
+
+  it('refuses the old writer at the switch, including a write that was already running and one that arrives later', async () => {
+    const control = createProviderShareLegacyControl();
+    const written: string[] = [];
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const running = control.guardCommand(async (assertCurrent) => {
+      entered.resolve();
+      await release.promise;
+      assertCurrent();
+      written.push('running');
+    });
+    const captured = control.capture();
+    await entered.promise;
+    const b = boot({ hostClientMode: true, entries: DECLARED_ENTRIES, control });
+    release.resolve();
+    await expect(running).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(captured).toThrow(/managed by Host/);
+    await expect(control.guardCommand(async () => { written.push('later'); })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await b.invoke(PROVIDER_SHARE_IPC.COMMAND, CREATE);
+    expect(b.host).toHaveBeenCalledOnce();
+    expect(written).toEqual([]);
+  });
+
+  it('is driven by exactly the two channels of the shared Host contract', () => {
+    expect(HOST_SHARE_CONTRACT.map(entry => entry.channel)).toEqual(SHARE_CHANNELS);
+    expect(providerShareHostDeclaresCommand(HOST_SHARE_CONTRACT)).toBe(true);
+    const b = boot({ hostClientMode: true, entries: DECLARED_ENTRIES });
+    expect(DECLARED_ENTRIES.map(entry => entry.channel).filter(channel => b.cutover.handles(channel))).toEqual(SHARE_CHANNELS);
+    expect(b.routed.filter(channel => b.cutover.handles(channel))).toEqual(SHARE_CHANNELS);
   });
 
   it('turns nothing on with the contract that ships today, which declares the two share channels together or not at all', () => {
