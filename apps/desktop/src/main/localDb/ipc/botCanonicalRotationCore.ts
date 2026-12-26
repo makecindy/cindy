@@ -903,7 +903,16 @@ export function startBotCanonicalRotationMaintenance(
           compactedPrefixWatermarks.clear();
         }
         await runRestore(ports);
-        const settings = await options?.readSettings?.();
+        let settings: BotRotationSettings | undefined;
+        try {
+          settings = await options?.readSettings?.();
+        } catch (error) {
+          ports.assertCurrent();
+          const code = (error as NodeJS.ErrnoException | null)?.code;
+          options?.log?.warn?.('Companion canonical rotation settings unavailable, using defaults', {
+            error: typeof code === 'string' ? code : error instanceof Error ? error.name : 'unknown',
+          });
+        }
         ports.assertCurrent();
         if (settings) {
           nextDelay = options?.intervalMs ?? settings.intervalMinutes * 60_000;

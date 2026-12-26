@@ -1,4 +1,11 @@
-import { notifyBotRotationIntervalChanged, collaborationSettingsDefaults } from '../../../maker-host/collaborationSettingsCore.js';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  collaborationSettingsDefaults,
+  notifyBotRotationIntervalChanged,
+  readHostCollaborationSettings,
+} from '../../../maker-host/collaborationSettingsCore.js';
 import { defaultBotRotation } from '../../../../shared/botRotationSettings.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../client/current.js';
 import { contextSnapshotForEvent } from '../../../maker-ipc/sessionContextSnapshot.js';
@@ -1591,6 +1598,67 @@ describe('startBotCanonicalRotationMaintenance', () => {
     stop();
     notifyBotRotationIntervalChanged(collaborationSettingsDefaults);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('falls back to default rotation policy and logs error code when settings file cannot be read', async () => {
+    vi.useFakeTimers();
+    const profileDir = await mkdtemp(path.join(os.tmpdir(), 'bot-rotation-eisdir-'));
+    const { sqlite, client } = createFixtureDb();
+    let stop: (() => void) | undefined;
+    try {
+      await mkdir(path.join(profileDir, 'collaboration-settings.json'));
+      const now = 10_000_000;
+      seedCompanion(sqlite, {
+        botId: 'bot-eisdir',
+        sessionId: 'sess-eisdir',
+        createdAt: now - 2 * 60 * 60_000,
+        lastActivityAt: now - 60 * 60_000,
+        messageCount: BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+      });
+      const log = { warn: vi.fn() };
+      let markReadSettled!: () => void;
+      const readSettled = new Promise<void>(resolve => { markReadSettled = resolve; });
+      let readAttempts = 0;
+      stop = startBotCanonicalRotationMaintenance(() => ({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: async () => false,
+        now: () => now,
+        log,
+      }), {
+        initialDelayMs: 10,
+        restoreInitialDelayMs: 10,
+        log,
+        readSettings: async () => {
+          readAttempts += 1;
+          try {
+            return (await readHostCollaborationSettings(profileDir)).botRotation;
+          } finally {
+            markReadSettled();
+          }
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(10);
+      await readSettled;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(readAttempts).toBe(1);
+      expect(log.warn).toHaveBeenCalledWith(
+        'Companion canonical rotation settings unavailable, using defaults',
+        { error: 'EISDIR' },
+      );
+      expect(JSON.stringify(log.warn.mock.calls)).not.toContain(profileDir);
+      expect(sqlite.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'sess-eisdir'").pluck().get()).toBeNull();
+      expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'sess-eisdir' AND role = 'context_rebuild'").pluck().get())
+        .toBe(1);
+    } finally {
+      stop?.();
+      sqlite.close();
+      await rm(profileDir, { recursive: true, force: true });
+    }
   });
 
   it('uses the latest interval after each sweep and returns to hourly checks on reset', async () => {
