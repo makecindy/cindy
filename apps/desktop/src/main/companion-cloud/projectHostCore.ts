@@ -8,10 +8,9 @@ import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { isBundledMemoryReviewCheckScript, MEMORY_REVIEW_CHECK_FILENAME } from '../maker-ipc/botProjectMemoryReview.js';
 import { botProfileMemoryDir } from '../maker-ipc/botProfileFolder.js';
 import {
-  hasTeammateMemoryMoved,
-  legacyTeammateProjectMemoryDir,
   teammateProjectMemoryDir,
-  unlinkedTeammateProjectMemoryDir,
+  teammateProjectMemoryDirs,
+  type TeammateMemoryDir,
   teammateWorkspaceDir as teammateWorkspace,
 } from '../maker-ipc/botProjectMemory.js';
 import { isTeammateProjectIgnoreReady } from '../maker-ipc/botProjectGitignore.js';
@@ -25,12 +24,9 @@ const RULES_FILE = 'AGENTS.md';
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 
-export async function teammateStoreMemoryDirs(ownerRoot: string, botId: string): Promise<string[]> {
+export async function teammateStoreMemoryDirs(ownerRoot: string, botId: string): Promise<TeammateMemoryDir[]> {
   if (!await readTeammateProjectMode(botId)) return [botProfileMemoryDir(ownerRoot, botId)];
-  const workspace = teammateWorkspace(ownerRoot, botId);
-  return await hasTeammateMemoryMoved(ownerRoot, botId)
-    ? [unlinkedTeammateProjectMemoryDir(workspace)]
-    : [unlinkedTeammateProjectMemoryDir(workspace), await legacyTeammateProjectMemoryDir(ownerRoot, workspace)];
+  return teammateProjectMemoryDirs(ownerRoot, botId);
 }
 
 export async function backupTeammateProject(ownerRoot: string, botId: string, target: string): Promise<void> {

@@ -529,6 +529,22 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     };
   }
 
+  it('keeps account memory usable when project ownership cannot be established', async () => {
+    const dir = path.join(root, 'maker-memory', memoryScopeDirName(buildMemoryScopeKey(PROJECT_DIR)));
+    await fs.mkdir(dir, { recursive: true });
+    const orphan = path.join(dir, 'project_orphan.md');
+    await fs.writeFile(orphan, 'unverified project note');
+    expect(data(await call('memory_write', entry('user', 'nickname', { scope: 'user' })))).toMatchObject({ scope: 'user' });
+    expect(data(await call('memory_list', {}))).toMatchObject([{ scope: 'user', filename: 'user_nickname.md' }]);
+    expect(data(await call('memory_scopes', {}))).toEqual([{ kind: 'user', project: null, count: 1, current: false }]);
+    const index = await manager.getPromptIndex(PROJECT_DIR);
+    expect(index).toContain('title nickname');
+    expect(index).not.toContain('unverified project note');
+    expect(await call('memory_write', entry('project', 'new', { scope: 'project' }))).toMatchObject({ ok: false });
+    expect(await readdir(dir)).toEqual(['project_orphan.md']);
+    expect(await fs.readFile(orphan, 'utf8')).toBe('unverified project note');
+  });
+
   it('写:user 类默认进账号级,其余默认进项目,显式 scope 优先;list / search 标出每条在哪一份', async () => {
     expect(data(await call('memory_write', entry('user', 'nickname')))).toMatchObject({ scope: 'user' });
     expect(data(await call('memory_write', entry('feedback', 'repo-style')))).toMatchObject({ scope: 'project' });

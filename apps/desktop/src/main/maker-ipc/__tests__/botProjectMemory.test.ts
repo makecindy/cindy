@@ -4,12 +4,14 @@ import path from 'node:path';
 
 import { afterEach, expect, it } from 'vitest';
 
+import { memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
+
 import { botProfileDir, botProfileMemoryDir } from '../botProfileFolder.js';
 import {
   TEAMMATE_MEMORY_MOVE_RECEIPT_FILE,
   TEAMMATE_V2_RECEIPT_FILE,
-  legacyTeammateProjectMemoryDir,
   readTeammateMemories,
+  readTeammateMemory,
   teammateMemoryDirs,
   teammateProjectMemoryDir,
   teammateWorkspaceDir,
@@ -33,7 +35,8 @@ it('uploads a V2 teammate\'s project memories, with not-yet-copied earlier ones 
   await put(project, 'user_tea.md', 'project version');
   await put(project, 'MEMORY.md', 'index');
   await put(project, 'README.md', 'portable memory format guide');
-  const outside = await legacyTeammateProjectMemoryDir(root, workspace);
+  const outside = path.join(root, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
+  await put(outside, 'meta.json', JSON.stringify({ absPath: workspace }));
   await put(outside, 'user_tea.md', 'outside version');
   await put(outside, 'feedback_tone.md', 'not moved yet');
   await put(botProfileMemoryDir(root, 'bot_mia'), 'user_tea.md', 'old version');
@@ -50,6 +53,35 @@ it('uploads a V2 teammate\'s project memories, with not-yet-copied earlier ones 
   expect(await read(true)).toEqual({ 'MEMORY.md': 'index', 'user_tea.md': 'project version', 'feedback_tone.md': 'not moved yet' });
   await writeFile(path.join(botProfileDir(root, 'bot_mia'), TEAMMATE_MEMORY_MOVE_RECEIPT_FILE), '{}');
   expect(await read(true)).toEqual({ 'MEMORY.md': 'index', 'user_tea.md': 'project version' });
+});
+
+it('retains the teammate’s own notes when the legacy directory has no owner', async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), 'teammate-memory-'));
+  const workspace = teammateWorkspaceDir(root, 'bot_mia');
+  const outside = path.join(root, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
+  await put(teammateProjectMemoryDir(workspace), 'user_tea.md', 'own');
+  await put(outside, 'project_foreign.md', 'unverified');
+  const dirs = await teammateMemoryDirs(root, 'bot_mia', true);
+  expect(await readTeammateMemories(dirs)).toEqual([{ filename: 'user_tea.md', content: 'own' }]);
+});
+
+it('does not import a different project through the legacy workspace directory', async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), 'teammate-memory-'));
+  const workspace = teammateWorkspaceDir(root, 'bot_mia');
+  const pendingDirs = await teammateMemoryDirs(root, 'bot_mia', true);
+  const outside = path.join(root, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
+  await put(outside, 'meta.json', JSON.stringify({ absPath: workspace }));
+  await put(outside, 'project_foreign.md', 'original');
+  const existing = await teammateMemoryDirs(root, 'bot_mia', true);
+  expect(await readTeammateMemory(existing, 'project_foreign.md')).toBe('original');
+  await rm(outside, { recursive: true });
+  const other = path.join(root, 'bots-bot_mia-workspace');
+  await put(outside, 'meta.json', JSON.stringify({ absPath: other }));
+  await put(outside, 'project_foreign.md', 'another project');
+  expect(await readTeammateMemories(pendingDirs)).toEqual([]);
+  expect(await readTeammateMemory(existing, 'project_foreign.md')).toBeNull();
+  expect(await readTeammateMemories(existing)).toEqual([]);
+  expect(await readTeammateMemories(await teammateMemoryDirs(root, 'bot_mia', true))).toEqual([]);
 });
 
 it('refuses to read a project memory folder that is a link', async () => {

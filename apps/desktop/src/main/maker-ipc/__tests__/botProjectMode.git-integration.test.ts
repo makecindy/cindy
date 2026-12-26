@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
+
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() }, BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('../../localDb/ipc/projectAliases.js', () => ({ listProjectAliases: async () => [], upsertProjectAlias: async () => {} }));
 vi.mock('../../localDb/ipc/recentWorkdirs.js', () => ({ normalizeRecentWorkdirPath: (p: string) => p, upsertRecentWorkdir: async () => true }));
@@ -13,15 +15,17 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 vi.mock('../../worktree/WorktreeManager.js', async () => ({ detectCwd: (await import('../../worktree/detectCwd.js')).detectCwd }));
 vi.mock('@cindy/maker-core', async () => {
-  const [manager, storage, types, resolver] = await Promise.all([
+  const [manager, storage, types, resolver, directory] = await Promise.all([
     import('../../../../../../packages/maker-core/src/memory/manager.js'),
     import('../../../../../../packages/maker-core/src/memory/storage.js'),
     import('../../../../../../packages/maker-core/src/memory/types.js'),
     import('../../../../../../packages/maker-core/src/memory/scope-resolver.js'),
+    import('../../../../../../packages/maker-core/src/memory/scope-directory.js'),
   ]);
   return {
     MEMORY_STORAGE_MIGRATION_RECEIPT: manager.MEMORY_STORAGE_MIGRATION_RECEIPT,
     parseFilename: storage.parseFilename,
+    findMemoryScopeDirectory: directory.findMemoryScopeDirectory,
     memoryScopeDirName: storage.memoryScopeDirName,
     MemoryError: types.MemoryError,
     resolveMemoryScopeKey: resolver.resolveMemoryScopeKey,
@@ -31,7 +35,7 @@ vi.mock('@cindy/maker-core', async () => {
 import { BOT_PROJECT_MEMORY_GITIGNORE, ensureTeammateProjectIgnored, readWorkspaceRepositoryStatus } from '../botProjectMode.js';
 import { prepareBotProjectWorkspace } from '../botProjectMode.desktop.js';
 import { BOT_PROJECT_GITIGNORE } from '../botProjectGitignore.js';
-import { legacyTeammateProjectMemoryDir, teammateProjectMemoryDir, teammateWorkspaceDir } from '../botProjectMemory.js';
+import { teammateProjectMemoryDir, teammateWorkspaceDir } from '../botProjectMemory.js';
 import { gitExec } from '../../worktree/gitExec.js';
 import { createShadowSavepoint } from '../../git-snapshot/gitSnapshotService.js';
 
@@ -172,8 +176,9 @@ describe('buddy repository initialization (#10216)', () => {
     } else await fs.writeFile(ignore, 'node_modules/\n');
     await gitExec(['add', '.gitignore'], workspace);
     await gitExec(['commit', '-m', 'v1'], workspace);
-    const outside = await legacyTeammateProjectMemoryDir(root, workspace);
+    const outside = path.join(root, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
     await fs.mkdir(outside, { recursive: true });
+    await fs.writeFile(path.join(outside, 'meta.json'), JSON.stringify({ absPath: workspace }));
     await fs.writeFile(path.join(outside, 'project_launch.md'), 'Launch on Friday\n');
     await fs.writeFile(path.join(workspace, 'token.json'), '{"refresh_token":"fixture"}\n');
     const versioned = async () => (await gitExec(['log', '--all', '--name-only', '--format='], workspace)).stdout.split('\n').includes('token.json');

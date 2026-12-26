@@ -131,6 +131,7 @@ export {
   type GitProbe,
   type ResolveMemoryScopeKeyDeps,
 } from './memory/scope-resolver.js';
+export { findMemoryScopeDirectory, type MemoryScopeDirectory } from './memory/scope-directory.js';
 export { MemoryFts } from './memory/fts.js';
 export {
   MakerMemoryStore,

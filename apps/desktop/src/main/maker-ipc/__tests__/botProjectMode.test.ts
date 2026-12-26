@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { promises as fs, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import type { ProjectScheduleConfig } from '../../scheduler-host/project-automation-loader.js';
 
-import { MEMORY_STORAGE_MIGRATION_RECEIPT } from '@cindy/maker-core';
+import { MEMORY_STORAGE_MIGRATION_RECEIPT, memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const loader = vi.hoisted(() => ({
@@ -44,7 +44,7 @@ vi.mock('../../worktree/WorktreeManager.js', () => ({ detectCwd: async () => ({ 
 
 import { BOT_PROJECT_LOCAL_GITIGNORE, BOT_PROJECT_MEMORY_GITIGNORE, createBotDefaultProjectSchedule, ensureBotProjectAutomations, ensureTeammateProjectIgnored, moveTeammateMemoryIntoProject } from '../botProjectMode.js';
 import { nameBotProject, prepareBotProjectWorkspace } from '../botProjectMode.desktop.js';
-import { legacyTeammateProjectMemoryDir, teammateProjectMemoryDir, teammateWorkspaceDir } from '../botProjectMemory.js';
+import { teammateProjectMemoryDir, teammateWorkspaceDir } from '../botProjectMemory.js';
 import { importBotSkillFiles } from '../botSkillStore.js';
 import { OWN_RULES_HEADING, importedStandardSkill } from '../botProjectTemplate.js';
 
@@ -129,12 +129,62 @@ describe('moveTeammateMemoryIntoProject', () => {
   };
   const gitAvailable = spawnSync('git', ['--version']).status === 0;
 
+  it('keeps a prepared project usable and retries an unverified legacy move later', async () => {
+    const workspace = teammateWorkspaceDir(root, 'bot_mia');
+    const inside = teammateProjectMemoryDir(workspace);
+    const outside = path.join(root, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
+    await put(inside, MEMORY_STORAGE_MIGRATION_RECEIPT, '{}');
+    await put(inside, 'project_current.md', 'current');
+    await put(outside, 'project_old.md', 'original');
+    const move = () => moveTeammateMemoryIntoProject({ botId: 'bot_mia', ownerRoot: root, workspace });
+    await expect(move()).resolves.toBeNull();
+    expect((await fs.readdir(inside)).sort()).toEqual([MEMORY_STORAGE_MIGRATION_RECEIPT, 'project_current.md']);
+    expect(await fs.readFile(path.join(outside, 'project_old.md'), 'utf8')).toBe('original');
+    await put(outside, 'meta.json', JSON.stringify({ absPath: workspace }));
+    await expect(move()).resolves.toBe(1);
+    expect(await fs.readFile(path.join(inside, 'project_old.md'), 'utf8')).toBe('original');
+    expect(await fs.readFile(path.join(inside, 'project_current.md'), 'utf8')).toBe('current');
+  });
+
+  it('does not publish a staged note if the legacy directory changes owners', async () => {
+    const workspace = teammateWorkspaceDir(root, 'bot_mia');
+    const outside = path.join(root, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
+    await put(outside, 'meta.json', JSON.stringify({ absPath: workspace }));
+    await put(outside, 'project_launch.md', 'original');
+    const copy = fs.copyFile.bind(fs);
+    const swap = vi.spyOn(fs, 'copyFile').mockImplementationOnce(async (from, to, flags) => {
+      writeFileSync(path.join(outside, 'meta.json'), JSON.stringify({ absPath: path.join(root, 'bots-bot_mia-workspace') }));
+      writeFileSync(path.join(outside, 'project_launch.md'), 'another project');
+      await copy(from, to, flags);
+    });
+    try {
+      await expect(moveTeammateMemoryIntoProject({ botId: 'bot_mia', ownerRoot: root, workspace }))
+        .rejects.toMatchObject({ code: 'invalid-scope' });
+      expect(swap).toHaveBeenCalledOnce();
+      expect(await fs.readdir(teammateProjectMemoryDir(workspace))).toEqual([]);
+    } finally {
+      swap.mockRestore();
+    }
+  });
+
+  it('leaves a colliding project untouched when moving teammate memory', async () => {
+    const workspace = teammateWorkspaceDir(root, 'bot_mia');
+    const outside = path.join(root, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
+    const other = path.join(root, 'bots-bot_mia-workspace');
+    await put(outside, 'meta.json', JSON.stringify({ absPath: other }));
+    await put(outside, 'project_launch.md', 'other project');
+    expect(await moveTeammateMemoryIntoProject({ botId: 'bot_mia', ownerRoot: root, workspace })).toBe(0);
+    expect(await fs.readFile(path.join(outside, 'project_launch.md'), 'utf8')).toBe('other project');
+    expect(await fs.readdir(teammateProjectMemoryDir(workspace))).not.toContain('project_launch.md');
+  });
+
   it.skipIf(!gitAvailable)('moves the memory into the project once, never over newer records, keeping the old place', async () => {
     const workspace = teammateWorkspaceDir(root, 'bot_mia');
     await fs.mkdir(workspace, { recursive: true });
     expect(spawnSync('git', ['init', '-q'], { cwd: workspace }).status).toBe(0);
-    const outside = await legacyTeammateProjectMemoryDir(root, workspace);
+    const outside = path.join(root, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
     const inside = teammateProjectMemoryDir(workspace);
+    await put(outside, 'meta.json', JSON.stringify({ absPath: workspace }));
     await put(outside, 'user_tea.md', 'older');
     await put(outside, 'project_launch.md', 'only outside');
     await put(outside, 'MEMORY.md', 'old index');
@@ -145,7 +195,7 @@ describe('moveTeammateMemoryIntoProject', () => {
     expect(await fs.readFile(path.join(inside, 'user_tea.md'), 'utf8')).toBe('newer');
     expect(await fs.readFile(path.join(inside, 'project_launch.md'), 'utf8')).toBe('only outside');
     expect((await fs.readdir(inside)).sort()).toEqual([MEMORY_STORAGE_MIGRATION_RECEIPT, 'project_launch.md', 'user_tea.md']);
-    expect((await fs.readdir(outside)).sort()).toEqual(['MEMORY.md', 'project_launch.md', 'user_tea.md']);
+    expect((await fs.readdir(outside)).sort()).toEqual(['MEMORY.md', 'meta.json', 'project_launch.md', 'user_tea.md']);
     expect(snapshot).toHaveBeenCalledOnce();
 
     const ignored = (file: string) => spawnSync('git', ['check-ignore', '-q', file], { cwd: workspace }).status === 0;
