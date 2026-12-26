@@ -1,5 +1,5 @@
 export function parsePluginSelectionArgs(
-  position: string | undefined,
+  position: unknown,
   action: { selection?: unknown; input?: unknown; requestId?: unknown },
 ): { selection?: string } {
   const { selection, input, requestId } = action;
