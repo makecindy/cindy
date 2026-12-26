@@ -191,6 +191,7 @@ import {
   setOrdinaryPeerLinkAcceptedListener,
   setRemoteInvokeBusyChangedListener,
   dropAllControllers,
+  disconnectController,
   dropControllersBeforeRevocation,
   getTrackedControllerIds,
   isControllerLinkBeforeRevocation,
@@ -1271,6 +1272,7 @@ export interface DeviceLinkServiceOptions {
   taskActivity?: {
     getLocalTaskActivitySnapshots(): AgentIslandSessionSnapshot[];
     getLocalTaskOverview(): AgentIslandSessionSnapshot[];
+    getPhoneTaskOverview(): AgentIslandSessionSnapshot[];
     getNotificationRequestIds?(sessionId: string): string[];
     subscribeTaskOverview(listener: () => void): () => void;
     setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks'], awaitingAnswer?: StartupInterruptedActivity['tasks']): void;
@@ -1766,7 +1768,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const cached = remoteControlEnabled ? startupReader?.cached() : undefined;
     const restored = remoteControlEnabled ? island.restoredAwaitingQuestionTasks?.() ?? [] : [];
     const startup = restored.length ? { ...cached, awaitingAnswer: [...cached?.awaitingAnswer ?? [], ...restored] } : cached;
-    const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], {
+    const body = projectHostTaskActivity(remoteControlEnabled ? island.getPhoneTaskOverview() : [], {
       interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer,
     });
     const key = JSON.stringify([baseUrl, userId, body]);
@@ -3371,6 +3373,10 @@ export function getControllerName(deviceId: string): string | undefined {
 
 export function disconnectAllControllers(): void {
   if (client) dropAllControllers(client, 'user');
+}
+
+export function disconnectOneController(deviceId: string): void {
+  if (client) disconnectController(client, deviceId);
 }
 
 export async function revokeController(deviceId: string): Promise<void | string> {

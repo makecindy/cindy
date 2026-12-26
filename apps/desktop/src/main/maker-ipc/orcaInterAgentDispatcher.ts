@@ -76,7 +76,7 @@ export interface DispatchOrcaInterAgentMessageParams {
   autoBridge?: true;
   followUpEvent?: { agentText: string };
   verifyQueueNotice?: () => Promise<boolean>;
-  hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
+  hostContinuation?: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>;
   delivery?: 'queue' | 'steer';
   silent?: boolean;
   imagePaths?: string[];
@@ -535,7 +535,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         deliveryAttempt.started = true;
         const onQueueOwned = () => { queueOwnsAccepted = true; };
         if (params.hostContinuation) {
-          if (!params.hostContinuation(queued)) throw new Error('Startup continuation was superseded');
+          if (!await params.hostContinuation(queued)) throw new Error('Startup continuation was superseded');
           onQueueOwned();
         } else if (params.verifyQueueNotice) {
           await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent, params.verifyQueueNotice);

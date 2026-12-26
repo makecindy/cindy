@@ -113,6 +113,10 @@ Rotating your phone during a video preview keeps your playback position. When yo
 
 In a task or a companion chat, ask Cindy to send the PDFs. Pictures in the file list below the reply show a thumbnail. Tap a file to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
 
+On phones and computers, the list shows the first five files. Expand it to see the rest. Cards link to the original file, including videos over 100 MB. Transfer and preview support depend on the connection and file format.
+
+On the same device, video and file cards share cached copies of the original. While the version is unchanged and the copy is still available, you can save a fully cached video or replay a downloaded one without downloading it again. Connections that support range requests can fetch just the missing parts.
+
 Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
 If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.

@@ -20,7 +20,6 @@ import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
 import { sessionInboxActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
-import { useInboxAutoRunStart, type InboxAutoRunStartReader } from '@/features/cc-agent/lib/inboxAutoRunStart';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   useRemoteProjectSessions,
@@ -132,7 +131,6 @@ export interface BotWorkspaceInboxContext {
   isProjectMuted?: (session: Session) => boolean;
   getTurnInboxPolicy?: (session: Session) => 'silent' | 'notify' | undefined;
   getAutoRuns?: InboxAutoRunReader;
-  getAutoRunStart?: InboxAutoRunStartReader;
 }
 
 export type BotWorkspaceIdentity = Pick<
@@ -248,7 +246,6 @@ function buildTaskInput(
         turnInboxPolicy:
           inboxContext?.getTurnInboxPolicy?.(session) ?? remoteActivity?.turnInboxPolicy,
         autoRuns: inboxContext?.getAutoRuns?.(session),
-        autoRunStartedAtMs: inboxContext?.getAutoRunStart?.(session),
       },
     },
     meta: {
@@ -367,7 +364,6 @@ export function classifyBotWorkspaceTasks(
 function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspaceInboxContext {
   const followingSessions = useActiveFollowUpSessions(sessions);
   const getAutoRuns = useInboxAutoRuns();
-  const getAutoRunStart = useInboxAutoRunStart();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -389,12 +385,10 @@ function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspace
           ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
           : localInboxPolicies.get(session.id),
       getAutoRuns,
-      getAutoRunStart,
     }),
     [
       followingSessions,
       getAutoRuns,
-      getAutoRunStart,
       inflightSilencedSessions,
       localInboxPolicies,
       localProjectInfo,

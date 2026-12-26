@@ -2194,6 +2194,22 @@ describe('modern link-open and viewing vs executing controller activity', () => 
     expect(getUpdateRelaunchControllers()).toEqual([]);
   });
 
+  it('leaves out the open task view of the computer that asked for the update, but not its remote desktop', () => {
+    __testing.setActiveClient(mkClient() as never);
+    for (const deviceId of ['studio', 'laptop']) {
+      __testing.handleSubscriptionFrame(deviceId, {
+        channel: DL_SUBSCRIBE_CHANNEL,
+        args: [{ topics: ['session:s-open'], controllerName: deviceId }],
+      });
+    }
+    expect(getUpdateRelaunchControllers()).toHaveLength(2);
+    expect(getUpdateRelaunchControllers('studio')).toEqual([{ deviceId: 'laptop', name: 'laptop' }]);
+
+    setRemoteDesktopSessionActivity({ peer: 'studio', controlling: false });
+    expect(getUpdateRelaunchControllers('studio').map(({ deviceId }) => deviceId).sort()).toEqual(['laptop', 'studio']);
+    setRemoteDesktopSessionActivity(null);
+  });
+
   it('tracks remote desktop viewing vs active control separately and protects remote desktop from idle relaunch', () => {
     setRemoteDesktopSessionActivity({ peer: 'mac-rd', controlling: false });
     expect(getActiveControllers()).toEqual([{ deviceId: 'mac-rd', name: 'mac-rd' }]);

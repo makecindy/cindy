@@ -177,9 +177,9 @@ export async function selectSessionWithCount(
 }
 
 export async function selectOrdinarySessionWithCount(
-  db: DbClient['drizzle'], id: string,
+  db: DbClient['drizzle'], id: string, includePluginSession = false,
 ): Promise<SessionRowWithCount | undefined> {
-  const [row] = await db.select(sessionReadSelection(false)).from(sessions)
+  const [row] = await db.select(sessionReadSelection(includePluginSession)).from(sessions)
     .where(and(eq(sessions.id, id), ne(sessions.status, 'deleted'), ordinaryTaskListFilter()))
     .limit(1);
   return row && flattenSessionReadRow(hideSilentGroupPreview(row, createSilentGroupRunLookup()));

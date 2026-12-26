@@ -1,3 +1,7 @@
+import {
+  createShareRecoveryRetry,
+  type ShareRecoveryRetryOptions,
+} from '../agent/wave4/providerShareRecoveryRetryCore.js';
 import type { ShareGuestGateView } from '../agent/wave4/providerShareGuestAdmissionCore.js';
 import type { ShareMemberEffects } from '../agent/wave4/providerShareMembershipCore.js';
 import type { RemoteAgentHostDeps } from '../../../desktop/src/main/remote-agent/host/runHost.js';
@@ -55,6 +59,7 @@ type ServiceCommand = {
     complete(): readonly ProviderShareOwned[] | null;
     guestAccess: ShareVaultRoster['guestAccess'];
     onRuntimeChanged(listener: Check): Check;
+    onMembersChanged?(listener: (members: readonly unknown[] | null) => void): Check;
   };
   reconnect: { open(): boolean };
 };
@@ -104,6 +109,7 @@ export interface ShareAssemblyInputs<W extends ServiceWriter, G extends AccountG
     writer: NoInfer<W>; vault: Vault; check: Check; capture(): Check;
     owner: string; device: string; signal: AbortSignal;
   }): Standby;
+  recovery?: Pick<ShareRecoveryRetryOptions, 'timers' | 'delaysMs' | 'maxSignalRetries'>;
 }
 
 interface ServiceInputs<W extends ServiceWriter, G extends AccountGrant, P, C extends ServiceCommand>
@@ -210,11 +216,16 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
     let revision = 0;
     let last: { raw: Raw; value: ShareVaultRoster } | undefined;
     let command: C;
-    function writable() {
+    function alive() {
       try {
         checkAccount();
         const state = writer.state();
-        return number === id && !!current() && state.phase === 'open' && state.generation === generation && !deps.held();
+        return number === id && !!current() && state.phase === 'open' && state.generation === generation;
+      } catch { return false; }
+    }
+    function writable() {
+      try {
+        return alive() && !deps.held();
       } catch { return false; }
     }
     function check() {
@@ -276,12 +287,18 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
     let pending = Promise.resolve(false);
     let started = false;
     let refreshing: { token: number; key: string | null } | undefined;
+    const retry = createShareRecoveryRetry({
+      ...deps.recovery,
+      canRetry: () => started && !controller.signal.aborted && sameAccount() && !deps.held() && deps.online() && writable(),
+      run: () => scheduleRefresh(command.lifecycle.runtimeKey(), true),
+    });
     function invalidate() {
       revision++;
       ready = null;
       refreshing = undefined;
     }
-    function scheduleRefresh(initialKey: string | null) {
+    function scheduleRefresh(initialKey: string | null, fromRetry = false) {
+      if (!fromRetry) retry.begin();
       invalidate();
       const token = revision;
       const target = { token, key: initialKey };
@@ -354,14 +371,27 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
           ready = next;
         };
         try {
-          if (!vault.awaitingRoster()) ready = (await run()).raw;
-          else if (!guests) await settle(verify);
+          if (!vault.awaitingRoster()) {
+            const next = (await run()).raw;
+            verify();
+            ready = next;
+          } else if (!guests) await settle(verify);
           verify();
           await guests?.admission.recover();
           verify();
-          return reconciled();
+          const ok = reconciled();
+          if (!ok && token === revision) ready = null;
+          return ok;
         } finally { settle = undefined; }
-      }).catch(() => false).finally(() => {
+      }).catch(() => {
+        if (token === revision) ready = null;
+        return false;
+      }).then(ok => {
+        if (token !== revision) return ok;
+        if (ok) retry.succeeded();
+        else if (!fromRetry) retry.failed();
+        return ok;
+      }).finally(() => {
         if (refreshing === target) refreshing = undefined;
       });
       return pending;
@@ -381,14 +411,17 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
     }
     const relay = deps.subscribe(() => {
       invalidate();
-      if (!deps.online()) standby?.disconnected();
-      else {
+      if (!deps.online()) {
+        retry.cancel();
+        standby?.disconnected();
+      } else {
         void standby?.connected().catch(() => false);
         void refresh();
       }
     });
     const boundary = deps.boundary(() => {
       invalidate();
+      retry.cancel();
       standby?.halt();
       if (sameAccount() && !deps.held()) void refresh();
     });
@@ -398,6 +431,7 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       if (!key) {
         if (refreshing && refreshing.token === revision && refreshing.key === null) return;
         invalidate();
+        retry.cancel();
         return;
       }
       if (refreshing && refreshing.token === revision) {
@@ -409,19 +443,27 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       }
       if (ready && ready.key === key) return;
       invalidate();
+      retry.cancel();
       if (started && sameAccount() && !deps.held() && deps.online() && writable()) void scheduleRefresh(key);
+    });
+    const membersChanged = command.lifecycle.onMembersChanged?.(members => {
+      if (controller.signal.aborted || !members) return;
+      retry.signal();
     });
     let stopping: Promise<void> | undefined;
     function halt() {
       invalidate();
+      retry.cancel();
       standby?.halt();
     }
     function drain() {
       if (stopping) return stopping;
       halt();
+      retry.stop();
       relay();
       boundary();
       runtimeChanged();
+      membersChanged?.();
       standby?.close();
       controller.abort();
       vault.retire();
@@ -429,7 +471,7 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       return stopping;
     }
     return {
-      command, vault, refresh, halt, drain, writable, standby, check,
+      command, vault, refresh, halt, drain, alive, writable, standby, check,
       settle: (guard: Check): Promise<void> => (settle ?? unavailable())(guard),
       settled: () => pending,
       async start() {

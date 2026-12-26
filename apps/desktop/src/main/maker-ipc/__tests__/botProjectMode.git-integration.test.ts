@@ -22,7 +22,7 @@ vi.mock('@cindy/maker-core', async () => {
   return {
     MEMORY_STORAGE_MIGRATION_RECEIPT: manager.MEMORY_STORAGE_MIGRATION_RECEIPT,
     parseFilename: storage.parseFilename,
-    memoryScopeDirName: storage.memoryScopeDirName,
+    sanitizeWorkdir: storage.sanitizeWorkdir,
     MemoryError: types.MemoryError,
     resolveMemoryScopeKey: resolver.resolveMemoryScopeKey,
   };
