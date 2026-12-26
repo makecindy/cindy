@@ -6,6 +6,7 @@ import {
   resolveActiveCompanionBotIdForSession,
 } from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
+import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channelToolScope.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import { hostModelPriceOverrides } from './modelPriceOverridesCore.js';
 import type { createHostSessionControl } from './session-control.js';
@@ -275,6 +276,11 @@ export function createHostToolService(options: Options) {
         });
       },
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
+      isWechatCaller: context => {
+        const sessionInstanceId = context.sessionInstanceId
+          ?? (context.sessionId ? options.getSession(context.sessionId)?.instanceId : undefined);
+        return readChannelToolScope({ sessionId: context.sessionId, sessionInstanceId })?.channel === 'wechat';
+      },
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
         getPluginPendingCallSessionIds: (pluginId: string) => {
