@@ -12,7 +12,10 @@ export class ScheduleRemoteSourceError extends Error {
 }
 
 export function omitScheduleRemoteSource(errorMsg: string): string {
-  return errorMsg.replace(/(\[REMOTE_AGENT_[A-Z_]+\][\s\S]*)\nSource: [^\n]*$/, '$1');
+  const at = errorMsg.lastIndexOf(REMOTE_SOURCE_LABEL);
+  if (at < 0 || errorMsg.indexOf('\n', at + 1) >= 0) return errorMsg;
+  const head = errorMsg.slice(0, at);
+  return head.includes('[REMOTE_AGENT_') ? head : errorMsg;
 }
 
 export interface PreRunHookCompletionOutcome {

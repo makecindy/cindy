@@ -15,7 +15,7 @@ import type {
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError, ScheduleRemoteSourceError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { omitScheduleRemoteSource, ScheduleQueueInterruptedError, ScheduleRemoteSourceError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
   classifyPersistentPrecheckHookFailure,
@@ -4712,6 +4712,14 @@ describe('Scheduler', () => {
     expect(run.errorMsg).toBe(`${reason}\nSource: Shared by Alex`);
     expect(warn).toHaveBeenCalledWith('schedule fire failed', expect.objectContaining({ error: reason }));
     expect(JSON.stringify(warn.mock.calls)).not.toContain('Alex');
+  });
+
+  it('only drops a trailing source line that follows a remote agent code', () => {
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] refused';
+    expect(omitScheduleRemoteSource(`${reason}\nSource: Office`)).toBe(reason);
+    expect(omitScheduleRemoteSource('disk full\nSource: Office')).toBe('disk full\nSource: Office');
+    expect(omitScheduleRemoteSource(`${reason}\nSource: Office\nmore`)).toBe(`${reason}\nSource: Office\nmore`);
+    expect(omitScheduleRemoteSource('[REMOTE_AGENT_A]'.repeat(50_000))).toHaveLength(16 * 50_000);
   });
 
   it("script 任务失败消息含 'abort' 字样不误判成 aborted:记 failed 且照常重排(codex review 966)", async () => {
