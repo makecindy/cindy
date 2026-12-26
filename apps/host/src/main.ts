@@ -2673,7 +2673,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         hasDraft: async id => (await getHostComposerDraft(id)).draft !== null,
         log: companionProfilePorts.log,
       };
-    }, { log: companionProfilePorts.log });
+    }, {
+      log: companionProfilePorts.log,
+      readSettings: async () => (await readHostCollaborationSettings(profileDir)).botRotation,
+    });
   }
   const accountEpoch = getActiveDataOwnerPushStamp().ownerGeneration;
   const accountRealm = account.realm;
