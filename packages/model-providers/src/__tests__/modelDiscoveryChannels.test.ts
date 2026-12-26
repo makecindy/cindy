@@ -766,6 +766,88 @@ describe('Sub2API Codex manifest reasoning', () => {
     expect(model.discoveredMetadata).toMatchObject({ efforts: [], defaultEffort: null });
   });
 
+  it('imports reasoning_levels unless a supported declaration or explicit disable takes priority', () => {
+    const models = parseModelsListResponse({ data: [
+      { id: 'levels-only', reasoning_levels: ['low', 'ultra', 'persistent', 'future', 'low'] },
+      { id: 'supported-wins', supported_reasoning_levels: [{ effort: 'high' }], reasoning_levels: ['ultra'] },
+      { id: 'disabled', reasoning: false, reasoning_levels: ['ultra'] },
+      { id: 'empty-supported', supported_reasoning_levels: [], reasoning_levels: ['ultra'] },
+      { id: 'direct', efforts: ['medium'], reasoning_levels: ['ultra'] },
+      { id: 'unrecognized', reasoning_levels: ['future'] },
+      { id: 'malformed', reasoning_levels: ['low', { effort: 'high' }] },
+      { id: 'no-reasoning', supportsReasoning: false, reasoning_levels: ['high'] },
+    ] })!;
+    expect(models.map(model => model.discoveredMetadata?.efforts))
+      .toEqual([['low', 'ultra', 'persistent'], ['high'], [], [], ['medium'], undefined, undefined, undefined]);
+    const provider = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: { codex: {
+      baseUrl: 'https://relay.example/v1', models: mergeDiscoveredRuntimeModels([], models),
+    } } });
+    expect(provider.models.codex?.find(model => model.id === 'levels-only'))
+      .toMatchObject({ efforts: ['low', 'ultra', 'persistent'] });
+  });
+
+  it.each([
+    { supported_reasoning_levels: [{ effort: 'future' }] },
+    { supported_reasoning_levels: ['future'] },
+    { reasoning_levels: ['future'] },
+  ])('keeps discovered efforts when a refresh reports unrecognized levels %j', fields => {
+    const id = 'relay-model';
+    const first = parseModelsListResponse({ data: [
+      { id, reasoning_levels: ['low', 'high'], default_reasoning_level: 'high' },
+    ] })!;
+    const saved = mergeDiscoveredRuntimeModels([{ id, name: id,
+      reasoningEfforts: ['medium'], reasoningDefaultEffort: 'medium' }], first);
+    expect(saved[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
+    const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
+    expect(refresh[0]).not.toHaveProperty('unrecognizedReasoningLevels');
+    expect(refresh[0].discoveredMetadata?.supportsReasoning).toBeUndefined();
+    const updated = mergeDiscoveredRuntimeModels(saved, JSON.parse(JSON.stringify(refresh)));
+    expect(updated[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
+    expect(updated[0]).not.toHaveProperty('unrecognizedReasoningLevels');
+    const restored = mergeDiscoveredRuntimeModels(updated, first);
+    expect(restored[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
+    for (const models of [updated, restored]) {
+      const provider = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: {
+        codex: { baseUrl: 'https://relay.example/v1', models },
+      } });
+      expect(provider.models.codex?.[0]).toMatchObject({ efforts: ['medium'], defaultEffort: 'medium' });
+    }
+  });
+
+  it.each([
+    {},
+    { reasoning_levels: [''] },
+    { reasoning_levels: [{ effort: 'future' }] },
+    { supported_reasoning_levels: [{ other: 'future' }] },
+  ])('keeps discovered levels on an absent or malformed declaration %j', fields => {
+    const id = 'relay-model';
+    const saved: ProviderRuntimeModelConfig[] = [
+      { id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } },
+    ];
+    const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
+    expect(mergeDiscoveredRuntimeModels(saved, refresh)[0].discoveredMetadata)
+      .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+  });
+
+  it('respects explicit capability and default values alongside unknown levels', () => {
+    const discovered = parseModelsListResponse({ data: [
+      { id: 'disabled', supportsReasoning: false, supported_reasoning_levels: ['future'] },
+      { id: 'unchanged', reasoning_levels: ['future'], default_reasoning_level: 'low' },
+      { id: 'invalid', reasoning_levels: [{ value: 'future' }] },
+      { id: 'mixed', reasoning_levels: ['high', 'future'] },
+    ] })!;
+    const previous: ProviderRuntimeModelConfig[] = discovered.map(({ id }) => ({
+      id, name: id, discoveredMetadata: { efforts: ['medium'], defaultEffort: 'medium' },
+    }));
+    const models = mergeDiscoveredRuntimeModels(previous, discovered);
+    expect(models[0].discoveredMetadata?.supportsReasoning).toBe(false);
+    expect(models[0].discoveredMetadata?.efforts).toBeUndefined();
+    expect(models[0].discoveredMetadata?.defaultEffort).toBe('medium');
+    expect(models[1].discoveredMetadata).toEqual({ efforts: ['medium'], defaultEffort: 'low' });
+    expect(models[2].discoveredMetadata).toEqual(previous[2].discoveredMetadata);
+    expect(models[3].discoveredMetadata?.efforts).toEqual(['high']);
+  });
+
   it('applies the same rule to Sub2API values and OpenCode Go effort strings', () => {
     const levels = ['high', 'future', 'low', 'high'];
     const models = parseModelsListResponse({ data: [
@@ -842,6 +924,110 @@ describe('string-array reasoning effort declarations', () => {
       reasoning_options: [{ type: 'effort', values: ['future'] }] }] }, vercelUrl)!;
     expect(model.discoveredMetadata?.efforts).toBeUndefined();
   });
+
+  it.each([
+    ['reasoning.supportedEfforts', { reasoning: { supportedEfforts: ['future'] } }, undefined],
+    ['reasoning.supported_efforts', { reasoning: { supported_efforts: ['future'] } }, undefined],
+    ['record.supported_efforts', { supported_efforts: ['future'] }, undefined],
+    ['Vercel reasoning_options', { type: 'language', reasoning_options: [{ type: 'effort', values: ['future'] }] }, vercelUrl],
+    ['OpenCode Go effort', { capabilities: { reasoning: { supported: true, effort: ['future'] } } }, 'https://opencode.ai/zen/go/v1/models'],
+    ['OpenCode Go malformed effort', { capabilities: { reasoning: { supported: true, effort: ['low', 42] } } }, 'https://opencode.ai/zen/go/v1/models'],
+    ['supported_reasoning_levels objects', { supported_reasoning_levels: [{ effort: 'future' }] }, undefined],
+    ['supported_reasoning_levels strings', { supported_reasoning_levels: ['future'] }, undefined],
+    ['supported_reasoning_levels malformed', { supported_reasoning_levels: [{ other: 'future' }] }, undefined],
+    ['reasoningEfforts objects', { reasoningEfforts: [{ value: 'future' }] }, undefined],
+    ['reasoningEfforts malformed', { reasoningEfforts: [{ label: 'High' }] }, undefined],
+  ])('does not let reasoning_levels override invalid or unknown higher-priority %s', (_name, fields, sourceUrl) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...fields, reasoning_levels: ['ultra'] }] }, sourceUrl)!;
+    expect(model.discoveredMetadata?.efforts).toBeUndefined();
+  });
+
+  it.each([
+    ['supported_reasoning_levels', { supported_reasoning_levels: ['future'] }],
+    ['reasoning_levels', { reasoning_levels: ['future'] }],
+  ])('does not leak supportsReasoning from lower-priority %s when a higher field is declared', (_name, lower) => {
+    const id = 'x';
+    const [model] = parseModelsListResponse({ data: [{ id,
+      reasoning: { supportedEfforts: ['low', 42] }, ...lower }] })!;
+    expect(model.discoveredMetadata).toEqual({});
+    const saved: ProviderRuntimeModelConfig[] = [
+      { id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } },
+    ];
+    expect(mergeDiscoveredRuntimeModels(saved, [model])[0].discoveredMetadata)
+      .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+  });
+
+  it('does not leak supportsReasoning from reasoning_levels when supported_reasoning_levels or Vercel effort values win', () => {
+    const [supported] = parseModelsListResponse({ data: [{ id: 'x',
+      supported_reasoning_levels: [{ effort: 'high' }], reasoning_levels: ['future'] }] })!;
+    expect(supported.discoveredMetadata).toEqual({ efforts: ['high'] });
+    const [vercel] = parseModelsListResponse({ data: [{ id: 'x', type: 'language',
+      reasoning_options: [{ type: 'effort', values: ['future'] }], reasoning_levels: ['future'] }] }, vercelUrl)!;
+    expect(vercel.discoveredMetadata).toEqual({ mode: 'chat' });
+    const [sub2api] = parseModelsListResponse({ data: [{ id: 'x',
+      reasoningEfforts: [{ value: 'future' }], reasoning_levels: ['future'] }] })!;
+    expect(sub2api.discoveredMetadata).toEqual({});
+  });
+
+  it.each([
+    { fields: { supported_reasoning_levels: ['future'], reasoning: false }, efforts: [] },
+    { fields: { reasoningEfforts: ['future'], reasoning: false }, efforts: [] },
+    { fields: { supported_reasoning_levels: ['future'], reasoningEfforts: ['high'] }, efforts: ['high'] },
+    { fields: { supported_reasoning_levels: ['future'], reasoningEfforts: [{ value: 'high' }], reasoning: false }, efforts: ['high'] },
+  ])('preserves existing fallback after unknown levels $fields', ({ fields, efforts }) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...fields }] })!;
+    expect(model.discoveredMetadata).toEqual({ efforts });
+  });
+
+  it.each([['none'], ['none', 'future']].map(levels => ({ levels })))(
+    'keeps Codex catalog and saved efforts for off-only reasoning_levels $levels', ({ levels }) => {
+      const id = 'gpt-6.3-astra';
+      const discovered = parseModelsListResponse({ data: [{ id, reasoning_levels: levels }] })!;
+      expect(discovered[0].discoveredMetadata).toEqual({});
+      const build = (existing: ProviderRuntimeModelConfig[]) => buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { codex: { baseUrl: 'https://relay.example/v1',
+          models: mergeDiscoveredRuntimeModels(existing, discovered),
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.codex![0];
+      expect(build([])).toMatchObject({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' });
+      expect(build([{ id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } }]))
+        .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+
+      const custom = parseModelsListResponse({ data: [
+        { id: 'custom-m', supportsReasoning: true, reasoning_levels: levels },
+      ] })!;
+      expect(custom[0].discoveredMetadata).toEqual({ supportsReasoning: true });
+      const customBuilt = buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { pi: { baseUrl: 'https://relay.example/v1',
+          models: mergeDiscoveredRuntimeModels([], custom),
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.pi![0];
+      expect(customBuilt.supportsReasoning).toBe(true);
+      expect(customBuilt.efforts).toEqual([]);
+      expect(customBuilt.reasoningOffEffort).toBeUndefined();
+
+      const goUrl = 'https://opencode.ai/zen/go/v1/models';
+      const goDiscovered = parseModelsListResponse({ data: [
+        { id: 'go-m', capabilities: { reasoning: { supported: true } }, reasoning_levels: levels },
+        { id: 'go-saved', reasoning_levels: levels },
+      ] }, goUrl)!;
+      expect(goDiscovered[0].discoveredMetadata).toEqual({ supportsReasoning: true });
+      expect(goDiscovered[1].discoveredMetadata).toEqual({});
+      const goMerged = mergeDiscoveredRuntimeModels([
+        { id: 'go-saved', name: 'go-saved', discoveredMetadata: { efforts: ['low', 'high'] } },
+      ], goDiscovered);
+      expect(goMerged.find(model => model.id === 'go-saved')?.discoveredMetadata)
+        .toEqual({ efforts: ['low', 'high'] });
+      const goBuilt = buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { pi: { baseUrl: 'https://opencode.ai/zen/go/v1',
+          models: goMerged,
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.pi!;
+      expect(goBuilt.find(model => model.id === 'go-m')?.reasoningOffEffort).toBeUndefined();
+      expect(goBuilt.find(model => model.id === 'go-saved')?.reasoningOffEffort).toBeUndefined();
+      expect(goBuilt.find(model => model.id === 'go-saved')?.efforts).toEqual(['low', 'high']);
+    },
+  );
 
   it('keeps a known defaultEffort and drops an unknown one alongside normalized levels', () => {
     const [model] = parseModelsListResponse({ data: [{ id: 'x',
