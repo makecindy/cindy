@@ -2827,7 +2827,9 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['merge', 'concurrent-text', 'concurrent-clear', 'missing-handler', 'transient-retry'] as const)(
+  it.each([
+    'merge', 'older-replay', 'retyped-replay', 'concurrent-text', 'concurrent-clear', 'missing-handler', 'transient-retry',
+  ] as const)(
     'reconciles deferred legacy text skipped by an attachment-only Host record: %s',
     async mode => {
       setDataOwnerGeneration(ownerId, 1);
@@ -2849,6 +2851,14 @@ describe('composerDraftSyncBridge', () => {
         url: mediaUrl,
       };
       expect(writePersistedComposerDraft(key, legacyText, legacyUpdatedAt)).toBe(true);
+
+      const olderReplay = plainTextToComposerDocument('older replay text');
+      const hasReplay = mode === 'older-replay' || mode === 'retyped-replay';
+      if (hasReplay) {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1, text: olderReplay, updatedAt: legacyUpdatedAt - 1000, missingHostHandler: true,
+        })).toBe(true);
+      }
 
       let hostRecord: ComposerDraftRecord | null = null;
       let hostRevision = 0;
@@ -2946,11 +2956,23 @@ describe('composerDraftSyncBridge', () => {
       const bridge = createBridge({ isKnownLocalSession: () => local });
       await bridge.hydrateOwner(ownerId, ownerPrefix);
 
+      if (hasReplay) expect(activeText.get(sessionKey)).toEqual(olderReplay);
       activeAttachments.set(sessionKey, [attachment]);
       await bridge.syncAttachmentDiff(sessionKey, [attachment]);
       expect(hostRecord).toMatchObject({ sessionKey, text: '', attachments: [expect.objectContaining({ id: attachment.id })] });
 
       local = true;
+      if (mode === 'retyped-replay') {
+        localList.mockImplementationOnce(async () => {
+          bridge.stageLocalTextEdit(sessionKey, olderReplay);
+          return { revision: hostRevision, drafts: hostRecord ? [hostRecord] : [] };
+        });
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]));
+        expect(setTextAttempts).toBe(0);
+        expect(activeText.get(sessionKey)).toEqual(olderReplay);
+        return;
+      }
       bridge.resumeLegacyDrafts();
       await vi.waitFor(() => {
         expect(setTextAttempts).toBe(1);
@@ -2968,7 +2990,7 @@ describe('composerDraftSyncBridge', () => {
         { dataOwnerId: ownerId, ownerGeneration: 1 },
       );
 
-      if (mode === 'merge') {
+      if (mode === 'merge' || mode === 'older-replay') {
         expect(hostRecord).toMatchObject({
           sessionKey,
           text: 'unsent deferred text',
@@ -2976,6 +2998,7 @@ describe('composerDraftSyncBridge', () => {
         });
         expect(activeText.get(sessionKey)).toEqual(legacyText);
         expect(activeAttachments.get(sessionKey)?.map(file => file.id)).toEqual([attachment.id]);
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
         expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
         return;
       }

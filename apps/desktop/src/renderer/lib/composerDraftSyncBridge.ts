@@ -2302,10 +2302,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
           const itemRichKey = JSON.stringify(entry.text);
           const currentRichKey = current ? JSON.stringify(current.text ?? null) : undefined;
+          const restored = restoredHostFallbacks.get(key);
+          const untouchedFallback = restored && restored.updatedAt < entry.updatedAt &&
+            currentRichKey === JSON.stringify(restored.text);
           const supersededByLocalEdit = Boolean(
             isLocalClearPending(revKey) ||
-            (current && current.text !== null && currentRichKey !== itemRichKey) ||
-            (localEdits.has(key) && currentRichKey !== itemRichKey),
+            (currentRichKey !== itemRichKey && (
+              localEdits.has(key) || (current && current.text !== null && !untouchedFallback)
+            )),
           );
           if (supersededByLocalEdit) {
             entry.retire();
