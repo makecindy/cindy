@@ -1,5 +1,5 @@
 import type { EditorEvents } from '@tiptap/core';
-import { ReplaceStep } from '@tiptap/pm/transform';
+import { ReplaceAroundStep, ReplaceStep } from '@tiptap/pm/transform';
 import type { Editor } from '@tiptap/react';
 
 export interface ComposerTyping {
@@ -22,8 +22,13 @@ export function editorTyping(editor: Editor): ComposerTyping {
       const dom = editor.view.dom;
       const onTransaction = ({ transaction }: EditorEvents['transaction']) => {
         if (!transaction.docChanged || !editor.isFocused || editor.view.composing) return;
-        if (transaction.doc.content.size > transaction.before.content.size ||
-            transaction.steps.some(step => step instanceof ReplaceStep && step.from < step.to && step.slice.content.firstChild?.isText)) typed();
+        // setContent marks both emitting and silent resets with preventUpdate.
+        const replacesText = () => transaction.getMeta('preventUpdate') === undefined &&
+          transaction.steps.some(step =>
+            (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) &&
+            step.from < step.to && step.slice.content.firstChild?.textContent,
+          );
+        if (transaction.doc.content.size > transaction.before.content.size || replacesText()) typed();
       };
       const onCommit = (event: CompositionEvent) => { if (event.data) typed(); };
       editor.on('transaction', onTransaction);
