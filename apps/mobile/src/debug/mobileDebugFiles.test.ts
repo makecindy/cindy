@@ -116,6 +116,9 @@ describe("bounded debug files readable from the app container", () => {
       "touchCancelled", "gestureCancelled", "gestureFailed", "windowDetached",
       "windowChanged", "releaseWhileDetached", "appBackground", "audioInterruption",
     ];
+    const touch = {
+      touchX: 334, touchY: 921, touchTravel: 3, touchRadius: 28, touchCount: 1, windowWidth: 669, windowHeight: 951,
+    };
     setMobileDebugSink((level, scope, args) => appendMobileDebugFile(serializeMobileDebugRecord(level, scope, args)));
     try {
       for (const source of sources) {
@@ -123,10 +126,11 @@ describe("bounded debug files readable from the app container", () => {
           source, holdId: "A1B2C3D4", nativeElapsedMs: 505, touchElapsedMs: 805,
           tapMode: false, targetInWindow: source !== "windowDetached",
           ...(source === "audioInterruption" ? { audioReason: 0 } : {}),
+          ...(source === "touchCancelled" ? { resumed: true, ...touch } : {}),
           sessionId, transcript: "private", unexpected: "private",
         });
       }
-      emit({ source: "private", holdId: sessionId, tapMode: "private", nativeElapsedMs: -1, audioReason: NaN });
+      emit({ source: "private", holdId: sessionId, tapMode: "private", nativeElapsedMs: -1, audioReason: NaN, resumed: 1, touchX: -4, touchY: 1.5 });
     } finally {
       stop?.();
       setMobileDebugSink(undefined);
@@ -144,6 +148,7 @@ describe("bounded debug files readable from the app container", () => {
           source, holdId: diagnosticHoldId(sessionId), nativeElapsedMs: 505, touchElapsedMs: 805,
           tapMode: false, targetInWindow: source !== "windowDetached",
           ...(source === "audioInterruption" ? { audioReason: 0 } : {}),
+          ...(source === "touchCancelled" ? { resumed: true, ...touch } : {}),
         }],
       });
     });

@@ -5,7 +5,7 @@ import { GlassView } from 'expo-glass-effect';
 import { ArrowUpRight, Check, Copy, CornerDownRight, FileText, Lock, MessageSquare, Pencil, Plus, Reply, Share, Trash2, Unlock } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { stripBotGroupAttachmentLinks, type BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
+import { botGroupSelectionQuoteDisplayText, stripBotGroupAttachmentLinks, type BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { ChatReplyIcon } from '@/components/ChatReplyIcon';
 import { getCachedReduceMotionEnabled, useReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -360,7 +360,9 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
 
   const { message, align, anchorRect, canReact, readOnly, online, shared, onQuote, onThread, onOpenOriginalSession, onShare, onReveal, onShareImage, onRenameTopic, onToggleLock, onDelete } = renderedTarget;
   const copyDisabled = message.threadShare ? message.threadShare.status !== 'available' : !message.content.trim();
-  const copyText = stripBotGroupAttachmentLinks(message.threadShare?.status === 'available' ? message.threadShare.content : message.content);
+  const copySource = message.threadShare?.status === 'available' ? message.threadShare.content : message.content;
+  const copyAuthorKind = message.threadShare?.status === 'available' ? message.threadShare.authorKind : message.authorKind;
+  const copyText = stripBotGroupAttachmentLinks(copyAuthorKind === 'user' ? botGroupSelectionQuoteDisplayText(copySource) : copySource);
   const activeEmojis = new Set((reactions ?? []).filter(item => item.me).map(item => item.emoji));
   const alignRight = align === 'right';
   const shareDisabled = shared?.bySelf ? !shared.messageId : !online;

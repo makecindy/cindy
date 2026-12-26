@@ -400,6 +400,7 @@ import {
   registerPendingPrecreatedWorktree,
 } from '@/session/precreatedWorktreeRecovery';
 import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
+import { beginSessionStart, cancelSessionStart, goalStartId } from '@/session/sessionStarting';
 import {
   applyNewSessionModelPreferencePatch,
   peekNewSessionPreferences,
@@ -555,6 +556,7 @@ import { useNewSessionRemotePluginEngines } from '@/session/useNewSessionRemoteP
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
 import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
+import { useNewSessionModelMemory } from '@/session/useNewSessionModelMemory';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
 import { NativePermissionSheet } from '@/session/NativePermissionSheet';
 import { SheetModal } from '@/session/SheetModal';
@@ -599,7 +601,7 @@ import {
 } from '@/session/remoteRecentWorkdirs';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
-import { draftModelMemoryFor, hydrateDraftModelMemory, useDraftModelMemoryVersion } from '@/session/draftModelMemory';
+import { draftModelMemoryFor } from '@/session/draftModelMemory';
 import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
@@ -659,6 +661,13 @@ export default function NewRemoteSessionScreen() {
   return (
     <NewSessionLayout creatingRef={creatingRef}><NewRemoteSessionContent creatingRef={creatingRef} /></NewSessionLayout>
   );
+}
+
+function NewSessionHeaderOptions({ transparent, surface, tint }: { transparent: boolean; surface: string; tint: string }) {
+  const options = useMemo(() => ({ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
+    headerTransparent: transparent, headerStyle: { backgroundColor: transparent ? 'transparent' : surface },
+    headerTintColor: tint }), [transparent, surface, tint]);
+  return <Stack.Screen options={options} />;
 }
 
 function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: boolean };
@@ -1563,7 +1572,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getCapabilities: (kind) => collabForm.maker.getCapabilities(kind as AgentKind),
   }), [collabForm.maker, collabWorkerDeviceId, openLink]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
-  const draftMemoryVersion = useDraftModelMemoryVersion();
+  const { draftMemoryVersion, remoteMemoryVersion } = useNewSessionModelMemory();
   const rememberedDraftEffortFor = useCallback((
     agentKind: NewSessionAgentKind,
     providerId: string | null,
@@ -1587,9 +1596,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       choice,
     );
   }, [activeDraftSourceRoute, draftMemory]);
-  useEffect(() => {
-    void hydrateDraftModelMemory();
-  }, []);
   const modelSections = useMemo(
     () => buildMobileModelSections({
       providers: deviceProviders.providers,
@@ -2788,7 +2794,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setDraft,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor, capabilities?.availableModels]);
+  }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, remoteMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor, capabilities?.availableModels]);
 
   useEffect(() => {
     if (!selectedDeviceId) {
@@ -6702,6 +6708,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ...buildRemoteCreateSessionOptions(finalDraft, precreatedWorktree?.originalWorkingDir),
         id: sessionId,
       };
+      beginSessionStart(sessionId, goalStartId(sessionId));
       const created = await maker.createSession(createOpts);
       const result = normalizeCreateSessionResult(created);
       if (!result) {
@@ -6808,6 +6815,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
       handedOff = true;
     } catch (err) {
+      cancelSessionStart(sessionId, goalStartId(sessionId));
       if (!isCurrentOwner()) return;
       if (precreatedWorktree && !sessionClaimed && worktreeAccountId) {
         try {
@@ -6957,9 +6965,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         <SystemNavigationBack label={t('shared.back')} onPress={handleBack} sidebarToggle={sidebarToggle} />
       ) : Platform.OS === 'ios' ? (
         <>
-          <Stack.Screen options={{ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
-            headerTransparent: wallpaperUnderHeader, headerStyle: { backgroundColor: wallpaperUnderHeader ? 'transparent' : colors.surface },
-            headerTintColor: colors.textPrimary }} />
+          <NewSessionHeaderOptions transparent={wallpaperUnderHeader} surface={colors.surface} tint={colors.textPrimary} />
           <Stack.Toolbar placement="left">
             <Stack.Toolbar.Button icon="chevron.backward" accessibilityLabel={t('shared.back')} onPress={handleBack} />
           </Stack.Toolbar>

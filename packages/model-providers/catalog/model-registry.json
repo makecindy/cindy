@@ -15320,6 +15320,34 @@
         }
       ],
       "contextWindow": 262144
+    },
+    {
+      "id": "openai/gpt-6.2-cyber",
+      "name": "GPT-6.2 Cyber",
+      "status": "active",
+      "routes": [
+        {
+          "providerId": "openai",
+          "modelId": "gpt-6.2-cyber",
+          "agents": [
+            "claude-code",
+            "codex"
+          ],
+          "referencePriceGroup": "global"
+        }
+      ],
+      "nativeApi": "openai-responses",
+      "modelRef": "openai/gpt-6.2-cyber",
+      "perAgent": {
+        "codex": {
+          "contextWindow": 272000
+        },
+        "claude-code": {
+          "contextWindow": 272000
+        }
+      },
+      "sortOrder": 27,
+      "defaultEnabled": false
     }
   ],
   "nativeApiRules": [
@@ -25491,6 +25519,52 @@
         },
         "officialDocs": "https://help.aliyun.com/zh/model-studio/qwen-audio-realtime-user-guides"
       }
+    },
+    {
+      "id": "openai/gpt-6.2-cyber",
+      "aliases": [
+        "gpt-6.2-cyber"
+      ],
+      "defaults": {
+        "name": "GPT-6.2 Cyber",
+        "group": "gpt",
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "efforts": [],
+        "defaultEffort": null,
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "officialDocs": "https://developers.openai.com/api/docs/models/gpt-6.2-cyber",
+        "description": "OpenAI cyber security reasoning model; access requires Daybreak Red approval and separate model approval"
+      },
+      "referencePriceGroups": [
+        {
+          "id": "global",
+          "prices": [
+            {
+              "currency": "USD",
+              "variant": "standard",
+              "inputPerMtok": 40,
+              "outputPerMtok": 200,
+              "effectiveFrom": "2026-12-21",
+              "source": {
+                "kind": "provider-official",
+                "url": "https://developers.openai.com/api/docs/models/gpt-6.2-cyber",
+                "verifiedAt": "2026-12-22"
+              },
+              "cacheReadPerMtok": 2,
+              "cacheWritePerMtok": 50,
+              "maxInputTokens": 272001
+            }
+          ]
+        }
+      ]
     }
   ],
   "interfaceProfiles": [
@@ -26761,6 +26835,25 @@
       ]
     },
     {
+      "id": "opencode-inference-google-generative-ai",
+      "providerId": "opencode",
+      "api": "google-generative-ai",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
+      "inputBaseUrls": [
+        "https://opencode.ai/zen",
+        "https://opencode.ai/zen/v1",
+        "https://opencode.ai/inference/google/v1beta"
+      ],
+      "defaultFor": [
+        "claude-code",
+        "codex",
+        "pi"
+      ],
+      "modelIds": [
+        "gemini-helium"
+      ]
+    },
+    {
       "id": "opencode-openai-completions",
       "providerId": "opencode",
       "api": "openai-completions",
@@ -26902,7 +26995,9 @@
       "modelIds": [
         "amazon-ergo-1.0",
         "deepseek-v4.1-flash-ultra-fast",
-        "deepseek-v4.1-flash-fast"
+        "deepseek-v4.1-flash-fast",
+        "glm-5.3-fast",
+        "kimi-k3.1-pro-fast"
       ]
     },
     {
@@ -26923,7 +27018,8 @@
       "modelIds": [
         "tinsel-alpha-free",
         "subq-savant-1.4-free",
-        "gpt-6.3-astra"
+        "gpt-6.3-astra",
+        "muse-ember-1.1"
       ]
     },
     {
@@ -26945,7 +27041,8 @@
         "glm-5.4",
         "minimax-m4",
         "beam-contributor",
-        "deepseek-v4.1-flash-fast"
+        "deepseek-v4.1-flash-fast",
+        "kimi-k3.2-flash"
       ]
     },
     {
@@ -26964,7 +27061,9 @@
         "pi"
       ],
       "modelIds": [
-        "subq-savant-1.4-free"
+        "subq-savant-1.4-free",
+        "subq-savant-1.4",
+        "subq-savant-1.5"
       ]
     },
     {
@@ -28048,6 +28147,26 @@
       {
         "id": "subq-savant-1.4-free",
         "name": "SubQ Savant 1.4 Free"
+      },
+      {
+        "id": "glm-5.3-fast",
+        "name": "GLM-5.3 Fast"
+      },
+      {
+        "id": "kimi-k3.1-pro-fast",
+        "name": "Kimi K3.1 Pro Fast"
+      },
+      {
+        "id": "kimi-k3.2-flash",
+        "name": "Kimi K3.2 Flash"
+      },
+      {
+        "id": "subq-savant-1.4",
+        "name": "SubQ Savant 1.4"
+      },
+      {
+        "id": "subq-savant-1.5",
+        "name": "SubQ Savant 1.5"
       },
       {
         "id": "tinsel-alpha-free",

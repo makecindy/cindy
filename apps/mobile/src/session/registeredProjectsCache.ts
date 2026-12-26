@@ -96,7 +96,15 @@ function toSnapshot(allRows: RemoteRecentWorkdirRow[], stale: boolean): CachedRe
     if (row.exists === false) continue;
     rows.push({ path: row.path, lastUsedAt: row.lastUsedAt });
   }
-  return { stale, rows, allRows: stale ? allRows.map(({ path, lastUsedAt }) => ({ path, lastUsedAt })) : [...allRows] };
+  return {
+    stale,
+    rows,
+    allRows: stale
+      ? allRows.map(({ path, lastUsedAt, exists }) => (
+        exists === false ? { path, lastUsedAt, exists: false } : { path, lastUsedAt }
+      ))
+      : [...allRows],
+  };
 }
 
 let storage: RegisteredProjectsStoragePort | null = null;
