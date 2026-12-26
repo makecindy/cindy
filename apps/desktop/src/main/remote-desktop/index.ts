@@ -1866,6 +1866,7 @@ const standbyRemoteDesktopRouter = createStandbyRemoteDesktopRouter({
   getStandbyService: () => getActiveRemoteDaemonBridge(),
   hasEmbeddedState: () => Boolean(remoteDesktop.state),
   embeddedPeer: () => remoteDesktop.state?.peer ?? null,
+  embeddedLeases: () => remoteDesktop.activeLeases.map(({ lease, peer }) => ({ lease, peer })),
   hasEmbeddedLease: (lease) => Boolean(remoteDesktop.state) && remoteDesktop.hasLease(lease),
   requestEmbedded: (peer, value, source) => remoteDesktop.request(peer, value, source),
   stopEmbeddedForTakeover: async () => {
