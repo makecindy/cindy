@@ -152,12 +152,14 @@ function replyDelimiterEnds(input: string): Map<number, number> {
   }
   const parens: number[] = [];
   let destination = -1;
-  const delimiters = /\\[\\()`]|`+|\(|\)|[ \t]["']/g;
+  const delimiters = /\\[\\()`]|`+|\(|\)|[ \t]["']|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/g;
   const angle = /[ \t]*<(?:\\.|[^<>\\])*>/y;
   const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))/y;
   for (let match; (match = delimiters.exec(input)); ) {
     const { 0: token, index } = match;
-    if (token.startsWith('`')) {
+    if (token.startsWith('<')) {
+      ends.set(index, delimiters.lastIndex - 1);
+    } else if (token.startsWith('`')) {
       const close = ends.get(index);
       if (destination < 0 && close !== undefined) delimiters.lastIndex = close + token.length;
     } else if (token === '(') {
@@ -193,7 +195,7 @@ function plainReplyLine(input: string): string {
   const ends = replyDelimiterEnds(input);
   let cursor = 0;
   const tokens =
-    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’])+|\\[\\!`\[\]$]|(\${1,2})(?=\S)(?:\\[^`]|(?!https?:\/\/)[^\\`$])+(?<!\s)\1(?!\d)|!?\[|\]|`+/gi;
+    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’])+|\\[\\!`\[\]$]|<|\$\$(?:\\[^`]|(?!https?:\/\/)[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|(?!https?:\/\/)[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
   while (cursor < input.length) {
     tokens.lastIndex = cursor;
     const match = tokens.exec(input);
@@ -201,6 +203,14 @@ function plainReplyLine(input: string): string {
     const { 0: token, index } = match;
     parts.push(input.slice(cursor, index));
     cursor = tokens.lastIndex;
+    if (token === '<') {
+      const close = ends.get(index);
+      if (close !== undefined) {
+        cursor = close + 1;
+        parts.push(keep(input.slice(index, cursor)));
+        continue;
+      }
+    }
     if (token.startsWith('$')) {
       parts.push(keep(token));
       continue;

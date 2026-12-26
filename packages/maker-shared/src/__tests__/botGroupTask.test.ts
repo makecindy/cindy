@@ -156,6 +156,15 @@ describe('live group task card (revision 2)', () => {
     ['[a](<x`y>) then `](<` and [b](ref) `>)`', 'a then ](< and b >)'],
     ['**See https://example.test/x**—https://example.test/v__1', 'See https://example.test/x—https://example.test/v__1'],
     ['**See https://example.test/old**—*read*', 'See https://example.test/old—read'],
+    ['Matrix $$ a \\\\ b $$ ready', 'Matrix $$ a \\\\ b $$ ready'],
+    ['Use <https://example.test/a`b> [docs](guide) <https://example.test/t`y>', 'Use <https://example.test/a`b> docs <https://example.test/t`y>'],
+    ['Use <https://example.test/a`b> then `__init__`', 'Use <https://example.test/a`b> then __init__'],
+    ['Result $$ \\begin{pmatrix}1\\\\2\\end{pmatrix} $$', 'Result $$ \\begin{pmatrix}1\\\\2\\end{pmatrix} $$'],
+    ['**Read** <https://example.test/__v`2> and [next](x)', 'Read <https://example.test/__v`2> and next'],
+    ['Use ``<https://example.test/a`b>`` and [next](x)', 'Use <https://example.test/a`b> and next'],
+    ['[link](<https://example.test/a`b>) then `__x__`', 'link then __x__'],
+    ['See $$ x__y $$ and $3 for [two](a) or $4', 'See $$ x__y $$ and $3 for two or $4'],
+    ['Check <a `__x__` and [next](x)', 'Check <a __x__ and next'],
   ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
