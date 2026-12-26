@@ -5538,6 +5538,7 @@ function applyInputProjection(
     };
   }, { fromInputProjection: true });
   const projectedState = sessions.get(projection.sessionId);
+  syncProjectedSteerImageNames(projection.sessionId, projectedState);
   if (projectedState?.error && projectedState.errorPersistId) {
     loadActivePiPersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
   }
@@ -6286,22 +6287,30 @@ function isLegacyRedactedThinkingPlaceholder(m: Message, text: string): boolean 
   return m.agentKind === 'pi' && text.trim() === '[Reasoning redacted]';
 }
 
-type SteerImageNames = { owner: DataOwnerGeneration; images: Array<[string, string | null]> };
+type SteerImageNames = {
+  owner: DataOwnerGeneration;
+  images: Array<[string, string | null]>;
+  fromProjection?: true;
+};
 const steerImageNames = new Map<string, Map<string, SteerImageNames> | 'overflow'>();
 const STEER_IMAGE_NAMES_CAP = 8;
+
+function extractSteerImageNames(message: ChatMessage | undefined): Array<[string, string | null]> {
+  if (!message?.images?.length) return [];
+  return message.images.flatMap((image): Array<[string, string | null]> => 'url' in image
+    ? [[image.url.split('/').pop() ?? '', image.originalName?.split(/[\\/]/).pop() || null]]
+    : []);
+}
 
 function withSteerImageNames(
   sessionId: string,
   message: ChatMessage | undefined,
   dispatch: () => Promise<boolean>,
 ): Promise<boolean> {
-  if (!message?.images?.length) return dispatch();
   const pending = steerImageNames.get(sessionId);
   if (pending === 'overflow') return dispatch();
-  const images = message.images.flatMap((image): Array<[string, string | null]> => 'url' in image
-    ? [[image.url.split('/').pop() ?? '', image.originalName?.split(/[\\/]/).pop() || null]]
-    : []);
-  if (images.length === 0) return dispatch();
+  const images = extractSteerImageNames(message);
+  if (images.length === 0 || !message) return dispatch();
   const entries = pending ?? new Map<string, SteerImageNames>();
   const { clientId } = message;
   if (entries.size >= STEER_IMAGE_NAMES_CAP && !entries.has(clientId)) {
@@ -6324,6 +6333,46 @@ function withSteerImageNames(
   }
 }
 
+function syncProjectedSteerImageNames(
+  sessionId: string,
+  state: SessionChatState | undefined,
+): void {
+  if (!state) return;
+  const currentSteering = new Set(state.steeringQueueClientIds);
+  const existing = steerImageNames.get(sessionId);
+  if (existing && existing !== 'overflow') {
+    for (const [clientId, entry] of existing) {
+      if (!isDataOwnerGenerationCurrent(entry.owner)) {
+        forgetSteerImageNames(sessionId, clientId);
+        continue;
+      }
+      if (entry.fromProjection && (
+        !currentSteering.has(clientId) ||
+        state.messages.some(item => item.clientId === clientId)
+      )) {
+        forgetSteerImageNames(sessionId, clientId);
+      }
+    }
+  }
+  if (!currentSteering.size) return;
+  for (const clientId of currentSteering) {
+    const pending = steerImageNames.get(sessionId);
+    if (pending === 'overflow') return;
+    if (pending?.has(clientId)) continue;
+    if (state.messages.some(item => item.clientId === clientId)) continue;
+    const queued = state.pendingQueue.find(item => item.clientId === clientId);
+    const images = extractSteerImageNames(queued?.chatMessage);
+    if (images.length === 0) continue;
+    const entries = pending ?? new Map<string, SteerImageNames>();
+    if (entries.size >= STEER_IMAGE_NAMES_CAP) {
+      steerImageNames.set(sessionId, 'overflow');
+      return;
+    }
+    entries.set(clientId, { owner: getDataOwnerGeneration(), images, fromProjection: true });
+    steerImageNames.set(sessionId, entries);
+  }
+}
+
 function forgetSteerImageNames(sessionId: string, clientId?: string): void {
   const entries = steerImageNames.get(sessionId);
   if (clientId === undefined) {
@@ -6334,19 +6383,35 @@ function forgetSteerImageNames(sessionId: string, clientId?: string): void {
   }
 }
 
-function omittedImageNotice(message: string, messages: readonly ChatMessage[], sessionId: string): string | null {
+function omittedImageNotice(
+  message: string,
+  state: Pick<SessionChatState, 'messages' | 'pendingQueue' | 'steeringQueueClientIds'>,
+  sessionId: string,
+): string | null {
   const name = omittedImageName(message);
   if (name === null) return null;
   const entries = steerImageNames.get(sessionId);
   if (entries === 'overflow') return message;
+  const { messages } = state;
   const images = messages.findLast(item => item.role === 'user')?.images;
   const candidates = [(images ?? []).flatMap(image => 'url' in image && image.url.split('/').pop() === name
     ? [image.originalName?.split(/[\\/]/).pop() || null] : [])];
+  const seen = new Set<string>();
   for (const [clientId, entry] of entries ?? []) {
     if (!isDataOwnerGenerationCurrent(entry.owner) || messages.some(item => item.clientId === clientId)) {
       forgetSteerImageNames(sessionId, clientId);
     } else {
+      seen.add(clientId);
       candidates.push(entry.images.flatMap(([hash, originalName]) => hash === name ? [originalName] : []));
+    }
+  }
+  if (state.steeringQueueClientIds.length > 0) {
+    const steeringIds = new Set(state.steeringQueueClientIds);
+    for (const item of state.pendingQueue) {
+      if (!steeringIds.has(item.clientId) || seen.has(item.clientId)
+        || messages.some(msg => msg.clientId === item.clientId)) continue;
+      candidates.push(extractSteerImageNames(item.chatMessage)
+        .flatMap(([hash, originalName]) => hash === name ? [originalName] : []));
     }
   }
   const names = new Set(candidates.flat());
@@ -7149,7 +7214,7 @@ export function handleStreamEvent(
           };
         }
         const omission = event.source === 'claude-code' && errorData?.isTerminal === false
-          ? omittedImageNotice(errMsg, state.messages, event.sessionId) : null;
+          ? omittedImageNotice(errMsg, state, event.sessionId) : null;
         const marker = (rateLimitRetry || usageLimitRetry) && !legacyRateLimit ? 'rate-limit-retry'
           : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {

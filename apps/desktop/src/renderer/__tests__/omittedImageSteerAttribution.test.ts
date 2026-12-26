@@ -534,4 +534,123 @@ describe('omitted image notice during a local steer', () => {
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
     expect(omit(refusedSid)).toBe(notice(HASH));
   });
+
+  it('names the attachment of a normal send auto-steered during background wait and drops it when steering ends', async () => {
+    const sid = track(newSession());
+    makerChatStore.__applyStreamEventForTest(sid, {
+      sessionId: sid, type: 'error', source: 'claude-code', data: { message: 'awaiting background task', isTerminal: false },
+    } as never);
+    expect(makerChatStore.getSnapshot(sid).agentStatus.isRunning).toBe(true);
+
+    const queuedRef: { current: AgentInputQueuedMessage | null } = { current: null };
+    enqueue.mockImplementationOnce(async (sessionId: string, item?: AgentInputQueuedMessage) => {
+      queuedRef.current = item ?? null;
+      return projection(sessionId, { pendingQueue: item ? [item] : [] });
+    });
+
+    await makerChatStore.sendMessage(
+      sid,
+      'follow up',
+      MODEL,
+      'medium',
+      'default',
+      '/repo',
+      [attachment(HASH, 'auto photo.png')],
+    );
+    const queued = queuedRef.current;
+    expect(queued).not.toBeNull();
+    expect(makerChatStore.getSnapshot(sid).messages.filter((m) => m.role === 'user')).toHaveLength(0);
+
+    projectionHandler?.(projection(sid, {
+      pendingQueue: [queued!],
+      steeringQueueClientIds: [queued!.clientId],
+    }));
+    expect(omit(sid)).toBe(notice('auto photo.png'));
+
+    projectionHandler?.(projection(sid, {
+      pendingQueue: [],
+      steeringQueueClientIds: [queued!.clientId],
+    }));
+    expect(makerChatStore.getSnapshot(sid).messages.filter((m) => m.role === 'user')).toHaveLength(0);
+    expect(omit(sid)).toBe(notice('auto photo.png'));
+
+    projectionHandler?.(projection(sid, {
+      pendingQueue: [],
+      steeringQueueClientIds: [],
+    }));
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('forgets a projected auto-steer if refused back into pendingQueue and keeps explicit steer names until displayed', async () => {
+    const sid = track(newSession());
+    const autoRow = row('auto-queued', [image(HASH, 'auto refused.png')]);
+    const otherQueued = row('waiting-row', [image(HASH, 'waiting draft.png')]);
+    projectionHandler?.(projection(sid, {
+      pendingQueue: [autoRow, otherQueued],
+      steeringQueueClientIds: ['auto-queued'],
+    }));
+    expect(omit(sid)).toBe(notice('auto refused.png'));
+
+    projectionHandler?.(projection(sid, {
+      pendingQueue: [autoRow, otherQueued],
+      steeringQueueClientIds: [],
+    }));
+    expect(omit(sid)).toBe(notice(HASH));
+
+    const explicitSid = track(newSession());
+    const menuRow = row('menu-keep', [image(HASH, 'menu keep.png')]);
+    projectionHandler?.(projection(explicitSid, { pendingQueue: [menuRow] }));
+    steer.mockResolvedValueOnce(true);
+    await expect(makerChatStore.steerQueuedMessage(explicitSid, 'menu-keep')).resolves.toBe(true);
+    projectionHandler?.(projection(explicitSid, { pendingQueue: [], steeringQueueClientIds: ['menu-keep'] }));
+    projectionHandler?.(projection(explicitSid, { pendingQueue: [], steeringQueueClientIds: [] }));
+    expect(omit(explicitSid)).toBe(notice('menu keep.png'));
+  });
+
+  it('handles basename, missing names, ambiguity, overflow, and pure handleStreamEvent for projected steering rows', async () => {
+    const event = (sessionId: string) => ({
+      sessionId, type: 'error', source: 'claude-code', data: { message: notice(HASH), isTerminal: false },
+    }) as const;
+    const autoRow = (clientId: string, originalName?: string) => {
+      const img = image(HASH, originalName ?? 'unused.png');
+      if (originalName === undefined) Reflect.deleteProperty(img, 'originalName');
+      return row(clientId, [img]);
+    };
+
+    expect(handleStreamEvent({
+      ...EMPTY_SESSION_STATE,
+      pendingQueue: [autoRow('direct-auto', 'nested\\auto photo.png'), autoRow('unsent', 'other.png')],
+      steeringQueueClientIds: ['direct-auto'],
+    }, event('pure-auto')).recoverableError).toBe(notice('auto photo.png'));
+
+    expect(handleStreamEvent({
+      ...EMPTY_SESSION_STATE,
+      pendingQueue: [autoRow('direct-auto', 'auto photo.png')],
+      steeringQueueClientIds: [],
+    }, event('pure-unsent')).recoverableError).toBe(notice(HASH));
+
+    expect(handleStreamEvent({
+      ...EMPTY_SESSION_STATE,
+      pendingQueue: [autoRow('missing-name')],
+      steeringQueueClientIds: ['missing-name'],
+    }, event('pure-missing')).recoverableError).toBe(notice(HASH));
+
+    expect(handleStreamEvent({
+      ...EMPTY_SESSION_STATE,
+      messages: [{ clientId: 'latest', role: 'user', content: 'latest', isStreaming: false, createdAt: '2026-12-16T00:00:00Z', images: [image(HASH, 'conflict.png')] }],
+      pendingQueue: [autoRow('direct-auto', 'auto photo.png')],
+      steeringQueueClientIds: ['direct-auto'],
+    }, event('pure-conflict')).recoverableError).toBe(notice(HASH));
+
+    const overflowSid = track(newSession());
+    steer.mockResolvedValue(true);
+    for (let i = 0; i < 9; i++) {
+      await directSteer(overflowSid, [attachment(OTHER, `other-${i}.png`)]);
+    }
+    projectionHandler?.(projection(overflowSid, {
+      pendingQueue: [autoRow('after-overflow', 'auto photo.png')],
+      steeringQueueClientIds: ['after-overflow'],
+    }));
+    expect(omit(overflowSid)).toBe(notice(HASH));
+  });
 });
