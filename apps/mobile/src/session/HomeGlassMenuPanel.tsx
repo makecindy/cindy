@@ -1,14 +1,25 @@
 import { GlassView } from 'expo-glass-effect';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
-import { controlRegion } from '@/platform/windowGeometry';
+import { avoidReservedRegions, controlRegion, windowDivision, type WindowGeometry } from '@/platform/windowGeometry';
 import type { ReactNode } from 'react';
-import { Animated, Modal, Pressable, ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { BlurBackdrop } from '@/session/BlurBackdrop';
 import { useLiquidGlassAvailable } from '@/session/useLiquidGlassAvailable';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 
 const MENU_WIDTH = 280;
+const MIN_MENU_HEIGHT = 100;
+
+function homeMenuRegion(geometry: WindowGeometry) {
+  const preferred = controlRegion(geometry);
+  if (Platform.OS !== 'android' || preferred.width >= MENU_WIDTH + 2 * spacing.lg) return preferred;
+  const split = windowDivision(geometry);
+  if (split?.axis !== 'vertical') return preferred;
+  const alternative = avoidReservedRegions(split.first, geometry.regions.filter(r => r.kind === 'occlusion'));
+  return alternative.width > preferred.width && alternative.height >= Math.min(MIN_MENU_HEIGHT, preferred.height)
+    ? alternative : preferred;
+}
 
 export function HomeGlassMenuPanel({
   children,
@@ -68,7 +79,7 @@ export function HomeMenuScrim({
 }) {
   const styles = useThemedStyles(makeStyles);
   const geometry = useAdaptiveWindow();
-  const region = controlRegion(geometry);
+  const region = homeMenuRegion(geometry);
   return (
     <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="none" onShow={onShow} transparent visible={visible} onRequestClose={onClose}>
       <View style={styles.layer}>
@@ -77,7 +88,7 @@ export function HomeMenuScrim({
           accessible={false}
           onAccessibilityEscape={onClose}
           onPress={onClose}
-          style={[styles.hit, { paddingTop: Math.max(region.y, Math.min(topOffset, region.y + region.height - 100)),
+          style={[styles.hit, { paddingTop: Math.max(region.y, Math.min(topOffset, region.y + region.height - MIN_MENU_HEIGHT)),
             paddingLeft: region.x + spacing.lg, paddingRight: geometry.width - region.x - region.width + spacing.lg,
             paddingBottom: geometry.height - region.y - region.height }]}
           testID={backdropTestID}
