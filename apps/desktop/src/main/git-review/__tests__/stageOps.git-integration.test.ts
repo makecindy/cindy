@@ -785,22 +785,119 @@ describe('git-review stageOps', () => {
       expect((await readFileState('new.txt')).content).toBe('n1\nn2\nn3\nn4\nn5\n');
     });
 
-    it.each(['restore', 'discard-untracked'])('keeps content that another process stages at %s', async (step) => {
+    const seedEditedRename = async () => {
       await seedRenameFixtures();
       await fs.rename(path.join(repoPath, 'old.txt'), path.join(repoPath, 'new.txt'));
-      await fs.appendFile(path.join(repoPath, 'new.txt'), 'staged-meanwhile\n');
+      await fs.appendFile(path.join(repoPath, 'new.txt'), 'edited\n');
       await runGit(['add', '-N', '--', 'new.txt'], { cwd: repoPath });
-
       const current = await status();
       const renameDiff = (await diffs()).unstaged.find((d) => d.path === 'new.txt')!;
-      await withGitReviewDispatchCheck(
-        (_cwd, args) => {
-          if (args[0] === step) execFileSync('git', ['add', '--', 'new.txt'], { cwd: repoPath, stdio: 'ignore' });
-        },
-        () => discardFile(scope(), current, target(renameDiff)),
-      ).catch(() => {});
-      expect((await runGit(['show', ':new.txt'], { cwd: repoPath })).stdout).toBe('line1\nline2\nline3\nline4\nline5\nstaged-meanwhile\n');
-      expect((await readFileState('old.txt')).exists).toBe(true);
+      return (step: string, action: () => void) => {
+        let ran = false;
+        return withGitReviewDispatchCheck(
+          (_cwd, args) => {
+            if (ran || args[0] !== step) return;
+            ran = true;
+            action();
+          },
+          () => discardFile(scope(), current, target(renameDiff)),
+        ).finally(() => expect(ran).toBe(true));
+      };
+    };
+    const original = 'line1\nline2\nline3\nline4\nline5\n';
+    const edited = original + 'edited\n';
+    const indexLockExists = () => fsSync.existsSync(path.join(repoPath, '.git', 'index.lock'));
+    const stagePatch = (content: string) => {
+      const oid = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: repoPath, input: content, encoding: 'utf8' }).trim();
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', `100644,${oid},new.txt`], { cwd: repoPath, stdio: 'ignore' });
+    };
+
+    it.each(['file', 'directory'])('does not overwrite a %s created at old path just before the restore', async (kind) => {
+      const discardWith = await seedEditedRename();
+      const oldFile = path.join(repoPath, 'old.txt');
+      await expect(discardWith('checkout-index', () => {
+        if (kind === 'directory') fsSync.mkdirSync(oldFile);
+        fsSync.writeFileSync(kind === 'directory' ? path.join(oldFile, 'note.txt') : oldFile, 'just saved\n');
+      })).rejects.toMatchObject({ kind: 'stale', message: 'refusing to overwrite existing file at old.txt' });
+      expect((await readFileState(kind === 'directory' ? 'old.txt/note.txt' : 'old.txt')).content).toBe('just saved\n');
+      expect((await readFileState('new.txt')).content).toBe(edited);
+      expect(indexLockExists()).toBe(false);
+    });
+
+    it.each(['another patch\n', ''])('refuses when %j is staged at new path before the index is locked', async (content) => {
+      const discardWith = await seedEditedRename();
+      await expect(discardWith('lock-index', () => stagePatch(content))).rejects.toMatchObject({ kind: 'stale' });
+      expect((await runGit(['show', ':new.txt'], { cwd: repoPath })).stdout).toBe(content);
+      expect((await readFileState('new.txt')).content).toBe(edited);
+      expect((await readFileState('old.txt')).exists).toBe(false);
+      expect(indexLockExists()).toBe(false);
+    });
+
+    it.each(['checkout-index', 'rm', 'commit-index'])('keeps other processes from staging at %s', async (step) => {
+      const discardWith = await seedEditedRename();
+      await discardWith(step, () => expect(() => stagePatch('another patch\n')).toThrow());
+      expect((await readFileState('old.txt')).content).toBe(original);
+      expect(await gitShortStatus()).toBe('');
+      stagePatch('another patch\n');
+      expect((await runGit(['show', ':new.txt'], { cwd: repoPath })).stdout).toBe('another patch\n');
+    });
+
+    it('keeps content that another process stages after the index is unlocked', async () => {
+      const discardWith = await seedEditedRename();
+      await discardWith('discard-untracked', () => execFileSync('git', ['add', '--', 'new.txt'], { cwd: repoPath, stdio: 'ignore' }));
+      expect((await runGit(['show', ':new.txt'], { cwd: repoPath })).stdout).toBe(edited);
+      expect((await readFileState('old.txt')).content).toBe(original);
+    });
+
+    it.each(['rm', 'commit-index', 'discard-untracked'])('keeps both files when it fails at %s', async (step) => {
+      const discardWith = await seedEditedRename();
+      await expect(discardWith(step, () => { throw new Error('stopped'); })).rejects.toThrow('stopped');
+      expect((await readFileState('old.txt')).content).toBe(original);
+      expect((await readFileState('new.txt')).content).toBe(edited);
+      expect(await gitShortStatus()).toBe(step === 'discard-untracked' ? '?? new.txt\n' : ' A new.txt\n');
+      expect(indexLockExists()).toBe(false);
+    });
+
+    it('leaves files and the lock alone when another process holds the index lock', async () => {
+      const discardWith = await seedEditedRename();
+      const lockPath = path.join(repoPath, '.git', 'index.lock');
+      await expect(discardWith('lock-index', () => fsSync.writeFileSync(lockPath, 'theirs'))).rejects.toThrow('git index is locked');
+      expect(await fs.readFile(lockPath, 'utf8')).toBe('theirs');
+      expect((await readFileState('old.txt')).exists).toBe(false);
+      expect((await readFileState('new.txt')).content).toBe(edited);
+    });
+
+    it('recovers from the nested lock that a killed git command leaves behind', async () => {
+      const discardWith = await seedEditedRename();
+      const nestedLock = path.join(repoPath, '.git', 'index.lock.lock');
+      await expect(discardWith('checkout-index', () => {
+        fsSync.writeFileSync(nestedLock, '');
+        throw new Error('timed out');
+      })).rejects.toThrow('timed out');
+      expect(fsSync.existsSync(nestedLock)).toBe(false);
+      expect(indexLockExists()).toBe(false);
+      await discardWith('lock-index', () => fsSync.writeFileSync(nestedLock, ''));
+      expect((await readFileState('old.txt')).content).toBe(original);
+      expect(await gitShortStatus()).toBe('');
+    });
+
+    it('discards a rename in a linked worktree with a split index', async () => {
+      await seedRenameFixtures();
+      const main = repoPath;
+      const linked = path.join(main, 'linked');
+      await runGit(['worktree', 'add', '-q', '-b', 'linked', linked], { cwd: main });
+      repoPath = linked;
+      try {
+        await runGit(['update-index', '--split-index'], { cwd: linked });
+        await fs.rename(path.join(linked, 'old.txt'), path.join(linked, 'new.txt'));
+        await runGit(['add', '-N', '--', 'new.txt'], { cwd: linked });
+        const renameDiff = (await diffs()).unstaged.find((d) => d.path === 'new.txt')!;
+        await discardFile(scope(), await status(), target(renameDiff));
+        expect(await gitShortStatus()).toBe('');
+        expect((await readFileState('old.txt')).content).toBe(original);
+      } finally {
+        repoPath = main;
+      }
     });
 
     it('preserves new file intact when restoring old path fails mid-way', async () => {
@@ -815,7 +912,7 @@ describe('git-review stageOps', () => {
       await expect(
         withGitReviewDispatchCheck(
           (_cwd, args) => {
-            if (args[0] === 'restore') {
+            if (args[0] === 'checkout-index') {
               throw new GitReviewStageError('simulated restore failure');
             }
           },

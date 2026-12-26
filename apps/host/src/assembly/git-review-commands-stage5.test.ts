@@ -844,7 +844,7 @@ test('host discard-file preserves intent-to-add renamed file when restore fails 
   fs.renameSync(path.join(f.repo, 'old.txt'), path.join(f.repo, 'new.txt'));
   fs.appendFileSync(path.join(f.repo, 'new.txt'), 'keep-me\n');
   git(f.repo, 'add', '-N', '--', 'new.txt');
-  f.deny('restore');
+  f.deny('checkout-index');
   await assert.rejects(
     f.writes.write('git-review:discard-file', {
       sessionId: 'task',

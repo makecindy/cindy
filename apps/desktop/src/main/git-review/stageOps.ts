@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { constants, promises as fs, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
 import { checkGitReviewDispatch, GitRunError, runGit } from './gitRunner.js';
 import { readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
@@ -333,6 +334,37 @@ async function assertParentsNotOccupied(root: string, gitPath: string): Promise<
   }
 }
 
+async function withIndexLock(repoRoot: string, update: (lockedIndex: string) => Promise<void>): Promise<void> {
+  const { stdout } = await runGit(['rev-parse', '--git-path', 'index'], { cwd: repoRoot });
+  const indexPath = await fs.realpath(path.resolve(repoRoot, stdout.replace(/\r?\n$/, '')));
+  const lockPath = `${indexPath}.lock`;
+  checkGitReviewDispatch(repoRoot, ['lock-index']);
+  const lock = await fs.open(lockPath, 'wx').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'EEXIST') throw new GitReviewStageError('git index is locked by another process; try again after it finishes');
+    throw err;
+  });
+  const nestedLockPath = `${lockPath}.lock`;
+  let committed = false;
+  try {
+    try {
+      await fs.rm(nestedLockPath, { force: true, maxRetries: 3 });
+      const indexTime = Number((await fs.stat(indexPath, { bigint: true })).mtimeNs / 1_000_000_000n);
+      await lock.writeFile(await fs.readFile(indexPath));
+      await lock.utimes(indexTime, indexTime);
+    } finally {
+      await lock.close();
+    }
+    await update(lockPath);
+    renameSyncWithRetry(lockPath, indexPath, true, () => checkGitReviewDispatch(repoRoot, ['commit-index']));
+    committed = true;
+  } finally {
+    if (!committed) {
+      await fs.rm(nestedLockPath, { force: true, maxRetries: 3 }).catch(() => undefined);
+      await fs.rm(lockPath, { force: true, maxRetries: 3 });
+    }
+  }
+}
+
 async function discardIntentToAddRename(repoRoot: string, file: FileStatus): Promise<void> {
   const oldPath = file.oldPath;
   if (!oldPath || oldPath === file.path || file.isSubmodule) {
@@ -356,33 +388,39 @@ async function discardIntentToAddRename(repoRoot: string, file: FileStatus): Pro
   if (!newStat.isFile() && !newStat.isSymbolicLink()) {
     throw new GitReviewStageError('refusing to discard a non-file');
   }
-  const diffArgs = ['diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--'];
-  const rawDiff = await runGit([...diffArgs, literalPathspec(oldPath), literalPathspec(file.path)], { cwd: repoRoot });
-  const entries = parseRawDiffEntries(rawDiff.stdout);
-  const oldEntry = entries.get(oldPath);
-  const isZero = (oid: string) => /^0+$/.test(oid);
-  const oldValid = Boolean(
-    oldEntry && oldEntry.status === 'D' && oldEntry.oldMode !== '000000' && oldEntry.oldMode !== '160000'
-    && oldEntry.newMode === '000000' && !isZero(oldEntry.oldOid) && isZero(oldEntry.newOid),
-  );
-  if (!oldValid || !isIntentToAddEntry(entries.get(file.path))) {
-    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-  }
-  await runGit(['restore', '--worktree', '--', literalPathspec(oldPath)], { cwd: repoRoot });
-  const verify = parseRawDiffEntries(
-    (await runGit([...diffArgs, literalPathspec(oldPath), literalPathspec(file.path)], { cwd: repoRoot })).stdout,
-  );
-  const restoredStat = await fs.lstat(oldAbs, { bigint: true }).catch(() => null);
-  if (verify.has(oldPath) || !restoredStat) {
-    throw new GitReviewStageError(`failed to verify restored file at ${oldPath}`);
-  }
-  if (!isIntentToAddEntry(verify.get(file.path))) {
-    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-  }
+  await withIndexLock(repoRoot, async (lockedIndex) => {
+    const options = { cwd: repoRoot, extraEnv: { GIT_INDEX_FILE: lockedIndex } };
+    const readEntries = async () => parseRawDiffEntries((await runGit(
+      ['diff', '--raw', '-z', '--no-renames', '--no-ext-diff', '--', literalPathspec(oldPath), literalPathspec(file.path)],
+      options,
+    )).stdout);
+    const entries = await readEntries();
+    const oldEntry = entries.get(oldPath);
+    const isZero = (oid: string) => /^0+$/.test(oid);
+    const oldValid = Boolean(
+      oldEntry && oldEntry.status === 'D' && oldEntry.oldMode !== '000000' && oldEntry.oldMode !== '160000'
+      && oldEntry.newMode === '000000' && !isZero(oldEntry.oldOid) && isZero(oldEntry.newOid),
+    );
+    if (!oldValid || !isIntentToAddEntry(entries.get(file.path))) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    await runGit(['checkout-index', '-u', '--', oldPath], options).catch((err: unknown) => {
+      if (err instanceof GitRunError && /already exists|File exists/.test(err.stderr)) {
+        throw new GitReviewStageError(`refusing to overwrite existing file at ${oldPath}`, err.stderr, 'stale');
+      }
+      throw err;
+    });
+    const verify = await readEntries();
+    const restoredStat = await fs.lstat(oldAbs, { bigint: true }).catch(() => null);
+    if (verify.has(oldPath) || !restoredStat) {
+      throw new GitReviewStageError(`failed to verify restored file at ${oldPath}`);
+    }
+    if (!isIntentToAddEntry(verify.get(file.path))) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    await runGit(['rm', '--cached', '-q', '--', literalPathspec(file.path)], options);
+  });
   await discardUntracked(repoRoot, file.path);
-  const staged = await runGit([diffArgs[0]!, '--cached', ...diffArgs.slice(1), literalPathspec(file.path)], { cwd: repoRoot });
-  if ([...parseRawDiffEntries(staged.stdout).values()].some((entry) => entry.newMode !== '000000')) return;
-  await runGit(['rm', '--cached', '--ignore-unmatch', '-q', '--', literalPathspec(file.path)], { cwd: repoRoot });
 }
 
 export async function discardFile(scope: ReviewScope, status: ReviewStatus, target: ReviewFileTarget): Promise<void> {
