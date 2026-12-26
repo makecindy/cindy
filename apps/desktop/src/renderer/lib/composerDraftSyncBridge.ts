@@ -1975,7 +1975,20 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (!isOwnerGenerationCurrent(ownerId, generation)) return;
         const result = await invokeLocalDraftMutation(api, { op: 'importLegacy', entries }, localOwner);
         if (result && isRequestOwnerCurrent(ownerId, generation, localOwner)) {
-          for (const item of localLegacy) clearMigratedComposerDraft(prefix + item.sessionId, item.updatedAt);
+          for (const item of localLegacy) {
+            const key = prefix + item.sessionId;
+            const richKey = JSON.stringify(item.text);
+            const isSuperseded = (draft: PersistedComposerDraft | undefined) => Boolean(
+              draft && (draft.updatedAt < item.updatedAt || (draft.updatedAt === item.updatedAt && JSON.stringify(draft.text) === richKey)),
+            );
+            if (isSuperseded(restoredHostFallbacks.get(key))) restoredHostFallbacks.delete(key);
+            if (isSuperseded(displayedRecoveryByKey.get(key))) displayedRecoveryByKey.delete(key);
+            updateMissingHostDraft(key, undefined, item.updatedAt - 1);
+            captureLocalComposerDraftStaging(key, item.text, item.updatedAt, true)?.();
+            const imported = failedLocalImports.get(key);
+            if (imported && imported.updatedAt <= item.updatedAt) failedLocalImports.delete(key);
+            clearMigratedComposerDraft(key, item.updatedAt);
+          }
         }
       }
     } catch (err) {
@@ -1987,10 +2000,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const staleImport = localOwner && !isDataOwnerGenerationCurrent(localOwner);
     const missing = !staleImport && importFailure === 'missing-handler';
     if (missing || (resumed && (staleImport || importFailure))) {
-      const remaining = new Map(readPersistedComposerDrafts(prefix).map(item => [item.sessionId, item.updatedAt]));
+      const remaining = new Map(readPersistedComposerDrafts(prefix).map(item => [item.sessionId, item]));
       for (const item of localLegacy) {
-        if (remaining.get(item.sessionId) !== item.updatedAt) continue;
-        if (missing) failedLocalImports.set(prefix + item.sessionId, item);
+        const surviving = remaining.get(item.sessionId);
+        if (!surviving) continue;
+        if (missing) failedLocalImports.set(prefix + item.sessionId, surviving);
         else pendingLegacySessions.add(item.sessionId);
       }
       if (staleImport && pendingLegacySessions.size && captureLocalDraftOwner(ownerId)) {
