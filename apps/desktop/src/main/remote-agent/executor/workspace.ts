@@ -371,11 +371,13 @@ function parseLiteralShellWords(segment: string, outerDoubleQuoted = false): Lit
 const INT64_MIN = -9223372036854775808n;
 const INT64_MAX = 9223372036854775807n;
 
-function evaluateIntegerComparison(left: string, operator: string, right: string): boolean | undefined {
+function evaluateIntegerComparison(left: string, operator: string, right: string, doubleBracket: boolean): boolean | undefined {
   if (!/^[+-]?(?:0|[1-9]\d*)$/.test(left) || !/^[+-]?(?:0|[1-9]\d*)$/.test(right)) return undefined;
-  const a = BigInt(left);
-  const b = BigInt(right);
-  if (a < INT64_MIN || a > INT64_MAX || b < INT64_MIN || b > INT64_MAX) return undefined;
+  const rawA = BigInt(left);
+  const rawB = BigInt(right);
+  if (!doubleBracket && (rawA < INT64_MIN || rawA > INT64_MAX || rawB < INT64_MIN || rawB > INT64_MAX)) return false;
+  const a = doubleBracket ? BigInt.asIntN(64, rawA) : rawA;
+  const b = doubleBracket ? BigInt.asIntN(64, rawB) : rawB;
   if (operator === '-eq') return a === b;
   if (operator === '-ne') return a !== b;
   if (operator === '-gt') return a > b;
@@ -406,7 +408,7 @@ function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: bool
     if (!doubleBracket || !operator.quoted) {
       if (operator.value === '=' || operator.value === '==') return left.value === right.value;
       if (operator.value === '!=') return left.value !== right.value;
-      const numeric = evaluateIntegerComparison(left.value, operator.value, right.value);
+      const numeric = evaluateIntegerComparison(left.value, operator.value, right.value, doubleBracket);
       if (numeric !== undefined) return numeric;
     }
     if (left.value === '!' && (!doubleBracket || !left.quoted)) {
