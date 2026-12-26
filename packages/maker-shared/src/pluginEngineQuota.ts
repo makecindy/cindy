@@ -349,10 +349,14 @@ export function selectPluginWindowsForModel(
     }
   }
 
-  const hasEmptyModelScopes = all.some((row) => Array.isArray(row.models) && row.models.length === 0);
+  const hasEmptyModelScopes = !hasExplicitModelScopes
+    && all.some((row) => Array.isArray(row.models) && row.models.length === 0);
   const byGroup = new Map<string, PluginQuotaWindow[]>();
   const ungrouped: PluginQuotaWindow[] = [];
   for (const row of all) {
+    if (hasExplicitModelScopes && Array.isArray(row.models) && row.models.length === 0) {
+      continue;
+    }
     if (hasEmptyModelScopes && !Array.isArray(row.models)) {
       ungrouped.push(row);
       continue;
@@ -362,7 +366,7 @@ export function selectPluginWindowsForModel(
       const bucket = byGroup.get(group);
       if (bucket) bucket.push(row);
       else byGroup.set(group, [row]);
-    } else if (!Array.isArray(row.models)) {
+    } else if (!Array.isArray(row.models) || row.models.length > 0) {
       ungrouped.push(row);
     }
   }
@@ -379,9 +383,12 @@ export function selectPluginWindowsForModel(
       groupName: null,
     };
   }
+  const poolRows = hasExplicitModelScopes || hasEmptyModelScopes
+    ? [...ungrouped, ...[...byGroup.values()].flat()]
+    : all;
   if (groupNames.length === 1 && !options?.knownMultiPool && !hasEmptyModelScopes) {
     return {
-      windows: sortByDurationAscending(filterExpired(all)),
+      windows: sortByDurationAscending(filterExpired(poolRows)),
       matchedModel: false,
       singleGroup: true,
       groupName: groupNames[0] ?? null,
@@ -412,7 +419,6 @@ export function selectPluginWindowsForModel(
       (lowest, row) => (!lowest || row.remainingPercent < lowest.remainingPercent ? row : lowest),
       undefined,
     );
-  const poolRows = hasEmptyModelScopes ? [...ungrouped, ...[...byGroup.values()].flat()] : all;
   const live = poolRows.filter((row) => isLiveWindow(row, nowMs));
   const tightest = pickTightest(live.length > 0 ? live : poolRows);
   const tightestGroup = tightest ? parsePluginQuotaWindowLabel(tightest.label).groupName : null;

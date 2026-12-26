@@ -527,4 +527,30 @@ describe('pluginEngineQuota', () => {
     );
     expect(mixedResolved.windows).toEqual([]);
   });
+
+  it('keeps non-empty ungrouped scopes and excludes resolved empty scopes on default status fallback', () => {
+    const ungroupedResolved: PluginQuotaWindow[] = [
+      { label: '5h', remainingPercent: 80, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: ['gemini-4-neon'] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080, models: [] },
+    ];
+    expect(
+      selectPluginWindowsForModel(ungroupedResolved, { id: 'default' }, NOW, {
+        strictModelMatch: false,
+        includeExpired: true,
+        knownMultiPool: true,
+      }).windows.map((w) => w.label),
+    ).toEqual(['5h']);
+
+    const groupedMixed: PluginQuotaWindow[] = [
+      { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: ['gemini-4-neon'] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080, models: [] },
+    ];
+    expect(
+      selectPluginWindowsForModel(groupedMixed, { id: 'default' }, NOW, {
+        strictModelMatch: false,
+        includeExpired: true,
+        knownMultiPool: true,
+      }).windows.map((w) => w.label),
+    ).toEqual(['Gemini models · 5h']);
+  });
 });
