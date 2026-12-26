@@ -81,7 +81,7 @@ export function readPersistedGpuRenderingPolicy(
   if (!userDataDir) return null;
   const filePath = path.join(userDataDir, GPU_RENDERING_POLICY_FILE);
   try {
-    const raw = readAtomicFileSync(filePath, { repair: repairBackup });
+    const raw = readAtomicFileSync(filePath, { repair: repairBackup, retryWindowsPermission: true });
     if (raw === null) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return null;

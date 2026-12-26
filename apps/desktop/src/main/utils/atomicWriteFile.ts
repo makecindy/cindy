@@ -58,18 +58,21 @@ export function isAtomicBackupUnrecoverable(error: unknown): boolean {
   return error instanceof AtomicBackupUnrecoverableError;
 }
 
-function restoreBackupIfMainMissing(filePath: string): 'restored' | 'not-needed' {
+function restoreBackupIfMainMissing(filePath: string, retryWindowsPermission: boolean): 'restored' | 'not-needed' {
   const backupPath = `${filePath}.bak`;
   if (fs.existsSync(filePath) || !fs.existsSync(backupPath)) return 'not-needed';
   try {
-    renameSyncWithRetry(backupPath, filePath);
+    renameSyncWithRetry(backupPath, filePath, retryWindowsPermission);
   } catch (error) {
     throw new AtomicBackupUnrecoverableError(filePath, error);
   }
   return 'restored';
 }
 
-export function readAtomicFileSync(filePath: string, { repair = true }: { repair?: boolean } = {}): string | null {
+export function readAtomicFileSync(
+  filePath: string,
+  { repair = true, retryWindowsPermission = false }: { repair?: boolean; retryWindowsPermission?: boolean } = {},
+): string | null {
   try {
     return fs.readFileSync(filePath, 'utf8');
   } catch (error) {
@@ -83,7 +86,7 @@ export function readAtomicFileSync(filePath: string, { repair = true }: { repair
       }
     }
     if (!fs.existsSync(`${filePath}.bak`)) return null;
-    restoreBackupIfMainMissing(filePath);
+    restoreBackupIfMainMissing(filePath, retryWindowsPermission);
     try {
       return fs.readFileSync(filePath, 'utf8');
     } catch (retryError) {
@@ -105,7 +108,7 @@ export function atomicWriteFileSync(
   beforeWrite?.();
   if (preserveExistingBackup) {
     fs.statSync(backupPath, { bigint: true });
-  } else if (restoreBackupIfMainMissing(filePath) === 'not-needed') {
+  } else if (restoreBackupIfMainMissing(filePath, retryWindowsPermission) === 'not-needed') {
     rmSyncQuiet(backupPath);
   }
   let created: fs.BigIntStats | null = null;
@@ -132,17 +135,18 @@ export function atomicWriteFileSync(
       if (code !== 'EPERM' && code !== 'EEXIST') {
         throw error;
       }
-      beforeWrite?.();
       if (preserveExistingBackup) {
+        beforeWrite?.();
         fs.rmSync(filePath, { force: true });
       } else {
-        renameSyncWithRetry(filePath, backupPath);
+        renameSyncWithRetry(filePath, backupPath, retryWindowsPermission, beforeWrite);
       }
       try {
-        renameSyncWithRetry(tempPath, filePath, retryWindowsPermission, beforeWrite);
+        // EPERM already exhausted the direct replacement retries before the backup swap.
+        renameSyncWithRetry(tempPath, filePath, retryWindowsPermission && code === 'EEXIST', beforeWrite);
       } catch (swapError) {
         try {
-          renameSyncWithRetry(backupPath, filePath);
+          renameSyncWithRetry(backupPath, filePath, retryWindowsPermission);
         } catch {
         }
         throw swapError;
