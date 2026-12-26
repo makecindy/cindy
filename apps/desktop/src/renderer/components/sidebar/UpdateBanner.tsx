@@ -610,7 +610,7 @@ export function FloatingUpdateBanner({
   enabled: boolean;
   ownsPrerequisiteDialogs?: boolean;
 } & Pick<UpdateBannerProps, 'onOpenVersionNotice'>) {
-  const { status, version, downloadingVersion, hydrated } = useUpdateStatus();
+  const { status, version, downloadingVersion, errorCode, hydrated } = useUpdateStatus();
   const { revealRequested, dismissed, isPinnedFor, clearReveal } = useUpdateBannerDismiss();
   useEffect(() => {
     if (hydrated !== false && (status === 'idle' || status === 'error')) {
@@ -619,7 +619,16 @@ export function FloatingUpdateBanner({
   }, [hydrated, status, clearReveal]);
   const currentVersion =
     status === 'downloading' ? (downloadingVersion ?? version ?? null) : (version ?? null);
-  if (!enabled || (!revealRequested && (!isPinnedFor(currentVersion) || dismissed))) return null;
+  const visible = revealRequested || (isPinnedFor(currentVersion) && !dismissed);
+  // Relaunch errors drop the version and clear the pin. Keep the settings dialog owner mounted.
+  const [wasReadyInSettings, setWasReadyInSettings] = useState(false);
+  const settingsReady = enabled && ownsPrerequisiteDialogs && visible && status === 'ready';
+  const keepDialog = enabled && ownsPrerequisiteDialogs && wasReadyInSettings && status === 'error'
+    && (errorCode === 'updater_spawn_failed' || errorCode === 'translocated');
+  useEffect(() => {
+    if (!keepDialog) setWasReadyInSettings(settingsReady);
+  }, [keepDialog, settingsReady]);
+  if (!enabled || (!visible && !keepDialog)) return null;
   return (
     <div className="fixed bottom-4 left-4 z-float w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-sidebar-border bg-sidebar empty:hidden">
       <UpdateBanner
