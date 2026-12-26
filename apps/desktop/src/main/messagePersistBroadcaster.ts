@@ -93,7 +93,6 @@ function parseBashTerminalExitCode(summary: string | undefined): string | undefi
   const plain = text.match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})\)?\.?$/i);
   if (plain) return plain[1];
 
-  // Locate the final parenthesized explanation once, even if the command repeats "exit code".
   const end = text.endsWith('.') ? text.length - 2 : text.length - 1;
   if (text[end] !== ')') return undefined;
   let depth = 1;
