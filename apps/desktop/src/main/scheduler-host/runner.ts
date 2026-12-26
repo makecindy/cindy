@@ -2899,6 +2899,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (resolvedSelection && (!isHeartbeat || boundTaskMoved)) {
           resolvedSelection = { ...resolvedSelection, agentDeviceId, providerId: createProviderId };
           schedule = { ...schedule, providerId: createProviderId ?? undefined };
+          explicitProviderId = createProviderId;
         }
       }
       break;
@@ -4285,6 +4286,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                   effort: routingBaseline.effort,
                 });
               } catch (error) {
+                if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
                 throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
               }
             }
