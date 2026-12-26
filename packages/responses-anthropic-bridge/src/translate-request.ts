@@ -73,6 +73,11 @@ function textPart(text: string): { type: 'text'; text: string } {
   return { type: 'text', text };
 }
 
+function contentParts(value: unknown): unknown[] | null {
+  if (Array.isArray(value)) return value;
+  return isObject(value) && typeof value.type === 'string' ? [value] : null;
+}
+
 function isMeaningfulText(value: string): boolean {
   return value.trim().length > 0;
 }
@@ -104,11 +109,12 @@ function agentMessageText(item: JsonObject, itemIndex: number): string {
   const author = normalizedAuthor || 'agent';
   let body = '';
   let omittedEncryptedContent = false;
+  const rawParts = contentParts(item.content);
   if (typeof item.content === 'string') {
     body = item.content;
-  } else if (Array.isArray(item.content)) {
+  } else if (rawParts) {
     const parts: string[] = [];
-    for (const part of item.content) {
+    for (const part of rawParts) {
       if (!isObject(part) || typeof part.type !== 'string') {
         throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].content`);
       }
@@ -442,6 +448,17 @@ function collectToolSearchTools(value: unknown): unknown[] {
   return output;
 }
 
+function currentTurnInlineTools(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  for (let index = value.length - 1; index >= 0; index -= 1) {
+    const item = value[index];
+    if (isObject(item) && item.type === 'additional_tools' && Array.isArray(item.tools)) {
+      return item.tools;
+    }
+  }
+  return [];
+}
+
 function containsTopLevelItemType(value: unknown, expected: string): boolean {
   return Array.isArray(value)
     && value.some((item) => isObject(item) && item.type === expected);
@@ -726,9 +743,10 @@ function inputContentToAnthropic(
   role: 'user' | 'assistant',
 ): JsonObject[] {
   if (typeof content === 'string') return isMeaningfulText(content) ? [textPart(content)] : [];
-  if (!Array.isArray(content)) throw new UnsupportedResponsesFeatureError('message.content');
+  const rawParts = contentParts(content);
+  if (!rawParts) throw new UnsupportedResponsesFeatureError('message.content');
   const blocks: JsonObject[] = [];
-  for (const raw of content) {
+  for (const raw of rawParts) {
     if (!isObject(raw)) throw new UnsupportedResponsesFeatureError('message.content');
     const type = stringValue(raw.type);
     if (type === 'input_text' || type === 'output_text' || type === 'text') {
@@ -1164,11 +1182,13 @@ export function translateResponsesRequest(
   if (oauth) systemParts.unshift(CLAUDE_CODE_SYSTEM_INSTRUCTION);
   const messages: Array<{ role: 'user' | 'assistant'; content: JsonObject[] }> = [];
   const dynamicTools = collectToolSearchTools(raw.input);
+  const inlineTools = currentTurnInlineTools(raw.input);
   const needsToolSearch = containsTopLevelItemType(raw.input, 'tool_search_call')
     || (isObject(raw.tool_choice) && raw.tool_choice.type === 'tool_search');
-  const declaredTools = raw.tools?.length || dynamicTools.length || needsToolSearch
+  const declaredTools = raw.tools?.length || inlineTools.length || dynamicTools.length || needsToolSearch
     ? [
         ...(raw.tools ?? []),
+        ...inlineTools,
         ...dynamicTools,
         ...(needsToolSearch ? [{ type: 'tool_search', name: 'tool_search' }] : []),
       ]
@@ -1197,6 +1217,12 @@ export function translateResponsesRequest(
     const rawItem = items[itemIndex];
     if (!isObject(rawItem)) throw new UnsupportedResponsesFeatureError('input item');
     const type = stringValue(rawItem.type);
+    if (type === 'additional_tools') {
+      if (!Array.isArray(rawItem.tools)) {
+        throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].tools`);
+      }
+      continue;
+    }
     if (type === 'reasoning') {
       const block = reasoningBlock(rawItem);
       if (block) {

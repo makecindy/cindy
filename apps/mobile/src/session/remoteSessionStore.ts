@@ -3833,7 +3833,9 @@ function mergeRemoteTextEvent(
     ) {
       rememberStreamingAssistantDeviceId(sessionId, clientId, deviceId);
     }
-    return changed || clientIdResolution.changed || itemBoundaryChanged;
+    const applied = changed || clientIdResolution.changed || itemBoundaryChanged;
+    clearCompactingStatusOnAcceptedForegroundText(sessionId, event, deviceId, applied);
+    return applied;
   }
 
   const currentText = existing ? contentToPreview(existing.content) : '';
@@ -3917,6 +3919,16 @@ function mergeRemoteTextEvent(
     rememberStreamingAssistantDeviceId(sessionId, clientId, deviceId);
   }
   const applied = changed || clientIdResolution.changed || itemBoundaryChanged;
+  clearCompactingStatusOnAcceptedForegroundText(sessionId, event, deviceId, applied);
+  return applied;
+}
+
+function clearCompactingStatusOnAcceptedForegroundText(
+  sessionId: string,
+  event: Record<string, unknown>,
+  deviceId: string | undefined,
+  applied: boolean,
+): void {
   if (
     applied
     && event.turnScope !== 'background'
@@ -3925,7 +3937,6 @@ function mergeRemoteTextEvent(
   ) {
     clearSessionCompactingStatus(sessionId, 'Generating...');
   }
-  return applied;
 }
 
 function isForeignDeviceBlockedByPendingAssembly(

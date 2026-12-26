@@ -473,7 +473,7 @@ import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.j
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
-import { createProviderGroupRouter, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
+import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
 import { createAutomaticContinueEligibility } from '../../maker-ipc/automaticContinueEligibility.js';
 import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher.js';
 import { createOrcaTeamService, rebaseRestoredWorkerTerminal, type OrcaTeamServiceDeps, type OrcaWorkerRecordSnapshot, type WorkerTerminalTurnParams } from '../../maker-ipc/orcaTeamService.js';
@@ -6257,6 +6257,33 @@ describe('native account assignment on the executing computer', () => {
     expect(await read({ sessionId: 'task-1' })).toEqual({ providerId: provider, state: 'legacy' });
   });
 
+  it('requires a stored binding for implicit Claude display even after a pool move', async () => {
+    h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+    h.placement['anthropic:default'] = 'anthropic-sub-12345678';
+    const query = { sessionId: 'implicit-claude', nativeSessionId: 'sdk-implicit-claude' };
+    expect(await readSubscriptionSessionAccount('anthropic', query)).toMatchObject({ state: 'bound' });
+    h.usage.mockClear();
+    expect(await readSubscriptionSessionAccount('anthropic', { ...query, bindingOnly: true }))
+      .toEqual({ providerId: 'anthropic', state: 'legacy' });
+    expect(h.usage).not.toHaveBeenCalled();
+    h.bindings.set('native:sdk-implicit-claude', { providerId: 'anthropic', accountId: 'default' });
+    expect(await readSubscriptionSessionAccount('anthropic', { ...query, bindingOnly: true }))
+      .toMatchObject({ state: 'bound', account: { isDefault: true } });
+  });
+
+  it.each([
+    { label: 'no account pool', accounts: null, state: 'legacy' },
+    { label: 'only the default account', accounts: ['default'], state: 'legacy' },
+    { label: 'several accounts', accounts: ['default', 'second'], state: 'unassigned' },
+  ] as const)('tells an unbound Claude task apart in a binding-only read: $label', async ({ accounts, state }) => {
+    h.pools = accounts ? { anthropic: { strategy: 'order', accounts: accounts.map(id => account(id)) } } : {};
+    const keys = { sessionId: 'unbound-task', nativeSessionId: 'unbound-native' };
+    expect(await readSubscriptionSessionAccount('anthropic', { ...keys, bindingOnly: true }))
+      .toEqual({ providerId: 'anthropic', state });
+    expect(await readSubscriptionSessionAccount('anthropic', keys)).toEqual({ providerId: 'anthropic', state: 'legacy' });
+    expect(h.usage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['anthropic', 'default'], ['anthropic', 'second'], ['openai', 'default'], ['openai', 'second'],
   ] as const)('reads only the bound %s/%s quota for a native task', async (provider, accountId) => {
@@ -6785,7 +6812,13 @@ describe('native account assignment on the executing computer', () => {
     }
   }, 30_000);
 
-  it.each(['HTTP 429: ', ''])('keeps the matching Pi subscription model limited with gateway prefix %j', async (prefix) => {
+  it.each([
+    { prefix: 'HTTP 429: ', errorStatus: undefined },
+    { prefix: '429: ', errorStatus: undefined },
+    { prefix: 'cindy API error (429): ', errorStatus: undefined },
+    { prefix: 'cindy API error (429): ', errorStatus: 429 },
+    { prefix: '', errorStatus: 429 },
+  ])('keeps the matching Pi subscription model limited with gateway prefix $prefix and status $errorStatus', async ({ prefix, errorStatus }) => {
     vi.useFakeTimers();
     const now = Date.now();
     const resetAt = now + 60 * 60_000;
@@ -6795,7 +6828,7 @@ describe('native account assignment on the executing computer', () => {
     try {
       expect(lease?.accountId).toBe('default');
       const message = `${prefix}{"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
-      expect(lease!.observeFailure({ message, errorStatus: 429 }, model, 'run')).toBe(true);
+      expect(lease!.observeFailure({ message, errorStatus }, model, 'run')).toBe(true);
       expect(h.writeCooling).toHaveBeenCalledWith(expect.objectContaining({
         openai: { default: { 'model:gpt-6.1-sol': resetAt } },
       }));
@@ -6807,6 +6840,50 @@ describe('native account assignment on the executing computer', () => {
         } finally {
           next?.release();
         }
+      }
+    } finally {
+      lease?.release();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { prefix: 'cindy API error (400): 429 ', errorStatus: undefined },
+    { prefix: 'cindy API error (400): 429 ', errorStatus: 400 },
+    { prefix: 'HTTP 402 (err 429): ', errorStatus: 402 },
+    { prefix: 'HTTP 500 request 429: ', errorStatus: undefined },
+    { prefix: 'HTTP 500 request 429: ', errorStatus: 500 },
+    { prefix: 'model gpt-429 failed: ', errorStatus: undefined },
+    { prefix: 'cindy API error (429): ', errorStatus: 402 },
+    { prefix: '', errorStatus: undefined },
+  ])('keeps the default cooldown when a quota rejection has no 429 status: $prefix (status $errorStatus)', async ({ prefix, errorStatus }) => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const resetAt = now + 60 * 60_000;
+    const model = 'chatgpt/gpt-6.1-sol';
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const lease = await acquireSubscriptionAccount('openai', model, []);
+    try {
+      expect(lease?.accountId).toBe('default');
+      const message = `${prefix}{"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
+      expect(lease!.observeFailure({ message, errorStatus }, model, 'run')).toBe(true);
+      lease?.release();
+      expect(h.writeCooling).toHaveBeenCalledWith(expect.objectContaining({
+        openai: { default: { 'model:gpt-6.1-sol': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } },
+      }));
+      vi.setSystemTime(now + 2 * 60_000);
+      const during = await acquireSubscriptionAccount('openai', model, []);
+      try {
+        expect(during?.accountId).toBe('second');
+      } finally {
+        during?.release();
+      }
+      vi.setSystemTime(now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS + 1);
+      const after = await acquireSubscriptionAccount('openai', model, []);
+      try {
+        expect(after?.accountId).toBe('default');
+      } finally {
+        after?.release();
       }
     } finally {
       lease?.release();

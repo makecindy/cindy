@@ -271,14 +271,29 @@ it('writes a chosen working directory under the prior teammate lock', async () =
   }
 });
 
-it.each(['reset', 'set', 'detach'])('locks the prior teammate and stops %s immediately before publication', async op => {
+it('writes desktop reply sync under the prior teammate lock and notifies once', async () => {
+  const f = fixture();
+  try {
+    await expect(f.ops.setSyncDesktopReplies(true, f.request)).resolves.toMatchObject({
+      syncDesktopReplies: true, companionBotId: 'old',
+    });
+    expect(f.locks).toEqual([['old']]);
+    expect(f.changed).toHaveBeenCalledTimes(1);
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(true);
+    await expect(f.ops.setSyncDesktopReplies(false, f.request)).resolves.toMatchObject({ syncDesktopReplies: false });
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+  } finally { f.sql.close(); }
+});
+
+it.each(['reset', 'set', 'detach', 'sync'])('locks the prior teammate and stops %s immediately before publication', async op => {
   const f = fixture();
   const before = fs.readFileSync(file);
   f.state.check = () => { if (fs.readdirSync(root).some(name => name.endsWith('.tmp'))) f.state.hold++; };
   try {
     await expect(op === 'reset' ? f.ops.resetWorkingDirectory(f.request)
       : op === 'set' ? f.ops.setWorkingDirectory(os.tmpdir(), f.request)
-        : f.ops.setCompanion(null, false, f.request)).rejects.toThrow();
+        : op === 'sync' ? f.ops.setSyncDesktopReplies(true, f.request)
+          : f.ops.setCompanion(null, false, f.request)).rejects.toThrow();
     expect(f.locks).toEqual([['old']]);
     expect(fs.readFileSync(file)).toEqual(before);
     expect(fs.readdirSync(root).filter(v => /\.(tmp|lock)$/.test(v))).toEqual([]);
