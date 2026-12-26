@@ -20,12 +20,11 @@ function offsetTopWithin(node: HTMLElement, ancestor: HTMLElement): number {
   return top;
 }
 
-export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, searchRowRef, flyAnchor, isRowDisabled, onNavigate }: {
+export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, flyAnchor, isRowDisabled, onNavigate }: {
   enabled: boolean;
   sections: readonly UnifiedListSection[];
   scrollRef: RefObject<HTMLDivElement | null>;
   listRef: RefObject<HTMLDivElement | null>;
-  searchRowRef?: RefObject<HTMLDivElement | null>;
   flyAnchor: UnifiedAnchor | null;
   isRowDisabled: (row: UnifiedListRow) => boolean;
   onNavigate: () => void;
@@ -97,16 +96,14 @@ export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, s
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     const prefix = prefixRef.current;
-    const search = searchRowRef?.current ?? null;
     const canvas = canvasRef.current;
     if (!enabled || !scroll || !canvas) return;
     const update = () => setScrollMargin(offsetTopWithin(canvas, scroll));
     update();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     if (prefix) observer?.observe(prefix);
-    if (search) observer?.observe(search);
     return () => observer?.disconnect();
-  }, [enabled, items.length > 0, scrollRef, searchRowRef]);
+  }, [enabled, items.length > 0, scrollRef]);
 
   function rowElement(key: string) {
     const item = virtualizer.elementsCache.get(key);
