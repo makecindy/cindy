@@ -78,12 +78,35 @@ function compatible(kind: Kind, output: string): boolean {
   return !!match && !!normalizeBinaryVersion(match[1]) && systemRuntimeVersionSupportsPin(kind, match[1]);
 }
 
-function valid(kind: Kind, selected: Selection): boolean {
+// Settings can point at a different executable until the next restart.
+const activeFailures = new Map<Kind, string>();
+const savedFailures = new Map<Kind, string>();
+
+function validationFailure(kind: Kind, selected: Selection): string | undefined {
+  if (!compatible(kind, selected.version)) return 'incompatible_version';
   try {
-    return compatible(kind, selected.version) && identity(selected.binary) === selected.identity;
-  } catch {
-    return false;
+    if (identity(selected.binary) !== selected.identity) return 'file_changed';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM') return code;
+    return 'invalid_executable';
   }
+}
+
+function valid(kind: Kind, selected: Selection): boolean {
+  const current = active.get(kind);
+  const failures = current?.binary === selected.binary && current.identity === selected.identity &&
+    current.version === selected.version ? activeFailures : savedFailures;
+  const reason = validationFailure(kind, selected);
+  if (!reason) {
+    failures.delete(kind);
+    return true;
+  }
+  if (failures.get(kind) !== reason) {
+    failures.set(kind, reason);
+    console.warn('Local engine validation failed', kind, reason);
+  }
+  return false;
 }
 
 export function localEngine(kind: Kind | 'pi'): Selection | null | undefined {
@@ -159,6 +182,10 @@ export async function windowsSource(kind: Kind, action: 'get' | 'choose' | 'rese
     }
   }
   const selected = read(kind);
-  if (initial) active.set(kind, selected);
+  if (initial) {
+    active.set(kind, selected);
+    activeFailures.delete(kind);
+  }
+  if (!selected || initial) savedFailures.delete(kind);
   return { path: selected?.binary ?? '', invalid: !!selected && !valid(kind, selected) };
 }

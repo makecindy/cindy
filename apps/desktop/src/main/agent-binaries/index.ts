@@ -246,6 +246,12 @@ export async function updateReadyPiBinary(force: boolean): Promise<string> {
   return getPiKernelManager().install({ source: 'upstream', force });
 }
 
+export function resolveCodexCatalogBinary() {
+  const local = localEngine('codex');
+  if (local !== undefined) return local ?? undefined;
+  return getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath;
+}
+
 export function getReadyBinaryPath(kind: AgentBinaryKind): string | undefined {
   const local = localEngine(kind);
   if (local !== undefined) return local?.binary;

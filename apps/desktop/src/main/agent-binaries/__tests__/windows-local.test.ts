@@ -100,7 +100,27 @@ it('uses only confirmed Windows executables across restarts and fails closed on 
     expect(mocks.probe).toHaveBeenCalledWith(claude);
     expect(mocks.probe).toHaveBeenCalledWith(codex);
     expect(mocks.launcher).not.toHaveBeenCalled();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const current = await import('../windows-local.js');
+    let denied = true;
+    vi.mocked(fs.accessSync).mockImplementation((name, mode) => {
+      if (denied && name === codex) throw Object.assign(new Error(codex), { code: 'EACCES' });
+      access(mapFile(name), mode);
+    });
+    expect((await current.windowsSource('codex', 'get')).invalid).toBe(true);
+    expect(binaries.getReadyBinaryPath('codex')).toBeUndefined();
+    expect(warn.mock.calls).toEqual([['Local engine validation failed', 'codex', 'EACCES']]);
+    denied = false;
+    expect(binaries.getReadyBinaryPath('codex')).toBe(codex);
+    denied = true;
+    expect(binaries.getReadyBinaryPath('codex')).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(2);
+    denied = false;
+    const catalog = await import('../codexCatalogVersion.js');
+    catalog.configureCodexCatalogBinary(binaries.resolveCodexCatalogBinary);
+    expect(catalog.codexCatalogVersion()).toBe('99.0.0');
     fs.appendFileSync(file, 'changed');
+    expect(catalog.codexCatalogVersion()).not.toBe('99.0.0');
     expect(() => launch('codex')).toThrow(/localEngineError/);
     expect(await binaries.prepare('codex')).toMatchObject({ ready: false });
     expect((await version({}, 'codex')).binaryPath).toBeNull();
