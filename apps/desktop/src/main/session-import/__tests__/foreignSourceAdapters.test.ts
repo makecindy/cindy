@@ -956,6 +956,17 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     expect(await readFile(source, 'utf8')).toBe(original);
   });
 
+  it('preserves a later session name on a Pi copy imported by the other edition', async () => {
+    await put('Library/Application Support/CindyGlobal/pi-agent-home/sessions/imported/named.jsonl', [
+      ...piTask('named', project(), 'first request'),
+      { type: 'session_info', id: 'info', parentId: 'a', name: 'Custom title' },
+    ]);
+    const { sessions } = await piAdapter.list(scanContext());
+    expect(sessions.find((s) => s.sourceSessionId === 'named')).toMatchObject({
+      title: 'Custom title', ranByCindy: true,
+    });
+  });
+
   it('keeps the other edition\'s imported Pi copies and nested imported folders', async () => {
     const peerSessions = 'Library/Application Support/CindyGlobal/pi-agent-home/sessions';
     await put('.pi/agent/sessions/external-original.jsonl', piTask('external-original', project(), 'fix the build'));

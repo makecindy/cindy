@@ -151,7 +151,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
       if (!header || header.type !== 'session' || !str(header.id)) { unreadableCount += 1; continue; }
       let title = '';
-      let ranByCindy = ownEdition || peerImportedCopy;
+      let ranByCindy = ownEdition;
       for await (const line of readLines(f.file, { maxBytes: 256 * 1024 })) {
         const obj = parseJsonLine(line);
         if (obj?.type === 'session_info' && str(obj.name)) {
@@ -179,7 +179,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         sizeBytes: f.size,
         locator: JSON.stringify({ file: f.file } satisfies PiLocator),
         ...(version > 3 ? { unsupportedVersion: `v${version}` } : {}),
-        ...(listedAsPeerEdition ? { peerEdition: true } : ranByCindy ? { ranByCindy: true } : {}),
+        ...(listedAsPeerEdition ? { peerEdition: true } : ranByCindy || peerImportedCopy ? { ranByCindy: true } : {}),
       });
     }
   }
