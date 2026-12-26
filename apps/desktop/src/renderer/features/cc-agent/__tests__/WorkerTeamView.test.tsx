@@ -3009,6 +3009,33 @@ describe('team favorites', () => {
       .toBe('orca.teamView.favorites.saved');
   });
 
+  it.each(['overwrite', 'rename'] as const)('checks the displayed setup after another window performs a %s', async (kind) => {
+    setUpFavoriteStorage();
+    const favorite = await makeFavorite('Release review');
+    openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
+    const footer = within(screen.getByRole('dialog').querySelector('footer')!);
+    expect(footer.getByText('orca.teamView.favorites.saved')).toBeTruthy();
+
+    const stamp = { scope: dataOwnerStorageKey(ownerId), generation: getDataOwnerGeneration().generation };
+    const target = { id: favorite.id, expectedRevision: favorite.revision };
+    await act(async () => {
+      expect(await window.electronAPI.orcaSavedTeams.apply(stamp, kind === 'rename'
+        ? { ...target, kind, name: 'Renamed' }
+        : { ...target, kind, members: [{ ...favorite.members[0], role: 'tester' }] })).toMatchObject({ ok: true });
+    });
+    if (kind === 'rename') {
+      expect(nav.getByRole('button', { name: 'Renamed' })).toBeTruthy();
+      expect(footer.getByText('orca.teamView.favorites.saved')).toBeTruthy();
+      return;
+    }
+    expect(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeTruthy();
+    expect(footer.queryByText('orca.teamView.favorites.saved')).toBeNull();
+    await act(async () => fireEvent.click(footer.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+    expect(listOrcaTeamFavorites(ownerId).map(team => team.members[0].role)).toEqual(['reviewer', 'tester']);
+  });
+
   it.each(['active', 'parked'])('rejects a save based on a stale %s draft after the notification refresh', async (state) => {
     setUpFavoriteStorage();
     const original = await saveOrcaTeamFavorite(ownerId, {

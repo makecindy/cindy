@@ -137,8 +137,12 @@ export function useWorkerTeamFavorites({
   const modified = !!matched && hasEdits(members) && signature !== activeFavorite?.justSavedSignature;
   const matchSignature = !matched && entries.length > 0 && members.some(({ values }) => values.selectedBotKey)
     ? draftSignature(members, { companionByKey }) : signature;
-  const saved = modified ? undefined : matched ?? entries.find((entry) => entry.id !== activeId
-    && draftSignature(entry.members.map((member, index) => ({ id: String(index), values: restoreWorkerTeamFavoriteMember(member) }))) === matchSignature);
+  const favoriteSignature = (entry: OrcaTeamFavorite) => draftSignature(entry.members.map((member, index) => ({
+    id: String(index), values: restoreWorkerTeamFavoriteMember(member),
+  })));
+  const saved = modified ? undefined : matched
+    ? matched.revision === activeFavorite?.revision || favoriteSignature(matched) === baselineSignature ? matched : undefined
+    : entries.find((entry) => entry.id !== activeId && favoriteSignature(entry) === matchSignature);
   const changed = !!scope && !matched && !activeId && baseline?.scope === scope && hasEdits(members);
 
   useEffect(() => {
