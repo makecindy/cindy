@@ -945,7 +945,10 @@ function lastActivityTime(session: RemoteSession): string {
 }
 
 function truncateText(value: string): string {
-  return value.length > MAX_CACHED_HOME_TEXT_CHARS ? value.slice(0, MAX_CACHED_HOME_TEXT_CHARS) : value;
+  const limit = MAX_CACHED_HOME_TEXT_CHARS;
+  if (value.length <= limit) return value;
+  const end = (value.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit;
+  return value.slice(0, end);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
