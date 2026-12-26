@@ -14898,6 +14898,29 @@
       "threadClosed": "This buddy conversation has ended · view only"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "Offer work",
+          "apply": "Volunteer",
+          "assign": "Assign to this person",
+          "deliver": "Deliver work",
+          "revise": "Request changes",
+          "accept": "Accept delivery",
+          "publish": "Publish summary"
+        },
+        "state": {
+          "offer": "Open for volunteers",
+          "apply": "Volunteer request",
+          "assign": "Assigned",
+          "deliver": "Awaiting review",
+          "revise": "Changes requested",
+          "accept": "Accepted",
+          "publish": "Summary published"
+        },
+        "send": "Send to group",
+        "notice": "This will quote the message in the group. Only include text you want all group members to see.",
+        "stale": "The work has changed. Close this dialog and check the latest messages."
+      },
       "mask": {
         "toolAccess": "Tool access",
         "catchup": {

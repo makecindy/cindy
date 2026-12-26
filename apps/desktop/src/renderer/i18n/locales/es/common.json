@@ -15029,6 +15029,29 @@
       "exchangeCountShort_many": "Mensajes {{count}}"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "Ofrecer tarea",
+          "apply": "Postularme",
+          "assign": "Asignar a esta persona",
+          "deliver": "Entregar trabajo",
+          "revise": "Pedir cambios",
+          "accept": "Aceptar entrega",
+          "publish": "Publicar resumen"
+        },
+        "state": {
+          "offer": "Tarea disponible",
+          "apply": "Solicitud de asignación",
+          "assign": "Tarea asignada",
+          "deliver": "Pendiente de revisión",
+          "revise": "Cambios solicitados",
+          "accept": "Entrega aceptada",
+          "publish": "Resumen publicado"
+        },
+        "send": "Enviar al grupo",
+        "notice": "Se citará este mensaje en el grupo. Incluye solo texto que quieras compartir con todo el grupo.",
+        "stale": "La tarea cambió. Cierra este diálogo y revisa los últimos mensajes."
+      },
       "mask": {
         "toolAccess": "Acceso a herramientas",
         "catchup": {

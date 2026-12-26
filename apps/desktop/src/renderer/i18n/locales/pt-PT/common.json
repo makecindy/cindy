@@ -15029,6 +15029,29 @@
       "exchangeCountShort_many": "{{count}} mensagens"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "Propor tarefa",
+          "apply": "Candidatar-me",
+          "assign": "Atribuir a esta pessoa",
+          "deliver": "Entregar trabalho",
+          "revise": "Pedir alterações",
+          "accept": "Aceitar entrega",
+          "publish": "Publicar resumo"
+        },
+        "state": {
+          "offer": "Tarefa disponível",
+          "apply": "Candidatura",
+          "assign": "Tarefa atribuída",
+          "deliver": "A aguardar análise",
+          "revise": "Alterações solicitadas",
+          "accept": "Entrega aceite",
+          "publish": "Resumo publicado"
+        },
+        "send": "Enviar ao grupo",
+        "notice": "Esta mensagem será citada no grupo. Escreva apenas o que pretende partilhar com todos.",
+        "stale": "A tarefa mudou. Feche a janela e consulte as últimas mensagens."
+      },
       "mask": {
         "toolAccess": "Acesso a ferramentas",
         "catchup": {

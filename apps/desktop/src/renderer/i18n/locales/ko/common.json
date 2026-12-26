@@ -14828,6 +14828,29 @@
       "threadClosed": "이번 동반자 간 대화가 끝났습니다 · 보기 전용"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "담당자 모집",
+          "apply": "지원하기",
+          "assign": "이 사람에게 배정",
+          "deliver": "결과물 제출",
+          "revise": "수정 요청",
+          "accept": "결과물 승인",
+          "publish": "요약 게시"
+        },
+        "state": {
+          "offer": "담당자 모집 중",
+          "apply": "지원 신청",
+          "assign": "배정 완료",
+          "deliver": "검토 대기 중",
+          "revise": "수정 필요",
+          "accept": "승인 완료",
+          "publish": "요약 게시 완료"
+        },
+        "send": "그룹에 보내기",
+        "notice": "이 메시지를 인용해 그룹에 보냅니다. 모든 멤버에게 공유할 내용만 입력하세요.",
+        "stale": "업무가 변경되었습니다. 창을 닫고 최신 메시지를 확인하세요."
+      },
       "mask": {
         "toolAccess": "도구 권한",
         "catchup": {

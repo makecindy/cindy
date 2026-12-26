@@ -14828,6 +14828,29 @@
       "threadClosed": "本輪夥伴對話已結束 · 僅供查看"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "發起分工",
+          "apply": "申請認領",
+          "assign": "確認負責人",
+          "deliver": "提交成果",
+          "revise": "退回修改",
+          "accept": "驗收通過",
+          "publish": "發布彙整"
+        },
+        "state": {
+          "offer": "等待認領",
+          "apply": "申請中",
+          "assign": "已確認負責人",
+          "deliver": "待驗收",
+          "revise": "待修改",
+          "accept": "已驗收",
+          "publish": "已發布彙整"
+        },
+        "send": "傳送到群組",
+        "notice": "將引用這則訊息傳送到群組。只填寫願意公開給群組成員的內容。",
+        "stale": "分工有變動，請關閉後查看最新訊息。"
+      },
       "mask": {
         "toolAccess": "工具權限",
         "catchup": {
