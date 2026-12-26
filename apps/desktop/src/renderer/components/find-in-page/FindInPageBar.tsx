@@ -564,12 +564,22 @@ export function FindInPageBar() {
   );
 
   const applySearch = useCallback(
-    (query: string, requestedActive = 0, shouldScroll = false) => {
+    (query: string, requestedActive?: number, shouldScroll = false) => {
+      const previousMatch = requestedActive === undefined
+        ? undefined
+        : rangesRef.current[requestedActive]?.range;
       const nextRanges = collectTextMatches(query, rootRef.current);
+      const preservedIndex = previousMatch
+        ? nextRanges.findIndex(({ range }) =>
+            range.startContainer === previousMatch.startContainer &&
+            range.startOffset === previousMatch.startOffset &&
+            range.endContainer === previousMatch.endContainer &&
+            range.endOffset === previousMatch.endOffset)
+        : -1;
+      const nextActive = preservedIndex >= 0
+        ? preservedIndex
+        : nextRanges.length ? (requestedActive ?? 0) % nextRanges.length : 0;
       rangesRef.current = nextRanges;
-      const nextActive = nextRanges.length
-        ? ((requestedActive % nextRanges.length) + nextRanges.length) % nextRanges.length
-        : 0;
       activeRef.current = nextActive;
       setMatches(nextRanges.length);
       setActive(nextActive);
@@ -860,7 +870,7 @@ export function FindInPageBar() {
             }
             compositionCommitRef.current = null;
             if (isComposingRef.current || nativeIsComposing) return;
-            applySearch(next, 0, true);
+            applySearch(next, undefined, true);
           }}
           onCompositionStart={() => {
             isComposingRef.current = true;
@@ -872,7 +882,7 @@ export function FindInPageBar() {
             isComposingRef.current = false;
             compositionCommitRef.current = committed;
             setText(committed);
-            applySearch(committed, 0, true);
+            applySearch(committed, undefined, true);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Escape' && !e.defaultPrevented) {
