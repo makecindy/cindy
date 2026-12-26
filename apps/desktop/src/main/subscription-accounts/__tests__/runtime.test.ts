@@ -430,6 +430,7 @@ import {
   readSubscriptionPoolUsage,
   readSubscriptionPoolResetAt,
   readSubscriptionPoolModelAvailability,
+  readSubscriptionPoolModelQuotaAvailability,
   readSubscriptionPoolScheduling,
   readSubscriptionAccountCreditsAvailable,
   readLegacySubscriptionPoolUsage,
@@ -14720,6 +14721,206 @@ it('keeps payment-required cooling out of plan-quota protection after a restart'
     expect(fallback?.accountId).toBe('default');
     fallback!.release();
     expect(readSubscriptionPoolAccountCoolingScopes('openai', 'second')).toEqual({ '': expect.any(Number) });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('preserves unknown quota status in readSubscriptionPoolModelQuotaAvailability', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  let caseIndex = 0;
+  const freshOwner = () => {
+    h.owner = `tidy-quota-${++caseIndex}`;
+    h.storedUsage.clear();
+  };
+  h.read.mockImplementation(async (_provider: string, dir: string) => ({
+    authenticated: true,
+    identity: dir.endsWith('default') ? 'a@example.test' : 'b@example.test',
+  }));
+  try {
+    h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.usage.mockResolvedValue({ claudeUsage: null });
+    freshOwner();
+    expect(await readSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockResolvedValue({
+      claudeUsage: {
+        updatedAt: now - 15 * 60_000,
+        fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+        sevenDay: { utilization: 100, resetsAt: now / 1000 + 86400 },
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockResolvedValue({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
+        sevenDay: null,
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 20, resetsAt: now / 1000 + 86400 },
+          },
+        }
+        : { claudeUsage: null }
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 20, resetsAt: now / 1000 + 86400 },
+          },
+        }
+        : {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 100, resetsAt: now / 1000 + 86400 },
+          },
+        }
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 20, resetsAt: now / 1000 + 86400 },
+          },
+        }
+        : {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 25, resetsAt: now / 1000 + 86400 },
+          },
+        }
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(true);
+
+    h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('default'), paused: true }, account('second')] };
+    h.usage.mockResolvedValue({ claudeUsage: null });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockResolvedValue({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+        sevenDay: null,
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+
+    h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.usage.mockResolvedValue({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: null,
+        sevenDay: null,
+        scoped: [{ modelDisplayName: 'Sonnet', modelId: 'claude-sonnet-4-6', utilization: 20, resetsAt: now / 1000 + 86400 }],
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(true);
+
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.usage.mockResolvedValue({});
+    freshOwner();
+    expect(await readSubscriptionPoolModelAvailability('openai', 'gpt-6')).toBe(false);
+    expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(null);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 100, windowMinutes: 300, resetsAt: null },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+          },
+        }
+        : {}
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(null);
+
+    h.usage.mockResolvedValue({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            updatedAt: now,
+            primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+            secondary: null,
+          },
+        },
+        webSnapshot: null,
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(false);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+          },
+        }
+        : {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 15, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+          },
+        }
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(true);
   } finally {
     clock.mockRestore();
   }
