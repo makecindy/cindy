@@ -263,3 +263,95 @@ it.each(['CloudflareWARP', 'nordlynx', 'office'])('tries a point-to-point CGNAT 
   expect(probes).toHaveLength(4);
   expect(probes[0]).toEqual(peer);
 });
+
+it('preserves reprobe progress across repeated rerankCandidates calls with unchanged or flipped order', () => {
+  vi.useFakeTimers();
+  let interfaces = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+  const { probes, router } = localRouter(() => ({ interfaces }));
+  const vpn = Array.from({ length: 4 }, (_, i) => target(`100.100.0.${i + 1}`));
+  const pubs = Array.from({ length: 12 }, (_, i) => target(`203.0.113.${i + 1}`));
+  try {
+    router.setCandidates([...vpn, ...pubs]);
+    expect(probes).toHaveLength(4);
+
+    // 顺序不变（仅无关 utun 地址变化）：4 轮内探满 16 个且不重复
+    for (let round = 1; round < 4; round++) {
+      interfaces = [
+        { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+        { address: `fd00::${round}`, interfaceName: 'utun4', netmask: 'ffff:ffff:ffff:ffff::' },
+      ];
+      router.rerankCandidates();
+      router.probeCandidates();
+    }
+    expect(probes).toHaveLength(16);
+    expect(new Set(probes.map(p => `${p.address}:${p.port}`)).size).toBe(16);
+
+    // 顺序反复翻转（wg0 反复增删）：4 轮内同样探满 16 个且不重复
+    probes.length = 0;
+    router.setCandidates([...vpn, ...pubs]);
+    for (let round = 1; round < 4; round++) {
+      interfaces = round % 2 === 1
+        ? [
+          { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+          { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' },
+        ]
+        : [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+      router.rerankCandidates();
+      router.probeCandidates();
+    }
+    expect(probes).toHaveLength(16);
+    expect(new Set(probes.map(p => `${p.address}:${p.port}`)).size).toBe(16);
+  } finally { router.stop(); vi.useRealTimers(); }
+});
+
+it('prioritizes newly reachable unprobed candidate on rerank without re-probing already probed ones', () => {
+  vi.useFakeTimers();
+  let interfaces = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+  const { probes, router } = localRouter(() => ({ interfaces }));
+  const pubs = Array.from({ length: 15 }, (_, i) => target(`203.0.113.${i + 1}`));
+  const vpn = target('100.100.0.1');
+  try {
+    router.setCandidates([...pubs, vpn]);
+    const firstRound = probes.slice();
+    expect(firstRound).toEqual(pubs.slice(0, 4));
+    probes.length = 0;
+
+    // 新增 wg0 让 vpn 从尾部升到首位，rerank 本身不触发探测
+    interfaces = [...interfaces, { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' }];
+    router.rerankCandidates();
+    expect(probes).toEqual([]);
+
+    // 下一轮优先探新可达的 vpn，且不重复首轮已探过的 4 个
+    router.probeCandidates();
+    expect(probes).toHaveLength(4);
+    expect(probes[0]).toEqual(vpn);
+    for (const prev of firstRound) expect(probes).not.toContainEqual(prev);
+
+    // 再次切换让已探过的 vpn 跌落再升回，不会在同一周期内被重复探到
+    interfaces = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+    router.rerankCandidates();
+    interfaces = [...interfaces, { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' }];
+    router.rerankCandidates();
+    probes.length = 0;
+    router.probeCandidates();
+    expect(probes).toHaveLength(4);
+    expect(probes).not.toContainEqual(vpn);
+    for (const prev of firstRound) expect(probes).not.toContainEqual(prev);
+  } finally { router.stop(); vi.useRealTimers(); }
+});
+
+it('deduplicates repeated candidates and still probes appended candidates after rerank', () => {
+  const { probes, router } = localRouter({
+    interfaces: [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }],
+  });
+  const a = target('203.0.113.1'), b = target('203.0.113.2'), c = target('203.0.113.3'), d = target('203.0.113.4');
+  const e = target('203.0.113.5');
+  router.setCandidates([a, a, b, b, c, d]);
+  expect(probes).toEqual([a, b, c, d]);
+  probes.length = 0;
+  router.appendCandidates([e]);
+  router.rerankCandidates();
+  router.probeCandidates();
+  expect(probes[0]).toEqual(e);
+  expect(new Set(probes.map(p => `${p.address}:${p.port}`)).size).toBe(4);
+});

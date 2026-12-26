@@ -8,7 +8,7 @@ import {
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason, type NetworkChangedOptions,
 } from './types.js';
 import { selectRelayServerAddress } from './doh.js';
-import { PathRouter, PROBES_PER_ROUND, prioritizeVpn, type LocalNetworkInfo, type PathRouteEvent } from './pathRouter.js';
+import { PathRouter, PROBES_PER_ROUND, pickNextCandidates, prioritizeVpn, sameCandidateOrder, type LocalNetworkInfo, type PathRouteEvent } from './pathRouter.js';
 import { concatBytes, decodeUtf8, fromBase64Url, keyHex, toBase64Url, utf8 } from './portableBytes.js';
 import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 
@@ -1112,7 +1112,7 @@ class NativeChannel implements PeerChannel {
   private state: Pick<NativeState, 'path' | 'rttUs' | 'sent' | 'received' | 'rotations'> | null = null;
   private readonly exchange = new CandidateExchange();
   private candidates: Address[] = [];
-  private candidateCursor = 0;
+  private probedCandidates = new Set<string>();
   private nextProbe = 0;
   private disposed = false;
   private closeDeadline = 0;
@@ -1240,8 +1240,9 @@ class NativeChannel implements PeerChannel {
       return;
     }
     if (this.candidates.length === 0) return;
-    this.candidates = prioritizeVpn(this.candidates, this.owner.localNetworkInfo());
-    this.candidateCursor = 0;
+    const reranked = prioritizeVpn(this.candidates, this.owner.localNetworkInfo());
+    if (sameCandidateOrder(this.candidates, reranked)) return;
+    this.candidates = reranked;
   }
   onLocalNetworkChanged(): void {
     if (this.router) {
@@ -1250,7 +1251,7 @@ class NativeChannel implements PeerChannel {
     }
     if (this.candidates.length === 0) return;
     this.candidates = prioritizeVpn(this.candidates, this.owner.localNetworkInfo());
-    this.candidateCursor = 0;
+    this.probedCandidates.clear();
     this.nextProbe = 0;
     this.owner.wake();
   }
@@ -1802,12 +1803,10 @@ class NativeChannel implements PeerChannel {
     if (!this.router && !this.events.closed && now() >= this.nextProbe) {
       if (this.nextProbe && this.path() === 'relay') this.sendSupplement();
       this.nextProbe = now() + NATIVE_REPROBE_MS;
-      const count = Math.min(PROBES_PER_ROUND, this.candidates.length);
-      for (let index = 0; index < count; index++) {
-        const address = this.candidates[(this.candidateCursor + index) % this.candidates.length];
+      const targets = pickNextCandidates(this.candidates, this.probedCandidates, PROBES_PER_ROUND);
+      for (const address of targets) {
         void this.owner.call({ op: 'probe', id: this.id, address }).catch(() => undefined);
       }
-      this.candidateCursor = (this.candidateCursor + count) % Math.max(1, this.candidates.length);
     }
   }
   private hasPendingInboundData(): boolean {
@@ -1849,11 +1848,10 @@ class NativeChannel implements PeerChannel {
         if (append) this.router.appendCandidates(candidates);
         else this.router.setCandidates(candidates);
       } else if (append) {
-        if (this.nextProbe !== 0 && this.candidateCursor === 0) this.candidateCursor = this.candidates.length;
         this.candidates.push(...candidates);
       } else {
         this.candidates = prioritizeVpn(candidates, this.owner.localNetworkInfo());
-        this.candidateCursor = 0;
+        this.probedCandidates.clear();
         this.nextProbe = 0;
       }
     }

@@ -6696,3 +6696,100 @@ it('includes a custom /32 interface in the first CoreTransport probes', async ()
     interfaces.mockRestore();
   }
 });
+
+it.each([true, false])('does not delay tail probes when utun jitter triggers refreshLocalCandidates (path routing %s)', async (pathRouting) => {
+  let seq = 0;
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: async () => {
+      seq += 1;
+      return [
+        { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+        { address: `fd00::${seq}`, interfaceName: 'utun4', netmask: 'ffff:ffff:ffff:ffff::' },
+      ];
+    },
+    candidates: Array.from({ length: 16 }, (_, i) => ({ address: `203.0.113.${i + 1}`, port: 42000 })),
+  });
+  try {
+    const firstSeen = new Map<string, number>();
+    const start = Date.now();
+    const record = () => {
+      const elapsed = Date.now() - start;
+      for (const item of run.attempts) {
+        if (!firstSeen.has(item.address)) firstSeen.set(item.address, elapsed);
+      }
+    };
+    record();
+    // 场景一：第 12 秒只刷新一次，检查第 9、13 个候选首次被探时间不被推迟
+    for (let t = 1; t <= 120; t++) {
+      if (t === 12) run.transport.refreshLocalCandidates();
+      await vi.advanceTimersByTimeAsync(1_000);
+      record();
+    }
+    expect(firstSeen.size).toBe(16);
+    if (pathRouting) {
+      expect(firstSeen.get('203.0.113.9')!).toBeLessThan(45_000);
+      expect(firstSeen.get('203.0.113.13')!).toBeLessThan(90_000);
+    } else {
+      expect(firstSeen.get('203.0.113.9')!).toBeLessThan(25_000);
+      expect(firstSeen.get('203.0.113.13')!).toBeLessThan(35_000);
+    }
+  } finally { await run.close(); }
+});
+
+it.each([
+  { pathRouting: true, refreshEverySec: 60, totalSec: 300 },
+  { pathRouting: true, refreshEverySec: 15, totalSec: 120 },
+  { pathRouting: false, refreshEverySec: 15, totalSec: 120 },
+  { pathRouting: false, refreshEverySec: 5, totalSec: 120 },
+])('probes all 16 candidates under periodic utun jitter (pathRouting=$pathRouting, every=$refreshEverySec s)', async ({ pathRouting, refreshEverySec, totalSec }) => {
+  let seq = 0;
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: async () => {
+      seq += 1;
+      return [
+        { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+        { address: `fd00::${seq}`, interfaceName: 'utun4', netmask: 'ffff:ffff:ffff:ffff::' },
+      ];
+    },
+    candidates: Array.from({ length: 16 }, (_, i) => ({ address: `203.0.113.${i + 1}`, port: 42000 })),
+  });
+  try {
+    for (let t = 1; t <= totalSec; t++) {
+      if (t % refreshEverySec === 0) run.transport.refreshLocalCandidates();
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    const seen = new Set(run.attempts.map(item => item.address));
+    expect(seen.size).toBe(16);
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('probes all 16 candidates without duplicates when refreshLocalCandidates repeatedly flips order (path routing %s)', async (pathRouting) => {
+  let flip = 0;
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: async () => {
+      flip += 1;
+      return flip % 2 === 1
+        ? [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }]
+        : [
+          { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+          { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' },
+        ];
+    },
+    candidates: [
+      ...Array.from({ length: 4 }, (_, i) => ({ address: `100.100.0.${i + 1}`, port: 42000 })),
+      ...Array.from({ length: 12 }, (_, i) => ({ address: `203.0.113.${i + 1}`, port: 42000 })),
+    ],
+  });
+  try {
+    for (let t = 1; t <= 120; t++) {
+      if (t % 5 === 0) run.transport.refreshLocalCandidates();
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (run.attempts.length >= 16) break;
+    }
+    expect(run.attempts).toHaveLength(16);
+    expect(new Set(run.attempts.map(item => item.address)).size).toBe(16);
+  } finally { await run.close(); }
+});

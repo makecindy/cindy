@@ -284,6 +284,48 @@ export function prioritizeVpn(
 }
 const sameAddress = (a: DirectAddress | null, b: DirectAddress | null): boolean =>
   a !== null && b !== null && a.address === b.address && a.port === b.port;
+const candidateKey = (address: DirectAddress): string => `${address.address}#${address.port}`;
+
+export function sameCandidateOrder(a: readonly DirectAddress[], b: readonly DirectAddress[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!sameAddress(a[i]!, b[i]!)) return false;
+  }
+  return true;
+}
+
+export function pickNextCandidates(
+  candidates: readonly DirectAddress[],
+  probed: Set<string>,
+  limit: number,
+  initial: readonly DirectAddress[] = [],
+): DirectAddress[] {
+  const targets = [...initial];
+  const total = candidates.length;
+  if (total === 0 || targets.length >= limit) return targets;
+  const selected = new Set<string>(targets.map(candidateKey));
+  for (const key of selected) probed.add(key);
+  for (const candidate of candidates) {
+    if (targets.length >= limit) break;
+    const key = candidateKey(candidate);
+    if (probed.has(key) || selected.has(key)) continue;
+    selected.add(key);
+    probed.add(key);
+    targets.push(candidate);
+  }
+  if (targets.length < Math.min(limit, total)) {
+    probed.clear();
+    for (const candidate of candidates) {
+      if (targets.length >= limit) break;
+      const key = candidateKey(candidate);
+      if (selected.has(key)) continue;
+      selected.add(key);
+      probed.add(key);
+      targets.push(candidate);
+    }
+  }
+  return targets;
+}
 
 export interface PathRoutePort<R> {
   closed(): boolean;
@@ -320,7 +362,7 @@ function isPeerRelayVia(value: unknown): value is PeerRelayVia {
 
 export class PathRouter<R> {
   private candidates: DirectAddress[] = [];
-  private nextCandidate = 0;
+  private probedCandidates = new Set<string>();
   private lastDirectAddress: DirectAddress | null = null;
   private lastObservedPath: 'direct' | 'relay' | null = null;
   private measuredDirectRttMs: number | null = null;
@@ -556,13 +598,12 @@ export class PathRouter<R> {
 
   appendCandidates(candidates: DirectAddress[]): void {
     if (!candidates.length) return;
-    if (this.nextCandidate === 0) this.nextCandidate = this.candidates.length;
     this.candidates.push(...candidates);
   }
 
   setCandidates(candidates: DirectAddress[], localNetwork?: LocalNetworkInfo): void {
     this.candidates = prioritizeVpn(candidates, this.resolveLocalNetwork(localNetwork));
-    this.nextCandidate = 0;
+    this.probedCandidates.clear();
     this.probeRoundsAttempted = 0;
     this.directProbeAnswered = false;
     if (candidates.length > 0 && this.lastReportedBlocker === 'no-peer-candidates') {
@@ -820,8 +861,9 @@ export class PathRouter<R> {
 
   rerankCandidates(): void {
     if (this.port.closed() || this.candidates.length === 0) return;
-    this.candidates = prioritizeVpn(this.candidates, this.resolveLocalNetwork());
-    this.nextCandidate = 0;
+    const reranked = prioritizeVpn(this.candidates, this.resolveLocalNetwork());
+    if (sameCandidateOrder(this.candidates, reranked)) return;
+    this.candidates = reranked;
   }
 
   onLocalNetworkChanged(): void {
@@ -852,7 +894,7 @@ export class PathRouter<R> {
     }
     this.lastRelayDegradeAt = Number.NEGATIVE_INFINITY;
     this.candidates = prioritizeVpn(this.candidates, this.resolveLocalNetwork());
-    this.nextCandidate = 0;
+    this.probedCandidates.clear();
     this.resetRelayDiagnostics();
     this.reprobeStep = 0;
     this.cancelFallbackReprobe();
@@ -991,19 +1033,8 @@ export class PathRouter<R> {
     if (this.lastDirectAddress && this.freshRtt(this.measuredDirectRttMs, this.measuredDirectAt, now) === null) {
       this.lastDirectAddress = null;
     }
-    const targets: DirectAddress[] = [];
-    if (this.lastDirectAddress) targets.push(this.lastDirectAddress);
-    const total = this.candidates.length;
-    if (total > 0 && targets.length < PROBES_PER_ROUND) {
-      let checked = 0;
-      while (checked < total && targets.length < PROBES_PER_ROUND) {
-        const candidate = this.candidates[this.nextCandidate % total];
-        this.nextCandidate = (this.nextCandidate + 1) % total;
-        checked++;
-        if (!targets.some((item) => sameAddress(item, candidate))) targets.push(candidate);
-      }
-    }
-    return targets;
+    const initial = this.lastDirectAddress ? [this.lastDirectAddress] : [];
+    return pickNextCandidates(this.candidates, this.probedCandidates, PROBES_PER_ROUND, initial);
   }
 
   private applyRoutePreference(triggerSwitch: boolean): void {
@@ -1083,14 +1114,12 @@ export class PathRouter<R> {
 
   probeCandidates(): void {
     if (this.port.closed()) return;
-    const count = Math.min(PROBES_PER_ROUND, this.candidates.length);
-    if (count > 0) this.probeRoundsAttempted += 1;
+    const targets = pickNextCandidates(this.candidates, this.probedCandidates, PROBES_PER_ROUND);
+    if (targets.length > 0) this.probeRoundsAttempted += 1;
     const measureFirst = this.localPreference === 'auto' && this.port.path() === 'relay' && this.port.relayAddress() !== null;
-    for (let i = 0; i < count; i++) {
-      const target = this.candidates[(this.nextCandidate + i) % this.candidates.length];
+    for (const target of targets) {
       if (measureFirst) this.port.measure(target);
       else this.port.probe(target);
     }
-    this.nextCandidate = (this.nextCandidate + count) % Math.max(1, this.candidates.length);
   }
 }
