@@ -3047,6 +3047,78 @@ describe('forkSessionAtMessage', () => {
     },
   );
 
+  it('rejects a branch when a rewind hides a switch from ACP to another engine', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'cc', providerId: 'source-provider' }).where(eq(sessions.id, 'src-session')).run();
+      db.update(messages).set({ agentKind: 'acp' }).where(eq(messages.id, 'a')).run();
+      db.insert(messages).values({
+        id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 250,
+        content: JSON.stringify({
+          fromAgentKind: 'acp', fromProviderId: PLUGIN_PROVIDER, toAgentKind: 'cc', toProviderId: 'source-provider',
+        }),
+      }).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', {
+        sourceAgentKind: 'cc', sourceModel: 'cc-model', sourceProviderId: 'source-provider', handoff: undefined,
+      });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-switch')).get()?.rewindAt).toBe(300);
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    { from: 'pi', to: 'cc' },
+    { from: 'cc', to: 'pi' },
+    { from: 'codex', to: 'cc' },
+  ] as const)('rejects a rewind that hides a switch between non-ACP engines ($from → $to)', async ({ from, to }) => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: to, providerId: 'source-provider' }).where(eq(sessions.id, 'src-session')).run();
+      db.update(messages).set({ agentKind: from }).where(eq(messages.id, 'a')).run();
+      db.insert(messages).values({
+        id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 250,
+        content: JSON.stringify({ fromAgentKind: from, toAgentKind: to, toProviderId: 'source-provider' }),
+      }).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', {
+        sourceAgentKind: to, sourceModel: `${to}-model`, sourceProviderId: 'source-provider', handoff: undefined,
+      });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-switch')).get()?.rewindAt).toBe(300);
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it('rejects a non-ACP branch when a non-rewind context_rebuild precedes a rewind that hides a switch', async () => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({ agentKind: 'cc', providerId: 'source-provider' }).where(eq(sessions.id, 'src-session')).run();
+      db.insert(messages).values([
+        {
+          id: 'overflow', clientId: 'context-rebuild:overflow', sessionId: 'src-session', role: 'context_rebuild',
+          createdAt: 150, rewindAt: null,
+          content: JSON.stringify({ reason: 'context-overflow', sourceAgentKind: 'cc', handoff: 'old', consumed: true }),
+        },
+        {
+          id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch',
+          createdAt: 250, rewindAt: null,
+          content: JSON.stringify({ fromAgentKind: 'pi', toAgentKind: 'cc', toProviderId: 'source-provider' }),
+        },
+      ]).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', {
+        sourceAgentKind: 'cc', sourceModel: 'cc-model', sourceProviderId: 'source-provider', handoff: undefined,
+      });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-switch')).get()?.rewindAt).toBe(300);
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
   it('rejects an ACP branch when a non-rewind context_rebuild precedes a rewind that hides a device switch', async () => {
     await withForkReceiptDb(async db => {
       db.update(sessions).set({
