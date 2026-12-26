@@ -2808,7 +2808,7 @@ export class AcpSession {
       return this.connectionClosedOutcome(error.info);
     }
     const promptQuota429 = error instanceof AcpRpcError && error.method === 'session/prompt'
-      && /^(?:Internal error:\s*)?(?:Quota exceeded:\s*429\s+个人额度已耗尽|provider\.quota\s+HTTP 429\b)/i.test(error.peerMessage ?? '');
+      && /^(?:Internal error:\s*)?(?:Quota exceeded:\s*429\b|provider\.quota\s+HTTP 429\b)/i.test(error.peerMessage ?? '');
     const classified: AcpCindyError | null = error instanceof AcpRpcError
       ? readAcpCindyError(error.data) ?? (promptQuota429 ? { kind: 'usage-limit' } : null)
       : null;

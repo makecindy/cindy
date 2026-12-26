@@ -3186,6 +3186,9 @@ describe('AcpSession stop and failure', () => {
 
   it.each([
     { code: -32003, message: 'Quota exceeded: 429 个人额度已耗尽', structured: false },
+    { code: -32003, message: 'Quota exceeded: 429 团队额度已耗尽', structured: false },
+    { code: -32003, message: 'Quota exceeded: 429 Personal quota has been used up', structured: false },
+    { code: -32003, message: 'Quota exceeded: 429', structured: false },
     { code: -32603, message: 'Internal error: provider.quota HTTP 429 — Free usage limit reached. This workspace has OpenCode Go: switch to an OpenCode Go model to keep going.', structured: false },
     { code: -32603, message: 'provider.quota HTTP 429 — Free usage limit reached.', structured: true },
   ])('preserves an explicit ACP prompt quota and HTTP status for $message', async ({ code, message, structured }) => {
@@ -3212,6 +3215,7 @@ describe('AcpSession stop and failure', () => {
   it.each([
     'Internal error: OpenCode Go is active. Switch to an OpenCode Go model to keep going.',
     'Temporary upstream failure',
+    'Quota exceeded: 4290',
     'User quoted: provider.quota HTTP 429 — Free usage limit reached.',
   ])('does not infer quota from an internal error without a provider quota prefix: %s', async message => {
     const agent = createFakeAgent();
