@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
+import { subscribeSessionLinkInsert } from '@/lib/composerActionsBus';
+import { pastedSessionChipAttrs } from '@/components/new-chat/sessionLinkPaste';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { MessageItem } from '../MessageStream';
 
@@ -62,6 +64,24 @@ describe('cloud-only scrollback fork visibility in ordinary session view', () =>
       expect(Boolean(action('delete'))).toBe(persisted);
       expect(Boolean(action('rewind'))).toBe(persisted && role === 'user');
       unmount();
+    }
+  });
+
+  it.each(['user', 'assistant'] as const)('includes the cloud-only %s text when adding to chat', async role => {
+    const content = 'cloud question\nsecond line';
+    renderItem({ id: 'cloud:m', clientId: 'cloud-history:m', role, content, createdAt: '2026-12-01T00:00:00.000Z' });
+    const inserted = vi.fn();
+    const unsubscribe = subscribeSessionLinkInsert(detail => inserted(pastedSessionChipAttrs({ ...detail, label: null })));
+    try {
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), {
+        button: 0, ctrlKey: false,
+      });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'chat.quote.addToChat' }));
+      expect(inserted).toHaveBeenCalledWith(expect.objectContaining({
+        agentText: content, label: 'cloud question second line', titled: true,
+      }));
+    } finally {
+      unsubscribe();
     }
   });
 

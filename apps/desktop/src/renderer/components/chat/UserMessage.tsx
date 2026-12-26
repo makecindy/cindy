@@ -957,8 +957,12 @@ export function UserMessage({
       return;
     }
     if (!sessionId || !messageDeepLink) return;
-    insertSessionLinkIntoComposer({ targetSessionId: sessionId, href: messageDeepLink });
-  }, [botQuote, content, files, images, automationOrigin, hookSource, messageClientId, messageDeepLink, sessionId]);
+    insertSessionLinkIntoComposer({
+      targetSessionId: sessionId,
+      href: messageDeepLink,
+      ...(cloudOnly ? { messageText: content } : {}),
+    });
+  }, [botQuote, cloudOnly, content, files, images, automationOrigin, hookSource, messageClientId, messageDeepLink, sessionId]);
 
   const handleShareAsImage = useMemo(
     () =>

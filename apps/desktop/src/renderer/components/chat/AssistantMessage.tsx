@@ -250,8 +250,9 @@ export const AssistantMessage = memo(function AssistantMessage({
     insertSessionLinkIntoComposer({
       targetSessionId: currentSessionId,
       href: messageDeepLink,
+      ...(cloudOnly ? { messageText: content } : {}),
     });
-  }, [botQuote, content, currentSessionId, messageClientId, messageDeepLink]);
+  }, [botQuote, cloudOnly, content, currentSessionId, messageClientId, messageDeepLink]);
 
   const displayContent = assistantDisplayContent(content, botStarterOptions);
   const messageBody = useRef<HTMLDivElement>(null);

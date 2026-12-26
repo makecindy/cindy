@@ -25,9 +25,20 @@ export function sanitizeSessionChipTitle(title: string): string {
   return title.replace(/[[\]]/g, ' ').replace(/@/g, '＠').replace(/\s+/g, ' ').trim();
 }
 
+function resolvedMessageAttrs(value: string) {
+  const agentText = boundAgentReferenceText(value);
+  return {
+    label: summarizeSessionMessageChipLabel(value),
+    titled: true,
+    agentText: agentText.text,
+    ...(agentText.truncated ? { agentTextTruncated: true } : {}),
+  };
+}
+
 export function pastedSessionChipAttrs(seg: {
   href: string;
   label: string | null;
+  messageText?: string;
 }): MentionChipAttrs {
   const target = parseSessionDeepLinkHref(seg.href);
   const sessionId = target?.sessionId ?? seg.href;
@@ -37,6 +48,7 @@ export function pastedSessionChipAttrs(seg: {
       label: shortSessionId(target.messageClientId),
       path: seg.href,
       titled: false,
+      ...(seg.messageText?.trim() ? resolvedMessageAttrs(seg.messageText) : {}),
     };
   }
   const label = seg.label ? sanitizeSessionChipTitle(seg.label) : '';
@@ -115,9 +127,8 @@ function projectResolvedChipTitle(title: string): string {
 const pendingMessageResolutions = new WeakMap<Editor, Map<string, Promise<void>>>();
 
 function patchResolvedMessageChip(editor: Editor, path: string, value: string): void {
-  const display = summarizeSessionMessageChipLabel(value);
-  if (!display || editor.isDestroyed) return;
-  const agentText = boundAgentReferenceText(value);
+  const resolved = resolvedMessageAttrs(value);
+  if (!resolved.label || editor.isDestroyed) return;
   const tr = editor.state.tr;
   let changed = false;
   editor.state.doc.descendants((node, pos) => {
@@ -126,10 +137,7 @@ function patchResolvedMessageChip(editor: Editor, path: string, value: string): 
     if (attrs.kind !== 'session' || attrs.path !== path) return;
     tr.setNodeMarkup(pos, undefined, {
       ...attrs,
-      label: display,
-      titled: true,
-      agentText: agentText.text,
-      ...(agentText.truncated ? { agentTextTruncated: true } : {}),
+      ...resolved,
     });
     changed = true;
   });
