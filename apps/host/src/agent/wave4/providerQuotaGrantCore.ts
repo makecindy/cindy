@@ -74,8 +74,10 @@ export function createQuotaGrantCore(ports: Wave4ModelProvidersServices, life: A
       oauthReader: () => config.oauth.readCachedGenericOAuthAccessToken(id, current.auth.oauth),
     };
     const oauth = current.auth.method === 'oauth' ? current.auth.oauth : undefined;
+    const credentialRevision = getProviderRouteCredentialRevision(providerId);
     const assertRouteCurrent = () => {
-      if (provider() !== current || isProviderRouteMutationInProgress(providerId)) denied();
+      if (provider() !== current || isProviderRouteMutationInProgress(providerId)
+        || getProviderRouteCredentialRevision(providerId) !== credentialRevision) denied();
     };
     if (route === 'credential') {
       if (receipt) denied();
@@ -99,7 +101,7 @@ export function createQuotaGrantCore(ports: Wave4ModelProvidersServices, life: A
         : route === 'credential' ? [resolveProviderAccountUsage(providerId, agent, readers)]
         : current.auth.method === 'apiKey' ? PROVIDER_ACCOUNT_USAGE_AGENTS.map(a => config.readKey(providerId, a)) : [];
       if (plan === 'coding' && (!keys[0] || new Set<typeof keys[number]>(keys).size !== 1)) denied();
-      return createHmac('sha256', key).update(JSON.stringify([current, getProviderRouteCredentialRevision(providerId), keys])).digest('hex');
+      return createHmac('sha256', key).update(JSON.stringify([current, credentialRevision, keys])).digest('hex');
     };
     const binding = revision();
     const check = () => {

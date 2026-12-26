@@ -866,6 +866,21 @@ test('quota credential usage rejects a receipt before refreshing Kimi OAuth logi
   assert.equal(refreshes(), 0);
 });
 
+for (const outcome of ['success', 'failure']) {
+  test('quota rejects a completed credential change during Kimi OAuth refresh on ' + outcome, async t => {
+    const { f, refreshes } = await kimiOAuthQuotaFixture(t, () => {
+      const release = beginProviderRouteMutation('kimi-oauth');
+      release.commit();
+      release();
+      if (outcome === 'failure') throw new Error('refresh failed');
+    });
+    const fetch = t.mock.method(hostOutbound, 'outboundFetch', async () => Response.json({}));
+    await assert.rejects(f.a.quota(usage, { providerId: 'kimi-oauth', agent: 'codex', forceRefresh: true }));
+    assert.equal(refreshes(), 1);
+    assert.equal(fetch.mock.callCount(), 0);
+  });
+}
+
 for (const change of ['none', 'provider', 'mutation']) {
   test('quota credential usage rechecks provider and route state after Kimi OAuth refresh failure with ' + change, async t => {
     let release;
