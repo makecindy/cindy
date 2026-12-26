@@ -71,6 +71,23 @@ describe('buddy letter reply capsule', () => {
     expect(container.textContent).toContain('第二行完整内容');
   });
 
+  it('keeps the toggle button mounted and focused while expanding and collapsing', () => {
+    const { container } = renderAssistant({ content: '第一行回信正文\n第二行完整内容' });
+    const pill = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    pill.focus();
+    expect(document.activeElement).toBe(pill);
+    fireEvent.click(pill);
+    expect(container.querySelector('button[aria-expanded]')).toBe(pill);
+    expect(container.contains(pill)).toBe(true);
+    expect(pill.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(pill);
+    expect(container.textContent).toContain('第二行完整内容');
+    fireEvent.click(pill);
+    expect(container.querySelector('button[aria-expanded]')).toBe(pill);
+    expect(pill.getAttribute('aria-expanded')).toBe('false');
+    expect(container.textContent).not.toContain('第二行完整内容');
+  });
+
   it('keeps the expanded pill row outside the shrink-wrapped reply bubble', () => {
     const { container } = renderAssistant({ content: 'OK' });
     const pill = screen.getByRole('button');

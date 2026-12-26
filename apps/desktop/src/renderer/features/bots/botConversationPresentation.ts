@@ -344,7 +344,8 @@ export function isBuddyTaskLetterMessage(
     && message.automationOrigin?.kind === 'session'
     && !message.automationOrigin.orca
     && !message.automationOrigin.groupRequest
-    && !message.automationOrigin.groupThread;
+    && !message.automationOrigin.groupThread
+    && !message.automationOrigin.pluginReply;
 }
 
 function timelineOrderedMessages(
@@ -420,6 +421,7 @@ function timelineOrderedMessages(
 export function buddyLetterReplyTargets(
   messages: readonly ChatMessage[],
   historyMessages: readonly ChatMessage[] = [],
+  previous?: ReadonlyMap<string, BuddyLetterReplyTarget>,
 ): ReadonlyMap<string, BuddyLetterReplyTarget> {
   const ordered = historyMessages.length === 0
     ? messages
@@ -437,13 +439,18 @@ export function buddyLetterReplyTargets(
     if (!turnOpener || !isBuddyTaskLetterMessage(turnOpener)) continue;
     const target = byClientId.get(message.replyToClientId);
     if (!isBuddyTaskLetterMessage(target) || target?.automationOrigin?.kind !== 'session') continue;
-    targets.set(message.clientId, {
-      ...(target.automationOrigin.senderSessionId
-        ? { senderSessionId: target.automationOrigin.senderSessionId } : {}),
-      senderTitle: target.automationOrigin.senderSessionTitle
-        ?? target.automationOrigin.senderBotName
-        ?? null,
-    });
+    const senderSessionId = target.automationOrigin.senderSessionId || undefined;
+    const senderTitle = target.automationOrigin.senderSessionTitle
+      ?? target.automationOrigin.senderBotName
+      ?? null;
+    const prior = previous?.get(message.clientId);
+    targets.set(message.clientId, prior && prior.senderSessionId === senderSessionId
+      && prior.senderTitle === senderTitle
+      ? prior
+      : {
+          ...(senderSessionId ? { senderSessionId } : {}),
+          senderTitle,
+        });
   }
   return targets;
 }

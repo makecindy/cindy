@@ -959,6 +959,10 @@ describe('buddy letter reply capsule targets', () => {
     ['scheduler origin', { automationOrigin: { kind: 'scheduler' as const, scheduleId: 'sch-1' } }],
     ['hook source', { hookSource: { scheduleId: 'hook:1' } as never }],
     ['plugin source', { sourcePlugin: { pluginId: 'plugin-1' } }],
+    ['plugin return origin', { automationOrigin: {
+      kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task',
+      pluginReply: { pluginId: 'plugin-1', name: 'IM Bridge' },
+    } }],
   ])('does not treat a %s message as a buddy letter', (_label, extra) => {
     const target = letter('letter-1', extra as Partial<ChatMessage>);
     expect(isBuddyTaskLetterMessage(target)).toBe(false);
@@ -1036,6 +1040,29 @@ describe('buddy letter reply capsule targets', () => {
     expect(buddyLetterReplyTargets(tail, [tail[1]!]).size).toBe(0);
     const collapsed = [letter('letter-1'), reply('reply-1', 'letter-1')];
     expect(buddyLetterReplyTargets(collapsed, [collapsed[0]!]).has('reply-1')).toBe(true);
+  });
+
+  it('reuses unchanged reply target objects across streaming deltas', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1'),
+      reply('streaming', 'letter-1', { isStreaming: true, content: 'half' }),
+    ];
+    const before = buddyLetterReplyTargets(messages);
+    const after = buddyLetterReplyTargets([
+      messages[0]!,
+      messages[1]!,
+      { ...messages[2]!, content: 'half plus more' },
+    ], [], before);
+    expect(after.get('reply-1')).toBe(before.get('reply-1'));
+    expect(after.size).toBe(before.size);
+
+    const changedLetter = letter('letter-1', {
+      automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Renamed task' },
+    });
+    const renamed = buddyLetterReplyTargets([changedLetter, reply('reply-1', 'letter-1')], [], before);
+    expect(renamed.get('reply-1')).not.toBe(before.get('reply-1'));
+    expect(renamed.get('reply-1')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Renamed task' });
   });
 
   it('does not mark replies that still need reply access from the owner', () => {

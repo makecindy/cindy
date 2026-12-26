@@ -336,25 +336,19 @@ export const AssistantMessage = memo(function AssistantMessage({
     />
   ) : null;
 
-  if (buddyReplyCapsule && !buddyReplyExpanded) {
-    return (
-      <div
-        data-selection-quote-scope=""
-        className="flex w-full flex-col items-start gap-1.5"
-        onCopy={handleAssistantCopy}
-      >
-        {buddyReplyPill}
-      </div>
-    );
-  }
-
+  const buddyReplyCollapsed = Boolean(buddyReplyCapsule) && !buddyReplyExpanded;
   return (
     <MessageActionContext.Provider value={surface}><div
       data-selection-quote-scope=""
-      className={cn('flex w-full flex-col items-start gap-1.5', 'group/message', botBubble && 'chat-bubble-layout')}
+      className={cn(
+        'flex w-full flex-col items-start gap-1.5',
+        !buddyReplyCollapsed && 'group/message',
+        !buddyReplyCollapsed && botBubble && 'chat-bubble-layout',
+      )}
       onCopy={handleAssistantCopy}
     >
       {buddyReplyCapsule ? buddyReplyPill : null}
+      {buddyReplyCollapsed ? null : <>
       <ChatBubble
         data-plugin-appearance-region
         data-plugin-appearance-speaker="assistant"
@@ -465,6 +459,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         </div>
       ) : null}
       {!botBubble && actionBar}
+      </>}
     </div></MessageActionContext.Provider>
   );
 });

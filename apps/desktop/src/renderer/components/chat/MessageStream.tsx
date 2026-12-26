@@ -3659,6 +3659,7 @@ export function MessageStream({
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
+  const buddyReplyTargetsRef = useRef<ReadonlyMap<string, BuddyLetterReplyTarget> | undefined>(undefined);
   const buddyReplyTargets = useMemo(() => {
     if (!simplifiedBotConversation) return undefined;
     const historyRows = historySnapshot
@@ -3667,7 +3668,9 @@ export function MessageStream({
           ...[...historySnapshot.details.values()].flatMap((detail) => detail.messages),
         ]
       : [];
-    return buddyLetterReplyTargets(displayMessages, historyRows);
+    const targets = buddyLetterReplyTargets(displayMessages, historyRows, buddyReplyTargetsRef.current);
+    buddyReplyTargetsRef.current = targets;
+    return targets;
   }, [displayMessages, historySnapshot, simplifiedBotConversation]);
   const allRenderItems = useMemo(() => {
     const grouped = insertForkOriginItem(
