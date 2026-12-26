@@ -119,6 +119,33 @@ export function richVisualStyle(
   }
   return out;
 }
+export function richWrappedHeight(
+  visual: RichVisualStyle,
+  children: number,
+  columns: number,
+  wideColumns: number,
+): { height: "auto"; minHeight: number } | undefined {
+  if (
+    visual.flexDirection === "column" ||
+    visual.flexDirection === "column-reverse" ||
+    visual.flexWrap === "nowrap" ||
+    children <= 0 ||
+    columns <= 0 ||
+    wideColumns <= 0 ||
+    Math.ceil(children / columns) <= Math.ceil(children / wideColumns)
+  )
+    return undefined;
+  const { height, minHeight = 0, maxHeight = Infinity } = visual;
+  if (
+    typeof height !== "number" ||
+    height <= 0 ||
+    typeof minHeight !== "number" ||
+    typeof maxHeight !== "number" ||
+    Math.max(height, minHeight) > maxHeight
+  )
+    return undefined;
+  return { height: "auto", minHeight: Math.max(height, minHeight) };
+}
 export type RichVectorShape = {
   type:
     | "path"
