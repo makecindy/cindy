@@ -63,6 +63,7 @@ async function fixture(t: TestContext, accounts: Partial<SubscriptionAccountConf
       revision: id => api.revision.get(id) ?? 0,
     },
     routeAllows: (id, _model, access) => !(access.remote && api.remoteDenied.has(id)),
+    legacyCanRun: () => true,
     assertWritable() { if (!state.writer) throw new Error('writer handed off'); },
     changed: () => {
       state.changed++;

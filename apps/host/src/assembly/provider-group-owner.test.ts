@@ -18,6 +18,7 @@ import { createProfileHoldNotifier } from '../agent/profile-hold.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { manualTimers } from '../test-support/providerGroupManualTimers.ts';
+import { createHostProviderGroupAccountPorts } from './provider-group-account-ports.js';
 import {
   createHostProviderGroupRemoteLinks, createHostProviderGroupStore, hostProviderGroupOwnerAccountSources, hostProviderGroupOwnerExecution, wireHostProviderGroupOwner, type HostProviderGroupOwner,
   type HostProviderGroupOwnerServices, type HostProviderGroupOwnerSources, type HostProviderGroupStore,
@@ -648,14 +649,22 @@ test('the provider group host wires the owner once, and the generic Host close t
   configureUserDataDir(profileDir);
   t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
   const services = Object.assign(ownerServices(profileDir), { agentGraph: { maker: { getSession: () => null } } as never });
-  const order: string[] = [];
+  const order: string[] = [], handed: unknown[] = [];
   const host = createHostProviderGroupHost();
   const deps = {
     deviceLink: () => null, codexRuntime: () => null, remoteProviderAccess: () => null, remoteModelAccess: () => null,
     hostUsageService: () => null, runtimeSelection: () => ({ providerGroupSessionSwitch: async () => assert.fail('nothing moves') }),
     withAvailabilityPolicyMutation: async <T>(_providerId: string | undefined, work: () => Promise<T>) => await work(),
+    createAccountPorts: (given: HostProviderGroupHostServices) => {
+      handed.push(given);
+      return createHostProviderGroupAccountPorts({ services: given, providerConfig: () => given.providerConfig, maker: () => given.agentGraph?.maker,
+        remoteProviderAccess: () => null, remoteModelAccess: () => null });
+    },
   };
   const built = host.wire(services, deps);
+  assert.equal(handed.length === 1 && handed[0], services, 'the account ports read the same Host services as the owner');
+  const facts = built.owner.pool?.accountFacts;
+  assert.ok(facts, 'the production account ports give the owner its pool and its one account facts source');
   assert.throws(() => host.wire(services, deps), /PRECONDITION_FAILED/, 'a second wiring is refused');
   const ownerClose = built.owner.close.bind(built.owner);
   built.owner.close = () => { order.push(built.sessionSwitch.sessionSwitch() ? 'owner closes with the switch open' : 'owner closes after the switch'); return ownerClose(); };
@@ -666,6 +675,7 @@ test('the provider group host wires the owner once, and the generic Host close t
   const errors: unknown[] = [];
   await closeHostOwners(services, error => errors.push(error));
   assert.equal(built.sessionSwitch.sessionSwitch(), null, 'the generic close takes the switch down');
+  await assert.rejects(facts.facts('openai', 'default', () => {}), 'the account facts close with the owner');
   assert.deepEqual(order, ['owner closes after the switch']);
   assert.equal(errors.length, 0);
   await closeHostOwners(services, error => errors.push(error));

@@ -61,8 +61,9 @@ export interface SubscriptionAccountFactsOwner {
 export interface HostSubscriptionAccountFactsSource {
   facts(provider: SubscriptionProvider, accountId: string, check: Check): Promise<HostSubscriptionAccountFacts | null>;
   known(provider: SubscriptionProvider, accountId: string): HostSubscriptionAccountFacts | null;
+  credentialOf?(provider: SubscriptionProvider, accountId: string): string | undefined;
   invalidate(provider: SubscriptionProvider, accountId: string | null, reason: Exclude<SubscriptionAccountChangeReason, 'token-invalidated'>): void;
-  rejectCredential(provider: SubscriptionProvider, accountId: string, failure: { owner: string; token?: string }): void;
+  rejectCredential(provider: SubscriptionProvider, accountId: string, failure: { owner: string; token?: string; credential?: string }): void;
   onAccountChange(listener: (change: SubscriptionAccountChange) => void): () => void;
   close(): void;
 }
@@ -294,6 +295,11 @@ export function createHostSubscriptionAccountFacts(
       const cached = cache.get(key);
       return cached && current(key, cached.stamp) ? withSigningIn(provider, accountId, cached.facts) : null;
     },
+    credentialOf(provider, accountId) {
+      const key = keyOf(provider, accountId);
+      const cached = cache.get(key);
+      return cached && current(key, cached.stamp) && cached.facts.authenticated ? cached.credential : undefined;
+    },
     invalidate(provider, accountId, reason) {
       if (closed) return;
       const prefix = `${provider}:`;
@@ -308,19 +314,19 @@ export function createHostSubscriptionAccountFacts(
       if (accountId === null) epoch++;
       emit({ provider, accountId, reason });
     },
-    rejectCredential(provider, accountId, { owner, token }) {
+    rejectCredential(provider, accountId, { owner, token, credential: given }) {
       if (closed || sync() !== owner) return;
       const key = keyOf(provider, accountId);
       const cached = cache.get(key);
       const live = cached && current(key, cached.stamp) ? cached : undefined;
-      const credential = token !== undefined ? subscriptionCredentialFingerprint(token) : live?.credential;
+      const credential = token !== undefined ? subscriptionCredentialFingerprint(token) : given ?? live?.credential;
       if (provider === 'openai' && credential) rejected.set(key, new Set([...(rejected.get(key) ?? []), credential].slice(-SUBSCRIPTION_ACCOUNT_REJECTED_CREDENTIALS_CAP)));
       else rejectedUntil.set(key, now() + SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS);
       accounts.set(key, (accounts.get(key) ?? 0) + 1);
       flights.delete(key);
-      if (live) {
+      if (live && (credential === undefined || live.credential === undefined || live.credential === credential)) {
         cache.set(key, { facts: { authenticated: false, ...(live.facts.identity ? { identity: live.facts.identity } : {}) },
-          at: now(), ttl: SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp: stampOf(key), ...(live.credential ? { credential: live.credential } : {}) });
+          at: now(), ttl: provider === 'openai' && credential ? 0 : SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp: stampOf(key), ...(live.credential ? { credential: live.credential } : {}) });
       } else cache.delete(key);
       emit({ provider, accountId, reason: 'token-invalidated' });
     },
