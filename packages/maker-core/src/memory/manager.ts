@@ -646,7 +646,6 @@ export class MakerMemoryManager {
     try {
       await store.init();
       checkDirectory();
-      // A merge can finish while this store is opening, before it enters the pool.
       if (localProject && fs.existsSync(path.join(storageDir, SUBSCOPE_MERGE_RECEIPT))) {
         throw unknownMemoryScope(storageDir);
       }
