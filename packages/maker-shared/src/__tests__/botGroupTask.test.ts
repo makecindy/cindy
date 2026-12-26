@@ -101,6 +101,18 @@ describe('live group task card (revision 2)', () => {
     ['[report](a\\)b`c) then [end](x`y)', 'report then end'],
     ['See `[item](dest` then `out)`', 'See [item](dest then out)'],
     ['``[link](a`b)`` and [label](a`b)', '[link](a`b) and label'],
+    ['Read [a](<t(u>) and [b](n).', 'Read a and b.'],
+    ['[a](ref "a(b") + [b](ref "c)d")', 'a + b'],
+    ['[a](r \'a)b\') and ![b](<f)g>)', 'a and b'],
+    ['Read [a\\`b](one) and [c\\`d](two).', 'Read a`b and c`d.'],
+    ['Literal \\`code\\` with `__init__`', 'Literal `code` with __init__'],
+    ['`a\\` and _end_', 'a\\ and end'],
+    ['[a](x(y)z "p(q") and [b](<x)z>)', 'a and b'],
+    ['[``__tag__``](<a(b> "note )") and `a_b`', '__tag__ and a_b'],
+    ['Outside \\\\`__code__`', 'Outside \\__code__'],
+    ['See [**docs**](guide (section)) plus [other](<a)b>)', 'See docs plus other'],
+    ['Fixed ~~`~~flag`~~ and [next](doc).', 'Fixed ~~flag and next.'],
+    ['`a\\` and _end_ and `__iter__`', 'a\\ and end and __iter__'],
   ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });

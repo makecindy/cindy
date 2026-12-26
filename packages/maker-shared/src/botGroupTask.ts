@@ -1,3 +1,4 @@
+import { Lexer, type Token } from 'marked';
 import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
 import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
@@ -137,62 +138,20 @@ function stripMarkdownBlockPrefixes(raw: string): string {
   return matched ? rest : raw;
 }
 
-function replyDelimiterEnds(input: string): Map<number, number> {
-  const ends = new Map<number, number>();
-  const parens: number[] = [];
-  const ticks = new Map<number, number>();
-  for (const { 0: token, index } of input.matchAll(/\\[\\()]|[()]|`+/g)) {
-    if (token === '(') {
-      parens.push(index);
-    } else if (token === ')') {
-      const open = parens.pop();
-      if (open !== undefined) ends.set(open, index);
-    } else if (token.startsWith('`')) {
-      const open = ticks.get(token.length);
-      if (open !== undefined) ends.set(open, index);
-      ticks.set(token.length, index);
+function inlineText(tokens: Token[]): string {
+  return tokens.map((token) => {
+    if ('tokens' in token && token.tokens) return inlineText(token.tokens);
+    if (token.type === 'text') {
+      return token.text
+        .replace(/(\*\*|__|~~)/g, '')
+        .replace(/(^|[\s(])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)])/g, '$1$2');
     }
-  }
-  return ends;
+    return 'text' in token ? token.text : token.raw;
+  }).join('');
 }
 
 function plainReplyLine(input: string): string {
-  const code: string[] = [];
-  const parts: string[] = [];
-  const labels: number[] = [];
-  const ends = replyDelimiterEnds(input);
-  let cursor = 0;
-  for (const { 0: token, index } of input.matchAll(/\\[\\!\[\]]|!?\[|\]|`+/g)) {
-    if (index < cursor) continue;
-    parts.push(input.slice(cursor, index));
-    cursor = index + token.length;
-    if (token.startsWith('`')) {
-      const close = ends.get(index);
-      if (close === undefined) continue;
-      const body = input.slice(cursor, close);
-      parts.push('`' + code.length + '`');
-      code.push(body.startsWith(' ') && body.endsWith(' ') && body.trim() ? body.slice(1, -1) : body);
-      cursor = close + token.length;
-      continue;
-    }
-    if (token === '[' || token === '![') {
-      labels.push(parts.length);
-    } else if (token === ']') {
-      const label = labels.pop();
-      const close = input[cursor] === '(' ? ends.get(cursor) : undefined;
-      if (label !== undefined && close !== undefined) {
-        parts[label] = '';
-        cursor = close + 1;
-        continue;
-      }
-    }
-    parts.push(token);
-  }
-  parts.push(input.slice(cursor));
-  return parts.join('')
-    .replace(/(\*\*|__|~~)/g, '')
-    .replace(/(^|[\s(])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)])/g, '$1$2')
-    .replace(/`(\d+)`/g, (_, index) => code[Number(index)]);
+  return /[\\[*_~`]/.test(input) ? inlineText(Lexer.lexInline(input, { gfm: false })) : input;
 }
 
 export function botGroupLiveTaskReplyLine(reply: string): string {
