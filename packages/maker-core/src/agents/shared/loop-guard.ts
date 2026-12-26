@@ -200,7 +200,6 @@ export class ToolLoopGuard {
   private lastOrdinaryFinishedAt: number | null = null;
   private evidence: ToolLoopEvidence[] = [];
   private evidenceSequence = 0;
-  private lastInvalidArgs: { details: ToolLoopInvalidArgsDetails; sequence: number } | undefined;
   private suspicionGraceResults = 0;
 
   private lastFullFingerprint: string | null = null;
@@ -209,7 +208,7 @@ export class ToolLoopGuard {
   private streakResults = 0;
   private streakStartedAt = 0;
 
-  private callWindow: string[] = [];
+  private callWindow: { fingerprint: string; sequence: number; invalidArgs?: ToolLoopInvalidArgsDetails }[] = [];
   private stableReadWindow: string[] = [];
   private lastStartByCall = new Map<string, number>();
 
@@ -302,21 +301,33 @@ export class ToolLoopGuard {
     const finishedAt = this.now();
     const sequence = ++this.evidenceSequence;
     const invalidArgsReceipt = isError && output !== null ? readInvalidArgsReceipt(output) : null;
-    if (invalidArgsReceipt) {
-      const details = parseToolLoopInvalidArgsDetails({
-        toolName: toolUse.name,
-        errorCode: 'INVALID_ARGS',
-        missing: invalidArgsReceipt.missing,
-      });
-      this.lastInvalidArgs = details ? { details, sequence } : undefined;
+    const currentDetails = invalidArgsReceipt ? parseToolLoopInvalidArgsDetails({
+      toolName: toolUse.name,
+      errorCode: 'INVALID_ARGS',
+      missing: invalidArgsReceipt.missing,
+    }) : undefined;
+    if (!isError) {
+      for (const call of this.callWindow) {
+        if (call.invalidArgs?.toolName === toolUse.name) delete call.invalidArgs;
+      }
     }
-    const invalidArgs = this.lastInvalidArgs
-      && this.evidenceSequence - this.lastInvalidArgs.sequence < EVIDENCE_SIZE
-      ? this.lastInvalidArgs.details
-      : undefined;
-    const withInvalidArgs = (verdict: ToolLoopGuardVerdict): ToolLoopGuardVerdict => (
-      verdict.kind === 'hard' && invalidArgs ? { ...verdict, invalidArgs } : verdict
-    );
+    const withInvalidArgs = (verdict: ToolLoopGuardVerdict): ToolLoopGuardVerdict => {
+      if (verdict.kind !== 'hard') return verdict;
+      let invalidArgs = currentDetails;
+      // Only window-based verdicts can be triggered by a different call in the pattern.
+      if (!invalidArgs && !verdict.final && (verdict.reason === 'pingpong' || verdict.reason === 'rotation')) {
+        const start = Math.max(0, this.callWindow.length - verdict.count);
+        for (let i = this.callWindow.length - 1; i >= start; i--) {
+          const call = this.callWindow[i]!;
+          if (sequence - call.sequence >= EVIDENCE_SIZE) break;
+          if (call.invalidArgs) {
+            invalidArgs = call.invalidArgs;
+            break;
+          }
+        }
+      }
+      return invalidArgs ? { ...verdict, invalidArgs } : verdict;
+    };
     const paced = (this.lastOrdinaryStartedAt !== null
       && toolUse.startedAt - this.lastOrdinaryStartedAt >= this.pacedIntervalMs)
       || (this.lastOrdinaryFinishedAt !== null
@@ -448,12 +459,12 @@ export class ToolLoopGuard {
       }, [callFingerprint]));
     }
 
-    this.callWindow.push(callFingerprint);
+    this.callWindow.push({ fingerprint: callFingerprint, sequence, invalidArgs: currentDetails });
     const bufferSize = Math.max(this.windowSize, this.rotationWindowSize);
     if (this.callWindow.length > bufferSize) this.callWindow.shift();
 
     if (this.callWindow.length >= this.windowSize) {
-      const recent = this.callWindow.slice(-this.windowSize);
+      const recent = this.callWindow.slice(-this.windowSize).map(call => call.fingerprint);
       const distinct = new Set(recent).size;
       if (distinct <= this.windowDistinctLimit) {
         return withInvalidArgs(suspect({
@@ -467,7 +478,7 @@ export class ToolLoopGuard {
     }
 
     if (this.callWindow.length >= this.rotationWindowSize) {
-      const recent = this.callWindow.slice(-this.rotationWindowSize);
+      const recent = this.callWindow.slice(-this.rotationWindowSize).map(call => call.fingerprint);
       const distinct = new Set(recent).size;
       if (distinct <= this.rotationDistinctLimit) {
         return withInvalidArgs(suspect({
@@ -550,7 +561,6 @@ export class ToolLoopGuard {
     this.lastOrdinaryFinishedAt = null;
     this.evidence = [];
     this.evidenceSequence = 0;
-    this.lastInvalidArgs = undefined;
     this.suspicionGraceResults = 0;
     this.callWindow = [];
     this.stableReadWindow = [];

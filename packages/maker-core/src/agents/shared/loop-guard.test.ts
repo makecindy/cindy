@@ -499,6 +499,34 @@ describe('ToolLoopGuard', () => {
     expect(verdict.kind === 'hard' ? verdict.invalidArgs : undefined).toBeUndefined();
   });
 
+  it.each([true, false])('excludes an earlier helper failure from a Bash loop (recovered: %s)', recovered => {
+    const guard = new ToolLoopGuard();
+    const helper = 'mcp:cindy_helper:call_tool';
+    feed(guard, 'fail', helper, { name: 'send_to_session' }, JSON.stringify({
+      ok: false, errorCode: 'INVALID_ARGS', data: { validation_errors: [{}], missing: ['args'] },
+    }), true);
+    if (recovered) feed(guard, 'retry', helper, { name: 'send_to_session', args: {} }, 'ok');
+    let verdict: ToolLoopGuardVerdict = { kind: 'ok' };
+    for (let i = 0; i < 4; i++) {
+      verdict = feed(guard, String(i), 'Bash', { command: 'git status' }, 'clean');
+    }
+    expect(verdict).toMatchObject({ kind: 'hard', reason: 'consecutive', toolName: 'Bash', count: 4 });
+    expect(verdict).not.toHaveProperty('invalidArgs');
+  });
+
+  it('drops a recovered failure even within the pingpong window', () => {
+    const guard = new ToolLoopGuard();
+    feed(guard, 'fail', 'helper', {}, JSON.stringify({
+      ok: false, errorCode: 'INVALID_ARGS', data: { validation_errors: [{}], missing: ['args'] },
+    }), true);
+    let verdict: ToolLoopGuardVerdict = { kind: 'ok' };
+    for (let i = 1; i < 12; i++) {
+      verdict = feed(guard, String(i), 'helper', { args: {} }, String(i));
+    }
+    expect(verdict).toMatchObject({ kind: 'hard', reason: 'pingpong' });
+    expect(verdict).not.toHaveProperty('invalidArgs');
+  });
+
   it('keeps the latest INVALID_ARGS summary when pingpong interrupts on another tool result', () => {
     const guard = new ToolLoopGuard();
     const invalidArgsReceipt = JSON.stringify({
