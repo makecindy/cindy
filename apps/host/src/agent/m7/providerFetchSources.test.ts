@@ -835,3 +835,37 @@ test('modelsFetch renewal followed by a desktop account switch during a hold sti
   await assert.rejects(chatRead, /provider_oauth_login_changed/);
   assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'account-b');
 });
+
+test('a later successful chat rotation supersedes the models refresh token during the grace window', async t => {
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, sent, count) {
+      if (count === 1) {
+        arrived.resolve();
+        void release.promise.then(() => {
+          res.end(JSON.stringify({ access_token: 'chat', refresh_token: 'refresh-3', expires_in: 180 }));
+        });
+      } else if (count === 2) {
+        res.end(JSON.stringify({ access_token: 'models', refresh_token: 'refresh-2', expires_in: 180 }));
+      } else if (sent === 'refresh-3') {
+        res.end(JSON.stringify({ access_token: 'next', refresh_token: 'refresh-4', expires_in: 180 }));
+      } else {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: 'invalid_grant' }));
+      }
+    },
+  });
+
+  const read = () => h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  const chat = read();
+  await arrived.promise;
+  const fetched = await h.modelsFetch();
+  release.resolve();
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+  assert.equal(await chat, 'chat');
+  assert.equal(JSON.parse(h.config.recipeSecretIo.readStrict('fixture')!).refresh_token, 'refresh-3');
+  t.mock.timers.tick(181_000);
+  assert.equal(await read(), 'next');
+  assert.deepEqual(h.tokenAttempts, ['refresh-1', 'refresh-1', 'refresh-3']);
+});

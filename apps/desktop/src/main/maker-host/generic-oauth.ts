@@ -243,6 +243,8 @@ function removeGenericOAuthCredentialsReversibly(
 function syncGenericOAuthMemoryCache(providerId: string, raw: string): boolean {
   const blob = parseBlob(raw);
   if (!blob) return false;
+  const flight = refreshInFlight.get(providerId);
+  if (flight && flight.blob === blobCache.get(providerId)) flight.synced = blob;
   blobCache.set(providerId, blob);
   return true;
 }
@@ -264,7 +266,7 @@ function isExpiringSoon(b: OAuthTokenBlob): boolean {
   return io.now() >= b.expires_at - REFRESH_MARGIN_MS;
 }
 
-const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; promise: Promise<void> }>();
+const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; synced?: OAuthTokenBlob; promise: Promise<void> }>();
 
 function miniMaxExpiresAt(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
@@ -346,8 +348,14 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
     return;
   }
   if (!tok.access_token) return;
-  if (readBlob(providerId) !== fresh) return;
-  const updated = blobFromTokenResponse(tok, fresh);
+  const current = readBlob(providerId);
+  if (current !== fresh) {
+    // 宽限期内两次续期都可能成功。仅允许原请求的新轮换令牌覆盖同一登录同步的那份凭据。
+    const flight = refreshInFlight.get(providerId);
+    if (flight?.blob !== fresh || flight.synced !== current
+      || !tok.refresh_token || tok.refresh_token === refreshToken || tok.refresh_token === current?.refresh_token) return;
+  }
+  const updated = blobFromTokenResponse(tok, current);
   if (!writeBlob(providerId, updated)) {
     log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
   }
@@ -360,7 +368,7 @@ function refreshGenericOAuthIfNeeded(
 ): Promise<void> {
   const blob = readBlob(providerId);
   const inFlight = refreshInFlight.get(providerId);
-  if (inFlight?.blob === blob) return inFlight.promise;
+  if (inFlight && (inFlight.blob === blob || inFlight.synced === blob)) return inFlight.promise;
   const promise = doRefresh(providerId, oauth).catch(() => {
     log.warn('generic oauth 刷新异常', { providerId });
   });
