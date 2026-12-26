@@ -6,6 +6,7 @@ import type { CompanionHomeRegistry } from '../../../../desktop/src/main/compani
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { readDefaultSubscriptionPoolModelAvailability } from '../../device-link-usage-plugins.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { getWorktreeAutoCleanupPolicy } from '../../../../desktop/src/main/worktree/autoCleanupPolicyCore.js';
 import { createWorkspaceMaintenance } from '../../assembly/maintenance-import-stage5.js';
@@ -35,7 +36,7 @@ export interface MaintenanceRuntimePorts {
   hasBackgroundActivity(sessionId: string): boolean;
   documentRole(documentId: string): string | null;
   idleMaintenance(): { rescan(): void } | null;
-  tidy: Omit<LeafPorts, 'policyChanged'>;
+  tidy: Omit<LeafPorts, 'policyChanged' | 'readSubscriptionPoolModelAvailability'>;
 }
 
 function unavailable(reason: string): never {
@@ -85,6 +86,8 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
   const policyStore = worktreeMaintenancePolicyStore(userData);
   const leaf = createHostMaintenanceLeafCommands({
     ...ports.tidy,
+    readSubscriptionPoolModelAvailability: (providerId, model) =>
+      readDefaultSubscriptionPoolModelAvailability(providerId, model),
     policyChanged: () => ports.idleMaintenance()?.rescan(),
   });
   const restore = bindSessionRestoreAuthority(() => ({

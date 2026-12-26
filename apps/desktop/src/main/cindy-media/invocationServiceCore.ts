@@ -375,8 +375,10 @@ async function resolveInvocationConnection(invocation: StoredMediaInvocation): P
       if (!current || (binding.sourceAgent &&
           !(current.sourceAgents ?? (current.sourceAgent ? [current.sourceAgent] : [])).includes(binding.sourceAgent)) ||
           ('guideProtocol' in binding && binding.guideProtocol !== undefined && current.guideProtocol !== binding.guideProtocol)) {
-        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', isProviderMediaModelPaused(binding.providerId, invocation.modelId)
-          ? MODEL_PAUSED_MESSAGE : '该模型或来源已停用或不再支持本次能力，本次生成未发出');
+        if (isProviderMediaModelPaused(binding.providerId, invocation.modelId)) {
+          throw new MediaInvocationError('MODEL_PAUSED', MODEL_PAUSED_MESSAGE);
+        }
+        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用或不再支持本次能力，本次生成未发出');
       }
     },
   };
@@ -2294,7 +2296,8 @@ async function submitInvocation(
     } catch (error) {
       if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
       const expected = error instanceof MediaInvocationError ? error : null;
-      const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' || expected?.code === 'CONNECTION_CHANGED';
+      const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' ||
+        expected?.code === 'MODEL_PAUSED' || expected?.code === 'CONNECTION_CHANGED';
       const restored = await transitionMediaInvocation(
         {
           id: invocation.id,

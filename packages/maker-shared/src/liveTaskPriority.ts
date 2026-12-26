@@ -31,13 +31,11 @@ export interface TaskInboxState {
   status?: string;
   snoozedUntil?: string | null;
   snoozedAt?: string | null;
-  createdAt?: string | null;
   userSendAt?: string | null;
   lastActivityAt?: string | null;
   inboxHandledAt?: string | null;
   imInboxBound?: boolean;
   worktreePath?: string | null;
-  orcaRole?: string | null;
   lastTurnInboxPolicy?: TurnInboxPolicy | null;
 }
 
@@ -103,22 +101,6 @@ export function autoRunHoldUntil(
   return until;
 }
 
-export function parseAutoRunStartedAt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
-}
-
-export function isAutoRunInBackground(
-  task: Pick<TaskInboxState, 'createdAt' | 'lastActivityAt' | 'userSendAt' | 'orcaRole'>,
-  autoRunStartedAtMs: number | undefined,
-): boolean {
-  if (autoRunStartedAtMs === undefined || task.orcaRole === 'lead') return false;
-  const shownAt = [task.lastActivityAt, task.userSendAt]
-    .map((at) => Date.parse(at ?? ''))
-    .filter(Number.isFinite);
-  const settledAt = shownAt.length > 0 ? Math.max(...shownAt) : Date.parse(task.createdAt ?? '');
-  return autoRunStartedAtMs > settledAt + AUTO_RUN_HOLD_WINDOW_MS + AUTO_RUN_START_GRACE_MS;
-}
-
 export function taskInboxWakeAt(
   task: TaskInboxState,
   autoRuns: readonly AutoRunTiming[] | undefined,
@@ -142,7 +124,6 @@ export interface TaskInboxSignals extends Pick<LiveTaskPrioritySignals, 'waiting
   unread?: boolean;
   following?: boolean;
   quietRun?: boolean;
-  autoRunStartedAtMs?: number;
   teammate?: boolean;
   projectMuted?: boolean;
   turnInboxPolicy?: TurnInboxPolicy;
@@ -157,17 +138,7 @@ export function taskInboxSection(
   if (task.status === 'archived') return 'archived';
   if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
   if (signals.waiting) return 'inbox';
-  const inBackground = isAutoRunInBackground(task, signals.autoRunStartedAtMs);
-  if (signals.running && !inBackground) return 'working';
-  const section = settledTaskInboxSection(task, inBackground ? { ...signals, quietRun: false } : signals, nowMs);
-  return signals.running && section !== 'inbox' ? 'working' : section;
-}
-
-function settledTaskInboxSection(
-  task: TaskInboxState,
-  signals: TaskInboxSignals,
-  nowMs: number,
-): TaskInboxSection | null {
+  if (signals.running) return 'working';
   if (signals.teammate) return null;
   const turnInboxPolicy = signals.turnInboxPolicy ?? parseTurnInboxPolicy(task.lastTurnInboxPolicy);
   if (turnInboxPolicy === 'silent' && !signals.following && isHandledWorktreeTask(task)) return 'archived';
