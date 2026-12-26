@@ -119,7 +119,7 @@ it('reserves a previewed folder when a missing creation root is under a symlinke
   const realParent = path.join(root, 'real');
   const linkedParent = path.join(root, 'link');
   await mkdir(realParent);
-  await symlink(realParent, linkedParent);
+  await symlink(realParent, linkedParent, process.platform === 'win32' ? 'junction' : 'dir');
   const missingRoot = path.join(linkedParent, 'missing', 'projects');
   const preview = await inspectProjectFolder('demo', missingRoot);
   const reserved = await reserveNewProject(
@@ -128,6 +128,20 @@ it('reserves a previewed folder when a missing creation root is under a symlinke
     { ...deps(), root: async () => missingRoot },
   );
   expect(reserved.directory).toBe(path.join(realParent, 'missing', 'projects', 'demo'));
+  await reserved.cleanup();
+});
+it.runIf(process.platform !== 'win32')('preserves trailing spaces in an existing parent of a missing root', async () => {
+  const parent = path.join(root, 'Work ');
+  await mkdir(parent);
+  const missingRoot = path.join(parent, 'Projects');
+  const preview = await inspectProjectFolder('demo', missingRoot);
+  expect(preview.availablePath).toBe(path.join(missingRoot, 'demo'));
+  const reserved = await reserveNewProject(
+    { name: 'demo', previewPath: preview.availablePath },
+    () => {},
+    { ...deps(), root: async () => missingRoot },
+  );
+  expect(reserved.directory).toBe(preview.availablePath);
   await reserved.cleanup();
 });
 it('allocates non-conflicting directories atomically without replacing existing contents', async () => {

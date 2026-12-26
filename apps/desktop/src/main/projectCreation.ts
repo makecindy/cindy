@@ -144,8 +144,8 @@ async function resolveMissingProjectRoot(target: string): Promise<string> {
     try {
       const real = await fs.realpath(current);
       if (!(await fs.stat(real, { bigint: true })).isDirectory()) return target;
-      const normalized = validateLocalProjectDirectory(real);
-      return normalized.ok ? path.join(normalized.workingDir, ...missing) : target;
+      const normalized = validateLocalProjectDirectory(path.join(real, ...missing));
+      return normalized.ok ? normalized.workingDir : target;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
