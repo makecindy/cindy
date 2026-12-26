@@ -17,9 +17,12 @@ import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { partitionMessageAttachments, svgAttachmentForDisplay } from '@/session/messageAttachments';
 import { spacing } from '@/theme/tokens';
 
+const platform = vi.hoisted(() => ({ OS: 'android' }));
 vi.mock('react-native', () => ({
-  ScrollView: ({ horizontal, nestedScrollEnabled, directionalLockEnabled, children, style }: any) =>
-    <div data-horizontal={horizontal} data-nested-scroll={nestedScrollEnabled} data-directional-lock={directionalLockEnabled}
+  Platform: platform,
+  ScrollView: ({ horizontal, nestedScrollEnabled, directionalLockEnabled, keyboardShouldPersistTaps, children, style }: any) =>
+    <div data-keyboard-taps={keyboardShouldPersistTaps}
+      data-horizontal={horizontal} data-nested-scroll={nestedScrollEnabled} data-directional-lock={directionalLockEnabled}
       style={Object.assign({}, ...style)}>{children}</div>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
@@ -67,6 +70,8 @@ function fixture(historyFrames: Map<string, unknown> | null = null) {
     attachmentImageDisplaySize, attachmentTileLayout, mediaThumbnailPhase, shouldAutoResolveMediaThumbnail, isDesktopLocalMediaUrl, mediaLoadFailureKey,
     useSentAttachmentThumbUri: (ref: string) => durable.get(ref) ?? null,
     MessageContentOpenButton: View,
+    applySentAttachmentThumbOverlay: (item: unknown) => item,
+    buildAttachmentPayload: (item: unknown) => item,
     buildMediaPayload: (media: unknown) => media,
     summarizeMessagePayloadPreview: () => ({ actionLabel: 'Open', title: 'Image', meta: ['Image'], detail: 'Preview' }),
     payloadMediaKindLabel: () => 'Image',
@@ -87,6 +92,27 @@ function fixture(historyFrames: Map<string, unknown> | null = null) {
 }
 
 describe('image frame continuity', () => {
+  it.each([['android', 'handled'], ['ios', undefined]] as const)(
+    'uses the %s keyboard policy on the scrollable strip and opens the tapped image',
+    (os, taps) => {
+      platform.OS = os;
+      cleanups.push(() => { platform.OS = 'android'; });
+      const f = fixture();
+      const open = vi.fn();
+      const attachments = ['one', 'two'].map(name => ({
+        kind: 'image', name, uri: `https://example.com/${name}.png`, previewable: true,
+      }));
+      f.render(<f.AttachmentStrip align="right" imageRow attachments={attachments} messageKey="sent"
+        layout={f.layout} onOpen={open} />);
+      const row = f.host.querySelector('[data-horizontal="true"]') as HTMLElement;
+      expect(row.dataset.keyboardTaps).toBe(taps);
+      const buttons = row.querySelectorAll<HTMLElement>('[data-testid="message.mediaPreviewButton"]');
+      expect(buttons).toHaveLength(2);
+      act(() => buttons[1]!.click());
+      expect(open.mock.calls).toEqual([[attachments[1]]]);
+    },
+  );
+
   it.each([[1, 176], [2, 132], [3, 104], [5, 104]])('holds the row of %i uploads at %i through decode and failure', (count, height) => {
     const f = fixture();
     const uris = Array.from({ length: count }, (_, i) => `https://example.com/${i}.png`);
