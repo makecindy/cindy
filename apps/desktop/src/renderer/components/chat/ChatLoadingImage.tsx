@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils';
 const PRELOAD_VIEWPORTS = 3;
 
 function shouldDeferImageLoad(src: string | undefined): boolean {
-  return typeof src === 'string' && src.length > 0 && !src.startsWith('data:') && !src.startsWith('blob:');
+  return typeof src === 'string' && src.length > 0;
 }
 
 type ChatLoadingImageProps = ComponentProps<'img'> & {

@@ -171,6 +171,30 @@ describe('prepareShareMessageClone', () => {
     expect(clone?.querySelector('img.bad')?.hasAttribute('src')).toBe(false);
     expect(clone?.querySelector('iframe')?.hasAttribute('src')).toBe(false);
   });
+
+  it('恢复延迟 data:image/svg+xml 与栅格 data URL 并拒绝非图片 data 协议', () => {
+    const svgBase64 = 'data:image/svg+xml;base64,PHN2Zy8+';
+    const svgUtf8 = 'data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E';
+    const svgRaw = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const pngBase64 = 'data:image/png;base64,AAAA';
+    const node = root(`
+      <div ${SHARE_MESSAGE_ATTR}="media-svg">
+        <img class="png" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="${pngBase64}" style="display: none;" />
+        <img class="svg-b64" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="${svgBase64}" style="display: none;" />
+        <img class="svg-utf8" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="${svgUtf8}" style="display: none;" />
+        <img class="svg-raw" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}='${svgRaw}' style="display: none;" />
+        <img class="html" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="data:text/html,<script>alert(1)</script>" style="display: none;" />
+      </div>
+    `).firstElementChild as HTMLElement;
+    const clone = prepareShareMessageClone(node);
+    expect(clone?.querySelector('img.png')?.getAttribute('src')).toBe(pngBase64);
+    expect(clone?.querySelector('img.svg-b64')?.getAttribute('src')).toBe(svgBase64);
+    expect(clone?.querySelector('img.svg-utf8')?.getAttribute('src')).toBe(svgUtf8);
+    expect(clone?.querySelector('img.svg-raw')?.getAttribute('src')).toBe(
+      'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',
+    );
+    expect(clone?.querySelector('img.html')?.hasAttribute('src')).toBe(false);
+  });
 });
 
 describe('appendShareMessages', () => {
