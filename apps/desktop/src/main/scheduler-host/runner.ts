@@ -2899,6 +2899,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (resolvedSelection && (!isHeartbeat || boundTaskMoved)) {
           resolvedSelection = { ...resolvedSelection, agentDeviceId, providerId: createProviderId };
           schedule = { ...schedule, providerId: createProviderId ?? undefined };
+          explicitProviderId = createProviderId;
         }
       }
       break;

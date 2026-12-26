@@ -3907,6 +3907,15 @@ test('attached viewer uses native relay with original document and refuses a hel
   assert.equal(f.session.viewerCalls, 1);
 });
 
+test('attached viewer forwards credential requests through the native relay', async t => {
+  const f = await fixture(t, { hostExecution: true });
+  f.session.viewer = true;
+  const win = await f.open();
+  const request = { op: 'credential', version: 1, kind: 'status' };
+  assert.deepEqual(await ok(win.invoke('remote-viewer:host-relay', 'peer', request)), { ok: true, result: request });
+  assert.deepEqual(f.session.viewerRequests, [request]);
+});
+
 for (const boundary of ['peer', 'owner', 'hold', 'document'] as const) {
   test('attached viewer discards an in-flight response after ' + boundary + ' changes', async t => {
     const f = await fixture(t, { hostExecution: true });
