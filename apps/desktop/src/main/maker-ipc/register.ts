@@ -29260,7 +29260,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
       for (const row of activityService?.listRestoredActiveSessions() ?? []) {
-        if (!activeIds.has(row.sessionId) && !provisioningById.has(row.sessionId)) sessionsList.push(row);
+        if (provisioningById.has(row.sessionId)) continue;
+        const index = sessionsList.findIndex((item) => item.sessionId === row.sessionId);
+        if (index < 0) {
+          sessionsList.push(row);
+          continue;
+        }
+        if (row.activityPhase !== 'needs-interaction') continue;
+        const current = sessionsList[index];
+        if (!current || current.activityPhase === 'needs-interaction') continue;
+        const { activityCompletionToken: _completionToken, ...existing } = current;
+        sessionsList[index] = { ...existing, activityPhase: 'needs-interaction', activityAttention: true };
       }
       const leadDevice = readDeviceLinkModelSelectionOrigin() === 'owner'
         ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
