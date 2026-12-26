@@ -552,7 +552,11 @@ describeWithDb('botSessionSlimmingCore', () => {
     });
   });
 
-  it('publishes the rotation handoff so the first group message after main-lane rotation carries it', async () => {
+  it.each([
+    [null, null],
+    ['SQLITE_BUSY', 'SQLITE_BUSY'],
+    ['SQLITE_BUSY: private-detail', 'UNKNOWN'],
+  ] as const)('publishes the rotation handoff for the first group message (lookup error=%s)', async (code, expectedCode) => {
     await withWorkerDb(false, async ({ client }) => {
       const staleAt = 1_000;
       const now = 50_000;
@@ -593,11 +597,23 @@ describeWithDb('botSessionSlimmingCore', () => {
       });
       expect(await pendingHandoff.peek('lane-main')).toBeNull();
 
+      const warn = vi.fn();
+      let failLookup = false;
       const outcome = await maintainBotSessionsSlimming({
-        client,
+        client: {
+          ...client,
+          get drizzle() {
+            if (failLookup) {
+              failLookup = false;
+              throw Object.assign(new Error('private-detail'), { code });
+            }
+            return client.drizzle;
+          },
+        },
+        log: { warn },
         pendingHandoff,
         assertCurrent: () => {},
-        closeSession: async () => {},
+        closeSession: async () => { failLookup = code !== null; },
         now: () => now,
         groupMainPolicy: {
           softMessages: 3,
@@ -610,6 +626,11 @@ describeWithDb('botSessionSlimmingCore', () => {
         },
       });
       expect(outcome.rotatedGroupMainLanes).toHaveLength(1);
+      if (expectedCode) {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Group lane lookup failed'), {
+          botId: 'bot-main', sessionId: 'lane-main', code: expectedCode,
+        });
+      }
       const marker = await client.queryOne<{ content: string }>(
         "SELECT content FROM messages WHERE session_id = 'lane-main' AND role = 'context_rebuild'",
       );

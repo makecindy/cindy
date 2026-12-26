@@ -223,6 +223,19 @@ async function hasActiveBotDelegation(client: DbClient, sessionId: string): Prom
   }
 }
 
+const laneLookupErrorCodes = new Set([
+  'SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_BUSY_TIMEOUT',
+  'SQLITE_LOCKED', 'SQLITE_LOCKED_SHAREDCACHE', 'SQLITE_IOERR', 'SQLITE_IOERR_READ',
+  'SQLITE_ERROR', 'SQLITE_CORRUPT', 'SQLITE_NOTADB', 'SQLITE_CANTOPEN',
+]);
+
+function laneLookupErrorCode(error: unknown): string {
+  const ipc = extractIpcError(error);
+  if (ipc) return ipc.code;
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  return typeof code === 'string' && laneLookupErrorCodes.has(code) ? code : 'UNKNOWN';
+}
+
 async function isActiveBotGroupMainLane(
   client: DbClient,
   botId: string,
@@ -429,7 +442,7 @@ export async function rotateOversizedBotGroupMainLanes(
             ports.log?.warn?.('Group lane lookup failed after rotation, deferring handoff to the next read', {
               botId: row.botId,
               sessionId: row.sessionId,
-              code: extractIpcError(error)?.code,
+              code: laneLookupErrorCode(error),
             });
             return null;
           });
