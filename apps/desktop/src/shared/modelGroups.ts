@@ -203,7 +203,7 @@ export function modelGroupsConfigForRemote(
   if (!options?.includeSourceRoutes) return { routes };
   const sourceRoutes = (config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
-    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder')) as ModelGroupSourceRoute)
+    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder' && key !== 'note')) as ModelGroupSourceRoute)
     .map((route) => legacyStrategyRoute({ ...route, sources: route.sources.map(withoutCreditsSetting) }));
   const expandedRoutes = config.routes
     .filter((route) => !route.hidden && !!route.parent)
@@ -355,6 +355,7 @@ export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'same
 export interface ModelGroupSourceRoute {
   id: string;
   name: string;
+  note?: string;
   strategy: ModelGroupStrategy;
   sources: ModelGroupSource[];
   accountSettings?: ModelGroupAccountSettings[];
@@ -970,10 +971,11 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
   const reservePercent = sanitizeModelGroupReservePercent(value.reservePercent);
   const auto = isAutoModelGroupId(id);
+  const note = !auto ? sanitizeModelGroupNote(value.note) : undefined;
   const exceptions = normalizeExceptions(value.exceptions);
   const modelShown = normalizeModelShown(value.modelShown);
   return {
-    id, name, strategy, sources,
+    id, name, ...(note ? { note } : {}), strategy, sources,
     ...(accountSettings.length ? { accountSettings } : {}),
     ...(sourceOrder.length ? { sourceOrder } : {}),
     ...(effort ? { effort } : {}),

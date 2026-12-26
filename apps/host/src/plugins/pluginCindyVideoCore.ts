@@ -16,6 +16,7 @@ import type { VideoProviderRegistry } from '../../../desktop/src/main/cindy-prox
 import type { VideoSettlementObserver } from '../../../desktop/src/main/usage/gatewayVideoSettlementObservation.js';
 import type { GhostPipeModelResult, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { HostPluginImageCall, HostPluginImageCatalogSources, HostPluginImageOwner } from './pluginCindyImageCore.js';
+import { waitForMediaCatalog } from './pluginMediaCatalogWait.js';
 import type { HostPluginMediaRequestPorts } from './pluginCindyMediaRequestCore.js';
 
 export const HOST_CINDY_VIDEO_KINDS: ReadonlySet<string> = new Set(['gen_video', 'edit_video', 'query_job']);
@@ -101,7 +102,10 @@ export function createHostPluginCindyVideos(
     const action: LegacyCindyMediaAction = p.kind === 'edit_video' ? 'edit' : 'generate';
     const declared: readonly string[] = ghost?.enabled ? ghost.manifest.cindy?.video ?? [] : [];
     if (!declared.includes(action) || typeof p.prompt !== 'string' || p.prompt.trim().length === 0) return null;
-    await ports.prepare().catch(() => undefined);
+    const call = scope.call();
+    if (!await waitForMediaCatalog(() => ports.prepare(), call?.prepareSignal) || call?.prepareSignal?.aborted) {
+      return { ok: false, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE };
+    }
     if (p.providerId !== undefined && p.providerId !== 'xd') return GATEWAY_ONLY;
     if (typeof p.model === 'string'
       && !matchesModel([...ports.config(action).models.map(model => model.id), ...ports.gatewayModelIds()], p.model)) {

@@ -6,6 +6,7 @@ import { isGhostCardModelRouteAvailable } from '../../../desktop/src/main/cindy-
 import { clampPluginTaskPermissionMode, readPluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { touchRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { openSession } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { resolvePluginWorkerDirectory } from '../../../desktop/src/main/maker-ipc/pluginWorkerDirectory.js';
@@ -21,6 +22,11 @@ import {
 } from './pluginTaskDefaultRouteCore.js';
 
 export type TaskCreation = Extract<PluginTaskRequest, { kind: 'create' }>;
+
+export interface PluginTaskProjectTarget {
+  taskId: string;
+  workingDir: string;
+}
 
 export interface HostPluginTaskExecutionPorts {
   capture(): (newSessionId?: string) => void;
@@ -54,13 +60,15 @@ export function preparePluginTaskCreation(input: {
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   readSession(id: string): Promise<PluginTaskView | null>;
   getGhost(id: string): InstalledGhost | null;
+  target?: PluginTaskProjectTarget;
 }) {
-  const { pluginId, request, client, execution } = input;
+  const { pluginId, request, client, execution, target } = input;
   const requested = request.route;
   const defaultRoute = execution.defaultRoute;
   if ((requested ? !requested.providerId || requested.modelGroup || requested.agentDeviceId || requested.agentKind === 'acp'
     : !defaultRoute || request.callId) || (request.autoTitle && !execution.scheduleAutoTitle)
-    || (request.callId && !input.opened) || request.imProject !== undefined || request.imOverride !== undefined) unsupported();
+    || (request.callId && !input.opened) || request.imProject !== undefined || request.imOverride !== undefined
+    || (target && (request.callId || request.hidden || request.isolatedWorkspace))) unsupported();
 
   const checkExecution = execution.capture();
   const read = () => readPluginTaskConfig(pluginId, { allowMigrate: false });
@@ -68,7 +76,8 @@ export function preparePluginTaskCreation(input: {
   checkExecution();
   const config = read();
   const defaults = pluginTaskDefaultsOf(input.getGhost(pluginId), config);
-  const configuredPermission = () => clampPluginTaskPermissionMode(pluginTaskDefaultsOf(input.getGhost(pluginId), read())?.permissionMode);
+  const policy = () => pluginTaskDefaultsOf(input.getGhost(pluginId), read());
+  const configuredPermission = () => clampPluginTaskPermissionMode(policy()?.permissionMode);
   const check = (newId?: string) => {
     input.check();
     checkExecution(newId);
@@ -115,7 +124,7 @@ export function preparePluginTaskCreation(input: {
         if (id !== pluginId) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin changed');
       },
       assertHiddenTasksAllowed: () => check(),
-      readPermissionMode: () => configuredPermission(),
+      readPermissionMode: () => (policy() ? configuredPermission() : undefined),
       readModelPreference: () => defaults ?? {},
       resolveRoute: (_id, route) => resolveRoute(route),
       readSession: input.readSession,
@@ -123,10 +132,14 @@ export function preparePluginTaskCreation(input: {
       dispatch: unsupported,
       inspect: unsupported,
       cancel: unsupported,
-      async createSession(id, taskId, title, selection, isolated, requestedRoute, started, _callId, _hidden, _target, requestedPermission) {
+      async createSession(id, taskId, title, selection, isolated, requestedRoute, started, _callId, _hidden, context, requestedPermission) {
         const receipt = staged;
-        if (!receipt || id !== pluginId || receipt.id !== taskId) unsupported();
-        const assertCurrent = () => check(taskId);
+        if (!receipt || id !== pluginId || receipt.id !== taskId
+          || (target ? context?.taskId !== target.taskId || context.workingDir !== target.workingDir : context)) unsupported();
+        const assertCurrent = () => {
+          check(taskId);
+          context?.assertCurrent();
+        };
         assertCurrent();
         const route = await resolveRoute(requestedRoute);
         if (ROUTE_KEYS.some(key => route[key] !== selection[key])) {
@@ -135,18 +148,19 @@ export function preparePluginTaskCreation(input: {
         const permissionMode = requestedPermission ?? configuredPermission();
         const assertPermission = () => {
           assertCurrent();
-          if (!isPluginTaskPermissionAllowed(permissionMode, configuredPermission())) {
+          if (policy() && !isPluginTaskPermissionAllowed(permissionMode, configuredPermission())) {
             throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
           }
         };
         assertPermission();
-        const workingDir = !isolated && defaults?.workingDir ? await resolvePluginWorkerDirectory({
-          requested: defaults.workingDir, configuredDirectory: defaults.workingDir,
+        const directory = target ? target.workingDir : !isolated ? defaults?.workingDir : undefined;
+        const workingDir = directory ? await resolvePluginWorkerDirectory({
+          requested: directory, configuredDirectory: directory,
           isPickedDirectory: () => false, assertCurrent,
         }) : undefined;
-        const projectDir = normalizeWorkingDirForStorage(workingDir) ?? undefined;
+        const projectDir = normalizeWorkingDirForStorage(workingDir) ?? (target ? unsupported() : undefined);
         const membership = await projectForNewTask(projectDir);
-        await openSession({
+        const { row: opened } = await openSession({
           id: taskId,
           source: 'plugin',
           body: { ...route, title, permissionMode, ...(projectDir ? { workingDir: projectDir } : {}), ...membership },
@@ -170,10 +184,13 @@ export function preparePluginTaskCreation(input: {
           input.opened?.(receipt, row.createdAt);
         });
         check();
+        if (target && opened.projectDir) {
+          void touchRecentWorkdir(opened.projectDir, opened.createdAt, process.platform, client, assertCurrent).catch(() => false);
+        }
         if (!request.hidden) execution.sessionCreated(taskId);
       },
     });
-    const result = await service.create(pluginId, request);
+    const result = await service.create(pluginId, request, target && { ...target, assertCurrent: () => check(target.taskId) });
     check();
     return result;
   };

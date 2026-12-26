@@ -2218,6 +2218,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/cindy-media/svgPreviewProcess.ts',
+          config: 'vite.forge-icon-conversion-process.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/reviewer/reviewPdfUtilityProcess.ts',
           config: 'vite.review-pdf-process.config.ts',
           target: 'preload',

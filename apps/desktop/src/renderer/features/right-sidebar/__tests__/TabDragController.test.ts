@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import { createElement } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { moveTabToGroup } from '../moveTab';
 import {
@@ -73,9 +73,9 @@ it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
   measure('[data-panel-drag-root="chat-main"]', 240, 0, 480, 600);
   measure('[data-panel-drag-root="right-tabs"]', 720, 0, 280, 600);
   measure('[data-tab-group-strip="right"]', 720, 0, 280, 40);
-  setTabGroup('side-a', 'left');
   vi.useFakeTimers();
   try {
+    setTabGroup('side-a', 'left');
     fireEvent.pointerDown(container.querySelector('[data-tab-pill="side-a"]')!, {
       button: 0,
       clientX: 100,
@@ -90,9 +90,9 @@ it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
     expect(highlighted).toBe(true);
   } finally {
     unmount();
+    setTabGroup('side-a', 'right');
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
-    setTabGroup('side-a', 'right');
   }
 });
 
@@ -128,15 +128,25 @@ function renderTabDrag() {
   return { ...view, query: (selector: string) => view.container.querySelector(selector)! };
 }
 
-afterEach(() => {
-  document.body.removeAttribute('style');
-  document.body.classList.remove('resizing-pane');
-  document.documentElement.removeAttribute('style');
-  setTabGroup('tear-a', 'right');
-});
-
 describe('页签拖拽的收尾不再依赖 pointerup', () => {
   const dragged = () => vi.mocked(moveTabToGroup);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    try {
+      cleanup();
+      document.body.removeAttribute('style');
+      document.body.classList.remove('resizing-pane');
+      document.documentElement.removeAttribute('style');
+      setTabGroup('tear-a', 'right');
+      vi.runOnlyPendingTimers();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('拖到一半窗口失焦也收尾,不卡抓手也不搬页签', () => {
     const view = renderTabDrag();

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeviceTerminalExit, DeviceTerminalSnapshot } from '@/../shared/deviceTerminal';
@@ -255,5 +255,40 @@ describe('DeviceTerminalWindow frame write batching', () => {
     pendingFrame?.cb(32);
     vi.advanceTimersByTime(XTERM_WRITE_RAF_FALLBACK_DELAY_MS * 2);
     expect(term.write).not.toHaveBeenCalled();
+  });
+
+  it('keeps the exited state when ssh ends before start resolves, on first launch and on reconnect', async () => {
+    const starts: Array<() => void> = [];
+    const start = vi.fn(() => new Promise<void>((resolve) => starts.push(resolve)));
+    window.electronAPI.deviceTerminal.start = start;
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    expect(start).toHaveBeenCalledTimes(1);
+
+    const exitThenResolve = async (attempt: number) => {
+      onDataListener?.({ generation: 1, chunk: `refused-${attempt}` });
+      await act(async () => onExitListener?.({ generation: 1, exit: { code: 255, signal: null } }));
+      expect(screen.getByRole('status').textContent).toContain('deviceTerminal.disconnected');
+      await act(async () => starts[attempt]!());
+      expect(screen.getByRole('status').textContent).toContain('deviceTerminal.disconnected');
+      expect(terminalMocks.instances[0]!.write).toHaveBeenCalledWith(`refused-${attempt}`);
+    };
+
+    await exitThenResolve(0);
+    fireEvent.click(screen.getByRole('button'));
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('status')).toBeNull();
+    await exitThenResolve(1);
+  });
+
+  it('shows no exit notice while a session stays connected and reports its later exit', async () => {
+    render(<DeviceTerminalWindow />);
+    await act(async () => {});
+    expect(terminalMocks.instances[0]!.focus).toHaveBeenCalledTimes(1);
+    onDataListener?.({ generation: 1, chunk: 'Welcome' });
+    await act(async () => vi.advanceTimersByTime(60_000));
+    expect(screen.queryByRole('status')).toBeNull();
+    await act(async () => onExitListener?.({ generation: 1, exit: { code: 0, signal: null } }));
+    expect(screen.getByRole('status').textContent).toContain('deviceTerminal.ended');
   });
 });

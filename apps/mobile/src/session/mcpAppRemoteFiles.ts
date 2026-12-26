@@ -1,6 +1,7 @@
 import {
   MCP_APP_FILE_BLOCK_BYTES,
   collectMcpAppFileTokens,
+  mcpAppFileMimeType,
   rewriteMcpAppFileUrls,
 } from '@cindy/maker-shared/mcp-apps';
 
@@ -10,13 +11,16 @@ export const MCP_APP_REMOTE_VIEW_MAX_BYTES = 40 * 1024 * 1024;
 export type ReadMcpAppFileBlock = (token: string, offset: number) => Promise<unknown>;
 
 const base64 = /^[A-Za-z0-9+/]*={0,2}$/;
-const mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
 
 export class McpAppRemoteFiles {
   private readonly urls = new Map<string, Promise<string | undefined>>();
   private reserved = 0;
 
   constructor(private readonly viewId: string, private readonly read: ReadMcpAppFileBlock) {}
+
+  hasTokens(message: unknown): boolean {
+    return collectMcpAppFileTokens(message, this.viewId).size > 0;
+  }
 
   async resolve<T>(message: T): Promise<T> {
     const tokens = collectMcpAppFileTokens(message, this.viewId);
@@ -51,7 +55,7 @@ export class McpAppRemoteFiles {
           throw new Error('MCP_APP_INVALID_FILE_BLOCK');
         if (offset === 0) {
           size = block.size;
-          type = mime.test(block.mimeType) ? block.mimeType : 'application/octet-stream';
+          type = mcpAppFileMimeType(block.mimeType).replace(/;\s+/g, ';');
           if (size > MCP_APP_REMOTE_FILE_MAX_BYTES || this.reserved + size > MCP_APP_REMOTE_VIEW_MAX_BYTES) return undefined;
           this.reserved += size;
           held = size;

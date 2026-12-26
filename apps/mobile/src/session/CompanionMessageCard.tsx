@@ -5,7 +5,7 @@ import { nextDurationTickDelayMs } from './companionTaskDuration';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import { memo, Component, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useGuardedPush } from '@/utils/useGuardedPush';
-import { AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, View } from 'react-native';
 import {
   CircleAlert,
   CircleCheck,
@@ -47,6 +47,7 @@ import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/
 import { MessageListItemViewableContext } from './messageListVisibility';
 import type { NormalizedRemoteMessage } from './messageNormalize';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 
 const TRACE_AVATAR_SIZE = 20;
 const TRACE_HIT_SLOP = { top: 6, bottom: 6 } as const;
@@ -400,9 +401,13 @@ const RunningDuration = memo(function RunningDuration({ createdAt }: { createdAt
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const inForeground = () => {
+      const state = getEffectiveAppState();
+      return state === 'active' || state === 'unknown';
+    };
     const schedule = () => {
       const elapsedMs = Date.now() - createdAt;
-      if (!Number.isFinite(elapsedMs) || AppState.currentState !== 'active') return;
+      if (!Number.isFinite(elapsedMs) || !inForeground()) return;
       timer = setTimeout(() => {
         timer = undefined;
         setNow(Date.now());
@@ -410,12 +415,12 @@ const RunningDuration = memo(function RunningDuration({ createdAt }: { createdAt
       }, nextDurationTickDelayMs(Math.max(0, elapsedMs)));
     };
     schedule();
-    const subscription = AppState.addEventListener('change', () => {
+    const subscription = subscribeAppForegroundState((state) => {
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
       }
-      if (AppState.currentState === 'active') setNow(Date.now());
+      if (state === 'active' || state === 'unknown') setNow(Date.now());
       schedule();
     });
     return () => {
