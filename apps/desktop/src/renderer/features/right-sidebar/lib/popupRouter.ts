@@ -1,10 +1,13 @@
 import { createLogger } from '@/lib/logger';
+import { toast } from '@/lib/toast';
+import i18n from '@/i18n';
 
 import { addTab, closeTab, ensureHydrated, getBucket } from '../store';
 import { eagerSpawnAndReport } from './rsbBrowserBridge';
 import { markPopupSpawnedTab } from './popupTabs';
 import { findNativePopupTabBySurface, registerNativePopupTab } from './nativePopupTabs';
 import { requestRightSidebarVisibility } from './sidebarCommands';
+import { BrowserCapacityProtectedError } from './browserWebviewPool';
 
 const log = createLogger('rightSidebar.popupRouter');
 
@@ -67,7 +70,13 @@ export function initPopupRouter(): () => void {
           return;
         }
       } else {
-        await eagerSpawnAndReport(targetSessionId, newTab.id, url);
+        try {
+          await eagerSpawnAndReport(targetSessionId, newTab.id, url);
+        } catch (err) {
+          if (!(err instanceof BrowserCapacityProtectedError)) throw err;
+          if (!getBucket(targetSessionId).tabs.some((tab) => tab.id === newTab.id)) return;
+          toast.warning(i18n.t('rightSidebar.browser.retention.capacityHint'));
+        }
       }
       if (!getBucket(targetSessionId).tabs.some((t) => t.id === newTab.id)) return;
       requestRightSidebarVisibility('open', {

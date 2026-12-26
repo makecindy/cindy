@@ -9,6 +9,7 @@ interface FakeWebContents {
   listeners: Map<string, Array<(...args: unknown[]) => void>>;
   isDestroyed: () => boolean;
   once: (event: string, cb: (...args: unknown[]) => void) => void;
+  on: (event: string, cb: (...args: unknown[]) => void) => void;
   removeListener: (event: string, cb: (...args: unknown[]) => void) => void;
   fireDestroyed: () => void;
 }
@@ -19,6 +20,7 @@ function fakeWc(id: number): FakeWebContents {
     id,
     destroyed: false,
     listeners,
+    on: (event, cb) => wc.once(event, cb),
     isDestroyed: () => wc.destroyed,
     once: (event, cb) => {
       const arr = listeners.get(event) ?? [];
@@ -372,4 +374,68 @@ describe('TabRegistry — pin set', () => {
     releaseNext();
     expect(registry.isPinned('t1')).toBe(false);
   });
+});
+
+describe('explicit retention', () => {
+  it('ignores a queued crash from a replaced guest and detaches its listener', () => {
+    const { registry, wcMap } = buildRegistry();
+    const old = fakeWc(101);
+    wcMap.set(101, old);
+    wcMap.set(102, fakeWc(102));
+    registry.report({ sessionId: 'source', tabId: 'editor', webContentsId: 101 });
+    const queuedCrash = old.listeners.get('render-process-gone')![0];
+    registry.report({ sessionId: 'source', tabId: 'editor', webContentsId: 102 });
+    registry.setRetained('source', 'editor', 102, true);
+    queuedCrash();
+    expect(registry.isRetained('editor')).toBe(true);
+    expect(old.listeners.get('render-process-gone')).toEqual([]);
+  });
+  it('rejects unknown, wrong-session and stale-guest requests; clears on replacement and crash', () => {
+    const { registry, wcMap } = buildRegistry();
+    for (const id of [101, 102]) wcMap.set(id, fakeWc(id));
+    const record = { sessionId: 'source', tabId: 'editor', webContentsId: 101 };
+    registry.report(record);
+    expect(() => registry.setRetained('other', 'editor', 101, true)).toThrow();
+    expect(() => registry.setRetained('source', 'unknown', 101, true)).toThrow();
+    expect(() => registry.setRetained('source', 'editor', 102, true)).toThrow();
+    registry.setRetained('source', 'editor', 101, true);
+    const unpin = registry.acquirePinLease('editor');
+    unpin();
+    expect(registry.isRetained('editor')).toBe(true);
+    registry.report(record);
+    expect(registry.isRetained('editor')).toBe(true);
+    expect(() => registry.report({ ...record, sessionId: 'other' })).toThrow();
+    registry.report({ ...record, webContentsId: 102 });
+    expect(registry.isRetained('editor')).toBe(false);
+    registry.setRetained('source', 'editor', 102, true);
+    registry.release('editor', 101);
+    expect(registry.isRetained('editor')).toBe(true);
+    wcMap.get(102)!.fireDestroyed();
+    expect(registry.isRetained('editor')).toBe(false);
+    expect(registry.lifecycleSnapshot().map((event) => event.reason)).toEqual(['guest-replaced', 'guest-destroyed']);
+  });
+  it('bounds retained pages across sessions and frees capacity on explicit release', () => {
+    const { registry, wcMap } = buildRegistry();
+    for (let id = 1; id <= 6; id++) {
+      wcMap.set(id, fakeWc(id));
+      registry.report({ sessionId: 's' + id, tabId: 't' + id, webContentsId: id });
+    }
+    for (let id = 1; id <= 5; id++) registry.setRetained('s' + id, 't' + id, id, true);
+    expect(() => registry.setRetained('s6', 't6', 6, true)).toThrow('RETENTION_CAPACITY');
+    registry.setRetained('s1', 't1', 1, false);
+    expect(registry.setRetained('s6', 't6', 6, true)).toBe(true);
+  });
+});
+
+it('revokes retention on owner teardown and refuses to re-grant the old guest', () => {
+  const { registry, wcMap } = buildRegistry();
+  wcMap.set(101, fakeWc(101));
+  registry.report({ sessionId: 'source', tabId: 'editor', webContentsId: 101 });
+  registry.setRetained('source', 'editor', 101, true);
+  const invalidated = vi.fn();
+  registry.onRetentionInvalidated(invalidated);
+  registry.revokeRetentions();
+  expect(registry.isRetained('editor')).toBe(false);
+  expect(invalidated).toHaveBeenCalledWith({ sessionId: 'source', tabId: 'editor', webContentsId: 101 });
+  expect(() => registry.setRetained('source', 'editor', 101, true)).toThrow('RETENTION_REVOKED');
 });
