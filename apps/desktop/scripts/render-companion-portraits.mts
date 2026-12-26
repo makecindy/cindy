@@ -108,8 +108,8 @@ const PORTRAIT_COUNT = 26;
 const NOTIFICATION_PORTRAIT_SIZE = 192;
 const NOTIFICATION_PORTRAIT_JPEG = { quality: 85 } as const;
 const NOTIFICATION_PORTRAIT_PATHS = Array.from(
-  { length: PORTRAIT_COUNT },
-  (_, index) => `apps/mobile/assets/notification-portraits/portrait-${index}.jpg`,
+  { length: PORTRAIT_COUNT - 1 },
+  (_, cell) => `apps/mobile/assets/notification-portraits/portrait-${cell + 1}.jpg`,
 );
 const OUTPUT_PATHS = [GALLERY_PATH, CINDY_PATH, ...CINDY_COPIES, MOBILE_CINDY_PATH, ...NOTIFICATION_PORTRAIT_PATHS, FINGERPRINTS_PATH];
 const GALLERY_COLUMNS = 5;
@@ -670,9 +670,9 @@ async function buildCindyPreset(portrait: Buffer): Promise<Buffer> {
   return sharp(portrait).resize(PRESET_SIZE, PRESET_SIZE, { kernel: 'lanczos3' }).png({ compressionLevel: 9 }).toBuffer();
 }
 
-async function buildNotificationPortraits(images: readonly Buffer[]): Promise<PortraitArtifact[]> {
-  return Promise.all(images.map(async (image, index) => ({
-    path: NOTIFICATION_PORTRAIT_PATHS[index],
+async function buildNotificationPortraits(cells: readonly Buffer[]): Promise<PortraitArtifact[]> {
+  return Promise.all(cells.map(async (image, cell) => ({
+    path: NOTIFICATION_PORTRAIT_PATHS[cell],
     contents: await sharp(image)
       .resize(NOTIFICATION_PORTRAIT_SIZE, NOTIFICATION_PORTRAIT_SIZE, { kernel: 'lanczos3' })
       .flatten({ background: '#ffffff' })
@@ -700,7 +700,7 @@ async function buildArtifacts(
       { path: CINDY_PATH, contents: preset },
       ...CINDY_COPIES.map((target) => ({ path: target, contents: preset })),
       { path: MOBILE_CINDY_PATH, contents: await sharp(preset).webp(MOBILE_PRESET_WEBP).toBuffer() },
-      ...(await buildNotificationPortraits([preset, ...cells])),
+      ...(await buildNotificationPortraits(cells)),
       { path: FINGERPRINTS_PATH, contents: Buffer.from(`${JSON.stringify(table, null, 2)}\n`, 'utf8') },
     ],
     entries,

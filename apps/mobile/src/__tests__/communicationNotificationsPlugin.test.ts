@@ -53,7 +53,7 @@ describe('communication notification extension', () => {
     expect(readFileSync(path.join(root, 'CindyNotificationService/teammate-cindy.png')).length).toBeGreaterThan(0);
     const resources = Object.values(pbx.hash.project.objects.PBXResourcesBuildPhase)
       .flatMap((phase: any) => phase.files ?? []).map((file: any) => file.comment);
-    for (const name of [...Array.from({ length: 26 }, (_, index) => `portrait-${index}`), 'blackcat']) {
+    for (const name of [...Array.from({ length: 25 }, (_, cell) => `portrait-${cell + 1}`), 'blackcat']) {
       const bytes = readFileSync(path.join(root, `CindyNotificationService/builtin-${name}.jpg`));
       expect(bytes.subarray(0, 3).toString('hex')).toBe('ffd8ff');
       expect(resources.filter(comment => comment.startsWith(`builtin-${name}.jpg `))).toHaveLength(1);

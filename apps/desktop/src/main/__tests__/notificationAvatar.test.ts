@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
+import { NOTIFY_AVATAR_JPEG_MAX_LENGTH } from '@cindy/device-link';
 import type { PortraitFingerprintTable } from '../../shared/companionPortraitFingerprint';
 import { PORTRAIT_FINGERPRINT_SAMPLE_SIZE, matchPortraitFingerprint, portraitFingerprintSample } from '../../shared/companionPortraitFingerprint';
 import fingerprints from '../../renderer/features/bots/animated-avatar/portraitFingerprints.json';
@@ -37,20 +38,30 @@ describe('notification avatars', () => {
   });
 
   it('names every built-in portrait saved as an image and keeps a JPEG for older phones within the encrypted budget', async () => {
-    for (const index of PORTRAIT_INDICES) {
+    for (const index of PORTRAIT_INDICES.slice(1)) {
       readAvatarFile.mockResolvedValueOnce(await pickerExport(index));
       const avatar = await notificationAvatar(managedUrl('d'));
       expect(avatar).toMatchObject({ kind: 'jpeg', builtin: `portrait-${index}` });
       expect((await sharp(Buffer.from(avatar!.value, 'base64')).metadata()).format).toBe('jpeg');
-      expect(JSON.stringify(avatar).length).toBeLessThanOrEqual(
+      const { relayValue, ...encrypted } = avatar!;
+      expect(relayValue!.length).toBeLessThanOrEqual(NOTIFY_AVATAR_JPEG_MAX_LENGTH);
+      const relayWidth = (await sharp(Buffer.from(relayValue!, 'base64')).metadata()).width;
+      expect(relayWidth).toBe(index === 19 ? 56 : 72);
+      expect(JSON.stringify(encrypted).length).toBeLessThanOrEqual(
         JSON.stringify({ kind: 'jpeg', value: 'x'.repeat(JPEG_TARGET_LENGTH) }).length,
       );
     }
   });
 
+  it('sends the Cindy portrait saved as an image as the preset every phone already bundles', async () => {
+    readAvatarFile.mockResolvedValueOnce(await pickerExport(0));
+    expect(await notificationAvatar(managedUrl('e'))).toEqual({ kind: 'preset', value: 'cindy' });
+  });
+
   it('ships phone artwork matching the portrait each identifier names', async () => {
     for (const index of PORTRAIT_INDICES) {
-      const { data, info } = await sharp(path.join(DESKTOP_ROOT, `../mobile/assets/notification-portraits/portrait-${index}.jpg`))
+      const file = index === 0 ? 'src/renderer/assets/bot-presets/cindy.png' : `../mobile/assets/notification-portraits/portrait-${index}.jpg`;
+      const { data, info } = await sharp(path.join(DESKTOP_ROOT, file))
         .resize(PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE).ensureAlpha().raw()
         .toBuffer({ resolveWithObject: true });
       expect(matchPortraitFingerprint(portraitFingerprintSample(data, info.width, info.height), fingerprints as PortraitFingerprintTable))

@@ -115,6 +115,7 @@ import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shar
 import {
   closeOutboundLinkViaRemoteDaemon,
   getActiveRemoteDaemonBridge,
+  getRemoteDaemonEdgeState,
   invokeOutboundViaRemoteDaemon,
   isRemoteDesktopDelegatedToDaemon,
   notifyRemoteDaemonNetworkChanged,
@@ -234,7 +235,7 @@ import {
   knownMobileDeviceIds,
   setControllerPlatform,
 } from './controllerPlatform';
-import { notifyOutsideAgentNet, withoutBuiltinAvatar } from './notifyFallback';
+import { notifyOutsideAgentNet, notifyPayloadForRoute, type NotifyRoute } from './notifyFallback';
 import {
   applyControllerDisplayNameDirectorySnapshot,
   applyControllerDisplayNamePresence,
@@ -4390,7 +4391,7 @@ export function sendMobileSessionNotify(payload: {
     ...(payload.reply ? { reply: true } : {}),
   }) };
   const sent = isDelegatedToLiveDaemon()
-    ? sendNotifyViaRemoteDaemon(withoutBuiltinAvatar(notifyPayload))
+    ? sendNotifyViaRemoteDaemon(notifyPayloadForRoute(notifyPayload, remoteDaemonNotifyRoute()))
     : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) {
     mobileNotifyDeduper.recordSent(payload.sessionId, payload.kind, now, payload.eventId);
@@ -4399,15 +4400,19 @@ export function sendMobileSessionNotify(payload: {
   return sent;
 }
 
+function remoteDaemonNotifyRoute(): NotifyRoute {
+  return getRemoteDaemonEdgeState()?.transport === 'relay-ws' ? 'device-link' : 'undetermined';
+}
+
 function sendNotifyToPhones(target: PeerLinks, payload: NotifyPayload): boolean {
-  const sent = target.sendNotify(primaryUsesEncryptedTransport ? payload : withoutBuiltinAvatar(payload));
+  const sent = target.sendNotify(notifyPayloadForRoute(payload, primaryUsesEncryptedTransport ? 'agent-net' : 'device-link'));
   const covered = primaryUsesEncryptedTransport ? agentNetNotifyCoverage() : null;
   const legacy = covered && target === client ? compatibilityConnection?.() ?? null : null;
   if (!covered || !legacy) return sent;
   let extra = false;
   const phones = [...new Set([...knownMobileDeviceIds(), ...agentNetListedPhones()])];
   for (const copy of notifyOutsideAgentNet(payload, sent, covered, phones, target.getSelfDeviceId())) {
-    extra = legacy.sendNotify(copy) || extra;
+    extra = legacy.sendNotify(notifyPayloadForRoute(copy, 'device-link')) || extra;
   }
   if (extra) log.debug(`mobile notify also sent on the Device Link relay for phones Agent-Net does not reach`);
   return sent || extra;
@@ -4439,7 +4444,7 @@ export function sendMobileBotGroupNotify(payload: {
     ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
   });
   const sent = isDelegatedToLiveDaemon()
-    ? sendNotifyViaRemoteDaemon(withoutBuiltinAvatar(notifyPayload))
+    ? sendNotifyViaRemoteDaemon(notifyPayloadForRoute(notifyPayload, remoteDaemonNotifyRoute()))
     : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) mobileNotifyDeduper.recordSent(key, 'needs-reply', now, payload.eventId);
   return sent;

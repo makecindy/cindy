@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
 import { getSharp } from './utils/lazySharp.js';
-import { NOTIFY_AVATAR_JPEG_MAX_LENGTH, type NotifySender } from '@cindy/device-link';
+import { NOTIFY_AVATAR_JPEG_MAX_LENGTH } from '@cindy/device-link';
 import { isLiveBlackCatAvatar, isManagedBotAvatarUrl, isSingleBotAvatarGrapheme, BOT_AVATAR_MAX_BYTES } from '../shared/botAvatarValue';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
@@ -12,10 +12,12 @@ import {
 } from '../shared/companionPortraitFingerprint';
 import portraitFingerprints from '../renderer/features/bots/animated-avatar/portraitFingerprints.json';
 import { resolveSafe } from './cindy-media/blobStore.desktop';
+import type { EncodedNotifyAvatar } from './device-link/notifyFallback';
 
 type Sharp = typeof import('sharp').default;
 
 const BLACK_CAT_BUILTIN = 'blackcat';
+const CINDY_BUILTIN = 'portrait-0';
 const MAX_INPUT_PIXELS = 16_777_216;
 const WORKING_SIZE = 256;
 
@@ -41,7 +43,7 @@ async function identifyBuiltinPortrait(bytes: Buffer, sharp: Sharp): Promise<str
   }
 }
 
-export async function notificationAvatar(value: string): Promise<NotifySender['avatar']> {
+export async function notificationAvatar(value: string): Promise<EncodedNotifyAvatar | undefined> {
   const preset = /^cindy:\/\/avatar\/preset\/(cindy|dash|lizi)$/.exec(value.toLowerCase())?.[1];
   if (preset) return { kind: 'preset', value: preset };
   if (value.length <= 32 && isSingleBotAvatarGrapheme(value)) return { kind: 'symbol', value };
@@ -61,6 +63,7 @@ export async function notificationAvatar(value: string): Promise<NotifySender['a
           .png({ compressionLevel: 1 })
           .toBuffer();
         const builtin = blackCat ? BLACK_CAT_BUILTIN : await identifyBuiltinPortrait(working, sharp);
+        if (builtin === CINDY_BUILTIN) return { kind: 'preset' as const, value: 'cindy' };
         const targetLength = AGENT_NET_AVATAR_JPEG_TARGET_LENGTH - (builtin ? `,"builtin":"${builtin}"`.length : 0);
         const avatar = await encodeNotificationAvatar(working, sharp, controller.signal, targetLength);
         return avatar && builtin ? { ...avatar, builtin } : avatar;
@@ -83,8 +86,9 @@ export async function encodeNotificationAvatar(
   sharp: Sharp,
   signal?: AbortSignal,
   targetLength = AGENT_NET_AVATAR_JPEG_TARGET_LENGTH,
-): Promise<NotifySender['avatar']> {
-  let fallback: NotifySender['avatar'];
+): Promise<EncodedNotifyAvatar | undefined> {
+  let relayValue: string | undefined;
+  let fallback: string | undefined;
   for (const [size, quality] of [[72, 65], [72, 48], [56, 50], [56, 38], [48, 40], [40, 35]]) {
     if (signal?.aborted) return undefined;
     const jpeg = await sharp(bytes, { limitInputPixels: MAX_INPUT_PIXELS })
@@ -94,10 +98,14 @@ export async function encodeNotificationAvatar(
       .jpeg({ quality })
       .toBuffer();
     const value = jpeg.toString('base64');
-    if (value.length <= targetLength) return { kind: 'jpeg', value };
-    if (value.length <= NOTIFY_AVATAR_JPEG_MAX_LENGTH && (!fallback || value.length < fallback.value.length)) {
-      fallback = { kind: 'jpeg', value };
+    if (value.length <= NOTIFY_AVATAR_JPEG_MAX_LENGTH) {
+      relayValue ??= value;
+      if (!fallback || value.length < fallback.length) fallback = value;
+    }
+    if (value.length <= targetLength) {
+      fallback = value;
+      break;
     }
   }
-  return fallback;
+  return fallback ? { kind: 'jpeg', value: fallback, relayValue } : undefined;
 }
