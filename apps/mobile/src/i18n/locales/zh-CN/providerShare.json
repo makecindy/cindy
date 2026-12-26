@@ -1,6 +1,7 @@
 {
   "picker": {
     "shareName": "来自 {{owner}} 的分享",
+    "sessionOn": "任务电脑：{{computer}}",
     "numbered": "{{name}} ({{index}})",
     "unavailable": "已不可用的分享",
     "offline": "{{name}} · 暂时离线",

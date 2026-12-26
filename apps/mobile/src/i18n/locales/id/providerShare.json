@@ -1,6 +1,7 @@
 {
   "picker": {
     "shareName": "Dibagikan oleh {{owner}}",
+    "sessionOn": "Tugas di {{computer}}",
     "numbered": "{{name}} ({{index}})",
     "unavailable": "Berbagi yang sudah tidak tersedia",
     "offline": "{{name}} · sedang offline",

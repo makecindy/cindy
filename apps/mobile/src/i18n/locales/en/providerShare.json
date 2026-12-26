@@ -1,6 +1,7 @@
 {
   "picker": {
     "shareName": "Shared by {{owner}}",
+    "sessionOn": "Session on {{computer}}",
     "numbered": "{{name}} ({{index}})",
     "unavailable": "Unavailable share",
     "offline": "{{name}} · Offline for now",
