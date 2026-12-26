@@ -54,3 +54,25 @@ export function resolvePullDownSubmenu(
   }
   return found;
 }
+
+export function pullDownMenuVerticalLayout(
+  anchor: { top: number; bottom: number },
+  viewport: { height: number; insetTop: number; insetBottom: number },
+  preferredHeight: number,
+) {
+  const { height, insetTop, insetBottom } = viewport;
+  const safeBottom = height - insetBottom;
+  const spaceBelow = safeBottom - Math.max(insetTop, anchor.bottom);
+  const spaceAbove = Math.min(safeBottom, anchor.top) - insetTop;
+  const below = spaceBelow >= preferredHeight || spaceBelow >= spaceAbove;
+  const maxPanelHeight = Math.min(
+    Math.max(0, safeBottom - insetTop),
+    Math.max(120, below ? spaceBelow : spaceAbove),
+  );
+  return {
+    maxPanelHeight,
+    vertical: below
+      ? { top: safeBottom - maxPanelHeight }
+      : { bottom: height - insetTop - maxPanelHeight },
+  };
+}
