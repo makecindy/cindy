@@ -869,4 +869,137 @@ describe('locked settings publication', () => {
       expect(fs.existsSync(file)).toBe(false);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+
+  it('recovers after transient read errors on invalidateIfChanged and treats non-ENOENT stat errors as unreadable', async () => {
+    const { dir, file, store } = createTempStore(undefined, { preserveUnreadableFile: true });
+    try {
+      fs.writeFileSync(file, JSON.stringify({ limit: 42 }), 'utf-8');
+      const origRead = fs.readFileSync.bind(fs);
+      let failRead = true;
+      const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+        if (failRead && p === file) {
+          throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+        }
+        return origRead(p, opts as never);
+      }) as typeof fs.readFileSync);
+      try {
+        expect(store.read()).toEqual(DEFAULTS);
+        expect(store.isUnreadable()).toBe(true);
+        failRead = false;
+        store.invalidateIfChanged();
+        expect(store.read().limit).toBe(42);
+        expect(store.isUnreadable()).toBe(false);
+      } finally {
+        readSpy.mockRestore();
+      }
+
+      const fresh = createTempStore({ dir, file }, { preserveUnreadableFile: true }).store;
+      const origStat = fs.statSync.bind(fs);
+      const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, opts?: unknown) => {
+        if (p === file) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        return origStat(p, opts as never);
+      }) as typeof fs.statSync);
+      try {
+        expect(fresh.read()).toEqual(DEFAULTS);
+        expect(fresh.isUnreadable()).toBe(true);
+        await expect(fresh.updateAtomic(() => ({ limit: 99 }))).rejects.toThrow(/unreadable/);
+      } finally {
+        statSpy.mockRestore();
+      }
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ limit: 42 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not delete an unprotected settings file when stat fails transiently', () => {
+    const { dir, file, store } = createTempStore();
+    try {
+      fs.writeFileSync(file, JSON.stringify({ limit: 42 }), 'utf-8');
+      const origExists = fs.existsSync.bind(fs);
+      const origStat = fs.statSync.bind(fs);
+      const existsSpy = vi.spyOn(fs, 'existsSync').mockImplementation((p) => {
+        if (p === file) return false;
+        return origExists(p);
+      });
+      const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, opts?: unknown) => {
+        if (p === file) throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+        return origStat(p, opts as never);
+      }) as typeof fs.statSync);
+      try {
+        expect(store.read()).toEqual(DEFAULTS);
+      } finally {
+        existsSpy.mockRestore();
+        statSpy.mockRestore();
+      }
+      expect(fs.existsSync(file)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ limit: 42 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates repeated read-failure warnings until the file recovers or the error changes', () => {
+    const { dir, file, store, log } = createTempStore(undefined, { preserveUnreadableFile: true });
+    try {
+      fs.writeFileSync(file, JSON.stringify({ limit: 42 }), 'utf-8');
+      const origRead = fs.readFileSync.bind(fs);
+      let errorCode: string | null = 'EBUSY';
+      const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+        if (errorCode && p === file) {
+          throw Object.assign(new Error(`${errorCode}: read failed`), { code: errorCode });
+        }
+        return origRead(p, opts as never);
+      }) as typeof fs.readFileSync);
+      try {
+        expect(store.read()).toEqual(DEFAULTS);
+        expect(log.warn).toHaveBeenCalledTimes(1);
+
+        store.invalidateIfChanged();
+        expect(store.read()).toEqual(DEFAULTS);
+        store.invalidateIfChanged();
+        expect(store.read()).toEqual(DEFAULTS);
+        expect(log.warn).toHaveBeenCalledTimes(1);
+
+        errorCode = 'EACCES';
+        store.invalidateIfChanged();
+        expect(store.read()).toEqual(DEFAULTS);
+        expect(log.warn).toHaveBeenCalledTimes(2);
+
+        errorCode = null;
+        store.invalidateIfChanged();
+        expect(store.read().limit).toBe(42);
+        expect(log.warn).toHaveBeenCalledTimes(2);
+
+        errorCode = 'EACCES';
+        fs.writeFileSync(file, JSON.stringify({ limit: 43 }), 'utf-8');
+        store.invalidateIfChanged();
+        expect(store.read()).toEqual(DEFAULTS);
+        expect(log.warn).toHaveBeenCalledTimes(3);
+      } finally {
+        readSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['reset', 'repair'] as const)('logs the same read failure again after a successful %s', (action) => {
+    const { dir, file, store, log } = createTempStore(undefined, { preserveUnreadableFile: true });
+    try {
+      fs.writeFileSync(file, '{"limit":', 'utf-8');
+      expect(store.read()).toEqual(DEFAULTS);
+      expect(log.warn).toHaveBeenCalledTimes(1);
+
+      if (action === 'reset') store.reset();
+      else store.writePatch({ limit: 42 }, { repairMalformedFile: true });
+
+      fs.writeFileSync(file, '{"limit": 4', 'utf-8');
+      store.invalidateIfChanged();
+      expect(store.read()).toEqual(DEFAULTS);
+      expect(log.warn).toHaveBeenCalledTimes(2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

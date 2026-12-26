@@ -5,6 +5,7 @@ import {
   findBotImConnectionByIdentity,
   parseBotImConnectionAddInput,
 } from '../im/shared/botImConnectionRuntime.js';
+import { assertBotImConnectionsReadable } from '../im/shared/botImConnectionStore.js';
 import type { BotImConnectionAddInput } from '../../shared/botImConnection.js';
 import { object } from './types.js';
 
@@ -48,6 +49,7 @@ export function importedImBotTarget(botId: string, credential: { format: string;
   return {
     channel: input.channel,
     existing() {
+      assertBotImConnectionsReadable();
       const found = findBotImConnectionByIdentity(input.channel, identity);
       return found ? found.botId === botId ? 'self' : 'other' : undefined;
     },

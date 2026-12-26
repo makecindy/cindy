@@ -24,11 +24,14 @@ import {
 } from '../../../shared/botImConnection';
 import {
   addBotImConnectionRecord,
+  assertBotImConnectionsReadable,
   claimIMessageGroup,
   authorizedIMessageRoute,
+  isBotImConnectionsUnreadableError,
   removeDelegatedIMessageGroups,
   listBotImConnections,
   listBotImConnectionsForBot,
+  listBotImConnectionsForBotStrict,
   personalFeishuReply,
   readBotImConnection,
   removeBotImConnectionRecord,
@@ -468,6 +471,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
   }
 
   function identityInUse(channel: BotImChannel, value: string, ignoreSettings: boolean) {
+    assertBotImConnectionsReadable();
     return (!ignoreSettings && settingsIdentityValueOf(requireDeps().settingsIdentity(), channel) === value)
       || findBotImConnectionByIdentity(channel, value) !== null;
   }
@@ -737,6 +741,7 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
 
   async function removeBotImConnectionsForBot(botId: string): Promise<void> {
     const check = captureBinding();
+    assertBotImConnectionsReadable({ ignoreMalformed: true });
     if (ports.unbindPluginConnectionsForBot) {
       await ports.unbindPluginConnectionsForBot(botId);
       check();
@@ -750,10 +755,12 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
         ports.onWechatSettingsChanged(ports.writeWechatBinding(null, check));
       }, () => readWechatChannelSettings().companionBotId === botId);
     }
-    for (const record of listBotImConnectionsForBot(botId)) {
+    for (const record of listBotImConnectionsForBotStrict(botId, { ignoreMalformed: true })) {
       try {
         await removeBotImConnection(record.id);
       } catch (err) {
+        if (isBotImConnectionsUnreadableError(err)) throw err;
+        assertBotImConnectionsReadable({ ignoreMalformed: true });
         log.warn(`remove bot im connection ${record.id} for bot=...${botId.slice(-8)} failed: ${String(err)}`);
       }
     }

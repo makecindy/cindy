@@ -4,7 +4,7 @@ import { normalizeDiscordChannelAccess } from '@cindy/im';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { desktopMakerLogger } from '../../maker-host/logger-adapter.js';
-import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
+import { createOverrideSettingsFile, OverrideSettingsError } from '../../maker-host/override-settings-file.js';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import { discordFinalTextGrantStamp, discordGrantHash, discordGrantTarget, discordGrantTargets, discordGrantValue, reconcileDiscordFinalTextGrants, type DiscordFinalTextGrants } from '../discord/authorizationGrants';
 import {
@@ -183,7 +183,9 @@ const file = createOverrideSettingsFile<BotImConnectionDocument>({
   label: 'bot-im-connections',
   scopeKey: activeOwnerScopeKey,
   maxBytes: 256 * 1024,
+  preserveUnreadableFile: true,
   logLoadedValue: false,
+  logReadErrorDetails: false,
 });
 
 function readDocument(): BotImConnectionDocument {
@@ -191,10 +193,26 @@ function readDocument(): BotImConnectionDocument {
   return file.read();
 }
 
-export function listBotImConnections(): BotImConnectionRecord[] {
-  return Object.entries(readDocument().connections)
+export function assertBotImConnectionsReadable(options?: { ignoreMalformed?: boolean }): void {
+  file.invalidateIfChanged();
+  if (file.isUnreadable(options)) {
+    throw new Error('bot-im-connections settings file is unreadable');
+  }
+}
+
+export function isBotImConnectionsUnreadableError(error: unknown): boolean {
+  if (error instanceof OverrideSettingsError && error.code === 'UNREADABLE') return true;
+  return error instanceof Error && error.message.startsWith('bot-im-connections settings file is unreadable');
+}
+
+function connectionsFromDocument(document: BotImConnectionDocument): BotImConnectionRecord[] {
+  return Object.entries(document.connections)
     .map(([id, record]) => ({ id, ...record }))
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+}
+
+export function listBotImConnections(): BotImConnectionRecord[] {
+  return connectionsFromDocument(readDocument());
 }
 
 export function readBotImConnection(id: string): BotImConnectionRecord | null {
@@ -214,6 +232,14 @@ export function botDiscordFinalTextAuthorization(id: string, lane: string): stri
 
 export function listBotImConnectionsForBot(botId: string): BotImConnectionRecord[] {
   return listBotImConnections().filter((record) => record.botId === botId);
+}
+
+export function listBotImConnectionsForBotStrict(
+  botId: string,
+  options?: { ignoreMalformed?: boolean },
+): BotImConnectionRecord[] {
+  assertBotImConnectionsReadable(options);
+  return connectionsFromDocument(file.read()).filter((record) => record.botId === botId);
 }
 
 export async function addBotImConnectionRecord(
@@ -243,7 +269,8 @@ export function authorizedIMessageRoute(record: Pick<BotImConnectionRecord, 'iMe
 }
 
 export async function removeDelegatedIMessageGroups(botId: string): Promise<void> {
-  if (!listBotImConnections().some(row => Object.values(row.iMessageGroupRoutes ?? {}).some(route => route.botId === botId))) return;
+  assertBotImConnectionsReadable({ ignoreMalformed: true });
+  if (!connectionsFromDocument(file.read()).some(row => Object.values(row.iMessageGroupRoutes ?? {}).some(route => route.botId === botId))) return;
   await file.updateAtomic(({ value }) => {
     const connections = { ...value.connections };
     for (const [id, row] of Object.entries(connections)) {
@@ -397,9 +424,19 @@ export async function setBotImConnectionDiscordChannelAccess(
   access: unknown,
   assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
-  const current = readBotImConnection(id);
-  if (!current || current.channel !== 'discord') return null;
-  return updateBotImConnectionRecord(id, { discordChannelAccess: normalizeDiscordAccess(access) }, assertWritable);
+  if (!isBotImConnectionId(id)) return null;
+  let next: BotImConnectionRecord | null = null;
+  await file.updateAtomic(
+    (current) => {
+      const existing = current.value.connections[id];
+      if (!existing || existing.channel !== 'discord') return null;
+      const merged = { ...existing, discordChannelAccess: normalizeDiscordAccess(access) };
+      next = { id, ...merged };
+      return { connections: { ...current.value.connections, [id]: merged } };
+    },
+    { preserveDefaults: true, assertWritable },
+  );
+  return next;
 }
 
 export function personalFeishuReply(): FeishuReplySettings | undefined {
