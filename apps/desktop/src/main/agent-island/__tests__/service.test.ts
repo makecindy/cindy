@@ -10448,3 +10448,183 @@ describe('async questions handed off across a restart', () => {
     expect(mocks.readSessionInboxFacts.mock.calls.length - before).toBeLessThanOrEqual(1);
   });
 });
+
+describe('Leads with running Workers on the phone', () => {
+  const workerLeads = new Map<string, string>();
+  let remoteLeads: string[] = [];
+  const running = (): AgentEvent => ({ type: 'status', data: { isRunning: true, status: 'Running' } } as AgentEvent);
+  const silentDone = (): AgentEvent => ({ ...doneEvent(), agentMeta: { silentCompletion: true } } as AgentEvent);
+  const registerSource = (module: object, source: unknown) => {
+    if ('registerAgentIslandOrcaWorkerSource' in module) {
+      (module as { registerAgentIslandOrcaWorkerSource(source: unknown): void }).registerAgentIslandOrcaWorkerSource(source);
+    }
+  };
+  const counts = (service: AgentIslandService) => {
+    const { waitingCount, unreadCount, runningCount, selected } = service.getForegroundTaskActivity();
+    return { waitingCount, unreadCount, runningCount, selected: selected ? { sessionId: selected.sessionId, title: selected.title, status: selected.status } : null };
+  };
+
+  async function launch() {
+    const module = await import('../service.js');
+    registerSource(module, {
+      leadOf: async (workerSessionId: string) => workerLeads.get(workerSessionId) ?? null,
+      runningRemoteLeads: () => remoteLeads,
+    });
+    const service = new module.AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    return service;
+  }
+
+  async function startWorker(service: AgentIslandService, workerSessionId: string, leadSessionId = 'lead') {
+    workerLeads.set(workerSessionId, leadSessionId);
+    markKnownOrcaWorkerSession(workerSessionId);
+    service.handleAgentEvent({ sessionId: workerSessionId, agentKind: 'codex' }, running());
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+  }
+
+  beforeEach(() => {
+    workerLeads.clear();
+    remoteLeads = [];
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' } as never);
+    mocks.getSessionRowSnapshot.mockImplementation(async (...args: unknown[]) => ({ status: 'active', title: args[0] === 'lead' ? 'Plan the release' : String(args[0]), archivedAt: null }) as never);
+  });
+
+  afterEach(async () => {
+    registerSource(await import('../service.js'), null);
+  });
+
+  it('keeps counting a Lead as running after its own turn ended silently while a Worker still runs', async () => {
+    const service = await launch();
+    service.setCompletionDeferResolver(() => true);
+    service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'split the work');
+    await startWorker(service, 'w1');
+    service.handleAgentEvent({ sessionId: 'lead', agentKind: 'codex' }, silentDone());
+    await settleAsyncReads();
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 1, selected: { sessionId: 'lead', status: 'running' } });
+  });
+
+  it('counts a Lead whose Worker was woken by its own schedule, and after a restart when the Lead has no row', async () => {
+    const service = await launch();
+    await startWorker(service, 'w1');
+    await vi.waitFor(() => expect(counts(service)).toEqual({
+      waitingCount: 0, unreadCount: 0, runningCount: 1,
+      selected: { sessionId: 'lead', title: 'Plan the release', status: 'running' },
+    }));
+  });
+
+  it('counts one Lead once for several Workers, and returns to zero when the last Worker ends', async () => {
+    const service = await launch();
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    await startWorker(service, 'w1');
+    await startWorker(service, 'w2');
+    expect(changed).toHaveBeenCalled();
+    expect(counts(service).runningCount).toBe(1);
+    changed.mockClear();
+    service.handleAgentEvent({ sessionId: 'w1', agentKind: 'codex' }, doneEvent());
+    expect(counts(service).runningCount).toBe(1);
+    service.handleAgentEvent({ sessionId: 'w2', agentKind: 'codex' }, doneEvent());
+    expect(changed).toHaveBeenCalled();
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 0 });
+  });
+
+  it('does not count a running Lead twice when its Worker also runs', async () => {
+    const service = await launch();
+    service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'keep going');
+    await startWorker(service, 'w1');
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 1 });
+  });
+
+  it('keeps an unanswered question blue while the Lead or only its Worker runs, and turns orange again once answered', async () => {
+    const service = await launch();
+    service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'ask me');
+    handleInteractionRequestForTest(service, { sessionId: 'lead' }, { kind: 'ask_user_question', requestId: 'q1', questions: [{ question: 'Which week?' }], delivery: 'async' } as InteractionRequest);
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+    await startWorker(service, 'w1');
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+    service.handleAgentEvent({ sessionId: 'lead', agentKind: 'codex' }, doneEvent());
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+    service.handleInteractionDismissed('lead', 'q1');
+    service.handleSessionAttentionCleared('lead', 'explicit');
+    await settleAsyncReads();
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 1 });
+  });
+
+  it('keeps an unread Lead green while its Worker runs, and turns it orange once viewed', async () => {
+    const service = await launch();
+    service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'write the plan');
+    service.handleAgentEvent({ sessionId: 'lead', agentKind: 'codex' }, doneEvent());
+    await startWorker(service, 'w1');
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 1, runningCount: 0 });
+    service.handleSessionAttentionCleared('lead', 'explicit');
+    await settleAsyncReads();
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 1 });
+  });
+
+  it.each([
+    ['archived', { status: 'archived', kind: 'task' }],
+    ['snoozed', { status: 'active', kind: 'task', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(), snoozedAt: new Date().toISOString() }],
+  ])('leaves out a %s Lead', async (_label, facts) => {
+    mocks.readSessionInboxFacts.mockImplementation(async (id: string) => (id === 'lead' ? facts : { status: 'active', kind: 'task' }) as never);
+    const service = await launch();
+    await startWorker(service, 'w1');
+    await settleAsyncReads();
+    expect(counts(service).runningCount).toBe(0);
+  });
+
+  it('leaves out a Lead with notifications muted, as for its own runs', async () => {
+    mocks.isSessionNotificationsMutedSync.mockImplementation((id: string) => id === 'lead');
+    try {
+      const service = await launch();
+      await startWorker(service, 'w1');
+      await settleAsyncReads();
+      expect(counts(service).runningCount).toBe(0);
+    } finally {
+      mocks.isSessionNotificationsMutedSync.mockImplementation(() => false);
+    }
+  });
+
+  it('counts a Lead whose Worker runs on another computer and refreshes when that Worker changes', async () => {
+    const service = await launch();
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    remoteLeads = ['lead'];
+    if ('handleOrcaWorkerChanged' in service) (service as { handleOrcaWorkerChanged(leadSessionId: string): void }).handleOrcaWorkerChanged('lead');
+    expect(changed).toHaveBeenCalled();
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    expect(counts(service).runningCount).toBe(1);
+    remoteLeads = [];
+    expect(counts(service).runningCount).toBe(0);
+  });
+
+  it('reads the inbox facts of a Lead with a restored question and a running Worker a bounded number of times', async () => {
+    const service = await launch();
+    (service as unknown as { restoredAwaitingQuestions: Map<string, number> }).restoredAwaitingQuestions.set('lead', Date.now() + 3_600_000);
+    await startWorker(service, 'w1');
+    for (let i = 0; i < 3; i += 1) {
+      service.getForegroundTaskActivity();
+      await settleAsyncReads();
+    }
+    mocks.readSessionInboxFacts.mockClear();
+    for (let i = 0; i < 10; i += 1) {
+      service.getForegroundTaskActivity();
+      await settleAsyncReads();
+    }
+    expect(mocks.readSessionInboxFacts.mock.calls.filter(([id]) => id === 'lead')).toHaveLength(0);
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+  });
+
+  it('keeps the Lead out of the unread handoff and other overview readers', async () => {
+    const service = await launch();
+    await startWorker(service, 'w1');
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    expect(service.getLocalTaskOverview().map((row) => row.sessionId)).not.toContain('lead');
+    expect('getPhoneTaskOverview' in service ? (service as { getPhoneTaskOverview(): { sessionId: string }[] }).getPhoneTaskOverview().map((row) => row.sessionId) : []).toContain('lead');
+  });
+});
