@@ -212,10 +212,16 @@ import { getOfflineInboxIntentStore } from './offlineInboxIntentStore';
 import { enqueuePurge, hasPendingPurgeRecords } from './mirrorCachePurgeQueue';
 import { remotePluginIconCache } from './remotePluginIconCache';
 import {
+  getWindowGeneration,
+  isWindowRegistrationCurrent,
   recordSubscribe,
   recordUnsubscribe,
   recordWindowGone,
+  settleRetiredCleanup,
+  settleRetiredBatch,
   snapshotSubscriptions,
+  topicsStillUnsubscribable,
+  type WindowGoneSubscriptionBatch,
   resetDevice as resetSubscriptionRefcountForDevice,
   resetAll as resetSubscriptionRefcount,
 } from './subscriptionRefcount';
@@ -1498,21 +1504,39 @@ export async function handleSubscribe(
     throwIpcError('INVALID_PARAMS', 'topics is required');
   }
   const registration = Symbol();
+  const generation = getWindowGeneration(windowId);
   recordSubscribe(windowId, normalizedDeviceId, topicList, registration);
   let result: InvokeResultPayload;
   try {
     result = await deps.subscribe(normalizedDeviceId, topicList);
   } catch (err) {
     recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+    for (const batch of settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, false)) {
+      void retryUnsubscribeAfterWindowGone(
+        deps.unsubscribe,
+        batch.deviceId,
+        batch.topics,
+        { batch },
+      );
+    }
     rethrowDeviceLinkError(err);
   }
   if (!result.ok) {
     recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+    for (const batch of settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, false)) {
+      void retryUnsubscribeAfterWindowGone(
+        deps.unsubscribe,
+        batch.deviceId,
+        batch.topics,
+        { batch },
+      );
+    }
   } else {
-    const liveTopics = new Set(
-      snapshotSubscriptions(normalizedDeviceId).find((ref) => ref.deviceId === normalizedDeviceId)?.topics ?? [],
-    );
-    const staleTopics = topicList.filter((topic) => !liveTopics.has(topic));
+    settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, true);
+    const staleTopics = isWindowRegistrationCurrent(
+      windowId, normalizedDeviceId, topicList, generation, registration,
+    ) ? [] : topicList.filter((topic) => !snapshotSubscriptions(normalizedDeviceId)
+      .find((ref) => ref.deviceId === normalizedDeviceId)?.topics.includes(topic));
     if (staleTopics.length > 0) {
       void deps.unsubscribe(normalizedDeviceId, staleTopics).catch(() => undefined);
     }
@@ -2210,19 +2234,35 @@ export async function retryUnsubscribeAfterWindowGone(
   unsubscribe: (deviceId: string, topics: string[]) => Promise<InvokeResultPayload>,
   deviceId: string,
   topics: string[],
-  opts: { attempts?: number; sleep?: (ms: number) => Promise<void> } = {},
+  opts: { attempts?: number; sleep?: (ms: number) => Promise<void>; batch?: WindowGoneSubscriptionBatch } = {},
 ): Promise<void> {
   const attempts = opts.attempts ?? 3;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   for (let i = 0; i < attempts; i++) {
+    const eligibleTopics = opts.batch ? topicsStillUnsubscribable(opts.batch) : topics;
+    if (eligibleTopics.length === 0) return;
     try {
-      const r = await unsubscribe(deviceId, topics);
-      if (r.ok) return;
+      const r = await unsubscribe(deviceId, eligibleTopics);
+      if (r.ok) {
+        if (opts.batch) settleRetiredBatch(opts.batch, eligibleTopics);
+        return;
+      }
     } catch {
     }
     if (i < attempts - 1) await sleep(Math.min(500 * 2 ** i, 3000));
   }
   log.debug(`unsubscribe after window-gone gave up: ${deviceId} topics=${topics.join(',')}`);
+}
+
+export function isCrossDocumentMainFrameNavigation(
+  detailsOrEvent: unknown,
+  inPlace?: unknown,
+  isMainFrame?: unknown,
+): boolean {
+  const details = detailsOrEvent as { isMainFrame?: unknown; isSameDocument?: unknown } | null | undefined;
+  const mainFrame = typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : isMainFrame;
+  const sameDocument = typeof details?.isSameDocument === 'boolean' ? details.isSameDocument : inPlace;
+  return Boolean(mainFrame) && !sameDocument;
 }
 
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), viewerRelay?: ViewerRelay): void {
@@ -2558,18 +2598,33 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     const windowId = sender.id;
     if (destroyedAttached.has(windowId)) return;
     destroyedAttached.add(windowId);
-    onceWebContentsEvent(sender, 'destroyed', () => {
-      destroyedAttached.delete(windowId);
-      optionalReadProbeFence?.clearWindow(windowId);
-      for (const { deviceId, topics } of recordWindowGone(windowId)) {
-        if (topics.length > 0) {
+    const retireWindowSubscriptions = () => {
+      for (const batch of recordWindowGone(windowId)) {
+        if (batch.topics.length > 0) {
           void retryUnsubscribeAfterWindowGone(
             diagnostics.forWindow(deps, windowId).unsubscribe,
-            deviceId,
-            topics,
+            batch.deviceId,
+            batch.topics,
+            { batch },
           );
         }
       }
+    };
+    const offNavigation = onWebContentsEvent(sender, 'did-start-navigation', (
+      detailsOrEvent: unknown,
+      _url: string,
+      inPlace: boolean,
+      isMainFrame: boolean,
+    ) => {
+      if (isCrossDocumentMainFrameNavigation(detailsOrEvent, inPlace, isMainFrame)) retireWindowSubscriptions();
+    });
+    const offRenderProcessGone = onWebContentsEvent(sender, 'render-process-gone', retireWindowSubscriptions);
+    onceWebContentsEvent(sender, 'destroyed', () => {
+      offNavigation();
+      offRenderProcessGone();
+      destroyedAttached.delete(windowId);
+      optionalReadProbeFence?.clearWindow(windowId);
+      retireWindowSubscriptions();
     });
   };
   const invokeDepsForWindow = (sender: Electron.WebContents): DeviceLinkIpcDeps => {
