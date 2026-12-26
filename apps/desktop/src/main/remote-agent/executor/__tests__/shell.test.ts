@@ -93,9 +93,13 @@ describe('ShellSession background observation', () => {
       expect(onBackgroundJobExit).toHaveBeenCalledExactlyOnceWith({ id, exitCode: null, errored: true }, 0);
       expect(onBackgroundTaskUpdate.mock.calls.map(([update]) => update.status)).toEqual(['running', 'failed']);
       vi.useFakeTimers();
-      await session.close();
+      const closing = session.close();
+      if (process.platform === 'win32') await vi.advanceTimersByTimeAsync(2_600);
+      await closing;
       if (process.platform === 'win32') {
-        expect(spawnMock).toHaveBeenCalledTimes(2);
+        const kills = spawnMock.mock.calls.slice(1);
+        expect(kills.length).toBeGreaterThanOrEqual(1);
+        expect(kills.every(([cmd, args]) => cmd === 'taskkill' && Array.isArray(args) && args.includes('123'))).toBe(true);
       } else {
         expect(kill).toHaveBeenCalledWith(-123, 'SIGTERM');
       }
