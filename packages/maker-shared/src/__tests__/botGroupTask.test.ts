@@ -153,6 +153,7 @@ describe('live group task card (revision 2)', () => {
     ['**Try https://example.test/__init__.py**—finished', 'Try https://example.test/__init__.py—finished'],
     ['*Read https://example.test/a__b*注意', 'Read https://example.test/a__b注意'],
     ['Unstyled https://example.test/id__中文', 'Unstyled https://example.test/id__中文'],
+    ['[ref](a](<b)c>) **done**', 'ref done'],
     ['[a](<x`y>) then `](<` and [b](ref) `>)`', 'a then ](< and b >)'],
     ['**See https://example.test/x**—https://example.test/v__1', 'See https://example.test/x—https://example.test/v__1'],
     ['**https://a.test**—**https://b.test**', 'https://a.test—https://b.test'],
@@ -186,6 +187,8 @@ describe('live group task card (revision 2)', () => {
   it.each([
     String.raw`\(\begin{pmatrix}1\\2\end{pmatrix}\)`,
     String.raw`\[ \begin{pmatrix}1\\2\end{pmatrix} \]`,
+    String.raw`\(f[x](t)=\begin{matrix}1\\2\end{matrix}\)`,
+    String.raw`\[g[i](x_{j})=\begin{pmatrix}a\\b\end{pmatrix}\]`,
     String.raw`\(\begin{matrix}1\\2\end{matrix}\text{<https://x.test>}\)`,
     String.raw`\[\text{<${['a', 'x.test'].join('@')}>}\begin{matrix}1\\2\end{matrix}\]`,
     String.raw`$\begin{pmatrix}1\\2\end{pmatrix}\text{https://x.test}$`,
@@ -222,6 +225,20 @@ describe('live group task card (revision 2)', () => {
     [String.raw`Value $[a\](x__y$) [ref](w)`, String.raw`Value $[a\](x__y$) ref`],
     ['Cost $3, see [manual](' + 'v/'.repeat(60) + '$ref) **important**', 'Cost $3, see manual important'],
   ])('keeps prices and formulas separate from Markdown link destinations (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
+    [String.raw`[\(f[i](a__b)+g[j](t)\)](ref) **and** [next](doc)`, String.raw`\(f[i](a__b)+g[j](t)\) and next`],
+    [String.raw`\(f[x](0,1]=a\\b\) [next](<a)b>)`, String.raw`\(f[x](0,1]=a\\b\) next`],
+    [String.raw`Cost $3 \(f[i]($k)=a\\b\) [ref](api/$id)`, String.raw`Cost $3 \(f[i]($k)=a\\b\) ref`],
+    [String.raw`Cost $3 \\[a$v](doc) **end**`, String.raw`Cost $3 \a$v end`],
+    [String.raw`\(f[i](t) [next](doc)`, String.raw`\(fi next`],
+    [String.raw`\[f[i](t)\) [next](doc)`, String.raw`\[fi\) next`],
+    [String.raw`\(see [ref](a\)b "](x)") **end**`, String.raw`\(see ref end`],
+    [String.raw`\(see [ref](v/](x)/a\)b) **end**`, String.raw`\(see ref end`],
+    [String.raw`\[see [ref](a\]b) **end**`, String.raw`\[see ref end`],
+  ])('distinguishes paired backslash math from Markdown links (case %#)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 

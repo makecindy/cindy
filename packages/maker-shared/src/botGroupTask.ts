@@ -150,47 +150,70 @@ function replyDelimiterEnds(input: string): Map<number, number> {
     }
     ticks.set(token.length, index);
   }
+  const delimiters = /\\[\\()\[\]`]|`+|[()\[\]]|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
+  if (input.includes('\\(') || input.includes('\\[')) {
+    const targets = input.includes('](') ? new Map(ends) : undefined;
+    if (targets) indexReplyLinks(input, delimiters, targets, 'targets');
+    let mathStart = -1;
+    for (let match; (match = delimiters.exec(input)); ) {
+      const { 0: token, index } = match;
+      if (token.startsWith('`')) {
+        mathStart = -1;
+        const close = ends.get(index);
+        if (close !== undefined) delimiters.lastIndex = close + token.length;
+      } else if (token === ']' && input[index + 1] === '(') {
+        const close = targets?.get(index + 1);
+        if (close !== undefined) delimiters.lastIndex = close + 1;
+      } else if (token === '\\(' || token === '\\[') {
+        mathStart = index;
+      } else if (mathStart >= 0 && token === (input[mathStart + 1] === '(' ? '\\)' : '\\]')) {
+        ends.set(mathStart, index + 1);
+        mathStart = -1;
+      }
+    }
+  }
+  indexReplyLinks(input, delimiters, ends, 'links');
+  return ends;
+}
+
+function indexReplyLinks(input: string, delimiters: RegExp, ends: Map<number, number>, mode: 'targets' | 'links'): void {
   const parens: number[] = [];
   const brackets: number[] = [];
-  let destination = -1;
-  let mathStart = -1;
-  const delimiters = /\\[\\()\[\]`]|`+|[()\[\]]|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
+  const destinations: number[] = [];
   const angle = /[ \t]*<(?:\\.|[^<>\\])*>/y;
   const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))/y;
   for (let match; (match = delimiters.exec(input)); ) {
     const { 0: token, index } = match;
+    const destination = destinations.at(-1) ?? -1;
     if (token.startsWith('<')) {
       ends.set(index, delimiters.lastIndex - 1);
     } else if (token.startsWith('`')) {
-      mathStart = -1;
       const close = ends.get(index);
       if (destination < 0 && close !== undefined) delimiters.lastIndex = close + token.length;
     } else if (destination < 0 && (token === '\\(' || token === '\\[')) {
-      mathStart = index;
-    } else if (mathStart >= 0 && token === (input[mathStart + 1] === '(' ? '\\)' : '\\]')) {
-      ends.set(mathStart, index + 1);
-      mathStart = -1;
+      const close = ends.get(index);
+      if (close !== undefined) delimiters.lastIndex = close + 1;
+    } else if (token === ']' && input[index + 1] === '(') {
+      if (destination < 0 || mode === 'targets') destinations.push(index + 1);
     } else if (token === '[' || token === ']') {
       if (destination >= 0) continue;
       if (token === '[') brackets.push(index);
-      else if (input[index + 1] === '(') destination = index + 1;
       else brackets.pop();
     } else if (token === '(') {
       parens.push(index);
       if (index === destination) {
-        mathStart = -1;
         angle.lastIndex = index + 1;
         if (angle.test(input)) delimiters.lastIndex = angle.lastIndex;
       }
     } else if (token === ')') {
       const open = parens.pop();
       if (open === destination) {
-        const label = brackets.pop();
+        destinations.pop();
+        const label = destinations.length ? undefined : brackets.pop();
         if (label !== undefined) {
           ends.set(label, index);
           ends.set(destination - 1, index);
         }
-        destination = -1;
       }
       if (open !== undefined) ends.set(open, index);
     } else if (!token.startsWith('\\')) {
@@ -201,12 +224,11 @@ function replyDelimiterEnds(input: string): Map<number, number> {
       }
     }
   }
-  return ends;
 }
 
-function closesInsideReplyLink(token: string, start: number, ends: ReadonlyMap<number, number>): boolean {
-  for (const link of token.matchAll(/[\[\]]/g)) {
-    const close = ends.get(start + link.index);
+function closesInsideReplySpan(token: string, start: number, ends: ReadonlyMap<number, number>): boolean {
+  for (const span of token.matchAll(/[\\\[\]]/g)) {
+    const close = ends.get(start + span.index);
     if (close !== undefined && close >= start + token.length) return true;
   }
   return false;
@@ -245,7 +267,7 @@ function plainReplyLine(input: string): string {
     }
     if (token.startsWith('$')) {
       const priceBeforeUrl = /^\$\d/.test(token) && /https?:\/\//i.test(token) && !/\\[a-zA-Z\\]/.test(token);
-      if (priceBeforeUrl || closesInsideReplyLink(token, index, ends)) {
+      if (priceBeforeUrl || closesInsideReplySpan(token, index, ends)) {
         parts.push('$');
         cursor = index + 1;
         continue;
