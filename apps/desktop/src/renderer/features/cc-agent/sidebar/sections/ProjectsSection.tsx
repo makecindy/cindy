@@ -887,7 +887,7 @@ export function ProjectsSection({
       ),
     [mixedEntries],
   );
-  const [deviceRevealNonce, setDeviceRevealNonce] = useState<number | null>(null);
+  const [deviceRevealKey, setDeviceRevealKey] = useState<string | null>(null);
   const [instantRevealDeviceKey, setInstantRevealDeviceKey] = useState<string | null>(null);
   const revealDeviceSection = (section: MainListDeviceSection) => {
     const key = deviceSectionKey(section.deviceId);
@@ -916,8 +916,8 @@ export function ProjectsSection({
   }
   if (
     deviceGroupingActive &&
+    locateLoaded &&
     pendingFocus &&
-    pendingFocus.nonce !== deviceRevealNonce &&
     revealedProject?.nonce === pendingFocus.nonce
   ) {
     const { comparisonKey } = revealedProject;
@@ -933,8 +933,11 @@ export function ProjectsSection({
       ),
     );
     if (targetSection) {
-      setDeviceRevealNonce(pendingFocus.nonce);
-      revealDeviceSection(targetSection);
+      const revealKey = `${pendingFocus.nonce}:${deviceSectionKey(targetSection.deviceId)}`;
+      if (revealKey !== deviceRevealKey) {
+        setDeviceRevealKey(revealKey);
+        revealDeviceSection(targetSection);
+      }
     }
   }
   const toggleDeviceSection = useCallback((key: string) => {
