@@ -30079,6 +30079,55 @@ describe('AgentInputCoordinator manual queue merge', () => {
     }
     expect(internalStates.has('locked-closed')).toBe(false);
   });
+
+  it('preserves clear boundary, generation, and stale terminal fence across close and LRU eviction', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const clearedSid = 'cleared-closed';
+      const clearedAt = 12_345;
+      const preClearGeneration = h.coordinator.getGeneration(clearedSid);
+      h.coordinator.clearSession(clearedSid, clearedAt);
+      const postClearGeneration = h.coordinator.getGeneration(clearedSid);
+      h.coordinator.onSessionClosed(clearedSid);
+
+      const fencedSid = 'fenced-closed';
+      h.setTurnGeneration(4);
+      h.coordinator.enqueue(fencedSid, makeItem('q-1', 'first'));
+      await flush();
+      h.setLiveRunning(false);
+      h.setLiveSessionPresent(true);
+      h.setRunning(true);
+      h.reconcileTurnIdle.mockImplementation(() => {
+        h.setRunning(false);
+        return true;
+      });
+      h.coordinator.enqueue(fencedSid, makeItem('q-2', 'second'));
+      await flush();
+      await vi.advanceTimersByTimeAsync(250);
+      await flush();
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      h.coordinator.onSessionClosed(fencedSid);
+
+      for (let i = 0; i < 270; i += 1) {
+        h.coordinator.onSessionClosed(`evict-guard-${i}`);
+      }
+
+      expect(h.coordinator.getClearBoundaryMs(clearedSid)).toBe(clearedAt);
+      expect(h.coordinator.isGenerationCurrent(clearedSid, preClearGeneration)).toBe(false);
+      expect(h.coordinator.isGenerationCurrent(clearedSid, postClearGeneration)).toBe(true);
+      expect(h.coordinator.getInputAbortSignal(clearedSid, preClearGeneration).aborted).toBe(true);
+      expect(
+        h.coordinator.isFencedStaleTerminal(fencedSid, {
+          sessionTurnGeneration: 4,
+          sessionInstanceId: 'harness-session',
+        }),
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('queued steer and original turn failure', () => {

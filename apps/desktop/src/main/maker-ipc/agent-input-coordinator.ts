@@ -6120,7 +6120,10 @@ export class AgentInputCoordinator {
       state.abortReconcileRetryTimer === null &&
       state.sessionRunningRetryTimer === null &&
       state.credentialSwitchRetryTimer === null &&
-      state.pendingExternalTerminalDoneTimer === null
+      state.pendingExternalTerminalDoneTimer === null &&
+      state.generation === 0 &&
+      state.clearBoundaryMs === null &&
+      state.fencedStaleTerminal === null
     );
   }
 
