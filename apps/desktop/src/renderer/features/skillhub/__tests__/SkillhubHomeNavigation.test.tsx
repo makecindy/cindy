@@ -43,6 +43,7 @@ vi.mock('../hooks/useMarketList', () => ({
 vi.mock('../hooks/useMarketManagement', () => ({
   useMarketManagement: () => ({}), MarketManagementDialogs: () => null,
 }));
+vi.mock('../components/IdleSkillsReminder', () => ({ IdleSkillsReminder: () => null }));
 vi.mock('../components/InstallTargetPicker', () => ({ InstallTargetPicker: () => null }));
 vi.mock('../SkillhubMarketPreviewPanel', () => ({ SkillhubMarketPreviewPanel: () => null }));
 

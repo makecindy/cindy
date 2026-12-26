@@ -14,6 +14,7 @@ vi.mock('@/lib/toast', () => ({ toast: {
   success: mocks.success, error: mocks.error, warning: mocks.warning, dismiss: mocks.dismiss,
 } }));
 import { LocalSkillControls } from '../LocalSkillControls';
+import { readIdleReminder } from '../../lib/idleSkillReminder';
 import { resetUninstallCleanupNotices } from '../../lib/uninstallCleanupNotifications';
 
 const skill = { id: 'global-example', name: 'example', kind: 'skill', absolutePath: '/fixture/.agents/skills/example',
@@ -75,6 +76,18 @@ describe('Local Skill management', () => {
     await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('skillhub.management.enabledToast'));
     expect(mocks.setEnabled).toHaveBeenCalledWith({ absolutePath: skill.absolutePath, skillId: skill.id, enabled: true });
     expect(mocks.refresh).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a Skill the user turned back on out of the idle reminder', async () => {
+    localStorage.clear();
+    const { rerender } = render(<LocalSkillControls skill={skill} />);
+    fireEvent.click(screen.getByRole('switch'));
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('skillhub.management.disabledToast'));
+    expect(readIdleReminder(null).kept).toEqual({});
+    rerender(<LocalSkillControls skill={{ ...skill, cindyEnabled: false }} />);
+    fireEvent.click(screen.getByRole('switch'));
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('skillhub.management.enabledToast'));
+    expect(readIdleReminder(null).kept).toEqual({ [skill.absolutePath]: expect.any(Number) });
   });
 
   it('treats Main confirmation cancellation as a no-op', async () => {
