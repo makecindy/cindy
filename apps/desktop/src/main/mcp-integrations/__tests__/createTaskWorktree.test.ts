@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const h = vi.hoisted(() => ({
-  rows: [] as Array<{ workingDir?: string; status: string; source: string | null }>,
+  rows: [] as Array<{ workingDir?: string; worktreePath?: string; status: string; source: string | null }>,
   accountChanged: false,
   prepare: vi.fn(),
   removeWorktreeForSession: vi.fn(async () => undefined),
@@ -11,7 +11,7 @@ const h = vi.hoisted(() => ({
   broadcast: vi.fn(),
 }));
 
-vi.mock('../../localDb/schema.js', () => ({ sessions: { workingDir: 'workingDir', status: 'status', source: 'source', id: 'id' } }));
+vi.mock('../../localDb/schema.js', () => ({ sessions: { workingDir: 'workingDir', worktreePath: 'worktreePath', status: 'status', source: 'source', id: 'id' } }));
 vi.mock('drizzle-orm', () => ({ eq: () => ({}) }));
 vi.mock('../../localDb/ipc/sessions.js', () => ({ broadcastWorktreeChanged: h.broadcast, recycleSessionWorktreeForStatusChange: h.recycle }));
 vi.mock('../../maker-ipc/handoffWorktree.js', () => ({ prepareTaskWorktree: h.prepare }));
@@ -92,6 +92,21 @@ describe('create_task_worktree compensation', () => {
     h.prepare.mockImplementation(async () => { h.accountChanged = true; return { ok: true, created: true, meta }; });
     await expect(createTaskWorktreeHost()({ callerSessionId: 's4' })).rejects.toThrow('account changed');
     expect(h.removeWorktreeForSession).toHaveBeenCalledWith('s4');
+  });
+
+  it.each(['active', 'archived', 'gone', 'switched'])('preserves the recovered worktree when the task is %s', async phase => {
+    h.rows = [{ workingDir: '/repo', worktreePath: meta.path, status: 'active', source: null }];
+    if (phase !== 'gone') h.rows.push({ status: phase, source: null });
+    h.prepare.mockImplementationOnce(async () => {
+      h.accountChanged = phase === 'switched';
+      return { ok: true, created: false, restored: true, meta };
+    });
+    const result = createTaskWorktreeHost()({ callerSessionId: 'task' });
+    if (phase === 'switched') await expect(result).rejects.toThrow('account changed');
+    else await expect(result).resolves.toMatchObject({ ok: phase === 'active' });
+    expect(h.broadcast).toHaveBeenCalledTimes(phase === 'active' ? 1 : 0);
+    expect(h.removeWorktreeForSession).not.toHaveBeenCalled();
+    expect(h.recycle).not.toHaveBeenCalled();
   });
 
   it('leaves an existing binding alone', async () => {

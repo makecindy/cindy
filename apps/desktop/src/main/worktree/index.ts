@@ -39,7 +39,7 @@ configureWorktreeCleanupFs(originalFs.promises);
 configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
-import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
+import { getWorktreeRestoreStatus, hasNothingToRestore, restoreWorktreeForSession } from './restore';
 import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote-ssh/sshConnectedPathCore.js';
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
@@ -84,6 +84,7 @@ export {
   getWorktreeRestoreStatus,
   getManagedWorktreeReadinessForSession,
   restoreMissingManagedWorktreeForSession,
+  hasNothingToRestore,
   restoreWorktreeForSession,
   setWorktreeFreshStartListener,
   type AttachedWorktreeReadiness,

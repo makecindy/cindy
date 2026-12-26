@@ -14,8 +14,9 @@ import {
 import { refreshMergedTaskBranch } from './mergedBranchRefresh';
 import { restoreRecordedWorktreeOutcome } from './restoreRecovery';
 import { InvalidRecycleRecordError, readRecycleRecord, recycleJournalRoot, type WorktreeRecycleRecord } from './recycleJournal';
-import { isPendingExplicitHibernationRecord } from './recycleRecordCore';
+import { hasRecordedRecovery, isPendingExplicitHibernationRecord } from './recycleRecordCore';
 import {
+  findPendingSnapshot,
   getWorktreeRestorePlan,
   localBranchRef,
   originBranchRef,
@@ -346,6 +347,18 @@ async function confirmedMissingWorktree(worktreePath: string, probeScope: string
   } catch {
     return false;
   }
+}
+
+export async function hasNothingToRestore(sessionId: string): Promise<boolean> {
+  const worktreePath = (await readSessionWorktreeBinding(sessionId))?.worktreePath;
+  if (!worktreePath) return false;
+  if (!parseManagedWorktreePath(worktreePath)) return true;
+  const { status, parsed, recordUnreadable } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
+  if (status.state !== 'gone' || recordUnreadable || !parsed) return false;
+  if (hasRecordedRecovery(await readRecycleRecord(worktreePath, sessionId))) return false;
+  const worktreeKey = pathKey(worktreePath);
+  if (!worktreeKey || !(await confirmedMissingWorktree(worktreePath, worktreeSendProbeScope(sessionId, worktreeKey)))) return false;
+  return (await findPendingSnapshot(restorePlanReads, parsed.baseRepo, sessionId, parsed.name, { strict: true })) === null;
 }
 
 function noteAutoRestoreOutcome(ownerSessionId: string, result: WorktreeRestoreResult): void {

@@ -342,14 +342,17 @@ export async function prepareHandoffWorktree(
 }
 
 export type PrepareTaskWorktreeResult =
-  | { ok: true; meta: WorktreeMeta; created: boolean; staleBaseReason?: string }
+  | { ok: true; meta: WorktreeMeta; created: boolean; restored?: true; staleBaseReason?: string }
   | { ok: false; errorCode: 'PRECONDITION_FAILED' | 'INVALID_ARGS' | 'WORKTREE_UNAVAILABLE'; message: string };
 
 export async function prepareTaskWorktree(
-  deps: Omit<HandoffWorktreeDeps, 'createId'>,
+  deps: Omit<HandoffWorktreeDeps, 'createId'> & {
+    restore?: (sessionId: string) => Promise<{ ok: boolean; snapshotApplied?: boolean }>;
+    nothingToRestore?: (sessionId: string) => Promise<boolean>;
+  },
   input: {
     sessionId: string;
-    caller: { workingDir: string | null; status: string; source: string | null };
+    caller: { workingDir: string | null; worktreePath?: string | null; status: string; source: string | null };
     repoDir?: string;
     baseRef?: string;
   },
@@ -363,6 +366,22 @@ export async function prepareTaskWorktree(
   }
   const existing = deps.getForSession(sessionId);
   if (existing) return { ok: true, meta: existing, created: false };
+  const boundPath = caller.worktreePath;
+  const borrowed = !!boundPath && deps.listAll().some((meta) =>
+    meta.sessionId !== sessionId && isSamePathOrUnder(meta.path, boundPath) && isSamePathOrUnder(boundPath, meta.path));
+  if (boundPath && !borrowed) {
+    const unavailable = {
+      ok: false, errorCode: 'WORKTREE_UNAVAILABLE',
+      message: 'Could not restore the existing task worktree. Check its recovery status before retrying.',
+    } as const;
+    const result = await deps.restore?.(sessionId).catch(() => null);
+    if (result?.ok && result.snapshotApplied !== false) {
+      const restored = deps.getForSession(sessionId);
+      if (!restored || path.resolve(restored.path) !== path.resolve(boundPath)) return unavailable;
+      return { ok: true, meta: restored, created: false, restored: true };
+    }
+    if (result?.ok || !(await deps.nothingToRestore?.(sessionId).catch(() => false))) return unavailable;
+  }
   if (repoDir !== undefined && !path.isAbsolute(repoDir)) {
     return { ok: false, errorCode: 'INVALID_ARGS', message: 'repo_dir must be an absolute path.' };
   }
