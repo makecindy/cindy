@@ -284,7 +284,7 @@ it.each(['busy', 'persist-failed', 'legacy', 'other-identity', 'unreadable-vault
     fs: files, path, SAFE_STORAGE_DIR: () => dir, ACCOUNT_DELETION_RECEIPT_KEY: 'receipt', atomicWriteFileSync,
     assertNotClientModeLocalAuthWrite: vi.fn(), assertInstanceAuthMutationAllowed: vi.fn(), isPassiveSharedUserDataInstance: () => false,
     accessToken: 'synthetic', activeAuthRealm: 'cn', authServerUrl: () => 'https://example.invalid', AuthApiError,
-    currentUser: { id: 'A', passportId: 'passport' }, authStateEpoch: 1, stopColdStartRecovery: vi.fn(),
+    currentUser: { id: 'A', passportId: 'passport' }, authStateEpoch: 1, loginFlowEpoch: 1, stopColdStartRecovery: vi.fn(),
     logSafeStorageIssueOnce: vi.fn(), assertLifecycleWriteCurrent, commitLifecycleMutation, authAccountVaultLockPath: () => dir,
     readAuthAccountVault: () => { if (scenario === 'unreadable-vault') throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'fixture'); return { resources: {} }; },
     emptyAuthAccountVault: () => ({ resources: {} }), readAuthAccountLogoutTombstones: () => [], writeAuthAccountLogoutTombstones: () => true,
@@ -301,7 +301,7 @@ it.each(['busy', 'persist-failed', 'legacy', 'other-identity', 'unreadable-vault
   for (const name of ['removeSafe', 'withLifecycleReceiptLock', 'clearAccountDeletionReceipt', 'commitWithClearedAccountDeletionReceipt'])
     ports[name] = productionFunction('authManager', name, ports);
   ports.withCrossProcessLock = (_p: string, _o: unknown, op: (lock: { held: boolean }) => unknown) => op({ held: scenario !== 'busy' });
-  for (const name of ['transactAuthAccountVault', 'mutateAuthAccountVault', 'persistLogoutTombstoneOnly'])
+  for (const name of ['transactAuthAccountVault', 'mutateAuthAccountVault', 'persistLogoutTombstoneOnly', 'isLogoutBlockingError', 'assertLoginFlowCurrent'])
     ports[name] = productionFunction('authManager', name, ports);
   try {
     if (rejected || scenario === 'other-identity') await fs.writeFile(primary, rejected ? matching : stale);
