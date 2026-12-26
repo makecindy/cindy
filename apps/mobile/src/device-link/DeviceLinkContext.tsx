@@ -357,6 +357,7 @@ import { isFocusedRecoverySession, isRecoveringTaskScreen, subscribeRecoveryFocu
 import { createLowPriorityReadGate, isLowPriorityRead, type LatestReadHandle, type LowPriorityReadGate } from './lowPriorityReadGate';
 import { createReadInvokeDeduplicator, isDeduplicatedReadInvoke, type ReadInvokeDeduplicator } from './readInvokeDeduplicator';
 import { invokeMetricLabel, jankMetricsEnabled, recordInvokeSent, recordInvokeTransfer, recordPresenceUpdate, recordPushHandled } from '@/debug/jankMetrics';
+import { timedStallWork } from '@/debug/stallWork';
 import { localNetworkStore, type NetworkState } from '@/device-link/localNetworkStatus';
 import { ensureOnlineForRequest } from '@/device-link/connectReady';
 
@@ -3608,7 +3609,7 @@ type RouteFrameHandlers = {
   onProjectAliasesChanged?: (deviceId: string, ownerStamp: unknown) => void;
 };
 
-function routeFrameMeasured(env: Envelope, handlers: RouteFrameHandlers): void {
+const routeFrameMeasured = timedStallWork('frameHandleMs', (env: Envelope, handlers: RouteFrameHandlers): void => {
   if (!jankMetricsEnabled() || env.kind !== 'push') {
     routeFrame(env, handlers);
     return;
@@ -3620,7 +3621,7 @@ function routeFrameMeasured(env: Envelope, handlers: RouteFrameHandlers): void {
     const channel = (env.payload as PushPayload | null)?.channel;
     recordPushHandled(typeof channel === 'string' ? channel : '(unknown)', performance.now() - started);
   }
-}
+});
 
 export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): void {
   const peerLinkClosed = handlePeerLinkCloseFrame(
@@ -4070,7 +4071,7 @@ async function sendOpenLink(
     liftRehydrateSuppressionOnExplicitOpen(rehydrateSuppressedDeviceIds, deviceId);
     return accepted;
   } catch (err) {
-    if (slot) settleDeviceSend(deviceId, slot, classifyLinkOpenFailure(err));
+    if (slot) settleDeviceSend(deviceId, slot, classifyLinkOpenFailure(err), err);
     throw err;
   }
 }
@@ -4144,7 +4145,7 @@ async function sendInvoke<T>(
     );
     result = await (opts?.viaTransport ? opts.viaTransport(handOff) : handOff());
   } catch (err) {
-    settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err));
+    settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err), err);
     throw err;
   }
   settleDeviceSend(deviceId, slot, classifyDeviceSendSuccess(channel, slot.decision === 'probe'));
@@ -4222,7 +4223,7 @@ async function sendSubscribe(
         settleDeviceSend(deviceId, slot, 'inconclusive');
         return false;
       }
-      settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
+      settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err), err);
       throw err;
     }
     settleDeviceSend(deviceId, slot, 'inconclusive');
@@ -4279,7 +4280,7 @@ async function sendUnsubscribe(
       if (remaining.length) await sendUnsubscribe(client, deviceId, remaining, shouldSendTopic);
       return;
     }
-    settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
+    settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err), err);
     throw err;
   }
   settleDeviceSend(deviceId, slot, 'inconclusive');
