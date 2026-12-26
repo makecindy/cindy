@@ -2252,7 +2252,7 @@ import {
 } from '../localDb/ipc/pluginWorkspaceSessions.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { deliverTeammateRefusalReceipt } from './teammateRefusalReceipt.js';
-import { configureGroupReplyFollows, notifyGroupReplyFollows, resumeGroupReplyFollows } from './groupReplyFollows.desktop.js';
+import { configureGroupReplyFollows, hasGroupReplyFollow, notifyGroupReplyFollows, resumeGroupReplyFollows } from './groupReplyFollows.desktop.js';
 import {
   classifyChildTaskTerminalFailure,
   createDeferredChildTaskFailureTracker,
@@ -17861,6 +17861,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   configureGroupReplyFollows({
     agentTools: () => tryGetBotGroupChatService()?.agentTools,
+    trackGroup: (groupId, active, cursor) => tryGetBotGroupChatService()?.trackReplyFollowRoom?.(groupId, active, cursor),
     deliver: reply => runTaskActionRequest(async () => {
       const db = getCurrentDbClientSnapshot();
       const assertDispatchCurrent = () => {
@@ -18713,6 +18714,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onGroupMessagesCreated: (groupId, messages, current) => notifyGroupReplyFollows(groupId, messages, current),
     onGroupConnectionReady: current => resumeGroupReplyFollows(current),
+    hasGroupReplyFollow: (groupId, current) => hasGroupReplyFollow(groupId, current),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;

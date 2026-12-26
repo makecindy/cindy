@@ -22,6 +22,7 @@ const log = createLogger('group-reply-follows');
 
 interface GroupReplyFollowHost {
   agentTools(): GroupChatAgentService | null | undefined;
+  trackGroup?(groupId: string, active: boolean, cursor?: string): void;
   deliver(input: GroupReplyFollowDelivery): Promise<GroupReplyFollowDeliveryResult>;
 }
 
@@ -69,6 +70,7 @@ function follows(): GroupReplyFollows | null {
     load: () => store.read().records,
     save: records => store.writePatch({ records }),
     readMessages: input => runTaskActionRequest(async () => (await host?.agentTools()?.readMessages(input)) ?? unavailable),
+    watchGroup: (groupId, active, cursor) => host?.trackGroup?.(groupId, active, cursor),
     deliver: input => host ? host.deliver(input) : Promise.resolve('retry'),
     current: () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope,
     log,
@@ -87,6 +89,10 @@ export function notifyGroupReplyFollows(groupId: string, messages: ReadonlyArray
 
 export function resumeGroupReplyFollows(current: () => boolean): void {
   if (current()) follows()?.resumeAll();
+}
+
+export function hasGroupReplyFollow(groupId: string, current: () => boolean): boolean {
+  return current() && follows()?.hasGroup(groupId) === true;
 }
 
 export function disposeGroupReplyFollows(): void {
