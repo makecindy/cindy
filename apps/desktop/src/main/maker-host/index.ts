@@ -2,6 +2,7 @@ import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
 import { broadcastWorktreeChanged } from '../localDb/ipc/sessions.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
+import { whenColdCodexMarkerSweepSettled } from './user-prompt-runtime-invalidation.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
 import { createCodexLocalModelSink } from './codexLocalModelSink.js';
 import { createCodexSpawnConfig, createCodexRoutingSignature } from './codexSpawnConfigCore.js';
@@ -30,7 +31,7 @@ import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js'
 import { cindyMakeManager } from '../cindy-make/manager.js';
 import { makeSourceRoot } from '../cindy-make/sourcePaths.js';
 import { captureHostPersonalization } from '../host-settings/startup.js';
-import { isManagedCloudInstance } from '../host-settings/personalization.js';
+import { currentPersonalizationRevision } from '../host-settings/personalization.js';
 import { clearCodexAccountUsageSnapshot, peekClaudeSubscriptionUsageSnapshot } from '../usageBroadcaster.js';
 import { reconcileAsyncQuestionNotPending } from '../messagePersistBroadcaster.desktop.js';
 
@@ -71,6 +72,7 @@ import {
   ClaudeCodeAgent,
   CodexAgent,
   configureDefaultImageResizer,
+  startReadsLocalStartupUserPrompt,
   type AgentKind,
   type ClaudeCommandGateAdapter,
   type EngineKind,
@@ -2278,8 +2280,11 @@ export function getMaker(): Maker {
     });
 
     setProviderShareDirectTargetActiveCheck(hasActiveSharedTaskTarget);
-    _maker = new Maker({
+
+    const makerInstance = new Maker({
       createOneShotUsageRecorder,
+      startupPromptRevision: currentPersonalizationRevision,
+      whenColdCodexMarkerSweepSettled: () => whenColdCodexMarkerSweepSettled(makerInstance),
       agents: makerAgents,
       storage: desktopSessionStorage,
       logger: desktopMakerLogger,
@@ -2397,7 +2402,7 @@ export function getMaker(): Maker {
             );
           }
           freezeSessionProviderAtStart(sessionId, opts.providerId);
-          if (!opts.hostStartupPreferences && isManagedCloudInstance()) await captureHostPersonalization(opts);
+          if (!opts.hostStartupPreferences && startReadsLocalStartupUserPrompt(opts)) await captureHostPersonalization(opts);
           const interfaceProvider = getActiveCatalog().providers.find(p => p.id === opts.providerId);
           const interfaceKind = builtinAgentKindOrNull(opts.agentKind);
           const interfaceModel = interfaceKind ? interfaceProvider?.models[interfaceKind]?.find(m => m.id === opts.model) : undefined;
@@ -2649,6 +2654,7 @@ export function getMaker(): Maker {
         },
       },
     });
+    _maker = makerInstance;
     const baseRecyclePiRuntimeIfResourcesDrifted
       = _maker.recyclePiRuntimeIfResourcesDrifted.bind(_maker);
     _maker.recyclePiRuntimeIfResourcesDrifted = async (session: Session) =>
@@ -2683,6 +2689,19 @@ export function getMaker(): Maker {
       getGhostRosterPrompt: getEngineGhostRosterPrompt,
       listSessionSkills: desktopPluginEngineSkillLister,
     });
+    _maker.onStaleStartupPromptRetired = (session) => {
+      if (session.agentKind !== 'codex') return;
+      const clearMarker = () => writeCodexHistoryHasProductPrompt(session.id, false);
+      return clearMarker()
+        .catch(() => new Promise<void>((resolve) => { setTimeout(resolve, 500); }).then(clearMarker))
+        .catch((err: unknown) => {
+          desktopMakerLogger.child('maker-host').warn(
+            'codex cold-recovery marker clear failed after stale-start retirement',
+            { sessionId: session.id, error: String(err) },
+          );
+          throw err;
+        });
+    };
     botRuntimeResourcePreflight = async (opts) => {
       const preflightOpts = { ...opts };
       return hydrateBotProfileRuntime(preflightOpts, buildBotRuntimeDeps(), {

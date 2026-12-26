@@ -164,6 +164,37 @@ test('only the two legacy maintenance files leave the shared profile reboot witn
   }
 });
 
+test('device access fence lock artifacts leave the shared profile reboot witness valid', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-device-access-')));
+  writeFileSync(join(root, 'device-control-access-epoch'), 'epoch-1');
+  const witness = openRebootWitness(root);
+  t.after(() => {
+    witness.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  let cycle = 0;
+  const verify = async () => {
+    const cutover = await prepareRetirementCutover({
+      target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: String(cycle) }),
+      barrier: {
+        assertCurrent() {}, observedTreeExited: async () => false, assertRebootWindowCovered() {},
+        writers: async () => ({ complete: true, pids: [] }),
+        transports: async () => ({ telegram: 'unused', discord: 'unused', feishu: 'unused' }),
+      },
+    });
+    await cutover.verifyRetirement(root);
+  };
+  await assert.rejects(verify(), { code: 'WRITER_RESTART_REQUIRED' });
+  cycle++;
+  writeFileSync(join(root, 'device-control-access-epoch.lock'), 'lock');
+  writeFileSync(join(root, 'device-control-access-epoch.lock.release-1-abc'), 'released');
+  mkdirSync(join(root, 'device-control-access-epoch.lock.reclaim.d'), { recursive: true });
+  writeFileSync(join(root, 'device-control-access-epoch.lock.reclaim.d', 'gate-1-abc.json'), '{}');
+  await verify();
+  writeFileSync(join(root, 'device-control-access-epoch'), 'epoch-2');
+  await assert.rejects(verify(), { code: 'WRITER_RESTART_REQUIRED' });
+});
+
 test('reacquiring the real Host service lease across boots preserves the shared profile witness', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-service-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));

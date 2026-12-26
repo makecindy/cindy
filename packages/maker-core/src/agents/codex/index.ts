@@ -274,7 +274,7 @@ import {
   sanitizeCodexForkRolloutFileInPlace,
   bindCodexForkRollout,
 } from './rollout-sanitize.js';
-import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem } from './teammate-runtime-instructions.js';
+import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem, userPromptInstructionItem } from './teammate-runtime-instructions.js';
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
 import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
@@ -2025,6 +2025,7 @@ export class CodexAgent extends BaseAgent {
   readonly kind = 'codex' as const;
   readonly capabilities: Capabilities;
   private readonly deliveredTeammateInstructions = new Map<string, string>();
+  private readonly deliveredUserPromptInstructions = new Map<string, string>();
 
   private hosts = new Map<string, AppServerHost>();
   private readonly hostBinaryPaths = new WeakMap<AppServerHost, string>();
@@ -4788,7 +4789,10 @@ assertRouteCurrent();
     const compactionStormTracker = new CompactionStormTracker();
     let modelSwitchRecord: { from: string; to: string } | null = null;
     const handleCompactBoundary = (): void => {
-      if (sdkSessionId) this.deliveredTeammateInstructions.delete(sdkSessionId);
+      if (sdkSessionId) {
+        this.deliveredTeammateInstructions.delete(sdkSessionId);
+        this.deliveredUserPromptInstructions.delete(sdkSessionId);
+      }
       nativeRecovery?.publish('codex', 'contextCompaction', {});
       compactionStormTracker.noteCompaction();
     };
@@ -7832,7 +7836,7 @@ assertRouteCurrent();
       const shouldSendNativeDeveloperInstructions =
         !!developerInstructions
         && !useProxyChannel
-        && (!!opts.botRuntimeProfile || threadUsesWebSocket || opts.codexHistoryHasProductPrompt !== true);
+        && (!!opts.botRuntimeProfile || opts.codexHistoryHasProductPrompt !== true);
       const providerModels = host.getContextProviderModels?.();
       let useTargetBudget = false;
       if (providerModels) {
@@ -7933,8 +7937,27 @@ assertRouteCurrent();
         }
         if (useProxyChannel) {
           codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
-        } else if (shouldSendNativeDeveloperInstructions) {
-          codexProductPromptDelivery = { threadId, historyHasProductPrompt: true };
+        } else if (shouldSendNativeDeveloperInstructions && developerInstructions && !opts.botRuntimeProfile) {
+          const current = userPromptInstructionItem(developerInstructions);
+          if (this.deliveredUserPromptInstructions.get(threadId) !== current.marker) {
+            try {
+              assertCurrentHost('thread/inject_items');
+              await host.request(Method.ThreadInjectItems, { threadId, items: [current.item] }, {
+                timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+              });
+              assertCurrentHost('thread/inject_items');
+              rememberDeliveredTeammateInstructions(this.deliveredUserPromptInstructions, threadId, current.marker);
+            } catch (e) {
+              log.warn('user prompt injection after resume failed; next resume retries', {
+                threadId,
+                error: e instanceof Error ? e.message : String(e),
+              });
+              codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
+            }
+          }
+          if (codexProductPromptDelivery === undefined) {
+            codexProductPromptDelivery = { threadId, historyHasProductPrompt: true };
+          }
         }
         sdkSessionId = threadId;
         workspacePermissionProfileActive = currentWorkspacePermissionProfile() !== undefined;

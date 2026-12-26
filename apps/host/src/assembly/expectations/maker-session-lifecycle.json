@@ -1,3 +1,8 @@
 {
-  "replyChannels": ["maker:create-session", "maker:persist-turn-error-deferred", "maker:resolve-session-workspace-kind", "maker:review:start"]
+  "replyChannels": [
+    "maker:create-session",
+    "maker:persist-turn-error-deferred",
+    "maker:resolve-session-workspace-kind",
+    "maker:review:start"
+  ]
 }

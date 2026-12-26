@@ -2336,6 +2336,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       onWorktreeChanged: hibernation.onWorktreeChanged,
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
+      personalizationChanged: ownerStamp => eventHub.publish({ type: 'plugin_push', channel: 'personalization:changed', payload: null, ownerStamp }),
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
       appVersion: layout.version,
       onSessionClose: (id, close) => {

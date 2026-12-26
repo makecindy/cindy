@@ -1,3 +1,4 @@
+import type { Maker } from '@cindy/maker-core';
 import { bindHostReview } from './review/start.js';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { eq, or } from 'drizzle-orm';
@@ -14,6 +15,7 @@ import { captureReplyIdentity } from './reply-scope.js';
 
 declare module './family-ports.js' {
   interface HostFamilySources {
+    userPromptMaker(): Maker | undefined;
     runtimeCreatePorts(): HostRuntimeSessionCreatePorts;
     readHostErrorBinding(id: string, instance: unknown): string | undefined;
   }
@@ -47,7 +49,7 @@ export function hostSessionRowPorts(): Required<Pick<HostRuntimeSessionCreatePor
 
 export const makerSessionLifecycleFamily = {
   family: 'maker-session-lifecycle',
-  ports: { reviewStart: 'lazy', runtimeCreatePorts: 'lazy', readHostErrorBinding: 'lazy' },
+  ports: { userPromptMaker: 'lazy', reviewStart: 'lazy', runtimeCreatePorts: 'lazy', readHostErrorBinding: 'lazy' },
   replyChannels: ['maker:review:start', 'maker:create-session', 'maker:resolve-session-workspace-kind', 'maker:persist-turn-error-deferred'],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   resultFields: { 'maker:create-session': { result: {

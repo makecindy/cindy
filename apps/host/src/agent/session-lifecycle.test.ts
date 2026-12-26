@@ -9,6 +9,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostSessionRowPorts, makerSessionLifecycleFamily } from '../assembly/maker-session-lifecycle.js';
+import { notifyUserPromptMutation } from '../../../desktop/src/main/maker-host/user-prompt-runtime-invalidation.js';
 import { consumeHostReviewerStart, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
 import { reconcilePrivateReview } from './private-review-run.js';
 import type { ReviewStartReceipt } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
@@ -75,7 +76,13 @@ async function fixture(t: TestContext) {
       });
     } },
   };
-  const ctx = testAssemblyContext({ localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
+  const promptMaker = {
+    ...maker,
+    listActiveSessions: () => [...live.values()],
+    getSessionMeta: async (id: string) => live.get(id),
+    isIsolatedBotSession: () => false,
+  };
+  const ctx = testAssemblyContext({ userPromptMaker: () => promptMaker, localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
     profileHoldGeneration: () => state.holds, assertWritable() {} },
     runtimeCreatePorts: () => ports, readHostErrorBinding: (id: string, instance: unknown) => receipts.read(live.get(id), instance),
   });
@@ -84,8 +91,37 @@ async function fixture(t: TestContext) {
   const create = (extra = {}) => bindings['maker:create-session']([{ ...input, ...extra }], caller);
   const read = (instance?: string) => bindings['maker:persist-turn-error-deferred'](['task', { errorInstanceId: instance }]);
   const resolveKind = (directory: string) => bindings['maker:resolve-session-workspace-kind']([directory]);
-  return { profile, state, controller, live, receipts, owner, ports, input, db, create, read, resolveKind };
+  const notify = () => notifyUserPromptMutation(
+    promptMaker as unknown as Parameters<typeof notifyUserPromptMutation>[0],
+    () => {
+      if (state.holds) throw new Error('Profile ownership changed');
+    },
+    null,
+  );
+  return { profile, state, controller, live, receipts, owner, ports, input, db, create, read, resolveKind, notify };
 }
+
+test('a prompt change retires the local runtime and clears the Codex marker in the same owner database', async t => {
+  const f = await fixture(t);
+  await f.create({ agentKind: 'codex' });
+  await f.db.drizzle.update(sessions).set({ codexHistoryHasProductPrompt: true }).where(eq(sessions.id, f.input.id));
+  assert.deepEqual(await f.notify(), { requested: 1, deferred: 0, failed: 0, coldSweepFailed: false });
+  assert.equal(f.live.size, 0);
+  const [row] = await f.db.drizzle.select().from(sessions);
+  assert.equal(row!.codexHistoryHasProductPrompt, false);
+});
+
+test('a profile hold during a prompt change prevents marker writes and runtime closure', async t => {
+  const f = await fixture(t);
+  await f.create({ agentKind: 'codex' });
+  await f.db.drizzle.update(sessions).set({ codexHistoryHasProductPrompt: true }).where(eq(sessions.id, f.input.id));
+  const pending = f.notify();
+  f.state.holds++;
+  await assert.rejects(pending, /Profile ownership changed/);
+  assert.equal(f.live.size, 1);
+  const [row] = await f.db.drizzle.select().from(sessions);
+  assert.equal(row!.codexHistoryHasProductPrompt, true);
+});
 
 test('Host create retries the committed row after engine failure and reply loss', async t => {
   const f = await fixture(t);

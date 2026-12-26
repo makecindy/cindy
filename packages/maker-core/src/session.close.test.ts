@@ -26,7 +26,8 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe('Session close lifecycle', () => {
-  function liveTurn(hostContinuation = true, terminalGate?: Promise<void>, agentKind: 'pi' | 'acp' = 'pi') {
+  function liveTurn(hostContinuation = true, terminalGate?: Promise<void>, agentKind: 'pi' | 'acp' = 'pi',
+    startupUserPromptRevision?: string) {
     const queue = createAsyncQueue<AgentEvent>();
     let running = false;
     const handle = {
@@ -44,7 +45,7 @@ describe('Session close lifecycle', () => {
       setInteractionResolver() {},
     } as unknown as AgentSessionHandle;
     const session = new Session({ id: 'test-task', agentKind, workDir: '/repo',
-      handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0 });
+      handle, capabilities: {} as never, logger: createLogger(), turnStallMs: 0, startupUserPromptRevision });
     const seen: AgentEvent[] = [];
     if (hostContinuation) session.setTurnLifecycleObserver({
       beforeProviderStart() {}, onUndispatched() {},
@@ -124,6 +125,156 @@ describe('Session close lifecycle', () => {
     await session.close();
     expect(session.getStatus()).toBe('closed');
     expect(recovered).toHaveLength(1);
+  });
+
+  it('leaves a background-busy soft retirement to the idle-release channel without refusing new messages', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let backgroundTasks: unknown[] = [];
+    (handle as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => backgroundTasks;
+    await session.send('kick off work');
+    idle();
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    backgroundTasks = [{ id: 'bg-1' }];
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(session.getStatus()).not.toBe('closed');
+    expect(handle.close).not.toHaveBeenCalled();
+    await session.send('follow-up');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    idle();
+    backgroundTasks = [];
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalledOnce();
+  });
+
+  it('retires an idle prompt-owning runtime instead of reserving a turn on the stale prompt', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn(false, undefined, 'pi', 'rev-7');
+    let backgroundTasks: unknown[] = [{ id: 'bg-1' }];
+    (handle as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => backgroundTasks;
+    await session.send('work');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    idle();
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    backgroundTasks = [];
+    await expect(session.send('follow-up')).rejects.toMatchObject({ code: 'SESSION_CLOSING' });
+    expect(handle.send).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+    expect(handle.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a soft retirement pending while provider-native work is live (codex probe)', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let providerBusy = true;
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork =
+      async () => providerBusy;
+    await session.send('kick off work');
+    idle();
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(session.getStatus()).not.toBe('closed');
+    expect(handle.close).not.toHaveBeenCalled();
+    providerBusy = false;
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalled();
+  });
+
+  it('defers a soft retirement while a permission-mode change is in flight on an otherwise idle runtime', async () => {
+    const modeChange = createDeferred();
+    const setPermissionMode = vi.fn(() => modeChange.promise);
+    const close = vi.fn(async () => undefined);
+    const session = new Session({
+      id: 'session-permission-inflight',
+      agentKind: 'claude-code',
+      workDir: '/repo',
+      handle: {
+        id: 'thread-permission-inflight',
+        agentKind: 'claude-code',
+        model: 'm',
+        close,
+        setPermissionMode,
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle,
+      capabilities: {
+        permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+        setPermissionModeMidSession: { supported: true },
+      } as never,
+      logger: createLogger() as never,
+      permissionMode: 'bypassPermissions',
+      startupUserPromptRevision: 'rev-1',
+    });
+
+    const change = session.setPermissionModeTracked('ask');
+    expect(session.isTurnRunning()).toBe(true);
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    expect(close).not.toHaveBeenCalled();
+
+    modeChange.resolve();
+    await change;
+    expect(setPermissionMode).toHaveBeenCalledOnce();
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('lets a message racing the retirement probe win, then retires at the next settle', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let releaseProbe: (busy: boolean) => void = () => {};
+    let probeCalls = 0;
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork = () => {
+      probeCalls += 1;
+      if (probeCalls === 1) return new Promise<boolean>((resolve) => { releaseProbe = resolve; });
+      return Promise.resolve(false);
+    };
+    await session.send('work');
+    idle();
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    idle();
+    await session.send('follow-up');
+    releaseProbe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(handle.close).not.toHaveBeenCalled();
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    idle();
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+    expect(handle.close).toHaveBeenCalled();
+  });
+
+  it('re-checks occupancy via closeIfIdle after the immediate-path probe window', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let releaseProbe: (busy: boolean) => void = () => {};
+    (handle as { hasLiveBackgroundWork: () => Promise<boolean> }).hasLiveBackgroundWork = () =>
+      new Promise<boolean>((resolve) => { releaseProbe = resolve; });
+    await session.send('work');
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    const retirement = session.closeAfterCurrentTurn({ soft: true });
+    idle();
+    await session.send('follow-up');
+    releaseProbe(false);
+    expect(await retirement).toBe('deferred');
+    expect(handle.close).not.toHaveBeenCalled();
+    await session.close();
+  });
+
+  it('defers an immediate retirement when only background work is running (no turn guard to rely on)', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let backgroundTasks: unknown[] = [{ id: 'bg-cross-turn' }];
+    (handle as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => backgroundTasks;
+    await session.send('turn that already ended');
+    idle();
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    expect(handle.close).not.toHaveBeenCalled();
+    backgroundTasks = [];
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalledOnce();
   });
 
   it('keeps a failed tool caller alive until its reply and product terminal are consumed', async () => {

@@ -99,6 +99,7 @@ import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
 import { isCurrentCodexImport, readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
+import { whenColdCodexMarkerSweepSettled } from '../../../desktop/src/main/maker-host/user-prompt-runtime-invalidation.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import type { HostAuxiliaryModels } from './auxiliary-models.js';
@@ -169,6 +170,7 @@ export interface HostAgentGraphOptions {
   auxiliary?: HostAuxiliaryModels;
   subagentRouteMembers?: (routeId: string) => readonly { providerId: string; model: string }[];
   piKernelOfficialBaseUrl?: string;
+  personalizationChanged?: (owner: { dataOwnerId: string | null; ownerGeneration: number }) => void;
 }
 
 function withClaudeSkillPreparation<T extends AuthAdapter>(adapter: T, skills: HostAgentGraphOptions['sharedGlobalSkills']): T {
@@ -565,6 +567,7 @@ export function createHostMakerLifecycleHooks(
         ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
         Boolean(options.deviceLink) && row.agentDeviceId === opts.agentDeviceId && (isScheduledDeviceAgentTask(row)
           || options.providerGroupDevices?.admitsDevice(id, opts.agentDeviceId) === true), privateReviewer);
+      await startOptions.preparePersonalization(opts);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
       await prepareClaudeWorkerProjectDirectories(id, opts);
@@ -583,6 +586,7 @@ export function createHostMakerLifecycleHooks(
       }
     },
     onBeforeStart: startOptions.onBeforeStart,
+    assertStartCurrent: startOptions.assertStartCurrent,
     onStartFailed: startOptions.onStartFailed,
     onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
     getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
@@ -655,6 +659,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     onWorktreeChanged: options.onWorktreeChanged,
     assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
     modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
+    personalizationChanged: options.personalizationChanged,
     ensureProviderCatalog: options.ensureProviderCatalog,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     reloadCodexSkills: workingDir => codex ? codex.listAgentSkills({ workingDir, forceReload: true }) : Promise.resolve(),
@@ -977,6 +982,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   );
   const maker = new Maker(explicitPorts<MakerDeps>({
     createOneShotUsageRecorder,
+    startupPromptRevision: () => startOptions.readStartupPromptRevision(),
+    whenColdCodexMarkerSweepSettled: () => whenColdCodexMarkerSweepSettled(maker),
     agents,
     storage: options.storage,
     listFallbackPluginEngineSkills: undefined,
@@ -999,6 +1006,19 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     toolLoopReviewer: autoReview.toolLoopReviewer,
     makerMemory: options.makerMemory,
   }));
+  maker.onStaleStartupPromptRetired = (session) => {
+    if (session.agentKind !== 'codex') return;
+    const clearMarker = () => writeCodexHistoryHasProductPrompt(session.id, false);
+    return clearMarker()
+      .catch(() => new Promise<void>((resolve) => { setTimeout(resolve, 500); }).then(clearMarker))
+      .catch((err: unknown) => {
+        LOGGER.warn(
+          'codex cold-recovery marker clear failed after stale-start retirement',
+          { sessionId: session.id, error: String(err) },
+        );
+        throw err;
+      });
+  };
   const listPluginEngineSkills = createPluginEngineSkillLister({
     listManagedSkills: () => options.getManagedSkills?.() ?? Promise.resolve([]),
     scanCustomizations: (_engine, scanOpts) => scanPiCustomizations(scanOpts),

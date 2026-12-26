@@ -47,6 +47,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     makerMemoryEnabled: false,
     makerMemorySwitchOwned: true,
     title: 'Global Memory & Skill Tidy',
+    consumesStartupUserPrompt: false,
   };
   let session: Session;
   try {

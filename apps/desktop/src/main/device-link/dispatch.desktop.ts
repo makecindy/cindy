@@ -14,6 +14,9 @@ import { cancelPendingRemoteDesktopStart, remoteDesktop, requestRemoteDesktop } 
 import { requestAiVirtualDisplay } from '../ai-virtual-display';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
+import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration, remoteControlAccessGeneration, deviceAccessGeneration, isControllerAccessAllowed } from './remoteControlAccess.js';
+import { readDeviceAccessEpoch } from './deviceAccessFence.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { selectSessionWithCount } from '../localDb/sessionQueries.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -26,7 +29,6 @@ import {
   type SharedTaskPluginEngineDisplayDeps,
 } from './sharedTaskPluginEngineDisplayCore.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
-import { deviceAccessGeneration, remoteControlAccessGeneration, isControllerAccessAllowed, noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import { dispatchLocalInvoke } from './invoke-registry';
 import {
@@ -236,6 +238,17 @@ export const {
     dispose: (...args) => remoteCredentialHost.dispose(...args),
   },
   readDeviceLinkSettings,
+  captureCloudPrivateAccess: peer => {
+    const epoch = readDeviceAccessEpoch(getUserDataDir());
+    const globalGeneration = remoteControlAccessGeneration();
+    const deviceGeneration = deviceAccessGeneration(peer);
+    return Object.assign(() => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || !isControllerAccessAllowed(peer)
+        || remoteControlAccessGeneration() !== globalGeneration || deviceAccessGeneration(peer) !== deviceGeneration
+        || readDeviceAccessEpoch(getUserDataDir()) !== epoch)
+        throw new Error('[ACCESS_REVOKED] remote control access revoked');
+    }, { deviceAccessEpoch: epoch });
+  },
   noteControllerAccessAllowed,
   noteControllerAccessDenied,
   syncRemoteControlAccessGeneration,

@@ -26,6 +26,7 @@ export interface OverrideSettingsCommitOptions {
   assertCurrent?: () => void;
   assertWritable?: () => void;
   beforePublish?: () => Promise<void>;
+  publishFence?: <T>(publish: () => T) => T;
   coordinatePublish?: (publish: () => string) => Promise<void>;
 }
 
@@ -358,9 +359,13 @@ export function createOverrideSettingsFile<T>(options: {
         if (coordinate) {
           await publish(coordinate, receipt.revision, () => write(check));
         } else {
-          checkWritable();
-          commitOptions.assertCurrent?.();
-          write(checkWritable);
+          const publishNow = () => {
+            checkWritable();
+            commitOptions.assertCurrent?.();
+            write(checkWritable);
+          };
+          if (commitOptions.publishFence) commitOptions.publishFence(publishNow);
+          else publishNow();
         }
         return receipt;
       },
