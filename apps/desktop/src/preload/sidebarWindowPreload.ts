@@ -12,7 +12,7 @@ import {
   type MainConfirmationChoice,
   type MainConfirmationRequest,
 } from '../shared/mainConfirmation';
-import { COPY_PNG_TO_CLIPBOARD_CHANNEL, type CopyPngToClipboardParams } from '../shared/pngClipboard';
+import { COPY_PNG_TO_CLIPBOARD_CHANNEL, READ_IMAGE_FROM_CLIPBOARD_CHANNEL, type CopyPngToClipboardParams } from '../shared/pngClipboard';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
@@ -124,6 +124,15 @@ const appearanceSnapshot = createAppearanceSnapshotBridge({ wallpaperAssets: tru
 const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => void) =>
   onPayload('fullscreen-change', cb);
 
+let imagePasteDeadline = 0;
+if (process.platform === 'win32' && typeof window !== 'undefined') {
+  window.addEventListener('paste', (event) => {
+    const hasImage = event.isTrusted && Array.from(event.clipboardData?.items ?? [])
+      .some(item => item.kind === 'file' && item.type.startsWith('image/'));
+    imagePasteDeadline = hasImage ? performance.now() + 500 : 0;
+  }, true);
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
@@ -148,6 +157,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   preferredSystemLocale: readPreferredSystemLocale(),
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  orcaSuggestWorkerLabels: (roles: readonly string[]): Promise<import('../shared/orcaWorkerLabelSuggestion').OrcaWorkerLabelSuggestions> =>
+    ipcRenderer.invoke('orca:suggest-worker-labels', roles),
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   voiceInput: createVoiceInputBridge(),
@@ -354,6 +365,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showItemInFolder: (params: unknown): Promise<unknown> => ipcRenderer.invoke('shell:show-item-in-folder', params),
   copyPngToClipboard: (params: CopyPngToClipboardParams): Promise<void> =>
     ipcRenderer.invoke(COPY_PNG_TO_CLIPBOARD_CHANNEL, params),
+  readImageFromClipboard: async (): Promise<ArrayBuffer | null> => {
+    if (performance.now() >= imagePasteDeadline) return null;
+    imagePasteDeadline = 0;
+    return ipcRenderer.invoke(READ_IMAGE_FROM_CLIPBOARD_CHANNEL);
+  },
   copyMediaToClipboard: (params: unknown): Promise<unknown> =>
     ipcRenderer.invoke('media:copy-to-clipboard', params),
   openMediaWithDefaultApp: (params: unknown): Promise<void> =>

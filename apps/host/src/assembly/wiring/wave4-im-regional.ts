@@ -22,7 +22,7 @@ export type Wave4ImRegionalServices = Pick<
   | 'profileDir'
   | 'profileHolds'
   | 'taskWriteAdmission'
-> & Pick<ImServices, 'telegram'> & Wave4ImRegionalProductionServices;
+> & Partial<Pick<SharedWiringServices, 'captureOwnerDecrypt'>> & Pick<ImServices, 'telegram'> & Wave4ImRegionalProductionServices;
 
 export function wireWave4ImRegional(
   ports: Wave4ImRegionalServices,
@@ -44,6 +44,7 @@ export function wireWave4ImRegional(
     holdGeneration: () => ports.taskWriteAdmission.profileHoldGeneration(),
     telegram: () => ports.telegram,
     credentials: authorize => ports.captureOwnerCredentials('codec', authorize),
+    readCredentials: authorize => ports.captureOwnerDecrypt?.(authorize) ?? null,
     publish: event => ports.eventHub.publish(event),
     captureScope: request => ports.captureWave4(request)?.scope ?? null,
     delegateRegional: (request, channel) => resolveActiveRegionalImOperation(
