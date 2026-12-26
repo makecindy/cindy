@@ -3,7 +3,7 @@ import { connect, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createAnthropicCompatProxy } from './server.js';
+import { createAnthropicCompatProxy, listenOnFetchSafeLoopbackPort } from './server.js';
 import { listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 import { startSocks5Stub } from './test-socks5-stub.js';
 import type { ProxyHandle } from './types.js';
@@ -309,6 +309,26 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
       socket.once('connect', () => socket.write(upgradeRequest('/codex/responses', endpoint.host)));
     });
     expect(upstream.requests).toHaveLength(0);
+  });
+
+  it('upgrades directly to an IPv6 literal with a bracketed Host and port', async () => {
+    const server = createServer();
+    let host: string | undefined;
+    server.on('upgrade', (req, socket) => {
+      sockets.add(socket);
+      host = req.headers.host;
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    });
+    const port = await listenOnFetchSafeLoopbackPort(server, '::1', {});
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://unused.invalid',
+      resolveWebSocketUpstream: () => `http://[::1]:${port}`,
+    });
+
+    const response = await openUpgrade(proxy.url);
+    expect(response.head).toContain('HTTP/1.1 101 Switching Protocols');
+    expect(host).toBe(`[::1]:${port}`);
   });
 
   it('forwards the upgrade handshake, strips /v1, and pipes buffered bytes both ways', async () => {

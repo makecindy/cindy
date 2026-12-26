@@ -25,6 +25,7 @@ import {
   outboundProxyAgentKey,
   parseOutboundProxyUrl,
   redactProxyUrlForLog,
+  stripIpv6Brackets,
   TunnelingHttpsAgent,
   type OutboundProxyAgent,
   type OutboundProxyTarget,
@@ -1008,7 +1009,7 @@ function forward(
   };
 
   const upstreamOptions: RequestOptions & Pick<TcpSocketConnectOpts, 'autoSelectFamilyAttemptTimeout'> = {
-    hostname: actualTarget.hostname,
+    hostname: stripIpv6Brackets(actualTarget.hostname),
     port: actualTarget.port,
     method,
     path: upstreamPath,
@@ -3921,7 +3922,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       });
 
       const upstreamReq = reqFn({
-        hostname: target.hostname,
+        hostname: stripIpv6Brackets(target.hostname),
         port: target.port,
         method: req.method ?? 'GET',
         path: upstreamPath,
