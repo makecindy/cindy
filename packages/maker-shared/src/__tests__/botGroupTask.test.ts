@@ -208,6 +208,23 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine('$3, see **[docs](a)** at https://x.test/$a')).toBe('$3, see docs at https://x.test/$a');
   });
 
+  it.each([
+    ['Cost $3, see [docs](api/$metadata) **now**.', 'Cost $3, see docs now.'],
+    ['$12.50 [guide](../ref/v(2)?key=$value#part) and [more](#section)', '$12.50 guide and more'],
+    ['[$5](#rate-$usd) ![stamp](img/$icon.png) **due**', '$5 stamp due'],
+    ['Cost $4, [help](<file p$x.md>) [docs](ref "tag $id")', 'Cost $4, help docs'],
+    ['Budget $8 [note](ref "item-$id") **sent**', 'Budget $8 note sent'],
+    ['US$9 [a](x) [b](v\\)2/$id) **done**', 'US$9 a b done'],
+    ['Cost $7 [info](api/$row) then $x__y$ and `$code`', 'Cost $7 info then $x__y$ and $code'],
+    ['Cost $3, see [$x__y$](api/$metadata) **now**.', 'Cost $3, see $x__y$ now.'],
+    ['Math $f[x](a__b)$ [ref](v/$x)', 'Math $f[x](a__b)$ ref'],
+    [String.raw`Cost $3, [a \](v) b](api/$id) **now**`, String.raw`Cost $3, a \](v) b now`],
+    [String.raw`Value $[a\](x__y$) [ref](w)`, String.raw`Value $[a\](x__y$) ref`],
+    ['Cost $3, see [manual](' + 'v/'.repeat(60) + '$ref) **important**', 'Cost $3, see manual important'],
+  ])('keeps prices and formulas separate from Markdown link destinations (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it('keeps ordinary escapes and Markdown outside paired math', () => {
     expect(botGroupLiveTaskReplyLine(String.raw`\\(a\\b\\) **next**`)).toBe(String.raw`\(a\b\) next`);
     expect(botGroupLiveTaskReplyLine(String.raw`\[a\\b\) [next](doc)`)).toBe(String.raw`\[a\b\) next`);
