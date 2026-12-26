@@ -1,6 +1,6 @@
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
+import { botDmThreadVisibleAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { ensureDmThread, listDmThreads } from '../../../desktop/src/main/localDb/botDmThreadOperationsCore.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
@@ -148,7 +148,7 @@ export function createBotProfilesDeviceLinkBindings(deps: BotProfilesDeps & {
     };
     const read = async () => {
       assertCurrent();
-      const authority = await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [rootSessionId]);
+      const authority = await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadVisibleAuthoritySql, [rootSessionId]);
       const profile = await owner.client.queryOne<{ hiddenAt: number | null; status: string }>(
         'SELECT hidden_at AS hiddenAt, status FROM bot_profiles WHERE id = ?', [botId]);
       assertCurrent();

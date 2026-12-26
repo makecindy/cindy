@@ -300,6 +300,40 @@ test('task tags and conversation search reach the Host business service', async 
   assert.deepEqual(requests, [tagRequest, searchRequest]);
 });
 
+async function receiveHostNotifications(frames) {
+  const b = browser(() => ({}), source, () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(frames.map((frame, index) => `data: ${JSON.stringify({ seq: index + 1, ...frame })}\n\n`).join('')));
+  } })));
+  const received = [];
+  const listen = (name, subscribe) => subscribe((...args) => received.push([name, ...args]));
+  listen('providers', b.api.maker.onProvidersChanged);
+  listen('buddies', b.api.maker.onBotProfileChanged);
+  listen('aliases', b.api.localDb.projectAliases.onChanged);
+  listen('recent', b.api.localDb.recentWorkdirs.onChanged);
+  for (let n = 0; n < 60; n++) await Promise.resolve();
+  b.close();
+  return JSON.parse(JSON.stringify(received));
+}
+
+test('Host changes to providers and buddies reach the page once each', async () => {
+  const push = (channel, payload) => ({ type: 'plugin_push', channel, payload });
+  assert.deepEqual(await receiveHostNotifications([
+    push('maker:provider:changed', { providerId: 'provider' }),
+    push('maker:bot-profile:changed', { botId: 'buddy', change: 'created' }),
+  ]), [
+    ['providers', { providerId: 'provider' }],
+    ['buddies', { botId: 'buddy', change: 'created' }],
+  ]);
+});
+
+test('project changes refresh the recent project list only when the project list itself changed', async () => {
+  assert.deepEqual(await receiveHostNotifications([
+    { type: 'project_aliases_changed' },
+    { type: 'project_aliases_changed', catalogChanged: false },
+    { type: 'project_aliases_changed', catalogChanged: true },
+  ]), [['aliases'], ['aliases'], ['aliases'], ['recent', {}]]);
+});
+
 test('unsupported web actions cannot report a successful save or execution', async () => {
   const b = browser();
   for (const action of [

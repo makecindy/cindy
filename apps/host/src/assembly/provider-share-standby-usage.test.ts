@@ -94,6 +94,7 @@ test('dormant: no production module loads the standby file core, usage core, rec
     !file.endsWith('.test.ts') && targets.some(name => fs.readFileSync(path.join('src', file), 'utf8').includes(name)));
   assert.deepEqual(loaders.sort(), [
     'agent/wave4/providerShareStandbyMembersCore.ts', 'agent/wave4/providerShareStandbyUsageCore.ts',
+    'assembly/provider-share-actions.ts',
     'assembly/provider-share-standby-file-io.ts', 'assembly/provider-share-standby-members.ts', 'assembly/provider-share-standby-usage.ts',
   ].map(file => path.normalize(file)).sort());
 });

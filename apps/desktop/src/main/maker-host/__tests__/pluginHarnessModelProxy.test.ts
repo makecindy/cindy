@@ -1,7 +1,9 @@
+import { request as httpRequest } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { BUNDLED_CATALOG, mergeWithBundled, parseCatalog, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
+import { isAcpInlineMediaLimit } from '../../../shared/inputError.js';
 
 import {
   pluginEngineHostProviderIdFromProviderId,
@@ -17,6 +19,83 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
+    const outboundFetch = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'));
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'fixture-google', protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://fixture.example/v1beta', upstreamModelId: 'gemini-fixture',
+      resolveUpstreamHeaders: async () => ({}),
+    }, { outboundFetch });
+    const media = { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
+    const request = (contents: unknown[], chunked = false) => new Promise<Response>((resolve, reject) => {
+      const body = JSON.stringify({ contents });
+      const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
+        method: 'POST', agent: false,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': proxy.token,
+          ...(chunked ? { 'transfer-encoding': 'chunked' } : { 'content-length': Buffer.byteLength(body) }) },
+      }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode })));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+    try {
+      const response = await request([...Array.from({ length: 33 }, () => media), { role: 'user', parts: [{ text: 'continue' }] }]);
+      expect(response.status).toBe(413);
+      const body = await response.json() as { error: { message: string } };
+      expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      for (const contents of [
+        [{ role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
+        [media, { role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
+        [{ role: 'user', parts: [{ text: JSON.stringify(media).repeat(33) }] }],
+      ]) {
+        const rejected = await request(contents);
+        expect(rejected.status).toBe(413);
+        expect(await rejected.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      }
+      expect(outboundFetch).not.toHaveBeenCalled();
+      const unknownLength = await request(Array.from({ length: 33 }, () => media), true);
+      expect(unknownLength.status).toBe(413);
+      expect(await unknownLength.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      const resumed = await request([{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }]);
+      expect(resumed.status).toBe(200);
+      await resumed.text();
+      expect(JSON.parse(String(outboundFetch.mock.calls[0]?.[1]?.body))).toEqual({
+        contents: [{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }],
+      });
+      const belowLimit = await request(Array.from({ length: 31 }, () => media));
+      expect(belowLimit.status).toBe(200);
+      await belowLimit.text();
+      expect(JSON.parse(String(outboundFetch.mock.calls[1]?.[1]?.body)).contents).toHaveLength(31);
+      outboundFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Request body exceeds maximum allowed size' } }), { status: 413 }));
+      const upstreamRejection = await request([media]);
+      expect(upstreamRejection.status).toBe(413);
+      expect(await upstreamRejection.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).toHaveBeenCalledTimes(3);
+      let finishUpload!: () => void;
+      const rejectedBodyClosed = new Promise<void>(resolve => { finishUpload = resolve; });
+      const unfinishedResponse = new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
+          method: 'POST', agent: false,
+          headers: { 'x-goog-api-key': proxy.token, 'transfer-encoding': 'chunked' },
+        }, res => { res.resume(); res.once('end', () => resolve(res.statusCode)); });
+        req.once('error', reject);
+        req.once('close', finishUpload);
+        req.write('x'.repeat(32 * 1024 * 1024 + 1));
+      });
+      expect(await unfinishedResponse).toBe(413);
+      await proxy.close();
+      await rejectedBodyClosed;
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it('reports published MiniMax plan limits to the harness and restores the offline fallback', async () => {
     const previous = getBaseOfficialCatalog();
     const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'minimax-cn')!;

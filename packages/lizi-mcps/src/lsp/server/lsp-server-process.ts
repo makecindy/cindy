@@ -113,6 +113,14 @@ export class LspServerProcess {
     this.rpc.spawnProcess();
   }
 
+  isUsable(): boolean {
+    return this.rpc.isUsable();
+  }
+
+  describeFailure(fallback: string): string {
+    return this.rpc.describeFailure(fallback);
+  }
+
   async initialize(rootUri: string): Promise<void> {
     if (this.initialized) return;
     await this.rpc.request('initialize', {

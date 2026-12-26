@@ -15,9 +15,16 @@ const { useSessionTurnActiveTruth } = await import('../useSessionTurnActiveTruth
 
 type Props = Parameters<typeof useSessionTurnActiveTruth>[0];
 
-const REMOTE: Props = {
-  sessionId: 'rs',
+const interrupted = {
+  id: 'rs',
+  status: 'active',
   activeTurnStartedAt: 2_000,
+  interruptedTurnStartedAt: 2_000,
+  lastTurnEndedAt: 1_000,
+};
+
+const REMOTE: Props = {
+  session: interrupted,
   deviceId: 'dev-1',
   online: true,
 };
@@ -27,9 +34,7 @@ function bannerShown(truth: boolean | null): boolean {
     acked: false,
     remoteTurnActive: false,
     mainTurnActive: truth,
-    activeTurnStartedAt: 2_000,
-    lastTurnEndedAt: 1_000,
-    clearedAtMs: null,
+    session: interrupted,
   });
 }
 
@@ -46,7 +51,7 @@ it('被控端答在跑:不显示中断横幅', async () => {
   expect(bannerShown(result.current)).toBe(false);
 });
 
-it('被控端答没在跑:真中断,显示横幅', async () => {
+it('被控端已标明本轮中断并确认空闲，显示横幅', async () => {
   getSessionTurnActiveOn.mockResolvedValue(false);
   const { result } = renderHook(() => useSessionTurnActiveTruth(REMOTE));
   await waitFor(() => expect(result.current).toBe(false));
@@ -86,7 +91,7 @@ it('切会话时旧会话的真值不串到新会话', async () => {
       resolveNext = r;
     }),
   );
-  rerender({ ...REMOTE, sessionId: 'rs-2' });
+  rerender({ ...REMOTE, session: { ...interrupted, id: 'rs-2' } });
   expect(result.current).toBeNull();
   await act(async () => resolveNext(false));
   expect(result.current).toBe(false);
@@ -94,8 +99,55 @@ it('切会话时旧会话的真值不串到新会话', async () => {
 
 it('没有在飞候选时不查询', () => {
   const { result } = renderHook(() =>
-    useSessionTurnActiveTruth({ ...REMOTE, activeTurnStartedAt: null }),
+    useSessionTurnActiveTruth({ ...REMOTE, session: { ...interrupted, activeTurnStartedAt: null } }),
   );
   expect(result.current).toBeNull();
   expect(getSessionTurnActiveOn).not.toHaveBeenCalled();
+});
+
+it('远端普通快照不发起中断探测，收到本轮中断标记才查询，收尾后立即失效', async () => {
+  getSessionTurnActiveOn.mockResolvedValue(false);
+  const initialProps: Props = {
+    ...REMOTE,
+    session: { ...interrupted, interruptedTurnStartedAt: null },
+  };
+  const { result, rerender } = renderHook((props: Props) => useSessionTurnActiveTruth(props), {
+    initialProps,
+  });
+  expect(result.current).toBeNull();
+  expect(getSessionTurnActiveOn).not.toHaveBeenCalled();
+  await act(async () => rerender(REMOTE));
+  expect(result.current).toBe(false);
+  rerender({ ...REMOTE, session: { ...interrupted, lastTurnEndedAt: 2_000 } });
+  expect(result.current).toBeNull();
+  expect(getSessionTurnActiveOn).toHaveBeenCalledTimes(1);
+});
+
+it('同名会话切换执行设备或轮次时，第一帧也不能沿用上一轮的空闲答复', async () => {
+  const seen: (boolean | null)[] = [];
+  getSessionTurnActiveOn.mockResolvedValue(false);
+  const { result, rerender } = renderHook((props: Props) => {
+    const value = useSessionTurnActiveTruth(props);
+    seen.push(value);
+    return value;
+  }, { initialProps: REMOTE });
+  await waitFor(() => expect(result.current).toBe(false));
+  for (const props of [
+    { ...REMOTE, deviceId: 'dev-2' },
+    { ...REMOTE, deviceId: 'dev-2', session: { ...interrupted, activeTurnStartedAt: 3_000, interruptedTurnStartedAt: 3_000 } },
+  ]) {
+    seen.length = 0;
+    await act(async () => rerender(props));
+    expect(seen[0]).toBeNull();
+    expect(result.current).toBe(false);
+  }
+});
+
+it('本机工作区仍会检查没有中断标记的运行轮次', async () => {
+  getSessionTurnActiveOn.mockResolvedValue(true);
+  const { result } = renderHook(() => useSessionTurnActiveTruth({
+    ...REMOTE, deviceId: null, session: { ...interrupted, interruptedTurnStartedAt: null },
+  }));
+  await waitFor(() => expect(result.current).toBe(true));
+  expect(getSessionTurnActiveOn).toHaveBeenCalledWith('rs', null);
 });

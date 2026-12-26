@@ -61,6 +61,10 @@ vi.mock('@/components/chat/ThinkingCard', () => ({
   formatDuration: (ms: number) => `${Math.max(1, Math.round(ms / 1000))}s`,
 }));
 
+vi.mock('@/components/chat/ChatImageView', () => ({
+  ChatImageView: ({ src }: { src: string }) => createElement('img', { 'data-testid': 'fold-image', src }),
+}));
+
 import {
   WorkGroupBlock,
   collectLiveWorkActivities,
@@ -1120,5 +1124,56 @@ describe('WorkGroupBlock — running background tools inside a collapsed active-
     expect(row?.textContent).toBe('c-bg');
     expect(row?.getAttribute('data-descriptor')).toBe('command');
     expect(row?.getAttribute('aria-label')).toBe('chat.agentActionRow.status.running');
+  });
+});
+
+describe('command images under folded work', () => {
+  const url = (letter: string) => `cindy-media://blobs/${letter.repeat(64)}.png`;
+  const media = (...letters: string[]) => letters.map((letter) => ({ kind: 'image' as const, url: url(letter), source: 'command' as const }));
+  const tools = (tool: ChatMessage, letters: string[], images: object[] = media(...letters)): WorkGroupChild => ({
+    kind: 'tools', key: tool.clientId, toolCalls: [tool], settledIds: new Set([tool.clientId]),
+    resultMap: new Map([[tool.clientId, JSON.stringify({ text: 'ok', cindy_process_media: images })]]),
+  });
+  const shown = () => screen.queryAllByTestId('fold-image').map((image) => image.getAttribute('src'));
+  const block = (props: Partial<Parameters<typeof WorkGroupBlock>[0]>) => createElement(WorkGroupBlock, {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, blockId: 'work:images', durationMs: 5_000, childItems: [], ...props,
+  });
+
+  it('shows the newest four while folded and leaves them to their steps once expanded', () => {
+    const childItems = [
+      tools(mkTool('draw'), ['a', 'b', 'c']),
+      tools(mkTool('capture'), [], [{ kind: 'image', url: url('d') }]),
+      tools(mkTool('redraw'), ['e', 'f']),
+    ];
+    const { rerender } = render(block({ childItems }));
+    expect(shown()).toEqual(['b', 'c', 'e', 'f'].map(url));
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(shown()).toEqual([]);
+    expandMemory.reset();
+    rerender(block({ blockId: 'work:running', childItems, isStreaming: true }));
+    expect(shown()).toEqual([]);
+    rerender(block({ blockId: 'work:compact', childItems, compact: true }));
+    expect(shown()).toEqual([]);
+  });
+
+  it('shows the images named by a summary whose steps are not loaded', () => {
+    const group: WorkGroupChild = {
+      kind: 'group', key: 'phase', blockId: 'work:phase', isStreaming: false, childItems: [],
+      deferred: { owner: {}, key: 'phase', expanded: false, loading: false, failed: false, images: media('a', 'b'),
+        toggle: vi.fn(), retry: vi.fn(), setVisible: () => () => undefined },
+    };
+    render(block({ childItems: [group, tools(mkTool('live'), ['c'])], summary: true }));
+    expect(shown()).toEqual(['a', 'b', 'c'].map(url));
+  });
+
+  it('keeps the summary images newest when only the older steps have loaded', () => {
+    const deferred = { owner: {}, key: 'range', expanded: false, loading: false, failed: false,
+      images: media('c', 'd', 'e', 'f'), imageCallIds: new Set(['first']),
+      toggle: vi.fn(), retry: vi.fn(), setVisible: () => () => undefined };
+    const older = tools(mkTool('first'), ['a', 'b', 'c', 'd']);
+    const { rerender } = render(block({ childItems: [older], deferred }));
+    expect(shown()).toEqual(['c', 'd', 'e', 'f'].map(url));
+    rerender(block({ childItems: [older, tools(mkTool('live'), ['0'])], deferred }));
+    expect(shown()).toEqual(['d', 'e', 'f', '0'].map(url));
   });
 });

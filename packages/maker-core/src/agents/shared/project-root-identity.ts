@@ -35,8 +35,9 @@ function* directoryPaths(physical: string) {
   }
 }
 
-function directoryIdentity(stat: BigIntStats): string {
-  if (!stat.isDirectory() || stat.ino === 0n) throw registrationError();
+function directoryIdentity(stat: BigIntStats, directory: string): string {
+  const windowsVolumeRoot = process.platform === 'win32' && /^[a-z]:\\$/i.test(directory) && stat.dev !== 0n;
+  if (!stat.isDirectory() || (stat.ino === 0n && !windowsVolumeRoot)) throw registrationError();
   return stat.dev + ':' + stat.ino;
 }
 
@@ -114,9 +115,9 @@ function collectParentLinks(entries: readonly Dirent[], rawSegment: string): Dir
 
 async function sameWindowsAncestors(physical: string, canonical: string, expected: readonly string[]): Promise<boolean> {
   const plan = windowsCanonicalPlan(physical, canonical, expected);
-  if (!plan || directoryIdentity(await lstat(plan.canonRoot, { bigint: true })) !== expected[0]) return false;
+  if (!plan || directoryIdentity(await lstat(plan.canonRoot, { bigint: true }), plan.canonRoot) !== expected[0]) return false;
   for (const { parent, current, rawSegment, expectedId, alias } of plan.steps) {
-    if (directoryIdentity(await lstat(current, { bigint: true })) !== expectedId) return false;
+    if (directoryIdentity(await lstat(current, { bigint: true }), current) !== expectedId) return false;
     if (!alias) continue;
     let links: Dirent[] | null;
     try { links = collectParentLinks(await readdir(parent, { withFileTypes: true }), rawSegment); } catch { return false; }
@@ -133,9 +134,9 @@ async function sameWindowsAncestors(physical: string, canonical: string, expecte
 
 function sameWindowsAncestorsSync(physical: string, canonical: string, expected: readonly string[]): boolean {
   const plan = windowsCanonicalPlan(physical, canonical, expected);
-  if (!plan || directoryIdentity(lstatSync(plan.canonRoot, { bigint: true })) !== expected[0]) return false;
+  if (!plan || directoryIdentity(lstatSync(plan.canonRoot, { bigint: true }), plan.canonRoot) !== expected[0]) return false;
   for (const { parent, current, rawSegment, expectedId, alias } of plan.steps) {
-    if (directoryIdentity(lstatSync(current, { bigint: true })) !== expectedId) return false;
+    if (directoryIdentity(lstatSync(current, { bigint: true }), current) !== expectedId) return false;
     if (!alias) continue;
     let links: Dirent[] | null;
     try { links = collectParentLinks(readdirSync(parent, { withFileTypes: true }), rawSegment); } catch { return false; }
@@ -169,7 +170,7 @@ async function captureProjectRootWithMeta(
     }
   }
   for (const directory of directoryPaths(physical)) {
-    ancestors.push(directoryIdentity(await lstat(directory, { bigint: true })));
+    ancestors.push(directoryIdentity(await lstat(directory, { bigint: true }), directory));
   }
   const canonical = await realpath(absolute);
   if (path.relative(physical, canonical) && !(await sameWindowsAncestors(physical, canonical, ancestors))) {
@@ -197,7 +198,7 @@ function captureProjectRootSyncWithMeta(
     }
   }
   for (const directory of directoryPaths(physical)) {
-    ancestors.push(directoryIdentity(lstatSync(directory, { bigint: true })));
+    ancestors.push(directoryIdentity(lstatSync(directory, { bigint: true }), directory));
   }
   const canonical = realpathSync.native(absolute);
   if (path.relative(physical, canonical) && !sameWindowsAncestorsSync(physical, canonical, ancestors)) {
