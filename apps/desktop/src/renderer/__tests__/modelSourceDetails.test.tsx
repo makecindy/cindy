@@ -656,6 +656,40 @@ describe('model source second line', () => {
     },
   );
 
+  it('shows CloudOS once and limits its daily reading to matching model routes', async () => {
+    const cloud: ProviderView = {
+      ...provider('cloudos-coding-plan'), name: 'CloudOS Coding Plan', auth: { method: 'apiKey' },
+      agents: ['codex', 'pi'], access: { kind: 'api' },
+      routing: {
+        codex: { upstream: 'https://example.test/v1', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://gemini-api.cloudos.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, agent: 'pi',
+      snapshot: { kind: 'cloudos-quota', fetchedAt: now, usedPercent: 39, resetsAt: now + 2000 },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[cloud]} scope={local}>
+          <ModelSourceDetails providerId={cloud.id} label={cloud.name} modelId="model" agent="pi" />
+          <ModelSourceDetails providerId={cloud.id} label="Other endpoint" modelId="model" agent="codex" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledExactlyOnceWith({ providerId: cloud.id, agent: 'pi', forceRefresh: false });
+      expect(view.container.textContent?.match(/CloudOS Coding Plan/g)).toHaveLength(1);
+      expect(view.container.textContent?.match(/61%/g)).toHaveLength(1);
+      expect(view.container.querySelector('[data-model-source-details]')?.textContent).toContain('61%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(view.container.textContent).not.toContain('61%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('labels Step Plan allowance expiry without a reset and hides the expired quota', async () => {
     const stepPlan: ProviderView = {
       ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],

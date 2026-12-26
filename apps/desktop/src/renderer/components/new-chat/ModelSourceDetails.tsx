@@ -54,6 +54,7 @@ type SourceUsage = ProviderUsageSnapshots & {
   qianfanAgents?: readonly AgentKind[];
   bailianPersonalAgents: readonly AgentKind[];
   commandCodeByRuntime: Partial<Record<AgentKind, CommandCodeUsageSnapshot | null>>;
+  cloudosAgents: readonly AgentKind[];
   copilotAgents: AgentKind[];
 };
 const NO_USAGE: ReadonlyMap<string, SourceUsage> = new Map();
@@ -188,6 +189,7 @@ function SourceUsageProvider({
     if (!source && !qianfanAgents.length && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
     const next = new Map(parent);
     next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, cloudos, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent,
+      cloudosAgents: source === 'cloudos' ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCloudosProvider(provider, agent)) : [],
       copilotAgents: PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCopilotUsageProvider(provider, agent)),
       qianfanAgents,
       bailianPersonalAgents: local ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isBailianPersonalProviderView(provider, agent)) : [],
@@ -368,7 +370,7 @@ function modelSourceQuota(
   }
   if (usage.source === 'cloudos') {
     const current = currentCloudosUsage(usage.cloudos, nowMs);
-    return { plan: 'CloudOS Coding Plan', windows: current ? [{
+    return { plan: null, windows: current ? [{
       labelKey: 'quotaCard.dailyQuota', usedPercent: current.usedPercent, resetsAt: current.resetsAt / 1000,
     }] : [] };
   }
@@ -566,7 +568,8 @@ export function ModelSourceDetails({
     ? { ...sourceUsage, source: 'zhipu-coding-plan' as const, zhipuCodingPlan: zhipuByAgent[agent] }
     : sourceUsage?.source === 'zhipu-coding-plan' && !agent
       ? { ...sourceUsage, zhipuCodingPlan: Object.values(zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
-      : sourceUsage?.source === 'bailian-personal' && agent && !sourceUsage.bailianPersonalAgents.includes(agent)
+      : agent && ((sourceUsage?.source === 'bailian-personal' && !sourceUsage.bailianPersonalAgents.includes(agent))
+        || (sourceUsage?.source === 'cloudos' && !sourceUsage.cloudosAgents.includes(agent)))
         ? undefined
         : sourceUsage;
   const commandCode = agent ? sourceUsage?.commandCodeByRuntime[agent] : undefined;
