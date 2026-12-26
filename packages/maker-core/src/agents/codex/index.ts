@@ -23,7 +23,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
-import { hasLinkedCodexSessions } from './linked-sessions.js';
+import { hasLinkedCodexSessions, sameCodexWindowsPath } from './linked-sessions.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import { unwrapCindyCallToolEnvelope, unwrapOrcaCallToolEnvelope } from './cindy-call-tool.js';
 import {
@@ -3468,8 +3468,10 @@ assertRouteCurrent();
       env = await buildCodexEnv(this.deps.auth, this.deps.runtimeConfig, authOptions);
       assertCurrentGeneration('env');
       runtimeCodexHome = linkedSessions && sqliteHome && historyHome && env.CODEX_HOME
-        && path.toNamespacedPath(historyHome) !== path.toNamespacedPath(env.CODEX_HOME)
-        && (sqliteHome === env.CODEX_HOME || sqliteHome === nativeSubscriptionAccount?.historyDir)
+        && !sameCodexWindowsPath(historyHome, env.CODEX_HOME)
+        && (sameCodexWindowsPath(sqliteHome, env.CODEX_HOME)
+          || (nativeSubscriptionAccount?.historyDir !== undefined
+            && sameCodexWindowsPath(sqliteHome, nativeSubscriptionAccount.historyDir)))
         ? sqliteHome : historyHome;
 
       extraArgs = [...baseExtraArgs];
@@ -5770,14 +5772,14 @@ assertRouteCurrent();
         if (!initResp.codexHome) throw new Error('Codex did not report its local Skill home');
         const isExternalSourceHome = Boolean(
           subscriptionSourceHome
-          && (path.resolve(initResp.codexHome) === path.resolve(subscriptionSourceHome)
+          && (sameCodexWindowsPath(initResp.codexHome, subscriptionSourceHome)
             || (sessionStorage?.historyHome !== undefined
-              && path.resolve(sessionStorage.historyHome) === path.resolve(subscriptionSourceHome))),
+              && sameCodexWindowsPath(sessionStorage.historyHome, subscriptionSourceHome))),
         );
         if (!isExternalSourceHome) {
           const isAccountScopedHome = Boolean(
-            (subscriptionHistoryHome && path.resolve(initResp.codexHome) === path.resolve(subscriptionHistoryHome))
-            || (localApplicationHome !== undefined && path.resolve(initResp.codexHome) === path.resolve(localApplicationHome)),
+            (subscriptionHistoryHome && sameCodexWindowsPath(initResp.codexHome, subscriptionHistoryHome))
+            || (localApplicationHome !== undefined && sameCodexWindowsPath(initResp.codexHome, localApplicationHome)),
           );
           await this.deps.prepareCodexSkills(initResp.codexHome, isAccountScopedHome ? subscriptionSourceHome : undefined);
           assertCurrentHost('Skill projection refresh');
@@ -15738,6 +15740,7 @@ assertRouteCurrent();
         historyChecked = true;
       }
       const forkSqliteHome = forkStorage?.sqliteHome;
+      const linkedSessions = await hasLinkedCodexSessions(opts.sourceSdkSessionId, resolvedForkStorage);
       let forkCodexHome: string | undefined;
       let forkDispatched = false;
       const { host, resp, initResp, usedNativeForkAnchor } = await (async () => {
@@ -15755,6 +15758,7 @@ assertRouteCurrent();
               ...(forkAccountId ? { providerId: forkAccountId } : {}),
               ...(forkSqliteHome ? { sqliteHome: forkSqliteHome } : {}),
               ...(forkStorage ? { historyHome: forkStorage.historyHome } : {}),
+              ...(linkedSessions ? { linkedSessions } : {}),
               ...(guestCodexHome && opts.providerId ? {
                 deviceHostedGuestProviderId: opts.providerId,
                 deviceHostedGuestSessionId: forkBaseHostKey,
