@@ -21,7 +21,7 @@ import { makeAdapter } from '../src/adapters/factory.js';
 import { runRefresh } from '../src/commands/refresh.js';
 import { loadConfig, resolvePaths } from '../src/config.js';
 import { getDiff, getDiffText } from '../src/git.js';
-import { makeFrontmatter, writeKnowledgeFile } from '../src/knowledge.js';
+import { makeFrontmatter, readKnowledgeFile, writeKnowledgeFile } from '../src/knowledge.js';
 import { rebuildManifestFromDisk, writeManifest } from '../src/manifest.js';
 
 const commands = ['update', 'refresh'] as const;
@@ -218,20 +218,79 @@ for (const command of commands) {
   }
 }
 
+function useStubAdapter(cwd: string, configPath: string) {
+  const stub = 'claude-stub.cjs';
+  writeFileSync(
+    path.join(cwd, stub),
+    "#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on('end', () => console.log('# Updated Math'));\n",
+    { mode: 0o755 },
+  );
+  const adapterCommand = process.platform === 'win32' ? `node ${stub}` : `./${stub}`;
+  writeFileSync(
+    configPath,
+    `agent: claude-code\nagent_options:\n  command: ${adapterCommand}\n`,
+  );
+}
+
+function setupMissingBaseline(t: TestContext) {
+  const repo = setupKnowledgeRepo(t);
+  const { paths } = repo;
+  const missing = path.join(paths.modulesDir, 'missing.md');
+  const alreadyStale = path.join(paths.modulesDir, 'older.md');
+  const head = 'dead'.repeat(10);
+  writeKnowledgeFile(
+    missing,
+    makeFrontmatter({ id: 'missing', type: 'module', covers: ['missing.ts'], head }),
+    '# Missing\n',
+  );
+  const older = {
+    ...makeFrontmatter({ id: 'older', type: 'module', covers: ['older.ts'], head }),
+    stale: true,
+    stale_reason: 'previous rewrite failed',
+  };
+  writeKnowledgeFile(alreadyStale, older, '# Older\n');
+  writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
+  return { ...repo, missing, alreadyStale, older };
+}
+
+test('update marks an unavailable baseline stale and still updates other modules', (t) => {
+  const { cwd, paths, run, git, missing, alreadyStale, older } = setupMissingBaseline(t);
+  useStubAdapter(cwd, paths.configPath);
+  const result = run('update');
+  assert.equal(result.status, 0, result.stderr);
+  const head = git('rev-parse', 'HEAD');
+  const { frontmatter, body } = readKnowledgeFile(missing);
+  assert.equal(frontmatter.stale, true);
+  assert.match(frontmatter.stale_reason ?? '', /deaddea/);
+  assert.equal(frontmatter.last_synced_commit, head);
+  assert.equal(body, '# Missing\n');
+  assert.deepEqual(readKnowledgeFile(alreadyStale).frontmatter, { ...older, last_synced_commit: head });
+  const math = readKnowledgeFile(path.join(paths.modulesDir, 'math.md'));
+  assert.match(math.body, /# Updated Math/);
+  assert.equal(math.frontmatter.last_synced_commit, head);
+  assert.equal(math.frontmatter.stale, false);
+});
+
+test('update --check-only reports an unavailable baseline without writing files', (t) => {
+  const { paths, run, missing, alreadyStale } = setupMissingBaseline(t);
+  const snapshot = () => ({
+    files: knowledgeFiles(paths.contextDir),
+    extra: [missing, alreadyStale].map(file => [readFileSync(file), mtime(file)]),
+    dirs: [paths.contextDir, paths.modulesDir].map(mtime),
+  });
+  const before = snapshot();
+  const result = run('update', '--check-only');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /s missing/);
+  assert.match(result.stdout, /s older/);
+  assert.match(result.stdout, /~ math/);
+  assert.deepEqual(snapshot(), before);
+});
+
 for (const command of commands) {
   test(`${command} writes knowledge with the claude-code adapter`, (t) => {
     const { cwd, paths, run } = setupKnowledgeRepo(t);
-    const stub = 'claude-stub.cjs';
-    writeFileSync(
-      path.join(cwd, stub),
-      "#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on('end', () => console.log('# Updated Math'));\n",
-      { mode: 0o755 },
-    );
-    const adapterCommand = process.platform === 'win32' ? `node ${stub}` : `./${stub}`;
-    writeFileSync(
-      paths.configPath,
-      `agent: claude-code\nagent_options:\n  command: ${adapterCommand}\n`,
-    );
+    useStubAdapter(cwd, paths.configPath);
 
     const result = run(command);
 

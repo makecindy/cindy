@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import chalk from 'chalk';
-import { findRepoRoot, getCurrentHead, getDiff, getDiffText } from '../git.js';
+import { commitExists, findRepoRoot, getCurrentHead, getDiff, getDiffText } from '../git.js';
 import { loadConfig, migrateLegacyContextRoot, resolvePaths, resolveReadOnlyPaths } from '../config.js';
 import { buildIgnoreFilter } from '../ignore.js';
 import { readKnowledgeFile, writeKnowledgeFile } from '../knowledge.js';
@@ -14,7 +14,6 @@ import {
 } from '../manifest.js';
 import { makeAdapter } from '../adapters/factory.js';
 import { writeToc } from '../toc.js';
-import type { Manifest } from '../types.js';
 
 export interface UpdateOptions {
   since?: string;
@@ -78,12 +77,16 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     }
 
     const head = await getCurrentHead(repoRoot);
-    const baseRef = options.since ?? earliestSyncedCommit(manifest);
-    if (!baseRef) {
+    const fallback = options.since ?? manifest.entries.find(entry => entry.last_synced_commit)?.last_synced_commit;
+    if (!fallback) {
       throw new Error('No last_synced_commit found in manifest. Re-run `init`.');
     }
 
-    if (baseRef === head) {
+    const bases = new Map(manifest.entries.map(entry => [
+      entry.id, options.since ?? (entry.last_synced_commit || fallback),
+    ]));
+    const refs = [...new Set(bases.values())].filter(ref => ref !== head);
+    if (!refs.length) {
       console.log(chalk.dim(`update: HEAD == last sync (${head.slice(0, 7)}). Nothing to do.`));
       return {
         updated: [],
@@ -94,12 +97,35 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
       };
     }
 
-    const diff = await getDiff(repoRoot, baseRef, head);
+    const diffs = new Map<string, Awaited<ReturnType<typeof getDiff>>>();
     const ignoreFilter = buildIgnoreFilter(repoRoot, config.ignore);
-
-    const interestingFiles = diff.files.filter((f) => !ignoreFilter.isIgnored(f));
-    if (interestingFiles.length === 0) {
-      console.log(chalk.dim(`update: no interesting changes between ${baseRef.slice(0, 7)}..${head.slice(0, 7)}.`));
+    let hasInterestingFiles = false;
+    const idToFiles = new Map<string, string[]>();
+    const uncovered = new Set<string>();
+    const missingRefs = new Set<string>();
+    for (const ref of refs) {
+      if (!options.since && !(await commitExists(repoRoot, ref))) {
+        missingRefs.add(ref);
+        continue;
+      }
+      const diff = await getDiff(repoRoot, ref, head);
+      diffs.set(ref, diff);
+      for (const file of diff.files) {
+        if (ignoreFilter.isIgnored(file)) continue;
+        hasInterestingFiles = true;
+        const ids = findKnowledgeIdsForFile(file, manifest);
+        if (!ids.length) uncovered.add(file);
+        for (const id of ids) {
+          if (bases.get(id) !== ref) continue;
+          if (!idToFiles.has(id)) idToFiles.set(id, []);
+          idToFiles.get(id)!.push(file);
+        }
+      }
+    }
+    const uncoveredFiles = [...uncovered];
+    const range = refs.map(ref => ref.slice(0, 7)).join(', ');
+    if (!hasInterestingFiles && !missingRefs.size) {
+      console.log(chalk.dim(`update: no interesting changes between ${range}..${head.slice(0, 7)}.`));
       if (!options.checkOnly) {
         bumpAllSyncedCommits(paths.modulesDir, paths.concernsDir, head);
         writeManifest(paths.manifestPath, rebuildManifestFromDisk(paths));
@@ -114,25 +140,32 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
       };
     }
 
-    const idToFiles = new Map<string, string[]>();
-    const uncoveredFiles: string[] = [];
-    for (const file of interestingFiles) {
-      const ids = findKnowledgeIdsForFile(file, manifest);
-      if (ids.length === 0) {
-        uncoveredFiles.push(file);
-        continue;
-      }
-      for (const id of ids) {
-        if (!idToFiles.has(id)) idToFiles.set(id, []);
-        idToFiles.get(id)!.push(file);
-      }
-    }
-
     const adapter = options.checkOnly ? null : makeAdapter(config);
 
     const updated: string[] = [];
     const staled: string[] = [];
     const readOnlySkipped: string[] = [];
+
+    for (const entry of manifest.entries) {
+      const baseRef = bases.get(entry.id)!;
+      if (!missingRefs.has(baseRef)) continue;
+      const filePath = path.join(paths.contextDir, entry.path.replace(/\//g, path.sep));
+      const knowledge = readKnowledgeFile(filePath);
+      if (knowledge.frontmatter.auto_update === false) {
+        readOnlySkipped.push(entry.id);
+        continue;
+      }
+      if (!options.checkOnly) {
+        if (!knowledge.frontmatter.stale) {
+          knowledge.frontmatter.stale = true;
+          knowledge.frontmatter.stale_reason = `sync commit ${baseRef.slice(0, 7)} is not available in this repository`;
+          knowledge.frontmatter.last_synced_at = new Date().toISOString();
+        }
+        knowledge.frontmatter.last_synced_commit = head;
+        writeKnowledgeFile(filePath, knowledge.frontmatter, knowledge.body);
+      }
+      staled.push(entry.id);
+    }
 
     for (const [id, files] of idToFiles.entries()) {
       const entry = findEntryById(manifest, id);
@@ -145,6 +178,8 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
         continue;
       }
 
+      const baseRef = bases.get(id)!;
+      const diff = diffs.get(baseRef)!;
       const moduleFileSet = new Set(files);
       let moduleLines = 0;
       for (const stat of diff.fileStats) {
@@ -218,7 +253,7 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
     }
 
     console.log(chalk.bold(`project-context update`));
-    console.log(`  diff: ${baseRef.slice(0, 7)}..${head.slice(0, 7)}`);
+    console.log(`  diff: ${range}..${head.slice(0, 7)}`);
     console.log(
       `  ${chalk.green(`updated: ${updated.length}`)}, ` +
         `${chalk.yellow(`staled: ${staled.length}`)}, ` +
@@ -249,15 +284,6 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
   } finally {
     releaseLock(paths.lockPath, lockHandle);
   }
-}
-
-function earliestSyncedCommit(manifest: Manifest): string | null {
-  let earliest: string | null = null;
-  for (const entry of manifest.entries) {
-    if (!entry.last_synced_commit) continue;
-    if (!earliest) earliest = entry.last_synced_commit;
-  }
-  return earliest;
 }
 
 function bumpAllSyncedCommits(modulesDir: string, concernsDir: string, head: string): void {
