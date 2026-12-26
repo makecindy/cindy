@@ -1,6 +1,7 @@
 import type { ResponseObserver } from '@cindy/anthropic-compat-proxy';
 import { isTerminalAgentErrorEvent, type AgentEvent } from '@cindy/maker-core/events';
 import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
+import type { Session } from '@cindy/maker-core';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('claude-bg-activity');
@@ -59,6 +60,8 @@ interface SessionActivityState {
   executorCommandWork: Set<string>;
   commandWorkActive: boolean;
   commandWorkOffTimer: NodeJS.Timeout | null;
+  codexSubagentActive: boolean;
+  displayActive: boolean;
 }
 
 const states = new Map<string, SessionActivityState>();
@@ -101,6 +104,8 @@ function ensureState(sessionId: string): SessionActivityState {
       executorCommandWork: new Set(),
       commandWorkActive: false,
       commandWorkOffTimer: null,
+      codexSubagentActive: false,
+      displayActive: false,
     };
     states.set(sessionId, st);
   }
@@ -201,11 +206,54 @@ function setActive(
   log.info(next ? 'session background activity detected' : 'session background activity cleared', {
     sessionId,
   });
+  syncDisplayActive(sessionId, st);
+}
+
+function syncDisplayActive(sessionId: string, st: SessionActivityState): void {
+  const next = st.active || st.codexSubagentActive;
+  if (st.displayActive === next) return;
+  st.displayActive = next;
   try {
     broadcaster?.({ sessionId, active: next });
   } catch (err) {
     log.warn('background activity broadcast threw', { sessionId, error: String(err) });
   }
+}
+
+export function bindCodexSubagentActivity(
+  session: Pick<Session, 'id' | 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'hasRunningSubagents' | 'onEvent'>,
+): () => void {
+  if (session.agentKind !== 'codex' || session.remoteHostId || session.agentDeviceId) return () => {};
+  const update = (active: boolean): void => {
+    const st = active ? ensureState(session.id) : states.get(session.id);
+    if (!st || st.codexSubagentActive === active) return;
+    st.codexSubagentActive = active;
+    syncDisplayActive(session.id, st);
+  };
+  let disposed = false;
+  update(session.hasRunningSubagents());
+  const unsubscribe = session.onEvent((event) => {
+    if (disposed || event.type !== 'agent_task_update' || event.source !== 'codex') return;
+    update(session.hasRunningSubagents());
+  });
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    unsubscribe();
+    update(false);
+  };
+}
+
+export function getSessionBackgroundDisplayActivity(sessionId: string): boolean {
+  return states.get(sessionId)?.displayActive === true;
+}
+
+export function listSessionBackgroundDisplayActivity(): string[] {
+  const ids: string[] = [];
+  for (const [sessionId, st] of states) {
+    if (st.displayActive) ids.push(sessionId);
+  }
+  return ids;
 }
 
 function syncIslandBackgroundWork(
@@ -442,7 +490,9 @@ export function clearPluginEngineBackgroundActivity(sessionId: string): void {
 export function clearClaudeSessionBackgroundActivity(sessionId: string): void {
   const st = states.get(sessionId);
   if (!st) return;
+  st.codexSubagentActive = false;
   setActive(sessionId, st, false);
+  syncDisplayActive(sessionId, st);
   if (st.offTimer) {
     clearTimeout(st.offTimer);
     st.offTimer = null;
