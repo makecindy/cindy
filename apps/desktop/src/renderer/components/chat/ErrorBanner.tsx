@@ -82,7 +82,7 @@ import { isOverloadErrorMessage, parseOverloadRetryProgress } from '@/utils/over
 import {
   isStreamInterruptedErrorMessage,
 } from '@/utils/streamInterruptError';
-import { providerLimitFromMessage } from '@/utils/quotaError';
+import { providerLimitFromMessage, providerRateLimitText } from '@/utils/quotaError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
@@ -817,7 +817,7 @@ export function ErrorBanner({
           maxAttempts: terminalRateLimitRetryProgress.maxAttempts,
         });
   } else if (providerLimit === 'RATE_LIMITED') {
-    displayError = t('providerError.RATE_LIMITED');
+    displayError = providerRateLimitText(t, usageLimitResetAt);
     hasSpecialGuidance = false;
   } else if (agentKind === 'pi' && /pi ssh transport closed|ssh channel closed/.test(error)) {
     displayError = t('chat.errorBanner.piTransportClosed');

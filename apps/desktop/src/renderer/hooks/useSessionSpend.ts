@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import { getSessionFor } from '@/lib/makerTransport';
+import { getSessionFor, isRemoteSessionSticky } from '@/lib/makerTransport';
 import {
   legacyUsdMoney,
   normalizeRegionalMoney,
@@ -22,16 +22,20 @@ export function useSessionSpend(
 ): RegionalMoney[] {
   const initial = sessionAmounts(initialMoney, initialCostUsd, initialUsdApproximate);
   const [money, setMoney] = useState(initial);
+  const remoteSpendKey = sessionId && isRemoteSessionSticky(sessionId) ? JSON.stringify(initial) : null;
+  const remoteSpendKeyRef = useRef(remoteSpendKey);
 
   useEffect(() => {
+    remoteSpendKeyRef.current = remoteSpendKey;
     setMoney(initial);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 初值不拥有同一 session 的后续更新
-  }, [sessionId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅远程 session 的后续更新经初值流入，本机由推送更新
+  }, [sessionId, remoteSpendKey]);
 
   useEffect(() => {
     if (!sessionId) return undefined;
     let cancelled = false;
     let receivedCurrentEvent = false;
+    const remoteSpendKeyAtRead = remoteSpendKeyRef.current;
     const applyMoney = (
       totalMoney: unknown,
       totalCostUsd: number | null | undefined,
@@ -49,7 +53,7 @@ export function useSessionSpend(
     });
     void getSessionFor(sessionId)
       .then((session) => {
-        if (!receivedCurrentEvent) {
+        if (!receivedCurrentEvent && remoteSpendKeyRef.current === remoteSpendKeyAtRead) {
           applyMoney(session.totalMoney, session.totalCostUsd, session.totalCostUsdIsApproximate);
         }
       })

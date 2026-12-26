@@ -31,6 +31,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { isCindySkillEnabled, setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import { tryAcquireSkillInstallLock } from '../../../desktop/src/main/skillhub/installLock.js';
+import { builtInSkillDescriptors, prepareBuiltInSkills } from '../../../desktop/src/main/maker-host/built-in-skills.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -3005,6 +3006,40 @@ test('setup preview cannot offer a Skill on failed discovery or missing negotiat
   f.effects.beforeScan = async () => {};
   assert.deepEqual(states(await f.a.plan()), [['skill:notes', 'ready']]);
   assert.equal(f.effects.desktopScans, 0);
+});
+
+test('setup apply refuses a Host Skill change when the Host scan fails during handoff', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  await f.installElsewhere('notes', 'market');
+  f.session.value = snapshot({ skills: [{ ...marketNotes, enabled: false }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'ready']]);
+  const downloads = f.effects.downloads;
+  f.effects.beforeScan = async () => { throw Error('discovery unavailable'); };
+  await assert.rejects(f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] }));
+  assert.equal(f.effects.downloads, downloads);
+  assert.equal(f.effects.host, 0);
+});
+
+test('setup apply refuses a Host Skill change when projection fails during handoff', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  f.session.value = snapshot({ skills: [marketNotes], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'ready']]);
+  await prepareBuiltInSkills({
+    bundledRoot: path.resolve(import.meta.dirname, '../../../desktop/resources/system-skills'),
+    userDataDir: f.profile, appDataDir: f.root, homeDir: f.root,
+  });
+  const [descriptor] = builtInSkillDescriptors(f.profile, f.root);
+  assert.ok(descriptor);
+  const file = path.join(descriptor.absolutePath, 'SKILL.md');
+  f.effects.beforeScan = async () => {
+    await fs.rename(file, file + '.missing');
+    f.effects.beforeScan = async () => {};
+  };
+  await assert.rejects(f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] }));
+  assert.equal(f.effects.downloads, 0);
+  assert.equal(f.effects.host, 0);
 });
 
 test('setup preview cannot deliver a Host scan across an account change', async t => {

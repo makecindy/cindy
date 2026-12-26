@@ -149,6 +149,7 @@ export interface HostAgentGraphOptions {
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
   onWorktreeChanged?: (sessionId: string) => void;
   isSessionInTurn?: (id: string) => boolean;
+  hasQueuedWorkerUserInput?: (id: string) => boolean;
   resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
   wakeSession?: (id: string, reason: string) => void;
   ensureProviderCatalog?: () => Promise<unknown>;
@@ -629,6 +630,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const autoReview = createHostAutoReview({
     userDataDir: options.userDataDir, getMaker: () => maker, gateway: options.gateway,
     reportGatewayKeyRejected: options.reportGatewayKeyRejected, providerConfig: config,
+    hasQueuedWorkerUserInput: options.hasQueuedWorkerUserInput,
     bridge: () => options.codexRuntime?.subscriptions.bridge ?? null,
     expandRouteRef: options.expandRouteRef,
     ...(options.auxiliary ? { auxiliary: options.auxiliary } : {}),

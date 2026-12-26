@@ -36,7 +36,6 @@ import {
 
 const MAX_TOOL_OUTPUT_CHARS = 200_000;
 const MAX_RECENT_PERMISSION_REJECTIONS = 256;
-const MAX_RECENT_SETTLED_TOOL_CALLS = 1024;
 
 interface ToolState extends AcpToolCallFields {
   settled: boolean;
@@ -188,7 +187,7 @@ export class AcpUpdateTranslator {
   private planTurnId: string | undefined;
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
-  private readonly recentSettledToolCalls = new Set<string>();
+  private readonly settledToolCalls = new Set<string>();
   private plan: AcpPlanEntry[] | null = null;
   private readonly now: () => number;
 
@@ -470,7 +469,7 @@ export class AcpUpdateTranslator {
   }
 
   private upsertTool(fields: AcpToolCallFields, events: AgentEvent[]): ToolState {
-    if (!this.tools.has(fields.toolCallId) && this.recentSettledToolCalls.has(fields.toolCallId)) {
+    if (!this.tools.has(fields.toolCallId) && this.settledToolCalls.has(fields.toolCallId)) {
       return { ...fields, settled: true };
     }
     this.flushText(events);
@@ -509,10 +508,7 @@ export class AcpUpdateTranslator {
   }
 
   private rememberSettledToolCall(toolCallId: string): void {
-    this.recentSettledToolCalls.add(toolCallId);
-    if (this.recentSettledToolCalls.size > MAX_RECENT_SETTLED_TOOL_CALLS) {
-      this.recentSettledToolCalls.delete(this.recentSettledToolCalls.values().next().value!);
-    }
+    this.settledToolCalls.add(toolCallId);
   }
 
   private mountedMcpTool(tool: ToolState): ReturnType<typeof parseAcpMcpToolName> {

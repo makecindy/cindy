@@ -156,6 +156,8 @@ export interface PiTranslateContext {
   usageReceipts: PiUsageReceipt[];
   usageReceiptCursor: number;
   contextTokens: number;
+  contextMeasured: boolean;
+  preserveUnmeasuredContext?: boolean;
   costUsd: number;
   isStreaming: boolean;
   turnGeneration: number;
@@ -275,6 +277,7 @@ export function createPiTranslateContext(
     usageReceipts: [],
     usageReceiptCursor: 0,
     contextTokens: 0,
+    contextMeasured: false,
     costUsd: 0,
     isStreaming: false,
     turnGeneration: 0,
@@ -476,6 +479,15 @@ export function usageSnapshotOf(ctx: PiTranslateContext): UsageSnapshot {
   );
 }
 
+export function piDoneUsageSnapshot(
+  ctx: PiTranslateContext,
+): Omit<UsageSnapshot, 'contextTokens'> & { contextTokens?: number } {
+  const snapshot = usageSnapshotOf(ctx);
+  if (!ctx.preserveUnmeasuredContext || ctx.contextMeasured) return snapshot;
+  const { contextTokens, ...remaining } = snapshot;
+  return remaining;
+}
+
 export function pushPiTurnStartStatus(
   queue: AsyncQueue<AgentEvent>,
   ctx: PiTranslateContext,
@@ -578,10 +590,12 @@ function pushStatus(
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
   else clearDeferredPhaseStatus(ctx);
+  const snapshot = extras?.snapshot
+    ?? (text === 'Done' && !isRunning ? piDoneUsageSnapshot(ctx) : usageSnapshotOf(ctx));
   queue.push({
     type: 'status',
     data: {
-      status: text, ...(extras?.snapshot ?? usageSnapshotOf(ctx)), isRunning,
+      status: text, ...snapshot, isRunning,
       ...(extras?.contextSnapshotAuthoritative ? { contextSnapshotAuthoritative: true } : {}),
     },
     source: 'pi',
@@ -634,7 +648,10 @@ function applyUsage(
   ctx.turnCacheRead += cacheRead;
   ctx.turnCacheWrite += cacheWrite;
   const requestContextTokens = input + cacheRead + cacheWrite;
-  if (requestContextTokens > 0) ctx.contextTokens = requestContextTokens;
+  if (requestContextTokens > 0) {
+    ctx.contextTokens = requestContextTokens;
+    ctx.contextMeasured = true;
+  }
   const cost = usage.cost?.total;
   if (typeof cost === 'number' && Number.isFinite(cost)) ctx.costUsd += cost;
   ctx.requestUsageTracker.ingest({ model, inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheCreateTokens: cacheWrite });
@@ -1000,6 +1017,7 @@ function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string;
   if (!measured) return;
   ctx.contextTokens = measured.promptTokens;
   ctx.contextWindow = measured.contextWindow;
+  ctx.contextMeasured = true;
 }
 
 function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
@@ -1864,7 +1882,10 @@ function translatePiEventInternal(
       const postTokens = result?.estimatedTokensAfter;
       const hasCurrentSnapshot = belongsToCurrentTurn
         && typeof postTokens === 'number' && Number.isFinite(postTokens) && postTokens >= 0;
-      if (hasCurrentSnapshot) ctx.contextTokens = postTokens;
+      if (hasCurrentSnapshot) {
+        ctx.contextTokens = postTokens;
+        if (postTokens > 0) ctx.contextMeasured = true;
+      }
       queue.push({
         type: 'compact_boundary',
         data: {
