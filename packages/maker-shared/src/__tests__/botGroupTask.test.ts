@@ -155,6 +155,14 @@ describe('live group task card (revision 2)', () => {
     ['Unstyled https://example.test/id__中文', 'Unstyled https://example.test/id__中文'],
     ['[a](<x`y>) then `](<` and [b](ref) `>)`', 'a then ](< and b >)'],
     ['**See https://example.test/x**—https://example.test/v__1', 'See https://example.test/x—https://example.test/v__1'],
+    ['**https://a.test**—**https://b.test**', 'https://a.test—https://b.test'],
+    ['__https://a.test/x__–__https://b.test/y___', 'https://a.test/x–https://b.test/y_'],
+    ['**https://a.test**—__https://b.test/b__c__…~~https://c.test~~!', 'https://a.test—https://b.test/b__c…https://c.test!'],
+    ['**https://a.test**—**done** https://b.test/x**', 'https://a.test—done https://b.test/x**'],
+    ['https://a.test/a__b**v** https://b.test/x**', 'https://a.test/a__b**v** https://b.test/x**'],
+    ['https://a.test—**https://b.test**', 'https://a.test—https://b.test'],
+    ['https://a.test—**[docs](ref)**', 'https://a.test—docs'],
+    ['**https://a.test**或**https://b.test**', 'https://a.test或https://b.test'],
     ['**See https://example.test/old**—*read*', 'See https://example.test/old—read'],
     ['Matrix $$ a \\\\ b $$ ready', 'Matrix $$ a \\\\ b $$ ready'],
     ['Use <https://example.test/a`b> [docs](guide) <https://example.test/t`y>', 'Use <https://example.test/a`b> docs <https://example.test/t`y>'],
@@ -178,6 +186,8 @@ describe('live group task card (revision 2)', () => {
   it.each([
     String.raw`\(\begin{pmatrix}1\\2\end{pmatrix}\)`,
     String.raw`\[ \begin{pmatrix}1\\2\end{pmatrix} \]`,
+    String.raw`\(\begin{matrix}1\\2\end{matrix}\text{<https://x.test>}\)`,
+    String.raw`\[\text{<${['a', 'x.test'].join('@')}>}\begin{matrix}1\\2\end{matrix}\]`,
     String.raw`$\begin{pmatrix}1\\2\end{pmatrix}\text{https://x.test}$`,
     String.raw`$$ \text{http://x.test/a__b} \begin{matrix}a\\b\end{matrix} $$`,
     String.raw`$2 \begin{matrix}a\\b\end{matrix} https://x.test$`,
@@ -202,6 +212,7 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(String.raw`\\(a\\b\\) **next**`)).toBe(String.raw`\(a\b\) next`);
     expect(botGroupLiveTaskReplyLine(String.raw`\[a\\b\) [next](doc)`)).toBe(String.raw`\[a\b\) next`);
     expect(botGroupLiveTaskReplyLine('\\( `__code__` **next** \\)')).toBe('\\( __code__ next \\)');
+    expect(botGroupLiveTaskReplyLine(String.raw`\(a\\b <https://x.test> \] [next](d)`)).toBe(String.raw`\(a\b <https://x.test> \] next`);
   });
 
   it('keeps backticks inside email autolinks separate from code and link labels', () => {

@@ -159,7 +159,6 @@ function replyDelimiterEnds(input: string): Map<number, number> {
   for (let match; (match = delimiters.exec(input)); ) {
     const { 0: token, index } = match;
     if (token.startsWith('<')) {
-      mathStart = -1;
       ends.set(index, delimiters.lastIndex - 1);
     } else if (token.startsWith('`')) {
       mathStart = -1;
@@ -207,7 +206,7 @@ function plainReplyLine(input: string): string {
     : input;
   let cursor = 0;
   const tokens =
-    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’])+|\\[\\!`(\[\]$]|<|\$\$(?:\\[^`]|[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
+    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’—–…])+|\\[\\!`(\[\]$]|<|\$\$(?:\\[^`]|[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
   while (cursor < input.length) {
     tokens.lastIndex = cursor;
     const match = tokens.exec(scanWithMaskedUrlDollars);
@@ -267,36 +266,38 @@ function plainReplyLine(input: string): string {
     else open.delete(marker);
   };
   let openedUntil = -1;
+  let textStart = 0;
   return parts.join('')
-    .replace(/https?:\/\/(?:(?!https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’])+|\*\*|__|~~|[*_]/gi, (token, index: number, line: string) => {
-      if (token.length <= 2) {
-        if (open.has(token) && index > 0 && index !== openedUntil && !/\s/.test(line[index - 1]!)) close(token);
-        else if (isMarkdownWrapOpenBoundary(line[index - 1]) && /\S/.test(line.charAt(index + token.length))) {
-          open.set(token, (open.get(token) ?? 0) + 1);
-          openedUntil = index + token.length;
+    .replace(/https?:\/\/(?:(?!https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’—–…])+/gi, (token, index: number, line: string) => {
+      for (const { 0: marker, index: offset } of line.slice(textStart, index).matchAll(/\*\*|__|~~|[*_]/g)) {
+        const at = textStart + offset;
+        if (open.has(marker) && at > 0 && at !== openedUntil && !/\s/.test(line[at - 1]!)) close(marker);
+        else if (isMarkdownWrapOpenBoundary(line[at - 1]) && /\S/.test(line.charAt(at + marker.length))) {
+          open.set(marker, (open.get(marker) ?? 0) + 1);
+          openedUntil = at + marker.length;
         }
-        return token;
       }
       let end = token.length;
       while (end > 0 && '.,;:!?)]'.includes(token.charAt(end - 1))) end--;
       if (open.size) {
         for (const run of token.matchAll(/[*_~]+/g)) {
           const next = run.index + run[0].length;
-          if (/[—–…\u3040-\u30ff\u3400-\u9fff]/.test(token.charAt(next))
+          if (/[\u3040-\u30ff\u3400-\u9fff]/.test(token.charAt(next))
             && [...open.keys()].some((marker) => run[0].endsWith(marker))) {
             end = next;
             break;
           }
         }
       }
-      const initial = end;
+      const suffixStart = end;
       for (const marker of open.keys()) {
         while (open.has(marker) && token.endsWith(marker, end)) {
           close(marker);
           end -= marker.length;
         }
       }
-      if (end !== initial) return keep(token.slice(0, end)) + token.slice(end);
+      textStart = index + suffixStart;
+      if (end < suffixStart) return keep(token.slice(0, end)) + token.slice(end);
       return keep(token);
     })
     .replace(/(\*\*|__|~~)/g, '')
