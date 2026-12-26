@@ -14,6 +14,7 @@ import { createHostServer } from '../server.mjs';
 import { createHostService } from '../service.mjs';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostWriteAdmission, runHostRequest } from './profile-hold.js';
+import { bindHostProfileServices } from './profile-services.js';
 
 const CHANNEL = 'maker:provider:remote-access:set';
 const HELD = 'desktop owns the profile';
@@ -23,6 +24,7 @@ function profile(t: TestContext) {
   const queue = createInputQueue({ getMaker: () => null, hub: { publish() {} } });
   t.after(() => queue.dispose());
   return {
+    queue,
     ...createHostWriteAdmission(queue.profileHoldReason, () => false),
     hold: () => queue.holdForDesktop(HELD),
     async cycle() {
@@ -31,6 +33,17 @@ function profile(t: TestContext) {
       assert.equal(queue.profileHoldReason(), null);
     },
   };
+}
+
+function signIn(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-profile-hold-'));
+  configureUserDataDir(dir);
+  commitVolatileAppSession('cloud', 'owner-1', true);
+  t.after(() => {
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
 }
 
 function pause() {
@@ -87,13 +100,7 @@ test('a nested entry keeps the outer request, and work left running after the re
 });
 
 test('a window setting that waited for the provider list across a hold leaves the newer choice alone', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-profile-hold-'));
-  configureUserDataDir(dir);
-  commitVolatileAppSession('cloud', 'owner-1', true);
-  t.after(() => {
-    commitVolatileAppSession('signed-out', null, true);
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
+  signIn(t);
   const owner = getActiveDataOwnerPushStamp();
   const p = profile(t), gate = pause(), saved: boolean[] = [];
   let wait: () => Promise<void> = gate.wait;
@@ -146,4 +153,22 @@ test('an HTTP service write that waited across a hold is refused', async t => {
   await old;
   assert.equal((await service('/api/input/stop', { sessionId: 'new' })).status, 200);
   assert.deepEqual(saved, ['new']);
+});
+
+test('memory and project saves that waited across a hold are refused', async t => {
+  const userDataDir = signIn(t), p = profile(t), gate = pause();
+  const services = bindHostProfileServices({ profileHoldReason: p.queue.profileHoldReason, profileHoldGeneration: p.queue.profileHoldGeneration });
+  const { manager } = services.memory({ userDataDir, ownerId: 'owner-1' } as Parameters<typeof services.memory>[0]);
+  const project = services.project({ platform: () => null, changed: () => assert.fail('an old project save went through') });
+  const root = path.join(userDataDir, 'project');
+  fs.mkdirSync(root);
+  const old = runHostRequest(async () => {
+    await gate.wait();
+    await assert.rejects(manager.getStore('scope'), interrupted);
+    await assert.rejects(project({ path: root, displayName: 'waited' }), interrupted);
+  });
+  await gate.entered;
+  await p.cycle();
+  gate.resume();
+  await old;
 });

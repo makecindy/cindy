@@ -22,13 +22,18 @@ export async function runHostRequest<T>(run: () => T | Promise<T>): Promise<T> {
   try { return await requests.run(request, run); } finally { request.open = false; }
 }
 
-function requestInterrupted() {
+export function requestHold(hold: ProfileHold | null): ProfileHold | null {
   const request = requests.getStore();
-  return request?.open === true && request.holds !== holds;
+  return hold ?? (request?.open === true && request.holds !== holds ? interruptedRequest : null);
+}
+
+export function assertRequestCurrent(): void {
+  const held = requestHold(null);
+  if (held) throw holdError(held);
 }
 
 export function createHostWriteAdmission(profileHold: () => ProfileHold | null, isDraining: () => boolean) {
-  const reason = () => isDraining() ? ownerWriteDrain : profileHold() ?? (requestInterrupted() ? interruptedRequest : null);
+  const reason = () => isDraining() ? ownerWriteDrain : requestHold(profileHold());
   return { reason, assertWritable() { const held = reason(); if (held) throw holdError(held); } };
 }
 

@@ -182,6 +182,7 @@ import {
 import { markModelGroupSessionTaskEffort, peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
 import { explicitPorts } from './explicit-ports.ts';
+import { assertRequestCurrent } from './profile-hold.ts';
 
 interface HostPendingSwitchOptions {
   signal?: AbortSignal;
@@ -677,10 +678,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     }),
     log: deps.log,
   }));
-  const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = (sessionId, patch, options) => persistSessionFieldsWith(explicitPorts<Parameters<typeof persistSessionFieldsWith>[0]>({
-    captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
-    applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
-  }), sessionId, patch, options);
+  const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = async (sessionId, patch, options) => {
+    assertRequestCurrent();
+    return persistSessionFieldsWith(explicitPorts<Parameters<typeof persistSessionFieldsWith>[0]>({
+      captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
+      applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
+    }), sessionId, patch, options);
+  };
   function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
     if (!deps.agentLocation) throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId: deviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
     return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, true);
