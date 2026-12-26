@@ -492,7 +492,7 @@ describe('attached SSH links listed above the current directory', () => {
 
   it('keeps the grant when adding a listed link whose name ends in a space', async () => {
     const { tree, statRemotePath, listRemoteDir, props } = await browseTree();
-    tree[root]!.push({ name: 'alias ', kind: 'symlink' });
+    tree[root]!.push({ name: 'alias ', kind: 'symlink' }, { name: 'alias', kind: 'dir' });
     await submit(root, 'refresh');
     const path = root + '/alias ';
     await submit(path);
