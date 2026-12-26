@@ -38,10 +38,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 vi.mock('../transport.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../transport.js')>();
-  return {
-    ...actual,
-    createPiStdioTransport: (opts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
-      const program = `
+  const program = `
         const { spawn } = require('node:child_process');
         const readline = require('node:readline');
         const { writeSync, closeSync } = require('node:fs');
@@ -167,19 +164,22 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
         });
       `;
-      const buildTransport = (transportOpts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
-        const env: Record<string, string | undefined> = {};
-        for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP']) {
-          if (process.env[key] !== undefined) env[key] = process.env[key];
-        }
-        if (fixture.historyFixture) env.FIXTURE_HISTORY = '1';
-        fixture.packageToken = transportOpts.env.CINDY_PI_PACKAGE_MANAGEMENT;
-        return actual.createPiStdioTransport({
-          ...transportOpts, binaryPath: process.execPath, args: ['-e', program], env,
-        });
-      };
-      fixture.makeTransport = (transportOpts) =>
-        buildTransport(transportOpts as unknown as Parameters<typeof actual.createPiStdioTransport>[0]);
+  const buildTransport = (transportOpts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
+    const env: Record<string, string | undefined> = {};
+    for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP']) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+    if (fixture.historyFixture) env.FIXTURE_HISTORY = '1';
+    fixture.packageToken = transportOpts.env.CINDY_PI_PACKAGE_MANAGEMENT;
+    return actual.createPiStdioTransport({
+      ...transportOpts, binaryPath: process.execPath, args: ['-e', program], env,
+    });
+  };
+  fixture.makeTransport = (transportOpts) =>
+    buildTransport(transportOpts as unknown as Parameters<typeof actual.createPiStdioTransport>[0]);
+  return {
+    ...actual,
+    createPiStdioTransport: (opts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
       fixture.transport = buildTransport(opts);
       return fixture.transport;
     },
