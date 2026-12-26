@@ -114,7 +114,8 @@ test('dispatch has no production importers or writer registration', () => {
     /provider-share-delegation|providerShareDelegationCore|createShareDelegationCore|createHostShareDelegation/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareDelegationCore.ts', 'agent/wave4/providerShareDirectSourcesCore.ts',
-    'agent/wave4/providerShareExecutorSourcesCore.ts', 'assembly/provider-share-delegation.ts']
+    'agent/wave4/providerShareExecutorSourcesCore.ts', 'assembly/provider-share-delegation.ts',
+    'assembly/provider-share-executor-guest.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|registerHost|hostIpcEntries|hostIpcDomains/);

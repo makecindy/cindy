@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.js';
 import {
   GROUP, GUEST, HOUR, MEMBER, OTHER_GUEST, OWNER, SHARE, createShareServer, groupOf, shareComputer, shareWorkspace, until, usageFileOf,
   writeDesktopDirectRecord, type ShareNetwork,
@@ -30,6 +31,16 @@ const bytes = (f: World) => fs.readFileSync(usageFileOf(f.space), 'utf8');
 function jump(t: TestContext, ms: number) {
   const now = Date.now;
   t.mock.method(Date, 'now', () => now() + ms);
+}
+
+async function recheck(t: TestContext, f: Awaited<ReturnType<typeof owned>>) {
+  const checks = f.server.count('/delegations/check');
+  for (let minute = 0; minute < 4 && f.server.count('/delegations/check') === checks; minute++) {
+    jump(t, 61_000);
+    // real-wait: 复查由每秒一次的真实计时器发起
+    await new Promise(resolve => setTimeout(resolve, slowFsScaledTimeout(1_500, '复查要排队发出')));
+  }
+  assert.ok(f.server.count('/delegations/check') > checks);
 }
 
 test('dormant: no production module loads the shared execution sources or assemblies', () => {
@@ -104,6 +115,67 @@ test('a turn that ends just after its lease expired is still charged to the gues
   assert.equal(f.owner.tokens(), 15);
   await assert.rejects(chat.send('turn-2'));
   assert.deepEqual(f.mini.texts(), ['turn-1']);
+});
+
+test('a turn that outlives the lease it started with is charged under the renewed one', async t => {
+  const f = await owned(t);
+  await f.owner.allocate('session-1');
+  const chat = await f.mini.converse(GUEST, 'session-1');
+  const finish = Promise.withResolvers<void>();
+  f.mini.engine.pace.finish = finish.promise;
+  await chat.send('turn-1');
+  await until(() => f.mini.engine.pace.listening > 0, 'the task to start');
+  jump(t, 14 * 60_000);
+  await f.owner.allocate('session-1');
+  await recheck(t, f);
+  jump(t, 20 * 60_000);
+  assert.deepEqual(f.holders('session-1'), []);
+  finish.resolve();
+  await until(() => f.owner.tokens() > 0, 'late usage');
+  assert.equal(f.owner.tokens(), 15);
+});
+
+test('a guest removed while the owner cannot reach the computer running the task is stopped by the next check', async t => {
+  const f = await owned(t);
+  await f.owner.allocate('session-1');
+  const chat = await f.mini.converse(GUEST, 'session-1');
+  await chat.send('turn-1');
+  await recheck(t, f);
+  f.server.state.down = true;
+  await recheck(t, f);
+  assert.deepEqual(f.holders('session-1'), ['mac-mini']);
+  f.server.state.down = false;
+  f.mini.link.online = false;
+  f.server.grants.clear();
+  await recheck(t, f);
+  await until(() => f.holders('session-1').length === 0, 'the task to be withdrawn');
+  await until(() => f.mini.host.activeControllers().length === 0, 'the task to be closed');
+  await assert.rejects(chat.send('turn-2'));
+  assert.deepEqual(f.mini.texts(), ['turn-1']);
+});
+
+test('a renewal that fails halfway is repaired and the session goes on', async t => {
+  const f = await owned(t);
+  await f.owner.allocate('session-1');
+  f.server.state.onGrant = () => { f.mini.link.online = false; };
+  assert.equal(await f.owner.allocate('session-1'), null);
+  f.server.state.onGrant = null;
+  f.mini.link.online = true;
+  await f.owner.direct.refresh();
+  assert.equal((await f.owner.allocate('session-1'))?.deviceId, 'mac-mini');
+  assert.deepEqual(f.holders('session-1'), ['mac-mini']);
+});
+
+test('a guest device the owner has blocked gets no task on another computer and cannot renew one', async t => {
+  const f = await owned(t);
+  await f.owner.allocate('session-1');
+  const grants = f.server.count('/delegations');
+  f.owner.state.settings = { remoteControlEnabled: true, agentNetEnabled: false, revokedControllers: ['guest-pc'] };
+  assert.equal(await f.owner.allocate('session-1'), null);
+  assert.equal(await f.owner.allocate('session-2'), null);
+  assert.equal(f.server.count('/delegations'), grants);
+  f.owner.state.settings = { remoteControlEnabled: true, agentNetEnabled: false, revokedControllers: [] };
+  assert.equal((await f.owner.allocate('session-1'))?.deviceId, 'mac-mini');
 });
 
 test('an unreachable computer is skipped and the task goes to the next one', async t => {

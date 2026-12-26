@@ -132,6 +132,7 @@ export function createShareExecutorGuest(ports: ShareExecutorGuestPorts) {
         reshare: owned.reshare,
       };
     },
+    remember(controller: string, sessionId: string) { receiptOf(controller, sessionId); },
     retry() { for (const id of [...pending.keys()]) send(id); },
   };
 }

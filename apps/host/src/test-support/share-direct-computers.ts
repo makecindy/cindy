@@ -55,7 +55,7 @@ const offline = () => Object.assign(new Error('[DEVICE_OFFLINE] computer is offl
 export function createShareServer() {
   const grants = new Map<string, { generation: string; expiresAt: number; ownerDeviceId: string }>();
   const calls: Array<{ device: string; path: string; body: Body }> = [];
-  const state = { leaseMs: 20 * 60_000, down: false, assignments: [] as Array<Record<string, unknown>>, joinedAt: 5 as number | null, usage: [] as Array<Record<string, unknown>> };
+  const state = { leaseMs: 20 * 60_000, down: false, assignments: [] as Array<Record<string, unknown>>, joinedAt: 5 as number | null, usage: [] as Array<Record<string, unknown>>, onGrant: null as (() => void) | null };
   const api = (device: string) => async <T>(route: string, init: ApiFetchOptions): Promise<T> => {
     const base = typeof init.baseUrl === 'function' ? init.baseUrl() : init.baseUrl;
     if (base !== ENDPOINT) throw new Error('unexpected endpoint');
@@ -69,6 +69,7 @@ export function createShareServer() {
     if (route.endsWith('/delegations')) {
       const grant = { generation: randomUUID(), expiresAt: Date.now() + state.leaseMs, ownerDeviceId: device };
       grants.set(pair, grant);
+      state.onGrant?.();
       return reply({ generation: grant.generation, expiresAt: grant.expiresAt });
     }
     if (route.endsWith('/delegations/revoke')) {
@@ -305,6 +306,7 @@ export async function shareComputer(space: Space, server: ShareServer, network: 
     fastPolicies, fastPolicyChanged() {}, encrypted: null, readProviders, models, connect,
     files: () => ({ members: path.join(dir, 'provider-share-standby-members.json'), usage: path.join(dir, 'provider-share-standby-usage.json') }),
     session: () => runtime.session, captureWritable: () => guard.check,
+    revokeGuest: peer => host.abortControllers(id => id === peer),
     purgeGuest: (peer, _reapproved, purge) => host.purgeControllers(id => id === peer, true, purge.check),
   });
   const session = runtime.session = delegatedSession(device, executor, live, controller.signal, () => state.held);
@@ -402,6 +404,7 @@ export async function shareComputer(space: Space, server: ShareServer, network: 
     if (stopped) return;
     stopped = true;
     await direct.close();
+    executor.close();
     guests.close();
     await lifecycle.stop();
     await guests.settled();
