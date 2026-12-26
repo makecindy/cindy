@@ -20,6 +20,7 @@ export const domesticImChannels = {
   'wechatBot:cancel-authorization': 'wechat',
   'wechatBot:unbind': 'wechat',
   'wechatBot:set-companion': 'wechat',
+  'wechatBot:set-sync-desktop-replies': 'wechat',
   'wechatBot:reset-working-directory': 'wechat',
   'wechatBot:set-working-directory': 'wechat',
   'wecomGroupNotification:get-state': 'wecom',
@@ -37,6 +38,7 @@ export interface DomesticWechatPorts {
   cancel(scope: DomesticImScope): void;
   unbind(scope: DomesticImScope): Promise<void>;
   setCompanion(botId: string | null, allowReassign: boolean, scope: DomesticImScope): Promise<unknown>;
+  setSyncDesktopReplies(enabled: boolean, scope: DomesticImScope): unknown;
   resetWorkingDirectory(scope: DomesticImScope): unknown;
   setWorkingDirectory(selected: string, scope: DomesticImScope): unknown;
 }
@@ -104,6 +106,10 @@ export async function runDomesticImOperation(
       result = await required(ports.wechat).setCompanion(botId, allowReassign, scope);
       break;
     }
+    case 'wechatBot:set-sync-desktop-replies':
+      if (typeof args[0] !== 'boolean') throw new Error('[INVALID_ARGUMENT] WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
+      result = required(ports.wechat).setSyncDesktopReplies(args[0], scope);
+      break;
     case 'wechatBot:reset-working-directory':
       result = required(ports.wechat).resetWorkingDirectory(scope);
       break;

@@ -802,6 +802,24 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
     projectionCapability: state.continuationInFlightProjectionCapability,
   });
 
+  it('shows only the known Pi region guidance alongside native retry counts until recovery', () => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const retry = (source: 'pi' | 'codex', message: string) => handleStreamEvent(EMPTY_SESSION_STATE, {
+      sessionId: SID, source, type: 'error',
+      data: { message, errorStatus: 400, isTerminal: false, willRetry: true, retryAttempt: 1, maxRetries: 6 },
+    });
+    const message = JSON.stringify({ message: guidance });
+    expect(composerReconnect(retry('codex', message))?.providerGuidance).toBeUndefined();
+    expect(composerReconnect(retry('pi', message + ' suffix'))?.providerGuidance).toBeUndefined();
+    const pending = retry('pi', message);
+    expect(composerReconnect(pending)).toMatchObject({
+      recoveryAction: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance,
+    });
+    expect(composerReconnect(handleStreamEvent(pending, {
+      sessionId: SID, source: 'pi', type: 'text', data: { text: 'Recovered', isFinal: false },
+    }))).toBeNull();
+  });
+
   it.each(['codex', 'pi'] as const)('%s reconnect overrides stale generation until substantive output or termination', (source) => {
     const generating = {
       ...EMPTY_SESSION_STATE,

@@ -49,6 +49,7 @@ function ownerHandler(seen: string[], executorDeviceId = EXECUTOR_DEVICE) {
     if (request.op === 'caps') return { directGuestExecution: true };
     if (request.op === 'allocate') return { ...allocated, deviceId: executorDeviceId };
     if (request.op === 'direct-release') return { ok: true };
+    if (request.op === 'direct-locate') return (request as { sessionId?: string }).sessionId === SESSION ? { deviceId: executorDeviceId } : null;
     throw new Error('unexpected owner request ' + request.op);
   };
 }
@@ -60,6 +61,7 @@ const close = (runId: string) => [{ op: 'close', runId, mode: 'close', reason: '
 const allocate = () => [{ op: 'allocate', agentKind: 'claude-code', model: 'claude-opus', sessionId: SESSION }];
 const release = () => [{ op: 'direct-release', sessionId: SESSION, generation: allocated.generation }];
 const caps = () => [{ op: 'caps' }];
+const locate = (sessionId = SESSION) => [{ op: 'direct-locate', sessionId }];
 
 async function started(link: { send(target: ShareLinkTarget, args: unknown[], options: ShareOutboundSendOptions): Promise<unknown> },
   target: ShareLinkTarget, runId: string, runtime: { state: { starts: number } }, c: ReturnType<typeof counted>, starts = 1) {
@@ -207,6 +209,27 @@ test('a pending grant only sends caps, and a grant naming another computer, shar
   const elapsed = executorTarget(e.grantFor({ current: true }, { expiresAt: Date.now() - 60_000, generation: 'old-generation-on-a-renewed-grant' }));
   assert.equal((await e.link.send(elapsed, caps(), c.options())).ok, true, 'an elapsed expiresAt with a current grant is written');
   assert.equal(e.h.executorInvokes().length, executorBefore + 1);
+});
+
+test('only the owner is asked where a task history is, a missing record comes back as null, and a pending or granted executor is refused unwritten', { timeout: 60_000 }, async t => {
+  const e = await threeEnds(t);
+  const access = { current: true };
+  const c = counted();
+  const signal = new AbortController().signal;
+  await e.link.connect(ownerTarget(access), signal);
+  assert.deepEqual(await e.link.send(ownerTarget(access), locate(), c.options()), { ok: true, result: { deviceId: EXECUTOR_DEVICE } });
+  assert.deepEqual(await e.link.send(ownerTarget(access), locate('never-shared'), c.options()), { ok: true, result: null });
+  assert.deepEqual(e.owner, ['direct-locate', 'direct-locate']);
+  for (const phase of ['pending', 'granted'] as const) {
+    const target = executorTarget(e.grantFor({ current: true }, { phase }));
+    await e.link.connect(target, signal);
+    const written = c.calls.written;
+    await assert.rejects(e.link.send(target, locate(), c.options()), /PERMISSION_DENIED/, phase);
+    assert.deepEqual([c.calls.written, e.executorFrames()], [written, []], phase);
+  }
+  access.current = false;
+  await assert.rejects(e.link.send(ownerTarget(access), locate(), c.options()), /PERMISSION_DENIED/);
+  assert.equal(e.owner.length, 2);
 });
 
 test('while an executor request is in flight, a change drops the late reply and nothing is resent after recovery', { timeout: 240_000 }, async t => {

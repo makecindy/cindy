@@ -480,10 +480,11 @@ test('A to B to A during guarded lease publication leaves an original-owner rece
   assert.equal(f.db.prepare('SELECT count(*) FROM sessions WHERE id = ?').pluck().get(request.sessionId), 0);
   const hooks = createHostMakerLifecycleHooks(
     { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0], {});
-  const turn = (agentKind: string) => hooks.beforeTurn!(
-    { id: request.sessionId, agentKind } as unknown as Parameters<NonNullable<typeof hooks.beforeTurn>>[0]);
-  await assert.rejects(turn('acp'), /did not complete/);
-  await turn('pi');
+  const turn = (agentKind: string, workDir: string) => hooks.beforeTurn!(
+    { id: request.sessionId, agentKind, workDir } as unknown as Parameters<NonNullable<typeof hooks.beforeTurn>>[0]);
+  await assert.rejects(turn('acp', receipt.path), /did not complete/);
+  await assert.rejects(turn('pi', receipt.path), /工作区检出未完成/);
+  await turn('pi', f.repo);
 });
 
 test('hold after the quarantine receipt does not start a Git move, then cancel resumes for the owner', { timeout: 30_000 }, async t => {

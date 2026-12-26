@@ -407,6 +407,23 @@ describe('resolveRemoteSessionContextWindowBounds', () => {
     }
   });
 
+  it('caps a share-scoped default and saved budget at the catalog maximum', async () => {
+    writeModelContextLimit('claude-code', 'remote-provider', 'claude-1m', 1_200_000, 'share:sh-1');
+    for (const budget of [null, 1_300_000]) {
+      const resolved = await resolveRemoteSessionContextWindowBounds({
+        agentDeviceId: 'share:sh-1', agent: 'claude-code', providerId: 'remote-provider',
+        modelId: 'claude-1m', budget, budgetCustomized: budget !== null,
+        readCatalog: async () => ({ views: [remoteProvider as never] }),
+      });
+      const view = projectSessionContextWindow(source(resolved));
+      expect(view).toMatchObject({ defaultWindow: 1_000_000, currentWindow: 1_000_000, maxWindow: 1_000_000 });
+      expect(view.options.every((option) => option.tokens <= 1_000_000)).toBe(true);
+      expect(resolveSessionContextWindowBudget(view, 'default')).toEqual({ ok: true, budget: null });
+      expect(resolveSessionContextWindowBudget(view, 'max')).toEqual({ ok: true, budget: null });
+      expect(resolveSessionContextWindowBudget(view, 1_200_000).ok).toBe(false);
+    }
+  });
+
   it('respects remote contextWindowOverride using remote mode semantics', async () => {
     const resolved = await resolveRemoteSessionContextWindowBounds({
       agentDeviceId: 'dev-remote-1',
