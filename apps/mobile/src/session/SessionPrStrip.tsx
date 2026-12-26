@@ -12,7 +12,9 @@ import {
   Alert,
   AppState,
   BackHandler,
+  Dimensions,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -760,6 +762,9 @@ export function SessionPrStripView({
   });
   const maxCapsuleWidth = dockWidth > horizontalInset * 2 ? dockWidth - horizontalInset * 2 : undefined;
   const mountCards = !settledCollapsed && (expanded || reduceMotion === false);
+  const screen = mountCards && Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const tabletCards = screen !== null && Math.min(screen.width, screen.height) >= 600;
+  const exitingTabletCards = tabletCards && !expanded;
 
   return (
     <>
@@ -861,6 +866,7 @@ export function SessionPrStripView({
 
         {mountCards ? (
           <View
+            importantForAccessibility={exitingTabletCards ? 'no-hide-descendants' : undefined}
             onAccessibilityEscape={() => collapse(false)}
             pointerEvents={expanded ? 'auto' : 'none'}
             style={styles.cardsLayer}
@@ -884,12 +890,13 @@ export function SessionPrStripView({
                     progress={progress}
                   >
                     <PrStripCard
+                      exiting={exitingTabletCards}
                       onCollapse={() => collapse(false)}
                       onPressIn={() => {
                         suppressCardPressRef.current = false;
                       }}
                       onSelect={() => {
-                        if (suppressCardPressRef.current) return;
+                        if (suppressCardPressRef.current || (tabletCards && !expandedRef.current)) return;
                         setSelected(prStatusKey(row.ref));
                         setVisible(true);
                       }}
@@ -1216,11 +1223,13 @@ const CHECK_LABEL_KEYS: Record<PrChecksSegmentKind, string> = {
 };
 
 function PrStripCard({
+  exiting,
   row,
   onSelect,
   onPressIn,
   onCollapse,
 }: {
+  exiting: boolean;
   row: HomeSessionPrInfo;
   onSelect(): void;
   onPressIn(): void;
@@ -1260,6 +1269,7 @@ function PrStripCard({
         : null;
   return (
     <Pressable
+      {...(exiting ? { accessible: false, focusable: false, disabled: true } : {})}
       accessibilityActions={[{ name: 'collapse', label: t('session.githubPrs.capsule.collapse') }]}
       accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
