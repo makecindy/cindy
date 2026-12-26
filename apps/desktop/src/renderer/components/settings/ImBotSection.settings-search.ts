@@ -41,6 +41,14 @@ export const imBotSettings = defineSettings({
     titleKey: 'settings.imBot.list.projects',
     descriptionKey: 'settings.imBot.list.projectsHint',
     sectionKey: 'settings.sections.imBot',
+    keywordKeys: [
+      'settings.tina.prefs.worktreeModeLabel',
+      'settings.tina.prefs.worktreeModeOnDemand',
+      'settings.tina.prefs.worktreeModeOnDemandHint',
+      'settings.tina.prefs.worktreeModeDirect',
+      'settings.tina.prefs.worktreeModeDirectHint',
+    ],
+    aliases: ['Git worktree', 'worktree', 'direct'],
   },
   changeAll: {
     id: 'imBot.changeAll',
@@ -196,7 +204,10 @@ export const imBotSettings = defineSettings({
     targetId: 'personal-im-wechat',
     titleKey: 'settings.wechatBot.title',
     sectionKey: 'settings.imBot.groups.personal',
-    keywordKeys: ['settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description'],
+    keywordKeys: [
+      'settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description',
+      'settings.wechatBot.syncDesktopReplies.title', 'settings.wechatBot.syncDesktopReplies.hint',
+    ],
     aliases: ['WeChat', '微信', '个人微信'],
   },
   wecom: {

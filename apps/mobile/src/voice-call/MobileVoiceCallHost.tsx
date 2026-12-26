@@ -18,8 +18,9 @@ import { useScreenReaderEnabled } from '@/hooks/useScreenReaderEnabled';
 import {
   subscribeRemoteVoiceCallEvent,
   subscribeRemoteVoiceCallHostDisconnected,
-  useDeviceLink,
 } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkAvailabilityState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   isMobileVoiceCallAudioSupported,
   startMobileVoiceCallAudio,
@@ -92,7 +93,8 @@ async function requestMobileVoiceCallMicPermission(
 
 export function MobileVoiceCallHost() {
   const auth = useAuth();
-  const deviceLink = useDeviceLink();
+  const deviceLink = useDeviceLinkActions();
+  useDeviceLinkAvailabilityState();
   const router = useRouter();
   const { i18n } = useTranslation();
   const insets = useSafeAreaInsets();

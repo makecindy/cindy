@@ -1492,3 +1492,55 @@ it('routes negotiated wallpaper progress only to the original stream, document, 
     expect(() => stream.subscribe(b, 'another', second.signal, right)).toThrow();
   } finally { stop(); }
 });
+
+it('forwards string withdrawalReason on interaction_dismissed SSE events without forwarding decision', async () => {
+  const dismissed: unknown[] = [];
+  const broadcasts: unknown[] = [];
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/events')) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+      res.flushHeaders();
+      res.write('data: {"seq":1,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-1","reason":"question_withdrawn","withdrawalReason":"已从日志确认","decision":{"kind":"ask_user_question","answers":{"q1":"private-draft"}}}\n\n');
+      res.write('data: {"seq":2,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-empty","reason":"question_withdrawn","withdrawalReason":""}\n\n');
+      res.write('data: {"seq":3,"type":"interaction_dismissed","sessionId":"s1","requestId":"ask-nonstring","reason":"question_withdrawn","withdrawalReason":123}\n\n');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const stop = startHostEventBridge({
+    baseUrl: `http://127.0.0.1:${port}`,
+    token: 'test-token',
+    broadcast: (payload) => broadcasts.push(payload),
+    onInteractionDismissed: (payload) => {
+      dismissed.push(payload);
+      if (dismissed.length >= 3) resolveDone();
+    },
+  });
+
+  try {
+    await done;
+  } finally {
+    stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  expect(broadcasts).toEqual([]);
+  expect(dismissed).toEqual([
+    { sessionId: 's1', requestId: 'ask-1', reason: 'question_withdrawn', withdrawalReason: '已从日志确认' },
+    { sessionId: 's1', requestId: 'ask-empty', reason: 'question_withdrawn', withdrawalReason: '' },
+    { sessionId: 's1', requestId: 'ask-nonstring', reason: 'question_withdrawn' },
+  ]);
+});

@@ -9,6 +9,7 @@ import {
   type SessionErrorAttentionDeadline,
   type SessionInterruptionState,
 } from '@cindy/maker-shared/session-activity';
+import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import {
   createRemoteAttentionSuppression,
   isRemoteActivitySuppressed,
@@ -30,6 +31,7 @@ export interface RemoteSessionActivity {
   errorAttention?: SessionErrorAttentionDeadline;
   completionNotification?: 'pending' | 'teammate' | 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
+  autoRunStartedAtMs?: number;
 }
 
 export function isRemoteSessionActivityActive(
@@ -221,6 +223,7 @@ function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boole
     a.errorAttention === b.errorAttention &&
     a.completionToken === b.completionToken &&
     a.turnInboxPolicy === b.turnInboxPolicy &&
+    a.autoRunStartedAtMs === b.autoRunStartedAtMs &&
     a.phase === b.phase &&
     a.compactDetail === b.compactDetail &&
     a.summaryFormat === b.summaryFormat &&
@@ -446,6 +449,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
     : undefined;
   const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
     ? p.turnInboxPolicy : undefined;
+  const autoRunStartedAtMs = p.phase === 'running' ? parseAutoRunStartedAt(p.autoRunStartedAtMs) : undefined;
   const keep = p.phase === 'running' || p.phase === 'needs-interaction' || attention || turnInboxPolicy !== undefined;
   if (!keep) {
     removeRemoteSessionActivityEntry(sessionId, deviceId);
@@ -463,6 +467,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
     attention,
     ...(errorAttention ? { errorAttention } : {}),
     turnInboxPolicy,
+    ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
     completionNotification: p.completionNotification === 'pending' || p.completionNotification === 'teammate' || p.completionNotification === 'silent' ? p.completionNotification : undefined,
   };
   let activityMap = activityByDevice.get(deviceId);
@@ -510,7 +515,8 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
   } else {
     deleteRemoteRunningActivityForSession(deviceId, sessionId);
   }
-  emit(deviceId, sessionId, current?.phase !== next.phase || !isRemoteSessionActivityActive(next));
+  emit(deviceId, sessionId, current?.phase !== next.phase
+    || current.autoRunStartedAtMs !== next.autoRunStartedAtMs || !isRemoteSessionActivityActive(next));
 }
 
 export function reconcileRemoteLegacyErrorTurn(

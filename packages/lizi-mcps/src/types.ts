@@ -816,6 +816,7 @@ export interface LiziMcpSessionContext {
   sessionInstanceId?: string;
   mcpCallerKind?: LiziMcpCallerKind;
   mcpCallerAttested?: boolean;
+  systemGhostRosterPrompt?: string;
 }
 
 export interface CodexHttpMcpConfig {

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,7 @@ import {
   removeAwayGuardCustomImage,
   resolveAwayGuardCover,
 } from '../awayGuardImage';
+import { privacyScreenHtml } from '../remote-desktop/privacyScreenHtml';
 import { AWAY_GUARD_CUSTOM_IMAGE_FILE } from '../../shared/awayGuard';
 
 describe('away guard custom cover image', () => {
@@ -50,6 +52,27 @@ describe('away guard custom cover image', () => {
     })).toEqual({ appearance: 'custom', customImageDataUrl: dataUrl });
   });
 
+  it('shrinks a detailed picture until its cover page can be loaded, and ignores a stored cover that cannot', async () => {
+    const width = 1800;
+    const height = 1200;
+    const detailed = sharp(crypto.randomBytes(width * height * 3), { raw: { width, height, channels: 3 } });
+    const source = path.join(h.dir, 'detailed.jpg');
+    await detailed.clone().jpeg({ quality: 80 }).toFile(source);
+    await importAwayGuardCustomImage(source);
+
+    const dataUrl = await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE);
+    expect(dataUrl).toMatch(/^data:image\/webp;base64,/);
+    expect(encodeURIComponent(privacyScreenHtml('', '', 'custom', dataUrl)).length).toBeLessThan(2 * 1024 * 1024);
+    const stored = await sharp(fs.readFileSync(storedPath())).metadata();
+    expect(stored.width! / stored.height!).toBeCloseTo(width / height, 2);
+
+    fs.writeFileSync(storedPath(), await detailed.clone().webp({ quality: 90 }).toBuffer());
+    expect(await resolveAwayGuardCover({
+      awayGuardAppearance: 'custom',
+      awayGuardCustomImage: AWAY_GUARD_CUSTOM_IMAGE_FILE,
+    })).toEqual({ appearance: 'default', customImageDataUrl: null });
+  });
+
   it('accepts a transparent PNG cover and reports it as a usable custom image', async () => {
     const source = path.join(h.dir, 'transparent.png');
     await sharp({
@@ -61,6 +84,17 @@ describe('away guard custom cover image', () => {
     expect(await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE)).toMatch(
       /^data:image\/webp;base64,/,
     );
+  });
+
+  it('keeps a detailed transparent picture usable on the black cover page', async () => {
+    const source = path.join(h.dir, 'detailed.png');
+    await sharp(crypto.randomBytes(1200 * 1200 * 4), { raw: { width: 1200, height: 1200, channels: 4 } })
+      .png()
+      .toFile(source);
+    await importAwayGuardCustomImage(source);
+    const dataUrl = await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE);
+    expect(dataUrl).toMatch(/^data:image\/webp;base64,/);
+    expect(encodeURIComponent(privacyScreenHtml('', '', 'custom', dataUrl)).length).toBeLessThan(2 * 1024 * 1024);
   });
 
   it('rejects non-image content, oversized files, and unsafe image references', async () => {

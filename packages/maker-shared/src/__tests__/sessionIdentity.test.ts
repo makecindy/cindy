@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSearchableSession, isTaskListSession, sessionWorkspaceTitle, sessionWorktreeLabel } from '../sessionIdentity.js';
+import { isOrcaWorkerVendorOptions, isSearchableSession, isTaskListSession, sessionWorkspaceTitle, sessionWorktreeLabel } from '../sessionIdentity.js';
 
 describe('sessionWorkspaceTitle', () => {
   it('returns Dialogue when there is no working dir', () => {
@@ -43,4 +43,17 @@ it.each([
 ] as const)('classifies task visibility for %j', (row, listed, searchable) => {
   expect(isTaskListSession(row)).toBe(listed);
   expect((['active', 'archived', 'all'] as const).map(scope => isSearchableSession(row, scope))).toEqual(searchable);
+});
+
+it.each([
+  [undefined, false],
+  [null, false],
+  [{ orcaRole: 'lead' }, false],
+  [{ orcaRole: 'worker' }, true],
+  [{ orcaRole: null, orcaRemoteWorker: true }, true],
+  [{ orcaRemoteWorker: true }, true],
+  [{ orcaRemoteWorker: 'true' }, false],
+  [{ orcaRemoteWorker: false, orcaRemoteLead: { releasedAt: 0 } }, false],
+] as const)('classifies the current Orca Worker identity for %j', (options, expected) => {
+  expect(isOrcaWorkerVendorOptions(options)).toBe(expected);
 });

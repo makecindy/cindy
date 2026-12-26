@@ -4,6 +4,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { queueMessageToComposerEditDraft } from '@/lib/queueComposerEdit';
+import { buildRewindDraftAttachments } from '@/lib/rewindDraftAttachments';
+import {
+  cleanupStagedAttachments,
+  stagePinnedAttachment,
+} from '../../main/cindy-media/stagedAttachmentCore';
 import { buildMakerUserMessage, sanitizeQueuedMessageForPersistence, updateQueuedMessageContent } from '../../shared/agentInputQueue';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -134,7 +139,7 @@ const cacheMediaForSession = vi.fn(async () => ({
   size: 10,
 }));
 const cleanupCachedImages = vi.fn(async () => undefined);
-const cleanupStagedChatAttachments = vi.fn(async () => undefined);
+const cleanupStagedChatAttachments = vi.fn(async (_filePaths: readonly string[]): Promise<void> => undefined);
 
 const input = {
   getProjection: vi.fn(async (sessionId: string) => projection(sessionId)),
@@ -2653,6 +2658,135 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     } finally {
       resetDesktopRemoteOutboxForTest();
       await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps rewound shared staged .bin and xdt-image:// attachments intact when edited and removed from the pending queue, while deleting unshared queued .bin files', async () => {
+    const tmpProfile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-queue-shared-')));
+    const ownerCacheDir = path.join(tmpProfile, 'chat-attachment-cache', 'owner-queue');
+    try {
+      const sharedStagedPath = await stagePinnedAttachment(tmpProfile, ownerCacheDir, 'deploy.sh', {
+        expectedSize: BigInt(Buffer.byteLength('#!/bin/sh\necho shared\n')),
+        copyTo: async (handle) => {
+          await handle.writeFile('#!/bin/sh\necho shared\n');
+        },
+      });
+      const ownedStagedPath = await stagePinnedAttachment(tmpProfile, ownerCacheDir, 'temp.sh', {
+        expectedSize: BigInt(Buffer.byteLength('#!/bin/sh\necho owned\n')),
+        copyTo: async (handle) => {
+          await handle.writeFile('#!/bin/sh\necho owned\n');
+        },
+      });
+      cleanupStagedChatAttachments.mockImplementation(async (filePaths: readonly string[]) => {
+        await cleanupStagedAttachments(tmpProfile, ownerCacheDir, filePaths, () => true);
+      });
+
+      const sid = `queue-rewind-shared-${Math.random().toString(36).slice(2, 8)}`;
+      const rewoundAttachments = buildRewindDraftAttachments({
+        files: [{ name: 'deploy.sh', path: sharedStagedPath }],
+        images: [
+          {
+            url: 'xdt-image://source-session/shared-queued.png',
+            mimeType: 'image/png',
+            originalName: 'shared-queued.png',
+          },
+        ],
+      });
+      const ownedAttachment: AttachedFile = {
+        id: 'owned-bin',
+        name: 'temp.sh',
+        path: ownedStagedPath,
+        ext: '.sh',
+        size: 20,
+        category: 'text',
+        mimeType: 'application/x-sh',
+      };
+
+      makerChatStore.initGlobalListeners();
+      const sent = await makerChatStore.sendMessage(
+        sid,
+        'queued rewound message',
+        MODEL,
+        EFFORT,
+        PERM,
+        WD,
+        [...rewoundAttachments, ownedAttachment],
+      );
+      expect(sent).toBe(true);
+      await flushPromises();
+
+      expect(input.enqueue).toHaveBeenCalledTimes(1);
+      const [, rawEnqueued] = input.enqueue.mock.calls[0]!;
+      const enqueued = sanitizeQueuedMessageForPersistence(rawEnqueued);
+      projectionHandler?.(projection(sid, { pendingQueue: [enqueued] }));
+      expect(enqueued.files?.find((f) => f.path === sharedStagedPath)?.stagedPathShared).toBe(true);
+      expect(
+        enqueued.files?.find((f) => f.url === 'xdt-image://source-session/shared-queued.png')
+          ?.cacheUrlShared,
+      ).toBe(true);
+      expect(enqueued.files?.find((f) => f.path === ownedStagedPath)?.stagedPathShared).toBeUndefined();
+
+      let currentQueued = enqueued;
+      const handleUpdateContent = async (
+        sessionId: string,
+        _clientId: string,
+        next: AgentInputQueuedMessage,
+      ) => {
+        currentQueued = sanitizeQueuedMessageForPersistence(
+          updateQueuedMessageContent(currentQueued, next),
+        );
+        const nextProjection = projection(sessionId, { pendingQueue: [currentQueued] });
+        projectionHandler?.(nextProjection);
+        return nextProjection;
+      };
+      input.updateContent
+        .mockImplementationOnce(handleUpdateContent)
+        .mockImplementationOnce(handleUpdateContent);
+
+      const editDraft1 = queueMessageToComposerEditDraft(sid, enqueued);
+      const edit1Saved = await makerChatStore.updateQueueItemContent(sid, enqueued.clientId, {
+        content: {
+          text: 'queued rewound message edit 1',
+          mentions: [],
+          hasQuotes: false,
+          agentReferences: [],
+          pastedTextRanges: [],
+          slashCommandRanges: [],
+        },
+        files: editDraft1.draft.attachments,
+      });
+      expect(edit1Saved).toBe(true);
+      await flushPromises();
+
+      expect(currentQueued.files?.find((f) => f.path === sharedStagedPath)?.stagedPathShared).toBe(true);
+      expect(
+        currentQueued.files?.find((f) => f.url === 'xdt-image://source-session/shared-queued.png')
+          ?.cacheUrlShared,
+      ).toBe(true);
+
+      const edit2Saved = await makerChatStore.updateQueueItemContent(sid, enqueued.clientId, {
+        content: {
+          text: 'queued rewound message edit 2 without attachments',
+          mentions: [],
+          hasQuotes: false,
+          agentReferences: [],
+          pastedTextRanges: [],
+          slashCommandRanges: [],
+        },
+        files: [],
+      });
+      expect(edit2Saved).toBe(true);
+      await flushPromises();
+      await Promise.all(cleanupStagedChatAttachments.mock.results.map((r) => r.value));
+
+      await expect(fs.stat(sharedStagedPath)).resolves.toBeDefined();
+      await expect(fs.stat(ownedStagedPath)).rejects.toThrow();
+      expect(cleanupStagedChatAttachments).toHaveBeenCalledTimes(1);
+      expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([ownedStagedPath]);
+      expect(cleanupCachedImages).not.toHaveBeenCalled();
+    } finally {
+      cleanupStagedChatAttachments.mockImplementation(async () => undefined);
+      await fs.rm(tmpProfile, { recursive: true, force: true });
     }
   });
 });
