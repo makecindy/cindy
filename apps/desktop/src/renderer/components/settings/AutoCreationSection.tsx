@@ -97,21 +97,23 @@ export function AutoCreationSection() {
   const [expanded, setExpanded] = useState(false);
   const [session, setSession] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<'read' | 'save' | null>(null);
   const generation = useRef(0);
   const Chevron = expanded ? ChevronDown : ChevronRight;
 
   async function load(input: QuotaRequest, silent = false) {
     const id = ++generation.current;
+    const updateError = (value: typeof error) => setError(previous => silent && previous === 'save' ? previous : value);
     if (!silent) setBusy(true);
     try {
       const next = await window.electronAPI.dialog.autoCreation(input);
       if (id !== generation.current) return;
       setDetails(next);
       setSession(next.caller ? input.sessionId ?? '' : '');
-      setError(false);
+      updateError(null);
     } catch {
-      if (id === generation.current) setError(true);
+      if (id !== generation.current) return;
+      updateError(input.daily !== undefined || input.hostDaily !== undefined ? 'save' : 'read');
     } finally {
       if (!silent) setBusy(false);
     }

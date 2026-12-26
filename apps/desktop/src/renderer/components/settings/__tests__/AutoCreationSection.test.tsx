@@ -44,6 +44,11 @@ it('updates visible usage after settlement, expiry and foreground return, then s
   expect(screen.getByText('2 / 10')).toBeTruthy();
   await act(() => vi.advanceTimersByTimeAsync(3_000));
   expect(screen.queryByText('settings.autoCreation.error')).toBeNull();
+  autoCreation.mockRejectedValueOnce(new Error('save failed'));
+  await act(async () => { fireEvent.click(screen.getByText('settings.autoCreation.off')); });
+  expect(autoCreation).toHaveBeenLastCalledWith({ daily: null, sessionId: undefined });
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  expect(screen.queryByText('settings.autoCreation.error')).not.toBeNull();
   fireEvent.click(toggle);
   autoCreation.mockClear();
   await act(() => vi.advanceTimersByTimeAsync(6_000));
