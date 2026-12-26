@@ -1112,6 +1112,27 @@ export default {
       assert.ok(geo.barRightRelBubble <= -34, `corner-row toolbar anchors to the bubble and leaves room for the read receipt: ${JSON.stringify(geo)}`);
       assert.equal(geo.overlapReceipt, false, `corner-row toolbar avoids the read receipt: ${JSON.stringify(geo)}`);
       await ui.capture('hover-corner-row');
+      await page.mouse.move(0, 0);
+      const toolbar = row.locator('[data-bot-group-message-actions]');
+      // PluginUiSlot appends controls after the built-in actions.
+      await toolbar.evaluate(bar => {
+        for (const title of ['Translate this message', 'Save message to notebook']) {
+          const button = document.createElement('button');
+          button.textContent = title;
+          button.style.whiteSpace = 'nowrap';
+          bar.firstElementChild.append(button);
+        }
+      });
+      await row.hover({ position: { x: 5, y: 5 } });
+      assert.ok(await toolbar.evaluate(bar => {
+        const layout = bar.closest('.chat-bubble-layout').getBoundingClientRect();
+        const mark = bar.closest('.chat-bubble-layout').querySelector('[data-testid="read-receipt"]').getBoundingClientRect();
+        const rect = bar.getBoundingClientRect();
+        return rect.left >= layout.left - 1 && rect.right <= mark.left;
+      }), 'Extra plugin actions must fit between the row edge and the receipt');
+      for (const button of await toolbar.locator('button:visible').all()) {
+        await button.click({ trial: true, timeout: 3000 });
+      }
       return;
     }
     if (ui.case === 'read-receipts-mask') {

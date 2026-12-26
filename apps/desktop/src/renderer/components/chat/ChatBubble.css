@@ -76,7 +76,17 @@
 
     [data-bot-group-message-id] > .chat-bubble-layout[data-narrow-toolbar="corner-row"]
       .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
-      max-width: none;
+      max-width: calc(100cqi - var(--chat-receipt-inset, 0px));
+
+      & > [data-chat-copy-exclude] {
+        flex-wrap: nowrap;
+        justify-content: flex-start;
+        overflow-x: auto;
+
+        & > * {
+          flex-shrink: 0;
+        }
+      }
     }
 
     .chat-bubble-layout:is([data-narrow-toolbar="author"], :not([data-narrow-toolbar]):has(> .chat-bubble-author))
@@ -104,7 +114,8 @@
 
     .chat-bubble-layout:is([data-narrow-toolbar="corner"], [data-narrow-toolbar="corner-row"], :not([data-narrow-toolbar]):not(:has(> .chat-bubble-author))):has([data-testid="read-receipt"])
       .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
-      right: 34px;
+      --chat-receipt-inset: 34px;
+      right: var(--chat-receipt-inset);
     }
 
     .chat-bubble-layout:has([data-message-reactions]:not([data-inline]):hover)
