@@ -31,6 +31,7 @@ import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/loc
 import { createHostService } from '../service.mjs';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import { createInputQueue } from './input-queue.mjs';
+import { runHostRequest } from './profile-hold.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostDeviceLink } from '../device-link.ts';
@@ -232,6 +233,46 @@ function recordingRuntime(f, id) {
     session[name] = async value => { session.calls.push([name, value]); };
   }
   return session;
+}
+
+for (const during of [true, false]) {
+  test(`task changes that waited for the task lock ${during ? 'into' : 'across'} a hold are refused, and new ones are saved`, { timeout: 30_000 }, async t => {
+    const f = await fixture(t, { providerViews: [...VIEWS, { ...VIEWS[0], id: 'prov-codex', agents: ['codex'],
+      routing: { codex: {} }, models: { codex: [model('gpt-x')] } }] });
+    const queue = createInputQueue({ getMaker: () => null, hub: { publish() {} } });
+    t.after(() => queue.dispose());
+    const deleted = [];
+    const changes = {
+      title: id => f.update(id, { title: 'waited' }),
+      pin: id => f.update(id, { pinnedAt: new Date().toISOString() }),
+      archive: id => f.update(id, { status: 'archived' }),
+      fast: id => f.selection.setFastMode(id, true),
+      scheduled: id => f.selection.setEffort(id, 'low'),
+      agent: id => f.selection.switchAgent({ sessionId: id, targetAgentKind: 'codex', model: 'gpt-x', providerId: 'prov-codex' }),
+      delete: lockSessionRoute(async id => { deleted.push(id); }),
+    };
+    for (const id of Object.keys(changes)) await f.task(id);
+    await f.database.drizzle.update(sessions).set({ scheduledModelBaseline: JSON.stringify({ scopeId: 'schedule', agentKind: 'claude-code',
+      model: 'big', providerId: 'prov-a', effort: 'high', fastMode: false }) }).where(eq(sessions.id, 'scheduled'));
+    const before = Object.fromEntries(await Promise.all(Object.keys(changes).map(async id => [id, await f.row(id)])));
+    const unlock = Promise.withResolvers();
+    const locks = Object.keys(changes).map(id => withSendToSessionLock(id, () => unlock.promise));
+    const waiting = Promise.allSettled(Object.entries(changes).map(([id, change]) => runHostRequest(() => change(id))));
+    queue.holdForDesktop('desktop owns the profile');
+    if (!during) assert.equal(await queue.releaseDesktopHold(), true);
+    unlock.resolve();
+    await Promise.all(locks);
+    assert.deepEqual((await waiting).map(result => result.reason?.reason), Object.keys(changes).map(() => 'HOST_REQUEST_INTERRUPTED'));
+    for (const id of Object.keys(changes)) assert.deepEqual(await f.row(id), before[id], id);
+    assert.deepEqual([deleted, f.selection.projectIntent('agent') ?? null], [[], null]);
+
+    if (during) assert.equal(await queue.releaseDesktopHold(), true);
+    for (const [id, change] of Object.entries(changes)) await runHostRequest(() => change(id));
+    const after = Object.fromEntries(await Promise.all(Object.keys(changes).map(async id => [id, await f.row(id)])));
+    assert.deepEqual([after.title.title, after.archive.status, after.fast.fastMode, after.pin.pinnedAt !== null, deleted],
+      ['waited', 'archived', true, true, ['delete']]);
+    assert.deepEqual([JSON.parse(after.scheduled.scheduledModelBaseline).effort, f.selection.projectIntent('agent')?.model], ['low', 'gpt-x']);
+  });
 }
 
 test('runtime settings: /sessions/update refuses each one, naming its entry, and changes nothing', { timeout: 30_000 }, async t => {

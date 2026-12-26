@@ -2,7 +2,7 @@ import { createHostMemoryManager, createHostMemoryMcpProviders } from './memory.
 import { createHostToolService } from './host-tools.js';
 import { createHostProjectInfoUpdate } from '../project-info.js';
 import { createHostRuntimePluginSettings } from './task-runtime-plugins.js';
-import type { ProfileHold } from './profile-hold.js';
+import { requestHold, type ProfileHold } from './profile-hold.js';
 
 export function bindHostProfileServices(queue: {
   profileHoldReason(): ProfileHold | null;
@@ -13,7 +13,7 @@ export function bindHostProfileServices(queue: {
       return createHostToolService({ ...options, profileHold: () => queue.profileHoldReason() });
     },
     memory(options: Omit<Parameters<typeof createHostMemoryManager>[0], 'profileHold'>) {
-      const profileHold = () => queue.profileHoldReason();
+      const profileHold = () => requestHold(queue.profileHoldReason());
       const manager = createHostMemoryManager({ ...options, profileHold });
       return {
         manager, profileHold,
@@ -23,7 +23,7 @@ export function bindHostProfileServices(queue: {
       };
     },
     project(options: Omit<Parameters<typeof createHostProjectInfoUpdate>[0], 'profileHold'>) {
-      return createHostProjectInfoUpdate({ ...options, profileHold: () => queue.profileHoldReason() });
+      return createHostProjectInfoUpdate({ ...options, profileHold: () => requestHold(queue.profileHoldReason()) });
     },
     plugins(options: Omit<Parameters<typeof createHostRuntimePluginSettings>[0], 'profileHold' | 'holdGeneration'>) {
       return createHostRuntimePluginSettings({ ...options, profileHold: () => queue.profileHoldReason(),
