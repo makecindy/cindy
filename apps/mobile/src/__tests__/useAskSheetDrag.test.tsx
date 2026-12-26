@@ -13,6 +13,7 @@ type GestureCallbacks = {
 const runtime = vi.hoisted(() => ({
   reduceMotion: false,
   gestures: [] as GestureCallbacks[],
+  jsQueue: null as Array<() => void> | null,
   dismissKeyboard: vi.fn(),
 }));
 
@@ -50,7 +51,10 @@ vi.mock('@/platform/gestureHandler', () => ({
 vi.mock('react-native-reanimated', () => ({
   useSharedValue: (value: unknown) => useRef({ value }).current,
   useAnimatedStyle: (calculate: () => unknown) => ({ get current() { return calculate(); } }),
-  runOnJS: (fn: unknown) => fn,
+  runOnJS: (fn: (...args: unknown[]) => void) => (...args: unknown[]) => {
+    if (runtime.jsQueue) runtime.jsQueue.push(() => fn(...args));
+    else fn(...args);
+  },
   runOnUI: (fn: unknown) => fn,
   cancelAnimation: vi.fn(),
   withTiming: (value: number) => value,
@@ -63,6 +67,7 @@ let root: Root;
 beforeEach(() => {
   runtime.reduceMotion = false;
   runtime.gestures = [];
+  runtime.jsQueue = null;
   runtime.dismissKeyboard.mockClear();
   root = createRoot(document.createElement('div'));
 });
@@ -119,6 +124,27 @@ function mountAskSheet(initialSnap: 'half' | 'full' = 'half') {
 }
 
 describe('useAskSheetDrag', () => {
+  it('delivers a queued drag after a motionless header touch so the next question can reset', () => {
+    const sheet = mountAskSheet();
+    const queue: Array<() => void> = [];
+    runtime.jsQueue = queue;
+    sheet.drag(sheet.dragGesture(), -300);
+    sheet.drag(sheet.headerGesture(), 0, 0, false);
+    expect(sheet.snap).toBe('half');
+    expect(sheet.maxHeight).toBe(720);
+
+    runtime.jsQueue = null;
+    act(() => queue.forEach(callback => callback()));
+    sheet.rerender();
+    expect(sheet.onSnapChange).toHaveBeenCalledExactlyOnceWith('full');
+    expect(sheet.snap).toBe('full');
+
+    sheet.tapInside(sheet.headerGesture(), () => {
+      sheet.snap = 'half';
+    });
+    expect(sheet.maxHeight).toBe(350);
+  });
+
   it('does not revert grabber tap expansion when the pan gesture finalizes without movement', () => {
     const sheet = mountAskSheet('half');
 

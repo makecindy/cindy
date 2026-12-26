@@ -53,13 +53,18 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
   const active = useSharedValue(false);
   const settledSnap = useSharedValue<AskSheetSnap>(input.snap);
   const gestureId = useSharedValue(0);
+  const settledGestureId = useSharedValue(0);
   const mounted = useRef(true);
   const lastNotification = useRef<{ snap: AskSheetSnap; id: number } | null>(null);
   const prevSnapRef = useRef<AskSheetSnap>(input.snap);
   const geometry = useSharedValue({ bounds: normalizedBounds, snap: input.snap });
 
   const notify = useCallback((target: AskSheetSettle, id: number) => {
-    if (!mounted.current || id !== gestureId.value) return;
+    if (!mounted.current) return;
+    // A header touch can begin while the last settled snap is still queued on JS.
+    if (id !== gestureId.value && (
+      target === 'collapse' || id !== settledGestureId.value || target !== settledSnap.value
+    )) return;
     if (target === 'collapse') {
       Keyboard.dismiss();
       latest.current.onCollapse();
@@ -67,7 +72,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
     }
     lastNotification.current = { snap: target, id };
     latest.current.onSnapChange(target);
-  }, [gestureId]);
+  }, [gestureId, settledGestureId, settledSnap]);
 
   const recordMeasuredHeight = useCallback((height: number) => {
     if (!Number.isFinite(height) || height <= 0) return;
@@ -150,6 +155,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
         });
         return;
       }
+      settledGestureId.value = id;
       const target = settleAskSheetDrag({
         startSnap: settledSnap.value,
         startHeight: startHeight.value,
@@ -167,7 +173,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
         duration: reduceMotion === false ? motionDuration.fast : 0,
         easing: Easing.bezier(...motionEasing.move),
       });
-    }), [active, geometry, gestureId, maxHeight, measuredHeight, notify, reduceMotion, settledSnap, startHeight]);
+    }), [active, geometry, gestureId, maxHeight, measuredHeight, notify, reduceMotion, settledGestureId, settledSnap, startHeight]);
 
   const gesture = useMemo(() => buildPanGesture(), [buildPanGesture]);
   const headerGesture = useMemo(() => buildPanGesture(), [buildPanGesture]);
