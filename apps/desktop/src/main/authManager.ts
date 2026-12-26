@@ -2753,7 +2753,7 @@ async function recoverAccountFreeOwnerAtStartup(
     captureLocalBlock?: boolean;
   } = {},
 ): Promise<void> {
-  if (opts.captureLocalBlock) localSessionBlock = undefined;
+  if (opts.captureLocalBlock && mode !== 'local') localSessionBlock = undefined;
   const startEpoch = authStateEpoch;
   const timeoutStillCurrent = opts.coldStartTimeoutRecovery
     ? () =>
@@ -2765,6 +2765,7 @@ async function recoverAccountFreeOwnerAtStartup(
   if (timeoutStillCurrent && !timeoutStillCurrent()) return;
   const ownerId = mode === 'local' ? LOCAL_DATA_OWNER_ID : null;
   if (isGhostSkillProjectionBoundaryStableForOwner(ownerId)) {
+    if (opts.captureLocalBlock) localSessionBlock = undefined;
     if (credentialStoreUnavailable) credentialStoreHealth.noteStartupFailure();
     if (getActiveAppSession().mode !== mode || getActiveAppSession().dataOwnerId !== ownerId) {
       if (isPassiveSharedUserDataInstance()) {
@@ -3485,7 +3486,8 @@ function waitForColdStartRetry(retry: ColdStartRetryState): Promise<void> {
 
 function stopColdStartRecovery(notify = true): void {
   const wasRecovering = isRecoveringSavedSession();
-  localSessionBlock = undefined;
+  // Cancelling recovery leaves the persisted local session in place until its boundary commits.
+  if (localSessionBlock && getActiveAppSession().mode !== 'local') localSessionBlock = undefined;
   coldStartRecoveryStopped = true;
   coldStartRecoveryActive = false;
   clearColdStartNetworkWatch();
@@ -3850,8 +3852,10 @@ function broadcastToRenderers(channel: string, payload: unknown): void {
 
 function snapshotAuthState(): AuthState {
   if (delegatedHostAuth.state) return delegatedHostAuth.state;
-  if (localSessionBlock && isRecoveringSavedSession()) return snapshotLoggedOutAuthState();
   const appSession = getActiveAppSession();
+  if (localSessionBlock && (appSession.mode === 'local' || isRecoveringSavedSession())) {
+    return snapshotLoggedOutAuthState();
+  }
   const isCloudAuthenticated =
     appSession.mode === 'cloud' && accessToken !== null && currentUser !== null;
   return {
@@ -3903,7 +3907,7 @@ function snapshotLoggedOutAuthState(ownerBoundaryPending = false): AuthState {
     hasAccountDeletionReceipt: hasCachedAccountDeletionReceipt(),
     accountDeletionRestored: false,
     credentialStoreUnavailable: false,
-    ...(!ownerBoundaryPending && localSessionBlock ? { localSessionBlock } : {}),
+    ...(!ownerBoundaryPending && !coldStartRecoveryStopped && localSessionBlock ? { localSessionBlock } : {}),
     recoveringSession: !ownerBoundaryPending && isRecoveringSavedSession(),
   };
 }

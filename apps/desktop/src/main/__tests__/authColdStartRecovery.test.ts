@@ -54,6 +54,8 @@ const source = ts.createSourceFile(
 );
 const names = new Set([
   'assertNotClientModeLocalAuthWrite',
+  'snapshotAuthState',
+  'snapshotLoggedOutAuthState',
   'apiFetch',
   'clearAuth',
   'recoverAccountFreeOwnerAtStartup',
@@ -148,8 +150,12 @@ const credentialStoreHealth = {
   noteStartupFailure() { this.unavailable = true; },
 };
 const coldStartTimeoutFallbacks = new ColdStartAuthFallbackRegistry();
-const snapshotAuthState = () => ({ isAuthenticated: !!accessToken, user: currentUser, localSessionBlock, recoveringSession: isRecoveringSavedSession() });
-const snapshotLoggedOutAuthState = (ownerBoundaryPending = false) => ({
+resetLoginFlowState.mockImplementation(() => { loginFlowState = null; providerConfig = null; });
+const hasCachedAccountDeletionReceipt = () => false;
+const readCachedCanaryFlag = () => false;
+const decodeAccessTokenOrgSlug = () => undefined;
+const snapshotAuthState = useRealSnapshots ? productionSnapshotAuthState : () => ({ isAuthenticated: !!accessToken, user: currentUser, localSessionBlock, recoveringSession: isRecoveringSavedSession() });
+const snapshotLoggedOutAuthState = useRealSnapshots ? productionSnapshotLoggedOutAuthState : (ownerBoundaryPending = false) => ({
   isAuthenticated: false,
   user: null,
   localSessionBlock, recoveringSession: !ownerBoundaryPending && isRecoveringSavedSession(),
@@ -160,6 +166,8 @@ const assertLoginFlowCurrent = (epoch) => { if (epoch !== loginFlowEpoch) throw 
 ${source.statements
   .filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? ''))
   .map((node) => node.getText(source).replace(/^export /, '')
+    .replace('function snapshotAuthState(', 'function productionSnapshotAuthState(')
+    .replace('function snapshotLoggedOutAuthState(', 'function productionSnapshotLoggedOutAuthState(')
     .replace('function withAccountFreeOwnerCommit(', 'function productionAccountFreeOwnerCommit(')
     .replace('function refreshPassportSessionSingleFlight(', 'function productionRefreshPassportSessionSingleFlight(')
     .replace('function readStoredRefreshTokenCandidates(', 'function productionReadStoredRefreshTokenCandidates('))
@@ -227,7 +235,7 @@ return {
 
 const ORIGINAL_KEY = accountVaultKey('global', 'original');
 
-function setup(random = 0) {
+function setup(random = 0, useRealSnapshots = false) {
   const saved: { session: any } = {
     session: { version: 1, realm: 'global', refreshToken: 'test-refresh' },
   };
@@ -270,6 +278,7 @@ function setup(random = 0) {
   const hasPotentiallyPersistedAuthCredentials = vi.fn(() => !!saved.session);
   const onStartupFallback = vi.fn(async () => {});
   const deps = {
+    useRealSnapshots,
     process: { platform: 'linux', env: {} },
     watchNetworkChanges,
     reconcileDesktopActiveAuthSession,
@@ -584,6 +593,35 @@ describe('saved login recovery after startup network failure', () => {
     await expect(h.reset()).resolves.toMatchObject({ success: false, code: 'CREDENTIAL_STORE_UNAVAILABLE' });
     expect(h.state().localSessionBlock).toBeUndefined();
     expect(h.loadProviders).not.toHaveBeenCalled();
+  });
+
+  it.each(['back', 'discover'])('keeps a locked local session out of the app after %s', async (action) => {
+    const h = setup(0, true);
+    h.deps.getActiveAppSession.mockReturnValue({ mode: 'local', dataOwnerId: 'test-local' });
+    const busy = Object.assign(new Error('boundary busy'), { localSessionBlock: 'other-instance' });
+    h.deps.onStartupFallback.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+    const snapshots: unknown[] = [];
+    h.deps.notifyRenderer.mockImplementation(() => { snapshots.push(h.state()); });
+    const signedOut = { mode: 'signed-out', canEnterApp: false };
+    await expect(h.start()).resolves.toMatchObject({ ...signedOut, recoveringSession: true });
+    snapshots.length = 0;
+    if (action === 'back') {
+      await expect(h.dispatchLoginAction({ type: 'back' })).resolves.toMatchObject({ success: true });
+    } else {
+      await h.manualLogin();
+    }
+    expect(snapshots.length).toBeGreaterThan(0);
+    for (const state of snapshots) expect(state).toMatchObject({ ...signedOut, recoveringSession: false });
+    expect(h.state()).toMatchObject(signedOut);
+    expect(h.state().localSessionBlock).toBeUndefined();
+    const retry = h.reset();
+    expect(h.state()).toMatchObject(signedOut);
+    await expect(retry).resolves.toMatchObject({ success: false });
+    expect(h.state()).toMatchObject({ ...signedOut, recoveringSession: true });
+    expect(h.deps.commitActiveAppSession).not.toHaveBeenCalled();
+    await expect(h.reset()).resolves.toMatchObject({ success: true });
+    expect(h.deps.commitActiveAppSession).toHaveBeenCalledWith('local');
+    expect(h.state()).toMatchObject({ mode: 'local', canEnterApp: true });
   });
 
   it.each(['local', 'first-use', 'revoked', 'guest', 'foreign'])('rechecks the blocked %s boundary on reset', async (mode) => {
