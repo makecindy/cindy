@@ -54,6 +54,7 @@ import {
 } from './markdownTableLivePreview';
 import {
   markdownMermaidDecorationField,
+  mermaidActiveViewFacet,
   mermaidLocaleFacet,
   findMermaidBlocks,
 } from './markdownMermaidLivePreview';
@@ -1143,6 +1144,7 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
               markdownFormattingKeymap,
               markdownLivePreviewPlugin,
               markdownMermaidDecorationField,
+              mermaidActiveViewFacet.of(() => cmViewRef.current),
               markdownImageDecorationField,
               imageBaseDirCompartment.of(imageBaseDirFacet.of(imageBaseDirRef.current)),
               imageRemoteOriginCompartment.of(
