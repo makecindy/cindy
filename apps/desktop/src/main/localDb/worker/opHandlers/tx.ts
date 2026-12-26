@@ -501,7 +501,14 @@ function botsUpdateProfile(db: Database.Database, args: unknown): { currentVersi
     }
     const changed = editsContent || p.clearScheduledModelBaseline === true
       || (permission !== undefined && latestConfig?.permissions !== permission);
-    const nextVersion = changed ? expectedVersion + 1 : expectedVersion;
+    const maxVersionRow = changed
+      ? db.prepare('SELECT MAX(version) AS maxVersion FROM bot_profile_versions WHERE bot_id = ?')
+        .get(id) as { maxVersion: number | null } | undefined
+      : undefined;
+    const maxExistingVersion = typeof maxVersionRow?.maxVersion === 'number'
+      ? maxVersionRow.maxVersion
+      : expectedVersion;
+    const nextVersion = changed ? Math.max(expectedVersion, maxExistingVersion) + 1 : expectedVersion;
     if (changed) {
       fields.push('current_version = ?');
       values.push(nextVersion);

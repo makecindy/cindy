@@ -74,10 +74,111 @@ interface InvitationTask {
 }
 const pending = new Map<string, InvitationTask>();
 const waitingForModel = new Map<string, InvitationTask>();
+const waitingForPersistRetry = new Map<string, { task: InvitationTask; timer: ReturnType<typeof setTimeout> }>();
 const running = new Map<string, InvitationTask>();
 const MAX_RUNNING = 2;
+const MAX_PERSIST_FAILURES = 3;
+const PERSIST_BACKOFF_MS = [2_000, 10_000] as const;
+interface PersistFailureState {
+  count: number;
+  nextRetryAt: number;
+  retrying: boolean;
+}
+const persistFailuresByClient = new WeakMap<DbClient, Map<string, PersistFailureState>>();
 let modelRetryTimer: ReturnType<typeof setTimeout> | undefined;
 let unsubscribeDefaults: (() => void) | undefined;
+
+function isAbortedInvitationError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message === 'INVITATION_OWNER_CHANGED' ||
+      error.message === 'INVITATION_UNAVAILABLE' ||
+      error.message === 'INVITATION_REPLACED')
+  );
+}
+
+function cancelPersistRetry(key: string): void {
+  const scheduled = waitingForPersistRetry.get(key);
+  if (!scheduled) return;
+  clearTimeout(scheduled.timer);
+  waitingForPersistRetry.delete(key);
+}
+
+function schedulePersistRetry(key: string, task: InvitationTask, delayMs: number): void {
+  cancelPersistRetry(key);
+  const timer = setTimeout(() => {
+    waitingForPersistRetry.delete(key);
+    if (pending.has(key) || running.has(key) || !task.isCurrent()) return;
+    pending.set(key, task);
+    drainInvitations();
+  }, delayMs);
+  timer.unref();
+  waitingForPersistRetry.set(key, { task, timer });
+}
+
+function clearPersistFailure(client: DbClient, key: string): void {
+  cancelPersistRetry(key);
+  persistFailuresByClient.get(client)?.delete(key);
+}
+
+function isPersistFailurePaused(state: PersistFailureState | undefined): boolean {
+  return Boolean(state && state.count >= MAX_PERSIST_FAILURES && !state.retrying);
+}
+
+export function isBotInvitationPersistencePaused(
+  botId: string,
+  client?: DbClient,
+  owner = activeOwnerScopeKey(),
+): boolean {
+  let resolvedClient = client;
+  if (!resolvedClient) {
+    try {
+      resolvedClient = getDbClient();
+    } catch {
+      return false;
+    }
+  }
+  return isPersistFailurePaused(persistFailuresByClient.get(resolvedClient)?.get(`${owner}:${botId}`));
+}
+
+export function projectBotInvitationProgress(
+  botId: string,
+  invitation: BotInvitationProgress | undefined,
+  client?: DbClient,
+  owner?: string,
+): BotInvitationProgress | undefined {
+  if (!invitation || invitation.stage === 'ready' || invitation.stage === 'failed') {
+    return invitation;
+  }
+  if (!isBotInvitationPersistencePaused(botId, client, owner)) {
+    return invitation;
+  }
+  return { ...invitation, stage: 'failed' };
+}
+
+function recordPersistFailure(
+  client: DbClient,
+  key: string,
+): { state: PersistFailureState; delayMs: number; becamePaused: boolean } {
+  let map = persistFailuresByClient.get(client);
+  if (!map) {
+    map = new Map();
+    persistFailuresByClient.set(client, map);
+  }
+  const previous = map.get(key);
+  const wasPaused = isPersistFailurePaused(previous);
+  const count = Math.min((previous?.count ?? 0) + 1, MAX_PERSIST_FAILURES);
+  const delayMs = count >= MAX_PERSIST_FAILURES
+    ? Number.POSITIVE_INFINITY
+    : PERSIST_BACKOFF_MS[Math.min(count - 1, PERSIST_BACKOFF_MS.length - 1)]!;
+  const next: PersistFailureState = {
+    count,
+    nextRetryAt: Number.isFinite(delayMs) ? Date.now() + delayMs : Number.POSITIVE_INFINITY,
+    retrying: false,
+  };
+  map.set(key, next);
+  return { state: next, delayMs, becamePaused: !wasPaused && isPersistFailurePaused(next) };
+}
 
 const CJK_SPACED_LOCALES = new Set<SupportedLocale>([
   'zh-CN',
@@ -156,6 +257,16 @@ export function queueBotInvitation(
     if (retry) existing.retry = true;
     return;
   }
+  const failureState = persistFailuresByClient.get(client)?.get(key);
+  if (!retry && failureState) {
+    if (failureState.count >= MAX_PERSIST_FAILURES || Date.now() < failureState.nextRetryAt) {
+      return;
+    }
+  }
+  cancelPersistRetry(key);
+  if (retry && failureState) {
+    failureState.retrying = true;
+  }
   const assertOwner = () => {
     if (
       isAppSessionBoundaryPending() ||
@@ -204,17 +315,54 @@ export function queueBotInvitation(
         : undefined;
       return { profile, version, config, invitation };
     };
-    const first = await load();
+    const recordAndNotifyPersistFailure = () => {
+      const { state, delayMs, becamePaused } = recordPersistFailure(client, key);
+      if (Number.isFinite(delayMs)) {
+        if (task.isCurrent()) schedulePersistRetry(key, task, delayMs);
+      } else {
+        cancelPersistRetry(key);
+      }
+      if (becamePaused) {
+        try {
+          assertOwner();
+          callbacks.broadcastProfileChanged({ botId, change: 'updated' });
+        } catch {
+          clearPersistFailure(client, key);
+        }
+      }
+      return state;
+    };
+    let first: Awaited<ReturnType<typeof load>>;
+    try {
+      first = await load();
+    } catch (error) {
+      if (isAbortedInvitationError(error)) {
+        clearPersistFailure(client, key);
+        return;
+      }
+      const failure = recordAndNotifyPersistFailure();
+      log.warn('companion preparation paused', {
+        botId,
+        error: error instanceof Error ? error.name : typeof error,
+        attempt: failure.count,
+        paused: failure.count >= MAX_PERSIST_FAILURES,
+      });
+      return;
+    }
     if (
       !first.invitation ||
       (first.invitation.stage === 'ready' && !(task.retry && first.invitation.avatarSkipped)) ||
       (first.invitation.stage === 'failed' && !task.retry)
-    )
+    ) {
+      clearPersistFailure(client, key);
       return;
+    }
     const portraitOnly =
       first.invitation.stage === 'ready' ||
       (first.invitation.stage === 'avatar' && Boolean(first.profile.canonicalSessionId));
     const invitationId = first.invitation.id;
+    const noPersistError = Symbol('no-persist-error');
+    let lastPersistError: unknown = noPersistError;
     const save = async (
       patch: Partial<Invitation>,
       identitySource?: string,
@@ -241,11 +389,17 @@ export function queueBotInvitation(
               : {}),
           }, undefined, assertOwner);
           assertOwner();
+          clearPersistFailure(client, key);
           callbacks.broadcastProfileChanged({ botId, change: 'updated' });
           return;
         } catch (error) {
-          if (attempt === 2 || (error as { code?: string }).code !== 'PRECONDITION_FAILED')
+          const isPreconditionFailed = (error as { code?: string }).code === 'PRECONDITION_FAILED';
+          if (attempt === 2 || !isPreconditionFailed) {
+            if (!isPreconditionFailed && !isAbortedInvitationError(error)) {
+              lastPersistError = error;
+            }
             throw error;
+          }
         }
       }
     };
@@ -417,11 +571,31 @@ export function queueBotInvitation(
       });
     } catch (error) {
       openingWriteFailures.delete(invitationId);
+      if (isAbortedInvitationError(error)) {
+        clearPersistFailure(client, key);
+        return;
+      }
+      if (error === lastPersistError) {
+        const failure = recordAndNotifyPersistFailure();
+        log.warn('companion preparation paused', {
+          botId,
+          error: error instanceof Error ? error.name : typeof error,
+          attempt: failure.count,
+          paused: failure.count >= MAX_PERSIST_FAILURES,
+        });
+        return;
+      }
       log.warn('companion preparation paused', {
         botId,
         error: error instanceof Error ? error.name : typeof error,
       });
-      await save({ stage: 'failed' }).catch(() => undefined);
+      try {
+        await save({ stage: 'failed' });
+      } catch (saveError) {
+        if (!isAbortedInvitationError(saveError)) {
+          recordAndNotifyPersistFailure();
+        }
+      }
     }
   }
 }

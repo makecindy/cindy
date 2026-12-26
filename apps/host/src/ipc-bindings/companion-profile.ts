@@ -8,7 +8,11 @@ import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { SUPPORTED_LOCALES } from '../../../desktop/src/shared/locale.js';
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
 import { isMissingBotModelError } from '../../../desktop/src/shared/ipc-errors.js';
-import { queueBotInvitation, setBotInvitationRuntimeReady } from '../../../desktop/src/main/maker-ipc/botInvitationCore.js';
+import {
+  isBotInvitationPersistencePaused,
+  queueBotInvitation,
+  setBotInvitationRuntimeReady,
+} from '../../../desktop/src/main/maker-ipc/botInvitationCore.js';
 import { SessionModelUnavailableError } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { createBotCanonicalSessionCore, reconcileBotCanonicalLink } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
 import { reconcileBotProfileFolderCore } from '../../../desktop/src/main/localDb/ipc/botProfileFromFolderCore.js';
@@ -271,7 +275,10 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
       const owner = acquireOwner(ports, ctx);
       const assertBackground = captureInvitationAdmission(ports, ctx.owner, owner.snapshot);
       assertBackground();
-      const [invitation] = await readOrdinaryInvitations(owner.client, ['failed'], botId);
+      const retryStages = isBotInvitationPersistencePaused(botId, owner.client)
+        ? ['failed', 'profile', 'skills', 'avatar', 'welcome']
+        : ['failed'];
+      const [invitation] = await readOrdinaryInvitations(owner.client, retryStages, botId);
       owner.assertCurrent();
       assertBackground();
       if (!invitation) throwIpcError('PRECONDITION_FAILED', 'No failed ordinary invitation to retry');
