@@ -17,9 +17,15 @@ import { setCustomProviders } from '../../../../desktop/src/main/maker-host/acti
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { createHostIpcRoute } from '../../ipc-route.mjs';
+import { randomBytes } from 'node:crypto';
+import { createPreparedLinuxCredentialStore } from '../../credentials/store.mjs';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
-import { hostOutbound } from '../../outbound.mjs';
+import { createHostProviderConfig } from '../provider-config.js';
+import { wireWave4ModelProviders } from '../../assembly/wiring/wave4-model-providers.js';
+import { configureHostOwner } from '../claude-auth.mjs';
 import { createProviderFetchSources } from './providerFetchSources.js';
+import { hostOutbound } from '../../outbound.mjs';
 import { providerCustomFamily } from '../../assembly/provider-custom.js';
 import { createProviderSettingsQueues } from '../../ipc-bindings/provider-custom.js';
 import { getCustomProvider, createCustomProvider } from '../../../../desktop/src/main/maker-host/custom-provider-store.js';
@@ -410,4 +416,155 @@ test('switching a saved Pi protocol with fresh discovery keeps the model source 
   assert.equal(saved.runtimes.pi?.wireProtocol, 'anthropic-messages');
   assert.equal(saved.runtimes.pi?.models[0]?.discoveredSource?.providerId, 'A');
   assert.equal(saved.runtimes.pi?.models[0]?.discoveredSource?.label, 'GPT · Supplier A');
+});
+
+test('modelsFetch and testConnection refresh keep providerConfig.oauth cache in sync for rotating refresh tokens', async t => {
+  const realNow = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: realNow });
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'provider-oauth-sync-')));
+  configureUserDataDir(root);
+  const occupancy = await acquireHostAdmission(root, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
+  const lease = Object.assign(occupancy.admission!, { assertDeliveryCurrent: () => occupancy.admission!.assertCurrent() });
+  const db = new Database(join(root, 'providers.db'));
+  db.exec("CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT); INSERT INTO custom_providers VALUES ('fixture','original')");
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(client, 'owner');
+  const prevOwner = getActiveDataOwnerPushStamp();
+  configureHostOwner({ userDataDir: root, ownerId: 'owner' });
+  const owner = getActiveDataOwnerPushStamp();
+  const credentials = await createPreparedLinuxCredentialStore({ userDataDir: root, keyPromise: Promise.resolve(randomBytes(16)) });
+  const config = createHostProviderConfig({
+    profileDir: root, ownerId: 'owner', credentials,
+    openExternal: async () => assert.fail('unexpected openExternal'),
+    isProfileHeld: () => false, profileHoldGeneration: () => 0,
+  });
+
+  const tokenAttempts: string[] = [];
+  let validRefresh = 'refresh-1';
+  let refreshCount = 0;
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/token') {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        const sent = new URLSearchParams(Buffer.concat(chunks).toString('utf8')).get('refresh_token') ?? '';
+        tokenAttempts.push(sent);
+        if (sent !== validRefresh) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'invalid_grant' }));
+          return;
+        }
+        refreshCount += 1;
+        validRefresh = `refresh-${refreshCount + 1}`;
+        res.end(JSON.stringify({ access_token: `renewed-${refreshCount}`, refresh_token: validRefresh, expires_in: 180 }));
+      });
+      return;
+    }
+    if (req.url?.endsWith('/models')) {
+      assert.equal(req.headers.authorization, `Bearer renewed-${refreshCount}`);
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'model' }] }));
+      return;
+    }
+    assert.equal(req.headers.authorization, `Bearer renewed-${refreshCount}`);
+    res.end(JSON.stringify({ id: 'resp_1', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }], status: 'completed' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port;
+  const oauthDescriptor = { authorizeUrl: url + '/authorize', tokenUrl: url + '/token', clientId: 'test', scopes: 'models' };
+  setCustomProviders([buildUserProvider({
+    id: 'fixture', name: 'Fixture', auth: { method: 'oauth', oauth: oauthDescriptor },
+    runtimes: { codex: { baseUrl: url, models: [{ id: 'model', name: 'Model' }] } },
+  })]);
+
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await config.close();
+    setCustomProviders([]);
+    clearCurrentDbClient(client);
+    db.close();
+    occupancy.release();
+    if (prevOwner.dataOwnerId) configureHostOwner({ userDataDir: root, ownerId: prevOwner.dataOwnerId });
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const authority = {
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => lease.assertCurrent(),
+  };
+  const wired = wireWave4ModelProviders({
+    account: { authenticated: true, realm: 'global' },
+    admission: lease,
+    captureWave4: () => null,
+    eventHub: { publish() {} },
+    sessionControlAdmission: { current: () => lease },
+    taskWriteAdmission: authority,
+    hostWriteRefusal: () => null,
+    providerConfig: config,
+    hostLog: { warn() {} },
+    hostProviderSettings: { broadcastProviderChanged() {} },
+  } as unknown as Parameters<typeof wireWave4ModelProviders>[0]);
+
+  const doc = new AbortController();
+  t.after(() => doc.abort());
+  const now = Date.now();
+  config.recipeSecretIo.write('fixture', JSON.stringify({ access_token: 'initial', refresh_token: 'refresh-1', expires_at: now + 300_000 }));
+  assert.equal(await config.oauth.readGenericOAuthAccessToken('fixture', oauthDescriptor), 'initial');
+  assert.deepEqual(tokenAttempts, []);
+
+  t.mock.timers.tick(240_000);
+
+  const fetchEntry = findHostIpcEntry('maker:provider:models-fetch')!;
+  const testEntry = findHostIpcEntry('maker:provider:test-connection')!;
+  const route = createHostIpcRoute({
+    instanceId: 'fixture-host', entries: [fetchEntry, testEntry], readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: () => lease.assertCurrent(),
+    bindings: {
+      [fetchEntry.channel]: ([input], req) => wired.providerDocument(req).diagnostics.modelsFetch(req, input as Parameters<ReturnType<typeof wired.providerDocument>['diagnostics']['modelsFetch']>[1]),
+      [testEntry.channel]: ([input], req) => wired.providerDocument(req).diagnostics.testConnection(req, input as Parameters<ReturnType<typeof wired.providerDocument>['diagnostics']['testConnection']>[1]),
+    },
+  });
+  const stream = { id: 'fixture-stream', signal: doc.signal, registerDocument: () => ({ retire() {}, bindAuthenticatedRequest: () => true }) };
+  const call = (channel: string, body: object) => route.handle({
+    channel, caller: 'local-api:fixture-host', trustedNativeClient: true, documentStream: stream,
+    assertCallerAuthorized: () => doc.signal.throwIfAborted(),
+    headers: {
+      'x-cindy-host-instance': 'fixture-host', 'x-cindy-ipc-document': 'provider-settings',
+      'x-cindy-model-connection': stream.id,
+      'x-cindy-ipc-contract': channel === DOCUMENT_LIFETIME_CONTROL ? '' : hostIpcFingerprint(findHostIpcEntry(channel)!),
+    },
+    body: { ...body, owner },
+  });
+  const opened = await call(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+  assert.equal(opened.status, 200);
+  const ticket = opened.body.result;
+
+  const fetched = await call(fetchEntry.channel, {
+    args: [{ baseUrl: url, agent: 'codex', savedProviderId: 'fixture', authMethod: 'oauth' }],
+    documentTicket: ticket,
+  });
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+  assert.deepEqual(tokenAttempts, ['refresh-1']);
+
+  assert.equal(await config.oauth.readGenericOAuthAccessToken('fixture', oauthDescriptor), 'renewed-1');
+  assert.deepEqual(tokenAttempts, ['refresh-1']);
+
+  t.mock.timers.tick(90_000);
+  const tested = await call(testEntry.channel, {
+    args: [{ kind: 'saved', providerId: 'fixture', agent: 'codex' }],
+    documentTicket: ticket,
+  });
+  assert.equal(tested.status, 200);
+  assert.equal((tested.body.result as { ok: boolean }).ok, true);
+  assert.deepEqual(tokenAttempts, ['refresh-1', 'refresh-2']);
+
+  assert.equal(await config.oauth.readGenericOAuthAccessToken('fixture', oauthDescriptor), 'renewed-2');
+  assert.deepEqual(tokenAttempts, ['refresh-1', 'refresh-2']);
 });
