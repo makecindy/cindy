@@ -615,7 +615,6 @@ function readStoredTeamCollab(): CollabDraft | undefined {
     const record = JSON.parse(raw) as { team?: unknown; enabled?: unknown; modelOverrideIds?: unknown } | null;
     const team = readNewTaskTeamDraft(record?.team);
     if (!team) return undefined;
-    // Only this local editor draft needs to distinguish overrides from inherited Lead defaults.
     if (Array.isArray(record?.modelOverrideIds)) {
       const overrides = new Set(record.modelOverrideIds);
       for (const { id, values } of team.draft.members) {

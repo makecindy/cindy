@@ -85,7 +85,7 @@ import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
 import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember } from '../workerTeamFavoriteDraft';
 import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamAppendDraftScope, workerTeamDraftScope } from '../workerTeamDraftMemory';
 import { createWorkerDraft } from '../workerFormDraft';
-import { getDraft, patchDraft, setNewMakerDraftOwner } from '@/state/newMakerDraft';
+import { getDraft as getNewMakerDraft, patchDraft, setNewMakerDraftOwner } from '@/state/newMakerDraft';
 import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
@@ -1857,7 +1857,7 @@ describe('CreateWorkerPopover', () => {
     expect(JSON.parse(window.localStorage.getItem(key)!).team.draft.members[0].values).not.toHaveProperty('modelSettingsEdited');
     setNewMakerDraftOwner(null);
     setNewMakerDraftOwner(owner);
-    const reloaded = getDraft().collab.team!;
+    const reloaded = getNewMakerDraft().collab.team!;
     render(<CreateWorkerPopover {...props} leadModel={edited ? leadModel : { ...leadModel, ...expected }}
       teamEnable={{ leadName: 'Lead', newTask: {}, editDraft: reloaded.draft, onSubmit: submit }} />);
     fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
