@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 import {
+  clearUpdateBannerReveal,
   deferUpdateBannerBecauseBusy,
   getUpdateBannerDismissState,
   isUpdateBannerPinnedFor,
@@ -15,6 +16,10 @@ function isActiveUpdateStatus(status: string): boolean {
   return status === 'ready' || status === 'superseding';
 }
 
+function isRevealableUpdateStatus(status: string): boolean {
+  return status === 'downloading' || isActiveUpdateStatus(status);
+}
+
 async function probeBusy(): Promise<boolean> {
   try {
     return await window.electronAPI.anyActivityBlockingRelaunch({ silent: true });
@@ -26,6 +31,7 @@ async function probeBusy(): Promise<boolean> {
 export function useDeferUpdateBannerWhileBusy(
   status: string,
   version: string | undefined,
+  hydrated = true,
 ): boolean {
   const dismissApi = useUpdateBannerDismiss();
   const apiRef = useRef(dismissApi);
@@ -38,12 +44,20 @@ export function useDeferUpdateBannerWhileBusy(
     && !dismissApi.isDecidedFor(versionOrNull);
 
   useEffect(() => {
-    if (!isActiveUpdateStatus(status)) return;
+    if (!hydrated) return;
+    if (status === 'idle' || status === 'error') {
+      clearUpdateBannerReveal();
+    }
+  }, [hydrated, status]);
+
+  useEffect(() => {
+    if (!isRevealableUpdateStatus(status)) return;
 
     if (getUpdateBannerDismissState().revealRequested) {
       revealRequestedUpdateBanner(status, versionOrNull, status === 'ready');
       return;
     }
+    if (!isActiveUpdateStatus(status)) return;
 
     const read = () => apiRef.current;
 
