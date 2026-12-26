@@ -31,6 +31,7 @@ import {
   quotaWindowGroupKey,
   type QuotaPoolMemberInput,
   type QuotaPoolWindow,
+  type WeightedQuotaMemberResult,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
 import { capacityGroupPoolKey, capacityIsOnePool, capacityIsPerQuotaGroup, capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
@@ -70,7 +71,7 @@ import {
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { createLogger } from '@/lib/logger';
-import { averageRemainingPercent, tightestRemainingPercent } from '@/lib/quotaHeadline';
+import { averageRemainingPercent } from '@/lib/quotaHeadline';
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
@@ -360,6 +361,12 @@ function relatedGraph(
   return { nodes, edges: activeEdges };
 }
 
+function accountDisplayPercent(left: number, member?: WeightedQuotaMemberResult): number {
+  const raw = member?.mainWindow?.remainingPercent;
+  if (raw == null || raw <= 0 || raw >= 1 || (member?.shortWindow?.remainingPercent ?? 1) <= 0) return left;
+  return member?.usableNowPercent === left ? raw : left;
+}
+
 type ScopedAccountBalance = { left: number | null; exhausted?: boolean };
 
 function scopedAccountBalance(
@@ -394,7 +401,8 @@ function scopedAccountBalance(
   for (const [account, entry] of new Map([...inactive, ...active])) {
     if (entry.whole) continue;
     const scopes = [...entry.scopes].map(scope => nodes.get(scope));
-    const left = tightestRemainingPercent(scopes.map(scope => scope?.scopedLeft?.[account]));
+    const balances = scopes.map(scope => scope?.scopedLeft?.[account]).filter((value): value is number => value != null && Number.isFinite(value));
+    const left = balances.length ? Math.min(...balances) : null;
     const exhausted = scopes.filter(scope => (scope?.scopedLeft?.[account] ?? null) === left)
       .flatMap(scope => {
         const state = scope?.scopedExhausted?.[account];
@@ -2046,7 +2054,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               key: row.account.id,
               title: row.name,
               showRemaining: true,
-              window: { utilization: 100 - row.left! },
+              window: { utilization: 100 - accountDisplayPercent(row.left!, poolMember) },
               ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
               ...(scopedPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
                 ? { sharePercent: poolMember.sharePercent }
@@ -2121,7 +2129,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             key: row.account.id,
             title: row.name,
             showRemaining: true,
-            window: { utilization: 100 - row.left! },
+            window: { utilization: 100 - accountDisplayPercent(row.left!, poolMember) },
             ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
             ...(scopedLocalPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
               ? { sharePercent: poolMember.sharePercent }
@@ -2227,7 +2235,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             key: row.account.id,
             title: row.name,
             showRemaining: true,
-            window: { utilization: 100 - row.left! },
+            window: { utilization: 100 - accountDisplayPercent(row.left!, poolMember) },
             ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
             ...(localPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
               ? { sharePercent: poolMember.sharePercent }
@@ -2578,6 +2586,16 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           reference.scopedExhausted[account.id] = exhausted
             || (previous === left && reference.scopedExhausted[account.id] === true);
         }
+      }
+    }
+    for (const node of all.values()) {
+      if (node.kind === 'account' && node.left != null && node.poolSummary?.members.length === 1) {
+        node.left = accountDisplayPercent(node.left, node.poolSummary.members[0]);
+      }
+      if (!node.scopedLeft) continue;
+      for (const member of node.poolSummary?.members ?? []) {
+        const left = node.scopedLeft[member.id];
+        if (left != null) node.scopedLeft[member.id] = accountDisplayPercent(left, member);
       }
     }
     const sourceRank = new Map(graphSources.map((node, index) => [node.id, index]));
