@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { FILTER_RESULT_LIMIT, filterFiles } from '../filterFiles';
+import { FILTER_RESULT_LIMIT, createFileFilter, filterFiles } from '../filterFiles';
 
 describe('filterFiles', () => {
   it.each([
@@ -40,5 +40,32 @@ describe('filterFiles', () => {
     expect(filterFiles('docs/a', files)).toEqual(['docs/a.txt']);
     expect(filterFiles('docs/', files, 1)).toEqual(['docs/z.txt']);
     expect(filterFiles('docs', files, 0)).toEqual([]);
+  });
+});
+
+describe('createFileFilter', () => {
+  it('reuses one snapshot across a changing query without changing NFC, rank, or limit', () => {
+    const files = ['cafe\u0301/review.md', 'src/Café.md', 'café/reference.md', 'cafe/notes.md'];
+    const read = createFileFilter(files);
+
+    expect(read('CAFE\u0301', 2)).toEqual(['src/Café.md', 'cafe\u0301/review.md']);
+    expect(read('café/re', 2)).toEqual(['cafe\u0301/review.md', 'café/reference.md']);
+    expect(read('cafe/', 1)).toEqual(['cafe/notes.md']);
+    expect(read('')).toEqual([]);
+    expect(read('src/café', 1)).toEqual(['src/Café.md']);
+  });
+
+  it('visits later paths after an early result limit and uses refreshed paths even at the same index', () => {
+    const files = ['log.txt', 'log.txt.bak', 'core/Cafe\u0301.md'];
+    const read = createFileFilter(files);
+
+    expect(read('log', 1)).toEqual(['log.txt']);
+    expect(read('café')).toEqual(['core/Cafe\u0301.md']);
+
+    const refreshed = ['other.txt', 'src/café.md', 'core/README.md'];
+    const readRefreshed = createFileFilter(refreshed);
+    expect(readRefreshed('log')).toEqual([]);
+    expect(readRefreshed('café')).toEqual(['src/café.md']);
+    expect(read('café')).toEqual(['core/Cafe\u0301.md']);
   });
 });

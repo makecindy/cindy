@@ -1,16 +1,22 @@
 export const FILTER_RESULT_LIMIT = 200;
 
-export function filterFiles(
+function normalizePath(path: string): string {
+  return path.toLowerCase().normalize('NFC');
+}
+
+function filterNormalizedPaths(
   query: string,
   files: readonly string[],
-  limit = FILTER_RESULT_LIMIT,
+  limit: number,
+  readNormalizedPath: (path: string, index: number) => string,
 ): string[] {
-  const q = query.trim().toLowerCase().normalize('NFC');
+  const q = normalizePath(query.trim());
   if (!q || limit <= 0) return [];
   const basenameMatches: string[] = [];
   const pathMatches: string[] = [];
+  let index = 0;
   for (const f of files) {
-    const lower = f.toLowerCase().normalize('NFC');
+    const lower = readNormalizedPath(f, index++);
     if (!lower.includes(q)) continue;
     const slash = lower.lastIndexOf('/');
     const basename = slash < 0 ? lower : lower.slice(slash + 1);
@@ -23,4 +29,20 @@ export function filterFiles(
     }
   }
   return [...basenameMatches, ...pathMatches.slice(0, limit - basenameMatches.length)];
+}
+
+export function filterFiles(
+  query: string,
+  files: readonly string[],
+  limit = FILTER_RESULT_LIMIT,
+): string[] {
+  return filterNormalizedPaths(query, files, limit, normalizePath);
+}
+
+export function createFileFilter(files: readonly string[]) {
+  const normalized: string[] = [];
+  const readNormalizedPath = (path: string, index: number) =>
+    normalized[index] ??= normalizePath(path);
+  return (query: string, limit = FILTER_RESULT_LIMIT): string[] =>
+    filterNormalizedPaths(query, files, limit, readNormalizedPath);
 }
