@@ -138,9 +138,24 @@ function stripMarkdownBlockPrefixes(raw: string): string {
   return matched ? rest : raw;
 }
 
-function isPriceBeforeMarkup(text: string): boolean {
+function isPriceBeforeUrl(text: string, next: string): boolean {
+  const url = text.search(/https?:\/\//i);
+  if (url < 0 || /\\[a-zA-Z\\]/.test(text)) return false;
+
+  const prefix = text.slice(0, url);
+  if (/[+=^×÷]\s*$/.test(prefix)) return false;
+  const proseStart = prefix.search(/[\s+./,;:!?（(](?:\p{L}{2,}(?=[\s.,;:!?])|[\[!_*~](?=\S))|[，。；：！？、]/u);
+  const productStart = prefix.search(/\d\s*\*\s*\w+\s*\*(?:\w|\s+\d)|\w\*\w/);
+  if (productStart >= 0 && (proseStart < 0 || productStart < proseStart)) return false;
+  if (proseStart < 0) return /[^\s+*/=^-]\s+$/.test(prefix) && /\s[!_*~\[]/.test(text.slice(url));
+
+  const continuesUrl = /[=/]$/.test(text) || /\w/.test(next);
+  return continuesUrl || !/^\d[\d.,]*\s*[+*/=^-]\s*(?:__|\*\*|\[)/.test(prefix);
+}
+
+function isPriceBeforeMarkup(text: string, next: string): boolean {
   if (!/^\d/.test(text)) return false;
-  if (/https?:\/\//i.test(text) && !/\\[a-zA-Z\\]/.test(text)) return true;
+  if (isPriceBeforeUrl(text, next)) return true;
   if (!text.includes('<')) return false;
 
   const mathStart = text.search(/\\[A-Za-z\\]|\w(?:__|\*\*|\^|\[)\w|[\w)\]]\s*[+*/=^-]\s*(?:__|\*\*|\[)/);
@@ -160,8 +175,9 @@ function replyDollarMathClose(input: string, index: number, delimiter: string): 
   const match = body.exec(input);
   if (!match || match[2] !== delimiter || !/\S/.test(match[1])) return undefined;
   if (delimiter === '$') {
-    if (/^\s|\s$/.test(match[1]) || /\d/.test(input.charAt(body.lastIndex))) return undefined;
-    if (isPriceBeforeMarkup(match[1])) return undefined;
+    const next = input.charAt(body.lastIndex);
+    if (/^\s|\s$/.test(match[1]) || /\d/.test(next)) return undefined;
+    if (isPriceBeforeMarkup(match[1], next)) return undefined;
   }
   return body.lastIndex - 1;
 }

@@ -921,6 +921,30 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 
+  it.each([
+    ['Value $2*3*4+https://e.test/x$ [ref](d)', 'Value $2*3*4+https://e.test/x$ ref'],
+    ['$2.5*3*4 + http://e.test/x$ **ok**', '$2.5*3*4 + http://e.test/x$ ok'],
+    ['[$2 + 3*4*5 + HTTPS://e.test/x$](d)', '$2 + 3*4*5 + HTTPS://e.test/x$'],
+    ['$2 * 3*4*5 + https://e.test/x$ [ref](d)', '$2 * 3*4*5 + https://e.test/x$ ref'],
+    ['$2*3*4 + x + https://e.test/x$', '$2*3*4 + x + https://e.test/x$'],
+    ['$2 + https://e.test/x + a__b$ **ok**', '$2 + https://e.test/x + a__b$ ok'],
+    ['$2 - https://e.test/x + **a**$ [ref](d)', '$2 - https://e.test/x + **a**$ ref'],
+    ['$2 + [i](x) + https://e.test/x$ [ref](d)', '$2 + [i](x) + https://e.test/x$ ref'],
+    ['$3 for **one** https://e.test/$sku', '$3 for one https://e.test/$sku'],
+    ['$3 **100 credits** https://e.test/$sku', '$3 100 credits https://e.test/$sku'],
+    ['$3 *2 months* https://e.test/?q=$', '$3 2 months https://e.test/?q=$'],
+    ['$3 [plan](r?x=a*b) https://e.test/?q=$', '$3 plan https://e.test/?q=$'],
+    ['$3+tax https://e.test/a **$a__b$**', '$3+tax https://e.test/a $a__b$'],
+    ['$3/月 https://e.test/a **$x__y$**', '$3/月 https://e.test/a $x__y$'],
+    ['$3 + **tax** https://e.test/a$b', '$3 + tax https://e.test/a$b'],
+    ['$3 https://e.test/a - **$x__y$**', '$3 https://e.test/a - $x__y$'],
+    ['$3 https://e.test/a **$2*3*4+http://a.test/v$**', '$3 https://e.test/a $2*3*4+http://a.test/v$'],
+    ['$1,299.50/mo [plan](d) https://e.test/?q=$', '$1,299.50/mo plan https://e.test/?q=$'],
+    ['$3，见**说明** https://e.test/$tag', '$3，见说明 https://e.test/$tag'],
+  ])('distinguishes numeric math containing a URL from a price before one (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it('does not pair a price with a dollar in a link destination', () => {
     expect(botGroupLiveTaskReplyLine('$12.50 [docs](https://x.test/$v) **now**')).toBe('$12.50 docs now');
     expect(botGroupLiveTaskReplyLine('$3, see **[docs](a)** at https://x.test/$a')).toBe('$3, see docs at https://x.test/$a');
