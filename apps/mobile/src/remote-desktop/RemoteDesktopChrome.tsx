@@ -1,7 +1,7 @@
 import { RemoteDesktopActionButton } from "./RemoteDesktopActionButton";
 import type { ReactNode } from "react";
 import { ANDROID_SIDE_TOOLBAR_WIDTH } from "./geometry";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import {
   Keyboard,
   SlidersHorizontal,
@@ -116,39 +116,48 @@ export function RemoteDesktopToolbar({
     : windowOnly
       ? actions.filter(({ key }) => key === "keyboard" || key === "operations")
       : actions;
+  const buttons = (landscape ? [...shown].reverse() : shown).map(
+    ({ key, icon: Icon, press, selected, disabled, label }) => (
+      <RemoteDesktopActionButton
+        key={key}
+        testID={`remoteDesktop.${key}`}
+        accessibilityRole="button"
+        accessibilityLabel={label ?? t(`remoteDesktop.${key}`)}
+        accessibilityState={{ selected, disabled }}
+        disabled={disabled}
+        onPress={press}
+        style={({ pressed }) => [
+          styles.tool,
+          landscape && styles.railTool,
+          (pressed || selected) && styles.selected,
+          disabled && styles.disabled,
+        ]}
+      >
+        <Icon
+          size={iconSize.action}
+          strokeWidth={iconStroke.regular}
+          color={colors.textPrimary}
+        />
+        <Text numberOfLines={2} style={styles.label}>
+          {label ?? t(`remoteDesktop.${key}`)}
+        </Text>
+      </RemoteDesktopActionButton>
+    ),
+  );
+  if (Platform.OS === "android" && landscape) {
+    return (
+      <ScrollView
+        style={styles.scrollRail}
+        contentContainerStyle={[styles.toolbar, styles.rail, styles.scrollRailContent]}
+        testID="remoteDesktop.toolbar"
+      >
+        {buttons}
+      </ScrollView>
+    );
+  }
   return (
-    <View
-      style={[styles.toolbar, landscape && styles.rail]}
-      testID="remoteDesktop.toolbar"
-    >
-      {(landscape ? [...shown].reverse() : shown).map(
-        ({ key, icon: Icon, press, selected, disabled, label }) => (
-          <RemoteDesktopActionButton
-            key={key}
-            testID={`remoteDesktop.${key}`}
-            accessibilityRole="button"
-            accessibilityLabel={label ?? t(`remoteDesktop.${key}`)}
-            accessibilityState={{ selected, disabled }}
-            disabled={disabled}
-            onPress={press}
-            style={({ pressed }) => [
-              styles.tool,
-              landscape && styles.railTool,
-              (pressed || selected) && styles.selected,
-              disabled && styles.disabled,
-            ]}
-          >
-            <Icon
-              size={iconSize.action}
-              strokeWidth={iconStroke.regular}
-              color={colors.textPrimary}
-            />
-            <Text numberOfLines={2} style={styles.label}>
-              {label ?? t(`remoteDesktop.${key}`)}
-            </Text>
-          </RemoteDesktopActionButton>
-        ),
-      )}
+    <View style={[styles.toolbar, landscape && styles.rail]} testID="remoteDesktop.toolbar">
+      {buttons}
     </View>
   );
 }
@@ -255,6 +264,8 @@ const makeStyles = (colors: ThemeColors) =>
       width: ANDROID_SIDE_TOOLBAR_WIDTH,
       justifyContent: "space-around",
     },
+    scrollRail: { flex: 1, width: ANDROID_SIDE_TOOLBAR_WIDTH },
+    scrollRailContent: { flex: 0, flexGrow: 1, flexShrink: 0 },
     tool: {
       flex: 1,
       minHeight: 56,
