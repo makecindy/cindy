@@ -142,6 +142,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     };
     let cancelled = false;
     let inFlight = false;
+    let focusPending = false;
     let resolveGen = 0;
     let recoveryEpoch = 0;
     let consecutiveFailures = 0;
@@ -226,6 +227,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
       if (cancelled || inFlight || !isVisible() || !isRemoteReachable()) return;
       clearTimer();
       inFlight = true;
+      focusPending = false;
       hasAttempted = true;
       const gen = ++resolveGen;
       const startRecoveryEpoch = recoveryEpoch;
@@ -248,6 +250,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         if (cancelled || gen !== resolveGen) return;
         consecutiveFailures = 0;
         nextRetryAt = 0;
+        if (focusPending && isVisible() && isRemoteReachable()) return;
         lastSource = res.source;
         publish({ head: res.head, branchSource: res.source });
         const next = res.workdir;
@@ -303,7 +306,8 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         if (gen === resolveGen) {
           inFlight = false;
           if (!cancelled) {
-            if (shouldRetryAfterRecovery && isVisible() && isRemoteReachable()) {
+            const refreshOnFocus = focusPending && consecutiveFailures === 0;
+            if ((shouldRetryAfterRecovery || refreshOnFocus) && isVisible() && isRemoteReachable()) {
               void resolveAndWatch({ background: false });
             } else {
               scheduleNext();
@@ -328,6 +332,10 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     };
 
     const onFocus = () => {
+      if (inFlight && isVisible() && isRemoteReachable()) {
+        focusPending = true;
+        return;
+      }
       const remaining = nextRetryAt - Date.now();
       if (isDeviceLinkSession && remaining > 0) {
         scheduleNext(remaining);

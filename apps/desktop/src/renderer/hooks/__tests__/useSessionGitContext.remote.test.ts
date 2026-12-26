@@ -1074,6 +1074,63 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
     }
   });
 
+  it.each(['local', 'ssh', 'device', 'hidden', 'timeout'])(
+    'coalesces focus during a pending HEAD read and respects visibility and backoff (%s)',
+    async (mode) => {
+      vi.useFakeTimers();
+      setDocumentVisibility('visible');
+      const gitContext = makeGitContext();
+      const session = {
+        ...sessionBase,
+        id: `focus-pending-${mode}`,
+        remoteHostId: mode === 'ssh' ? 'ssh-1' : null,
+        deviceLinkDeviceId: mode === 'local' || mode === 'ssh' ? undefined : 'dev-focus',
+      };
+      const snapshot = (branch: string) => ({
+        workdir: session.workingDir,
+        head: { kind: 'branch', branch, shortSha: null },
+        source: mode === 'local' ? 'workingDir' : 'remote',
+      });
+      let finish!: () => void;
+      const read = vi.fn().mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => mode === 'timeout'
+          ? reject(new Error('[DEVICE_LINK_TIMEOUT] timeout'))
+          : resolve(snapshot('old'));
+      })).mockResolvedValue(snapshot('current'));
+      gitContext.getForSession = read;
+      gitContext.listPrRefs.mockResolvedValue([]);
+      const invoke = (_id: string, channel: string) =>
+        channel === 'git-context:get-for-session' ? read() : Promise.resolve([]);
+      window.electronAPI = { gitContext, deviceLink: { invoke } } as never;
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('focus'));
+        expect(read).toHaveBeenCalledTimes(1);
+        if (mode === 'hidden') {
+          setDocumentVisibility('hidden');
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+        await act(async () => { finish(); });
+        if (mode === 'hidden' || mode === 'timeout') {
+          await act(async () => { await vi.advanceTimersByTimeAsync(119_999); });
+          expect(read).toHaveBeenCalledTimes(1);
+          await act(async () => {
+            setDocumentVisibility('visible');
+            document.dispatchEvent(new Event('visibilitychange'));
+            await vi.advanceTimersByTimeAsync(1);
+          });
+        }
+        expect(result.current.head?.branch).toBe('current');
+        expect(read).toHaveBeenCalledTimes(2);
+      } finally {
+        unmount();
+        setDocumentVisibility('visible');
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('prevents concurrent overlapping calls on focus/timer and retries immediately when recovery happens mid-flight', async () => {
     vi.useFakeTimers();
     setDocumentVisibility('visible');
