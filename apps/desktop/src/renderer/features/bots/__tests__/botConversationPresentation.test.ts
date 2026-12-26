@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ChatMessage } from '@/lib/makerChatStore';
+import type { ChatMessage, HistoryChatMessage } from '@/lib/makerChatStore';
+import {
+  HistoryViewHandoff,
+  projectHistoryView,
+  renderHistoryView,
+  type HistoryViewSnapshot,
+  type HistoryViewController,
+} from '@cindy/maker-shared/message-window';
 import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type RenderItem } from '@/components/chat/messageWorkGroups';
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
 import { buddyLetterReplyTargets, botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, isBuddyTaskLetterMessage, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
@@ -1047,10 +1054,13 @@ describe('buddy letter reply capsule targets', () => {
     const steered = raw('steer-1', 'user', { delivery: 'steer', createdAt: '2026-12-25T10:00:01.000Z' });
     const snapshotReply = reply('reply-1', 'letter-1', { createdAt: '2026-12-25T10:00:02.000Z', isStreaming: true });
     const liveReply = reply('reply-1', 'steer-1', { createdAt: '2026-12-25T10:00:02.000Z', turnCompleted: true });
-    expect(buddyLetterReplyTargets([letterRow, steered, liveReply], [letterRow, snapshotReply]).has('reply-1')).toBe(false);
+    expect(buddyLetterReplyTargets([letterRow, steered, liveReply], [letterRow, snapshotReply], undefined,
+      { tail: new Set(['reply-1']) }).has('reply-1')).toBe(false);
     expect(buddyLetterReplyTargets(
       [letterRow, steered, { ...liveReply, isStreaming: true, turnCompleted: false }],
       [letterRow, snapshotReply],
+      undefined,
+      { pending: new Set(['reply-1']) },
     ).has('reply-1')).toBe(false);
   });
 
@@ -1059,7 +1069,58 @@ describe('buddy letter reply capsule targets', () => {
     const steered = raw('steer-1', 'user', { delivery: 'steer' });
     const snapshotReply = reply('reply-1', 'letter-1');
     const liveReply = reply('reply-1', 'steer-1', { turnCompleted: true });
-    expect(buddyLetterReplyTargets([letterRow, steered, liveReply], [letterRow, snapshotReply]).has('reply-1')).toBe(false);
+    expect(buddyLetterReplyTargets([letterRow, steered, liveReply], [letterRow, snapshotReply], undefined,
+      { tail: new Set(['reply-1']) }).has('reply-1')).toBe(false);
+  });
+
+  it('keeps snapshot attribution when a fresh snapshot supersedes a settled cached tail row', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const snapshotRows = [
+      historyRow('letter-1', 'user', {
+        createdAt: '2026-12-25T10:00:00.000Z',
+        automationOrigin: { kind: 'session', senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' },
+      }),
+      historyRow('steer-1', 'user', { createdAt: '2026-12-25T10:00:01.000Z', delivery: 'steer' }),
+      historyRow('reply-1', 'assistant', {
+        createdAt: '2026-12-25T10:00:02.000Z', replyToClientId: 'steer-1', turnCompleted: true,
+      }),
+    ];
+    const cachedRows = snapshotRows.map((row) => row.clientId === 'reply-1'
+      ? { ...row, replyToClientId: 'letter-1' } : row);
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, cachedRows);
+    expect(state.pending.size).toBe(0);
+    expect(state.tail.size).toBe(0);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: cachedRows,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.find((row) => row.clientId === 'reply-1')?.replyToClientId).toBe('steer-1');
+    expect(buddyLetterReplyTargets(cachedRows, snapshotRows, undefined,
+      { pending: state.pending, tail: state.tail }).has('reply-1')).toBe(false);
   });
 
   it('reuses unchanged reply target objects across streaming deltas', () => {

@@ -3668,10 +3668,11 @@ export function MessageStream({
           ...[...historySnapshot.details.values()].flatMap((detail) => detail.messages),
         ]
       : [];
-    const targets = buddyLetterReplyTargets(displayMessages, historyRows, buddyReplyTargetsRef.current);
+    const targets = buddyLetterReplyTargets(displayMessages, historyRows, buddyReplyTargetsRef.current,
+      handoff ? { pending: handoff.pending, tail: handoff.tail } : undefined);
     buddyReplyTargetsRef.current = targets;
     return targets;
-  }, [displayMessages, historySnapshot, simplifiedBotConversation]);
+  }, [displayMessages, historySnapshot, handoff, simplifiedBotConversation]);
   const allRenderItems = useMemo(() => {
     const grouped = insertForkOriginItem(
       workGroupProjection(

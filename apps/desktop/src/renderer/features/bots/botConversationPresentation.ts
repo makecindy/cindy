@@ -335,6 +335,11 @@ export interface BuddyLetterReplyTarget {
   senderTitle?: string | null;
 }
 
+export interface BuddyHistoryOverlay {
+  pending?: ReadonlySet<string>;
+  tail?: ReadonlySet<string>;
+}
+
 export function isBuddyTaskLetterMessage(
   message: Pick<ChatMessage, 'role' | 'automationOrigin' | 'hookSource' | 'sourcePlugin'> | undefined,
 ): boolean {
@@ -348,15 +353,35 @@ export function isBuddyTaskLetterMessage(
     && !message.automationOrigin.pluginReply;
 }
 
+function isLocalHistoryOverlayRow(message: ChatMessage): boolean {
+  return message.isLocalSystemCard === true
+    || (message.role === 'user'
+      && (message.isPendingPersist === true || Boolean(message.blockedByGhost)
+        || Boolean(message.localSendPrecedingClientIds)));
+}
+
 function timelineOrderedMessages(
   messages: readonly ChatMessage[],
   historyMessages: readonly ChatMessage[],
+  overlay?: BuddyHistoryOverlay,
 ): ChatMessage[] {
   const tailById = new Map<string, ChatMessage>();
   for (const message of messages) {
     if (!tailById.has(message.clientId)) tailById.set(message.clientId, message);
   }
-  const effective = (message: ChatMessage) => tailById.get(message.clientId) ?? message;
+  const historyById = new Map<string, ChatMessage>();
+  for (const message of historyMessages) {
+    if (!historyById.has(message.clientId)) historyById.set(message.clientId, message);
+  }
+  const overlaysHistory = (message: ChatMessage) => message.isStreaming === true
+    || (message.role === 'assistant' && overlay?.pending?.has(message.clientId) === true)
+    || (overlay?.tail?.has(message.clientId) === true && !isLocalHistoryOverlayRow(message));
+  const effective = (message: ChatMessage) => {
+    const tail = tailById.get(message.clientId);
+    const history = historyById.get(message.clientId);
+    if (!tail || !history) return tail ?? history ?? message;
+    return overlaysHistory(tail) ? tail : history;
+  };
   const combined: ChatMessage[] = [];
   const seen = new Set<string>();
   for (const message of [...historyMessages, ...messages]) {
@@ -428,10 +453,11 @@ export function buddyLetterReplyTargets(
   messages: readonly ChatMessage[],
   historyMessages: readonly ChatMessage[] = [],
   previous?: ReadonlyMap<string, BuddyLetterReplyTarget>,
+  overlay?: BuddyHistoryOverlay,
 ): ReadonlyMap<string, BuddyLetterReplyTarget> {
   const ordered = historyMessages.length === 0
     ? messages
-    : timelineOrderedMessages(messages, historyMessages);
+    : timelineOrderedMessages(messages, historyMessages, overlay);
   const byClientId = new Map(ordered.map((message) => [message.clientId, message]));
   const targets = new Map<string, BuddyLetterReplyTarget>();
   let turnOpener: ChatMessage | null = null;
