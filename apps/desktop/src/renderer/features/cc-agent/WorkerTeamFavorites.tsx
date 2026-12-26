@@ -140,8 +140,10 @@ export function useWorkerTeamFavorites({
   const favoriteSignature = (entry: OrcaTeamFavorite) => draftSignature(entry.members.map((member, index) => ({
     id: String(index), values: restoreWorkerTeamFavoriteMember(member),
   })));
+  const matchesSelection = matched && (matched.revision === activeFavorite?.revision
+    || favoriteSignature(matched) === (activeFavorite?.persistedSignature ?? baselineSignature));
   const saved = modified ? undefined : matched
-    ? matched.revision === activeFavorite?.revision || favoriteSignature(matched) === baselineSignature ? matched : undefined
+    ? matchesSelection ? matched : undefined
     : entries.find((entry) => entry.id !== activeId && favoriteSignature(entry) === matchSignature);
   const changed = !!scope && !matched && !activeId && baseline?.scope === scope && hasEdits(members);
 
@@ -282,6 +284,7 @@ export function useWorkerTeamFavorites({
           revision: base?.revision ?? favorite.revision,
           signature: base?.signature ?? draftSignature(originalMembers.map(({ member }) => member)),
           justSavedSignature: base?.justSavedSignature,
+          persistedSignature: base?.persistedSignature,
         },
       }));
       setMarked((previous) => {
@@ -369,6 +372,8 @@ export function useWorkerTeamFavorites({
         selection: latest.current.members.length ? {
           favoriteId: result.value.id, revision: result.value.revision, signature: draftSignature(savedDraft, { withTasks: false }),
           justSavedSignature: draftSignature(savedDraft),
+          // Directly added companions can have an empty draft role but a named role on the host.
+          persistedSignature: favoriteSignature(result.value),
         } : undefined,
       }));
       setMarked((previous) => {

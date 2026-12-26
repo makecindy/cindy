@@ -2110,6 +2110,15 @@ describe('team favorites', () => {
     view.rerender(planner(false));
     expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
     view.rerender(planner(true));
+    const [saved] = listOrcaTeamFavorites(ownerId);
+    const stamp = { scope: dataOwnerStorageKey(ownerId), generation: getDataOwnerGeneration().generation };
+    await act(async () => {
+      expect(await window.electronAPI.orcaSavedTeams.apply(stamp, {
+        kind: 'rename', id: saved.id, expectedRevision: saved.revision, name: 'Renamed',
+      })).toMatchObject({ ok: true });
+    });
+    expect(nav.getByRole('button', { name: 'Renamed' })).toBeTruthy();
+    expect(screen.getByText('orca.teamView.favorites.saved')).toBeTruthy();
     await user.click(nav.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
     await user.click(favorite);
     expect(within(favorite).queryByText('orca.teamView.favorites.modified')).toBeNull();
