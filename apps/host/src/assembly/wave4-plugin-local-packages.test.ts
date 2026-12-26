@@ -19,6 +19,7 @@ import { ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop
 import { MODEL_CONNECTION_HEADER } from '../../../desktop/src/shared/officialModelPaging.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import {
+  LOCAL_DATA_OWNER_ID,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
@@ -45,6 +46,8 @@ import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { createHostService } from '../service.mjs';
+import { createHostServerApi } from '../server-api.js';
+import { createHostGithubService, type GithubHostDeps } from '../git-context/github.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
@@ -167,6 +170,8 @@ async function buildPackage(
 interface FixtureGithubOptions {
   readGithubToken?: () => Promise<string | null>;
   githubFetch?: typeof fetch;
+  localMode?: boolean;
+  githubServiceDeps?: Partial<GithubHostDeps>;
 }
 
 async function createFixture(context: TestContext, githubOptions: FixtureGithubOptions = {}) {
@@ -207,21 +212,22 @@ async function createFixture(context: TestContext, githubOptions: FixtureGithubO
   assert.ok(occupancy.admission);
   t.after(occupancy.release);
 
-  const user = makeUser('fixture');
+  const user = githubOptions.localMode ? null : makeUser('fixture');
+  const ownerId = user ? user.id : LOCAL_DATA_OWNER_ID;
   configureAppDataDir(root);
-  configureHostOwner({ userDataDir: profile, ownerId: user.id });
+  configureHostOwner({ userDataDir: profile, ownerId, mode: githubOptions.localMode ? 'local' : 'cloud' });
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
   const db = await openOwnerDatabase({
     userDataDir: profile,
-    ownerId: user.id,
+    ownerId,
     isPackaged: false,
     drizzleDir: layout.drizzleDir,
     sqliteVecExtPath: layout.sqliteVecPath,
     admission: occupancy.admission,
   });
   const client = createDbClientForHandle(db);
-  setCurrentDbClient(client, user.id);
+  setCurrentDbClient(client, ownerId);
   t.after(() => {
     clearCurrentDbClient(client);
     db.db.close();
@@ -278,7 +284,7 @@ async function createFixture(context: TestContext, githubOptions: FixtureGithubO
 
     const manager = createHostGhostManager({
       userDataDir: profile,
-      ownerId: user.id,
+      ownerId,
       trustedSeedRoots: [],
       onChanged: ghosts => {
         eventHub.publish({ type: 'plugin_push', channel: 'ghosts:changed', payload: { ghosts }, ownerStamp: readOwner() });
@@ -291,12 +297,12 @@ async function createFixture(context: TestContext, githubOptions: FixtureGithubO
     });
     const runtime = await createHostPluginRuntime({
       profileDir: profile,
-      ownerId: user.id,
+      ownerId,
       manager,
       credentials,
       isProfileHeld: () => state.held,
       assertWritable: authority.assertWritable,
-      getLoginEmail: () => user.email,
+      getLoginEmail: () => user?.email ?? null,
       getSession: () => undefined,
       requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
       invalidateFileConfirmations() {},
@@ -319,6 +325,27 @@ async function createFixture(context: TestContext, githubOptions: FixtureGithubO
       fatal: recordLog,
       child() { return this; },
     };
+    const github = githubOptions.githubServiceDeps
+      ? createHostGithubService({
+          owner: readOwner,
+          isBoundaryPending: isAppSessionBoundaryPending,
+          profileHoldGeneration: authority.profileHoldGeneration,
+          held: () => state.held,
+          assertWritable: authority.assertWritable,
+          profileDir: profile,
+          webhookBaseUrl: () => null,
+          serverApi: createHostServerApi({
+            token: () => null,
+            locale: () => 'en',
+            refresh: async () => false,
+            invalidate: async () => {},
+          }),
+          openExternal: async () => assert.fail('unexpected openExternal'),
+          changed: () => {},
+          ...githubOptions.githubServiceDeps,
+        })
+      : undefined;
+    if (github) t.after(github.cancelBackground);
     const services = {
       plugins: runtime,
       profileDir: profile,
@@ -334,7 +361,7 @@ async function createFixture(context: TestContext, githubOptions: FixtureGithubO
       inputQueue: { profileHoldGeneration: authority.profileHoldGeneration },
       runtime: { owner: readOwner().dataOwnerId },
       layout,
-      account: { realm: 'global', authenticated: true },
+      account: { realm: 'global', authenticated: Boolean(user) },
       accountUser: user,
       eventHub,
       hostWriteRefusal: () => (state.held ? 'held' : null),
@@ -342,6 +369,7 @@ async function createFixture(context: TestContext, githubOptions: FixtureGithubO
       hostLog,
       ownerBoundary: {},
       interactionBroker,
+      ...(github ? { readGithubToken: (caller: Parameters<typeof github.readLocalToken>[0]) => github.readLocalToken(caller) } : {}),
       ...(githubOptions.readGithubToken ? { readGithubToken: githubOptions.readGithubToken } : {}),
       ...(githubOptions.githubFetch ? { githubFetch: githubOptions.githubFetch } : {}),
     };
@@ -1117,4 +1145,59 @@ test('ghosts:install-github-release invalidates in-flight install when owner swi
   assert.notEqual(res.status, 200);
   assert.equal(f.host.manager.listReadOnly().length, 0);
   assert.equal(JSON.stringify(res).includes('ghp_owner_switch_secret'), false);
+});
+
+test('local mode checks and installs public GitHub Release plugins anonymously or with gh token without reading App or plugin credentials', async t => {
+  const repo = 'acme/public-local-plugin';
+  let currentAssets: MockReleaseAsset[] = [];
+  let credentialCalls = 0;
+  let ghState: { ok: true; token: string } | { ok: false; reason: 'gh-missing' } = { ok: false, reason: 'gh-missing' };
+  const { mockFetch, seenAuth } = createGithubReleaseFetch(() => currentAssets, {
+    onRequest(url) {
+      if (url === `https://github.com/${repo}/releases/download/v1.0.0/local-pub-1.0.0.cindy`) {
+        return new Response(new Uint8Array(currentAssets[0]!.bytes), {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        });
+      }
+    },
+  });
+  const f = await createFixture(t, {
+    localMode: true,
+    githubFetch: mockFetch,
+    githubServiceDeps: {
+      readGhToken: async () => ghState,
+      credentials: async () => {
+        credentialCalls++;
+        throw new Error('local mode must not read account App or plugin credentials');
+      },
+    },
+  });
+  const winA = await f.host.openWindow('main');
+  const v1Bytes = await readFile(await buildPackage(f.pkgDir, 'local-pub', '1.0.0', '', { githubRelease: repo, settingsHtml: 'settings.html' }));
+  currentAssets = [{ repository: repo, tag: 'v1.0.0', assetName: 'local-pub-1.0.0.cindy', assetId: 701, bytes: v1Bytes }];
+
+  const pendingInstall = winA.call('ghosts:install-github-release', 'install', `https://github.com/${repo}`, `install:${randomUUID()}`);
+  const prompt = await winA.waitPrompt('ghosts:install-consent:request', p => (p.facts as { ghostId?: string } | undefined)?.ghostId === 'local-pub');
+  assert.equal((await winA.resolveInstallConsent({ requestId: prompt.requestId as string, confirmed: true })).status, 200);
+  const installRes = await pendingInstall;
+  assert.equal(installRes.status, 200, JSON.stringify(installRes.body));
+  assert.deepEqual(installRes.body.result, { status: 'installed', instanceId: '_ns__local__local-pub', version: '1.0.0' });
+  assert.equal(seenAuth.length, 0);
+  assert.equal(credentialCalls, 0);
+
+  const anonCheck = await winA.call('ghosts:github-release', 'check', '_ns__local__local-pub');
+  assert.equal(anonCheck.status, 200, JSON.stringify(anonCheck.body));
+  assert.equal((anonCheck.body.result as { status?: string }).status, 'current');
+  assert.equal(seenAuth.length, 0);
+  assert.equal(credentialCalls, 0);
+
+  const ghToken = 'gho_local_mode_fake_token_887766';
+  ghState = { ok: true, token: ghToken };
+  const ghCheck = await winA.call('ghosts:github-release', 'check', '_ns__local__local-pub');
+  assert.equal(ghCheck.status, 200, JSON.stringify(ghCheck.body));
+  assert.equal((ghCheck.body.result as { status?: string }).status, 'current');
+  assert.ok(seenAuth.includes(`Bearer ${ghToken}`));
+  assert.equal(credentialCalls, 0);
+  assert.equal(JSON.stringify({ logs: f.host.logs, events: winA.events, ghCheck }).includes(ghToken), false);
 });

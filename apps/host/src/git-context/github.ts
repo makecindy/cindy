@@ -22,6 +22,7 @@ import { ghostSecretStorageKey, providerOAuthStorageKey } from '../../../desktop
 import { createPluginLogicalIdentity, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { managePrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
+import { LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { GithubAppConnectionState, GithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
 import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
@@ -467,15 +468,38 @@ export function createHostGithubService(deps: GithubHostDeps) {
         ? { status: 'network' as const, source: 'gh-cli' as const } : result;
     },
     async readLocalToken(ctx: Context): Promise<string | null> {
-      const op = admit(ctx);
+      if (!ctx.owner.dataOwnerId || ctx.owner.dataOwnerId === LOCAL_DATA_OWNER_ID) {
+        const hold = deps.profileHoldGeneration();
+        const base = webhookBaseUrl();
+        const checkLocal = () => {
+          ctx.signal.throwIfAborted();
+          if (!sameOwner(ctx.owner, deps.owner()) || deps.isBoundaryPending() || webhookBaseUrl() !== base) {
+            throw new HostIpcOwnerScopeChangedError();
+          }
+          deps.assertWritable();
+          if (hold !== deps.profileHoldGeneration()) {
+            throwIpcError('PRECONDITION_FAILED', 'The profile changed during the GitHub operation');
+          }
+        };
+        checkLocal();
+        const read = deps.readGhToken ?? (() => {
+          const source = getSharedGhCliTokenSource();
+          source.invalidate();
+          return source.readTokenDetailed();
+        });
+        const gh = await read();
+        checkLocal();
+        return gh.ok && gh.token ? gh.token : null;
+      }
+      const op = admit(ctx, true);
       const gh = await op.readGh();
-      op.check();
+      op.checkWrite();
       if (gh.ok && gh.token) return gh.token;
       const appToken = await op.readApp(undefined, !deps.held()).catch(() => null);
-      op.check();
+      op.checkWrite();
       if (appToken) return appToken;
       const fallback = await op.readFallback().catch(() => null);
-      op.check();
+      op.checkWrite();
       return fallback;
     },
     starCheck: (ctx: Context) => star(ctx, false),
