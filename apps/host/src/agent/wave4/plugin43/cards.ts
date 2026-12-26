@@ -186,7 +186,6 @@ export function createPluginCards(ports: PluginCardPorts) {
       if (!flight || flight.accepted) continue;
       const pending = tracker.view(key);
       if (pending?.clickId !== flight.click || !isGhostCardPendingLocking(pending)) continue;
-      // Only labeled actions distinguish an in-place answer from a background refresh.
       if (key === call && (!pending.label || ghostCardOffersAction(html, pending.actionId))) continue;
       if (valid(flight.write)) flight.resolve(true);
     }
