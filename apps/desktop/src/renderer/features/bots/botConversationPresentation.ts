@@ -410,15 +410,9 @@ function timelineOrderedMessages(
     return Number.isFinite(stamp) ? stamp : null;
   });
   if (stamps.every((stamp): stamp is number => stamp !== null)) {
-    const tailIndex = new Map<string, number>();
-    tailMessages.forEach((message, index) => {
-      if (!tailIndex.has(message.clientId)) tailIndex.set(message.clientId, index);
-    });
     const sorted = combined
-      .map((message, index) => ({ message, index, stamp: stamps[index]!, tail: tailIndex.get(message.clientId) }))
-      .sort((a, b) => a.stamp - b.stamp
-        || (a.tail !== undefined && b.tail !== undefined ? a.tail - b.tail : 0)
-        || a.index - b.index)
+      .map((message, index) => ({ message, index, stamp: stamps[index]! }))
+      .sort((a, b) => a.stamp - b.stamp || a.index - b.index)
       .map((entry) => entry.message);
     return placeLocalHistoryRows(
       placePrecedingAssistantRows(sorted, messages, historyIds, overlay),
