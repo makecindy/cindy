@@ -464,6 +464,7 @@ export interface DeviceLinkContextValue {
   getDevicePresenceEpoch?(deviceId: string): number;
   readDeviceList(options?: { fresh?: boolean; waitForRefresh?: true }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
+    encryptedOnly?: true;
     displayBudget?: { remainingMs: number } }>;
   beginTaskSync?(deviceId: string, sessionId: string): LatestReadHandle | undefined;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
@@ -1027,6 +1028,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       return { ...result, ...(snapshot.stale ? { stale: true as const } : {}),
         ...(snapshot.value.partial === true ? { partial: true as const } : {}),
+        ...(snapshot.value.encryptedOnly === true ? { encryptedOnly: true as const } : {}),
         ...(officialRelay && !snapshot.stale && snapshot.value.partial !== true && snapshot.value.encryptedOnly !== true
           ? { accountDirectory: true as const } : {}),
         displayBudget: { remainingMs: Math.max(0, snapshot.remainingMs) } };

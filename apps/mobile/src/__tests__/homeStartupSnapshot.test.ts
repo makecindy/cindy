@@ -95,8 +95,10 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
   cache.prefetchCachedHomeListState(user, homeDeviceDirectoryScopeKey);
   const devices = ['a', 'b'].map(deviceId => ({ deviceId, name: deviceId, online: deviceId === 'a',
     isSelf: false, platform: 'darwin', remoteControlEnabled: true, busy: false }));
-  const directory = { devices, accountDirectory: true, partial: false, stale: false };
+  const directory: { devices: typeof devices; accountDirectory: boolean; partial: boolean; stale: boolean; encryptedOnly?: boolean } =
+    { devices, accountDirectory: true, partial: false, stale: false };
   const revokedDevices = new Set<string>();
+  const agentNetEncrypted = ref(false);
   const owner = ref(1);
   const route = ref(1);
   vi.spyOn(routing, 'getSelfHostedRelayRouteGeneration').mockImplementation(() => route.current);
@@ -115,7 +117,8 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
     homeCacheUserId: user, homeDeviceDirectoryScopeKey, homeRelayRouteGeneration: route.current,
     accountGeneration: 1, homeAccountGenerationRef: owner,
     getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
-    getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
+    getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, getActiveSelfHostedRelay: routing.getActiveSelfHostedRelay, rosterVersionRef, directoryBudgetRef,
+    mobileAgentNetRequiresEncryption: () => agentNetEncrypted.current,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
     homeDeviceRosterPublisher: new HomeDeviceRosterPublisher(), selectedDeviceIdRef: ref(null),
@@ -153,11 +156,68 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
   loadHomeRef.current = loadHome;
   const cancel = startup();
   const finishPreferences = () => { bindings.homeViewPreferencesHydrated = true; mount().startSilentHomeSync(); };
-  return { directory, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
+  return { directory, agentNetEncrypted, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
     finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder,
     setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
     finish: (rows = [row('new-a', 'a')]) => list.resolve(rows) };
 }
+
+it('reconciles a relay deletion marker against the active relay directory', async () => {
+  const relay = {
+    relayId: 'relay-home-marker',
+    name: 'Relay Home Marker',
+    baseUrl: 'https://relay-home-marker.example.invalid',
+    credential: null,
+    signing: null,
+  };
+  routing.setActiveSelfHostedRelay(relay);
+  try {
+    const app = await boot();
+    const scope = cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+    await cache.removeDeletedHomeDevice(user, 'a', scope);
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(true);
+    app.directory.accountDirectory = false;
+    app.directory.encryptedOnly = false;
+    app.agentNetEncrypted.current = false;
+    app.deliver();
+    await advance();
+    app.finish();
+    await advance();
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(false);
+  } finally {
+    routing.setActiveSelfHostedRelay(null);
+  }
+});
+
+it.each([
+  { label: 'encryptedOnly response', encryptedOnly: true, requiresEncryption: false },
+  { label: 'encryption-required mode', encryptedOnly: false, requiresEncryption: true },
+])('keeps a relay deletion marker while the relay directory is encrypted ($label)', async ({ encryptedOnly, requiresEncryption }) => {
+  const relay = {
+    relayId: `relay-home-marker-${requiresEncryption ? 'mode' : 'response'}`,
+    name: 'Relay Home Marker Encrypted',
+    baseUrl: `https://relay-home-marker-${requiresEncryption ? 'mode' : 'response'}.example.invalid`,
+    credential: null,
+    signing: null,
+  };
+  routing.setActiveSelfHostedRelay(relay);
+  try {
+    const app = await boot();
+    const scope = cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+    await cache.removeDeletedHomeDevice(user, 'a', scope);
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(true);
+    app.directory.accountDirectory = false;
+    app.directory.encryptedOnly = encryptedOnly;
+    app.agentNetEncrypted.current = requiresEncryption;
+    app.deliver();
+    await advance();
+    app.finish();
+    await advance();
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(true);
+  } finally {
+    routing.setActiveSelfHostedRelay(null);
+  }
+});
 
 afterEach(async () => {
   await cache.clearCachedHomeListSnapshot();
