@@ -2463,6 +2463,23 @@ describe('stripUnparsedToolInputFromBody', () => {
   const schemaFailure = '<tool_use_error>InputValidationError: Bash failed due to the following issue:\n'
     + 'The parameter `command` type is expected as `string` but provided as `number`</tool_use_error>';
 
+  it('requires the validation marker before the parse failure across tool result text parts', () => {
+    const call = { role: 'assistant', content: [
+      { type: 'tool_use', id: 'a', name: 'Read', input: { __unparsedToolInput: { raw: '{', len: 1 } } },
+    ] };
+    const result = (...parts: string[]) => ({ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'a', is_error: true, content: parts.map(text => ({ type: 'text', text })) },
+    ] });
+    const marker = 'InputValidationError:';
+    const failure = 'could not be parsed as JSON';
+    const reversed = result(failure, marker);
+    const incomplete = result(marker, 'Missing required field');
+    const messages = [call, result(marker, failure), call, reversed, call, incomplete];
+    const expected = { messages: [reversed, incomplete] };
+    expect(stripUnparsedToolInput({ messages }, ctx)).toEqual(expected);
+    expect(JSON.parse(stripUnparsedToolInputFromBody(buf({ messages }))!.toString())).toEqual(expected);
+  });
+
   it('keeps earlier and later results when a tool ID is reused', () => {
     const read = { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: 'log' } }] };
     const result = (is_error: boolean) => ({
