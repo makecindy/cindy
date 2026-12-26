@@ -68,6 +68,13 @@ export function panelHasBlockingOverlay(): boolean {
   return body != null && body.style.pointerEvents === 'none';
 }
 
+export function panelHasInteractivePopper(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Array.from(document.querySelectorAll('[data-radix-popper-content-wrapper]')).some(
+    (popper) => !popper.querySelector('[role="tooltip"]'),
+  );
+}
+
 function suppressAutoClose(): boolean {
   return panelHasEditingFocus() || panelHasBlockingOverlay();
 }

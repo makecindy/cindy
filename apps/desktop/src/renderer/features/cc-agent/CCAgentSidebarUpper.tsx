@@ -282,6 +282,7 @@ import {
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import {
   panelHasBlockingOverlay,
+  panelHasInteractivePopper,
   panelHasEditingFocus,
   railPanelStore,
 } from './sidebar/railPanelStore';
@@ -1067,6 +1068,7 @@ function ExpandedView({
   searchResultTaskMenu,
   searchTaskMenuHandlersRef,
 }: ExpandedProps) {
+  const railCollapsed = useSidebarCollapsedState();
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const localPlatform = window.electronAPI.platform;
@@ -3847,7 +3849,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
+            <TeammatesSection railCollapsed={railCollapsed} scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection scrollAnchor={sidebarScrollAnchor} activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
@@ -4525,11 +4527,7 @@ function RailPanels({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (panelHasEditingFocus()) return;
-      if (
-        document.querySelector('[data-radix-popper-content-wrapper]') ||
-        panelHasBlockingOverlay()
-      )
-        return;
+      if (panelHasInteractivePopper() || panelHasBlockingOverlay()) return;
       railPanelStore.closeAll();
     };
     const onDown = (e: MouseEvent) => {

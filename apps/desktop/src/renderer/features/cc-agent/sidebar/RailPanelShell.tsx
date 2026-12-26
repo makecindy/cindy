@@ -82,3 +82,11 @@ export function RailPanelHead({
     </div>
   );
 }
+
+export function RailPanelBody({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex max-h-[420px] flex-col gap-0.5 overflow-y-auto [scrollbar-width:thin]">
+      {children}
+    </div>
+  );
+}

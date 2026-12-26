@@ -67,7 +67,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
 import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
-import { RailPanelHead, RailPanelShell } from '@/features/cc-agent/sidebar/RailPanelShell';
+import { RailPanelBody, RailPanelHead, RailPanelShell } from '@/features/cc-agent/sidebar/RailPanelShell';
 import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -354,7 +354,8 @@ function botAvatarUrl(bot: BotProfile | RemoteBot): string | null {
   return typeof candidate === 'string' ? candidate : null;
 }
 
-export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask, scrollAnchor }: {
+export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask, scrollAnchor }: {
+  railCollapsed?: boolean;
   onNestedTaskKeys?: (keys: ReadonlySet<string>) => void;
   inboxNow?: number;
   onTaskAction?: BotNestedTaskAction;
@@ -503,6 +504,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const [archiveBusy, setArchiveBusy] = useState(false);
   const archiveBusyRef = useRef(false);
   const [archiveError, setArchiveError] = useState('');
+  useEffect(() => {
+    if (archiveError && railCollapsed) toast.error(archiveError);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [archiveError]);
   const [duplicatingBotId, setDuplicatingBotId] = useState<string | null>(null);
   const duplicatingRef = useRef(false);
   const [contextMenu, setContextMenu] = useState<{
@@ -746,7 +751,16 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         return;
       }
 
-      const row = Array.from(document.querySelectorAll<HTMLElement>('[data-bot-group-id]'))
+      const railPanel = readTeammatesRailAnchor()
+        ? document.querySelector<HTMLElement>('[data-rail-panel-level="1"]')
+        : null;
+      if (railCollapsed && !railPanel) {
+        pendingArchiveFocusRef.current = null;
+        document.querySelector<HTMLElement>('[data-rail-panel-trigger="teammates"]')?.focus();
+        return;
+      }
+
+      const row = Array.from((railPanel ?? document).querySelectorAll<HTMLElement>('[data-bot-group-id]'))
         .find(element => element.dataset.botGroupId === pending.groupId);
       const rowIsVisible = visibleGroups.some(group => group.id === pending.groupId);
       if (row && rowIsVisible) {
@@ -757,7 +771,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
 
       if (pending.archived) {
         pendingArchiveFocusRef.current = null;
-        const target = sidebarRef.current?.querySelector<HTMLButtonElement>('button');
+        const target = (railPanel ?? sidebarRef.current)?.querySelector<HTMLButtonElement>('button');
         target?.focus();
         return;
       }
@@ -770,7 +784,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [groups, visibleGroups]);
+  }, [groups, visibleGroups, railCollapsed]);
   const visibleChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
       pinned: 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
@@ -2471,7 +2485,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         <div className="pt-1 pr-0 pl-3"><BotRosterLoadError /></div>
       ) : null}
 
-      {archiveError && <p role="alert" className="mb-2 pt-1 pr-2.5 pl-[22px] text-12 text-[var(--error-fg)]">{archiveError}</p>}
+      {archiveError && !railCollapsed && <p role="alert" className="mb-2 pt-1 pr-2.5 pl-[22px] text-12 text-[var(--error-fg)]">{archiveError}</p>}
 
       <SectionCollapse collapsed={showIconStrip || (collapsed && attentionChats.length === 0)}>
       <div className="flex flex-col pt-1 pr-0 pl-3">
@@ -2564,7 +2578,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           onLeave={() => railPanelStore.scheduleClose()}
         >
           <RailPanelHead title={t('bots.title')} count={visibleChats.length} />
-          <div className="flex max-h-[420px] flex-col gap-0.5 overflow-y-auto [scrollbar-width:thin]">
+          <RailPanelBody>
             {rosterLoading}
             {profileLoadState === 'error' ? <BotRosterLoadError /> : null}
             {visibleChats.map(renderChatRow)}
@@ -2573,7 +2587,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 <BotCreateMenu label={t('bots.add')} />
               </div>
             ) : null}
-          </div>
+          </RailPanelBody>
         </RailPanelShell>
       ) : null}
       <BotConfigSyncDialog

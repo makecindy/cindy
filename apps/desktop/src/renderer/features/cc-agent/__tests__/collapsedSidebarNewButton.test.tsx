@@ -159,4 +159,19 @@ describe('collapsed sidebar buddies button', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(railPanelStore.getSnapshot().openSection).toBeNull();
   });
+
+  it.each([
+    ['tooltip', null],
+    ['menu', 'teammates'],
+  ])('handles Escape while a %s is still on screen', (role, openSection) => {
+    const button = renderBuddiesButton();
+    fireEvent.keyDown(button, { key: 'ArrowRight' });
+    const popper = document.createElement('div');
+    popper.setAttribute('data-radix-popper-content-wrapper', '');
+    popper.innerHTML = `<div data-state="closed"><span role="${role}"></span></div>`;
+    document.body.append(popper);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    popper.remove();
+    expect(railPanelStore.getSnapshot().openSection).toBe(openSection);
+  });
 });
