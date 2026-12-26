@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs';
+import { constants } from 'node:os';
 import type { Maker } from '@cindy/maker-core';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -23,11 +24,19 @@ export function createWorktreeMaintenanceSources(
       const args = parseWorktreeCleanup(input);
       const maker = getMaker();
       if (!database || !maker) throwIpcError('PRECONDITION_FAILED', 'Active worktree sessions unavailable');
+      let reportedProfileError = false;
       const original = () => {
         if (getMaker() !== maker) return false;
         try {
           return realpathSync.native(getUserDataDir()) === profileDir;
-        } catch {
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | null)?.code;
+          if (!reportedProfileError && code !== 'ENOENT') {
+            reportedProfileError = true;
+            console.warn('[worktree] Failed to resolve cleanup profile', {
+              code: typeof code === 'string' && Object.hasOwn(constants.errno, code) ? code : 'UNKNOWN',
+            });
+          }
           return false;
         }
       };

@@ -452,7 +452,7 @@ test('idle worktree cleanup accepts a symlinked userDataDir pointing to the acti
   fs.symlinkSync(f.profile, profileLink, 'junction');
   configureUserDataDir(profileLink);
   t.after(() => configureUserDataDir(f.profile));
-  const { maintenance, call } = dbMaintenance(f);
+  const { maintenance, call, replies } = dbMaintenance(f);
   const repo = path.resolve(f.profile, '../../repo');
   const idle = path.join(repo, '.cindy-worktrees', 'idle');
   const kept = path.join(repo, '.cindy-worktrees', 'kept');
@@ -470,6 +470,19 @@ test('idle worktree cleanup accepts a symlinked userDataDir pointing to the acti
   });
   assert.equal(done.removedCount, 1, JSON.stringify(done.results));
   assert.equal(fs.existsSync(idle), false);
+  const checkReply = replies.at(-1)!;
+  assert.equal(checkReply(), true);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const lookup = t.mock.method(fs.realpathSync, 'native', () => {
+    throw Object.assign(new Error(profileLink), { code: 'EACCES' });
+  });
+  assert.equal(checkReply(), false);
+  assert.equal(checkReply(), false);
+  lookup.mock.restore();
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[worktree] Failed to resolve cleanup profile', { code: 'EACCES' }],
+  ]);
+  warn.mock.restore();
   const otherProfile = path.join(path.dirname(f.profile), 'other-profile');
   fs.mkdirSync(otherProfile, { recursive: true });
   configureUserDataDir(otherProfile);
