@@ -119,6 +119,8 @@ describe('Team member display effort', () => {
 describe('Team member display after reconciliation and retry', () => {
   it.each([
     { case: 'builtin role', botName: undefined, expectedExisting: [] as const },
+    { case: 'builtin role with initial roster failure', botName: undefined, expectedExisting: [] as const, failRead: 1 },
+    { case: 'builtin role with retry roster failure', botName: undefined, expectedExisting: [] as const, failRead: 2 },
     { case: 'companion', botName: 'Alice', expectedExisting: [] as const },
     {
       case: 'companion alongside an existing namesake',
@@ -129,7 +131,7 @@ describe('Team member display after reconciliation and retry', () => {
         status: 'idle' as const,
       }],
     },
-  ])('does not collide a reconciled uncertain $case with itself after retrying another member', async ({ botName, expectedExisting }) => {
+  ])('does not collide a reconciled uncertain $case with itself after retrying another member', async ({ botName, expectedExisting, failRead }) => {
     hostCreation();
     setDataOwnerGeneration('reconciled-display');
     const leadSessionId = 'reconciled-display-lead';
@@ -151,6 +153,8 @@ describe('Team member display after reconciliation and retry', () => {
       .mockResolvedValueOnce({ teamId: appendTeam.id, hardLimit: 5, workers: expectedExisting })
       .mockResolvedValue({ teamId: appendTeam.id, hardLimit: 5, workers: [...expectedExisting, landed] });
     const readRoster = vi.fn(async () => ({ teamId: appendTeam.id, workers: [...expectedExisting, landed] }));
+    if (failRead === 2) readRoster.mockResolvedValueOnce({ teamId: appendTeam.id, workers: [...expectedExisting, landed] });
+    if (failRead) readRoster.mockRejectedValueOnce(new Error('Offline'));
     const append = vi.fn(async ({ label }: { label: string }): Promise<OrcaMemberCreationResult> => (
       label === 'reviewer'
         ? { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Connection dropped before receipt') } }
@@ -169,14 +173,22 @@ describe('Team member display after reconciliation and retry', () => {
     }, draft, undefined, { viewId, appendTeam })!;
 
     await run.queue.start();
-    expect(run.queue.getSnapshot().reconciliation).toEqual([{ memberId: 'first', worker: landed }]);
+    const matches = [{ memberId: 'first', worker: landed }];
+    expect(run.queue.getSnapshot().reconciliation).toEqual(failRead === 1 ? null : matches);
 
+    const names = new Set<string>();
+    const unsubscribe = run.queue.subscribe(() => {
+      names.add(getTeamEnableDisplay(run, run.queue.getSnapshot(), i18n.t, []).members[0].name);
+    });
     await run.queue.retry(['next']);
+    unsubscribe();
+    expect(run.queue.getSnapshot().reconciliation).toEqual(failRead === 2 ? null : matches);
     const display = getTeamEnableDisplay(run, run.queue.getSnapshot(), i18n.t, []);
     const expectedFirst = botName
       ? (expectedExisting.length ? 'Alice #reviewer' : 'Alice')
       : i18n.t('orca.createWorker.templates.reviewer.name');
     expect(display.members[0].name).toBe(expectedFirst);
+    expect([...names]).toEqual([expectedFirst]);
     expect(display.existingNames.has(landed.workerId)).toBe(false);
     if (expectedExisting.length) {
       expect(display.existingNames.get('existing-alice')).toBe('Alice #developer');
