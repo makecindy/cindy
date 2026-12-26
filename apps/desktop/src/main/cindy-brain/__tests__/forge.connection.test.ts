@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { FORGE_GUIDE } from '../forge.js';
+import { FORGE_GUIDE } from '../../../shared/forgeGuide/forgeGuide.js';
 
 describe('FORGE_GUIDE · Cindy Connection 凭证章节', () => {
   it('说明 oidc-token 的 Host 托管、注入限制和不可读边界', () => {

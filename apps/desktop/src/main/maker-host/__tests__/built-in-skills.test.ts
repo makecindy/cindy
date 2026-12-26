@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 import { scanAllSkills } from '../../skillhub/scanner';
-import { FORGE_GUIDE } from '../../cindy-brain/forgeGuide';
+import { FORGE_GUIDE } from '../../../shared/forgeGuide/forgeGuide';
 
 vi.mock('../../skillhub/customizationScanHost', async () => {
   const { buildSkillList } = await import('../../skillhub/skillListProjection');
