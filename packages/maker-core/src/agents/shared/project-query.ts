@@ -179,9 +179,13 @@ export function permitsProjectQuery(
       }
     }
   }
-  const parts = /^mcp__([a-z_]+?)__([a-z_]+)$/.exec(name);
-  if (!parts || !hosts.has(parts[1])) return false;
-  const [, host, method] = parts;
+  const prefix = 'mcp__';
+  if (typeof name !== 'string' || !name.startsWith(prefix)) return false;
+  const separator = name.indexOf('__', prefix.length);
+  if (separator < 0) return false;
+  const host = name.slice(prefix.length, separator);
+  if (!hosts.has(host)) return false;
+  const method = name.slice(separator + 2);
   const params = record(input);
   if (!params) return false;
   if (host === 'cindy_group_history') {
