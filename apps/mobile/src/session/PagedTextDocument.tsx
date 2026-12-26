@@ -41,6 +41,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     matches: TextPageMatch[];
     truncated: boolean;
     searching: boolean;
+    failedFor?: TextPreviewPages;
   }>({ query: '', matches: [], truncated: false, searching: false });
   const [matchIndex, setMatchIndex] = useState(0);
   const lineStarts = useMemo(() => createTextPageLineStarts(pages), [pages]);
@@ -82,7 +83,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
       return;
     }
     const abort = new AbortController();
-    setSearchState(previous => ({ ...previous, searching: true }));
+    setSearchState(previous => ({ ...previous, searching: true, failedFor: undefined }));
     const timer = setTimeout(() => {
       void searchTextPages(pages, query, { signal: abort.signal }).then(
         result => {
@@ -92,7 +93,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
         },
         () => {
           if (abort.signal.aborted) return;
-          setSearchState({ query, matches: [], truncated: false, searching: false });
+          setSearchState({ query, matches: [], truncated: false, searching: false, failedFor: pages });
           setMatchIndex(0);
         },
       );
@@ -135,6 +136,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     current: activeMatch ? activeMatchIndex + 1 : 0,
     truncated: matches.length ? searchState.truncated : false,
     searching: searchState.searching,
+    failed: findOpen && searchState.failedFor === pages && searchState.query === query && !searchState.searching,
     activeRow,
     onToggle: () => setFindOpen(open => !open),
     onQueryChange: value => { setQuery(value); setMatchIndex(0); },
