@@ -30,10 +30,11 @@ async function matchesLocalSessionCheckout(ref: LocalSessionCheckout | null, met
     || isRepositorySubdirectory(ref.projectDir, meta.baseRepo);
 }
 
-function matchesBorrowedCheckout(ref: LocalSessionCheckout | null, meta: WorktreeMeta): boolean {
+async function matchesBorrowedCheckout(ref: LocalSessionCheckout | null, meta: WorktreeMeta): Promise<boolean> {
   return matchesAbsolutePath(ref?.worktreePath || ref?.workingDir, meta.path)
     && (!ref?.projectDir || matchesAbsolutePath(ref.projectDir, meta.baseRepo)
-      || matchesAbsolutePath(ref.projectDir, meta.path));
+      || matchesAbsolutePath(ref.projectDir, meta.path)
+      || await isRepositorySubdirectory(ref.projectDir, meta.baseRepo));
 }
 
 async function sessionStillOwnsCheckout(owner: CurrentDbClientSnapshot, meta: WorktreeMeta): Promise<boolean> {
@@ -54,7 +55,15 @@ export async function readSessionWorktreeSize(
   const canRead = (entry: WorktreeMeta) => !entry.quarantinePath
     && (entry.ownerStamp === undefined || entry.ownerStamp?.dataOwnerId === owner.userId);
   const own = entries.find(entry => entry.sessionId === sessionId);
-  const meta = own ?? entries.find(entry => canRead(entry) && matchesBorrowedCheckout(ref, entry));
+  let meta = own;
+  if (!meta) {
+    for (const entry of entries) {
+      if (canRead(entry) && await matchesBorrowedCheckout(ref, entry)) {
+        meta = entry;
+        break;
+      }
+    }
+  }
   if (!meta || !canRead(meta)) return null;
   if (own && !(await matchesLocalSessionCheckout(ref, own))) return null;
   if (signal.aborted || !isCurrent() || owner !== getCurrentDbClientSnapshot()) return null;
@@ -66,7 +75,7 @@ export async function readSessionWorktreeSize(
   };
   const admit = async () => {
     if (!isCurrent() || !(await sessionStillOwnsCheckout(owner, meta))) return false;
-    if (!own && !matchesBorrowedCheckout(await readLocalSessionCheckout(owner, sessionId), meta)) return false;
+    if (!own && !(await matchesBorrowedCheckout(await readLocalSessionCheckout(owner, sessionId), meta))) return false;
     return isCurrent() && owner === getCurrentDbClientSnapshot();
   };
   if (!own && !(await admit())) return null;
