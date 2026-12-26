@@ -439,10 +439,9 @@ export async function materializeCompanion(input: {
     ...(log ? { log } : {}),
   });
   const inserted = imported.inserted;
-  const [latest] = await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
+  const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId;
+  const [latest] = keepCursor ? [] : await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
   const cursor: CompanionMirrorCursor = latest ? { createdAt: latest.createdAt, id: latest.id } : { createdAt: 0, id: '' };
-  const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId
-    && (known.mirror.createdAt > cursor.createdAt || (known.mirror.createdAt === cursor.createdAt && known.mirror.id >= cursor.id));
   const needsRebuild = appliedClear || inserted > 0 || state.bot(botId)?.pendingRebuild === true;
   fence.assertCurrent();
   state.update(botId, actor.id, entry => {

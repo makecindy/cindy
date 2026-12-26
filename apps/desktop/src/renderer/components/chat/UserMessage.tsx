@@ -47,6 +47,7 @@ import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import { clearComposerVoiceDictation, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
 import { emitPatch as emitSessionPatch } from '@/lib/sessionsBus';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { readUserMessageEditDraft } from '@/lib/userMessageEditDrafts';
 import type {
   Session,
   AgentKind as RendererAgentKind,
@@ -1042,7 +1043,12 @@ export function UserMessage({
     !hasEmbeddedImPrompt(hookSource);
   const canRewind = canRewindTarget && !isPendingPersist;
 
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(() =>
+    !sharedGuest &&
+    Boolean(sessionId && messageClientId) &&
+    readUserMessageEditDraft(sessionId ?? '', messageClientId ?? '') !== undefined,
+  );
+  const [focusEditOnMount, setFocusEditOnMount] = useState(false);
   const isBlocked = Boolean(blockedByGhost);
   const batchFollower = !!queuedBatchHeadClientId && queuedBatchHeadClientId !== messageClientId;
   const batchEditDisabledReason = batchFollower && canRewindTarget && isLastUserMessage
@@ -1050,6 +1056,11 @@ export function UserMessage({
   const canEdit = !batchFollower && !sharedGuest && (isBlocked
     ? Boolean(sessionId && messageClientId)
     : canRewindTarget && Boolean(isLastUserMessage));
+  const editSendBlockedReason = batchFollower
+    ? t('chat.userMessage.editQueuedBatchFollower')
+    : !isBlocked && !isLastUserMessage
+      ? t('chat.userMessage.editNotLast')
+      : undefined;
 
   const stopForEdit = useCallback(() => {
     if (!sessionId) return;
@@ -1066,6 +1077,7 @@ export function UserMessage({
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }
+    setFocusEditOnMount(true);
     setEditing(true);
   }, [sessionId, t]);
 
@@ -1081,8 +1093,9 @@ export function UserMessage({
   }, [editing, exitEditing, sessionId]);
 
   useEffect(() => {
-    if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
-  }, [editing, isLastUserMessage, batchFollower]);
+    if (!editing || !editSendBlockedReason || !sessionId || !messageClientId) return;
+    if (readUserMessageEditDraft(sessionId, messageClientId) === undefined) setEditing(false);
+  }, [editing, editSendBlockedReason, sessionId, messageClientId]);
 
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
@@ -1483,6 +1496,8 @@ export function UserMessage({
                 sessionRunning={sessionRunning}
                 isPendingPersist={isPendingPersist}
                 ownBubble={ownBubble}
+                focusOnMount={focusEditOnMount}
+                sendBlockedReason={editSendBlockedReason}
                 onRequestStop={stopForEdit}
                 onCancel={exitEditing}
                 onSent={exitEditing}

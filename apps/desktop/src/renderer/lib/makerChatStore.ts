@@ -524,6 +524,7 @@ import {
   clearIssueConfirmDraftsForSession,
   type IssueConfirmDraft,
 } from '@/lib/issueConfirmDraftStore';
+import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
   canStartComposerSteer,
   canStartQueuedSteer,
@@ -552,6 +553,7 @@ export interface ChatMessage {
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
+  remoteToolReceipt?: HistoryCacheReceipt & { workRevision?: string; readReceipt?: HistoryCacheReceipt };
   botPrivateReply?: boolean;
   replyToClientId?: string;
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
@@ -3519,7 +3521,10 @@ function _purgeSession(
   sessionId: string,
   opts?: { keepPersistedOutbox?: boolean; remoteSession?: boolean; keepWindowCards?: boolean },
 ): void {
-  if (!opts?.keepWindowCards) windowSystemCards.delete(sessionId);
+  if (!opts?.keepWindowCards) {
+    windowSystemCards.delete(sessionId);
+    clearUserMessageEditDrafts(sessionId);
+  }
   localHistoryClears.delete(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
@@ -6894,11 +6899,20 @@ export function handleStreamEvent(
       }
 
       const assistantMetaFields = getAssistantMetaFields();
+      const remoteView = !incomingMeta?.parentUuid && isHistoryDetailTool(toolName, input) && isRemoteSession(event.sessionId)
+        ? getRemoteHistoryView(event.sessionId) : undefined;
+      const remoteSnapshot = remoteView?.getSnapshot();
+      const tail = remoteSnapshot?.items.at(-1);
       return {
         ...finalized,
         messages: appendMessage(finalized.messages, {
           clientId,
           role: 'tool_use',
+          ...(remoteView && { remoteToolReceipt: {
+            ...nextHistoryCacheReceipt(),
+            workRevision: tail?.type === 'work' ? tail.summary.revision : undefined,
+            readReceipt: remoteSnapshot?.readReceipt,
+          } }),
           content: formatToolUseSummary(toolName, input),
           toolUseId,
           toolName,
@@ -10736,11 +10750,11 @@ function subscribeToMessageRemovals(sessionId: string, listener: MessageRemovalL
 }
 
 function notifyMessageRemovals(sessionId: string, clientIds: Iterable<string>): void {
+  clearUserMessageEditDrafts(sessionId, clientIds);
   for (const listener of messageRemovalListeners.get(sessionId) ?? []) listener(clientIds);
 }
 
 function notifyRewoundMessages(sessionId: string, clientId: string): void {
-  if (!messageRemovalListeners.has(sessionId)) return;
   const messages = sessions.get(sessionId)?.messages ?? [];
   const index = messages.findIndex((message) => message.clientId === clientId);
   if (index >= 0) {

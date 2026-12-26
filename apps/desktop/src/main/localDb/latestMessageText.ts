@@ -343,21 +343,22 @@ export async function recentConversationMessages(
   return recentMessagesWithClearedAt(sessionId, limit, clearedAt, snapshot?.rowid ?? null, false, true, client);
 }
 
-async function firstUserMessageWithClearedAt(
+export async function firstUserMessageWithClearedAt(
   sessionId: string,
   clearedAt: number | null,
-  snapshotUpperRowid: number | null,
+  snapshotUpperRowid: number | null | undefined,
   preferHookUserText: boolean,
+  client: DbClient = getDbClient(),
 ): Promise<OpeningMessage> {
-  if (snapshotUpperRowid == null) return { text: '', createdAt: null, rowid: null };
-  const db = getDbClient().drizzle;
+  if (snapshotUpperRowid === null) return { text: '', createdAt: null, rowid: null };
+  const db = client.drizzle;
   const conds = [
     eq(messages.sessionId, sessionId),
     eq(messages.role, 'user'),
     sql`${messages.role} IN ('user', 'assistant')`,
     isNull(messages.rewindAt),
-    lte(messageRowid, snapshotUpperRowid),
   ];
+  if (snapshotUpperRowid !== undefined) conds.push(lte(messageRowid, snapshotUpperRowid));
   if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
   const rows = await db
     .select({

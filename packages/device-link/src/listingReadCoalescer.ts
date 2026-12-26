@@ -154,6 +154,18 @@ function cloneFlightFailureForWaiter(error: unknown, waiterTimeoutMs: number): u
   return error;
 }
 
+function mergeFreshRead(flight: ListingFlight, incoming: InvokePayload): void {
+  flight.requireFresh = true;
+  const payload = flight.basePayload;
+  if (payload.channel !== 'maker:list-agent-skills' && payload.channel !== 'maker:list-agent-commands') return;
+  const options = payload.args[1] as Record<string, unknown> | undefined;
+  const next = incoming.args[1] as Record<string, unknown> | undefined;
+  if (!options?.paletteRefreshId || options.paletteRefreshId === next?.paletteRefreshId) return;
+  const merged = { ...options };
+  delete merged.paletteRefreshId;
+  flight.basePayload = { ...payload, args: [payload.args[0], merged] };
+}
+
 function ensureFreshListingPayload(payload: InvokePayload, requireFresh: boolean): InvokePayload {
   if (!requireFresh) return payload;
   if (payload.channel === 'local-db:sessions:list') {
@@ -270,7 +282,7 @@ export class RemoteListingReadCoalescer {
     if (existingSlot && !existingSlot.active.settled) {
       if (!existingSlot.active.dispatched) {
         if (existingSlot.active.waiters.length >= MAX_QUEUED_WAITERS) return null;
-        if (normalized.fresh) existingSlot.active.requireFresh = true;
+        if (normalized.fresh) mergeFreshRead(existingSlot.active, payload);
         return this.attachWaiter(existingSlot, existingSlot.active, effectiveTimeoutMs, options, false);
       }
       if (!normalized.fresh && !existingSlot.followUp) {
@@ -287,7 +299,7 @@ export class RemoteListingReadCoalescer {
           runWire,
         );
       } else if (normalized.fresh) {
-        existingSlot.followUp.requireFresh = true;
+        mergeFreshRead(existingSlot.followUp, payload);
       }
       return this.attachWaiter(existingSlot, existingSlot.followUp, effectiveTimeoutMs, options, true);
     }

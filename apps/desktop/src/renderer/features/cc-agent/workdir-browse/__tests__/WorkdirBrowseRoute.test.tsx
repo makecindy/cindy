@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
   refreshInBackground: vi.fn(),
   sessions: [{ id: 'file-task', title: 'file-task', status: 'active', workingDir: '/synthetic-project', workspaceKind: 'project' }] as Session[],
   empty: [] as never[],
+  autosaveReady: true,
+  editorAutosaveReady: undefined as boolean | undefined,
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => state.navigate, useParams: () => ({ sessionId: 'file-task' }), useSearchParams: () => [new URLSearchParams(), vi.fn()] }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -41,11 +43,13 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({ CCAgentSessionView: (
 vi.mock('@/features/cc-agent/CindyMakeSessionGate', () => ({ CindyMakeSessionGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/features/cc-agent/OrcaSplitView', () => ({ OrcaSplitView: () => null }));
 vi.mock('@/components/interaction-portal', () => ({ InteractionPromptSlot: () => null }));
-vi.mock('../hooks/useFileContent', () => ({ useFileContent: () => ({ content: null, setLocal: vi.fn() }) }));
+vi.mock('../hooks/useFileContent', () => ({ useFileContent: () => ({ content: null, autosaveReady: state.autosaveReady, setLocal: vi.fn() }) }));
 vi.mock('../hooks/useChatRailResize', () => ({ useChatRailResize: () => ({ width: 400 }) }));
 vi.mock('../hooks/useChatRailCollapsed', () => ({ useChatRailCollapsed: () => ({ collapsed: false }) }));
 vi.mock('../hooks/useConfirmSwitchAwayIfDirty', () => ({ useConfirmSwitchAwayIfDirty: () => state.confirmSwitchAway }));
-vi.mock('../FileBodyView', () => ({ FileBodyView: () => null }));
+vi.mock('../FileBodyView', () => ({ FileBodyView: ({ autosaveReady }: { autosaveReady?: boolean }) => {
+  state.editorAutosaveReady = autosaveReady; return null;
+} }));
 vi.mock('../FileTabsBar', () => ({ FileTabsBar: () => null }));
 vi.mock('../SessionTabsBar', () => ({ SessionTabsBar: ({ sessions, onClose, onCreateNew }: {
   sessions: Session[]; onClose: typeof state.onClose; onCreateNew: typeof state.onCreateNew;
@@ -98,6 +102,12 @@ it.each(['unchanged', 'changed', 'returned'] as const)(
     }
   },
 );
+it.each([false, true])('tells the editor whether the disk was checked before autosaving (%s)', (ready) => {
+  state.autosaveReady = ready;
+  render(<WorkdirBrowseRoute />);
+  expect(state.editorAutosaveReady).toBe(ready);
+});
+
 describe('file-view session tab archive', () => {
   it('keeps the task when unsaved edits block moving to a neighbor in another folder', async () => {
     const [current] = state.sessions;

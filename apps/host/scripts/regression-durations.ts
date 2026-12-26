@@ -303,5 +303,5 @@ else console.log([
   '  ci <runId> <ci.json> [repo]              collect top-level TAP times of a fully green client-ci run',
   '  build <local.json> <ci.json,...> [out.tsv]  write host-regression-durations.tsv from the per-file median over the runs',
   '  plan [tsv] [counts] [ci.json,...]        simulate each platform\'s shard sums and wall time, optionally against runs;',
-  '                                           counts like 8,10 apply to every platform, ubuntu=8,macos=12,windows=14 to one each',
+  '                                           counts like 8,10 apply to every platform, ubuntu=8,macos=12,windows=16 to one each',
 ].join('\n'));
