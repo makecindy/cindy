@@ -13803,6 +13803,14 @@
         "unified": "Vereinigt",
         "split": "Nebeneinander"
       },
+      "addComment": "Kommentar hinzufügen",
+      "removeComment": "Kommentar löschen",
+      "oldSide": "Alt",
+      "newSide": "Neu",
+      "requestChanges": "Bitte ändere den Code gemäß den folgenden Kommentaren.",
+      "commentFailed": "Senden fehlgeschlagen. Prüfe die Aufgabe und versuche es erneut.",
+      "clearComments": "Nach dem Senden löschen",
+      "sendComments": "Kommentare senden",
       "noNewlineAtEof": "\\ Kein Zeilenumbruch am Dateiende",
       "commitMenu": {
         "loading": "Commits werden geladen…",
@@ -18951,6 +18959,7 @@
         "overflowDescriptionRemote": "Diese entfernte Aufgabe nutzt bereits {{used}} / {{total}} des Kontexts des kleineren Modells (etwa {{pct}} %). Deshalb kann Cindy nicht sicher wechseln. Behalte das aktuelle Modell oder starte eine neue Aufgabe, bevor du dieses Modell auswählst."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Aktuelles Modell beibehalten",
         "engineNotReady": "Engine gewechselt, aber die neue Engine konnte nicht starten; beim Senden einer Nachricht wird es erneut versucht",
         "waitingForCompaction": "Kontext wird komprimiert. Danach wird der Modellwechsel vorgemerkt…",
         "failed": "Engine-Wechsel fehlgeschlagen; nicht angewendet",
@@ -28196,6 +28205,7 @@
       "SETUP_TRANSFER_BUSY": "Der andere Computer bearbeitet gerade eine andere Anfrage. Versuche es gleich noch einmal",
       "SETUP_TRANSFER_INVALID": "Die Antwort des anderen Computers konnte nicht gelesen werden",
       "SETUP_SOURCE_OUTDATED": "Aktualisiere Cindy auf dem anderen Computer, um dies zu kopieren",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Dieser Computer konnte keine Verbindung herstellen. Prüfe die Verbindung dieses Computers und versuche es erneut.",
       "SETUP_SOURCE_UNAVAILABLE": "Der andere Computer antwortet nicht",
       "SSH_AUTHORIZE_FAILED": "Der andere Computer konnte den neuen Schlüssel nicht zu diesem Server hinzufügen",
       "SSH_KEYGEN_FAILED": "Dieser Computer konnte keinen SSH-Schlüssel erstellen (ssh-keygen wird benötigt)",
@@ -30050,5 +30060,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Dieser Computer hat die Fernsteuerung für den Zielcomputer deaktiviert. Aktiviere sie in den Cindy-Einstellungen auf diesem Gerät erneut.",
     "localRevoked": "Dieser Computer hat den Fernzugriff für den Zielcomputer widerrufen. Autorisiere ihn in den Cindy-Einstellungen auf diesem Gerät erneut."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Schließen",
+    "message": "Das Fenster wurde nach einem Speicherüberlauf automatisch wiederhergestellt. Laufende Aufgaben wurden beibehalten.",
+    "return": "Zur ursprünglichen Aufgabe zurückkehren"
   }
 }

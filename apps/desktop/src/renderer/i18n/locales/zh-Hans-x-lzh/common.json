@@ -13739,6 +13739,14 @@
         "unified": "合观",
         "split": "并列"
       },
+      "addComment": "加批注",
+      "removeComment": "删批注",
+      "oldSide": "旧本",
+      "newSide": "新本",
+      "requestChanges": "请依下列批注修订代码。",
+      "commentFailed": "批注未达，请查任务再试。",
+      "clearComments": "发后清空",
+      "sendComments": "发送批注",
       "noNewlineAtEof": "\\ 卷末无换行符",
       "commitMenu": {
         "loading": "方载提交…",
@@ -18859,6 +18867,7 @@
         "overflowDescriptionRemote": "今远程差事之上下文已用 {{used}} / {{total}}（约 {{pct}}%），不能安然切换至此小窗口模型。请留今之模型，或新开差事后再择。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "仍用今模",
         "engineNotReady": "引擎已切换，然新引擎启动未成；遣讯时将自再试",
         "waitingForCompaction": "俟上下文压缩毕，再登记切换模型…",
         "failed": "引擎切换未成，未生效",
@@ -28165,6 +28174,7 @@
       "SETUP_TRANSFER_BUSY": "那台电脑正在处理另一个迁移请求，请稍后重试",
       "SETUP_TRANSFER_INVALID": "那台电脑的回复无法识别",
       "SETUP_SOURCE_OUTDATED": "那台电脑的 Cindy 版本过旧，更新后才能复制",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本机未能连上。请察本机之连接，而后再试。",
       "SETUP_SOURCE_UNAVAILABLE": "那台电脑现在没有回应",
       "SSH_AUTHORIZE_FAILED": "那台电脑没能把新密钥加到这台服务器上",
       "SSH_KEYGEN_FAILED": "这台电脑没能生成 SSH 密钥（需要系统自带的 ssh-keygen）",
@@ -29873,5 +29883,11 @@
     "pickUiUnsupported": "远程法器调用暂不支持在本机选择文件或目录，请到法器安装设备操作",
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "闭之",
+    "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
+    "return": "返回原差事"
   }
 }

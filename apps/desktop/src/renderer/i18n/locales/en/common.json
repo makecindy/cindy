@@ -13802,6 +13802,14 @@
         "unified": "Unified",
         "split": "Split"
       },
+      "addComment": "Add comment",
+      "removeComment": "Remove comment",
+      "oldSide": "Old",
+      "newSide": "New",
+      "requestChanges": "Make the following changes based on my review.",
+      "commentFailed": "Could not send comments. Check the session and try again.",
+      "clearComments": "Clear after sending",
+      "sendComments": "Send comments",
       "noNewlineAtEof": "\\ No newline at end of file",
       "commitMenu": {
         "loading": "Loading commits…",
@@ -18949,6 +18957,7 @@
         "overflowDescriptionRemote": "This remote session already uses {{used}} / {{total}} of the smaller model's context (about {{pct}}%), so Cindy cannot switch safely. Keep the current model or start a new session before choosing this model."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Keep current model",
         "engineNotReady": "Engine switched, but the new engine failed to start; it will retry when you send a message",
         "waitingForCompaction": "Waiting for context compaction before switching models…",
         "failed": "Engine switch failed; not applied",
@@ -28194,6 +28203,7 @@
       "SETUP_TRANSFER_BUSY": "The other computer is handling another setup request. Try again shortly",
       "SETUP_TRANSFER_INVALID": "The other computer sent an unreadable reply",
       "SETUP_SOURCE_OUTDATED": "Update Cindy on the other computer to copy this",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "This computer couldn't connect. Check this computer’s connection and try again.",
       "SETUP_SOURCE_UNAVAILABLE": "The other computer is not answering",
       "SSH_AUTHORIZE_FAILED": "The other computer could not add the new key to this server",
       "SSH_KEYGEN_FAILED": "This computer could not create an SSH key (ssh-keygen is required)",
@@ -30048,5 +30058,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Close",
+    "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",
+    "return": "Return to original work"
   }
 }

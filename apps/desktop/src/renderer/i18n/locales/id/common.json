@@ -13786,6 +13786,14 @@
         "unified": "Unified",
         "split": "Split"
       },
+      "addComment": "Tambah komentar",
+      "removeComment": "Hapus komentar",
+      "oldSide": "Lama",
+      "newSide": "Baru",
+      "requestChanges": "Harap ubah kode sesuai komentar berikut.",
+      "commentFailed": "Gagal mengirim. Periksa tugas dan coba lagi.",
+      "clearComments": "Hapus setelah dikirim",
+      "sendComments": "Kirim komentar",
       "noNewlineAtEof": "\\ Tidak ada baris baru di akhir berkas",
       "commitMenu": {
         "loading": "Memuat commit…",
@@ -18928,6 +18936,7 @@
         "overflowDescriptionRemote": "Konteks tugas jarak jauh ini sudah memakai {{used}} / {{total}} (sekitar {{pct}}%), jadi tidak bisa dialihkan dengan aman ke model berjendela kecil ini. Pertahankan model saat ini, atau mulai tugas baru sebelum memilih model ini."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Pertahankan model saat ini",
         "engineNotReady": "Engine sudah dialihkan, tetapi engine baru gagal dimulai; akan dicoba ulang saat kamu mengirim pesan",
         "waitingForCompaction": "Menunggu pemadatan konteks sebelum mengganti model…",
         "failed": "Pengalihan engine gagal; tidak diterapkan",
@@ -28149,6 +28158,7 @@
       "SETUP_TRANSFER_BUSY": "Komputer itu sedang menangani permintaan pemindahan lain. Coba lagi nanti",
       "SETUP_TRANSFER_INVALID": "Balasan dari komputer itu tidak bisa dibaca",
       "SETUP_SOURCE_OUTDATED": "Versi Cindy di komputer itu terlalu lama. Perbarui dulu untuk menyalin",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Komputer ini tidak dapat terhubung. Periksa koneksi komputer ini, lalu coba lagi.",
       "SETUP_SOURCE_UNAVAILABLE": "Komputer itu tidak merespons saat ini",
       "SSH_AUTHORIZE_FAILED": "Komputer itu gagal menambahkan kunci baru ke server ini",
       "SSH_KEYGEN_FAILED": "Komputer ini gagal membuat kunci SSH (perlu ssh-keygen bawaan sistem)",
@@ -29995,5 +30005,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Komputer ini menonaktifkan kendali jarak jauh untuk komputer target. Aktifkan kembali di pengaturan Cindy di perangkat ini.",
     "localRevoked": "Komputer ini mencabut akses jarak jauh untuk komputer target. Otorisasi ulang di pengaturan Cindy di perangkat ini."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Tutup",
+    "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",
+    "return": "Kembali ke tugas asli"
   }
 }

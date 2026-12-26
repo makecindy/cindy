@@ -13913,6 +13913,14 @@
         "unified": "Unificado",
         "split": "Dividido"
       },
+      "addComment": "Añadir comentario",
+      "removeComment": "Eliminar comentario",
+      "oldSide": "Anterior",
+      "newSide": "Nuevo",
+      "requestChanges": "Modifica el código según los siguientes comentarios.",
+      "commentFailed": "Error al enviar. Comprueba la tarea e inténtalo de nuevo.",
+      "clearComments": "Borrar tras enviar",
+      "sendComments": "Enviar comentarios",
       "noNewlineAtEof": "\\ Sin salto de línea al final del archivo",
       "commitMenu": {
         "loading": "Cargando commits…",
@@ -19126,6 +19134,7 @@
         "overflowDescriptionRemote": "Esta tarea remota ya utiliza {{used}} / {{total}} del contexto del modelo más pequeño (aproximadamente {{pct}}%), por lo que Cindy no puede cambiar de forma segura. Mantén el modelo actual o inicia una nueva tarea antes de elegir este modelo."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Mantener el modelo actual",
         "engineNotReady": "Se cambió el motor, pero el nuevo motor no pudo iniciarse; se reintentará cuando envíes un mensaje",
         "waitingForCompaction": "Esperando a que termine la compactación del contexto para cambiar de modelo…",
         "failed": "Falló el cambio de motor; no se aplicó",
@@ -28517,6 +28526,7 @@
       "SETUP_TRANSFER_BUSY": "La otra computadora está atendiendo otra solicitud de configuración. Vuelve a intentarlo en un momento",
       "SETUP_TRANSFER_INVALID": "La respuesta de la otra computadora no se puede leer",
       "SETUP_SOURCE_OUTDATED": "Actualiza Cindy en la otra computadora para copiar esto",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Este equipo no pudo conectarse. Comprueba la conexión de este equipo e inténtalo de nuevo.",
       "SETUP_SOURCE_UNAVAILABLE": "La otra computadora no responde",
       "SSH_AUTHORIZE_FAILED": "La otra computadora no pudo agregar la nueva clave a este servidor",
       "SSH_KEYGEN_FAILED": "Esta computadora no pudo crear una clave SSH (se necesita ssh-keygen)",
@@ -30406,5 +30416,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este equipo ha desactivado el control remoto para el equipo de destino. Vuelve a activarlo en la configuración de Cindy en este dispositivo.",
     "localRevoked": "Este equipo ha revocado el acceso remoto para el equipo de destino. Vuelve a autorizarlo en la configuración de Cindy en este dispositivo."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Cerrar",
+    "message": "La ventana se recuperó automáticamente después de quedarse sin memoria. Las tareas en curso se conservaron.",
+    "return": "Volver a la tarea original"
   }
 }

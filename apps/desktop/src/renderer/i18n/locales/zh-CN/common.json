@@ -13739,6 +13739,14 @@
         "unified": "统一",
         "split": "分栏"
       },
+      "addComment": "添加批注",
+      "removeComment": "删除批注",
+      "oldSide": "旧文件",
+      "newSide": "新文件",
+      "requestChanges": "请根据以下审查批注修改代码。",
+      "commentFailed": "批注发送失败，请检查任务状态后重试。",
+      "clearComments": "发送后清空",
+      "sendComments": "发送批注",
       "noNewlineAtEof": "\\ 文件末尾没有换行符",
       "commitMenu": {
         "loading": "正在加载提交…",
@@ -18859,6 +18867,7 @@
         "overflowDescriptionRemote": "当前远程任务的上下文已用 {{used}} / {{total}}（约 {{pct}}%），无法安全切换到这个小窗口模型。请保留当前模型，或新建任务后再选择。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "保留当前模型",
         "engineNotReady": "引擎已切换，但新引擎启动失败；发送消息时会自动重试",
         "waitingForCompaction": "正在等待上下文压缩完成，随后登记模型切换…",
         "failed": "引擎切换失败，未生效",
@@ -28038,6 +28047,7 @@
       "SETUP_TRANSFER_BUSY": "那台电脑正在处理另一个迁移请求，请稍后重试",
       "SETUP_TRANSFER_INVALID": "那台电脑的回复无法识别",
       "SETUP_SOURCE_OUTDATED": "那台电脑的 Cindy 版本过旧，更新后才能复制",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本机未能连接。请检查本机连接后重试。",
       "SETUP_SOURCE_UNAVAILABLE": "那台电脑现在没有回应",
       "SSH_AUTHORIZE_FAILED": "那台电脑没能把新密钥加到这台服务器上",
       "SSH_KEYGEN_FAILED": "这台电脑没能生成 SSH 密钥（需要系统自带的 ssh-keygen）",
@@ -29871,5 +29881,11 @@
     "pickUiUnsupported": "远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作",
     "localControlDisabled": "本机已关闭对目标电脑的远程控制，请在当前设备的 Cindy 设置中重新开启。",
     "localRevoked": "本机已撤销与目标电脑的远程访问授权，请在当前设备的 Cindy 设置中重新授权。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "关闭",
+    "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
+    "return": "返回原任务"
   }
 }

@@ -13913,6 +13913,14 @@
         "unified": "Unificado",
         "split": "Lado a lado"
       },
+      "addComment": "Adicionar comentário",
+      "removeComment": "Excluir comentário",
+      "oldSide": "Anterior",
+      "newSide": "Novo",
+      "requestChanges": "Modifique o código conforme os comentários a seguir.",
+      "commentFailed": "Falha ao enviar. Verifique a tarefa e tente novamente.",
+      "clearComments": "Limpar após enviar",
+      "sendComments": "Enviar comentários",
       "noNewlineAtEof": "\\ Sem nova linha no final do arquivo",
       "commitMenu": {
         "loading": "Carregando commits…",
@@ -19126,6 +19134,7 @@
         "overflowDescriptionRemote": "Esta tarefa remota já usa {{used}} / {{total}} do contexto do modelo menor (cerca de {{pct}}%), então Cindy não pode trocar com segurança. Mantenha o modelo atual ou inicie uma nova tarefa antes de escolher este modelo."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Manter o modelo atual",
         "engineNotReady": "Mecanismo alterado, mas o novo mecanismo não iniciou; haverá uma nova tentativa quando você enviar uma mensagem",
         "waitingForCompaction": "Aguardando o fim da compactação do contexto para trocar de modelo…",
         "failed": "Falha ao trocar o mecanismo; troca não aplicada",
@@ -28518,6 +28527,7 @@
       "SETUP_TRANSFER_BUSY": "O outro computador está atendendo outra solicitação. Tente novamente em instantes",
       "SETUP_TRANSFER_INVALID": "Não foi possível ler a resposta do outro computador",
       "SETUP_SOURCE_OUTDATED": "Atualize o Cindy no outro computador para copiar isto",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Este computador não conseguiu se conectar. Verifique a conexão deste computador e tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "O outro computador não está respondendo",
       "SSH_AUTHORIZE_FAILED": "O outro computador não conseguiu adicionar a nova chave a este servidor",
       "SSH_KEYGEN_FAILED": "Este computador não conseguiu criar uma chave SSH (o ssh-keygen é necessário)",
@@ -30407,5 +30417,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controle remoto para o computador de destino. Reative-o nas configurações da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Autorize novamente nas configurações da Cindy neste dispositivo."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Fechar",
+    "message": "A janela foi recuperada automaticamente após ficar sem memória. As tarefas em andamento foram mantidas.",
+    "return": "Voltar à tarefa original"
   }
 }

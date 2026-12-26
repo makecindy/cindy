@@ -13739,6 +13739,14 @@
         "unified": "統合",
         "split": "分割"
       },
+      "addComment": "コメントを追加",
+      "removeComment": "コメントを削除",
+      "oldSide": "変更前",
+      "newSide": "変更後",
+      "requestChanges": "以下のレビューコメントに沿ってコードを修正してください。",
+      "commentFailed": "送信できませんでした。タスクを確認して再試行してください。",
+      "clearComments": "送信後にクリア",
+      "sendComments": "コメントを送信",
       "noNewlineAtEof": "\\ ファイル末尾に改行がありません",
       "commitMenu": {
         "loading": "コミットを読み込み中…",
@@ -18859,6 +18867,7 @@
         "overflowDescriptionRemote": "このリモートタスクのコンテキストは、小さいモデルの {{total}} に対して {{used}}（約 {{pct}}%）を使用しているため、安全に切り替えられません。現在のモデルを維持するか、新しいタスクを作成してからこのモデルを選択してください。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "現在のモデルを使い続ける",
         "engineNotReady": "エンジンは切り替わりましたが、新しいエンジンの起動に失敗しました。メッセージ送信時に自動的に再試行されます",
         "waitingForCompaction": "コンテキストの圧縮が終わり次第、モデルの切り替えを予約します…",
         "failed": "エンジンの切り替えに失敗しました(未適用)",
@@ -28035,6 +28044,7 @@
       "SETUP_TRANSFER_BUSY": "もう一方のパソコンが別の移行リクエストを処理中です。しばらくしてから再試行してください",
       "SETUP_TRANSFER_INVALID": "もう一方のパソコンの応答を読み取れません",
       "SETUP_SOURCE_OUTDATED": "コピーするには、もう一方のパソコンの Cindy を更新してください",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "このコンピューターは接続できませんでした。このコンピューターの接続を確認して、もう一度お試しください。",
       "SETUP_SOURCE_UNAVAILABLE": "もう一方のパソコンが応答していません",
       "SSH_AUTHORIZE_FAILED": "もう一方のパソコンが新しいキーをこのサーバーに追加できませんでした",
       "SSH_KEYGEN_FAILED": "このパソコンで SSH キーを作成できませんでした（ssh-keygen が必要です）",
@@ -29873,5 +29883,11 @@
     "pickUiUnsupported": "リモートプラグイン呼び出しでは対象コンピューターでファイルやフォルダーを選択できません。対象コンピューターで直接操作してください。",
     "localControlDisabled": "このコンピューターで対象コンピューターへのリモート操作が無効になっています。このデバイスの Cindy 設定で再度有効にしてください。",
     "localRevoked": "このコンピューターで対象コンピューターへのリモートアクセス権限が取り消されています。このデバイスの Cindy 設定で再承認してください。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "閉じる",
+    "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",
+    "return": "元のタスクに戻る"
   }
 }
