@@ -1,3 +1,4 @@
+import { sliceDetachedString } from '@cindy/maker-shared/detached-string';
 import { isProcessMediaUrl, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import { projectToolResultPresentation } from '@cindy/maker-shared/tool-result-compaction';
 import type { AgentEvent } from '../../types/events.js';
@@ -240,7 +241,7 @@ export function clipMcpToolResultText(text: string, maxChars: number): string {
       if (serialized.length <= maxChars) return serialized;
     }
   }
-  return `${text.slice(0, maxChars)}\n…`;
+  return `${sliceDetachedString(text, maxChars)}\n…`;
 }
 
 export function parseAcpMcpToolName(

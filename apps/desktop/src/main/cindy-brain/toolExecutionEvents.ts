@@ -1,3 +1,4 @@
+import { sliceDetachedString } from '@cindy/maker-shared/detached-string';
 import { redactSensitiveText, redactSensitiveTextDeep } from '@cindy/maker-shared/error-redaction';
 import type { GhostToolExecutionData } from '../../shared/ghost.js';
 
@@ -12,7 +13,7 @@ export function projectToolExecutionEvent(sessionId: string, event: {
   let bytes = 60_000, nodes = 512, truncated = false;
   let seen = new WeakSet<object>();
   const text = (value: string): string => {
-    const clipped = value.slice(0, Math.max(0, Math.min(10_000, Math.floor((bytes - 2) / 6))));
+    const clipped = sliceDetachedString(value, Math.max(0, Math.min(10_000, Math.floor((bytes - 2) / 6))));
     if (clipped.length !== value.length) truncated = true;
     bytes -= Buffer.byteLength(JSON.stringify(clipped));
     return clipped;
