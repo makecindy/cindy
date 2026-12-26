@@ -46,6 +46,7 @@ export interface PeerAppUpdatePorts {
   apply(options: {
     expectedVersion?: string;
     unattended?: boolean;
+    isUnattended?: () => boolean;
     beforeRelaunch: () => Promise<boolean>;
     beforeSpawn?: () => boolean;
   }): Promise<PeerAppUpdateApplyResult>;
@@ -611,7 +612,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     try {
       const outcome = await ports.apply({
         expectedVersion,
-        ...(unattended ? { unattended: true } : {}),
+        ...(unattended ? { unattended: true, isUnattended: () => install.idle !== null } : {}),
         beforeRelaunch: async () => {
           if (!install.isAllowed()) return false;
           for (let idle = install.idle; idle; idle = install.idle) {

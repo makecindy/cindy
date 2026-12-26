@@ -2082,6 +2082,67 @@ describe('checkForUpdate Linux installer flow', () => {
   const userInstall: TestLinuxInstallation = {
     prefix: '/home/u/.local/opt/cindy', current: 'releases/0.0.64', region: currentRegion,
   };
+  it('allows peer idle install on Linux after missing user-install tools are fixed without restarting', async () => {
+    vi.useFakeTimers();
+    const manifest = linuxInstallerManifest('0.0.65');
+    manifest.app.installer.sha256 = 'ab'.repeat(32);
+    fetchManifest.mockResolvedValue(manifest);
+    checkDebianManagedInstallation.mockReturnValue({ status: 'not-managed' });
+    recognizeLinuxUserInstallation.mockReturnValue(userInstall);
+    findLinuxUserInstallation.mockReturnValue(userInstall);
+    missingLinuxUserInstallTools.mockReturnValue(['bsdtar']);
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'deb');
+      return { path: targetPath, size: 123 };
+    });
+    const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+    const service = await freshUpdateService('linux', 'x64');
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService();
+    const handler = createPeerAppUpdateHandler({
+      platform: 'linux',
+      runtimeKind: 'desktop',
+      appVersion: () => appGetVersion(),
+      check: (options) => service.checkAppUpdateForAgent(options),
+      apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+      isBusy: async () => false,
+      captureScope: () => () => true,
+      readIdleWait: async (deviceId) => peerIdleWait(
+        await service.readIdleInstallBlockReasonForPeer(deviceId),
+        { tasksRunning: async () => false, remotelyUsed: () => false },
+      ),
+      readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+      now: () => Date.now(),
+      log: { info: () => {}, warn: () => {} },
+    });
+    try {
+      await expect(service.checkForUpdate(manifest)).resolves.toBe('ready');
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        errorCode: 'linux_installation_unsupported',
+      }));
+
+      missingLinuxUserInstallTools.mockReturnValue([]);
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+
+      await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+      await handler.handle({ action: 'install', expectedVersion: '0.0.65', whenIdle: true }, 'studio', 'Studio Mac');
+      await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS + 1_000);
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce());
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        errorCode: undefined,
+      });
+    } finally {
+      handler.dispose();
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
   it('does not defer IM startup when a user install cannot apply unattended', async () => {
     checkDebianManagedInstallation.mockReturnValue({ status: 'not-managed' });
     recognizeLinuxUserInstallation.mockReturnValue(userInstall);
@@ -3192,6 +3253,55 @@ describe('app update forward-only policy', () => {
         expect(readInfo()).toMatchObject({ version: '0.0.66' });
         expect(readInfo()).not.toHaveProperty('applyAttempts');
       } finally {
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('allows a manual peer install that takes over a downloading idle install on macOS cold start', async () => {
+      const { service, request, readInfo } = await prepareColdStart('missing', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+      let resolveDownload: ((value: { response: Response }) => void) | undefined;
+      const payload = 'update archive';
+      request.mockImplementationOnce(() => new Promise<{ response: Response }>((resolve) => {
+        resolveDownload = resolve;
+      }));
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => false,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac');
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(resolveDownload).toBeTypeOf('function'));
+
+        await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({ accepted: true, targetVersion: stagedVersion });
+
+        resolveDownload?.({ response: new Response(payload) });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({ state: 'relaunching', targetVersion: stagedVersion });
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: applyAttempts + 1 });
+      } finally {
+        handler.dispose();
         service.stopUpdateService();
         exit.mockRestore();
       }
@@ -4312,6 +4422,88 @@ describe('Windows updater prerequisites', () => {
       expect(service.isUpdateRelaunchImminent()).toBe(false);
     } finally {
       service.stopUpdateService();
+    }
+  });
+
+  it('allows peer idle install on Windows after missing VC++ runtime is fixed without restarting', async () => {
+    vi.useFakeTimers();
+    const manifest = updateManifest('0.0.65');
+    fetchManifest.mockResolvedValue(manifest);
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    checkWindowsUpdaterPrerequisites.mockReturnValue({
+      satisfied: false,
+      missingFiles: ['vcruntime140_1.dll'],
+    });
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'update');
+      return { path: targetPath, size: 123 };
+    });
+
+    const resourcesPath = path.join(TEST_ROOT, 'resources-win-recover');
+    fs.mkdirSync(resourcesPath, { recursive: true });
+    fs.writeFileSync(path.join(resourcesPath, 'cindy-updater.exe'), 'updater');
+    const resourcesPathDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+    Object.defineProperty(process, 'resourcesPath', {
+      value: resourcesPath,
+      configurable: true,
+    });
+    const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+    const service = await freshUpdateService('win32');
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    service.initUpdateService();
+    const handler = createPeerAppUpdateHandler({
+      platform: 'win32',
+      runtimeKind: 'desktop',
+      appVersion: () => appGetVersion(),
+      check: (options) => service.checkAppUpdateForAgent(options),
+      apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+      isBusy: async () => false,
+      captureScope: () => () => true,
+      readIdleWait: async (deviceId) => peerIdleWait(
+        await service.readIdleInstallBlockReasonForPeer(deviceId),
+        { tasksRunning: async () => false, remotelyUsed: () => false },
+      ),
+      readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+      now: () => Date.now(),
+      log: { info: () => {}, warn: () => {} },
+    });
+    try {
+      await expect(service.checkForUpdate(manifest)).resolves.toBe('ready');
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+        errorCode: 'windows_vc_runtime_missing',
+      }));
+
+      checkWindowsUpdaterPrerequisites.mockReturnValue({ satisfied: true, missingFiles: [] });
+      powerMonitorGetSystemIdleState.mockReturnValue('idle');
+      powerMonitorGetSystemIdleTime.mockReturnValue(600);
+
+      await expect(service.readIdleInstallBlockReasonForPeer('studio')).resolves.toBeNull();
+      await handler.handle({ action: 'install', expectedVersion: '0.0.65', whenIdle: true }, 'studio', 'Studio Mac');
+      await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS + 1_000);
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce());
+      expect(ipcHandlers.get('update-get-status')?.()).toMatchObject({
+        status: 'ready',
+        version: '0.0.65',
+        errorCode: undefined,
+      });
+    } finally {
+      handler.dispose();
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+      const spawnedCommand = spawnProcess.mock.calls[0]?.[0];
+      if (typeof spawnedCommand === 'string' && path.basename(path.dirname(spawnedCommand)).startsWith('cindy-update-')) {
+        fs.rmSync(path.dirname(spawnedCommand), { recursive: true, force: true });
+      }
+      fs.rmSync(resourcesPath, { recursive: true, force: true });
+      if (resourcesPathDescriptor) {
+        Object.defineProperty(process, 'resourcesPath', resourcesPathDescriptor);
+      } else {
+        delete (process as { resourcesPath?: string }).resourcesPath;
+      }
     }
   });
 
