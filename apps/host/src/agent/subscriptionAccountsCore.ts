@@ -27,6 +27,7 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
   limit: '额度用完只停下并记录冷却，不自动换号；observeFailure 对外恒为 false。Claude 账号在启动前就拒绝；ChatGPT 账号可能还有额外额度，已绑定的任务照旧交给 OpenAI 判断，和桌面一致。',
   login: '主账号或旧式独立 ChatGPT 连接登录、退出后，loginChanged 立即作废这个账号的缓存并重读，刚登录完就能发消息，也不显示上一个登录的额度。换登录的途中（settled 为 false）只作废不重读，否则会拿旧登录又启动一次 Codex；主 ChatGPT 账号要等旧进程关掉（onAuthBoundary）才算换完。',
+  handover: '桌面占用资料期间可能给任务换账号、新建独立连接或改智能路由的选择。交还后第一次读账号文件、归属文件和智能路由绑定都会重新读盘，不用占用前的缓存，也不把旧账号写回去。',
   view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。',
 } as const;
 

@@ -30,7 +30,7 @@ import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-pr
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
-import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
+import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createSubscriptionProvider } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import { accountDirectory, readAccountBinding, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
@@ -205,11 +205,12 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString(),
   } });
   let held = false;
+  let holds = 0;
   const published: string[] = [];
   const isProfileHeld = () => held;
   const config = createHostProviderConfig({
     profileDir: profile, ownerId: OWNER, credentials, openExternal: async () => { throw new Error('this fixture never opens a browser'); },
-    isProfileHeld, getClaudeBinary: () => claudeBinary, getCodexBinary: () => codexBinary, publish: channel => { published.push(channel); },
+    isProfileHeld, profileHoldGeneration: () => holds, getClaudeBinary: () => claudeBinary, getCodexBinary: () => codexBinary, publish: channel => { published.push(channel); },
   });
   t.after(async () => { await config.close().catch(() => undefined); });
   const modelAccess = createHostModelAccess({ ownerId: OWNER, region: 'global', readKey: () => null, writeKey: () => false,
@@ -262,7 +263,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     sentAs: () => requests.filter(request => request.url.includes('/codex/')).map(request => accountOf(request.authorization?.replace(/^Bearer /, '') ?? null)),
     answer,
     renewals: () => requests.filter(request => request.url.includes('/oauth/token')).map(request => new URLSearchParams(request.body).get('refresh_token')),
-    respondWith: (next: typeof respond) => { respond = next; }, hold: (value: boolean) => { held = value; } };
+    respondWith: (next: typeof respond) => { respond = next; }, hold: (value: boolean) => { held = value; if (value) holds++; } };
 }
 
 test('a task on a separately added ChatGPT account starts Codex in that account\'s folder and stays bound to it', unix, async t => {
@@ -391,6 +392,36 @@ test('nothing starts on a ChatGPT account while the desktop app holds the profil
 
   assert.deepEqual(f.launchedAs(), []);
 });
+
+for (const [change, providerId, account] of [
+  ['moved to another account', 'openai', THIRD], ['given another smart-route pick', 'openai', THIRD], ['put on a new connection', 'openai-sub-aaaaaaaa', SECOND],
+] as const) {
+  test(`a task ${change} in the desktop app uses that account once the desktop app hands the profile back`, unix, async t => {
+    const f = await fixture(t);
+    const picked = (accountId: string) => modelGroupCandidateKey({ providerId: 'openai', model: MODEL, agentKind: 'codex', accountId });
+    const chooseInDesktop = (name: string, edit: (file: any) => object) => {
+      const file = ownerScopedUserDataPath(name);
+      fs.writeFileSync(file, JSON.stringify(edit(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {})));
+    };
+    if (change === 'moved to another account') await writeAccountBindings(['task:task'], 'openai', SECOND);
+    assert.equal(bindModelGroupSession(change === 'given another smart-route pick' ? 'task' : 'other', { type: 'route', id: 'smart' }, picked(SECOND)), true);
+    await readModelGroupRoutedAccount('task', 'openai');
+    f.hold(true);
+    await f.config.publicViews();
+    if (change === 'moved to another account') chooseInDesktop('subscription-accounts.json', file => ({ ...file,
+      bindings: { 'openai:task:task': { providerId: 'openai', accountId: THIRD } } }));
+    else if (change === 'given another smart-route pick') chooseInDesktop('model-group-session-bindings.json', file => ({
+      bindings: { task: { ...file.bindings.task, pickedKey: picked(THIRD) } } }));
+    else chooseInDesktop('subscription-account-placement.json', file => ({ ...file, accounts: { [`openai:${SECOND}`]: providerId },
+      providers: { [providerId]: { kind: 'openai', name: 'Work', account: SECOND } } }));
+    f.hold(false);
+
+    await f.runTask('task', providerId);
+
+    assert.deepEqual(f.launchedAs(), [account]);
+    assert.equal(readAccountBinding('task:task', 'openai')?.accountId, account);
+  });
+}
 
 test('an account linked to another Codex login keeps history in Cindy\'s folder and stops when that login changes', unix, async t => {
   const f = await fixture(t);

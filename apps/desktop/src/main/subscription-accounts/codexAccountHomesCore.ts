@@ -20,15 +20,13 @@ export function createCodexAccountHomes({ getCodexHome, isNativeProviderAuthBoun
 function legacyCodexDefault(provider: SubscriptionProvider): boolean {
   if (provider !== 'openai') return false;
   const pool = readPool(provider);
-  return pool
-    ? pool.legacyCodexDefault === true
+  return pool ? pool.legacyCodexDefault === true
     : isNativeProviderAuthBound(provider) && !isNativeProviderAuthSharedSystemCredential(provider);
 }
 function directoryFor(provider: SubscriptionProvider, id: string): string {
-  return id === 'default' && legacyCodexDefault(provider)
-    ? getCodexHome()
-    : accountDirectory(provider, id);
+  return id === 'default' && legacyCodexDefault(provider) ? getCodexHome() : accountDirectory(provider, id);
 }
+const folded = (target: string) => process.platform === 'win32' ? target.toLowerCase() : target;
 function resolveCanonicalPath(target: string, depth = 0): string {
   const resolved = path.resolve(target);
   const tail: string[] = [];
@@ -36,8 +34,7 @@ function resolveCanonicalPath(target: string, depth = 0): string {
   while (true) {
     try {
       const real = realpathSync.native(cursor);
-      const full = tail.length ? path.join(real, ...tail.reverse()) : real;
-      return process.platform === 'win32' ? full.toLowerCase() : full;
+      return folded(tail.length ? path.join(real, ...tail.reverse()) : real);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' && depth < 16) {
@@ -50,13 +47,9 @@ function resolveCanonicalPath(target: string, depth = 0): string {
         } catch {
         }
       }
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-      }
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return folded(resolved);
       const parent = path.dirname(cursor);
-      if (parent === cursor) {
-        return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-      }
+      if (parent === cursor) return folded(resolved);
       tail.push(path.basename(cursor));
       cursor = parent;
     }
@@ -84,19 +77,9 @@ function isFileBackedCodexCredentialStore(directory: string): boolean {
       throw error;
     }
     const parsed = parseToml(text) as Record<string, unknown>;
-    const profileName = typeof parsed.profile === 'string' && parsed.profile.trim().length > 0
-      ? parsed.profile.trim()
-      : undefined;
-    const profiles = parsed.profiles && typeof parsed.profiles === 'object'
-      ? (parsed.profiles as Record<string, unknown>)
-      : undefined;
-    const profileTable = profileName && profiles?.[profileName] && typeof profiles[profileName] === 'object'
-      ? (profiles[profileName] as Record<string, unknown>)
-      : undefined;
-    return {
-      store: profileTable?.cli_auth_credentials_store ?? parsed.cli_auth_credentials_store,
-      profile: profileName,
-    };
+    const profile = (typeof parsed.profile === 'string' && parsed.profile.trim()) || undefined;
+    const profiles = parsed.profiles as Record<string, { cli_auth_credentials_store?: unknown } | undefined> | undefined;
+    return { store: (profile && profiles?.[profile]?.cli_auth_credentials_store) ?? parsed.cli_auth_credentials_store, profile };
   };
   try {
     const root = readStore(path.join(directory, 'config.toml'));

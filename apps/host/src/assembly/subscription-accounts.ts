@@ -3,6 +3,7 @@ import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.j
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCodexLoginRenewal, type CodexLoginRenewalPorts } from '../../../desktop/src/main/maker-host/codexLoginRenewalCore.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
+import { setProfileHandoverEpoch } from '../../../desktop/src/main/profileHandoverEpoch.js';
 import { legacyCodexAccountCanRunWith } from '../../../desktop/src/main/subscription-accounts/legacyAccountAccessCore.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { createHostChatgptAccounts } from '../agent/chatgptAccountsCore.js';
@@ -21,6 +22,7 @@ type CodexEngine = Pick<CodexAgent, 'refreshLocalModels' | 'disposeAccountHosts'
 
 export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexProvider, outboundFetch, assertWritable, ...ports }: HostSubscriptionAccountsDeps) {
   const owner = activeOwnerScopeKey();
+  setProfileHandoverEpoch(() => `:${ports.holdGeneration()}:${ports.held()}`);
   let codex: CodexEngine | null = null;
   const chatgpt = createHostChatgptAccounts({
     codexHome, engine: () => codex,

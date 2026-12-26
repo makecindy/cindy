@@ -9,12 +9,7 @@ const REFRESH_FETCH_TIMEOUT_MS = 15_000;
 export interface CodexAuthFile {
   auth_mode?: string;
   last_refresh?: string;
-  tokens?: {
-    access_token?: string;
-    refresh_token?: string;
-    id_token?: string;
-    account_id?: string;
-  };
+  tokens?: { access_token?: string; refresh_token?: string; id_token?: string; account_id?: string };
   [k: string]: unknown;
 }
 
@@ -41,8 +36,7 @@ async function readAuthFile(authPath: string): Promise<CodexAuthFile | null> {
 }
 
 function jwtExpSec(token: string | undefined): number | null {
-  if (!token) return null;
-  const part = token.split('.')[1];
+  const part = token?.split('.')[1];
   if (!part) return null;
   try {
     const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
@@ -55,8 +49,7 @@ function jwtExpSec(token: string | undefined): number | null {
 
 function isExpired(accessToken: string | undefined): boolean {
   const exp = jwtExpSec(accessToken);
-  if (exp == null) return false;
-  return Date.now() / 1000 >= exp - REFRESH_MARGIN_SEC;
+  return exp !== null && Date.now() / 1000 >= exp - REFRESH_MARGIN_SEC;
 }
 
 async function renew(authPath: string, current: CodexAuthFile, stale: (accessToken: string | undefined) => boolean): Promise<CodexAuthFile> {

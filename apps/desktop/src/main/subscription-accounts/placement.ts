@@ -1,6 +1,7 @@
 import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { createHash } from 'node:crypto';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { stageProviderOrderClear } from '../maker-host/provider-order-store.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -95,7 +96,7 @@ export function normalizePlacementFile(raw: unknown): PlacementFile {
 
 const file = createOverrideSettingsFile<PlacementFile>({
   filePath: () => ownerScopedUserDataPath('subscription-account-placement.json'),
-  scopeKey: activeOwnerScopeKey,
+  scopeKey: () => activeOwnerScopeKey() + profileHandoverEpoch(),
   defaults: { accounts: {}, providers: {}, strategies: {} },
   normalize: normalizePlacementFile,
   log: desktopMakerLogger,

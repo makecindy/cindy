@@ -1,4 +1,4 @@
-import { statSync, type Stats } from 'node:fs';
+import { statSync, type BigIntStats } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../maker-host/codex-auth-identity.js';
@@ -6,21 +6,15 @@ import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../maker-h
 export async function readCodexTokenFile(directory: string, webUsage: boolean) {
   const authPath = path.join(directory, 'auth.json');
   const file = await open(authPath, 'r');
-  const sameFile = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size
-    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+  const sameFile = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size
+    && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
   try {
-    const before = await file.stat();
+    const before = await file.stat({ bigint: true });
     if (before.size > 1024 * 1024)
       throw new Error('Codex account authentication bridge is unavailable');
     const raw = JSON.parse(await file.readFile('utf8'));
-    const after = await file.stat();
-    const canDispatch = () => {
-      try {
-        return sameFile(after, statSync(authPath));
-      } catch {
-        return false;
-      }
-    };
+    const after = await file.stat({ bigint: true });
+    const canDispatch = () => { try { return sameFile(after, statSync(authPath, { bigint: true })); } catch { return false; } };
     if (!sameFile(before, after) || !canDispatch())
       throw new Error('Codex account authentication bridge is unavailable');
     const hasApiKey = typeof raw.OPENAI_API_KEY === 'string' && raw.OPENAI_API_KEY.trim().length > 0;
