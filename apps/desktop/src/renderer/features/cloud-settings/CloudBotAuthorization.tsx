@@ -268,7 +268,10 @@ export function CloudBotAuthorization(
                     summary={props.summary?.(item.id)}
                     telegramSettings={
                       nativeIm ? (
-                        <CloudTelegramSettings key={props.deviceId} target={native.target} />
+                        <CloudTelegramSettings
+                          key={`${props.deviceId}:${form?.id ?? 'no-form'}`}
+                          target={native.target}
+                        />
                       ) : (
                         props.settings?.(item.id, 'telegram')
                       )
@@ -276,7 +279,7 @@ export function CloudBotAuthorization(
                     workingDirectory={
                       nativeIm ? (
                         <CloudWechatWorkingDirectory
-                          key={props.deviceId}
+                          key={`${props.deviceId}:${props.refresh ?? 0}`}
                           target={native.target}
                           disabled={disabled || !props.active}
                         />
