@@ -680,15 +680,25 @@ async function readHistoryPage(
     const userIds = new Set(orderedRows.filter(row => row.role === 'user').map(row => row.clientId));
     const missingRefusedUserIds = new Set<string>();
     const refusedUserBySwitch = new Map<string, string>();
+    const embeddedRefusedStarts = new Map<string, HistoryCursor>();
     for (const row of orderedRows) {
       if (row.role !== 'agent_switch') continue;
       try {
         const content: unknown = JSON.parse(row.content);
         if (!content || typeof content !== 'object' || Array.isArray(content)) continue;
-        const value = (content as Record<string, unknown>).refusedTurnClientId;
+        const record = content as Record<string, unknown>;
+        const value = record.refusedTurnClientId;
         const clientId = typeof value === 'string' ? value.trim() : '';
         if (clientId) refusedUserBySwitch.set(row.clientId, clientId);
         if (clientId && !userIds.has(clientId)) missingRefusedUserIds.add(clientId);
+        const start = record.refusedTurnStart;
+        if (start && typeof start === 'object' && !Array.isArray(start)) {
+          const { createdAt, rowid } = start as Record<string, unknown>;
+          if (typeof createdAt === 'number' && Number.isFinite(createdAt)
+            && typeof rowid === 'number' && Number.isFinite(rowid)) {
+            embeddedRefusedStarts.set(row.clientId, { createdAt, rowid });
+          }
+        }
       } catch {
       }
     }
@@ -717,7 +727,7 @@ async function readHistoryPage(
       for (const start of starts) userStarts.set(start.clientId, { createdAt: start.createdAt, rowid: start.rowid });
     }
     for (const [switchId, userId] of refusedUserBySwitch) {
-      const start = userStarts.get(userId);
+      const start = userStarts.get(userId) ?? embeddedRefusedStarts.get(switchId);
       if (start) refusedTurnStarts.set(switchId, start);
     }
   }
