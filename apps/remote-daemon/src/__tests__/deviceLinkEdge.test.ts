@@ -1059,7 +1059,6 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       expect(daemon.getStatus().upstream.upgrading).toBe(false);
       expect(edgeManager.edge!.getInboundLinks().map((l) => l.srcDeviceId)).toEqual(['reopen-peer']);
 
-      // Duplicate link-open after lazy grace expiration must close the stale link instead of re-sending empty caps
       desktop.prepareForAppUpgrade('2.2.0');
       await vi.waitFor(() => expect(daemon!.getStatus().upstream.upgrading).toBe(true));
       const dupInitial = await openPeer('dup-peer', 'dup-open-1', 'stream-dup-1');
