@@ -1693,7 +1693,6 @@ export class RemoteDesktopController {
         (display) =>
           display.id !== viewerDisplay?.displayId && display.id !== this.viewerDisplay?.displayId,
       );
-      // A remembered ID wins over the first display, even if the mirrored source was unplugged.
       if (
         caps.enabled &&
         viewerDisplay &&

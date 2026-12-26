@@ -661,7 +661,6 @@ describe('viewer-sized desktop ownership', () => {
       });
       vi.mocked(f.handle.restore!).mockImplementation(async () => {
         f.deps.capabilities = async () => ({ ...caps, displays: [remaining] });
-        // Non-headless macOS restore reports the original ID even after unplugging.
         return source;
       });
       const viewer = new RemoteDesktopViewerSession(
