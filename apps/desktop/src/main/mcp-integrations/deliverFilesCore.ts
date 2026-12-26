@@ -1,6 +1,5 @@
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { FILE_PEER_MAX_BYTES } from '@cindy/device-link';
 import { authorizedSessionPathStillBound, type SessionPathAuthorization } from '@cindy/mcps';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
 import { toolFileUrl } from '@cindy/maker-shared/payload-summary';
@@ -16,7 +15,6 @@ interface DeliveryContext {
   statRemote?: StatDeliveryRemote;
 }
 
-const MAX_DELIVERY_BYTES = Math.min(100 * 1024 * 1024, FILE_PEER_MAX_BYTES);
 const blocked = /^(?:[\\/]{2}|[\\/]\?\?[\\/])|[\0\r\n]|(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.ssh|\.gnupg|\.aws|\.kube|\.azure|\.docker|\.netrc|\.npmrc|\.git-credentials|Keychains|id_rsa|id_ed25519)(?:[\\/]|$)/i;
 const outside = (relative: string) => /^(?:\.\.(?:[\\/]|$)|[\\/]|[A-Za-z]:)/.test(relative);
 const failure = (message: string) => ({ ok: false as const, errorCode: 'DELIVERY_FAILED', message });
@@ -77,7 +75,7 @@ export async function deliverFiles(files: readonly { path: string; title?: strin
         : await checkLocalFile(file.path, ctx, checks);
       if (!result.ok) return result;
       const { target, size } = result;
-      if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_DELIVERY_BYTES) return failure(`第 ${index + 1} 个文件为空或超过 100 MiB。`);
+      if (!Number.isSafeInteger(size) || size <= 0) return failure(`第 ${index + 1} 个文件为空或大小无效。`);
       if (refs.has(target)) continue;
       const ref = deliveryReference(target, size, file.title);
       if (ctx.remoteHostId && ctx.sessionId) {

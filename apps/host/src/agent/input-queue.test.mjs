@@ -49,6 +49,7 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
+import { forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline, readPersistedLocalTaskActionAuth, tagLocalTaskActionDeliveryGuard, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
@@ -1599,6 +1600,31 @@ test('input queued during a reply reaches a session that only waits for backgrou
   assert.deepEqual(h.queue.projection('background-wait').pendingQueue, []);
 });
 
+test('input stays queued while a model switch is pending and only background tasks run', async t => {
+  const pendingSwitches = new Set(['background-switch']);
+  const h = createHarness({ hasPendingAgentSwitch: id => pendingSwitches.has(id) });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'background-switch', { clientId: 'a', text: 'first' });
+  const session = h.maker.getSession('background-switch');
+  session.capabilities = { ...session.capabilities, sameTurnSteer: { supported: true } };
+  let awaiting = false;
+  session.isAwaitingBackgroundTasks = () => awaiting;
+  session.isTurnRunning = () => true;
+  const steered = [];
+  session.steer = async message => { awaiting = false; steered.push(message.content); return { accepted: true }; };
+  await h.queue.enqueue('background-switch', { clientId: 'b', text: 'second' });
+  awaiting = true;
+  session.emit({ type: 'done', turnContinuationId: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue.map(item => item.clientId), ['b']);
+  pendingSwitches.delete('background-switch');
+  h.queue.wakeSession('background-switch', 'pending-switch-cleared');
+  await waitFor(() => steered.length === 1);
+  assert.match(steered[0], /second/);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue, []);
+});
+
 test('a failed tool write keeps later reply writes ordered until explicit retry', async () => {
   let available = false;
   const saved = [];
@@ -2554,6 +2580,22 @@ test('updateContent updates queued item text and preserves metadata', async () =
   assert.deepEqual(updatedItem.files, [{ id: 'f1' }]);
   assert.equal(updatedItem.chatMessage.text, 'updated text');
   assert.equal(updatedItem.chatMessage.content, 'updated text');
+});
+
+test('queued Worker input is visible to review until the owner withdraws it', async t => {
+  const h = createHarness();
+  const id = 'queued-worker-review';
+  markKnownOrcaWorkerSession(id);
+  t.after(() => forgetKnownOrcaWorkerSession(id));
+  await enqueue(h, id, { clientId: 'active', text: 'Write a report' });
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), false);
+  await enqueue(h, id, { clientId: 'new', text: 'Only inspect' });
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), true);
+  await h.queue.updateText(id, 'new', 'Do not write any files');
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), true);
+  await h.queue.remove(id, 'new');
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), false);
+  assert.equal(h.maker.getSession(id).sent.length, 1);
 });
 
 test('updateText and move modify pending queue entries', async () => {

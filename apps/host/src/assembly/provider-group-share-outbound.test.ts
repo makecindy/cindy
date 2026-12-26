@@ -338,6 +338,7 @@ test('group share outbound composition stays dormant with zero production import
   assert.deepEqual(files.sort(), [
     'agent/wave4/providerGroup/shareOutboundCore.ts',
     'assembly/provider-group-share-outbound.ts',
+    'assembly/provider-share-guest-execution.ts',
   ].map(file => path.normalize(file)));
   for (const file of files) {
     assert.doesNotMatch(
