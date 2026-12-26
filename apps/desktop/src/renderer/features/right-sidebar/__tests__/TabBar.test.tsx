@@ -20,11 +20,20 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/features/bots/botStore', () => ({ useBotProfiles: () => [] }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { subscribe: () => () => {}, findById: () => null } }));
-vi.mock('@/features/device-link/remoteProjectsStore', () => ({ useRemoteProjectSessions: () => [] }));
+vi.mock('@/features/device-link/remoteProjectsStore', () => ({
+  useRemoteProjectSessions: () => [],
+  remoteProjectsStore: { subscribe: () => () => {}, getDeviceSessions: () => [] },
+}));
 vi.mock('../lib/openSideChatTab', () => ({ canOpenSideChat: () => false, openSideChatTab: vi.fn() }));
 
 import { TabStrip } from '../TabBar';
 import { useTabCreationMenu } from '../lib/useTabCreationMenu';
+import {
+  __resetSideChatTitleStoreForTest,
+  consumeSideChatRenameRequest,
+  seedSideChatTitle,
+} from '../plugins/side-chat/sideChatTitleStore';
+import '../plugins/side-chat';
 import type { TabState } from '../types';
 
 function StripWithMenu(props: Omit<ComponentProps<typeof TabStrip>, 'creationMenu'>) {
@@ -313,5 +322,40 @@ describe('TabStrip 未知 kind 前向兼容(2026-07-09 React #130 事故回归)'
     );
     fireAux(pillFor(LABEL_UNKNOWN), 1);
     expect(onClose).toHaveBeenCalledWith('tab-future');
+  });
+
+  it('shows dynamic side-chat title and rename context menu item for ready side-chat tabs only', () => {
+    __resetSideChatTitleStoreForTest();
+    seedSideChatTitle('child-ready', '排查登录失败', null);
+    const onActivate = vi.fn();
+    const tabs: TabState[] = [
+      { id: 'tab-side-ready', kind: 'side-chat', state: { sessionId: 'child-ready', deviceId: null } },
+      { id: 'tab-side-pending', kind: 'side-chat', state: { sessionId: null, deviceId: null } },
+      { id: 'tab-file', kind: 'file-browser', state: null },
+    ];
+    render(
+      <StripWithMenu
+        tabs={tabs}
+        activeTabId={null}
+        sessionId="parent-1"
+        onActivate={onActivate}
+        onClose={vi.fn()}
+        onReorder={vi.fn()}
+      />,
+    );
+
+    const readyPill = screen.getByText('排查登录失败').closest('.group') as HTMLElement;
+    expect(readyPill).toBeTruthy();
+
+    fireEvent.contextMenu(readyPill, { clientX: 50, clientY: 50 });
+    const renameItem = screen.getByTestId('right-sidebar-tab-rename');
+    fireEvent.click(renameItem);
+    expect(onActivate).toHaveBeenCalledWith('tab-side-ready');
+    expect(consumeSideChatRenameRequest('tab-side-ready')).toBe(true);
+
+    const pendingPill = screen.getByText('chat.sideChat.title').closest('.group') as HTMLElement;
+    fireEvent.contextMenu(pendingPill, { clientX: 50, clientY: 50 });
+    expect(screen.queryByTestId('right-sidebar-tab-rename')).toBeNull();
+    __resetSideChatTitleStoreForTest();
   });
 });

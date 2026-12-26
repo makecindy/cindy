@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { MessagesSquare, UsersRound } from 'lucide-react';
+import { MessagesSquare, Pencil, UsersRound } from 'lucide-react';
+import { isSideChatPlaceholderTitle, resolveSideChatDisplayTitle } from '@cindy/maker-shared/session-title';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import { Tip } from '@/components/ui/tooltip';
 import { useTranslation } from 'react-i18next';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
+import { SessionRenameInput } from '@/features/cc-agent/SessionRenameInput';
 import { useSidebarNavigate } from '@/features/cc-agent/sidebar/sidebarNavigation';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -38,6 +41,14 @@ import {
   setPendingSideChatQueuedSend,
   subscribePendingSideChat,
 } from './pendingSideChat';
+import {
+  consumeSideChatRenameRequest,
+  removeSideChatTitle,
+  renameSideChatSession,
+  seedSideChatTitle,
+  subscribeSideChatRename,
+  useSideChatEffectiveTitle,
+} from './sideChatTitleStore';
 import { sideChatTaskRoute, type SideChatState } from './state';
 
 export function SideChatTabBody({ state, ctx, active, shellVisible = true }: TabKindBodyProps<SideChatState>) {
@@ -113,6 +124,9 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     ? await window.electronAPI.deviceLink.invoke(state.deviceId, 'local-db:sessions:get', [id])
     : await readLocalSessionInFlight(id)) as Session | null, [state.deviceId]);
   useEffect(() => {
+    if (childId && pendingChildSession?.title) {
+      seedSideChatTitle(childId, pendingChildSession.title, state.deviceId);
+    }
     if (childId && state.deviceId) remoteProjectsStore.pinSessionOrigin(state.deviceId, childId);
     if (childId && state.deviceId && pendingChildSession) {
       setRemoteSession(previous => previous?.id === childId
@@ -136,6 +150,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
       setUnavailableChild(childId);
       makerChatStore.purgeSession(childId);
       if (status === 'deleted') {
+        removeSideChatTitle(childId);
         makerChatStore.closeSessionQuery(childId);
         discardDraft(childId);
         if (pendingDraftKeyRef.current && pendingDraftKeyRef.current !== childId) {
@@ -159,6 +174,9 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
       if (payload.patch.status === 'deleted' || (payload.patch.status === 'archived'
         && (bufferedPatch.sideChatPromoted || linkedChildRef.current === childId))) {
         dismiss(payload.patch.status); return;
+      }
+      if (typeof payload.patch.title === 'string') {
+        seedSideChatTitle(childId, payload.patch.title, deviceId);
       }
       updateCollaboration(payload.patch);
       if (deviceId) {
@@ -195,6 +213,9 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
       }
       if (value.source !== 'side-chat' && !value.sideChatPromoted) throw new Error('Side chat owner mismatch');
       const merged = { ...value, ...bufferedPatch };
+      if (typeof merged.title === 'string') {
+        seedSideChatTitle(childId, merged.title, deviceId);
+      }
       updateCollaboration(merged);
       if (!deviceId) return;
       const snapshot: Session = { ...merged, id: childId, deviceLinkDeviceId: deviceId };
@@ -267,6 +288,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
           throw error;
         }
         if (!current()) return false;
+        removeSideChatTitle(childId);
         makerChatStore.closeSessionQuery(childId);
         makerChatStore.purgeSession(childId);
         discardDraft(childId);
@@ -285,6 +307,51 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     return request;
   }, [closeChildId, confirm, ctx.sessionId, ctx.tabId, readChild, state.deviceId, t]);
   useEffect(() => ctx.setCloseInterceptor(close), [ctx, close]);
+  const effectiveTitle = useSideChatEffectiveTitle(childId, state.deviceId, { fetchIfMissing: false });
+  const displayTitle = resolveSideChatDisplayTitle(effectiveTitle, t('chat.sideChat.title'));
+  const canRename = Boolean(childId && !awaitingSessionCreation && !creationFailed);
+  const [editingChildId, setEditingChildId] = useState<string | null>(null);
+  const isEditing = Boolean(childId && canRename && editingChildId === childId);
+  const [editValue, setEditValue] = useState('');
+  const committedRef = useRef(false);
+  const [renameRequestTick, setRenameRequestTick] = useState(0);
+  const startEditing = useCallback(() => {
+    if (!canRename || !childId) return;
+    setEditValue(isSideChatPlaceholderTitle(effectiveTitle) ? '' : displayTitle);
+    committedRef.current = false;
+    setEditingChildId(childId);
+  }, [canRename, childId, displayTitle, effectiveTitle]);
+  useEffect(
+    () => subscribeSideChatRename(ctx.tabId, () => setRenameRequestTick((value) => value + 1)),
+    [ctx.tabId],
+  );
+  useEffect(() => {
+    if (!active || !shellVisible || !canRename) return;
+    if (!consumeSideChatRenameRequest(ctx.tabId)) return;
+    startEditing();
+  }, [active, canRename, ctx.tabId, renameRequestTick, shellVisible, startEditing]);
+  const commitTitle = useCallback(
+    async (raw: string) => {
+      if (committedRef.current) return;
+      committedRef.current = true;
+      const trimmed = raw.trim();
+      setEditingChildId(null);
+      if (!childId || !trimmed) return;
+      if (
+        trimmed === effectiveTitle ||
+        (!isSideChatPlaceholderTitle(effectiveTitle) && trimmed === displayTitle)
+      ) {
+        return;
+      }
+      await renameSideChatSession(
+        childId,
+        trimmed,
+        state.deviceId,
+        t('ccAgent.sidebar.renameFailed'),
+      );
+    },
+    [childId, displayTitle, effectiveTitle, state.deviceId, t],
+  );
   const handlePendingSendStateChange = useCallback((queued: boolean) => {
     return setPendingSideChatQueuedSend(ctx.tabId, queued);
   }, [ctx.tabId]);
@@ -305,21 +372,64 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
         : null;
   const content = <SidebarHostSessionProvider sessionId={ctx.sessionId}>
     <div className="chat-rail-compact flex h-full min-h-0 flex-col">
-      <div className="mx-4 flex items-center justify-between gap-2 border-b border-[var(--border-default)] py-3">
-        <div className="text-13 leading-5 text-[var(--text-primary)]">
-          <p>{t('chat.sideChat.context')}</p>
-          {collaborationEnded && <p>{t('chat.sideChat.openFromTaskList')}</p>}
+      <div className="mx-4 border-b border-[var(--border-default)] py-3">
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            {isEditing && canRename && childId ? (
+              <SessionRenameInput
+                sessionId={childId}
+                value={editValue}
+                placeholder={t('chat.sideChat.title')}
+                onValueChange={setEditValue}
+                onCommit={(raw) => void commitTitle(raw)}
+                onCancel={() => {
+                  committedRef.current = true;
+                  setEditingChildId(null);
+                }}
+                containerClassName="min-w-0 flex-1"
+                inputClassName="h-7 text-13 font-medium text-[var(--text-primary)]"
+              />
+            ) : (
+              <>
+                <span
+                  data-testid="side-chat-title"
+                  title={displayTitle}
+                  onDoubleClick={canRename ? startEditing : undefined}
+                  className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]"
+                >
+                  {displayTitle}
+                </span>
+                {canRename && (
+                  <Tip text={t('ccAgent.sidebar.sessionMenu.rename')}>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      tone="quiet"
+                      data-testid="side-chat-rename-button"
+                      aria-label={t('ccAgent.sidebar.sessionMenu.rename')}
+                      onClick={startEditing}
+                      className="w-6 px-0 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                    >
+                      <Pencil size={13} aria-hidden="true" />
+                    </Button>
+                  </Tip>
+                )}
+              </>
+            )}
+          </div>
+          {childId && linkedChild === childId && (collaborationActive || collaborationEnded) && <Button size="sm" variant="secondary" tone="quiet" className="shrink-0"
+            onClick={() => {
+              const route = sideChatTaskRoute(childId, state.deviceId);
+              if (collaborationActive) navigate(route, { state: { orcaWorkersReveal: { leadSessionId: childId } } });
+              else navigate(route);
+            }}>
+            {collaborationActive
+              ? <><UsersRound aria-hidden="true" size={14} />{t('chat.sideChat.viewCollaboration')}</>
+              : <><MessagesSquare aria-hidden="true" size={14} />{t('chat.sideChat.openConversation')}</>}
+          </Button>}
         </div>
-        {childId && linkedChild === childId && (collaborationActive || collaborationEnded) && <Button size="sm" variant="secondary" tone="quiet" className="shrink-0"
-          onClick={() => {
-            const route = sideChatTaskRoute(childId, state.deviceId);
-            if (collaborationActive) navigate(route, { state: { orcaWorkersReveal: { leadSessionId: childId } } });
-            else navigate(route);
-          }}>
-          {collaborationActive
-            ? <><UsersRound aria-hidden="true" size={14} />{t('chat.sideChat.viewCollaboration')}</>
-            : <><MessagesSquare aria-hidden="true" size={14} />{t('chat.sideChat.openConversation')}</>}
-        </Button>}
+        <p className="mt-1 text-12 leading-[1.45] text-[var(--text-secondary)]">{t('chat.sideChat.context')}</p>
+        {collaborationEnded && <p className="mt-0.5 text-12 leading-[1.45] text-[var(--text-secondary)]">{t('chat.sideChat.openFromTaskList')}</p>}
       </div>
       {creationFailed && <ErrorNotice
         className="mx-4 mt-3 shrink-0"

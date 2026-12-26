@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 
 import { extractText } from '../sessionTaskSummary.logic.js';
 
@@ -161,6 +161,11 @@ function selectionStartsAtCompleteTurn(
   return source ? isTitleTurnBoundaryUser(source.agentMeta) : false;
 }
 
+interface TitleHistoryBounds {
+  clearedAt: number | null;
+  sideChatCreatedAt: number | null;
+}
+
 async function sessionClearedAt(sessionId: string, client: DbClient = getDbClient()): Promise<number | null> {
   const [sess] = await client
     .drizzle.select({ clearedAt: sessions.clearedAt })
@@ -168,6 +173,35 @@ async function sessionClearedAt(sessionId: string, client: DbClient = getDbClien
     .where(eq(sessions.id, sessionId))
     .limit(1);
   return sess?.clearedAt ?? null;
+}
+
+async function sessionTitleHistoryBounds(
+  sessionId: string,
+  client: DbClient = getDbClient(),
+): Promise<TitleHistoryBounds> {
+  const [sess] = await client
+    .drizzle.select({
+      clearedAt: sessions.clearedAt,
+      source: sessions.source,
+      createdAt: sessions.createdAt,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  return {
+    clearedAt: sess?.clearedAt ?? null,
+    sideChatCreatedAt:
+      sess?.source === 'side-chat' && typeof sess.createdAt === 'number'
+        ? sess.createdAt
+        : null,
+  };
+}
+
+function titleHistoryBoundConditions(bounds: TitleHistoryBounds) {
+  return [
+    ...(bounds.clearedAt != null ? [gt(messages.createdAt, bounds.clearedAt)] : []),
+    ...(bounds.sideChatCreatedAt != null ? [gte(messages.createdAt, bounds.sideChatCreatedAt)] : []),
+  ];
 }
 
 export async function latestMessage(
@@ -232,19 +266,20 @@ export async function latestNonEmptyMessageText(
 async function recentMessagesWithClearedAt(
   sessionId: string,
   limit: number,
-  clearedAt: number | null,
+  bounds: TitleHistoryBounds,
   snapshotUpperRowid: number | null,
   latestTurnIsInFlight: boolean,
   preferHookUserText: boolean,
 ): Promise<RecentMessage[]> {
   if (limit <= 0 || snapshotUpperRowid == null) return [];
   const db = getDbClient().drizzle;
+  const boundConds = titleHistoryBoundConditions(bounds);
   const conds = [
     eq(messages.sessionId, sessionId),
     inArray(messages.role, ['user', 'assistant']),
     isNull(messages.rewindAt),
+    ...boundConds,
   ];
-  if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
   let cursor: { createdAt: number; rowid: number } | null = null;
   let scannedRawRows = 0;
   const candidates: TitleMessageCandidate[] = [];
@@ -314,7 +349,7 @@ async function recentMessagesWithClearedAt(
             inArray(messages.toolUseId, uncheckedParentIds),
             isNull(messages.rewindAt),
             lte(messageRowid, snapshotUpperRowid),
-            ...(clearedAt != null ? [gt(messages.createdAt, clearedAt)] : []),
+            ...boundConds,
           ),
         );
       for (const row of toolRows) {
@@ -332,7 +367,7 @@ async function recentMessagesWithClearedAt(
 
 async function firstUserMessageWithClearedAt(
   sessionId: string,
-  clearedAt: number | null,
+  bounds: TitleHistoryBounds,
   snapshotUpperRowid: number | null,
   preferHookUserText: boolean,
 ): Promise<OpeningMessage> {
@@ -343,8 +378,8 @@ async function firstUserMessageWithClearedAt(
     eq(messages.role, 'user'),
     isNull(messages.rewindAt),
     lte(messageRowid, snapshotUpperRowid),
+    ...titleHistoryBoundConditions(bounds),
   ];
-  if (clearedAt != null) conds.push(gt(messages.createdAt, clearedAt));
   const rows = await db
     .select({
       content: messages.content,
@@ -382,21 +417,21 @@ export async function regenerateTitleMaterial(
     .where(eq(messages.sessionId, sessionId))
     .get();
   const inFlightAfterSnapshotSubmit = readLatestTurnIsInFlight();
-  const [clearedAt, snapshot] = await Promise.all([sessionClearedAt(sessionId), snapshotPromise]);
+  const [bounds, snapshot] = await Promise.all([sessionTitleHistoryBounds(sessionId), snapshotPromise]);
   const snapshotUpperRowid = snapshot?.rowid ?? null;
   const snapshotLatestTurnIsInFlight = inFlightBeforeSnapshot || inFlightAfterSnapshotSubmit;
   const [recent, opening] = await Promise.all([
     recentMessagesWithClearedAt(
       sessionId,
       recentLimit,
-      clearedAt,
+      bounds,
       snapshotUpperRowid,
       snapshotLatestTurnIsInFlight,
       options.preferHookUserText === true,
     ),
     firstUserMessageWithClearedAt(
       sessionId,
-      clearedAt,
+      bounds,
       snapshotUpperRowid,
       options.preferHookUserText === true,
     ),

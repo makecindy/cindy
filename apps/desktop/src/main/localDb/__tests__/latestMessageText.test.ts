@@ -25,7 +25,9 @@ function createHarness(): Harness {
   sqlite.exec(`
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
-      cleared_at INTEGER
+      cleared_at INTEGER,
+      source TEXT NOT NULL DEFAULT 'desktop',
+      created_at INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE messages (
       id TEXT PRIMARY KEY,
@@ -294,7 +296,7 @@ it('uses the visible timeline index for role lookups past long tool tails', asyn
     CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
     CREATE INDEX idx_messages_session_visible ON messages(session_id, created_at)
       WHERE role IN ('user', 'assistant') AND rewind_at IS NULL;
-    INSERT INTO sessions VALUES ('s1', 1);
+    INSERT INTO sessions (id, cleared_at) VALUES ('s1', 1);
     INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES
       ('a', 'a', 's1', 'user', '{"text":"cleared"}', 1, NULL),
       ('b', 'b', 's1', 'assistant', '"old"', 2, NULL),
@@ -316,4 +318,53 @@ it('uses the visible timeline index for role lookups past long tool tails', asyn
       detail: expect.stringContaining('idx_messages_session_visible'),
     }));
   }
+});
+
+describe('regenerateTitleMaterial side-chat history boundary', () => {
+  it('excludes inherited parent messages before side-chat createdAt', async () => {
+    const { sqlite } = createHarness();
+    sqlite
+      .prepare("INSERT INTO sessions (id, cleared_at, source, created_at) VALUES ('side-1', NULL, 'side-chat', 5000)")
+      .run();
+    const insert = sqlite.prepare(`
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at
+      ) VALUES (?, ?, 'side-1', ?, ?, NULL, ?, ?, NULL)
+    `);
+    insert.run('p1', 'cp1', 'user', JSON.stringify({ text: '主任务的旧问题' }), null, 1000);
+    insert.run('p2', 'cp2', 'assistant', JSON.stringify('主任务的旧回复'), JSON.stringify({ turnCompleted: true }), 4999);
+
+    const beforeAsk = await regenerateTitleMaterial('side-1', 8);
+    expect(beforeAsk.opening.text).toBe('');
+    expect(beforeAsk.recent).toEqual([]);
+
+    insert.run('s1', 'cs1', 'user', JSON.stringify({ text: '侧边追问：为什么重试失败？' }), null, 5000);
+    insert.run('s2', 'cs2', 'assistant', JSON.stringify('因为超时阈值过短'), JSON.stringify({ turnCompleted: true }), 5100);
+
+    const afterAsk = await regenerateTitleMaterial('side-1', 8);
+    expect(afterAsk.opening.text).toBe('侧边追问：为什么重试失败？');
+    expect(afterAsk.recent.map((m) => m.text)).toEqual([
+      '侧边追问：为什么重试失败？',
+      '因为超时阈值过短',
+    ]);
+  });
+
+  it('respects both side-chat createdAt and later clearedAt', async () => {
+    const { sqlite } = createHarness();
+    sqlite
+      .prepare("INSERT INTO sessions (id, cleared_at, source, created_at) VALUES ('side-2', 6000, 'side-chat', 5000)")
+      .run();
+    const insert = sqlite.prepare(`
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at
+      ) VALUES (?, ?, 'side-2', ?, ?, NULL, ?, ?, NULL)
+    `);
+    insert.run('p1', 'cp1', 'user', JSON.stringify({ text: '主任务历史' }), null, 1000);
+    insert.run('s1', 'cs1', 'user', JSON.stringify({ text: '清空前的追问' }), null, 5500);
+    insert.run('s2', 'cs2', 'user', JSON.stringify({ text: '清空后的新追问' }), null, 6500);
+
+    const material = await regenerateTitleMaterial('side-2', 8);
+    expect(material.opening.text).toBe('清空后的新追问');
+    expect(material.recent.map((m) => m.text)).toEqual(['清空后的新追问']);
+  });
 });
