@@ -5634,6 +5634,14 @@ export function ChatInput({
           waitForRemoteModels(deliveryMode);
           return;
         }
+        if (remoteDefaultsBlocked) {
+          if (remoteDraftDefaults?.status === 'error') {
+            toast.error(t('newChat.modelSelector.remoteLoadFailed'));
+          } else {
+            toast.warning(t('newChat.modelSelector.remoteLoading'));
+          }
+          return;
+        }
         if (remoteModelListBlocked) {
           if (remoteModelListStatus === 'error' || (sshCodexHostId && sshCodexProviders.status === 'error')) {
             toast.error(t('newChat.modelSelector.remoteLoadFailed'));
@@ -6197,6 +6205,8 @@ export function ChatInput({
       remoteProviders.unsupported,
       remoteModelListBlocked,
       remoteSendShouldWait,
+      remoteDefaultsBlocked,
+      remoteDraftDefaults?.status,
       waitForRemoteModels,
       sendRoutesOwnModel,
       remoteModelListStatus,
@@ -8888,7 +8898,7 @@ export function ChatInput({
       )
     : Boolean(
     disabled || sendBlocked || sessionModelLoading || waitingForFolders || waitingForRemoteModels ||
-    (remoteModelListBlocked && !remoteSendWaitable) ||
+    ((remoteModelListBlocked || remoteDefaultsBlocked) && !remoteSendWaitable) ||
     agentSwitchInFlight ||
     sendDispatchInFlight ||
     (!voiceBusyOnCurrentComposer && !canSend && !hasVoiceDraftText) ||

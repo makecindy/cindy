@@ -7,12 +7,12 @@ import { extractIpcError } from '@/utils/ipcError';
 const AUTHORIZATION_RETRY_DELAYS = [5_000, 15_000, 40_000, 60_000, 120_000];
 const QUEUE_BUSY_RETRY_DELAYS = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000];
 
-function recoveryDelay(error: string | undefined, attempt: number): number | undefined {
-  if (isCatalogAuthorizationPending(error)) return AUTHORIZATION_RETRY_DELAYS[attempt];
+function recoveryDelay(error: string | undefined, attempt: number, busyAttempt: number): { delay?: number; busy: boolean } {
+  if (isCatalogAuthorizationPending(error)) return { delay: AUTHORIZATION_RETRY_DELAYS[attempt], busy: false };
   if (isCatalogQueueBusy(error)) {
-    return QUEUE_BUSY_RETRY_DELAYS[Math.min(attempt, QUEUE_BUSY_RETRY_DELAYS.length - 1)];
+    return { delay: QUEUE_BUSY_RETRY_DELAYS[Math.min(busyAttempt, QUEUE_BUSY_RETRY_DELAYS.length - 1)], busy: true };
   }
-  return undefined;
+  return { busy: false };
 }
 
 interface Recovery {
@@ -21,6 +21,7 @@ interface Recovery {
   current(): boolean;
   read(): Promise<unknown>;
   attempt: number;
+  busyAttempt: number;
   timer?: ReturnType<typeof setTimeout>;
   running?: boolean;
 }
@@ -94,13 +95,16 @@ export function trackCatalogRecovery(
   }
   const previous = pending.get(key);
   clearTimeout(previous?.timer);
-  const attempt = previous && previous.current() && isDataOwnerGenerationCurrent(previous.owner) ? previous.attempt : 0;
-  const entry: Recovery = { owner: getDataOwnerGeneration(), deviceId, read, current, attempt };
+  const carry = !!previous && previous.current() && isDataOwnerGenerationCurrent(previous.owner);
+  const attempt = carry ? previous.attempt : 0;
+  const busyAttempt = carry ? previous.busyAttempt : 0;
+  const entry: Recovery = { owner: getDataOwnerGeneration(), deviceId, read, current, attempt, busyAttempt };
   pending.set(key, entry);
   detach ??= watchRecovery();
-  const delay = recoveryDelay(event.error, attempt);
+  const { delay, busy } = recoveryDelay(event.error, attempt, busyAttempt);
   if (delay !== undefined) {
-    entry.attempt++;
+    if (busy) entry.busyAttempt++;
+    else entry.attempt++;
     entry.timer = setTimeout(() => retry(key, entry), delay);
   }
 }

@@ -43,8 +43,13 @@ export function useRemoteModelSendWait<Mode>(options: {
   const waiting = pending !== null && pending.scope === scope;
   const current = useRef(options);
   current.current = options;
+  // 就绪与超时两个定时器各自在 effect 里，需共用一个“已结束”标记，避免同一次等待既发送又提示超时。
+  const settled = useRef(false);
 
-  const start = useCallback((mode: Mode) => setPending({ scope, mode }), [scope]);
+  const start = useCallback((mode: Mode) => {
+    settled.current = false;
+    setPending({ scope, mode });
+  }, [scope]);
   const cancel = useCallback(() => setPending(null), []);
 
   useEffect(() => {
@@ -54,6 +59,8 @@ export function useRemoteModelSendWait<Mode>(options: {
   useEffect(() => {
     if (!waiting || !pending) return;
     if (!options.waitable) {
+      if (settled.current) return;
+      settled.current = true;
       setPending(null);
       current.current.onGiveUp('failed');
       return;
@@ -61,6 +68,8 @@ export function useRemoteModelSendWait<Mode>(options: {
     if (options.blocked) return;
     const { mode } = pending;
     const settle = setTimeout(() => {
+      if (settled.current) return;
+      settled.current = true;
       setPending(null);
       current.current.onReady(mode);
     }, REMOTE_MODEL_SETTLE_MS);
@@ -80,6 +89,8 @@ export function useRemoteModelSendWait<Mode>(options: {
     };
     void reload();
     const limit = setTimeout(() => {
+      if (settled.current) return;
+      settled.current = true;
       setPending(null);
       current.current.onGiveUp('timeout');
     }, REMOTE_MODEL_WAIT_LIMIT_MS);

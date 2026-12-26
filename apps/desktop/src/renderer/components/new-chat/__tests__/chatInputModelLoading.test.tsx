@@ -2556,6 +2556,21 @@ describe('new remote task while the other computer is busy', () => {
     expect(screen.queryByText('newChat.modelSelector.remoteSendWaiting')).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
   });
+
+  it('does not send while the remote defaults failed permanently, even with models ready', async () => {
+    ready();
+    const onSend = vi.fn().mockResolvedValue(true);
+    const view = render(<ChatInput {...draftProps} onSend={onSend}
+      remoteDraftDefaults={{ status: 'error', error: '[ACCESS_REVOKED] denied', reload: vi.fn() }} />);
+    await compose(view);
+    expect(sendButton().disabled).toBe(true);
+    await act(async () => {
+      fireEvent.keyDown(view.container.querySelector('[contenteditable]')!, { key: 'Enter', code: 'Enter' });
+    });
+    await waitFor(() => expect(getToastSnapshot()).toHaveLength(1));
+    expect(screen.queryByText('newChat.modelSelector.remoteSendWaiting')).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+  });
 });
 
 it.each(['button', 'Enter', 'voice'] as const)(

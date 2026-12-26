@@ -86,6 +86,22 @@ describe('mounted remote catalog recovery', () => {
     expect(f.invoke.mock.calls.length).toBe(count + 1);
   });
 
+  it('keeps authorization retries available after many busy retries', async () => {
+    const { trackCatalogRecovery, cancelCatalogRecovery } = await import('@/lib/catalogRecovery');
+    const key = {};
+    const read = vi.fn().mockResolvedValue(undefined);
+    for (let i = 0; i < 8; i++) {
+      trackCatalogRecovery(key, { status: 'error', error: '[DEVICE_LINK_BUSY] busy' }, 'a', () => true, read);
+    }
+    trackCatalogRecovery(key, {
+      status: 'error',
+      error: '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner]',
+    }, 'a', () => true, read);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(read).toHaveBeenCalledTimes(1);
+    cancelCatalogRecovery(key);
+  });
+
   it('does not retry a busy queue while the window is hidden', async () => {
     const f = await fixture();
     f.invoke.mockRejectedValue(new Error('[DEVICE_LINK_BUSY] busy'));

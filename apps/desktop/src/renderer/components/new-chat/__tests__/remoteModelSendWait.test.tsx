@@ -100,6 +100,15 @@ describe('useRemoteModelSendWait', () => {
     expect(f.result.current.waiting).toBe(false);
   });
 
+  it('never both sends and reports a timeout when the timers fire together', async () => {
+    const f = setup();
+    act(() => f.result.current.start('queue'));
+    await advance(REMOTE_MODEL_WAIT_LIMIT_MS - REMOTE_MODEL_SETTLE_MS);
+    f.rerender({ ...f.base, blocked: false });
+    act(() => { vi.advanceTimersByTime(REMOTE_MODEL_SETTLE_MS); });
+    expect(f.onReady.mock.calls.length + f.onGiveUp.mock.calls.length).toBe(1);
+  });
+
   it.each(['cancel', 'scope', 'owner', 'unmount'] as const)('never sends after %s', async (change) => {
     const f = setup();
     act(() => f.result.current.start('queue'));
