@@ -39,6 +39,8 @@ import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
+import * as pluginFailover from '../../plugin-engine-accounts/failover.js';
+import * as pluginAccounts from '../../plugin-engine-accounts/runtime.js';
 
 const limits = vi.hoisted(() => ({ target: 272_000 as number | null }));
 vi.mock('../../maker-host/model-context-limit-store.js', () => ({
@@ -835,6 +837,8 @@ describe('Pi account-pool model window selection', () => {
 
 describe('busy ACP session runtime deferral and settlement', () => {
   function setupBusyAcp(options: {
+    unstarted?: boolean;
+    recover?: () => Promise<void>;
     providerId: string;
     initialModel: string;
     onLiveSetModel?: (model: string, opts?: { effort?: unknown }) => Promise<void>;
@@ -853,7 +857,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       fastMode: false,
       remoteHostId: null as string | null,
       orcaRole: null as string | null,
-      sdkSessionId: 'native-acp-busy-1',
+      sdkSessionId: options.unstarted ? null : 'native-acp-busy-1',
       scheduledModelBaseline: null,
     };
     const setModel = vi.fn(async (model: string, opts?: { effort?: unknown }) => {
@@ -892,7 +896,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const handleSetModel = createHandleSetModel(() => ({
       maker: {
-        getSession: () => live,
+        getSession: () => options.unstarted ? undefined : live,
         getSessionMeta: async () => row,
         closeSession: vi.fn(),
         closeSessionIfCurrent,
@@ -917,7 +921,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       wakeSessionInputAfterCredentialSwitch: vi.fn(),
       getPendingCredentialSwitchTarget: vi.fn(),
       recordSessionContextSnapshot: vi.fn(async () => {}),
-      contextOverflowRolloverHolder: { prepareModelWindowSwitch: vi.fn(async () => 'not-needed' as const) },
+      contextOverflowRolloverHolder: { prepareModelWindowSwitch: vi.fn(async () => 'not-needed' as const), prepareNativeSessionRecovery: options.recover },
       persistSessionFields,
       updateScheduledPreference: vi.fn(async () => true),
       broadcastSessionPatched: vi.fn(),
@@ -988,6 +992,58 @@ describe('busy ACP session runtime deferral and settlement', () => {
       },
     };
   }
+
+  it('prepares a bound account before saving an unstarted task without rebuilding a session', async () => {
+    const recover = vi.fn(async () => {});
+    const fixture = setupBusyAcp({ providerId: 'acp-plugin:fixture:engine', initialModel: 'hydrogen', unstarted: true, recover });
+    let refreshed = false;
+    const warm = vi.spyOn(pluginAccounts, 'warmPluginEnginePoolAccounts').mockImplementation(async () => {
+      await Promise.resolve();
+      refreshed = true;
+    });
+    fixture.admitPluginEngineTarget.mockImplementationOnce(target => {
+      if (!refreshed) throw new Error('supplementary model missing');
+      return { model: target.model, effort: '', permissionMode: 'ask', engineName: 'Plugin Engine' };
+    });
+    const handoff = vi.spyOn(pluginFailover, 'preparePluginEngineModelSwitch').mockImplementation(async (id, row, model, deps) => {
+      expect(row.sdkSessionId).toBeNull();
+      expect(model).toBe('neon');
+      expect(deps.assertSelectionCurrent).toBeTypeOf('function');
+      expect(warm).toHaveBeenCalledWith(row.providerId, model);
+      await deps.rebuild(id, () => {});
+      return true;
+    });
+    try {
+      fixture.setBusy(false);
+      await fixture.writer({ targetSessionId: fixture.id, expectedGeneration: 0, patch: { model: 'neon' } });
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(recover).not.toHaveBeenCalled();
+      expect(fixture.row.model).toBe('neon');
+    } finally {
+      warm.mockRestore();
+      handoff.mockRestore();
+    }
+  });
+
+  it('rebuilds before saving a supplemented model without calling setModel on the previous account', async () => {
+    const recover = vi.fn(async () => {});
+    const fixture = setupBusyAcp({ providerId: 'acp-plugin:fixture:engine', initialModel: 'hydrogen', recover });
+    const handoff = vi.spyOn(pluginFailover, 'preparePluginEngineModelSwitch').mockImplementation(async (id, row, model, deps) => {
+      expect(row.model).toBe('hydrogen');
+      expect(model).toBe('neon');
+      await deps.rebuild(id, () => {});
+      return true;
+    });
+    try {
+      fixture.setBusy(false);
+      await fixture.writer({ targetSessionId: fixture.id, expectedGeneration: 0, patch: { model: 'neon' } });
+      expect(recover).toHaveBeenCalledWith(fixture.id, 'retain-route', expect.any(Function), undefined, expect.objectContaining({ accountSelection: true }));
+      expect(fixture.setModel).not.toHaveBeenCalled();
+      expect(fixture.row.model).toBe('neon');
+    } finally {
+      handoff.mockRestore();
+    }
+  });
 
   it('defers local ACP model and effort updates while busy and applies exactly once at turn end', async () => {
     const f = setupBusyAcp({

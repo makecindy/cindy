@@ -10,6 +10,18 @@ import { PluginGroupStartNotDispatchedError } from '../pluginGroupStartFailure.j
 import { createProviderGroupDirectory } from '../directory.js';
 import { createProviderGroupRouter } from '../router.js';
 import { pluginGroupUsageState, type PluginGroupQuotaFacts } from '../pluginGroupRoutingFacts.js';
+import { desktopPluginGroupPorts } from '../pluginGroupRuntime.desktop.js';
+
+vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({ listPluginEngineViews: vi.fn() }));
+vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({ readPluginHarnessUsage: vi.fn() }));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  readPluginEnginePoolView: async () => ({ accounts: [
+    { id: 'inherited', status: 'ready' }, { id: 'explicit', status: 'limited', coolingScopes: { 'model:neon': 2000 } },
+  ] }),
+  listPluginEnginePoolSources: () => [
+    { id: 'inherited', declaredModelIds: new Set(['hydrogen']) }, { id: 'explicit', supportedModelIds: new Set(['neon']) },
+  ],
+}));
 
 const rootId = 'acp-plugin:example:ag';
 const remoteId = 'acp-plugin:_root__example:ag';
@@ -29,6 +41,14 @@ const caps: RemoteAgentCaps = { version: 1, agents: [], maxRuns: 8, uploadChunkB
 const raw = { strategy: 'order', members: [{ kind: 'local', limit: 1, limitSet: true },
   { kind: 'device', agentDeviceId: 'mini', providerId: remoteId }] };
 const config = normalizeLocalProviderGroupConfig(raw, rootId)!;
+
+it('excludes spare inherited quota when only the limited account offers Neon', async () => {
+  const facts = await desktopPluginGroupPorts().readQuota(engine('example', {
+    accounts: { methods: [{ id: 'login', kind: 'browser', label: 'Login' }] },
+  }));
+  expect(pluginGroupUsageState(facts, 'neon', 1000)).toMatchObject({ limited: true, resetAtMs: 2000 });
+  expect(pluginGroupUsageState(facts, 'hydrogen', 1000)).toMatchObject({ limited: false, available: true });
+});
 
 function setup() {
   let scope = 0, link = 0, now = 1_800_000_000_000;

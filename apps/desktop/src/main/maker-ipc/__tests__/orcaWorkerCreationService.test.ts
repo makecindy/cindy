@@ -36,9 +36,10 @@ import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 import { deviceAvailableModels, deviceWorkerRoutingContext, sshCodexWorkerRoutingContext } from '../orcaProviderRoutingContext';
 import type { ProviderView } from '@cindy/model-providers';
 import { resolveSessionGitDir, resolveWorkerInheritedDirectory } from '../../git-context/sessionDirResolver';
-import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
+import { admitDispatchedPluginEngineTarget } from '../pluginEngineSessionAdmission';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 
+const warmPluginEnginePoolAccounts = vi.fn<(providerId: string, model: string) => Promise<void>>();
 vi.mock('electron-store', () => ({ default: class {} }));
 
 describe('SSH Codex Worker catalog', () => {
@@ -747,6 +748,7 @@ function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
   const ids = ['worker-1'];
   const reservations = new Set<string>();
   const deps: OrcaWorkerCreationDeps = {
+    warmPluginEnginePoolAccounts,
     getActiveTeamByLead: vi.fn(async (leadSessionId) => (
       leadSessionId === 'lead-1'
         ? { id: 'team-1', leadSessionId: 'lead-1' }
@@ -1138,6 +1140,7 @@ describe('plugin engine Worker', () => {
   });
 
   it('starts with the explicitly selected plugin source without looking up a local namesake', async () => {
+    warmPluginEnginePoolAccounts.mockClear();
     const admit = admitted();
     const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
     const result = await service.createWorker({
@@ -1150,6 +1153,7 @@ describe('plugin engine Worker', () => {
       workingDir: 'C:\\repo', agentDeviceId: 'model-computer',
     }));
     expect(admit).toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: 'model-computer' }));
+    expect(warmPluginEnginePoolAccounts).not.toHaveBeenCalled();
   });
 
   it('reports the plugin refusal (turned off or removed) and creates nothing', async () => {
@@ -1274,8 +1278,14 @@ describe('plugin engine Worker', () => {
     });
     expect(snapshot.providerGroupEntry).toBeUndefined();
 
+    const catalog = agyView.models;
+    agyView.models = catalog.filter(item => item.id !== 'gemini-4-neon');
+    warmPluginEnginePoolAccounts.mockImplementationOnce(async (provider, model) => {
+      await Promise.resolve();
+      if (provider === agyProvider && model === 'gemini-4-neon') agyView.models = catalog;
+    });
     const { deps, service } = createDeps({
-      admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [agyView]),
+      admitPluginEngineWorker: async (target) => admitDispatchedPluginEngineTarget(target, [agyView]),
       getLeadSessionRow: vi.fn(async () => snapshot),
     });
     const result = await service.createWorker({

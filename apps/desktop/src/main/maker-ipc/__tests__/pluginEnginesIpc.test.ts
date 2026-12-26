@@ -84,6 +84,7 @@ import {
 import { observePluginEngineModelDetails } from '../../maker-host/pluginEngineModelCache.js';
 import {
   listPluginEngineViews,
+  listPluginEngineViewsForAdmission,
   listPluginEngineViewsWithDetails,
   onPluginEnginesChanged,
   pluginEngineDescriptors,
@@ -111,7 +112,10 @@ const dsh = (extra: Partial<PluginHarness> = {}): PluginHarness => ({
 let disposers: Array<() => void> = [];
 let caseIndex = 0;
 
-function register(harnesses: PluginHarness[] = [dsh()]) {
+function register(
+  harnesses: PluginHarness[] = [dsh()],
+  accountProviders?: Parameters<typeof registerPluginEnginesIpc>[0]['accountProviders'],
+) {
   host.owner = `account-${caseIndex += 1}`;
   host.harnesses = harnesses;
   const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
@@ -122,10 +126,12 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
     handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
     assertTrusted: () => {},
     broadcast: (_channel, payload) => { pushes.push(payload as PluginEngineView[]); },
+    accountProviders: accountProviders ?? { list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
     notifyRemoteChanged: remoteChanged,
     isDeviceLinkInvoke: () => deviceLink,
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
     settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+    currentOwnerStamp: () => ({ dataOwnerId: host.owner, ownerGeneration: 1 }),
     isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
   }));
   const invoke = (channel: string, input?: unknown) => handlers.get(channel)!({}, input);
@@ -248,6 +254,7 @@ describe('plugin engines with the settings from Settings → Model providers', (
           if (!options?.allowStale) pending?.push(refresh.promise);
           return models;
         },
+        sources: () => null,
         onChange: () => () => {},
       },
     }));
@@ -591,7 +598,7 @@ describe('plugin engines with accounts', () => {
       isDeviceLinkInvoke: () => deviceLink,
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
-      accountProviders: { list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], models: () => [], onChange: () => () => {} },
+      accountProviders: { list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], models: () => [], sources: () => null, onChange: () => () => {} },
       readTaskUsage,
     }));
     await setPluginEngineRemoteUse(KEY, true);
@@ -637,6 +644,180 @@ describe('plugin engines with accounts', () => {
     expect(readTaskUsage).toHaveBeenCalledTimes(4);
   });
 
+  it('refreshes dynamic and declared remote catalogs concurrently before admission', async () => {
+    vi.useFakeTimers();
+    try {
+      const accounts: PluginHarness['accounts'] = { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] };
+      let dynamicReady = false;
+      let declaredReady = false;
+      const ipc = register([dsh({ accounts }), dsh({ key: 'fixture:dynamic', accounts, models: [] })], {
+        list: () => [],
+        models: (_id, pending) => {
+          if (!dynamicReady) pending?.push(new Promise<void>(resolve => setTimeout(() => {
+            dynamicReady = true;
+            resolve();
+          }, 1_200)));
+          return dynamicReady ? [{ id: 'extra', displayName: 'Extra' }] : [];
+        },
+        sources: () => [declaredReady ? { admissible: true, supportedModelIds: new Set(['neon']) } : { needsModelRefresh: true }],
+        refreshReports: async () => {
+          await new Promise<void>(resolve => setTimeout(resolve, 1_200));
+          declaredReady = true;
+        },
+        onChange: () => () => {},
+      });
+      remoteAccess.allowed.add('acp-plugin:' + KEY);
+      remoteAccess.allowed.add('acp-plugin:fixture:dynamic');
+      const listed = vi.fn();
+      void Promise.resolve(ipc.listFromAnotherDevice({ includeIcons: false })).then(listed);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(listed).toHaveBeenCalledOnce();
+      const views: PluginEngineView[] = listed.mock.calls[0]![0];
+      expect(views[0]?.models.map(model => model.id)).toContain('neon');
+      expect(views[1]?.models.map(model => model.id)).toEqual(['extra']);
+    } finally {
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the remote catalog available when independent account reports share one deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const keys = ['fixture:first', 'fixture:second', 'fixture:slow'];
+      const ready = new Set<string>();
+      const ipc = register(keys.map(key => dsh({
+        key, accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+      })), {
+        list: () => [],
+        models: () => [],
+        sources: id => [ready.has(id) ? { admissible: true, supportedModelIds: new Set(['neon']) } : { needsModelRefresh: true }],
+        refreshReports: async id => {
+          await new Promise<void>(resolve => setTimeout(resolve, id.endsWith(':slow') ? 3_000 : 1_200));
+          ready.add(id);
+        },
+        onChange: () => () => {},
+      });
+      for (const key of keys) remoteAccess.allowed.add('acp-plugin:' + key);
+      const listed = vi.fn();
+      void Promise.resolve(ipc.listFromAnotherDevice()).then(listed);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(listed).toHaveBeenCalledOnce();
+      const views: PluginEngineView[] = listed.mock.calls[0]![0];
+      expect(views.map(view => view.models.some(model => model.id === 'neon'))).toEqual([true, true, false]);
+      expect(views[2]?.models.map(model => model.id)).toContain('deepseek-v4');
+    } finally {
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['remote', 'disable', 'withdrawn', 'owner'])('revalidates expired reports for %s', async mode => {
+    const provider = 'acp-plugin:' + KEY;
+    const models = new Set(['neon']);
+    let stale = true;
+    const refreshReports = vi.fn(async () => {
+      stale = false;
+      if (mode === 'withdrawn') models.clear();
+      if (mode === 'owner') host.owner += '-changed';
+    });
+    const ipc = register([dsh({ accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } })], {
+      list: () => [],
+      models: () => [],
+      sources: () => [stale ? { admissible: true, needsModelRefresh: true } : { admissible: true, supportedModelIds: models }],
+      refreshReports,
+      onChange: () => () => {},
+    });
+    await ipc.listFromAnotherDevice();
+    expect(refreshReports).not.toHaveBeenCalled();
+    if (mode === 'remote') {
+      remoteAccess.allowed.add(provider);
+      const views = await ipc.listFromAnotherDevice({ includeIcons: false });
+      expect(views[0]?.models.map(model => model.id)).toContain('neon');
+      await ipc.listFromAnotherDevice();
+    } else {
+      const request = ipc.set({ key: KEY, models: { ids: ['neon'], disabled: true } });
+      if (mode === 'disable') await request;
+      else await expect(request).rejects.toThrow(mode === 'owner' ? /account changed/ : /Unknown plugin engine model/);
+      expect(isPluginEngineModelTurnedOff(provider, 'neon')).toBe(mode === 'disable');
+    }
+    expect(refreshReports).toHaveBeenCalledExactlyOnceWith(provider);
+  });
+
+  it('refreshes expired account reports in listPluginEngineViewsForAdmission even when declared models have efforts', async () => {
+    const key = 'fixture:agy';
+    const baseProvider = 'acp-plugin:' + key;
+    const separateProvider = `${baseProvider}~ab12cd34`;
+    const stale = new Set([baseProvider, separateProvider]);
+    const refreshReports = vi.fn(async (id: string) => {
+      stale.delete(id);
+    });
+    register([dsh({
+      key,
+      ghostId: 'fixture',
+      harnessId: 'agy',
+      models: [{ id: 'hydrogen', name: 'Hydrogen', efforts: ['low', 'high'], defaultEffort: 'high' }],
+      accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+    })], {
+      list: () => [{ suffix: 'ab12cd34' }],
+      models: () => [],
+      sources: id => [
+        { paused: true, admissible: false, needsModelRefresh: true },
+        stale.has(id)
+          ? { paused: false, admissible: true, needsModelRefresh: true }
+          : { paused: false, admissible: true, supportedModelIds: new Set(['hydrogen', 'neon']) },
+      ],
+      refreshReports,
+      onChange: () => () => {},
+    });
+
+    const single = await listPluginEngineViewsForAdmission(baseProvider);
+    expect(refreshReports).toHaveBeenCalledExactlyOnceWith(baseProvider);
+    expect(single.find(view => view.providerId === baseProvider)?.models.map(model => model.id)).toEqual(['hydrogen', 'neon']);
+    expect(single.find(view => view.providerId === separateProvider)?.models.map(model => model.id)).toEqual(['hydrogen']);
+
+    const all = await listPluginEngineViewsForAdmission();
+    expect(refreshReports).toHaveBeenCalledTimes(2);
+    expect(refreshReports).toHaveBeenLastCalledWith(separateProvider);
+    expect(all.find(view => view.providerId === baseProvider)?.models.map(model => model.id)).toEqual(['hydrogen', 'neon']);
+    expect(all.find(view => view.providerId === separateProvider)?.models.map(model => model.id)).toEqual(['hydrogen', 'neon']);
+
+    await listPluginEngineViewsForAdmission();
+    expect(refreshReports).toHaveBeenCalledTimes(2);
+  });
+
+  it('supplements a declared catalog alongside fresh inherited accounts only in the selected pool', async () => {
+    const key = 'fixture:agy';
+    const hydrogen = 'gemini-4-hydrogen';
+    const neon = 'gemini-4-neon';
+    const sources: Array<{ admissible: boolean; inheritsEngineModels?: true; supportedModelIds?: Set<string> }> = [
+      { admissible: true, inheritsEngineModels: true },
+      { admissible: true, supportedModelIds: new Set([hydrogen, neon]) },
+      { admissible: false, supportedModelIds: new Set(['blocked']) },
+    ];
+    const { list, set } = register([dsh({
+      key, ghostId: 'fixture', harnessId: 'agy',
+      models: [{ id: hydrogen, name: 'Hydrogen' }],
+      accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+    })], {
+      list: () => [{ suffix: 'ab12cd34' }],
+      models: () => [],
+      sources: id => id === 'acp-plugin:' + key ? sources : sources.slice(0, 1),
+      onChange: () => () => {},
+    });
+    const models = () => list().map(view => view.models.map(model => model.id));
+    expect(models()).toEqual([[hydrogen, neon], [hydrogen]]);
+    sources[0] = { admissible: true };
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
+    sources[0] = { admissible: true, supportedModelIds: new Set([hydrogen]) };
+    expect(models()).toEqual([[hydrogen, neon], [hydrogen]]);
+    sources[1]!.admissible = false;
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
+    sources[1]!.admissible = true;
+    await set({ key, models: { ids: [neon], disabled: true } });
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
+  });
+
   it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {
     host.owner = `antigravity-branding-${caseIndex += 1}`;
     const AGY_KEY = 'legacy:cli';
@@ -663,6 +844,7 @@ describe('plugin engines with accounts', () => {
       accountProviders: {
         list: (key) => key === AGY_KEY ? [{ suffix: 'ab12cd34', identity: 'dash@google.com' }] : [],
         models: () => [],
+        sources: () => null,
         onChange: () => () => {},
       },
     }));
@@ -730,6 +912,7 @@ describe('plugin engines with accounts', () => {
           { suffix: 'cd56ef78', identity: 'c@example.com' },
         ],
         models: (providerId) => accountCatalog.get(providerId) ?? [],
+        sources: () => null,
         onChange: () => () => {},
       },
       isCurrentOwner: (stamp) => stamp.dataOwnerId === host.owner && stamp.ownerGeneration === 1,
@@ -781,6 +964,7 @@ describe('plugin engines with accounts', () => {
       isDeviceLinkInvoke: () => deviceLink,
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+      accountProviders: { list: () => [], models: () => [], sources: () => null, onChange: () => () => {} },
     }));
     const usage = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
     await usage({}, KEY);

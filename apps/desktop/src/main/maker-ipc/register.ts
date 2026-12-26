@@ -77,11 +77,14 @@ import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } f
 import {
   bindSessionPluginEngineAccount,
   clearSessionPluginEngineAccount,
+  listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
+  refreshPluginEngineModelReports,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
+  warmPluginEnginePoolAccounts,
 } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
@@ -1680,6 +1683,7 @@ import {
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
+  rebuildForAccountChange,
   type AcpMediaRecovery,
   canContinueContextRecovery,
   isBotChatContext,
@@ -9669,9 +9673,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       onChange: onPluginEnginePrefsChanged,
     },
     readTaskUsage: readPluginEngineTaskUsage,
+    currentOwnerStamp: getActiveDataOwnerPushStamp,
     accountProviders: {
+      refreshReports: refreshPluginEngineModelReports,
       list: listPluginEngineSeparateProviders,
       models: readPluginEnginePoolModels,
+      sources: listPluginEnginePoolSources,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner: (stamp) => {
@@ -14280,8 +14287,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hasLiveSession: id => !!maker.getSession(id),
     rebuildForAccountChange: async (id, assertCurrent) => {
       if (subscriptionAccountRecoveryDeps.isRunning(id)) throwIpcError('PRECONDITION_FAILED', 'Task is busy');
-      await subscriptionAccountRecoveryDeps.rebuild(id, assertCurrent,
-        { accountSelection: true, replay: agentInputCoordinatorHolder?.accountSelectionReplay(id) });
+      if (!contextOverflowRolloverHolder) throw new Error('Subscription account recovery is not ready');
+      await rebuildForAccountChange(contextOverflowRolloverHolder, id, assertCurrent,
+        agentInputCoordinatorHolder?.accountSelectionReplay(id), agentInputCoordinatorHolder?.getInputAbortSignal(id));
     },
     readPendingSessionTarget: readPendingModelGroupTarget,
     markPendingModelGroupPick: (sessionId, pickedKey) => agentSwitchPending.markModelGroupPick(sessionId, pickedKey),
@@ -22075,6 +22083,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const bootstrapped = await bootstrapSession(opts, assertLease);
       return { ...bootstrapped, releaseIfCurrent: async () => { await maker.closeSessionIfCurrent(bootstrapped.session); } };
     },
+    warmPluginEnginePoolAccounts,
     admitPluginEngineWorker: resolveDispatchedPluginEngine,
     addOrUpdateWorker: async (worker, check) => {
       await addOrUpdateWorker(worker, check);
