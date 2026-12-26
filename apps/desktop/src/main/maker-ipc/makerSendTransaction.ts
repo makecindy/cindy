@@ -1847,8 +1847,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const current = sess;
         const assertSessionCurrent = () => {
           if (deps.getSession(sessionId) !== current || isClosingOrClosedSession(current)
-            || current.agentKind !== 'codex' || current.remoteHostId || current.agentDeviceId
-            || `native:${current.sdkSessionId}` !== identity.nativeKey) throw codexAccountReadRetryIdentityChanged();
+            || current.agentKind !== 'codex' || current.remoteHostId || current.agentDeviceId)
+            throw codexAccountReadRetryIdentityChanged();
         };
         try {
           assertSessionCurrent();
@@ -2593,7 +2593,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 return intent;
               } } : {}),
           [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
-          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !applyInterruptedScope && !rejectTaskReceiptContinuation && !resolveScheduledIntent
+          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !applyInterruptedScope && !rejectTaskReceiptContinuation && !resolveScheduledIntent && restoredAutoReviewIntent !== ''
             ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
             : {}),
           ...(so[INHERITED_CAPABILITY_SELECTION] !== undefined

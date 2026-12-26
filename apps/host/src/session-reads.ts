@@ -65,7 +65,7 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
 
 export async function readHostSession(db: DbClient['drizzle'], sessionId: string, ordinaryOnly = false) {
   const [row, imAttached] = await Promise.all([
-    ordinaryOnly ? selectOrdinarySessionWithCount(db, sessionId) : selectSessionWithCount(db, sessionId, true),
+    ordinaryOnly ? selectOrdinarySessionWithCount(db, sessionId, true) : selectSessionWithCount(db, sessionId, true),
     isSessionImAttachedInDb(db, sessionId),
   ]);
   if (!row || row.status === 'deleted') {

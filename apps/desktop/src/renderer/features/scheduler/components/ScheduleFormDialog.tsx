@@ -334,6 +334,7 @@ export function ScheduleFormDialog({
   const hookGenInputRef = useRef<HTMLTextAreaElement | null>(null);
   const submittingRef = useRef(false);
   const hookGenSubmittingRef = useRef(false);
+  const hookGenRun = useRef<symbol | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   useEffect(() => { setSubmitError(null); }, [open, initial]);
   const showSubmitError = (error: unknown) => {
@@ -642,7 +643,8 @@ export function ScheduleFormDialog({
   const [teammateModelReadError, setTeammateModelReadError] = useState(false);
   const initialId = initial?.id;
   useEffect(() => {
-    if (!open) return;
+    const invalidateHookGeneration = () => { hookGenRun.current = null; };
+    if (!open) return invalidateHookGeneration;
     reset(initial, initialValues ?? undefined);
     setMode('form');
     setSelectedTemplate(null);
@@ -654,6 +656,8 @@ export function ScheduleFormDialog({
     setHookGenOpen(false);
     setHookGenDesc('');
     setHookGenerating(false);
+    hookGenSubmittingRef.current = false;
+    setStoppingHookVoice(false);
     setHookGenPath(null);
     setHookGenFailure(null);
     const prefill = projectWorkingDir ?? initialWorkingDir;
@@ -661,6 +665,7 @@ export function ScheduleFormDialog({
       setField('workspaceKind', 'project');
       setField('workingDir', prefill);
     }
+    return invalidateHookGeneration;
   }, [
     open,
     initialId,
@@ -703,17 +708,21 @@ export function ScheduleFormDialog({
 
   const runHookGenerate = useCallback(async () => {
     if (hookGenerating || hookGenSubmittingRef.current) return;
+    const run = Symbol();
+    hookGenRun.current = run;
     let nextDesc = hookGenDesc;
     if (hookVoice.isBusy) {
       hookGenSubmittingRef.current = true;
       setStoppingHookVoice(true);
       try {
         const stoppedDesc = await hookVoice.stop();
-        if (stoppedDesc === null) return;
+        if (stoppedDesc === null || hookGenRun.current !== run) return;
         nextDesc = stoppedDesc;
       } finally {
-        hookGenSubmittingRef.current = false;
-        setStoppingHookVoice(false);
+        if (hookGenRun.current === run) {
+          hookGenSubmittingRef.current = false;
+          setStoppingHookVoice(false);
+        }
       }
     }
     const description = nextDesc.trim();
@@ -753,6 +762,7 @@ export function ScheduleFormDialog({
         resolveBoundSessionRoute: resolveBoundSessionRoute ? true : undefined,
         currentCommand: form.preRunHookCommand.trim() || undefined,
       });
+      if (hookGenRun.current !== run) return;
       if (!result.ok) {
         setHookGenFailure(result);
         return;
@@ -763,9 +773,9 @@ export function ScheduleFormDialog({
       setHookGenOpen(false);
       setHookGenDesc('');
     } catch (err) {
-      showHookErrorToast(err, t);
+      if (hookGenRun.current === run) showHookErrorToast(err, t);
     } finally {
-      setHookGenerating(false);
+      if (hookGenRun.current === run) setHookGenerating(false);
     }
   }, [
     hookGenDesc,

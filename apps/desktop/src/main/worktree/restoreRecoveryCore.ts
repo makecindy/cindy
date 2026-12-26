@@ -261,7 +261,7 @@ export async function restoreRecordedWorktreeWith(
     if (registered && worktreeGeneration(registered) !== record.generation) return false;
     for (const entry of store.getAll()) {
       if (await physicalWorktreeKey(entry.path) === await physicalWorktreeKey(worktreePath)
-        && worktreeGeneration(entry) !== record.generation) return false;
+        && worktreeGeneration(entry) !== record.generation) return 'in-use';
     }
     await assertManagedResourceLocation(record.meta, [worktreePath]);
     let identity: string | null = null;
