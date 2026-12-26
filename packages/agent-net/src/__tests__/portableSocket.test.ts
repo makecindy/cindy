@@ -534,8 +534,8 @@ it('takes over a peer redial once the existing connection is past the simultaneo
   } finally { clock.mockRestore(); socket.close(); }
 });
 
-it('resends a waiting link-open after its connection closes and the peer dials again', async () => {
-  const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+it.each(['closed', 'replaced'])('resends a waiting link-open when an established connection is %s by a redial', async mode => {
+  const local = generateIdentity(mode === 'closed' ? 'a-local' : 'z-local'), remote = generateIdentity('b-remote');
   const { root, bootstrap } = createPrivateNetwork('Close then redial', local);
   const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
   const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
@@ -550,7 +550,7 @@ it('resends a waiting link-open after its connection closes and the peer dials a
       close: vi.fn(), path: () => 'relay' };
     const frames = () => send.mock.calls.map(([bytes]) => JSON.parse(Buffer.from(bytes).subarray(4).toString()) as { kind: string; id?: string });
     const reply = (frame: object) => {
-      const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, dst: 'a-local', ...frame })), header = Buffer.alloc(4);
+      const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, dst: local.deviceId, ...frame })), header = Buffer.alloc(4);
       header.writeUInt32BE(body.length); receive(Buffer.concat([header, body]));
     };
     return { channel, frames, reply, drop: () => closed() };
@@ -596,8 +596,10 @@ it('resends a waiting link-open after its connection closes and the peer dials a
     await vi.waitFor(() => expect(linkOpens(first)).toHaveLength(2));
     const lostId = linkOpens(first)[1];
     events.length = 0;
-    first.drop();
-    expect(events).toEqual(['online=false', 'path=null']);
+    if (mode === 'closed') {
+      first.drop();
+      expect(events).toEqual(['online=false', 'path=null']);
+    }
     const second = makeChannel();
     incoming(second.channel);
     await vi.waitFor(() => expect(linkOpens(second)).toEqual([lostId]));
