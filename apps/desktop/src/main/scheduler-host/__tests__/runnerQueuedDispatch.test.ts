@@ -4925,7 +4925,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(moved.setModel).not.toHaveBeenCalled();
   });
 
-  it.each(['gpt-6.2-astra', 'meta/llama-4-405b'])('一次性排队派发:本轮的模型应用失败就不发出去 (%s)', async (model) => {
+  it.each(['gpt-6.2-astra', 'meta/llama-4-405b', 'qwen2.5:7b', 'xd/codex/gpt-5.6-sol'])('一次性排队派发:本轮的模型应用失败就不发出去 (%s)', async (model) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.4' });
     h.setModel.mockRejectedValue(new Error('Upstream abort: https://example.invalid/?token=fixture-secret'));
