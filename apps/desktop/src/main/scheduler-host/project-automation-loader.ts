@@ -1,4 +1,5 @@
 import { lstatSync, promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -18,10 +19,15 @@ import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
 import { projectAutomationConsents, schedules, sessions } from '../localDb/schema';
 import { projectAutomationConsentToRow } from '../localDb/mapper';
+import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
+import { isTempPath, tempPathClassification } from '../session-import/classify';
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
+import { realpathWorkingDirectory } from '../workdir-probe-host';
+import { MainProcessWorkdirProbeError } from '../workdir-probe-host/MainProcessWorkdirProbeClient';
+import { detectCwd } from '../worktree/detectCwd';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
 import { assertProjectWrite, projectHasResource, projectOperationPath } from '../utils/importProjectOperationLease.js';
 import type { TeammateProjectState } from './ownTeammateProject';
@@ -619,7 +625,8 @@ export class ProjectAutomationLoader {
   }
 
   private async listKnownWorkingDirs(): Promise<string[]> {
-    const found = new Map<string, string>();
+    const db = this.deps.getDb();
+    const found = new Map<string, { workingDir: string; physicalPath: string }>();
     const seenSpellings = new Set<string>();
     const add = async (workingDir: string | null | undefined) => {
       if (!workingDir) return;
@@ -630,16 +637,16 @@ export class ProjectAutomationLoader {
       if (getManagedWorktreeBasePath(physicalPath)
         || getManagedWorktreeBasePath(spelling)) return;
       const key = process.platform === 'win32' ? physicalPath.toLowerCase() : physicalPath;
-      if (!found.has(key)) found.set(key, workingDir);
+      if (!found.has(key)) found.set(key, { workingDir, physicalPath });
     };
 
-    const projectSchedules = await this.deps.getDb()
+    const projectSchedules = await db
       .select({ workingDir: schedules.workingDir })
       .from(schedules)
       .where(and(eq(schedules.source, 'project'), isNotNull(schedules.workingDir)));
     for (const row of projectSchedules) await add(row.workingDir);
 
-    const projectSessions = await this.deps.getDb()
+    const projectSessions = await db
       .select({
         workingDir: sessions.workingDir,
         projectDir: sessions.projectDir,
@@ -653,7 +660,75 @@ export class ProjectAutomationLoader {
       await add(sessionProjectDirectory(row));
     }
 
-    return [...found.values()];
+    if (!found.size) return [];
+
+    const tempRoot = tmpdir();
+    let resolvedTempRoot: string | null = null;
+    try {
+      resolvedTempRoot = await realpathWorkingDirectory(tempRoot);
+    } catch (error) {
+      if (isProbeTimeoutError(error)) {
+        return [...found.values()].map(entry => entry.workingDir);
+      }
+    }
+    const classification = tempPathClassification(tempRoot, resolvedTempRoot);
+    const temporaryKeys = [...found.entries()]
+      .filter(([, entry]) => isTempPath(entry.physicalPath, classification))
+      .map(([key]) => key);
+    if (!temporaryKeys.length) {
+      return [...found.values()].map(entry => entry.workingDir);
+    }
+
+    const protectedPaths = new Set(await listRegisteredProjectPaths({ drizzle: db }));
+    for (const { workingDir } of projectSchedules) {
+      if (workingDir) protectedPaths.add(workingDir);
+    }
+    const protectedKeys = new Set([...protectedPaths].map(normalizedWorkingDirKey));
+    const linkedCandidates = new Set<string>();
+    let probeTimedOut = false;
+
+    for (const key of temporaryKeys) {
+      if (protectedKeys.has(key)) continue;
+      const entry = found.get(key)!;
+      try {
+        await realpathWorkingDirectory(entry.physicalPath);
+        if ((await detectCwd(entry.physicalPath, { repairSafeDirectory: false })).isInsideWorktree) {
+          linkedCandidates.add(key);
+        }
+      } catch (error) {
+        if (isProbeTimeoutError(error)) {
+          probeTimedOut = true;
+          break;
+        }
+      }
+    }
+
+    if (!probeTimedOut && linkedCandidates.size) {
+      let incomplete = false;
+      for (const dir of protectedPaths) {
+        try {
+          protectedKeys.add(normalizedWorkingDirKey(await realpathWorkingDirectory(dir)));
+        } catch (error) {
+          if (isProbeTimeoutError(error)) {
+            incomplete = true;
+            break;
+          }
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') incomplete = true;
+        }
+      }
+      if (!incomplete) {
+        for (const key of linkedCandidates) {
+          if (!protectedKeys.has(key)) found.delete(key);
+        }
+      } else {
+        this.deps.logger.debug?.('[project-automation] candidate ownership pending next scan', {
+          count: linkedCandidates.size,
+        });
+      }
+    }
+
+    return [...found.values()].map(entry => entry.workingDir);
   }
 
   private async getLastHash(workingDir: string): Promise<string | null> {
@@ -807,6 +882,18 @@ async function physicalWorkingDir(workingDir: string, preserveCase = false): Pro
 
 function workingDirStoragePath(workingDir: string): string {
   return normalizeWorkingDirForStorage(path.resolve(workingDir)) ?? path.resolve(workingDir);
+}
+
+function normalizedWorkingDirKey(workingDir: string): string {
+  const normalized = workingDirStoragePath(workingDir);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function isProbeTimeoutError(error: unknown): boolean {
+  if (error instanceof MainProcessWorkdirProbeError) return true;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'WORKDIR_PROBE_TIMEOUT' || code === 'WORKDIR_PROBE_UNAVAILABLE') return true;
+  return error instanceof Error && 'timedOut' in error && (error as { timedOut?: unknown }).timedOut === true;
 }
 
 function workingDirKey(workingDir: string): string {

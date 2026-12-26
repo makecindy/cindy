@@ -21,18 +21,23 @@ export function defaultClassifyEnv(params: {
   peerEditionDirs?: readonly string[];
   ownEditionDir?: string | null;
 }): ClassifyEnv {
-  const tmp = safeRealpath(os.tmpdir());
-  const tempRoots = [os.tmpdir(), tmp, '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
-    .filter((v): v is string => !!v);
+  const tempRoot = os.tmpdir();
   return {
     homeDir: os.homedir(),
     appDataDir: params.appDataDir,
     dialogueRoots: params.dialogueRoots,
     peerEditionDirs: [...(params.peerEditionDirs ?? [])],
     ownEditionDir: params.ownEditionDir ?? null,
-    tempRoots: [...new Set(tempRoots)],
-    platform: process.platform,
+    ...tempPathClassification(tempRoot, safeRealpath(tempRoot)),
   };
+}
+
+export function tempPathClassification(
+  tempRoot: string,
+  resolvedRoot: string | null,
+): Pick<ClassifyEnv, 'tempRoots' | 'platform'> {
+  const roots = [tempRoot, resolvedRoot, '/tmp', '/private/tmp', '/var/folders', '/private/var/folders'];
+  return { tempRoots: [...new Set(roots.filter((root): root is string => !!root))], platform: process.platform };
 }
 
 function safeRealpath(p: string): string | null {
@@ -79,7 +84,7 @@ export function isOwnEditionDialoguePath(cwd: string, env: ClassifyEnv): boolean
   return !!env.ownEditionDir && isDialoguePathOfEdition(cwd, env.ownEditionDir, env);
 }
 
-export function isTempPath(cwd: string, env: ClassifyEnv): boolean {
+export function isTempPath(cwd: string, env: Pick<ClassifyEnv, 'tempRoots' | 'platform'>): boolean {
   return env.tempRoots.some((root) => isInside(cwd, root, env.platform));
 }
 
