@@ -280,7 +280,6 @@ function capacityTurnUnbookedSinceMs(turn: InFlightCapacityTurn): number {
 }
 
 export function localCapacityBookingSpanStartMs(sessionId: string): number | undefined {
-  // Overlapping receipts share a settlement barrier, but each covers its own time span.
   const span = capacityBookingSpan.getStore();
   if (span?.sessionId === sessionId) return span.startMs;
   let spanStartMs: number | undefined;
