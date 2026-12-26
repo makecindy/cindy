@@ -1700,7 +1700,7 @@ export class RemoteDesktopController {
         this.viewerDisplay === viewerDisplay &&
         !publicDisplays.some((display) => display.id === viewerDisplaySource.id)
       ) {
-        publicDisplays.unshift(viewerDisplaySource);
+        publicDisplays.push(viewerDisplaySource);
       }
       const advertised = { ...caps };
       delete advertised.privacyScreenOnStart;

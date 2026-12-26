@@ -644,6 +644,30 @@ describe('viewer-sized desktop ownership', () => {
     expect(taken.display).toEqual({ id: '1', name: 'Main', width: 1920, height: 1080 });
   });
 
+  it('defaults takeover to a remaining display when the mirrored source is unplugged', async () => {
+    const f = fixture();
+    const { lease } = await f.start();
+    await f.host.request('phone', { op: 'viewerDisplay', lease, width: 900, height: 1600 });
+    const remaining = { id: '3', name: 'External', width: 2560, height: 1440 };
+    const caps = await f.deps.capabilities();
+    f.deps.capabilities = async () => ({
+      ...caps,
+      displays: [{ id: '2', name: 'Viewer', width: 900, height: 1600 }, remaining],
+    });
+    vi.mocked(f.handle.restore!).mockImplementation(async () => {
+      f.deps.capabilities = async () => ({ ...caps, displays: [remaining] });
+      return remaining;
+    });
+    const advertised = (await f.host.request('other', { op: 'capabilities' })) as typeof caps;
+    expect(advertised.displays[0]).toEqual(remaining);
+    const taken = (await f.host.request('other', {
+      op: 'start',
+      displayId: advertised.displays[0]!.id,
+      takeover: true,
+    })) as RemoteDesktopLease;
+    expect(taken.display).toEqual(remaining);
+  });
+
   it('keeps the source display advertised and takeover-capable while the viewer display is active', async () => {
     const f = fixture();
     let mirrored = false;
