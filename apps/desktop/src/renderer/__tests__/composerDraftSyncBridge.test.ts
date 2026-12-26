@@ -7,6 +7,7 @@ import {
   COMPOSER_DRAFT_MUTATE_CHANNEL,
   COMPOSER_DRAFT_NEW_SESSION_KEY,
   COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
+  sharedTaskHostPeer,
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
   type ComposerDraftMutateResult,
@@ -2825,6 +2826,266 @@ describe('composerDraftSyncBridge', () => {
       expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
     },
   );
+
+  it.each(['merge', 'concurrent-text', 'concurrent-clear', 'missing-handler', 'transient-retry'] as const)(
+    'reconciles deferred legacy text skipped by an attachment-only Host record: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `legacy-attachment-only-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const legacyUpdatedAt = Date.now() - 5000;
+      const legacyText = plainTextToComposerDocument('unsent deferred text');
+      const newerHostText = plainTextToComposerDocument('newer host text');
+      const mediaUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+      const attachment: AttachedFile = {
+        id: `att-${mode}`,
+        name: 'spec.png',
+        path: mediaUrl,
+        ext: '.png',
+        size: 256,
+        category: 'image',
+        mimeType: 'image/png',
+        url: mediaUrl,
+      };
+      expect(writePersistedComposerDraft(key, legacyText, legacyUpdatedAt)).toBe(true);
+
+      let hostRecord: ComposerDraftRecord | null = null;
+      let hostRevision = 0;
+      let hostClearedAt: number | undefined;
+      let setTextAttempts = 0;
+
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'addAttachment' && mutation.sessionKey === sessionKey) {
+          hostRevision += 1;
+          const added = {
+            id: mutation.attachment.id,
+            name: mutation.attachment.name,
+            mimeType: mutation.attachment.mimeType,
+            size: mutation.attachment.size,
+            ext: mutation.attachment.ext,
+            category: mutation.attachment.category,
+            mediaUrl: mutation.attachment.mediaUrl,
+            addedAt: legacyUpdatedAt + 1000,
+          };
+          hostRecord = {
+            sessionKey,
+            text: hostRecord?.text ?? '',
+            ...(hostRecord?.richDoc
+              ? { richDoc: hostRecord.richDoc, richDocText: hostRecord.richDocText }
+              : {}),
+            attachments: [...(hostRecord?.attachments ?? []), added],
+            revision: hostRevision,
+            updatedAt: legacyUpdatedAt + 1000,
+          };
+          return { applied: true, revision: hostRevision, draft: hostRecord, attachment: added };
+        }
+        if (mutation.op === 'importLegacy') {
+          let changed = false;
+          for (const entry of mutation.entries) {
+            if (entry.sessionKey !== sessionKey) continue;
+            if (hostRecord) continue;
+            hostRevision += 1;
+            hostRecord = {
+              sessionKey,
+              text: entry.text,
+              ...(entry.richDoc ? { richDoc: entry.richDoc, richDocText: entry.text } : {}),
+              attachments: [],
+              revision: hostRevision,
+              updatedAt: entry.updatedAt,
+            };
+            changed = true;
+          }
+          return { applied: changed, draft: null, revision: hostRevision };
+        }
+        if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+          setTextAttempts += 1;
+          if (mode === 'missing-handler') {
+            throw new Error("No handler registered for 'composer-draft:mutate'");
+          }
+          if (mode === 'transient-retry' && setTextAttempts === 1) {
+            throw new Error('temporary host write failure');
+          }
+          if (mode === 'concurrent-text') {
+            hostRevision += 1;
+            hostRecord = {
+              ...(hostRecord ?? { sessionKey, attachments: [] }),
+              text: 'newer host text',
+              richDoc: newerHostText,
+              richDocText: 'newer host text',
+              revision: hostRevision,
+              updatedAt: legacyUpdatedAt + 3000,
+            };
+            return { applied: false, draft: hostRecord, revision: hostRevision };
+          }
+          if (mode === 'concurrent-clear') {
+            hostRevision += 1;
+            hostRecord = null;
+            hostClearedAt = legacyUpdatedAt + 3000;
+            return { applied: false, draft: null, revision: hostRevision, clearedAt: hostClearedAt };
+          }
+          hostRevision += 1;
+          hostRecord = {
+            ...(hostRecord ?? { sessionKey, attachments: [] }),
+            text: mutation.text,
+            ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+            revision: hostRevision,
+            updatedAt: Math.max(hostRecord?.updatedAt ?? 0, mutation.updatedAt ?? 0) + 1,
+          };
+          return { applied: true, draft: hostRecord, revision: hostRevision };
+        }
+        return { applied: true, draft: null, revision: hostRevision };
+      });
+      localList.mockImplementation(async () => ({
+        revision: hostRevision,
+        drafts: hostRecord ? [hostRecord] : [],
+        clearedBySessionKey: hostClearedAt !== undefined ? { [sessionKey]: hostClearedAt } : {},
+      }));
+
+      let local = false;
+      const bridge = createBridge({ isKnownLocalSession: () => local });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      activeAttachments.set(sessionKey, [attachment]);
+      await bridge.syncAttachmentDiff(sessionKey, [attachment]);
+      expect(hostRecord).toMatchObject({ sessionKey, text: '', attachments: [expect.objectContaining({ id: attachment.id })] });
+
+      local = true;
+      bridge.resumeLegacyDrafts();
+      await vi.waitFor(() => {
+        expect(setTextAttempts).toBe(1);
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(localMutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          op: 'setText',
+          sessionKey,
+          text: 'unsent deferred text',
+          baseRevision: 1,
+          updatedAt: legacyUpdatedAt,
+        }),
+        { dataOwnerId: ownerId, ownerGeneration: 1 },
+      );
+
+      if (mode === 'merge') {
+        expect(hostRecord).toMatchObject({
+          sessionKey,
+          text: 'unsent deferred text',
+          attachments: [expect.objectContaining({ id: attachment.id })],
+        });
+        expect(activeText.get(sessionKey)).toEqual(legacyText);
+        expect(activeAttachments.get(sessionKey)?.map(file => file.id)).toEqual([attachment.id]);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+        return;
+      }
+
+      if (mode === 'concurrent-text') {
+        expect(activeText.get(sessionKey)).toEqual(newerHostText);
+        expect(activeAttachments.get(sessionKey)?.map(file => file.id)).toEqual([attachment.id]);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+        return;
+      }
+
+      if (mode === 'concurrent-clear') {
+        expect(activeText.get(sessionKey)).toBeUndefined();
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+        return;
+      }
+
+      if (mode === 'missing-handler') {
+        expect(activeText.get(sessionKey)).toEqual(legacyText);
+        expect(activeAttachments.get(sessionKey)?.map(file => file.id)).toEqual([attachment.id]);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: legacyText }]);
+        return;
+      }
+
+      expect(readPersistedComposerDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: legacyText }]);
+      bridge.resumeLegacyDrafts();
+      await vi.waitFor(() => {
+        expect(setTextAttempts).toBe(2);
+      });
+      await vi.waitFor(() => {
+        expect(activeText.get(sessionKey)).toEqual(legacyText);
+      });
+      expect(hostRecord).toMatchObject({
+        sessionKey,
+        text: 'unsent deferred text',
+        attachments: [expect.objectContaining({ id: attachment.id })],
+      });
+      expect(activeAttachments.get(sessionKey)?.map(file => file.id)).toEqual([attachment.id]);
+      expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+    },
+  );
+
+  it('reconciles adopted scoped peer text skipped by an attachment-only Host record', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'scoped-peer-attachment-only';
+    const key = ownerPrefix + sessionKey;
+    const peerUpdatedAt = Date.now() - 4000;
+    const peerText = plainTextToComposerDocument('peer unsent text');
+    const mediaUrl = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1,
+      deviceId: sharedTaskHostPeer('shared-task-1', 'mac-mini'),
+      sessionKey,
+      text: peerText,
+      dirtyText: true,
+      revision: 1,
+      updatedAt: peerUpdatedAt,
+    })).toBe(true);
+
+    let hostRecord: ComposerDraftRecord = {
+      sessionKey,
+      text: '',
+      attachments: [{
+        id: 'peer-att-1',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 128,
+        ext: '.png',
+        category: 'image',
+        mediaUrl,
+        addedAt: peerUpdatedAt + 1000,
+      }],
+      revision: 2,
+      updatedAt: peerUpdatedAt + 1000,
+    };
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op === 'importLegacy') {
+        return { applied: false, draft: null, revision: hostRecord.revision };
+      }
+      if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+        hostRecord = {
+          ...hostRecord,
+          text: mutation.text,
+          ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+          revision: hostRecord.revision + 1,
+          updatedAt: hostRecord.updatedAt + 1,
+        };
+        return { applied: true, draft: hostRecord, revision: hostRecord.revision };
+      }
+      return { applied: true, draft: null, revision: hostRecord.revision };
+    });
+    localList.mockImplementation(async () => ({
+      revision: hostRecord.revision,
+      drafts: [hostRecord],
+      clearedBySessionKey: {},
+    }));
+
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+    expect(hostRecord).toMatchObject({
+      sessionKey,
+      text: 'peer unsent text',
+      attachments: [expect.objectContaining({ id: 'peer-att-1' })],
+    });
+    expect(activeText.get(sessionKey)).toEqual(peerText);
+    expect(activeAttachments.get(sessionKey)?.map(file => file.id)).toEqual(['peer-att-1']);
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+  });
 
   it.each(['remote-list', 'remote-push', 'local-list'] as const)(
     'preserves fallback provenance across pre-ownership local Host records: %s',

@@ -969,8 +969,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const restored = remoteDeviceId ? undefined : restoredHostFallbacks.get(key);
       const pendingOwnership = !remoteDeviceId && awaitingDraftOwnership(localKey);
       const restoredMatchesLocal = Boolean(restored && JSON.stringify(restored.text) === localText.richKey);
+      const attachmentOnlyHydrate =
+        op === 'hydrate' && record.text.trim().length === 0 && record.attachments.length > 0;
       const restoredSuperseded = Boolean(
-        restored && !pendingOwnership && record.updatedAt >= restored.updatedAt && (!staged || confirmsLocalText),
+        restored &&
+        !pendingOwnership &&
+        record.updatedAt >= restored.updatedAt &&
+        ((!staged && !attachmentOnlyHydrate) || confirmsLocalText),
       );
       protectedFallback = restoredMatchesLocal && !restoredSuperseded;
       if (!protectedFallback && ((!localText.pending && !staged) || confirmsLocalText)) {
@@ -1617,7 +1622,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (adapter.isKnownLocalSession?.(id) === false) pendingSessionIds.add(id);
     }
     const ids = window.electronAPI?.localDb?.sessions
-      ? [...pendingSessionIds].filter(id => !adapter.isKnownLocalSession?.(id) && !adapter.resolveRemoteSessionDeviceId?.(id))
+      ? [...pendingSessionIds].filter(id => id !== NEW_MAKER_DRAFT_KEY && !adapter.isKnownLocalSession?.(id) && !adapter.resolveRemoteSessionDeviceId?.(id))
       : [];
     const confirmed = new Set<string>();
     for (let offset = 0; offset < ids.length; offset += SESSION_READ_BATCH_LIMIT) {
@@ -1689,7 +1694,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     for (const sessionId of pendingLegacySessions) {
       const key = `${prefix}${sessionId}`;
       const remote = adapter.resolveRemoteSessionDeviceId?.(sessionId);
-      if (remote || (localReady && (confirmed?.has(sessionId) || adapter.isKnownLocalSession?.(sessionId)))) {
+      if (
+        remote ||
+        (localReady && (
+          sessionId === NEW_MAKER_DRAFT_KEY ||
+          confirmed?.has(sessionId) ||
+          adapter.isKnownLocalSession?.(sessionId)
+        ))
+      ) {
         ready.add(sessionId);
         pendingLegacySessions.delete(sessionId);
         if (!remote) {
@@ -1898,6 +1910,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ...[...legacy.values()].map(item => ({ item, replayOnly: false })),
       ...[...replayCandidates.values()].map(item => ({ item, replayOnly: true })),
     ];
+    const pendingReconciliations: PendingImportReconciliation[] = [];
     try {
       for (const { item, replayOnly } of handoffCandidates) {
         if (!isOwnerGenerationCurrent(ownerId, generation)) return;
@@ -1976,18 +1989,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const result = await invokeLocalDraftMutation(api, { op: 'importLegacy', entries }, localOwner);
         if (result && isRequestOwnerCurrent(ownerId, generation, localOwner)) {
           for (const item of localLegacy) {
-            const key = prefix + item.sessionId;
-            const richKey = JSON.stringify(item.text);
-            const isSuperseded = (draft: PersistedComposerDraft | undefined) => Boolean(
-              draft && (draft.updatedAt < item.updatedAt || (draft.updatedAt === item.updatedAt && JSON.stringify(draft.text) === richKey)),
-            );
-            if (isSuperseded(restoredHostFallbacks.get(key))) restoredHostFallbacks.delete(key);
-            if (isSuperseded(displayedRecoveryByKey.get(key))) displayedRecoveryByKey.delete(key);
-            updateMissingHostDraft(key, undefined, item.updatedAt - 1);
-            captureLocalComposerDraftStaging(key, item.text, item.updatedAt, true)?.();
-            const imported = failedLocalImports.get(key);
-            if (imported && imported.updatedAt <= item.updatedAt) failedLocalImports.delete(key);
-            clearMigratedComposerDraft(key, item.updatedAt);
+            pendingReconciliations.push(createLegacyImportReconciliation(prefix, item));
           }
         }
       }
@@ -2013,9 +2015,70 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
 
     if (scopedPeerSnapshots.length > 0) {
-      await adoptScopedPeerSnapshots(api, prefix, scopedPeerSnapshots, ownerId, generation, localOwner);
+      pendingReconciliations.push(
+        ...(await adoptScopedPeerSnapshots(api, prefix, scopedPeerSnapshots, ownerId, generation, localOwner)),
+      );
     }
-    await refreshLocalProjection(ownerId, prefix, generation);
+    const refreshOutcome = await refreshLocalProjection(ownerId, prefix, generation, pendingReconciliations);
+    if (
+      refreshOutcome === 'stale' &&
+      pendingReconciliations.length > 0 &&
+      pendingLegacySessions.size > 0 &&
+      localOwner &&
+      !isDataOwnerGenerationCurrent(localOwner) &&
+      isOwnerGenerationCurrent(ownerId, generation) &&
+      captureLocalDraftOwner(ownerId)
+    ) {
+      return refreshOwnerDrafts(ownerId, prefix, 'reconnect');
+    }
+  }
+
+  interface PendingImportReconciliation {
+    sessionId: string;
+    sessionKey: string;
+    text: JSONContent;
+    updatedAt: number;
+    retire: () => void;
+    onUnreconciled: (kind: 'missing-handler' | 'other') => void;
+  }
+
+  function retireImportedLegacyDraft(prefix: string, item: PersistedComposerDraft): void {
+    const key = prefix + item.sessionId;
+    const richKey = JSON.stringify(item.text);
+    const isSuperseded = (draft: PersistedComposerDraft | undefined) => Boolean(
+      draft && (draft.updatedAt < item.updatedAt || (draft.updatedAt === item.updatedAt && JSON.stringify(draft.text) === richKey)),
+    );
+    if (isSuperseded(restoredHostFallbacks.get(key))) restoredHostFallbacks.delete(key);
+    if (isSuperseded(displayedRecoveryByKey.get(key))) displayedRecoveryByKey.delete(key);
+    updateMissingHostDraft(key, undefined, item.updatedAt - 1);
+    captureLocalComposerDraftStaging(key, item.text, item.updatedAt, true)?.();
+    const imported = failedLocalImports.get(key);
+    if (imported && imported.updatedAt <= item.updatedAt) failedLocalImports.delete(key);
+    clearMigratedComposerDraft(key, item.updatedAt);
+  }
+
+  function createLegacyImportReconciliation(
+    prefix: string,
+    item: PersistedComposerDraft,
+  ): PendingImportReconciliation {
+    return {
+      sessionId: item.sessionId,
+      sessionKey:
+        item.sessionId === NEW_MAKER_DRAFT_KEY
+          ? COMPOSER_DRAFT_NEW_SESSION_KEY
+          : item.sessionId,
+      text: item.text,
+      updatedAt: item.updatedAt,
+      retire: () => retireImportedLegacyDraft(prefix, item),
+      onUnreconciled: (kind) => {
+        const surviving = readPersistedComposerDrafts(prefix).find(
+          (draft) => draft.sessionId === item.sessionId,
+        );
+        if (!surviving) return;
+        if (kind === 'missing-handler') failedLocalImports.set(prefix + item.sessionId, surviving);
+        else pendingLegacySessions.add(item.sessionId);
+      },
+    };
   }
 
   async function adoptScopedPeerSnapshots(
@@ -2025,15 +2088,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     ownerId: string,
     generation: number,
     localOwner: DataOwnerGeneration | undefined,
-  ): Promise<void> {
-    if (!isOwnerGenerationCurrent(ownerId, generation)) return;
+  ): Promise<PendingImportReconciliation[]> {
+    if (!isOwnerGenerationCurrent(ownerId, generation)) return [];
     const unsent = snapshots.flatMap(({ localKey, snapshot }) =>
       snapshot.text && (!snapshot.pendingClear || snapshot.dirtyText) && isValidComposerDraftSessionKey(localKey)
         ? [{ localKey, text: snapshot.text, updatedAt: snapshot.updatedAt }]
         : []);
-    const showUnadopted = () => {
+    const showUnadopted = (items: ReadonlyArray<{ localKey: string; text: JSONContent }>) => {
       if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return;
-      for (const { localKey, text } of unsent) {
+      for (const { localKey, text } of items) {
         const current = settledEditorSnapshot(localKey);
         if (current && !current.text) adapter.applySyncedState(localKey, { op: 'hydrate', text });
       }
@@ -2050,15 +2113,27 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           })),
         }, localOwner);
         if (!result) {
-          showUnadopted();
-          return;
+          showUnadopted(unsent);
+          return [];
         }
-        if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return;
+        if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) return [];
       }
-      for (const { localKey } of snapshots) removePersistedRemoteComposerDraft(`${prefix}${localKey}`);
+      const unsentKeys = new Set(unsent.map(({ localKey }) => localKey));
+      for (const { localKey } of snapshots) {
+        if (!unsentKeys.has(localKey)) removePersistedRemoteComposerDraft(`${prefix}${localKey}`);
+      }
+      return unsent.map(({ localKey, text, updatedAt }) => ({
+        sessionId: localKey,
+        sessionKey: localKey,
+        text,
+        updatedAt,
+        retire: () => removePersistedRemoteComposerDraft(`${prefix}${localKey}`),
+        onUnreconciled: () => showUnadopted([{ localKey, text }]),
+      }));
     } catch (err) {
       log.warn('scoped peer composer draft adoption failed', err);
-      showUnadopted();
+      showUnadopted(unsent);
+      return [];
     }
   }
 
@@ -2106,13 +2181,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const legacyOnly = failedLocalImports.get(key) === item;
       const plain = composerDocumentToPlainText(text);
       const richKey = JSON.stringify(text);
+      const recordHasText = Boolean(record && record.text.trim().length > 0);
+      const syncedHasText = Boolean(synced && synced.plain.trim().length > 0);
       const supersededByRecord = Boolean(
-        record && record.updatedAt >= updatedAt && (legacyOnly || recordMatchesText(record, { plain, richKey })),
+        record &&
+        record.updatedAt >= updatedAt &&
+        ((legacyOnly && recordHasText) || recordMatchesText(record, { plain, richKey })),
       );
       const supersededBySynced = Boolean(
         !pending && synced?.fromHost && !synced.retained &&
         synced.updatedAt !== undefined && synced.updatedAt >= updatedAt &&
-        (legacyOnly || (synced.plain === plain && synced.richKey === richKey)),
+        ((legacyOnly && syncedHasText) || (synced.plain === plain && synced.richKey === richKey)),
       );
       const superseded = supersededByRecord || supersededBySynced;
       if ((clearedAt !== undefined && clearedAt >= updatedAt) || superseded ||
@@ -2140,61 +2219,257 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
-  async function refreshLocalProjection(ownerId: string, prefix: string, generation: number): Promise<'ok' | 'stale' | 'failed'> {
-    if (localProjectionConnection === null || !isOwnerGenerationCurrent(ownerId, generation)) return 'failed';
+  async function refreshLocalProjection(
+    ownerId: string,
+    prefix: string,
+    generation: number,
+    pendingReconciliations: readonly PendingImportReconciliation[] = [],
+  ): Promise<'ok' | 'stale' | 'failed'> {
+    const notifyUnreconciled = (
+      entries: readonly PendingImportReconciliation[],
+      kind: 'missing-handler' | 'other',
+    ) => {
+      if (!isOwnerGenerationCurrent(ownerId, generation)) return;
+      for (const entry of entries) entry.onUnreconciled(kind);
+    };
+    if (localProjectionConnection === null || !isOwnerGenerationCurrent(ownerId, generation)) {
+      notifyUnreconciled(pendingReconciliations, 'other');
+      return 'failed';
+    }
     const localOwner = captureLocalDraftOwner(ownerId);
-    if (usesDesktopDraftOwnerStamp() && !localOwner) return 'failed';
+    if (usesDesktopDraftOwnerStamp() && !localOwner) {
+      notifyUnreconciled(pendingReconciliations, 'other');
+      return 'failed';
+    }
     const request = ++listRequest;
     const revisions = new Map(lastRevisionByKey);
     const isCurrent = () => request === listRequest && isRequestOwnerCurrent(ownerId, generation, localOwner);
+    const remainingReconciliations = new Set(pendingReconciliations);
     try {
       const api = typeof window === 'undefined' ? undefined : window.electronAPI?.composerDraft;
-      if (!api) return 'failed';
+      if (!api) {
+        notifyUnreconciled(pendingReconciliations, 'other');
+        return 'failed';
+      }
       const listed = await api.list();
+      if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
+        notifyUnreconciled(pendingReconciliations, 'other');
+        return 'stale';
+      }
+      const listedDrafts = new Map(listed.drafts.map((draft) => [draft.sessionKey, draft]));
+      const preserveUnreconciledTextKeys = new Set<string>();
+      let maxRevision = listed.revision;
+      let reconciledClearedBySessionKey = listed.clearedBySessionKey
+        ? { ...listed.clearedBySessionKey }
+        : undefined;
+      if (remainingReconciliations.size > 0) {
+        const attachmentOnlyReconciliations: Array<{
+          entry: PendingImportReconciliation;
+          listedDraft: ComposerDraftRecord;
+          plain: string;
+        }> = [];
+        for (const entry of [...remainingReconciliations]) {
+          const key = prefix + entry.sessionId;
+          const listedDraft = listedDrafts.get(entry.sessionKey);
+          const plain = composerDocumentToPlainText(entry.text);
+          const isAttachmentOnly = Boolean(
+            listedDraft &&
+            listedDraft.text.trim().length === 0 &&
+            listedDraft.attachments.length > 0 &&
+            plain.trim().length > 0 &&
+            isLocalProjection(entry.sessionId, key),
+          );
+          if (!isAttachmentOnly) {
+            entry.retire();
+            remainingReconciliations.delete(entry);
+            continue;
+          }
+          const revKey = hostRevisionKey(key);
+          const clear = consumedHostClearByRevKey.get(revKey);
+          const listedClear = reconciledClearedBySessionKey?.[entry.sessionKey];
+          if (
+            (clear && entry.updatedAt <= clear.clearedAt) ||
+            (listedClear !== undefined && listedClear >= entry.updatedAt)
+          ) {
+            entry.retire();
+            remainingReconciliations.delete(entry);
+            continue;
+          }
+          const current = settledEditorSnapshot(entry.sessionId);
+          if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
+            notifyUnreconciled([...remainingReconciliations], 'other');
+            return 'stale';
+          }
+          const itemRichKey = JSON.stringify(entry.text);
+          const currentRichKey = current ? JSON.stringify(current.text ?? null) : undefined;
+          const supersededByLocalEdit = Boolean(
+            isLocalClearPending(revKey) ||
+            (current && current.text !== null && currentRichKey !== itemRichKey) ||
+            (localEdits.has(key) && currentRichKey !== itemRichKey),
+          );
+          if (supersededByLocalEdit) {
+            entry.retire();
+            remainingReconciliations.delete(entry);
+            continue;
+          }
+          const busyLocalEdit = Boolean(
+            !current ||
+            inFlightTextByKey.has(key) ||
+            queuedLocalTextByKey.has(key) ||
+            imeDeferredTextKeys.has(key),
+          );
+          if (busyLocalEdit) {
+            entry.onUnreconciled('other');
+            preserveUnreconciledTextKeys.add(entry.sessionKey);
+            remainingReconciliations.delete(entry);
+            continue;
+          }
+          attachmentOnlyReconciliations.push({ entry, listedDraft: listedDraft!, plain });
+        }
+        for (const { entry, listedDraft, plain } of attachmentOnlyReconciliations) {
+          if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
+            notifyUnreconciled([...remainingReconciliations], 'other');
+            return 'stale';
+          }
+          try {
+            const setTextRes = await invokeLocalDraftMutation(api, {
+              op: 'setText',
+              sessionKey: entry.sessionKey,
+              text: plain,
+              richDoc: entry.text as Record<string, unknown>,
+              baseRevision: listedDraft.revision,
+              updatedAt: entry.updatedAt,
+            }, localOwner);
+            if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
+              notifyUnreconciled([...remainingReconciliations], 'other');
+              return 'stale';
+            }
+            if (!setTextRes) {
+              entry.onUnreconciled('other');
+              preserveUnreconciledTextKeys.add(entry.sessionKey);
+              remainingReconciliations.delete(entry);
+              continue;
+            }
+            maxRevision = Math.max(maxRevision, setTextRes.revision);
+            if (setTextRes.applied) {
+              const mergedDraft: ComposerDraftRecord = setTextRes.draft ?? {
+                ...listedDraft,
+                text: plain,
+                richDoc: entry.text as Record<string, unknown>,
+                richDocText: plain,
+                revision: Math.max(listedDraft.revision, setTextRes.revision),
+                updatedAt: Math.max(listedDraft.updatedAt, entry.updatedAt),
+              };
+              listedDrafts.set(entry.sessionKey, mergedDraft);
+              maxRevision = Math.max(maxRevision, mergedDraft.revision);
+              entry.retire();
+              remainingReconciliations.delete(entry);
+              if (request !== listRequest && isLocalProjection(entry.sessionId, prefix + entry.sessionId)) {
+                applyRecord(mergedDraft, 'hydrate');
+              }
+            } else if (setTextRes.draft) {
+              listedDrafts.set(entry.sessionKey, setTextRes.draft);
+              maxRevision = Math.max(maxRevision, setTextRes.draft.revision);
+              if (
+                setTextRes.draft.text.trim().length > 0 ||
+                setTextRes.draft.revision > listedDraft.revision
+              ) {
+                entry.retire();
+                if (request !== listRequest && isLocalProjection(entry.sessionId, prefix + entry.sessionId)) {
+                  applyRecord(setTextRes.draft, 'hydrate');
+                }
+              } else {
+                entry.onUnreconciled('other');
+                preserveUnreconciledTextKeys.add(entry.sessionKey);
+              }
+              remainingReconciliations.delete(entry);
+            } else {
+              listedDrafts.delete(entry.sessionKey);
+              if (setTextRes.clearedAt !== undefined) {
+                reconciledClearedBySessionKey = {
+                  ...(reconciledClearedBySessionKey ?? {}),
+                  [entry.sessionKey]: Math.max(
+                    reconciledClearedBySessionKey?.[entry.sessionKey] ?? 0,
+                    setTextRes.clearedAt,
+                  ),
+                };
+              }
+              if (setTextRes.clearedAt === undefined || setTextRes.clearedAt >= entry.updatedAt) {
+                entry.retire();
+              } else {
+                entry.onUnreconciled('other');
+                preserveUnreconciledTextKeys.add(entry.sessionKey);
+              }
+              remainingReconciliations.delete(entry);
+            }
+          } catch (err) {
+            if (!isOwnerGenerationCurrent(ownerId, generation)) return 'stale';
+            const staleSetText = localOwner && !isDataOwnerGenerationCurrent(localOwner);
+            if (staleSetText) {
+              notifyUnreconciled([...remainingReconciliations], 'other');
+              return 'stale';
+            }
+            entry.onUnreconciled(missingHostDraftHandler(err) ? 'missing-handler' : 'other');
+            preserveUnreconciledTextKeys.add(entry.sessionKey);
+            remainingReconciliations.delete(entry);
+            log.warn('legacy composer draft attachment reconciliation failed', err);
+          }
+        }
+      }
       if (!isCurrent()) return 'stale';
-      restoreMissingHostDrafts(prefix, listed);
+      const reconciledListed: ComposerDraftListResult = {
+        ...listed,
+        revision: maxRevision,
+        drafts: [...listedDrafts.values()],
+        ...(reconciledClearedBySessionKey ? { clearedBySessionKey: reconciledClearedBySessionKey } : {}),
+      };
+      restoreMissingHostDrafts(prefix, reconciledListed);
       const local = (sessionKey: string) => {
         const key = fromHostDraftSessionKey(sessionKey);
         return isLocalProjection(key, prefix + key);
       };
-      const listedDraftSessionKeys = new Set(listed.drafts.map((draft) => draft.sessionKey));
-      for (const draft of listed.drafts) {
+      const listedDraftSessionKeys = new Set(reconciledListed.drafts.map((draft) => draft.sessionKey));
+      for (const draft of reconciledListed.drafts) {
         const revisionKey = hostRevisionKey(prefix + fromHostDraftSessionKey(draft.sessionKey));
         const seen = lastRevisionByKey.get(revisionKey);
         const syncedRevision = syncedTextByHostKey.get(revisionKey)?.revision;
         if (local(draft.sessionKey)
           && (seen === undefined || draft.revision > seen
             || (draft.revision === seen && syncedRevision !== draft.revision))) {
-          applyRecord(draft, 'hydrate');
+          applyRecord(draft, preserveUnreconciledTextKeys.has(draft.sessionKey) ? 'addAttachment' : 'hydrate');
         }
       }
-      for (const [sessionKey, clearedAt] of Object.entries(listed.clearedBySessionKey ?? {})) {
+      for (const [sessionKey, clearedAt] of Object.entries(reconciledListed.clearedBySessionKey ?? {})) {
         const key = fromHostDraftSessionKey(sessionKey);
         const revisionKey = hostRevisionKey(prefix + key);
         const seen = revisions.get(revisionKey);
         if (isHostClearConsumed(revisionKey, clearedAt)) continue;
         if (listedDraftSessionKeys.has(sessionKey)) continue;
         if (local(sessionKey) && awaitingDraftOwnership(key)) {
-          recordConsumedHostClear(revisionKey, listed.revision, clearedAt);
+          recordConsumedHostClear(revisionKey, reconciledListed.revision, clearedAt);
           continue;
         }
-        if (seen !== undefined && seen === lastRevisionByKey.get(revisionKey) && seen <= listed.revision
+        if (seen !== undefined && seen === lastRevisionByKey.get(revisionKey) && seen <= reconciledListed.revision
           && local(sessionKey)) {
-          recordConsumedHostClear(revisionKey, listed.revision, clearedAt);
-          if (shouldClearHostProjection(key, clearedAt)) applyClearEvent(sessionKey, listed.revision);
-          else retainLocalDraftOverClear(sessionKey, listed.revision);
+          recordConsumedHostClear(revisionKey, reconciledListed.revision, clearedAt);
+          if (shouldClearHostProjection(key, clearedAt)) applyClearEvent(sessionKey, reconciledListed.revision);
+          else retainLocalDraftOverClear(sessionKey, reconciledListed.revision);
         } else if (seen === undefined && !lastRevisionByKey.has(revisionKey) && local(sessionKey)) {
           if (restoredHostFallbacks.has(prefix + key)) shouldClearHostProjection(key, clearedAt);
-          recordConsumedHostClear(revisionKey, listed.revision, clearedAt);
+          recordConsumedHostClear(revisionKey, reconciledListed.revision, clearedAt);
           localClearRevisionByKey.set(
             revisionKey,
-            Math.max(localClearRevisionByKey.get(revisionKey) ?? 0, listed.revision),
+            Math.max(localClearRevisionByKey.get(revisionKey) ?? 0, reconciledListed.revision),
           );
         }
       }
       return 'ok';
     } catch (err) {
-      if (isCurrent() && missingHostDraftHandler(err)) {
+      const missing = isCurrent() && missingHostDraftHandler(err);
+      if (remainingReconciliations.size > 0) {
+        notifyUnreconciled([...remainingReconciliations], missing ? 'missing-handler' : 'other');
+      }
+      if (missing) {
         restoreMissingHostDrafts(prefix);
       }
       if (isCurrent()) hydratedOwners.delete(prefix);
