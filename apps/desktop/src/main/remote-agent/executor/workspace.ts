@@ -368,10 +368,14 @@ function parseLiteralShellWords(segment: string, outerDoubleQuoted = false): Lit
   return words;
 }
 
+const INT64_MIN = -9223372036854775808n;
+const INT64_MAX = 9223372036854775807n;
+
 function evaluateIntegerComparison(left: string, operator: string, right: string): boolean | undefined {
   if (!/^[+-]?(?:0|[1-9]\d*)$/.test(left) || !/^[+-]?(?:0|[1-9]\d*)$/.test(right)) return undefined;
   const a = BigInt(left);
   const b = BigInt(right);
+  if (a < INT64_MIN || a > INT64_MAX || b < INT64_MIN || b > INT64_MAX) return undefined;
   if (operator === '-eq') return a === b;
   if (operator === '-ne') return a !== b;
   if (operator === '-gt') return a > b;

@@ -855,6 +855,15 @@ describe('remote provider file paths', () => {
         .toBe(`part=-backup; test -n "a b" && part=/sub; cat "${localWorkspace}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; [[ "a" == "a" ]] && part=/sub; cat "${SHADOW}"$part/file`))
         .toBe(`part=-backup; [[ "a" == "a" ]] && part=/sub; cat "${localWorkspace}"$part/file`);
+      for (const condition of [
+        'test 9223372036854775808 -gt 0', '[ 9223372036854775808 -gt 0 ]',
+        '[[ 9223372036854775808 -gt 0 ]]', 'test -9223372036854775809 -lt 0',
+        '[ -9223372036854775809 -lt 0 ]', '[[ -9223372036854775809 -lt 0 ]]',
+      ]) expect(workspace.mapCommand(`part=/sub; ${condition} && part=-backup; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; ${condition} && part=-backup; cat "${localWorkspace}"$part/file`);
+      for (const condition of ['test 9223372036854775807 -gt 0', 'test -9223372036854775808 -lt 0'])
+        expect(workspace.mapCommand(`part=/sub; ${condition} && part=-backup; cat "${SHADOW}"$part/file`))
+          .toBe(`part=/sub; ${condition} && part=-backup; cat "${localSibling}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; [[ "a" == a* ]] && part=/sub; cat "${SHADOW}"$part/file`))
         .toBe(`part=-backup; [[ "a" == a* ]] && part=/sub; cat "${localSibling}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; test 010 -eq 8 && part=/sub; cat "${SHADOW}"$part/file`))
