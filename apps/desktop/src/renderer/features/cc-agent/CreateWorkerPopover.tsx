@@ -1182,8 +1182,19 @@ function CreateWorkerPopoverForm({
     lead: WorkerLeadModelDefault,
     leadLocation: string | null,
   ): void => {
+    const next = workerDraftFromLeadModel(lead, { leadLocation, canUseLeadModelGroup, pluginEnginesAllowed });
+    if (
+      editingTeamMember
+      && !draft.pluginEngine
+      && !next.pluginEngine
+      && draft.agent === next.agent
+      && draft.model === next.model
+      && draft.providerSource === (next.providerSource ?? null)
+      && draft.modelGroup === (next.modelGroup ?? null)
+      && draft.agentDeviceId === (next.agentDeviceId ?? null)
+    ) return;
     setModelSelectionStatus(false, false);
-    patchDraft(workerDraftFromLeadModel(lead, { leadLocation, canUseLeadModelGroup, pluginEnginesAllowed }));
+    patchDraft(next);
   };
   const applyLeadModelDefaultRef = useRef(applyLeadModelDefault);
   applyLeadModelDefaultRef.current = applyLeadModelDefault;

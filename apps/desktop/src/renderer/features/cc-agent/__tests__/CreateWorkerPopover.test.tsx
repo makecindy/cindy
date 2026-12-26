@@ -6,7 +6,7 @@ import { admitDispatchedPluginEngineTarget } from '../../../../main/maker-ipc/pl
 // @vitest-environment jsdom
 import { reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults } from '../workerTeamRoleSettings';
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
-import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from '../newTaskTeamDraft';
+import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot, readNewTaskTeamDraft } from '../newTaskTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
 import { resolveDefaultOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
@@ -1820,6 +1820,50 @@ describe('CreateWorkerPopover', () => {
     expect(readWorkerRolePrefs(prefs, owner).memory.tester?.modelSelectionByHost).toBeUndefined();
     expect(prefs.modelSelectionByHost?.[workerModelSelectionScope(owner, 'local')]).toBeUndefined();
     expect(JSON.stringify(prefs)).not.toContain('modelSettingsEdited');
+  });
+
+  it.each(['effort', 'Fast'] as const)('preserves edited %s in a team draft reloaded from persisted storage', async setting => {
+    const owner = 'reloaded-team-model-settings';
+    setUpNewTaskFavorites(owner);
+    const lead = model('gpt-5.5', ['low', 'high'], 'high');
+    mocks.modelsByAgent.codex = [lead];
+    mocks.capabilitiesByAgent.codex = { availableModels: [lead], hasFastMode: true } as never;
+    mocks.localProviders = [{ id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], models: { codex: [lead] } }];
+    const { submit } = submitTeamWithReceipts();
+    const leadModel = { agent: 'codex', model: lead.id, effort: 'high', fast: false } as const;
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'tester', values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    const props = { open: true, onClose: vi.fn(), onCreate: vi.fn(), leadModel };
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    const view = render(<CreateWorkerPopover {...props}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit: submit }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    fireEvent.click(screen.getByTestId(setting === 'effort' ? 'edit-active-effort' : 'edit-active-fast'));
+    const expected = setting === 'effort' ? { effort: 'low' } : { fast: true };
+    await waitFor(() => expect(button().disabled).toBe(false));
+    fireEvent.click(button());
+    const [queued, saved] = submit.mock.calls[0];
+    const persisted = JSON.parse(JSON.stringify({
+      version: 1,
+      draft: {
+        ...saved,
+        members: saved.members.map(({ values: { modelSettingsEdited: _edited, ...values }, ...member }) => ({ ...member, values })),
+      },
+      members: queued,
+    }));
+    const reloaded = readNewTaskTeamDraft(persisted);
+    expect(reloaded?.draft.members[0].values).not.toHaveProperty('modelSettingsEdited');
+    view.unmount();
+    render(<CreateWorkerPopover {...props}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft: reloaded!.draft, onSubmit: submit }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    const selector = screen.getByTestId('model-selector');
+    expect(setting === 'effort' ? selector.dataset.effort : selector.dataset.fast).toBe(setting === 'effort' ? 'low' : 'true');
+    await waitFor(() => expect(button().disabled).toBe(false));
+    fireEvent.click(button());
+    expect(submit.mock.calls[1][0][0].form).toMatchObject(expected);
   });
 
   it.each(['plugin engine', 'model group'] as const)('keeps the companion default in a team request when the Lead uses a %s', async route => {
