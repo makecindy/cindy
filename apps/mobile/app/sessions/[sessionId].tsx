@@ -11228,12 +11228,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             }
           }
           const effortFence = sessionMetaWriteGuard.captureSnapshot(sessionId, ['effort']);
+          // Metadata snapshots can update effort without advancing the push fence.
+          const readEffort = () => remoteSessionStore.getSessions().find(row => row.id === sessionId)?.effort;
+          const effortBeforeSet = readEffort();
           const setResult = await maker.setModel(sessionId, selection.modelId, undefined, { effort, fastMode: false });
           if (isModelSetSuperseded(setResult)) {
             showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
             return false;
           }
-          if (typeof setResult?.effectiveEffort === 'string' && !effortFence.staleFields().length) {
+          if (typeof setResult?.effectiveEffort === 'string'
+            && !effortFence.staleFields().length && readEffort() === effortBeforeSet) {
             remoteSessionStore.applySessionPatch(deviceId, sessionId, { effort: setResult.effectiveEffort });
           }
           return true;

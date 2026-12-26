@@ -1374,7 +1374,7 @@ function existingTaskPicker(scenario: {
   return { pick, bind, readBinding, result, deps, model: () => currentModel };
 }
 
-it.each(['cleared', 'saved-default', 'concurrent-change'] as const)(
+it.each(['cleared', 'saved-default', 'concurrent-change', 'metadata-before-response'] as const)(
   'confirms a same-ACP route switch across the server-resolved effort echo: %s', async scenario => {
     const deviceId = 'desk';
     const sessionId = `acp-effort-echo-${scenario}`;
@@ -1415,11 +1415,12 @@ it.each(['cleared', 'saved-default', 'concurrent-change'] as const)(
         resolve();
       }));
     });
-    const setModel = vi.fn(async () => ({
-      deferred: false,
-      superseded: false,
-      effectiveEffort: resolvedEffort,
-    }));
+    const setModel = vi.fn(async () => {
+      if (scenario === 'metadata-before-response') {
+        remoteSessionStore.upsertDeviceSession(deviceId, 'Mac', { ...currentSession, model: 'B', effort: 'low' });
+      }
+      return { deferred: false, superseded: false, effectiveEffort: resolvedEffort };
+    });
     const maker = {
       setModel,
       bindModelGroupSession: bind,
@@ -1500,12 +1501,17 @@ it.each(['cleared', 'saved-default', 'concurrent-change'] as const)(
       const switching = switchRoute('r');
       await readStarted;
       expect(setModel).toHaveBeenCalledExactlyOnceWith(sessionId, 'B', undefined, { effort: null, fastMode: false });
-      remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
-        sessionId,
-        patch: { model: 'B', effort: pushedEffort },
-      });
+      if (scenario !== 'metadata-before-response') {
+        remoteSessionStore.applyRemotePush(deviceId, 'local-db:sessions:patched', {
+          sessionId,
+          patch: { model: 'B', effort: pushedEffort },
+        });
+      }
       finishRead();
       const ok = await switching;
+      if (scenario === 'metadata-before-response') {
+        expect(remoteSessionStore.getSessions().find(row => row.id === sessionId)?.effort).toBe('low');
+      }
       const expectSuccess = scenario !== 'concurrent-change';
       expect(ok).toBe(expectSuccess);
       expect(showTransientNotice.mock.calls.some(([key]) => key === 'models.modelGroups.picker.switched')).toBe(expectSuccess);
