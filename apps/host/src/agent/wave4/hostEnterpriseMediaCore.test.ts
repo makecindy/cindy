@@ -25,6 +25,7 @@ function gate(overrides: Partial<HostEnterpriseMediaGatePorts> = {}) {
         ? { providerId: 'tencent-tokenhub', executor: 'provider-http', connectionRevision: 'r', sourceAgent: 'pi', guideSource: 'official' }
         : null,
     enterprise: () => ({
+      waitForDirectory: async () => {},
       models: capabilities => capabilities?.every(capability => capability === 'audio.generate') ? [enterprise] : [],
       findModel: (providerId, modelId) => (providerId === undefined || providerId === enterprise.providerId) && modelId === enterprise.id ? enterprise : undefined,
       paused: (providerId, modelId) => (providerId === undefined || providerId === enterprise.providerId) && modelId === 'byok-acme/paused-video',

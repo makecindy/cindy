@@ -75,7 +75,11 @@ export function wireProfileModels(ports: ProfileModelsServices) {
   installHostByokMediaRuntime({
     directory: () => {
       ports.refreshByokOwner();
-      return ports.byokProjection?.readMedia() ?? null;
+      return ports.byokProjection?.peekMedia() ?? null;
+    },
+    waitForDirectory: async () => {
+      ports.refreshByokOwner();
+      await ports.byokProjection?.readMedia();
     },
     refresh: async () => { await ports.byokProjection?.refreshMedia(); },
   });
