@@ -3,6 +3,7 @@ import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import type { PluginHostToolCaller } from '../mcp-integrations/hostToolCaller.js';
 import { hasPluginHostToolGroupApproval } from '../cindy-brain/taskCapability.js';
+import type { BackgroundCommandService } from '../maker-host/background-commands.js';
 import { pluginNodeEnvironment } from '../cindy-brain/nodeRuntimeProcessAdapter.js';
 import { HostTerminalService, type HostTerminalScope, type HostTerminalStart } from './hostTerminalService.js';
 import { getMultiboxEnvForSession, getMultiboxEnvForWorkingDir } from '../worktree/WorktreeManager.js';
@@ -22,6 +23,7 @@ interface Ports {
   getSession(id: string): LiveSession | undefined;
   pluginDirectory(id: string): string;
   defaultShell?(): HostTerminalStart['shellPref'];
+  startJob?: BackgroundCommandService['start'];
 }
 
 export function createTerminalToolExecutor(ports: Ports): NonNullable<XdtHelperMcpDeps['terminal']> {
@@ -67,15 +69,28 @@ export function createTerminalToolExecutor(ports: Ports): NonNullable<XdtHelperM
       onClosed: dispose => session.onStatusChange(status => { if (status === 'closed') dispose(); }) };
   }
 
-  return { async call(context, method, args, signal) {
+  return { supportsJobs: !!ports.startJob, async call(context, method, args, signal) {
     const scope = capture(context);
     signal?.throwIfAborted();
     const id = args.id as string;
     switch (method) {
-      case 'terminal_start': return { scope: 'local', job: await ports.service.start(scope, {
-        cwd: args.cwd as string | undefined, program: args.program as HostTerminalStart['program'],
-        cols: args.cols as number | undefined, rows: args.rows as number | undefined, shellPref: args.shell as HostTerminalStart['shellPref'] ?? ports.defaultShell?.(),
-      }, signal) };
+      case 'terminal_start': {
+        const cwd = args.cwd as string | undefined;
+        const program = args.program as HostTerminalStart['program'];
+        if (args.mode === 'job') {
+          if (!ports.startJob || !context.sessionId || !program || scope.pluginId) throw new Error('INVALID_TERMINAL_JOB');
+          if (!context.sessionInstanceId) throw new Error('STALE_CALLER');
+          const job = await ports.service.start(scope, {
+            mode: 'job', program, cwd, timeoutMs: args.timeoutMs as number | undefined,
+            startJob: ports.startJob, sessionId: context.sessionId, sessionInstanceId: context.sessionInstanceId,
+          }, signal);
+          return { scope: 'local', job };
+        }
+        return { scope: 'local', job: await ports.service.start(scope, {
+          cwd, program, cols: args.cols as number | undefined, rows: args.rows as number | undefined,
+          shellPref: args.shell as HostTerminalStart['shellPref'] ?? ports.defaultShell?.(),
+        }, signal) };
+      }
       case 'terminal_list': return { scope: 'local', jobs: ports.service.list(scope) };
       case 'terminal_read': return { scope: 'local', ...ports.service.read(scope, id, args.cursor as number | undefined, args.generation as string | undefined) };
       case 'terminal_write': ports.service.write(scope, id, args.data as string); break;

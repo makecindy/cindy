@@ -195,7 +195,11 @@ describe('desktop Claude read-only allowlist', () => {
     ['cindy_helper', 'terminal_stop'],
     ['cindy_helper', 'terminal_forget'],
   ])('routes %s %s through ordinary per-call approval', (serverName, name) => {
-    for (const toolParams of [{ id: 'automation' }, { id: 'automation', device: 'local' }]) {
+    const inputs = [
+      { id: 'automation' }, { id: 'automation', device: 'local' },
+      ...(name === 'terminal_start' ? [{ mode: 'job', program: { command: 'node', args: ['-v'] } }] : []),
+    ];
+    for (const toolParams of inputs) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName, toolName: name, toolParams })).toBe('prompt-each-time');
       for (const args of [toolParams, JSON.stringify(toolParams)]) {
         for (const toolName of ['call_tool', undefined]) {

@@ -684,6 +684,97 @@ function parsePayload(result: unknown): Record<string, unknown> {
 }
 
 describe("cindy_helper MCP server", () => {
+  const jobArgs = { mode: 'job', program: { command: 'node', args: ['-e', 'console.log("a b")'] }, timeoutMs: 60000 };
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind => [
+    { agentKind, state: 'local', remoteHostId: undefined, surface: 'default' as const, available: true },
+    { agentKind, state: 'remote', remoteHostId: 'ssh-host', surface: 'default' as const, available: false },
+    { agentKind, state: 'restricted', remoteHostId: undefined, surface: 'restricted' as const, available: false },
+  ]))('discovers and dispatches managed terminal jobs only on authorized local tasks ($agentKind, $state)', async ({ agentKind, remoteHostId, surface, available }) => {
+    const call = vi.fn(async () => ({ scope: 'local', job: { id: 'bg-top', status: 'running', exit: null } }));
+    const context: LiziMcpSessionContext = {
+      agentKind, workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance', remoteHostId,
+    };
+    const server = createXdtHelperMcpServer({
+      terminal: { call, supportsJobs: true }, resolveSurface: async () => surface,
+    }, { agentKind, workingDir: '/repo', getSessionContext: () => context });
+    const client = new Client({ name: 'terminal-surface-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const listing = await client.listTools();
+      expect(listing.tools.map(tool => tool.name)).not.toContain('run_command_background');
+      expect(listing.tools.map(tool => tool.name)).not.toContain('terminal_start');
+      const discover = async (args: Record<string, string>) =>
+        parsePayload(await client.callTool({ name: 'list_tools', arguments: args }));
+      const invoke = async () => parsePayload(await client.callTool({
+        name: 'call_tool', arguments: { name: 'terminal_start', args: jobArgs },
+      }));
+      const schema = await discover({ name: 'terminal_start' });
+      if (!available) {
+        expect(listing.tools.find(tool => tool.name === 'list_tools')?.description).not.toContain('后台命令');
+        expect(schema.ok).toBe(false);
+        expect((await invoke()).ok).toBe(false);
+        expect(call).not.toHaveBeenCalled();
+        return;
+      }
+      expect(listing.tools.find(tool => tool.name === 'list_tools')?.description).toContain('后台命令');
+      expect((await discover({ category: 'terminal' })).tools).toContainEqual(expect.objectContaining({ name: 'terminal_start' }));
+      for (const query of ['后台命令', '后台作业', '后台运行', '后台执行']) {
+        expect((await discover({ query })).items).toContainEqual(expect.objectContaining({ key: 'native.terminal_start' }));
+      }
+      expect(schema.tool).toMatchObject({ inputSchema: { properties: { mode: { const: 'job' }, timeoutMs: { minimum: 1000 } } } });
+      expect(await invoke()).toMatchObject({ ok: true, job: { id: 'bg-top', status: 'running' } });
+      expect(call).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(context), 'terminal_start', jobArgs, expect.any(AbortSignal));
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it('rejects missing programs, invalid job options and unbound callers before dispatch', async () => {
+    let sessionId: string | undefined = 'task';
+    const call = vi.fn();
+    const server = createXdtHelperMcpServer({ terminal: { call, supportsJobs: true } }, {
+      agentKind: 'pi', workingDir: '/repo', getSessionContext: () => ({ agentKind: 'pi', workingDir: '/repo', sessionId }),
+    });
+    const client = new Client({ name: 'terminal-arguments', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const invoke = async (args: Record<string, unknown>) => parsePayload(await client.callTool({
+        name: 'call_tool', arguments: { name: 'terminal_start', args },
+      }));
+      for (const args of [{ mode: 'job' }, { ...jobArgs, shell: 'bash' }, { ...jobArgs, timeoutMs: 999 }, { timeoutMs: 3000 }]) {
+        expect(await invoke(args)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      }
+      sessionId = undefined;
+      expect((await invoke(jobArgs)).ok).toBe(false);
+      expect(call).not.toHaveBeenCalled();
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it('returns fast terminal outcomes directly with the exit status, output and release state', async () => {
+    const run = async (exit: Record<string, unknown>) => {
+      const job = { id: 'bg-test', logPath: '/tmp/bg.log', exit, tail: 'gate output' };
+      const server = createXdtHelperMcpServer({
+        terminal: { call: async () => ({ scope: 'local', job }), supportsJobs: true },
+      }, { agentKind: 'pi', workingDir: '/repo', sessionId: 'task' });
+      try {
+        return parsePayload(await server.hostTools.call('terminal_start', jobArgs));
+      } finally { await server.close(); }
+    };
+    expect(await run({ code: 3 })).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED', data: {
+      hint: expect.stringContaining('exit 3'), job: { exit: { code: 3 }, logPath: '/tmp/bg.log', tail: 'gate output' },
+    } });
+    expect(await run({ code: 0 })).toMatchObject({ ok: true, job: { exit: { code: 0 }, tail: 'gate output' }, note: expect.stringContaining('不会再有') });
+    expect(await run({ code: 1, outputCapped: true })).toMatchObject({
+      ok: false, errorCode: 'COMMAND_FAILED', data: { hint: expect.stringContaining('输出超过宿主上限') },
+    });
+    expect(await run({ code: null, timedOut: true, treeUnconfirmed: true })).toMatchObject({
+      ok: false, errorCode: 'COMMAND_TIMED_OUT', data: { job: { exit: { code: null, treeUnconfirmed: true } } },
+    });
+    expect(await run({ code: 0, treeUnconfirmed: true })).toMatchObject({
+      ok: true, job: { exit: { treeUnconfirmed: true } }, note: expect.stringContaining('根进程已退出'),
+    });
+  });
+
   it('discovers shared progress and checks the live history scope before reading the link', async () => {
     const context = { agentKind: 'codex' as const, workingDir: '', sessionId: 'mine', sessionInstanceId: 'instance' };
     const link = 'cindy://session/session?device=fixture';

@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron';
 import { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import * as broadcastTap from './device-link/broadcast-tap.js';
 import { createMessagePersistence } from './messagePersistBroadcaster.js';
+import { notePersistedJobResult } from './maker-host/backgroundCommandReceipts.js';
 import { orcaTeamRosterNotes } from './localDb/orcaTeamStore.js';
 import { assistantSamplingSettlements } from './assistantSamplingSettlement.js';
 import { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
@@ -26,10 +27,10 @@ const persistence = createMessagePersistence({
   broadcastMessageDeleted: (...args) => broadcastMessageDeleted(...args),
   discardPersistedAssistantMessage: (...args) => discardPersistedAssistantMessage(...args),
   broadcastMessageAgentMetaUpdate: (...args) => broadcastMessageAgentMetaUpdate(...args),
-  createDbMessage: (...args) => createDbMessage(...args),
+  createDbMessage: (...args) => createDbMessage(...args).then(notePersistedJobResult),
   findVisibleToolUseMessageByAliases: (...args) => findVisibleToolUseMessageByAliases(...args),
   patchMessageAgentMetaWithResult: (...args) => patchMessageAgentMetaWithResult(...args),
-  updateDbMessageContent: (...args) => updateDbMessageContent(...args),
+  updateDbMessageContent: (...args) => updateDbMessageContent(...args).then(notePersistedJobResult),
   reconcilePendingAsyncQuestionInDb: (...args) => reconcilePendingAsyncAskUserByRequestId(...args),
   materializeToolProcessMedia: (...args) => materializeToolProcessMedia(...args),
   onErrorPersisted(sessionId, persistId, ownerScope) {

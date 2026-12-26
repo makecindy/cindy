@@ -177,7 +177,7 @@ const D_LIST_TOOLS =
   'github 类目用于定时追踪 PR/CI/评审变化、按 PR 查找任务及管理关联；查询不会建立任务关联。其它先不传 category 查看用途与本机/跨电脑范围，再按类目发现工具，用 call_tool 执行。';
 
 const D_CALL_TOOL =
-  '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})；不执行任意命令。';
+  '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})。';
 
 const TASK_DISCOVERY = '新建普通任务可用 list_tools({name:"send_to_session"})（可带 device 和 provider_device_id）查看 create_options，每个 select 可与 message 合入 args。';
 const LIST_TOOLS_INPUT = {
@@ -198,10 +198,6 @@ const LIST_TOOLS_STRICT_JSON_SCHEMA = z.toJSONSchema(z.strictObject(LIST_TOOLS_I
 const CALL_TOOL_STRICT_JSON_SCHEMA = z.toJSONSchema(z.strictObject(CALL_TOOL_INPUT)) as Tool['inputSchema'];
 const PI_LIST_TOOLS_JSON_SCHEMA = z.toJSONSchema(LIST_TOOLS_SCHEMA, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'];
 const PI_CALL_TOOL_JSON_SCHEMA = z.toJSONSchema(CALL_TOOL_SCHEMA, { target: 'draft-7', io: 'input' }) as Tool['inputSchema'];
-const DEFAULT_ENTRY_TOOLS: readonly Tool[] = [
-  { name: 'list_tools', description: D_LIST_TOOLS, inputSchema: LIST_TOOLS_STRICT_JSON_SCHEMA },
-  { name: 'call_tool', description: D_CALL_TOOL, inputSchema: CALL_TOOL_STRICT_JSON_SCHEMA },
-];
 
 const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage', 'groups'] as const;
 
@@ -424,7 +420,7 @@ const DEFAULT_LOCAL_CATEGORIES: ReadonlySet<string> = new Set(
   CATEGORY_ENUM.filter((category) => category !== 'bots'),
 );
 const DEFAULT_REMOTE_CATEGORIES: ReadonlySet<string> = new Set(
-  CATEGORY_ENUM.filter((category) => category !== 'bots' && category !== 'app_update' && category !== 'settings' && category !== 'usage'),
+  CATEGORY_ENUM.filter((category) => category !== 'bots' && category !== 'terminal' && category !== 'app_update' && category !== 'settings' && category !== 'usage'),
 );
 const DEFAULT_LOCAL_NO_SESSION_ALLOW: HelperSurfaceAllow = { categories: DEFAULT_LOCAL_CATEGORIES };
 const NONE_ALLOW: HelperSurfaceAllow = { categories: EMPTY_CATEGORIES };
@@ -732,7 +728,7 @@ function createXdtHelperCore(
     return {};
   };
 
-  if (deps.terminal) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.terminal && !sessionCtx.remoteHostId) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.files) registerFileTools(registry, deps.files, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.storage) registerStorageTools(registry, deps.storage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.hostServices) registerHostServiceTools(registry, deps.hostServices, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -1347,6 +1343,10 @@ export function createXdtHelperMcpServer(
     );
   };
 
+  const terminal = deps.terminal?.supportsJobs && registry.get('terminal_start');
+  const jobDiscovery = (allowed: HelperSurfaceAllow) => terminal && toolAllowed(allowed, terminal)
+    ? '本机后台命令、后台执行、后台运行和后台作业见 terminal 类目。' : '';
+
   const callListing = (allowed: HelperSurfaceAllow): Tool => ({
     name: 'call_tool',
     description: sendToSession && toolAllowed(allowed, sendToSession) ? TASK_DISCOVERY + D_CALL_TOOL : D_CALL_TOOL,
@@ -1381,11 +1381,10 @@ export function createXdtHelperMcpServer(
     }
     server.server.setRequestHandler(ListToolsRequestSchema, async () => runWithXdtHelperSessionContext(sessionCtx, async () => {
       const allowed = await allowedSurface();
-      const entries = sendToSession && toolAllowed(allowed, sendToSession)
-        ? [{ ...DEFAULT_ENTRY_TOOLS[0]!, description: listToolsWithSendDiscovery }, callListing(allowed)]
-        : [...DEFAULT_ENTRY_TOOLS];
+      const description = sendToSession && toolAllowed(allowed, sendToSession) ? listToolsWithSendDiscovery : D_LIST_TOOLS;
       return { tools: [
-        ...entries,
+        { name: 'list_tools', description: jobDiscovery(allowed) + description, inputSchema: LIST_TOOLS_STRICT_JSON_SCHEMA },
+        callListing(allowed),
         ...(await asyncQuestionListing()),
         ...(await ownerInteractionListing()),
         ...(await machineListing()),
@@ -1394,12 +1393,10 @@ export function createXdtHelperMcpServer(
       ] };
     }));
   } else {
-    const piEntries: Tool[] = [
-      { name: 'list_tools', description: D_LIST_TOOLS, inputSchema: PI_LIST_TOOLS_JSON_SCHEMA, execution: { taskSupport: 'forbidden' } },
-      { name: 'call_tool', description: '新建普通任务时，list_tools 按工具名或 handoff 类目返回当前可用的 create_options。' + D_CALL_TOOL, inputSchema: PI_CALL_TOOL_JSON_SCHEMA, execution: { taskSupport: 'forbidden' } },
-    ];
     server.server.setRequestHandler(ListToolsRequestSchema, async () => runWithXdtHelperSessionContext(sessionCtx, async () => ({ tools: [
-      ...piEntries,
+      { name: 'list_tools', description: (terminal ? jobDiscovery(await allowedSurface()) : '') + D_LIST_TOOLS,
+        inputSchema: PI_LIST_TOOLS_JSON_SCHEMA, execution: { taskSupport: 'forbidden' as const } },
+      { name: 'call_tool', description: '新建普通任务时，list_tools 按工具名或 handoff 类目返回当前可用的 create_options。' + D_CALL_TOOL, inputSchema: PI_CALL_TOOL_JSON_SCHEMA, execution: { taskSupport: 'forbidden' as const } },
       ...(await ownerInteractionListing()),
       ...(await asyncQuestionListing()),
       ...(await machineListing()),
