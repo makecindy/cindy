@@ -1,7 +1,8 @@
 import { HomeHeaderGlassButton } from "./HomeHeaderGlassButton";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
+import { useIsFocused } from "expo-router";
 import { Share as ShareIcon, X } from "lucide-react-native";
-import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
+import { BackHandler, Platform, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
 import { ShareImageNativeButton } from "@/session/ShareImageNativeButton";
@@ -33,6 +34,17 @@ export function ShareSelectionBar({
   const { width, fontScale } = useWindowDimensions();
   const [barWidth, setBarWidth] = useState<number | null>(null);
   const stacked = (barWidth ?? width) / fontScale < 360;
+
+  const focused = useIsFocused();
+  const cancelSelection = useEffectEvent(onCancel);
+  useEffect(() => {
+    if (!focused || Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      cancelSelection();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [focused]);
 
   const cancelIcon = (
     <X
