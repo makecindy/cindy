@@ -220,6 +220,19 @@ describe('Cindy message inbox', () => {
     expect(h.calls.filter(call => call.path === '/inbox/contacts').length).toBe(before + 1);
   });
 
+  it('keeps colleague search usable without an organization and preserves other failures', async () => {
+    let failure: 'organization' | 'offline' = 'organization';
+    const h = harness({ beforeRequest: async path => {
+      if (path.startsWith('/inbox/colleagues')) throw failure === 'organization'
+        ? new PeerInboxError('ORGANIZATION_REQUIRED', 403)
+        : new PeerInboxError('OFFLINE');
+    } });
+
+    await expect(h.inbox.act({ kind: 'searchColleagues', query: '' })).resolves.toEqual([]);
+    failure = 'offline';
+    await expect(h.inbox.act({ kind: 'searchColleagues', query: 'Alex' })).rejects.toMatchObject({ code: 'OFFLINE' });
+  });
+
   it('stops handling automatically once the hourly limit for a person is reached', async () => {
     const h = harness({ preferences: { ...now, hourlyCap: 2 } });
     for (const text of ['a', 'b', 'c']) h.add(LIN, text);
