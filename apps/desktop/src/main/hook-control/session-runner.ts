@@ -866,7 +866,7 @@ async function collectOutboundForFinalText(
         throw new Error('Remote media is not available on this host');
       },
       allowedFileRoots,
-      provider: provider ?? (transfer?.uploadAttachment ? 'slack' : undefined),
+      provider: provider ?? 'slack',
       ...(canReadLocal && transfer?.uploadAttachment ? {
         uploadAttachment: transfer.uploadAttachment, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
       } : {}),

@@ -326,7 +326,6 @@ import { pluginGroupExcludedSession } from '../provider-group/pluginGroupSession
 import { PluginGroupStartNotDispatchedError } from '../provider-group/pluginGroupStartFailure.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
-import { isGatewayBudgetRejection } from '../../shared/usageLimitRecovery.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
 import { listProviderGroups, readProviderGroup } from '../provider-group/store.js';
 import { providerGroupReshare } from '../provider-group/reshareRuntime.js';
@@ -13302,9 +13301,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       createDispatchBackedSessionCreateAndEnqueuePorts({
         assertOwnerCurrent,
         modelGroupNoteText: {
-          t: key => t(key),
+          t: (key, locale) => t(key, locale),
           locale: () => getResolvedMainLocale(),
-          locationName: id => resolveDesktopModelGroupLocationName(id),
+          locationName: (id, locale) => resolveDesktopModelGroupLocationName(id, locale),
         },
         getExistingSession: async (sessionId) => {
           const session = await readProjectedSession(getDbClient().drizzle, sessionId, (row) =>
@@ -23228,6 +23227,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(readOnlyLocal ? { readOnlyLocal } : {}),
         ...('fromBotProfile' in binding || 'fromRecordedSelection' in binding || fromScheduledBaseline
           ? { overrideSelection: binding.selection } : {}),
+        recordExhaustion: result => log.debug('model group recovery stopped', result),
         recordUnavailable: (candidate) => {
           recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
             ...current,
@@ -23359,20 +23359,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const profiles = await readSessionRuntimeProfiles(sessionId);
     if (!profiles || !profiles.effective.providerId) return false;
     const normalizedSignals: InterruptedTurnErrorSignals = {
+      providerId: profiles.effective.providerId,
       ...(signals.errorData && typeof signals.errorData === 'object' ? (signals.errorData as InterruptedTurnErrorSignals) : {}),
       ...(signals.message ? { message: signals.message } : {}),
       ...(signals.reason ? { reason: signals.reason } : {}),
-      ...(signals.usageLimit ? { usageLimit: true } : {}),
+      ...(signals.usageLimit || signals.errorKind === 'usage_limit' ? { usageLimit: true } : {}),
       ...(signals.errorKind === 'auth' ? { sdkError: 'authentication_failed' } : {}),
     };
-    if (isGatewayBudgetRejection(normalizedSignals)) return false;
-    const scope = signals.usageLimit ? 'connection' : modelGroupFailureScope(normalizedSignals);
+    const scope = modelGroupFailureScope(normalizedSignals);
     if (scope === null) return false;
-    const accountUnavailable =
-      scope === 'connection' ||
-      signals.usageLimit === true ||
-      signals.errorKind === 'usage_limit' ||
-      signals.errorKind === 'auth';
+    const accountUnavailable = scope === 'connection';
     const cause = scope === 'safety-refusal' ? 'provider_safety_refusal' : modelGroupSwitchCause(normalizedSignals, scope);
     const fallback = await maybeApplySessionRuntimeFallback(
       sessionId,
@@ -29317,7 +29313,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
       for (const row of activityService?.listRestoredActiveSessions() ?? []) {
-        if (!activeIds.has(row.sessionId) && !provisioningById.has(row.sessionId)) sessionsList.push(row);
+        if (provisioningById.has(row.sessionId)) continue;
+        const index = sessionsList.findIndex((item) => item.sessionId === row.sessionId);
+        if (index < 0) {
+          sessionsList.push(row);
+          continue;
+        }
+        if (row.activityPhase !== 'needs-interaction') continue;
+        const current = sessionsList[index];
+        if (!current || current.activityPhase === 'needs-interaction') continue;
+        const { activityCompletionToken: _completionToken, ...existing } = current;
+        sessionsList[index] = { ...existing, activityPhase: 'needs-interaction', activityAttention: true };
       }
       const leadDevice = readDeviceLinkModelSelectionOrigin() === 'owner'
         ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
