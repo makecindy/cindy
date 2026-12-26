@@ -19223,6 +19223,8 @@
       "mcpCancel": "Cancelar",
       "alwaysAllowScoped": "Permitir sempre {{scope}} nesta tarefa",
       "alwaysAllowScopedHint": "Aplica-se a toda a tarefa e apenas ao que está listado aqui.",
+      "scopeEditFolder": "editar ficheiros em “{{path}}”",
+      "scopeReadFolder": "ler ficheiros em “{{path}}”",
       "alwaysAllowSessionHint": "Aplica-se a toda a tarefa, não apenas a este pedido.",
       "alwaysAllowForgePlugin": "Permitir sempre",
       "alwaysAllowForgePluginHint": "Ignorar confirmações futuras ao atualizar este plugin desenvolvido localmente a partir da mesma pasta.",

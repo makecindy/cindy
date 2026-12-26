@@ -108,7 +108,7 @@ vi.mock('lucide-react-native', async () => {
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended'
+    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended' || key === 'interaction.permission.sessionAllowScope'
       ? i18n.t(key, { ...options, lng: 'en' }) : key,
     i18n: { language: 'en' },
   }),
@@ -722,6 +722,15 @@ it.each([false, true])('renders IM source once with companion=%s and keeps the o
     const card = host.querySelector('[data-testid="interaction.permission.card"]')!;
     expect(card.children[1].textContent).toBe('Read the requested file');
   }
+});
+
+it.each([false, true])('names the folder a session approval opens with companion=%s', async companion => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId, toolName: 'Write', input: { file_path: '/repo/app/a.ts' },
+    suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit', ruleContent: '//repo/app/**' }] }],
+  } }]);
+  await act(async () => root.render(<Harness companion={companion} />));
+  expect(host.querySelector('[data-testid="interaction.permission.sessionAllowScope"]')?.textContent).toContain('/repo/app');
 });
 
 it('submits the host-provided Codex session approval from the shared guest always-allow button', async () => {

@@ -18956,6 +18956,8 @@
       "mcpCancel": "取消",
       "alwaysAllowScoped": "本任務都允許 {{scope}}",
       "alwaysAllowScopedHint": "作用於整個任務，且只限這裡列出的範圍。",
+      "scopeEditFolder": "修改「{{path}}」中的檔案",
+      "scopeReadFolder": "讀取「{{path}}」中的檔案",
       "alwaysAllowSessionHint": "作用於整個任務，不只是這一次請求。",
       "alwaysAllowForgePlugin": "始終允許",
       "alwaysAllowForgePluginHint": "後續從同一目錄更新此本機開發的插件時不再彈窗確認。",

@@ -18956,6 +18956,8 @@
       "mcpCancel": "キャンセル",
       "alwaysAllowScoped": "このタスクでは {{scope}} を常に許可",
       "alwaysAllowScopedHint": "このタスク全体に適用され、ここに挙げた範囲にのみ及びます。",
+      "scopeEditFolder": "「{{path}}」内のファイルの編集",
+      "scopeReadFolder": "「{{path}}」内のファイルの読み取り",
       "alwaysAllowSessionHint": "この 1 回のリクエストだけでなく、このタスク全体に適用されます。",
       "alwaysAllowForgePlugin": "常に許可",
       "alwaysAllowForgePluginHint": "今後、同じフォルダからこのローカル開発プラグインを更新するときは確認を省略します。",

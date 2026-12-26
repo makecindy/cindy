@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+
+import { claudeEditFolderRule, scopeClaudeSessionPermissionSuggestions } from '../session-permission-suggestions.js';
+
+const setMode = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
+const addDirectories = (...directories: string[]) => ({ type: 'addDirectories', directories, destination: 'session' });
+const editRules = (...contents: string[]) => ({
+  type: 'addRules', behavior: 'allow', destination: 'session',
+  rules: contents.map((ruleContent) => ({ toolName: 'Edit', ruleContent })),
+});
+const scope = (toolName: string, input: Record<string, unknown>, suggestions: unknown[], writableDirs: string[] = []) =>
+  scopeClaudeSessionPermissionSuggestions({ toolName, input, suggestions, workingDir: '/repo', writableDirs });
+
+describe('claudeEditFolderRule', () => {
+  it.each([
+    ['/repo', '//repo/**'],
+    ['/repo/', '//repo/**'],
+    ['/repo/app/[id]', '//repo/app/\\[id\\]/**'],
+    ['/repo/a*b', '//repo/a\\*b/**'],
+    ['/repo/a\\b', '//repo/a\\\\b/**'],
+    ['/资料/合同 (1)', '//资料/合同 (1)/**'],
+    ['C:\\Users\\me\\app', '//c/Users/me/app/**'],
+    ['D:/work', '//d/work/**'],
+  ])('scopes %s to exactly that folder', (dir, rule) => {
+    expect(claudeEditFolderRule(dir)).toBe(rule);
+  });
+
+  it.each(['/', 'C:\\', '', 'relative/dir', '~/repo', '\\\\server\\share\\x', '//server/share', '/repo/a?b', '/repo/end ', '/repo/ start/x', '/repo/a\nb'])(
+    'offers no rule for %j because it cannot be matched exactly',
+    (dir) => { expect(claudeEditFolderRule(dir)).toBeNull(); },
+  );
+});
+
+describe('scopeClaudeSessionPermissionSuggestions', () => {
+  it.each([
+    ['Write', { file_path: '/repo/src/a.ts' }],
+    ['Edit', { file_path: 'src/a.ts' }],
+    ['NotebookEdit', { notebook_path: '/repo/a.ipynb' }],
+  ])('turns a %s mode switch into a rule for the working folder', (toolName, input) => {
+    expect(scope(toolName, input, [setMode])).toEqual([editRules('//repo/**')]);
+  });
+
+  it('uses the writable folder that holds the file', () => {
+    expect(scope('Write', { file_path: '/shared/x/a.ts' }, [setMode], ['/shared'])).toEqual([editRules('//shared/**')]);
+  });
+
+  it('falls back to the parent folder for a file in no writable folder', () => {
+    expect(scope('Write', { file_path: '/readonly/docs/a.md' }, [setMode])).toEqual([editRules('//readonly/docs/**')]);
+    expect(scope('Write', { file_path: '/repo-other/a.md' }, [setMode])).toEqual([editRules('//repo-other/**')]);
+  });
+
+  it('keeps every spelling of an outside folder', () => {
+    expect(scope('Write', { file_path: '/link/a.ts' }, [setMode, addDirectories('/link', '/real')]))
+      .toEqual([editRules('//link/**', '//real/**')]);
+    expect(scope('Write', { file_path: '/link/a.ts' }, [addDirectories('/link')])).toEqual([editRules('//link/**')]);
+  });
+
+  it('withdraws the grant when any folder cannot be scoped', () => {
+    expect(scope('Write', { file_path: '/a.ts' }, [setMode, addDirectories('/')])).toEqual([]);
+    expect(scope('Write', { file_path: '/link/a.ts' }, [setMode, addDirectories('/link', '/real?')])).toEqual([]);
+    expect(scope('Write', {}, [setMode])).toEqual([]);
+  });
+
+  it('keeps command rules and outside folders but not the mode switch', () => {
+    const rule = { type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'rm x' }] };
+    expect(scope('Bash', { command: 'rm x' }, [rule, addDirectories('/repo'), setMode])).toEqual([rule]);
+    expect(scope('Bash', { command: 'rm x' }, [rule, addDirectories('/repo/sub', '/other'), setMode]))
+      .toEqual([rule, addDirectories('/other')]);
+  });
+
+  it('leaves suggestions without a mode switch or folder untouched', () => {
+    const suggestions = [{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'mcp__docs__read' }] }];
+    expect(scope('mcp__docs__read', {}, suggestions)).toEqual(suggestions);
+    expect(scopeClaudeSessionPermissionSuggestions({ toolName: 'Write', input: {}, suggestions: undefined, workingDir: '/repo', writableDirs: [] })).toBeUndefined();
+  });
+});

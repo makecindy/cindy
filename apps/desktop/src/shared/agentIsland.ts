@@ -57,6 +57,7 @@ export interface AgentIslandSessionSnapshot {
 export interface AgentIslandPermissionActionSnapshot {
   requestId: string;
   canAllowForSession: boolean;
+  sessionScope?: string;
 }
 
 export interface AgentIslandSessionActivity

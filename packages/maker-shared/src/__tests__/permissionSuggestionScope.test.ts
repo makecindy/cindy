@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeSessionPermissionScope } from '../lib/permissionSuggestionScope';
+import { describeSessionPermissionScope as describeScope } from '../permissionSuggestionScope.js';
+
+const describeSessionPermissionScope = (suggestions: readonly unknown[]) => describeScope(suggestions, {
+  editFolder: (path) => `edit ${path}`,
+  readFolder: (path) => `read ${path}`,
+});
 
 const sessionRule = (rules: unknown[]) => ({
   type: 'addRules',
@@ -72,6 +77,14 @@ describe('describeSessionPermissionScope', () => {
         { type: 'replaceRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' },
       ]),
     ).toBeNull();
+  });
+
+  it('文件夹授权写明能改或能读的文件夹', () => {
+    expect(describeSessionPermissionScope([
+      sessionRule([{ toolName: 'Edit', ruleContent: '//repo/app/\\[id\\]/**' }, { toolName: 'Edit', ruleContent: '/.claude/**' }]),
+      { type: 'addDirectories', directories: ['/shared'], destination: 'session' },
+    ])).toEqual(['edit /repo/app/[id]', 'Edit(/.claude/**)', 'read /shared']);
+    expect(describeSessionPermissionScope([{ type: 'addDirectories', directories: [], destination: 'session' }])).toBeNull();
   });
 
   it('rules 为空数组也算描述不出来', () => {

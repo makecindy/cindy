@@ -19048,6 +19048,8 @@
       "mcpCancel": "Abbrechen",
       "alwaysAllowScoped": "{{scope}} in dieser Aufgabe immer erlauben",
       "alwaysAllowScopedHint": "Gilt für die gesamte Aufgabe und nur für die hier aufgeführten Elemente.",
+      "scopeEditFolder": "Bearbeiten von Dateien in „{{path}}“",
+      "scopeReadFolder": "Lesen von Dateien in „{{path}}“",
       "alwaysAllowSessionHint": "Gilt für die gesamte Aufgabe, nicht nur für diese Anfrage.",
       "alwaysAllowForgePlugin": "Immer erlauben",
       "alwaysAllowForgePluginHint": "Künftige Bestätigungen beim Aktualisieren dieses lokal entwickelten Plugins aus demselben Ordner überspringen.",
