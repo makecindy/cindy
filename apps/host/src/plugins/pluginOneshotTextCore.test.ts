@@ -138,6 +138,14 @@ test('model selection ignores stored task preferences when the plugin opts out o
   assert.equal(reads, 1);
 });
 
+test('保留插件图文顺序和使用量归属', async () => {
+  const h = harness({});
+  const parts = [{ type: 'text' as const, text: 'p' }, { type: 'image' as const, url: 'data:image/png;base64,AA==' }];
+  await h.deps.oneshotText({ prompt: 'p', parts, timeoutMs: 60_000 });
+  assert.deepEqual(h.calls[0]?.options.parts, parts);
+  assert.equal(h.calls[0]?.options.source, 'plugin-text');
+});
+
 test('a oneshot dispatches once with the plugin-text source, the chosen route and the remaining budget', { timeout: 10_000 }, async () => {
   let clock = 1_000;
   const h = harness({ now: () => clock });

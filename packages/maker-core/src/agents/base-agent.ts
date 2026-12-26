@@ -1067,7 +1067,10 @@ export interface OneShotUsage {
   cacheCreateTokens?: number;
 }
 
+export type OneShotPart = { type: 'text'; text: string } | { type: 'image'; url: string };
+
 export interface OneShotOptions {
+  parts?: OneShotPart[];
   source?: string;
   sessionId?: string;
   providerId?: string;

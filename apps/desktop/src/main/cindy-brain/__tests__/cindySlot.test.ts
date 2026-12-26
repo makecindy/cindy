@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { getSharp } from '../../utils/lazySharp.js';
 import { importPickedFiles } from '../pickedFiles.js';
 
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
@@ -1928,6 +1929,69 @@ describe('快问快答(oneshot_text)', () => {
       oneshotText: vi.fn(async () => ({ ok: true as const, text: '好的', model: 'chain/mini' })),
       ...deps,
     });
+
+  const image = { type: 'image_url', image_url: {
+    url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==',
+  } };
+  const question = { type: 'text', text: '描述图片' };
+
+  it('图文交错保序，JSON 约束在最后一张图片之后', async () => {
+    const model = vi.fn(async () => ({ ok: true as const, text: '{}' }));
+    const { slot } = withText({ oneshotText: model });
+    const result = await slot.handleModelRequest('art', {
+      ...ONESHOT, prompt: [image, question, image], expectJson: true, maxTokens: 100,
+    });
+    expect(result).toMatchObject({ ok: true, text: '{}' });
+    const part = { type: 'image', url: image.image_url.url };
+    expect(model).toHaveBeenCalledWith(expect.objectContaining({
+      parts: [part, question, part, { type: 'text', text: expect.stringContaining('只输出 JSON') }],
+      maxTokens: 100,
+    }));
+  });
+
+  it('在发送前压缩超过 Anthropic 单图上限的 PNG', async () => {
+    const png = await getSharp()({ create: { width: 1400, height: 1400, channels: 3, background: 'red' } })
+      .png({ compressionLevel: 0 }).toBuffer();
+    const encoded = png.toString('base64');
+    expect(encoded.length).toBeGreaterThan(5 * 1024 * 1024);
+    expect(encoded.length).toBeLessThan(8 * 1024 * 1024);
+    let size = 0;
+    const { slot } = withText({ oneshotText: async ({ parts }) => {
+      const part = parts?.[1];
+      if (part?.type === 'image') size = part.url.slice(part.url.indexOf(',') + 1).length;
+      return { ok: true, text: 'ok' };
+    } });
+    expect(await slot.handleModelRequest('art', { ...ONESHOT, prompt: [question,
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,' + encoded } },
+    ] })).toMatchObject({ ok: true });
+    expect(size).toBeGreaterThan(0);
+    expect(size).toBeLessThanOrEqual(5 * 1024 * 1024);
+  });
+
+  it('图片处理期间切换账号会停止请求', async () => {
+    let owner = 'a';
+    const model = vi.fn(async () => ({ ok: true as const, text: 'ok' }));
+    const { slot } = withText({ oneshotText: model, getOwnerScopeKey: () => owner });
+    const result = slot.handleModelRequest('art', { ...ONESHOT, prompt: [question, image] });
+    owner = 'b';
+    expect(await result).toMatchObject({ errorCode: 'CANCELLED' });
+    expect(model).not.toHaveBeenCalled();
+  });
+
+  it('拒绝外部地址、伪造图片、缺少文字和超限图文，不占用后续请求额度', async () => {
+    const model = vi.fn(async () => ({ ok: true as const, text: 'ok' }));
+    const { slot } = withText({ oneshotText: model, getInflightLimit: () => 1 });
+    for (const prompt of [
+      [image], [question], [question, ...Array(17).fill(image)],
+      [question, image, { type: 'text', text: 'x'.repeat(32768) }],
+      ...['https://example.org/x.png', 'file:///x.png', 'data:image/png;base64,SGk='].map(url =>
+        [question, { type: 'image_url', image_url: { url } }]),
+    ]) {
+      expect(await slot.handleModelRequest('art', { ...ONESHOT, prompt })).toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    }
+    expect(model).not.toHaveBeenCalled();
+    expect(await slot.handleModelRequest('art', ONESHOT)).toMatchObject({ ok: true });
+  });
 
   it('propagates tool cancellation to oneshot text and releases the inflight budget', async () => {
     const controller = new AbortController();
