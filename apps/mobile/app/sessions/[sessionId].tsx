@@ -1645,6 +1645,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   shareSelectionRevisionRef.current = shareSelectionRevision;
   const shareOperationSeqRef = useRef(0);
   const [conversationShareBusy, setConversationShareBusy] = useState(false);
+  const shareBarFocused = useIsFocused();
   const [shareCharacterSrc, setShareCharacterSrc] = useState<string | null>(null);
   const [shareLogoSrc, setShareLogoSrc] = useState<string | null>(null);
   const shareLogoModeRef = useRef<string | null>(null);
@@ -15944,6 +15945,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <ShareSelectionBar
               busy={conversationShareBusy}
               count={shareSelectionCount}
+              focused={shareBarFocused}
               onCancel={cancelShareSelection}
               onShare={() => void shareSelectedConversation()}
             />
