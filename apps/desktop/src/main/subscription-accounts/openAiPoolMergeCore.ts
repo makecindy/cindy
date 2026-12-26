@@ -54,29 +54,50 @@ export function createLegacyOpenAiPoolImport(ports: LegacyOpenAiPoolPorts) {
         }
         const ref = resolveSubscriptionPoolProvider(member.providerId);
         if (ref?.kind !== 'openai') throw new Error('Unknown OpenAI account');
-        const native = pending && Object.hasOwn(pending, member.providerId)
-          ? pending[member.providerId].filter(id => pool.accounts.some(account => account.id === id)
-            && [member.providerId, providerId].includes(accountProviderId('openai', id)))
+        const saved = pending && Object.hasOwn(pending, member.providerId) ? pending[member.providerId] : undefined;
+        if ((pending && !saved) || saved?.some(id => !pool.accounts.some(account => account.id === id)
+          || ![member.providerId, providerId].includes(accountProviderId('openai', id)))) {
+          throw new Error('Subscription account changed during import');
+        }
+        const current = pending && member.providerId === providerId ? []
           : providerAccounts('openai', pool.accounts, member.providerId).map(account => account.id);
-        if (pending && native.length !== pending[member.providerId]?.length) throw new Error('Subscription account changed during import');
-        if (!native.length && ref.ownAccount && accountProviderId('openai', ref.ownAccount) === providerId) native.push(ref.ownAccount);
-        if (!native.length) throw new Error('Subscription account not available');
-        return { member, native };
+        const native = [...new Set([...(saved ?? []), ...current])];
+        if (!pending && !native.length && ref.ownAccount && accountProviderId('openai', ref.ownAccount) === providerId) native.push(ref.ownAccount);
+        return { member, native, subscription: true, ownAccount: ref.ownAccount };
       });
+      let missing = sources.filter(source => source.subscription && !source.native.length);
+      if (pending && missing.length > 1) {
+        for (const { native, ownAccount } of missing) {
+          if (ownAccount && pool.accounts.some(account => account.id === ownAccount)
+            && accountProviderId('openai', ownAccount) === providerId) native.push(ownAccount);
+        }
+        missing = missing.filter(source => !source.native.length);
+      }
+      if (missing.length > 1 || (missing.length && !pending)) throw new Error('Subscription account not available');
+      const claimed = new Set(sources.flatMap(source => source.native));
+      const placed = new Set(pending ? providerAccounts('openai', pool.accounts, providerId).map(account => account.id) : []);
+      if (pending) {
+        const origin = missing[0] ?? sources.find(source => source.subscription && source.member.providerId === providerId);
+        const remaining = [...placed].filter(id => !claimed.has(id));
+        if (missing.length && !remaining.length) throw new Error('Subscription account not available');
+        origin?.native.push(...remaining);
+      }
       const native = sources.flatMap(source => source.native);
-      const byId = new Map(sources.flatMap(({ member, native }) => native.map(id => [id, member] as const)));
+      const byId = new Map(sources.filter(source => source !== missing[0])
+        .flatMap(({ member, native }) => native.map(id => [id, member] as const)));
       const keys = sources.filter(source => !source.native.length).map(({ member }) => ({
         connectionId: member.providerId, weight: member.weight, limit: member.limit,
         limitSet: member.limitSet, paused: member.paused,
       }));
       await saveApiKeyPoolMembers(providerId, keys, assertCurrent, undefined, undefined, undefined, false,
-        Object.fromEntries(sources.filter(source => source.native.length).map(({ member, native }) => [member.providerId, native])));
+        Object.fromEntries(sources.filter(source => source.native.length)
+          .map(source => [source.member.providerId, source === missing[0] ? [] : source.native])));
       await updatePool('openai', current => {
         assertCurrent();
         return { ...current, ...(providerId === 'openai' ? { strategy: previous.strategy } : {}),
           accounts: current.accounts.map(account => {
             const member = byId.get(account.id);
-            if (!member) return account;
+            if (!member || (member.providerId !== providerId && placed.has(account.id))) return account;
             const oldSettings = previous.localAccountSettings;
             const weight = oldSettings?.weights?.[member.providerId];
             const explicitLimit = oldSettings?.limits && Object.hasOwn(oldSettings.limits, member.providerId);
