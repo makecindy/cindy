@@ -240,7 +240,7 @@ describe('runSessionCreateAndEnqueue', () => {
         modelName: 'GPT', sourceName: 'OpenAI', quota: null }],
     };
     const ports = makePorts({
-      resolveModelGroup: async () => mode === 'local' ? result : modelGroupResolveResultForRemote(result),
+      resolveModelGroup: async () => ({ ...(mode === 'local' ? result : modelGroupResolveResultForRemote(result)) }),
     });
     await expect(runSessionCreateAndEnqueue(baseRequest({
       agentKind: 'codex', model: 'gpt-5', providerId: 'openai', modelRoute: { routeId: 'daily', isSourceRoute: true },
