@@ -1165,4 +1165,15 @@ describe('command images under folded work', () => {
     render(block({ childItems: [group, tools(mkTool('live'), ['c'])], summary: true }));
     expect(shown()).toEqual(['a', 'b', 'c'].map(url));
   });
+
+  it('keeps the summary images newest when only the older steps have loaded', () => {
+    const deferred = { owner: {}, key: 'range', expanded: false, loading: false, failed: false,
+      images: media('c', 'd', 'e', 'f'), imageCallIds: new Set(['first']),
+      toggle: vi.fn(), retry: vi.fn(), setVisible: () => () => undefined };
+    const older = tools(mkTool('first'), ['a', 'b', 'c', 'd']);
+    const { rerender } = render(block({ childItems: [older], deferred }));
+    expect(shown()).toEqual(['c', 'd', 'e', 'f'].map(url));
+    rerender(block({ childItems: [older, tools(mkTool('live'), ['0'])], deferred }));
+    expect(shown()).toEqual(['d', 'e', 'f', '0'].map(url));
+  });
 });

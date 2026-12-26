@@ -114,6 +114,7 @@ export interface DeferredHistoryWork {
   previewComplete?: boolean;
   lines?: readonly HistoryWorkLine[];
   images?: readonly ProcessMediaRef[];
+  imageCallIds?: ReadonlySet<string>;
   awaitingDetails?: boolean;
   expanded: boolean;
   loading: boolean;

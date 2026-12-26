@@ -7176,7 +7176,8 @@ function collectMobileFoldImages(
     ...(deferred?.images ?? []),
     ...children.flatMap((child): ProcessMediaRef[] => {
       if (child.type === 'work_group') return collectMobileFoldImages(child.children, child.deferred);
-      return child.type === 'tool_group' ? child.tools.flatMap((tool) => commandStepImages(tool.secondaryBody)) : [];
+      return child.type === 'tool_group' ? child.tools.flatMap((tool) => deferred?.imageCallIds?.has(tool.source.clientId)
+        ? [] : commandStepImages(tool.secondaryBody)) : [];
     }),
   ];
 }

@@ -144,7 +144,8 @@ function collectFoldImages(
     ...children.flatMap((child): ProcessMediaRef[] => {
       if (child.kind === 'group') return collectFoldImages(child.childItems, child.deferred);
       return child.kind === 'tools'
-        ? child.toolCalls.flatMap((call) => commandStepImages(child.resultMap.get(call.clientId))) : [];
+        ? child.toolCalls.flatMap((call) => deferred?.imageCallIds?.has(call.clientId)
+          ? [] : commandStepImages(child.resultMap.get(call.clientId))) : [];
     }),
   ];
 }
