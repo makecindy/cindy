@@ -38,3 +38,20 @@ it('bounds a long unfinished sentence at a word boundary', () => {
   expect(prefix.endsWith('word')).toBe(true);
   expect(text.startsWith(prefix)).toBe(true);
 });
+
+it.each([false, true])('keeps prose after bare links during speech (complete: %s)', complete => {
+  expect(streamingSpeechText('请查看 https://example.org/test。然后点确定。', complete))
+    .toBe('请查看 。然后点确定。');
+  expect(streamingSpeechText('打开 https://example.org/教程，下一步。', complete)).toBe('打开 ，下一步。');
+  expect(streamingSpeechText('[文档](https://example.org/教程)。继续。', complete)).toBe('文档。继续。');
+  expect(streamingSpeechText('https://example.org/a_(b)?x=1&y=2。处理完成。', complete)).toBe('。处理完成。');
+  expect(streamingSpeechText('https://a.test/一。https://b.test/二。完成。', complete)).toBe('。。完成。');
+});
+
+it('releases a bare URL terminator at whitespace or completion and keeps stable path boundaries', () => {
+  expect(streamingSpeechText('打开 https://例子。', false)).toBe('打开');
+  expect(streamingSpeechText('打开 https://例子。 ', false)).toBe('打开 。');
+  expect(streamingSpeechText('打开 https://例子。', true)).toBe('打开 。');
+  expect(streamingSpeechText('打开 https://a.test/path。', false)).toBe('打开 。');
+  expect(streamingSpeechText('打开 https://a.test? 下一步。', false)).toBe('打开 ? 下一步。');
+});

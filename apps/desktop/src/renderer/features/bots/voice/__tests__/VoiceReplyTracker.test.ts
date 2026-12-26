@@ -65,10 +65,10 @@ describe('voice reply correlation', () => {
       '原计划 3~5 天，9:00~11:30。 删除 1~2~3，5结束，6。',
     );
   });
-  it('keeps a split numeric range when emitting a sentence and the final tail', () => {
+  function startSentencePlayback() {
     const tracker = new VoiceReplyTracker();
     tracker.expect('mine');
-    const take = (content: string, complete = false) =>
+    return (content: string, complete = false) =>
       tracker.take(
         [
           message('mine', 'user'),
@@ -81,6 +81,38 @@ describe('voice reply correlation', () => {
         ],
         true,
       );
+  }
+
+  it.each([
+    ['https://例子。', '测试/path'],
+    ['https://example.org。', '测试/path'],
+    ['https://例子。很长的域名', '/path'],
+    ['https://example.org?', 'page=2'],
+    ['https://example.org/a!', 'b'],
+  ])('keeps speaking when a bare URL continues after %s', (start, tail) => {
+    const take = startSentencePlayback();
+    const prefix = '先看这里。打开 ' + start;
+    expect(take(prefix)?.text).toBe('先看这里。');
+    expect(take(prefix + tail)).toBeNull();
+    expect(take(prefix + tail + ' 然后继续。')?.text).toBe('打开 然后继续。');
+    expect(take(prefix + tail + ' 然后继续。完成', true)?.text).toBe('完成');
+  });
+  it.each([
+    ['[r]: https://example.org/path', '?', 'page=2'],
+    ['[r]:\n  https://example.org/path', '!', 'more'],
+    ['> [r]: https://例子', '。', '测试/path'],
+  ])('preserves spoken reference labels while the destination grows: %s', (definition, boundary, tail) => {
+    const take = startSentencePlayback();
+    const prefix = '[文档][r]。继续。\n\n' + definition;
+    expect(take(prefix)?.text).toBe('文档。继续。');
+    expect(take(prefix + boundary)).toBeNull();
+    const extended = prefix + boundary + tail;
+    expect(take(extended)).toBeNull();
+    expect(take(extended + '\n\n下一句。')?.text).toBe('下一句。');
+    expect(take(extended + '\n\n下一句。结束', true)).toEqual({ id: 'answer', text: '结束', complete: true });
+  });
+  it('keeps a split numeric range when emitting a sentence and the final tail', () => {
+    const take = startSentencePlayback();
     expect(take('9:00~')).toBeNull();
     expect(take('9:00~11:30 开会。14:00~')?.text).toBe('9:00~11:30 开会。');
     expect(take('9:00~11:30 开会。14:00~16:00 培训', true)?.text).toBe('14:00~16:00 培训');
@@ -211,4 +243,10 @@ it('decodes signed PCM across odd byte boundaries and refuses a truncated last s
   expect(() => decoder.finish()).toThrow('Incomplete');
   expect([...decoder.decode(new Uint8Array([0]).buffer)]).toEqual([0]);
   expect(() => decoder.finish()).not.toThrow();
+});
+
+it('keeps adjacent Chinese instructions when suppressing bare URLs in a full reply', () => {
+  expect(speechText('请查看 https://example.org/test。然后点确定。')).toBe('请查看 。然后点确定。');
+  expect(speechText('打开 https://example.org/教程，下一步。')).toBe('打开 ，下一步。');
+  expect(speechText('https://a.test/一。https://b.test/二。完成。')).toBe('。。完成。');
 });
