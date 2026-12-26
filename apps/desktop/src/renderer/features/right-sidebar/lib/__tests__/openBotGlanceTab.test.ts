@@ -75,6 +75,7 @@ vi.mock('../sidebarCommands', () => ({
 }));
 
 import {
+  hydrateBotGlanceTabState,
   ensureBotGlanceOverviewTab,
   openBotGlanceTab,
   resetBotGlanceToOverview,
@@ -96,6 +97,14 @@ import {
 const bot = { id: 'bot-1', name: 'Filo' };
 
 describe('openBotGlanceTab', () => {
+  it('restores scoped companion tabs and rejects malformed saved state', () => {
+    const saved = 'plugin:_ns__local__test-ext:report';
+    expect(hydrateBotGlanceTabState({ activeSubTab: saved }).activeSubTab).toBe(saved);
+    for (const activeSubTab of ['plugin::tab', 'plugin:ext:../bad', 'plugin:ext:a:b', 3]) {
+      expect(hydrateBotGlanceTabState({ activeSubTab }).activeSubTab).toBe('overview');
+    }
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.buckets.clear();

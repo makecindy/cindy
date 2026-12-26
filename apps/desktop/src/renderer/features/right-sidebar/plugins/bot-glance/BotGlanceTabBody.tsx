@@ -1,5 +1,6 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
+import { useCompanionTabs } from './useCompanionTabs';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import { createRemoteBotSettingsTarget } from '@/features/bots/remoteBotSettingsTarget';
 import { hostDeclaresBotSettings, readBotSettingsCaps } from '@/features/bots/remoteBotSettingsClient';
@@ -357,7 +358,7 @@ function BotGlanceTabBodyInner({
     return buildSessionSourceLabelMap(sessions, projects, t('ccAgent.sidebar.dialogues'), t('settings.cindyMake.title'), sessionRowKey);
   }, [data.allTasks, localProjectInfo, remoteProjectInfo, t]);
 
-  const activeSubTab: BotGlanceSubTab = state.activeSubTab ?? 'overview';
+  const { tabs: extensions, activeSubTab, body: extensionBody } = useCompanionTabs(ctx, liveBot, state.activeSubTab);
 
   const switchSubTab = useCallback(
     (next: BotGlanceSubTab) => {
@@ -446,6 +447,7 @@ function BotGlanceTabBodyInner({
       badge: data.awaitingCount > 0 ? data.awaitingCount : undefined,
       badgeAccent: true,
     },
+    ...extensions,
     {
       id: 'channels',
       label: t('bots.channels.title'),
@@ -506,6 +508,15 @@ function BotGlanceTabBodyInner({
       })}
     </div>
   );
+
+  if (extensionBody) {
+    return (
+      <div className={ROOT_CLASS_NAME}>
+        {topTabStrip}
+        {viewVisible && extensionBody}
+      </div>
+    );
+  }
 
   if (activeSubTab === 'overview' && state.selectedTaskId) {
     const selectedItem =

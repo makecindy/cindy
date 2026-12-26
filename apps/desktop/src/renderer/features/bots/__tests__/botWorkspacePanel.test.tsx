@@ -12,6 +12,9 @@ import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveSchedul
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
+import * as roster from '@/cindy-brain/useInstalledGhosts';
+import * as pluginUi from '@/cindy-brain/PluginUiView';
+import * as runtime from '@/cindy-brain/runtimeStates';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
@@ -70,7 +73,11 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
     t: (key: string, options?: string | Record<string, unknown>) =>
-      typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}` : key,
+      typeof options === 'object' && 'count' in options
+        ? `${key}:${String(options.count)}`
+        : typeof options === 'object' && 'device' in options
+          ? `${key}:${String(options.device)}`
+          : key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
   }),
 }));
@@ -1704,6 +1711,132 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       }
     },
   );
+
+  function companionHostGhost(
+    instanceKey: string | undefined,
+    id: string,
+    companionsCapabilityApproved = true,
+    enabled = true,
+  ) {
+    const views = [{ id: 'panel', title: 'Panel', resourceUri: 'ui://panel', scope: 'task' }];
+    const contributions = [
+      { id: 'a', title: 'Alpha', position: 'companion.tab', view: 'panel' },
+      { id: 'b', title: 'Beta', position: 'companion.tab', view: 'panel' },
+    ];
+    return {
+      ...(instanceKey ? { instanceKey } : {}),
+      enabled,
+      companionsCapabilityApproved,
+      approval: {
+        state: 'approved',
+        revision: '1',
+        subjects: [
+          ...views.map((view) => ({
+            key: `view:${view.id}`,
+            detail: JSON.stringify({ resource: view.resourceUri, scope: view.scope }),
+          })),
+          ...contributions.map((item) => ({
+            key: `contribution:${item.id}`,
+            detail: JSON.stringify({ position: item.position, kind: 'button', view: item.view }),
+          })),
+        ],
+      },
+      manifest: {
+        schemaVersion: 3,
+        id,
+        name: id,
+        mcpApps: {
+          ui: {
+            resources: [{ uri: 'ui://panel', file: 'ui/panel.html' }],
+            tools: {},
+          },
+          host: { views, contributions },
+        },
+      },
+    };
+  }
+
+  it.each(['crashed', 'fused'])('reloads the selected companion plugin when its runtime is %s', (state) => {
+    const instanceKey = '_ns__local__test-ext';
+    const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue(
+      [companionHostGhost(instanceKey, 'test-ext')] as unknown as ReturnType<typeof roster.useInstalledGhosts>,
+    );
+    const status = vi.spyOn(runtime, 'useGhostRuntimeState').mockReturnValue(state);
+    const pluginView = vi.spyOn(pluginUi, 'PluginUiView').mockImplementation(() => <div data-testid="extension-view" />);
+    const reload = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, ghosts: { reload } });
+    try {
+      const panel = () => <BotGlanceTabBody
+        state={{ botId: 'one', activeSubTab: 'plugin:_ns__local__test-ext:a' }}
+        ctx={{ ...ctx, deviceLinkDeviceId: null }}
+      />;
+      const view = render(panel());
+      expect(status).toHaveBeenCalledWith(instanceKey);
+      expect(pluginView).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('settings.ghosts.panelError.reload'));
+      expect(reload).toHaveBeenCalledWith(instanceKey);
+      status.mockReturnValue('running');
+      view.rerender(panel());
+      expect(screen.getByTestId('extension-view')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+      installed.mockRestore();
+      status.mockRestore();
+      pluginView.mockRestore();
+    }
+  });
+
+  it('embeds approved companion.tab views after overview, guards companion context, shows remote notice, and falls back when disabled', () => {
+    const ghost = companionHostGhost(undefined, 'test-ext', true, true);
+    const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue(
+      [ghost] as unknown as ReturnType<typeof roster.useInstalledGhosts>,
+    );
+    const pluginView = vi.spyOn(pluginUi, 'PluginUiView').mockImplementation(({ sessionId, viewId, context }) => (
+      <div data-testid="extension-view">{JSON.stringify({ sessionId, viewId, context })}</div>
+    ));
+    try {
+      const panel = (botId: string, sessionId: string, deviceLinkDeviceId: string | null = null, deviceName?: string) => (
+        <BotGlanceTabBody
+          state={{ botId, deviceName, activeSubTab: 'plugin:test-ext:a' }}
+          ctx={{ ...ctx, sessionId, deviceLinkDeviceId }}
+        />
+      );
+      const view = render(panel('one', 'session1'));
+      const strip = screen.getByTestId('bot-glance-subtabs');
+      expect(strip.className).toContain('overflow-x-auto');
+      expect(strip.className).not.toContain('flex-wrap');
+      expect(within(strip).getAllByRole('tab').map(el => el.dataset.testid))
+        .toEqual(['overview', 'plugin:test-ext:a', 'plugin:test-ext:b', 'channels', 'memory']
+          .map(id => 'bot-glance-subtab-' + id));
+      expect(screen.getByTestId('extension-view').textContent)
+        .toBe(JSON.stringify({ sessionId: 'session1', viewId: 'panel', context: { companionTab: 'a', companion: 'one' } }));
+      view.rerender(panel('two', 'session2'));
+      expect(screen.getByTestId('extension-view').textContent)
+        .toBe(JSON.stringify({ sessionId: 'session2', viewId: 'panel', context: { companionTab: 'a', companion: 'two' } }));
+      ghost.companionsCapabilityApproved = false;
+      view.rerender(panel('two', 'session2'));
+      expect(screen.getByTestId('extension-view').textContent)
+        .toBe(JSON.stringify({ sessionId: 'session2', viewId: 'panel', context: { companionTab: 'a' } }));
+      view.rerender(panel('two', 'session2', 'remote', 'Studio Mac'));
+      expect(screen.queryByTestId('extension-view')).toBeNull();
+      expect(screen.queryByTestId('bot-glance-subtab-plugin:test-ext:a')).toBeNull();
+      expect(screen.getByTestId('companion-plugin-tab-unavailable').textContent)
+        .toBe('bots.glance.pluginTabLocalOnly:Studio Mac');
+      view.rerender(panel('two', 'session2'));
+      expect(screen.getByTestId('extension-view')).toBeTruthy();
+      installed.mockReturnValue([{ ...ghost, enabled: false }] as unknown as ReturnType<typeof roster.useInstalledGhosts>);
+      view.rerender(panel('two', 'session2'));
+      expect(screen.queryByTestId('extension-view')).toBeNull();
+      expect(screen.getByTestId('bot-glance-subtab-overview').getAttribute('aria-selected')).toBe('true');
+      installed.mockReturnValue([]);
+      view.rerender(panel('two', 'session2'));
+      expect(screen.queryByTestId('extension-view')).toBeNull();
+      expect(screen.getByTestId('bot-glance-subtab-overview').getAttribute('aria-selected')).toBe('true');
+    } finally {
+      installed.mockRestore();
+      pluginView.mockRestore();
+    }
+  });
 
   it('treats a handled worktree task as archived in detail header and reopens it via inboxHandled instead of archiving', async () => {
     setDataOwnerGeneration('fixture-owner', 1);

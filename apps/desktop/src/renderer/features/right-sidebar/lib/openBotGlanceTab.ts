@@ -1,3 +1,4 @@
+import { isPluginInstanceKey } from '../../../../shared/pluginIdentity';
 import { useCallback, useSyncExternalStore } from 'react';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
@@ -24,7 +25,7 @@ import {
   subscribe as subscribeSidebarTabs,
 } from '../store';
 
-export type BotGlanceSubTab = 'overview' | 'channels' | 'memory';
+export type BotGlanceSubTab = 'overview' | 'channels' | 'memory' | `plugin:${string}:${string}`;
 
 export interface BotGlanceTabState {
   botId: string;
@@ -40,7 +41,15 @@ export interface BotGlanceTabState {
   selectedTaskDeviceId?: string | null;
 }
 
+const COMPANION_TAB_ID = /^[a-z][a-z0-9_-]{0,63}$/;
+
 function hydrateSubTab(value: unknown): BotGlanceSubTab {
+  if (typeof value === 'string' && value.startsWith('plugin:')) {
+    const parts = value.split(':');
+    if (parts.length === 3 && isPluginInstanceKey(parts[1]) && COMPANION_TAB_ID.test(parts[2])) {
+      return value as BotGlanceSubTab;
+    }
+  }
   if (value === 'channels' || value === 'memory') return value;
   return 'overview';
 }
