@@ -15,7 +15,7 @@ import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { pendingQuestionLinks, questionHistoryLinks, questionFollowUpInput } from './taskQuestions';
 import { TaskTimeline } from './taskTimeline';
-import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, projectDirectoryName } from './protocol.generated';
+import { RoutedDeviceLinkClient, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, projectDirectoryName } from './protocol.generated';
 import { desktopViewer, defaultProjectMark, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
 import { cachedWorkRow, taskWorkRows } from './taskWork';
 import { TaskPlanStream } from './taskPlanStream';
@@ -427,14 +427,14 @@ export class Workspace {
       try { this.show({ pushPreview: this.native.readPushPreview(context) }); }
       catch (error) { this.show({ pushPreview: false }); this.report(error); }
     }
-    this.cache = await openCache(context);
+    this.cache = this.localCache = await openCache(context);
     this.id = await deviceIdentity(context);
     const saved = await readSession('cn.account-list');
     this.savedAccounts = Array.isArray(saved) ? saved.filter(row => row && typeof row.id === 'string' && typeof row.title === 'string') : [];
     const session = await readSession();
     if (session) {
       this.session = session;
-      this.start();
+      await this.startAccount();
     } else {
       this.show({ ssoWaiting: !!await pendingAuthorization(this.id) });
     }
@@ -532,7 +532,7 @@ export class Workspace {
     this.ticket = null;
     this.show({ accounts: [] });
     await this.accept(reply);
-    this.start();
+    await this.startAccount();
   }
   async accept(reply) {
     if (!reply.membership?.id || !reply.accessToken || !reply.refreshToken) throw feedbackError('login_response');
@@ -608,7 +608,7 @@ export class Workspace {
         await this.clearAccount(true, true);
       }
       if (this.session || this.authEpoch!==epoch+(owner?1:0)) throw feedbackError('login_signed_out');
-      if(reply){await this.accept(reply);this.start();await this.forgetParked(target);}
+      if(reply){await this.accept(reply);await this.startAccount();await this.forgetParked(target);}
       this.showSavedAccounts();
     }finally{this.switchingAccount=false;}
   }
@@ -671,14 +671,55 @@ export class Workspace {
       this.homePreferences.flush().catch(e => { if (this.session?.id === owner) this.report(e); });
     } catch (e) { this.report(e); }
   }
+  async startAccount() {
+    if (await this.settings.relays.restore()) this.start();
+  }
+  restartForRelay() {
+    const client = this.client;
+    this.client = undefined;
+    this.authEpoch++;
+    this.navigationEpoch++;
+    this.version++;
+    this.nameRevision++;
+    this.directoryEpoch = (this.directoryEpoch || 0) + 1;
+    this.cancelDiscovery();
+    this.peerRecovery?.clear();
+    this.home?.clear(false);
+    if (this.home) this.home = new HomeDevices(this);
+    this.homeReturn = this.directoryFlight = this.directoryRead = this.renamingSelf = undefined;
+    this.ready = this.directoryReady = false;
+    this.management = new HomeManagement(this);
+    this.notification = undefined;
+    this.companions = null;
+    this.recentImages.clear();
+    this.historyThumbnails.clear();
+    this.promptMemory.clear();
+    this.localMedia.clear();
+    this.pictureAssets.clear();
+    this.resetTask();
+    client?.stop();
+    this.show({ ...hostView, selfName: '', devices: [], companions: [], manualUnsyncedHosts: [], relay: '', error: '' });
+    this.start();
+  }
   start() {
     this.client?.stop();
-    const client = new DeviceLinkClient({
-      getWsUrl: () => relayUrl, getToken: () => this.token(), createWebSocket: createSocket,
+    this.localCache ??= this.cache;
+    this.cache = this.settings.relays.scopeCache(this.localCache);
+    const epoch = this.authEpoch;
+    const official = {
+      getWsUrl: () => relayUrl, createWebSocket: createSocket,
+      getToken: async () => {
+        if (epoch !== this.authEpoch) return null;
+        const token = await this.token();
+        return epoch === this.authEpoch ? token : null;
+      },
       ...(this.home ? { peerFailurePolicy: 'isolate-peer', backoffOfflineLinkOpen: true } : {}),
       getHello: () => ({ deviceName: 'Cindy HarmonyOS', platform: 'harmonyos', capabilities:[SHARED_TASK_CAPABILITY], app: 'cindy', appVersion: getControllerAppVersion(), remoteControlEnabled: false, busy: false }),
       logger: { debug() {}, info() {}, warn() {}, error() {} }
-    });
+    };
+    const relays = this.settings.relays;
+    const client = relays.route ? new RoutedDeviceLinkClient({ ...official, ...relays.connection() },
+      { active: () => epoch === this.authEpoch, options: official }) : new DeviceLinkClient(official);
     this.client = client;
     this.homePresence = new Map();
     this.suppressedPeers = new Set();
@@ -924,17 +965,22 @@ export class Workspace {
     const nameRevision = this.nameRevision;
     const current = () => client === this.client && this.directoryRead === revoked;
     let result;
+    const relays = this.settings.relays;
+    const custom = !!relays.route;
     try {
-      const token = await this.token();
-      try { result = await request(directoryUrl, null, token); }
-      catch (error) {
-        if (error.httpStatus !== 401 || !current()) throw error;
-        if (this.access === token) this.expires = 0;
-        result = await request(directoryUrl, null, await this.token());
+      if (custom) result = await relays.directory();
+      else {
+        const token = await this.token();
+        try { result = await request(directoryUrl, null, token); }
+        catch (error) {
+          if (error.httpStatus !== 401 || !current()) throw error;
+          if (this.access === token) this.expires = 0;
+          result = await request(directoryUrl, null, await this.token());
+        }
       }
     } catch (error) {
       if (!current()) return false;
-      if (this.session && [401,403].includes(error.httpStatus)) {
+      if (!custom && this.session && [401,403].includes(error.httpStatus)) {
         const account = this.session.id;
         const host = this.state.device;
         this.directoryEpoch = (this.directoryEpoch || 0) + 1;
@@ -1102,7 +1148,7 @@ export class Workspace {
         return permission;
       },
       startAudio:options=>this.native.callAudio({...options,canStart:()=>!this.backgrounded && this.callController===controller && options.canStart()}),
-      shouldPlayCue:()=>false, shouldEmitLevel:()=>false,
+      shouldPlayCue:()=>!this.backgrounded && this.callController===controller, shouldEmitLevel:()=>false,
       invoke:async(peer,channel,args,opts)=>{
         const guard=()=>{
           if(this.client!==client || this.session?.id!==owner || peer!==deviceId ||
@@ -3293,6 +3339,11 @@ export class Workspace {
 
   }
   external(event) {
+    if (event.relayInvitation) {
+      this.settings.relays.invitation = event.relayInvitation;
+      this.show({ relayInvitationRevision: (this.state.relayInvitationRevision || 0) + 1 });
+      return;
+    }
     if (event.agentNetInvitation) { this.report(feedbackError('guest_agent_net')); return; }
     if(event.invitation) {
       if(event.invitation.server!==sharedTaskInvitationServer(deviceLinkApiBaseUrl)) { this.report(feedbackError('guest_invalid')); return; }
@@ -3389,6 +3440,7 @@ export class Workspace {
     return buddy;
   }
   async routeNotification(target) {
+    if (this.settings.relays.route) return;
     const current = this.notificationGuard(), version = this.version;
     await this.devices(false);
     if (!current() || version !== this.version) return;
@@ -3492,9 +3544,10 @@ export class Workspace {
     this.renamingSelf = operation;
     this.nameRevision++;
     try {
-      const token = await this.token();
+      const relays = this.settings.relays;
+      const token = relays.route ? null : await this.token();
       if (!current()) throw feedbackError('login_signed_out');
-      const result = await patchSelfName(device, value, token);
+      const result = relays.route ? await relays.directory('PATCH', device, value) : await patchSelfName(device, value, token);
       if (!current()) throw feedbackError('login_signed_out');
       if (result?.deviceId !== device || !result.name?.trim()) throw feedbackError('device_name_receipt');
       await this.publishSelfName(result.name);
@@ -3632,11 +3685,13 @@ export class Workspace {
   async signedAttachment(path, check) {
     const ref = typeof path === 'string' && parseAttachmentOssRef(path);
     if (!ref || isSharedTaskMediaKey(ref.ossKey)) throw new Error('此附件需在电脑上打开');
-    const token = await this.token();
+    const relayMedia = this.settings.relays.media();
+    const token = relayMedia ? null : await this.token();
     check();
-    const result = await request(deviceLinkApiBaseUrl + '/api/device-link/media/presign-get', { key: ref.ossKey }, token);
+    const result = relayMedia ? await relayMedia('get', { key: ref.ossKey }) :
+      await request(deviceLinkApiBaseUrl + '/api/device-link/media/presign-get', { key: ref.ossKey }, token);
     check();
-    if (!/^https:\/\//i.test(result?.getUrl || '')) throw new Error('附件预览不可用');
+    if (!relayMedia && !/^https:\/\//i.test(result?.getUrl || '')) throw new Error('附件预览不可用');
     const expiry = Date.parse(result.expiresAt || '');
     return { uri: result.getUrl, until: Math.min(Date.now() + 60000, Number.isFinite(expiry) ? expiry : Infinity),
       size: ref.size, mimeType: ref.mimeType };
@@ -3984,6 +4039,7 @@ export class Workspace {
     this.show({ ...hostView, ...companionDisplayDefaults, companions: [], companionError: false, cloudCompanion: undefined, cloudProfile: undefined, cloudMessages: [], cloudOlder: false, cloudLoading: false, cloudError: false, shareLabel: '', shareText: '', shareFiles: [], pushEnabled: false, pushStatus: '', selfName: '', accounts: [], account: '', accountEmail: '', accountAvatar: '', accountOrg: '', accountOrgLogo: '', relay: '', devices: [], error: '' });
     await Promise.all([
       this.storeSession(null),
+      this.settings.relays.reset(owner, keepLocal),
       owner && !keepLocal && this.cache.forget(owner),
       this.context && this.native?.cleanExpiredShares?.(this.context, Date.now(), 0).catch(() => {}),
     ]);

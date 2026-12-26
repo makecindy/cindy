@@ -1,3 +1,5 @@
+import { RelaySettings } from './relaySettings';
+import { ComputerSettings } from './computerSettings';
 import { DictionaryView } from './workspace';
 
 export interface OnlineHostItem {
@@ -114,6 +116,8 @@ export interface DiagnosticRow {
 }
 
 export class SettingsService {
+  readonly relays: RelaySettings;
+  computerSettings(): ComputerSettings;
   onlineHosts(): OnlineHostItem[];
   pairedDesktopVersions(): OnlineHostItem[];
   mutateVoiceDictionary(hostId: string, input: DictionaryMutation): Promise<DictionaryView>;

@@ -40,6 +40,10 @@ const invitationFeedback = {
   'sharedTask.invitationRenew': 'guest_invite_renew',
 };
 
+function supportsSharing(client) {
+  return (client?.crossAccountConnection?.() ?? client)?.hasServerCapability(SHARED_TASK_CAPABILITY) === true;
+}
+
 export class GuestTasks {
   constructor(app) {
     this.app = app;
@@ -55,7 +59,7 @@ export class GuestTasks {
             app.session?.id === owner &&
             epoch === app.authEpoch &&
             client === app.client &&
-            client?.hasServerCapability(SHARED_TASK_CAPABILITY) === true,
+            supportsSharing(client),
         };
       },
       request: async (path, options) => {
@@ -66,7 +70,7 @@ export class GuestTasks {
     });
   }
   async list() {
-    if (!this.app.client?.hasServerCapability(SHARED_TASK_CAPABILITY)) throw feedbackError('action_unavailable');
+    if (!supportsSharing(this.app.client)) throw feedbackError('action_unavailable');
     const client = this.app.client,
       epoch = this.app.authEpoch,
       owner = this.app.session?.id;

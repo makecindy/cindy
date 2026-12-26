@@ -71,6 +71,12 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   const render = () => callbacks.get('writeData')(output.buffer);
 
   render();
+  await call.playCue('connected');
+  render();
+  assert.ok(output.some(v => v !== 0));
+  for (let i = 0; i < 6; i++) render();
+  assert.ok(output.every(v => v === 0));
+  assert.deepEqual(events, []);
   await call.enqueuePlayback('reply', encoded, 24000, true);
   assert.deepEqual(events, []);
   render();
@@ -183,6 +189,12 @@ test('register, rotate and unbind one device and import only granted share URIs'
     await restarted.native.disablePush('owner','access');
     assert.deepEqual(calls.slice(-2), [tasks,chat].map(url=>({url,method:'DELETE',body:{token:'one'}})));
     assert.equal(await restarted.native.restorePush('owner'), 'disabled');
+    ws.settings = { relays: { route: { name: 'Studio' } } };
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
+    assert.deepEqual(calls.slice(-2).map(c => [c.url, c.method]), [[tasks, 'DELETE'], [chat, 'PUT']]);
+    ws.settings.relays.route = undefined;
+    launch({ uri: 'cindycn://relay/join?test' }, ability);
+    assert.deepEqual(events.pop(), { relayInvitation: 'cindycn://relay/join?test' });
     failures.add(chat);
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
     failures.clear();
