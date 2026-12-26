@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { TeammateManagementCallbacks } from '@cindy/mcps';
+import { openBlobFile, parseBlobUrl } from '../cindy-media/blobStore.desktop.js';
+import { sessionCanRead } from '../cindy-media/ledger.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { broadcastCompanionWallpapers } from '../appearance-settings-ipc.js';
 import { patchCompanionWallpaper, readCompanionWallpapers, resetCompanionWallpaper } from '../companion-wallpaper-settings.js';
@@ -25,8 +28,10 @@ import {
   botProjectRepository,
   getBotMemoryService,
   readBotSettingsProfile,
+  setBotProfileAvatar,
   updateBotProfile,
 } from '../localDb/ipc/bots.js';
+import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarBytes.js';
 import {
   deleteBotSkillForSettings,
   readBotSkillForSettings,
@@ -48,6 +53,8 @@ import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ip
 import { getVoiceSettingsHostApi } from '../voice-conversation/index.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { parseRemoteBotModelChain } from '../../shared/botModelChain.js';
+import { BOT_AVATAR_MAX_BYTES } from '../../shared/botAvatarValue.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   createTeammateManagementCore,
   type TeammateManagementCorePorts,
@@ -99,6 +106,48 @@ export function createDesktopTeammateManagementCallbacks(
     },
     async updateProfile(input, expectedVersion) {
       const updated = await updateBotProfile(input, expectedVersion, deps.validateCapabilityAdditions);
+      return updated as unknown as TeammateProfileRecord;
+    },
+    async setAvatarFromMedia({ callerSessionId, botId, avatarUrl, expectedVersion, expectedAvatar, assertCurrent }) {
+      const parsed = parseBlobUrl(avatarUrl);
+      if (!parsed) {
+        throwIpcError('INVALID_PARAMS', 'avatar 必须是有效的 cindy-media://blobs/ 图片地址');
+      }
+      const readable = await sessionCanRead(parsed.hash, callerSessionId, getDbClient().drizzle);
+      await assertCurrent();
+      if (!readable) {
+        throwIpcError('PERMISSION_DENIED', '当前会话无权读取该图片，请先通过导入或上传将图片加入当前任务');
+      }
+      let opened: Awaited<ReturnType<typeof openBlobFile>>;
+      try {
+        opened = await openBlobFile(avatarUrl);
+      } catch {
+        throwIpcError('INVALID_PARAMS', '图片文件不存在或无法读取');
+      }
+      let buffer: Buffer;
+      try {
+        await assertCurrent();
+        if (opened.totalSize <= 0 || opened.totalSize > BOT_AVATAR_MAX_BYTES) {
+          throwIpcError('INVALID_PARAMS', '头像图片必须小于 5 MB');
+        }
+        const data = Buffer.alloc(opened.totalSize);
+        let offset = 0;
+        while (offset < data.length) {
+          await assertCurrent();
+          const { bytesRead } = await opened.file.read(data, offset, data.length - offset, offset);
+          if (!bytesRead) throwIpcError('INVALID_PARAMS', '图片文件不存在或无法读取');
+          offset += bytesRead;
+        }
+        buffer = data;
+      } finally {
+        await opened.file.close().catch(() => {});
+      }
+      await assertCurrent();
+      if (createHash('sha256').update(buffer).digest('hex') !== parsed.hash) {
+        throwIpcError('INVALID_PARAMS', '图片校验失败，请重新导入后重试');
+      }
+      const mimeType = validateBotAvatarBuffer(buffer);
+      const updated = await setBotProfileAvatar(botId, { buffer, mimeType }, expectedVersion, expectedAvatar);
       return updated as unknown as TeammateProfileRecord;
     },
     async retryInvitation(botId) {
