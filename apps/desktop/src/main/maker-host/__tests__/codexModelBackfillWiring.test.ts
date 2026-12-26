@@ -11,7 +11,7 @@ const makerHostSource = readFileSync(resolve(__dirname, '..', 'index.ts'), 'utf8
 describe('Codex model backfill wiring', () => {
   it('routes OAuth startup discovery through the isolated control-plane host', () => {
     expect(makerHostSource).toContain(
-      "refreshLive: () => makerRef.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', }),",
+      "refreshLive: (observe) => makerRef.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', ...(observe ? { observePhase: observe } : {}), }),",
     );
   });
 });
