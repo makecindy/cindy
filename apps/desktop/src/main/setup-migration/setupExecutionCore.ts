@@ -271,8 +271,11 @@ export async function captureSetupExecution(root: () => string, current: () => v
           return entry;
         });
         if (replacement) {
+          const prior = [...replacement.entries].every(entry => entry.written)
+            ? [...new Set([...replacement.entries].flatMap(entry => entry.written!))].sort() : undefined;
           for (const old of history) old.effects = old.effects.filter(entry => !replacement.entries.has(entry));
           replacements.delete(keys[0]);
+          if (prior) for (const entry of entries) entry.written = prior;
         }
         run.effects.push(...entries);
         publish();
@@ -372,7 +375,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
           const expected = digest(target);
           if ([...pending].some(entry => entry.target !== undefined && entry.target !== expected)) blocked();
           await execution.check();
-          const recorded = [...pending].every(entry => entry.written)
+          const recorded = [...pending].every(entry => entry.result !== 'pending' && entry.written)
             ? new Set([...pending].flatMap(entry => entry.written!)) : null;
           const confirmed = await readBack(recorded && {
             settled: history.every(old => old.effects.every(entry =>
