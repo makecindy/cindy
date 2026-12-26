@@ -14,7 +14,7 @@ import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState, UserContentBlock, UserMessage } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
-import { HOOK_SESSION_BUSY_BEFORE_DISPATCH, type HookRunOutcome } from '../dispatcher';
+import { createHookDispatcher, HOOK_SESSION_BUSY_BEFORE_DISPATCH, type HookRunOutcome } from '../dispatcher';
 import { imText } from '../../im/shared/imText';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
 
@@ -7980,5 +7980,479 @@ describe('on-demand official project runner', () => {
       .rejects.toThrow('not enough space');
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
     expect(projectAccess.activated).not.toHaveBeenCalled();
+  });
+});
+
+describe('IM pre-launch and retry-launch cancellation', () => {
+  beforeEach(() => {
+    fakeMaker.createSession.mockReset().mockImplementation(async (opts: { id?: string }) => makeFakeSession(opts.id ?? 'sess-x'));
+  });
+
+  const imageAttachment = (name: string) => ({
+    name,
+    mimeType: 'image/png',
+    dataBase64: Buffer.from(`png-${name}`).toString('base64'),
+  });
+
+  function makeManualCancelSession(id: string) {
+    const base = makeFakeSession(id);
+    base.send = vi.fn(
+      async (
+        _msg: unknown,
+        opts: {
+          afterTurnReserved?: () => Promise<void> | void;
+          beforeProviderStart?: () => Promise<void> | void;
+          onAccepted?: () => Promise<void>;
+        },
+      ) => {
+        await opts.afterTurnReserved?.();
+        await opts.beforeProviderStart?.();
+        await opts.onAccepted?.();
+        return { accepted: true };
+      },
+    );
+    return base;
+  }
+
+  function makeCancelDispatcher(
+    runner: ReturnType<typeof createMakerHookSessionRunner>,
+    abortSession?: (sessionId: string) => Promise<void>,
+  ) {
+    const map = new Map<string, string>();
+    const sent: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const dispatcher = createHookDispatcher({
+      accountInitiallyActive: true,
+      getConnection: () => ({
+        id: 'conn-1',
+        name: 'Hook Test',
+        url: 'wss://example.invalid',
+        enabled: true,
+        workspaces: { repo: 'D:/repo' },
+        createdAt: 0,
+      }),
+      bindings: {
+        get: (c, k) => map.get(`${c}|${k}`) ?? null,
+        set: (c, k, sid) => { map.set(`${c}|${k}`, sid); },
+        remove: (c, k) => { map.delete(`${c}|${k}`); },
+      },
+      runner,
+      ...(abortSession ? { abortSession } : {}),
+      log,
+    });
+    const send = (m: { type: string; payload: unknown }) => {
+      sent.push({ type: m.type, payload: m.payload as Record<string, unknown> });
+      return true;
+    };
+    return {
+      dispatcher,
+      send,
+      turnEnds: () => sent.filter((m) => m.type === 'turn.end').map((m) => m.payload),
+    };
+  }
+
+  it('cancels during attachment preparation without launching the turn or processing remaining attachments', async () => {
+    let releaseFirstIngest!: () => void;
+    const firstIngestStarted = new Promise<void>((resolve) => {
+      cindyMock.ingestMedia.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((done) => { releaseFirstIngest = done; });
+        return { hash: 'a'.repeat(64), ext: 'png', mimeType: 'image/png', bytes: 8, url: `cindy-media://blobs/${'a'.repeat(64)}.png`, deduplicated: false, refIds: ['r1'] };
+      });
+    });
+    let createdSession!: ReturnType<typeof makeFakeSession>;
+    fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => {
+      createdSession = makeFakeSession(opts.id ?? 'sess-att-cancel');
+      return createdSession;
+    });
+
+    const runner = createMakerHookSessionRunner({ log });
+    const { dispatcher, send, turnEnds } = makeCancelDispatcher(runner);
+    try {
+      dispatcher.handleDispatch('conn-1', {
+        requestId: 'req-att-1',
+        externalKey: 'slack:dm:U1:att-cancel',
+        workspace: 'repo',
+        sessionId: null,
+        prompt: 'check images',
+        attachments: [imageAttachment('one.png'), imageAttachment('two.png')],
+      }, send);
+
+      await firstIngestStarted;
+      dispatcher.cancel('conn-1', 'req-att-1');
+      releaseFirstIngest();
+
+      await vi.waitFor(() => expect(turnEnds()).toHaveLength(1));
+      expect(turnEnds()[0]).toMatchObject({
+        requestId: 'req-att-1',
+        status: 'cancelled',
+        errorMessage: null,
+      });
+      expect(cindyMock.ingestMedia).toHaveBeenCalledTimes(1);
+      expect(createdSession.send).not.toHaveBeenCalled();
+      expect(h.createMessage).not.toHaveBeenCalled();
+      expect(h.eventCbs.size).toBe(0);
+    } finally {
+      dispatcher.dispose();
+    }
+  });
+
+  it('cancels during retry backoff when only cancelSignal aborts', async () => {
+    vi.useFakeTimers();
+    try {
+      const firstSession = makeManualCancelSession('sess-retry-wait');
+      const secondSession = makeFakeSession('sess-retry-wait');
+      fakeMaker.createSession
+        .mockResolvedValueOnce(firstSession as never)
+        .mockResolvedValueOnce(secondSession as never);
+      const cancelController = new AbortController();
+      const onTurnTerminal = vi.fn();
+      const runner = createMakerHookSessionRunner({ log });
+
+      const runPromise = runner.run(baseReq({
+        sessionId: 'sess-retry-wait',
+        cancelSignal: cancelController.signal,
+        onTurnTerminal,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      h.eventCbs.get('sess-retry-wait')!({
+        type: 'error',
+        data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      cancelController.abort();
+      const outcome = await runPromise;
+
+      expect(outcome.status).toBe('error');
+      expect(outcome.errorMessage).toBe(imText('imBot.text.hook.run.cancelledBeforeRun'));
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+      expect(secondSession.send).not.toHaveBeenCalled();
+      expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels while retry session is starting without launching retry send', async () => {
+    vi.useFakeTimers();
+    try {
+      const firstSession = makeManualCancelSession('sess-retry-start');
+      const retrySession = makeFakeSession('sess-retry-start');
+      let resolveRetrySession!: (s: typeof retrySession) => void;
+      const retryCreateStarted = new Promise<void>((resolve) => {
+        fakeMaker.createSession
+          .mockResolvedValueOnce(firstSession as never)
+          .mockImplementationOnce(() => {
+            resolve();
+            return new Promise((done) => { resolveRetrySession = done; }) as never;
+          });
+      });
+      let cancelled = false;
+      const cancelController = new AbortController();
+      const onTurnTerminal = vi.fn();
+      const runner = createMakerHookSessionRunner({ log });
+
+      const runPromise = runner.run(baseReq({
+        sessionId: 'sess-retry-start',
+        isCancelRequested: () => cancelled,
+        cancelSignal: cancelController.signal,
+        onTurnTerminal,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      h.eventCbs.get('sess-retry-start')!({
+        type: 'error',
+        data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await retryCreateStarted;
+
+      cancelled = true;
+      cancelController.abort();
+      resolveRetrySession(retrySession);
+      const outcome = await runPromise;
+
+      expect(outcome.status).toBe('error');
+      expect(outcome.errorMessage).toBe(imText('imBot.text.hook.run.cancelledBeforeRun'));
+      expect(firstSession.send).toHaveBeenCalledTimes(1);
+      expect(retrySession.send).not.toHaveBeenCalled();
+      expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+      expect(h.eventCbs.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels right before launch and inside beforeProviderStart without persisting or starting provider', async () => {
+    let cancelled = false;
+    const cancelController = new AbortController();
+    const session1 = makeFakeSession('sess-pre-launch');
+    fakeMaker.createSession.mockResolvedValueOnce(session1 as never);
+    h.peekPendingHandoff.mockImplementationOnce(async () => {
+      cancelled = true;
+      cancelController.abort();
+      return null;
+    });
+    const runner = createMakerHookSessionRunner({ log });
+    const preLaunchOutcome = await runner.run(baseReq({
+      sessionId: 'sess-pre-launch',
+      isCancelRequested: () => cancelled,
+      cancelSignal: cancelController.signal,
+    }));
+    expect(preLaunchOutcome.status).toBe('error');
+    expect(preLaunchOutcome.errorMessage).toBe(imText('imBot.text.hook.run.cancelledBeforeRun'));
+    expect(session1.send).not.toHaveBeenCalled();
+    expect(h.createMessage).not.toHaveBeenCalled();
+    expect(h.eventCbs.size).toBe(0);
+
+    let cancelledAtSend = false;
+    const cancelAtSend = new AbortController();
+    const session2 = makeFakeSession('sess-at-launch');
+    const providerRan = vi.fn();
+    session2.send.mockImplementationOnce(async (_msg: unknown, opts: {
+      afterTurnReserved?: () => Promise<void> | void;
+      beforeProviderStart?: () => Promise<void> | void;
+      onAccepted?: () => Promise<void>;
+    }) => {
+      await opts.afterTurnReserved?.();
+      cancelledAtSend = true;
+      cancelAtSend.abort();
+      await opts.beforeProviderStart?.();
+      await opts.onAccepted?.();
+      providerRan();
+      return { accepted: true };
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(session2 as never);
+    const atLaunchOutcome = await runner.run(baseReq({
+      sessionId: 'sess-at-launch',
+      isCancelRequested: () => cancelledAtSend,
+      cancelSignal: cancelAtSend.signal,
+    }));
+    expect(atLaunchOutcome.status).toBe('error');
+    expect(atLaunchOutcome.errorMessage).toBe(imText('imBot.text.hook.run.cancelledBeforeRun'));
+    expect(providerRan).not.toHaveBeenCalled();
+    expect(h.createMessage).not.toHaveBeenCalled();
+    expect(h.eventCbs.size).toBe(0);
+  });
+
+  it('notifies turn terminal once and preserves emitted progress when cancelled after send acceptance and send later rejects', async () => {
+    vi.useFakeTimers();
+    try {
+      let cancelled = false;
+      const cancelController = new AbortController();
+      const progressFrames: string[] = [];
+      const onTurnTerminal = vi.fn();
+      const session = makeManualCancelSession('sess-post-accept-cancel');
+      session.send.mockImplementationOnce(async (_msg: unknown, opts: {
+        afterTurnReserved?: () => Promise<void> | void;
+        beforeProviderStart?: () => Promise<void> | void;
+        onAccepted?: () => Promise<void>;
+      }) => {
+        await opts.afterTurnReserved?.();
+        await opts.beforeProviderStart?.();
+        await opts.onAccepted?.();
+        h.eventCbs.get('sess-post-accept-cancel')?.({
+          type: 'text',
+          data: { text: 'visible progress before cancel', isFinal: false },
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+        cancelled = true;
+        cancelController.abort();
+        throw new Error('aborted during send');
+      });
+      fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const outcome = await runner.run(baseReq({
+        sessionId: 'sess-post-accept-cancel',
+        isCancelRequested: () => cancelled,
+        cancelSignal: cancelController.signal,
+        onProgress: (text) => progressFrames.push(text),
+        onTurnTerminal,
+      }));
+
+      expect(outcome.status).toBe('error');
+      expect(outcome.errorMessage).toBe(imText('imBot.text.hook.run.cancelledBeforeRun'));
+      expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+      expect(h.createMessage).toHaveBeenCalledTimes(1);
+      expect(progressFrames.some((frame) => frame.includes('visible progress before cancel'))).toBe(true);
+      expect(h.eventCbs.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not notify turn terminal when cancelled before send acceptance', async () => {
+    let cancelled = false;
+    const cancelController = new AbortController();
+    const onTurnTerminal = vi.fn();
+    const session = makeFakeSession('sess-pre-accept-cancel');
+    session.send.mockImplementationOnce(async (_msg: unknown, opts: {
+      afterTurnReserved?: () => Promise<void> | void;
+      beforeProviderStart?: () => Promise<void> | void;
+      onAccepted?: () => Promise<void>;
+    }) => {
+      await opts.afterTurnReserved?.();
+      cancelled = true;
+      cancelController.abort();
+      await opts.beforeProviderStart?.();
+      await opts.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+    const runner = createMakerHookSessionRunner({ log });
+    const outcome = await runner.run(baseReq({
+      sessionId: 'sess-pre-accept-cancel',
+      isCancelRequested: () => cancelled,
+      cancelSignal: cancelController.signal,
+      onTurnTerminal,
+    }));
+
+    expect(outcome.status).toBe('error');
+    expect(outcome.errorMessage).toBe(imText('imBot.text.hook.run.cancelledBeforeRun'));
+    expect(onTurnTerminal).not.toHaveBeenCalled();
+    expect(h.createMessage).not.toHaveBeenCalled();
+    expect(h.eventCbs.size).toBe(0);
+  });
+
+  it('runs a new message normally immediately after cancelling the previous turn', async () => {
+    let releaseFirstIngest!: () => void;
+    const firstIngestStarted = new Promise<void>((resolve) => {
+      cindyMock.ingestMedia.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((done) => { releaseFirstIngest = done; });
+        return { hash: 'a'.repeat(64), ext: 'png', mimeType: 'image/png', bytes: 8, url: `cindy-media://blobs/${'a'.repeat(64)}.png`, deduplicated: false, refIds: ['r1'] };
+      });
+    });
+    let session1!: ReturnType<typeof makeFakeSession>;
+    let session2!: ReturnType<typeof makeFakeSession>;
+    fakeMaker.createSession
+      .mockImplementationOnce(async (opts: { id?: string }) => {
+        session1 = makeFakeSession(opts.id ?? 'sess-follow-up');
+        return session1;
+      })
+      .mockImplementationOnce(async (opts: { id?: string }) => {
+        const sid = opts.id ?? 'sess-follow-up';
+        session2 = makeFakeSession(sid);
+        session2.send.mockImplementationOnce(async (_msg: unknown, sendOpts: {
+          afterTurnReserved?: () => Promise<void> | void;
+          beforeProviderStart?: () => Promise<void> | void;
+          onAccepted?: () => Promise<void>;
+        }) => {
+          await sendOpts.afterTurnReserved?.();
+          await sendOpts.beforeProviderStart?.();
+          await sendOpts.onAccepted?.();
+          queueMicrotask(() => {
+            h.eventCbs.get(sid)?.({ type: 'text', data: { text: 'second turn ok', isFinal: true } });
+            h.eventCbs.get(sid)?.({ type: 'done', data: null });
+          });
+          return { accepted: true };
+        });
+        return session2;
+      });
+
+    const runner = createMakerHookSessionRunner({ log });
+    const { dispatcher, send, turnEnds } = makeCancelDispatcher(runner);
+    try {
+      dispatcher.handleDispatch('conn-1', {
+        requestId: 'req-old',
+        externalKey: 'slack:dm:U1:follow-up',
+        workspace: 'repo',
+        sessionId: null,
+        prompt: 'first',
+        attachments: [imageAttachment('first.png')],
+      }, send);
+
+      await firstIngestStarted;
+      dispatcher.cancel('conn-1', 'req-old');
+      releaseFirstIngest();
+      await vi.waitFor(() => expect(turnEnds()).toHaveLength(1));
+      expect(turnEnds()[0]).toMatchObject({ requestId: 'req-old', status: 'cancelled', errorMessage: null });
+      expect(session1.send).not.toHaveBeenCalled();
+
+      dispatcher.handleDispatch('conn-1', {
+        requestId: 'req-new',
+        externalKey: 'slack:dm:U1:follow-up',
+        workspace: 'repo',
+        sessionId: null,
+        prompt: 'second',
+        attachments: [imageAttachment('second.png')],
+      }, send);
+
+      await vi.waitFor(() => expect(turnEnds()).toHaveLength(2));
+      expect(turnEnds()[1]).toMatchObject({
+        requestId: 'req-new',
+        status: 'ok',
+        finalText: 'second turn ok',
+        errorMessage: null,
+      });
+      expect(session2.send).toHaveBeenCalledTimes(1);
+      expect(h.createMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      dispatcher.dispose();
+    }
+  });
+
+  it('keeps parent behavior: delivers attachments without cancel, succeeds on retry, and cancels while running', async () => {
+    const sessionOk = makeFakeSession('sess-parity-att');
+    fakeMaker.createSession.mockResolvedValueOnce(sessionOk as never);
+    const runner = createMakerHookSessionRunner({ log });
+    const attOutcome = await runner.run(baseReq({
+      sessionId: 'sess-parity-att',
+      attachments: [imageAttachment('a.png'), imageAttachment('b.png')],
+    }));
+    expect(attOutcome.status).toBe('ok');
+    expect(cindyMock.ingestMedia).toHaveBeenCalledTimes(2);
+    expect(sessionOk.send).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers();
+    try {
+      const retry1 = makeManualCancelSession('sess-parity-retry');
+      const retry2 = makeManualCancelSession('sess-parity-retry');
+      fakeMaker.createSession
+        .mockResolvedValueOnce(retry1 as never)
+        .mockResolvedValueOnce(retry2 as never);
+      const retryPromise = runner.run(baseReq({ sessionId: 'sess-parity-retry' }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-parity-retry')!({
+        type: 'error',
+        data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(retry2.send).toHaveBeenCalledTimes(1);
+      h.eventCbs.get('sess-parity-retry')!({ type: 'text', data: { text: 'retry ok', isFinal: true } });
+      h.eventCbs.get('sess-parity-retry')!({ type: 'done', data: null });
+      const retryOutcome = await retryPromise;
+      expect(retryOutcome.status).toBe('ok');
+      expect(retryOutcome.finalText).toBe('retry ok');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    let runningSession!: ReturnType<typeof makeManualCancelSession>;
+    fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => {
+      runningSession = makeManualCancelSession(opts.id ?? 'sess-parity-running');
+      return runningSession;
+    });
+    const { dispatcher, send, turnEnds } = makeCancelDispatcher(runner, async (sid) => {
+      h.eventCbs.get(sid)?.({ type: 'error', data: { message: 'aborted by user', isTerminal: true } });
+    });
+    try {
+      dispatcher.handleDispatch('conn-1', {
+        requestId: 'req-running',
+        externalKey: 'slack:dm:U1:running',
+        workspace: 'repo',
+        sessionId: null,
+        prompt: 'long task',
+      }, send);
+      await vi.waitFor(() => expect(runningSession?.send).toHaveBeenCalledTimes(1));
+      dispatcher.cancel('conn-1', 'req-running');
+      await vi.waitFor(() => expect(turnEnds()).toHaveLength(1));
+      expect(turnEnds()[0]).toMatchObject({ requestId: 'req-running', status: 'cancelled', errorMessage: null });
+    } finally {
+      dispatcher.dispose();
+    }
   });
 });
