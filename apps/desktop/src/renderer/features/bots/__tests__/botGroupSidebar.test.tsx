@@ -70,8 +70,6 @@ vi.mock('@/state/agentIslandActivity', async () => {
     useAgentIslandActivityMap: () => mocks.islandActivity,
     useAgentIslandActivitiesFor: () => useSyncExternalStore(subscribe, read, read),
     useLocalTurnInboxPolicies: () => new Map(),
-    useLocalAutoRunStarts: () => new Map(),
-    getLastLocalAutoRunStart: () => undefined,
   };
 });
 vi.mock('@/hooks/useCCSessions', async importOriginal => ({
@@ -120,6 +118,7 @@ vi.mock('../BotGenerationLabel', () => ({
   BotGenerationLabel: ({ sessionId }: { sessionId?: string }) => <span>{`generation:${sessionId}`}</span>,
 }));
 
+import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 import { TeammatesSection } from '../TeammatesSection';
 
 function bot(id: string, name: string, extraSessions: unknown[] = []) {
@@ -397,6 +396,56 @@ describe('TeammatesSection group chats', () => {
     } finally {
       writeTeammatesViewMode('owner', 'list');
     }
+  });
+
+  describe('from the collapsed rail panel', () => {
+    async function archiveFromPanel() {
+      mocks.groups = [managedGroup()];
+      const trigger = document.createElement('button');
+      trigger.dataset.railPanelTrigger = 'teammates';
+      document.body.append(trigger);
+      const view = await renderSidebar();
+      view.rerender(<TeammatesSection railCollapsed />);
+      act(() => railPanelStore.openSection('teammates', { right: 56, top: 190 }, trigger, true));
+      const panel = document.querySelector<HTMLElement>('[data-rail-panel-level="1"]')!;
+      const row = panel.querySelector<HTMLElement>('[data-bot-group-id="g1"]')!;
+      const button = row.matches('button') ? row : row.querySelector('button')!;
+      button.focus();
+      fireEvent.keyDown(button, { key: 'F10', shiftKey: true });
+      fireEvent.click(await screen.findByRole('menuitem', { name: archiveKey }));
+      await waitFor(() => expect(mocks.manage).toHaveBeenCalledOnce());
+      return { view, trigger, panel, button };
+    }
+    afterEach(() => {
+      act(() => railPanelStore.closeAll());
+      document.querySelector('[data-rail-panel-trigger="teammates"]')?.remove();
+    });
+
+    it('moves focus to a visible row after the archived group disappears', async () => {
+      const { view, panel } = await archiveFromPanel();
+      mocks.groups = [managedGroup(true)];
+      view.rerender(<TeammatesSection railCollapsed />);
+      await waitFor(() => expect(document.activeElement).toBe(panel.querySelector('button')));
+    });
+
+    it('returns focus to the buddies icon when the panel has already closed', async () => {
+      const { view, trigger } = await archiveFromPanel();
+      act(() => railPanelStore.closeAll());
+      mocks.groups = [managedGroup(true)];
+      view.rerender(<TeammatesSection railCollapsed />);
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+    });
+
+    it('reports a failed archive outside the hidden sidebar and keeps focus on the panel row', async () => {
+      const toastError = vi.spyOn(toast, 'error');
+      mocks.manage.mockResolvedValueOnce({ ok: false, errorCode: 'REVISION_CONFLICT' });
+      const { button } = await archiveFromPanel();
+      await waitFor(() => expect(toastError)
+        .toHaveBeenCalledExactlyOnceWith('bots.groupChat.server.settings.conflict'));
+      expect(screen.queryByRole('alert')).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(button));
+      toastError.mockRestore();
+    });
   });
 
   it('keeps cancelled archives untouched and blocks old-account confirmations and responses', async () => {

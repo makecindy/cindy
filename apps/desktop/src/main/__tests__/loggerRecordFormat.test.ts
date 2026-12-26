@@ -15,7 +15,7 @@ import {
   MAIN_LOG_RECORD_HEAD_RE,
   RECORD_FORMAT_SENTINEL_MSG,
 } from '../../shared/mainLogRecordFormat';
-import { createLogger, initLogger, setLogLevel } from '../logger';
+import { createLogger, flushMainLogSync, getCurrentMainLogPath, initLogger, setLogLevel } from '../logger';
 import { diagnosticOperation, StallDiagnostics } from '@cindy/device-link';
 import { collectLogs } from '../log-upload/collect';
 import { RELAY_SWITCH_LOG_EVENT, RELAY_SWITCH_LOG_SCOPE, RelaySwitchTrace, relaySwitchReason } from '../remote-agent/relaySwitchLogging';
@@ -25,10 +25,13 @@ import { observeExplicitAbort, receiveExplicitStop } from '../maker-ipc/explicit
 import { createAgentNetSharingDiagnostics } from '../device-link/agentNetSharingDiagnostics';
 
 let logDir = '';
+let logUncaught: NodeJS.UncaughtExceptionListener;
 
 beforeAll(() => {
   logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-logger-format-'));
+  const before = new Set(process.listeners('uncaughtException'));
   initLogger({ isDev: false, level: 'trace', logDir });
+  logUncaught = process.listeners('uncaughtException').find(listener => !before.has(listener))!;
 });
 
 afterAll(() => {
@@ -62,6 +65,39 @@ function recordScopes(content: string): string[] {
 }
 
 describe('main 日志的记录边界（写侧）', () => {
+  it('bounds macOS connect warnings without leaking the exception or hiding fatal errors', () => {
+    const lifecycle = createLogger('lifecycle');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+    const darwin = Object.create(process, { platform: { value: 'darwin' } });
+    try {
+      vi.stubGlobal('process', Object.create(darwin, { type: { value: 'browser' } }));
+      const connect = () => {
+        const err = Object.assign(new Error('PRIVATE_CONNECT_ADDRESS'), { code: 'EADDRNOTAVAIL', syscall: 'connect' });
+        logUncaught(err, 'uncaughtException');
+      };
+      connect();
+      connect();
+      now.mockReturnValue(160_000);
+      connect();
+      const reused = Object.assign(new Error('independent-failure'), { code: 'EADDRNOTAVAIL', syscall: 'connect' });
+      logUncaught(reused, 'uncaughtException');
+      lifecycle.error('unrelated cleanup failed', reused);
+      logUncaught(Object.assign(new Error('bind-failure'), { code: 'EADDRNOTAVAIL', syscall: 'bind' }), 'uncaughtException');
+      vi.stubGlobal('process', darwin);
+      logUncaught(Object.assign(new Error('host-failure'), { code: 'EADDRNOTAVAIL', syscall: 'connect' }), 'uncaughtException');
+      flushMainLogSync();
+      const content = fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+      expect(content).not.toContain('PRIVATE_CONNECT_ADDRESS');
+      expect(content).toContain('[ERROR] [lifecycle] unrelated cleanup failed Error: independent-failure');
+      expect(content.match(/\[WARN \] \[process\] transient network error syscall=connect code=EADDRNOTAVAIL/g)).toHaveLength(2);
+      expect(content).toContain('[FATAL] [process] uncaughtException: Error: bind-failure');
+      expect(content).toContain('[FATAL] [process] uncaughtException: Error: host-failure');
+    } finally {
+      now.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('collects bounded sharing renewal diagnostics without private identifiers or error text', async () => {
     setLogLevel('info');
     try {

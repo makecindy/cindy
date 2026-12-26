@@ -328,7 +328,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],
         [SUPERSEDE_ASYNC_QUESTIONS]: so[SUPERSEDE_ASYNC_QUESTIONS],
         [AUTO_REVIEW_SOURCE_CONTENT]: so[AUTO_REVIEW_SOURCE_CONTENT],
-        [AUTO_REVIEW_DELEGATED_CONTINUATION]: rejectTaskReceiptContinuation ? undefined : so[AUTO_REVIEW_DELEGATED_CONTINUATION],
+        ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !rejectTaskReceiptContinuation && restoredSteerIntent !== ''
+          ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION] }
+          : {}),
         [AUTO_REVIEW_USER_INTENT]: restoredSteerIntent,
       });
       awaitingSteerAck = false;

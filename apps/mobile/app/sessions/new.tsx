@@ -400,6 +400,7 @@ import {
   registerPendingPrecreatedWorktree,
 } from '@/session/precreatedWorktreeRecovery';
 import { extractMobileSessionReferences, prepareMobileQueuedSessionReferences } from '@/session/sessionReferences';
+import { beginSessionStart, cancelSessionStart, goalStartId } from '@/session/sessionStarting';
 import {
   applyNewSessionModelPreferencePatch,
   peekNewSessionPreferences,
@@ -6707,6 +6708,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ...buildRemoteCreateSessionOptions(finalDraft, precreatedWorktree?.originalWorkingDir),
         id: sessionId,
       };
+      beginSessionStart(sessionId, goalStartId(sessionId));
       const created = await maker.createSession(createOpts);
       const result = normalizeCreateSessionResult(created);
       if (!result) {
@@ -6813,6 +6815,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }
       handedOff = true;
     } catch (err) {
+      cancelSessionStart(sessionId, goalStartId(sessionId));
       if (!isCurrentOwner()) return;
       if (precreatedWorktree && !sessionClaimed && worktreeAccountId) {
         try {

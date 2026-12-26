@@ -9,18 +9,18 @@ export type PreviewReader = (
   url: string, offset: number, revision?: string, options?: PluginPreviewReadOptions, signal?: AbortSignal,
 ) => Promise<PluginPageFetchResult>;
 
-export interface PreviewBytes { expected?: number; received?: number; cached?: number }
+export interface PreviewBytes { expected?: number; received?: number; cached?: number; transferred?: number }
 
 const maxCacheBytes = 16 * 1024 * 1024;
-const cache = new Map<string, { sha256: string; bytes: Uint8Array; wire: number }>();
+const cache = new Map<string, { sha256: string; bytes: Uint8Array }>();
 let cacheBytes = 0;
 subscribeMobileAuthOwner(() => { cache.clear(); cacheBytes = 0; });
 
-function remember(key: string, sha256: string, bytes: Uint8Array, wire: number) {
+function remember(key: string, sha256: string, bytes: Uint8Array) {
   cacheBytes -= cache.get(key)?.bytes.length ?? 0;
   cache.delete(key);
   if (bytes.length > maxCacheBytes) return;
-  cache.set(key, { sha256, bytes, wire });
+  cache.set(key, { sha256, bytes });
   cacheBytes += bytes.length;
   while (cacheBytes > maxCacheBytes) {
     const oldest = cache.keys().next().value!;
@@ -36,21 +36,6 @@ function join(chunks: Uint8Array[], size: number) {
   let at = 0;
   for (const part of chunks) { bytes.set(part, at); at += part.length; }
   return bytes;
-}
-
-function gunzip(bytes: Uint8Array, limit: number) {
-  const inflate = new Inflate({ windowBits: 31 });
-  const output: Uint8Array[] = [];
-  let length = 0;
-  inflate.onData = (part) => {
-    if (!(part instanceof Uint8Array) || part.length > limit - length) throw invalid();
-    output.push(part);
-    length += part.length;
-  };
-  let complete = false;
-  inflate.onEnd = (status) => { complete = status === 0; };
-  if (!inflate.push(bytes, true) || inflate.err || !complete) throw invalid();
-  return join(output, length);
 }
 
 export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: string; pluginId: string }) {
@@ -84,14 +69,25 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
     check();
     if (first.notModified) {
       if (!key || !hit || first.sha256 !== hit.sha256 || hit.bytes.length > limit || first.nextOffset !== undefined || first.base64) throw invalid();
-      remember(key, hit.sha256, hit.bytes, hit.wire);
-      onBytes?.({ expected: hit.wire, cached: hit.wire });
+      remember(key, hit.sha256, hit.bytes);
+      onBytes?.({ expected: hit.bytes.length, cached: hit.bytes.length });
       return { mime: first.mime, bytes: hit.bytes, route: 'cache' };
     }
     const total = first.transferSize;
     if (total !== undefined && (!Number.isSafeInteger(total) || total < 0 || total > limit)) throw invalid();
-    if (total) onBytes?.({ expected: total });
+    const gzip = first.encoding === 'gzip' ? new Inflate({ windowBits: 31 }) : undefined;
     const chunks: Uint8Array[] = [];
+    let length = 0;
+    let complete = false;
+    let reported = 0;
+    if (gzip) {
+      gzip.onData = (part) => {
+        if (!(part instanceof Uint8Array) || part.length > limit - length) throw invalid();
+        chunks.push(part);
+        length += part.length;
+      };
+      gzip.onEnd = (status) => { complete = status === 0; };
+    } else if (total) onBytes?.({ expected: total });
     let offset = 0;
     let more = true;
     const append = (part: PluginPageFetchResult) => {
@@ -102,8 +98,15 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
       more = part.nextOffset !== undefined;
       if (offset > limit || (more && (part.nextOffset !== offset || !chunk.length)) ||
           (total !== undefined && (offset > total || more !== (offset < total)))) throw invalid();
-      chunks.push(chunk);
-      onBytes?.({ received: chunk.length });
+      if (gzip) {
+        if (!gzip.push(chunk, !more) || gzip.err) throw invalid();
+        const decoded = length - reported;
+        reported = length;
+        onBytes?.(decoded > 0 ? { received: decoded, transferred: chunk.length } : { transferred: chunk.length });
+      } else {
+        chunks.push(chunk);
+        onBytes?.({ received: chunk.length, transferred: chunk.length });
+      }
     };
     append(first);
     const stride = 48 * 1024;
@@ -119,9 +122,10 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
     }
     check();
     if (total !== undefined && offset !== total) throw invalid();
-    const wire = join(chunks, offset);
-    const bytes = first.encoding === 'gzip' ? gunzip(wire, limit) : wire;
-    if (key && first.sha256 && /^[a-f0-9]{64}$/.test(first.sha256)) remember(key, first.sha256, bytes, offset);
+    if (gzip && !complete) throw invalid();
+    const bytes = join(chunks, gzip ? length : offset);
+    if (gzip) onBytes?.({ expected: length });
+    if (key && first.sha256 && /^[a-f0-9]{64}$/.test(first.sha256)) remember(key, first.sha256, bytes);
     return { mime: first.mime, bytes, route: first.encoding ?? 'plugin' };
   };
 }
