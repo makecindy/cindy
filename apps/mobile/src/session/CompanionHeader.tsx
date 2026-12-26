@@ -44,7 +44,7 @@ function CompanionHeaderContent({ nativeHeader, sidebarToggle, topicsEnabled = f
   const styles = useThemedStyles(makeStyles);
   const navigation = useTeammateNavigation();
   const router = useRouter();
-  const cloud = useCloudCompanionHome(true);
+  const cloud = useCloudCompanionHome(true, { deviceId, botId: resource.ref.id });
   const isCloudCompanion = Boolean(
     cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id),
   );
