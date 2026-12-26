@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import { acceptLegalTerms, createLspPreferences, developerConnection, listLlamaRepositoryFiles } from '../stage5LocalPreferencesCore.js';
+import { createLlamaCppService } from '../local-model-runtime/llamaCppService.js';
 import { resolveHfRepository } from '../local-model-runtime/llamaCppDownloads.js';
 
 const roots: string[] = [];
@@ -29,6 +30,25 @@ it.each(['ready','navigated','stopped'] as const)('only the original document re
   else if (scenario === 'ready') await expect(result).resolves.toMatchObject({ state: 'ready', code: expect.stringContaining('34123') });
   else await expect(result).resolves.toEqual({ state: 'stopped' });
   expect(read).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [new TypeError('terminated'), 'DOWNLOAD_NETWORK'],
+  [new DOMException('timed out', 'TimeoutError'), 'DOWNLOAD_TIMEOUT'],
+  [new SyntaxError('invalid JSON'), 'MODEL_NOT_FOUND'],
+] as const)('preserves metadata body failures during lookup and download: %s', async (error, reason) => {
+  const service = createLlamaCppService(await directory());
+  const input = { repo: 'owner/model', file: 'Qwen4-35B-A3B-Q8_0.gguf' };
+  const ports = {
+    fetch: async () => error instanceof SyntaxError
+      ? new Response('{')
+      : new Response(new ReadableStream({ start(controller) { controller.error(error); } })),
+    transfer: vi.fn(),
+  };
+  await expect.soft(service.download(input, ports)).rejects.toThrow(reason);
+  await expect(listLlamaRepositoryFiles(input.repo,
+    (repo, signal) => resolveHfRepository(repo, signal, ports), () => {})).rejects.toThrow(reason);
+  expect(ports.transfer).not.toHaveBeenCalled();
 });
 
 it.each([true, false])('model metadata follows only the approved source and sums shards, approved=%s', async approved => {
