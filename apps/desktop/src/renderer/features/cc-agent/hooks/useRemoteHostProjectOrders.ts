@@ -157,7 +157,6 @@ function retainRemoteOrders(ids: readonly string[]): () => void {
       subscription.count -= 1;
       if (subscription.count > 0) continue;
       subscriptions.delete(key);
-      // Keep the last order visible, but refresh after a gap in push coverage.
       const cached = remoteOrderCacheByLink.get(link)?.get(key);
       if (cached) cached.fetchedAt = null;
       remoteOrderInFlightByLink.get(link)?.delete(key);
