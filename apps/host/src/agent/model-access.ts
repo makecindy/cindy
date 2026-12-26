@@ -11,6 +11,12 @@ import { heldCredentialMessage } from './held-credentials.js';
 import type { BuiltinApiKeyWriter } from './provider-config.js';
 import { holdError } from './profile-hold.js';
 
+const HOST_CREDENTIALS_AUTO_RECOVERY = {
+  minIntervalMs: 60_000,
+  maxDelayMs: 5 * 60_000,
+  maxAttempts: 3,
+} as const;
+
 export function createHostModelAccess(options: {
   ownerId: string; region: AuthRegion;
   cloudAuthenticated?: boolean;
@@ -79,6 +85,7 @@ export function createHostModelAccess(options: {
     readXdKey: () => { check(); return options.readKey(); },
     writeXdKey: (value, guard) => write(value, options.writeKey, guard),
     store,
+    autoRecovery: HOST_CREDENTIALS_AUTO_RECOVERY,
     onStatusChange: status => { if (current()) options.publish(status); },
     log,
   });

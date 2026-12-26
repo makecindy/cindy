@@ -468,6 +468,83 @@ describe('credentialsSync', () => {
       expect(h.written).toEqual(['sk-b']);
       expect(h.sync.getStatus().state).toBe('ok');
     });
+
+    it('does not schedule background timers when autoRecovery is omitted (desktop default)', async () => {
+      const retryAt = Date.now() + 9_000;
+      const h = makeHarness({ retryDelaysMs: [2_000, 8_000] });
+      h.fetchMock.mockRejectedValueOnce(Object.assign(serverError('RATE_LIMITED', 429), { retryAt }));
+      h.fetchMock.mockResolvedValue(credentials);
+      h.sync.handleAuthChange(login('user-a'));
+      await flush();
+      expect(h.sync.getStatus().state).toBe('failed');
+      expect(h.fetchMock).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      expect(h.fetchMock).toHaveBeenCalledTimes(1);
+      expect(h.sync.getStatus().state).toBe('failed');
+    });
+
+    it('schedules bounded autoRecovery at retryAt and clears the timer on sign-out, account switch, or manual key', async () => {
+      const autoRecovery = { minIntervalMs: MINUTE, maxDelayMs: 5 * MINUTE, maxAttempts: 3 };
+      const retryAt = Date.now() + 9_000;
+      const h = makeHarness({ retryDelaysMs: [2_000, 8_000], autoRecovery });
+      h.fetchMock.mockRejectedValueOnce(Object.assign(serverError('RATE_LIMITED', 429), { retryAt }));
+      h.fetchMock.mockResolvedValue(credentials);
+      h.sync.handleAuthChange(login('user-a'));
+      await flush();
+      expect(h.sync.getStatus().state).toBe('failed');
+      expect(h.fetchMock).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(8_999);
+      expect(h.fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.fetchMock).toHaveBeenCalledTimes(2);
+      expect(h.sync.getStatus().state).toBe('ok');
+
+      const capped = makeHarness({ retryDelaysMs: [2_000, 8_000], autoRecovery });
+      capped.fetchMock.mockImplementation(() =>
+        Promise.reject(Object.assign(serverError('RATE_LIMITED', 429), { retryAt: Date.now() + 9_000 })),
+      );
+      capped.sync.handleAuthChange(login('user-a'));
+      await flush();
+      expect(capped.fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(capped.fetchMock).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      expect(capped.fetchMock).toHaveBeenCalledTimes(4);
+
+      const tooLong = makeHarness({ retryDelaysMs: [2_000, 8_000], autoRecovery });
+      tooLong.fetchMock.mockRejectedValue(
+        Object.assign(serverError('RATE_LIMITED', 429), { retryAt: Date.now() + 10 * MINUTE }),
+      );
+      tooLong.sync.handleAuthChange(login('user-a'));
+      await flush();
+      await vi.advanceTimersByTimeAsync(15 * MINUTE);
+      expect(tooLong.fetchMock).toHaveBeenCalledTimes(1);
+
+      const signedOut = makeHarness({ retryDelaysMs: [2_000, 8_000], autoRecovery });
+      signedOut.fetchMock.mockRejectedValue(
+        Object.assign(serverError('RATE_LIMITED', 429), { retryAt: Date.now() + 9_000 }),
+      );
+      signedOut.sync.handleAuthChange(login('user-a'));
+      await flush();
+      signedOut.sync.handleAuthChange({ isAuthenticated: false });
+      await vi.advanceTimersByTimeAsync(2 * MINUTE);
+      expect(signedOut.fetchMock).toHaveBeenCalledTimes(1);
+
+      const switched = makeHarness({ retryDelaysMs: [2_000, 8_000], autoRecovery });
+      switched.fetchMock
+        .mockRejectedValueOnce(Object.assign(serverError('RATE_LIMITED', 429), { retryAt: Date.now() + 9_000 }))
+        .mockResolvedValue({ ...credentials, apiKey: 'sk-b' });
+      switched.sync.handleAuthChange(login('user-a'));
+      await flush();
+      switched.sync.handleAuthChange(login('user-b'));
+      await flush();
+      expect(switched.fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2 * MINUTE);
+      expect(switched.fetchMock).toHaveBeenCalledTimes(2);
+      expect(switched.written).toEqual(['sk-b']);
+    });
   });
 
   describe('resyncAfterKeyRejection(Key 被拒后的静默同步)', () => {

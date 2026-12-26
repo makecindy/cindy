@@ -62,6 +62,12 @@ export interface CredentialsRotationScope {
 
 type KeyWriter = (key: string, assertCommit?: () => void) => boolean | Promise<boolean>;
 
+export interface CredentialsAutoRecoveryOptions {
+  minIntervalMs: number;
+  maxDelayMs: number;
+  maxAttempts: number;
+}
+
 export interface CredentialsSyncDeps {
   isProviderEnabled?(): boolean;
   captureOperationFence?(): CredentialsOperationFence;
@@ -73,6 +79,7 @@ export interface CredentialsSyncDeps {
   store: ModelAccessCredentialsStore;
   onStatusChange(status: ModelAccessStatus): void;
   retryDelaysMs?: number[];
+  autoRecovery?: CredentialsAutoRecoveryOptions;
   sleep?(ms: number): Promise<void>;
   log?: {
     info(msg: string): void;
@@ -121,8 +128,38 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
   let currentUserId: string | null = null;
   let currentRealm: AuthRegion | null = null;
   let recoverableFailure: { at: number; retryAt: number } | null = null;
+  let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoRecoveryAttempts = 0;
 
   const isProviderEnabled = () => deps.isProviderEnabled?.() !== false;
+
+  function clearAutoRecoveryTimer(): void {
+    if (recoveryTimer === null) return;
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+  }
+
+  function scheduleAutoRecovery(myEpoch: number): void {
+    const policy = deps.autoRecovery;
+    if (!policy || !recoverableFailure || myEpoch !== epoch) return;
+    if (currentUserId === null || deps.store.getSource() === 'manual' || !isProviderEnabled()) return;
+    if (autoRecoveryAttempts >= policy.maxAttempts) return;
+    const now = Date.now();
+    const delayMs = recoverableFailure.retryAt > now
+      ? recoverableFailure.retryAt - now
+      : policy.minIntervalMs;
+    if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > policy.maxDelayMs) return;
+    clearAutoRecoveryTimer();
+    const timer = setTimeout(() => {
+      if (recoveryTimer === timer) recoveryTimer = null;
+      if (myEpoch !== epoch || !recoverableFailure || currentUserId === null) return;
+      if (deps.store.getSource() === 'manual' || !isProviderEnabled()) return;
+      autoRecoveryAttempts += 1;
+      void startSync(false, true).catch(() => undefined);
+    }, delayMs);
+    (timer as { unref?: () => void }).unref?.();
+    recoveryTimer = timer;
+  }
 
   function canContinueSync(myEpoch: number, isAdmitted: () => boolean): boolean {
     if (myEpoch !== epoch || !isAdmitted()) return false;
@@ -147,6 +184,8 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
   function setStatus(state: ModelAccessStatus['state'], errorCode?: string): ModelAccessStatus {
     status = snapshot(state, errorCode);
     recoverableFailure = null;
+    clearAutoRecoveryTimer();
+    if (state !== 'failed' && state !== 'syncing') autoRecoveryAttempts = 0;
     deps.onStatusChange(status);
     return status;
   }
@@ -180,7 +219,8 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
         return setStatusIfFresh(myEpoch, 'unsupported');
       }
       deps.log?.warn(`model-access credentials fetch failed: ${e.code} (${e.statusCode})`);
-      return { recoverable: isRecoverable(e), retryAt: e.retryAt ?? 0 };
+      const retryAt = typeof e.retryAt === 'number' && Number.isFinite(e.retryAt) ? e.retryAt : 0;
+      return { recoverable: isRecoverable(e), retryAt };
     }
     if (!canContinueSync(myEpoch, isAdmitted)) return 'stale';
     if (!isValidCredentialsPayload(payload)) {
@@ -232,7 +272,10 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
           return status;
         }
         const failed = setStatus('failed', 'SYNC_FAILED');
-        if (result.recoverable) recoverableFailure = { at: Date.now(), retryAt: result.retryAt };
+        if (result.recoverable) {
+          recoverableFailure = { at: Date.now(), retryAt: result.retryAt };
+          scheduleAutoRecovery(myEpoch);
+        }
         return failed;
       }
       await sleep(Math.max(retryDelays[attempt], serverWaitMs));
@@ -240,7 +283,11 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
     }
   }
 
-  function startSync(silent = false): Promise<ModelAccessStatus> {
+  function startSync(silent = false, fromAutoRecovery = false): Promise<ModelAccessStatus> {
+    if (!fromAutoRecovery && !silent) {
+      clearAutoRecoveryTimer();
+      autoRecoveryAttempts = 0;
+    }
     const fence = deps.captureOperationFence?.();
     if (fence?.isCurrent() === false) {
       deps.onSyncDeferred?.(silent);
@@ -346,6 +393,8 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
 
     handleProviderAccessChange() {
       epoch++;
+      clearAutoRecoveryTimer();
+      autoRecoveryAttempts = 0;
       if (status.state === 'syncing') setStatus('idle');
       if (currentUserId !== null && isProviderEnabled()) {
         void startSync().catch(() => undefined);
@@ -366,6 +415,8 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
           )
         ) {
           epoch++;
+          clearAutoRecoveryTimer();
+          autoRecoveryAttempts = 0;
         }
         if (userId !== null) currentUserId = userId;
         if (realm !== null) currentRealm = realm;
