@@ -152,7 +152,7 @@ function replyDelimiterEnds(input: string): Map<number, number> {
   }
   const parens: number[] = [];
   let destination = -1;
-  const delimiters = /\\[\\()`]|`+|\(|\)|[ \t]["']|<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/g;
+  const delimiters = /\\[\\()`]|`+|\(|\)|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
   const angle = /[ \t]*<(?:\\.|[^<>\\])*>/y;
   const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))/y;
   for (let match; (match = delimiters.exec(input)); ) {
@@ -241,13 +241,20 @@ function plainReplyLine(input: string): string {
     parts.push(token);
   }
   parts.push(input.slice(cursor));
-  const open = new Set<string>();
+  const open = new Map<string, number>();
+  const close = (marker: string) => {
+    const depth = open.get(marker) ?? 0;
+    if (depth > 1) open.set(marker, depth - 1);
+    else open.delete(marker);
+  };
+  let openedUntil = -1;
   return parts.join('')
     .replace(/https?:\/\/(?:(?!https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’])+|\*\*|__|~~|[*_]/gi, (token, index: number, line: string) => {
       if (token.length <= 2) {
-        if (open.has(token) && index > 0 && !/\s/.test(line[index - 1]!)) open.delete(token);
+        if (open.has(token) && index > 0 && index !== openedUntil && !/\s/.test(line[index - 1]!)) close(token);
         else if (isMarkdownWrapOpenBoundary(line[index - 1]) && /\S/.test(line.charAt(index + token.length))) {
-          open.add(token);
+          open.set(token, (open.get(token) ?? 0) + 1);
+          openedUntil = index + token.length;
         }
         return token;
       }
@@ -257,17 +264,18 @@ function plainReplyLine(input: string): string {
         for (const run of token.matchAll(/[*_~]+/g)) {
           const next = run.index + run[0].length;
           if (/[—–…\u3040-\u30ff\u3400-\u9fff]/.test(token.charAt(next))
-            && [...open].some((marker) => run[0].endsWith(marker))) {
+            && [...open.keys()].some((marker) => run[0].endsWith(marker))) {
             end = next;
             break;
           }
         }
       }
       const initial = end;
-      for (const marker of open) {
-        if (!token.endsWith(marker, end)) continue;
-        open.delete(marker);
-        end -= marker.length;
+      for (const marker of open.keys()) {
+        while (open.has(marker) && token.endsWith(marker, end)) {
+          close(marker);
+          end -= marker.length;
+        }
       }
       if (end !== initial) return keep(token.slice(0, end)) + token.slice(end);
       return keep(token);

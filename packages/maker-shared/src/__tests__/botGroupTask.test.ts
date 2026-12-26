@@ -165,7 +165,21 @@ describe('live group task card (revision 2)', () => {
     ['[link](<https://example.test/a`b>) then `__x__`', 'link then __x__'],
     ['See $$ x__y $$ and $3 for [two](a) or $4', 'See $$ x__y $$ and $3 for two or $4'],
     ['Check <a `__x__` and [next](x)', 'Check <a __x__ and next'],
+    ['**Updated [**config**](config.md) at https://example.test/x**', 'Updated config at https://example.test/x'],
+    ['**[**docs**](guide) https://example.test/x**.', 'docs https://example.test/x.'],
+    ['__See [__guide__](doc) https://example.test/id___!', 'See guide https://example.test/id_!'],
+    ['~~A [~~link~~](u) https://example.test/x~~后续', 'A link https://example.test/x后续'],
+    ['**[**one**](a) and [**two**](b)** https://example.test/x**', 'one and two https://example.test/x**'],
+    ['<broken `__x__` [next](d)>', '<broken __x__ next>'],
   ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it('keeps backticks inside email autolinks separate from code and link labels', () => {
+    const first = '<' + ['a`b', 'example.test'].join('@') + '>';
+    const second = '<' + ['c`d', 'example.test'].join('@') + '>';
+    expect(botGroupLiveTaskReplyLine(first + ' [docs](guide) ' + second)).toBe(first + ' docs ' + second);
+    expect(botGroupLiveTaskReplyLine(first + ' and `__x__`')).toBe(first + ' and __x__');
+    expect(botGroupLiveTaskReplyLine('``' + first + '`` [doc](x)')).toBe(first + ' doc');
   });
 });
