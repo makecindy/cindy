@@ -156,6 +156,7 @@ const serviceSamples: Record<string, Record<string, unknown>> = {
   click: pointer, double_click: pointer, right_click: pointer, scroll: pointer,
   drag: { pid: 1, window_id: 2, from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
   set_value: { pid: 1, window_id: 2, element_index: 0 },
+  run_steps: { pid: 1, window_id: 2, steps: [{ tool: 'click', args: pointer }] },
   hotkey: { keys: ['cmd', 'c'] },
   verify_state: { pid: 1, window_id: 2, expect: [{ window: { exists: true } }] },
   start_recording: { output_dir: 'output' },
