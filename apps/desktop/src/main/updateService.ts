@@ -356,6 +356,12 @@ function isInterruptedMacUpdateForReadyPatch(): boolean {
   return getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) !== undefined;
 }
 
+function isInterruptedMacUpdateForPeerTarget(targetVersion?: string): boolean {
+  return targetVersion === undefined || readyVersion === targetVersion
+    ? isInterruptedMacUpdateForReadyPatch()
+    : false;
+}
+
 function hasUserActionInstallBlocker(): boolean {
   return isInterruptedMacUpdateForReadyPatch()
     || lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
@@ -459,15 +465,16 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
 
 export async function readIdleInstallBlockReasonForPeer(
   requesterDeviceId?: string,
+  targetVersion?: string,
 ): Promise<AutoRelaunchBlockReason | null> {
   if (isSleepWorkHeld()) return 'busy';
-  if (isInterruptedMacUpdateForReadyPatch()) return 'not-ready';
+  if (isInterruptedMacUpdateForPeerTarget(targetVersion)) return 'not-ready';
   if (await hasBusyTasks(requesterDeviceId)) {
     lastTaskBusyAtMs = Date.now();
     return 'busy';
   }
   if (isSleepWorkHeld()) return 'busy';
-  if (isInterruptedMacUpdateForReadyPatch()) return 'not-ready';
+  if (isInterruptedMacUpdateForPeerTarget(targetVersion)) return 'not-ready';
   return getAutoRelaunchBlockReason({
     enabled: true,
     isDev: false,

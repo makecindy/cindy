@@ -2108,8 +2108,8 @@ describe('checkForUpdate Linux installer flow', () => {
       apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
       isBusy: async () => false,
       captureScope: () => () => true,
-      readIdleWait: async (deviceId) => peerIdleWait(
-        await service.readIdleInstallBlockReasonForPeer(deviceId),
+      readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+        await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
         { tasksRunning: async () => false, remotelyUsed: () => false },
       ),
       readPolicy: () => service.readAutoUpdatePolicyForPeer(),
@@ -3211,8 +3211,8 @@ describe('app update forward-only policy', () => {
         apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
         isBusy: async () => false,
         captureScope: () => () => true,
-        readIdleWait: async (deviceId) => peerIdleWait(
-          await service.readIdleInstallBlockReasonForPeer(deviceId),
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
           { tasksRunning: async () => false, remotelyUsed: () => false },
         ),
         readPolicy: () => service.readAutoUpdatePolicyForPeer(),
@@ -3258,6 +3258,125 @@ describe('app update forward-only policy', () => {
       }
     });
 
+    it('allows peer idle install immediately when an interrupted patch is ready and the manifest moves to a newer target version', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle');
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => false,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+
+        const payload = 'update archive';
+        const sha256 = createHash('sha256').update(payload).digest('hex');
+        const newerManifest = updateManifest('0.0.66');
+        newerManifest.app.hotfix = { ...newerManifest.app.hotfix, sha256, size: payload.length };
+        fetchManifest.mockResolvedValue(newerManifest);
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        powerMonitorGetSystemIdleTime.mockReturnValue(3600);
+
+        await expect(handler.handle({ action: 'install', expectedVersion: '0.0.66', whenIdle: true }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
+
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: '0.0.66', applyAttempts: 1 });
+      } finally {
+        handler.dispose();
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
+    it('blocks peer idle install right after a same-process Mac handoff failure while still allowing a newer target', async () => {
+      const { service, readInfo } = await prepareColdStart('cached', 'idle', stagedVersion, { applyAttempts: undefined });
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+      service.initUpdateService();
+      const handler = createPeerAppUpdateHandler({
+        platform: 'darwin',
+        runtimeKind: 'desktop',
+        appVersion: () => appGetVersion(),
+        check: (options) => service.checkAppUpdateForAgent(options),
+        apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
+        isBusy: async () => false,
+        captureScope: () => () => true,
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
+          { tasksRunning: async () => false, remotelyUsed: () => false },
+        ),
+        readPolicy: () => service.readAutoUpdatePolicyForPeer(),
+        now: () => Date.now(),
+        log: { info: () => {}, warn: () => {} },
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+
+        spawnProcess.mockImplementationOnce(() => ({
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: (code: number) => void) => {
+            if (event === 'close') queueMicrotask(() => listener(5));
+          }),
+        }));
+        ipcListeners.get('update-relaunch')?.({}, 'dark');
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('error'));
+        spawnProcess.mockClear();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 1 });
+
+        powerMonitorGetSystemIdleState.mockReturnValue('idle');
+        powerMonitorGetSystemIdleTime.mockReturnValue(3600);
+
+        await handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac');
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
+        await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac')).resolves.toMatchObject({
+          state: 'ready',
+          idleBlockedBy: 'unknown',
+          idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' },
+        });
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(exit).not.toHaveBeenCalled();
+        expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts: 1 });
+
+        await handler.handle({ action: 'cancel-idle-install' }, 'studio', 'Studio Mac');
+        const payload = 'update archive';
+        const sha256 = createHash('sha256').update(payload).digest('hex');
+        const newerManifest = updateManifest('0.0.66');
+        newerManifest.app.hotfix = { ...newerManifest.app.hotfix, sha256, size: payload.length };
+        fetchManifest.mockResolvedValue(newerManifest);
+
+        await expect(handler.handle({ action: 'install', expectedVersion: '0.0.66', whenIdle: true }, 'studio', 'Studio Mac'))
+          .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
+        await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+        expect(spawnProcess).toHaveBeenCalledOnce();
+        expect(readInfo()).toMatchObject({ version: '0.0.66', applyAttempts: 1 });
+      } finally {
+        handler.dispose();
+        service.stopUpdateService();
+        exit.mockRestore();
+      }
+    });
+
     it('allows a manual peer install that takes over a downloading idle install on macOS cold start', async () => {
       const { service, request, readInfo } = await prepareColdStart('missing', 'idle');
       const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
@@ -3278,8 +3397,8 @@ describe('app update forward-only policy', () => {
         apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
         isBusy: async () => false,
         captureScope: () => () => true,
-        readIdleWait: async (deviceId) => peerIdleWait(
-          await service.readIdleInstallBlockReasonForPeer(deviceId),
+        readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+          await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
           { tasksRunning: async () => false, remotelyUsed: () => false },
         ),
         readPolicy: () => service.readAutoUpdatePolicyForPeer(),
@@ -4460,8 +4579,8 @@ describe('Windows updater prerequisites', () => {
       apply: (options) => service.applyConfirmedAppUpdateForAgent(options),
       isBusy: async () => false,
       captureScope: () => () => true,
-      readIdleWait: async (deviceId) => peerIdleWait(
-        await service.readIdleInstallBlockReasonForPeer(deviceId),
+      readIdleWait: async (deviceId, targetVersion) => peerIdleWait(
+        await service.readIdleInstallBlockReasonForPeer(deviceId, targetVersion),
         { tasksRunning: async () => false, remotelyUsed: () => false },
       ),
       readPolicy: () => service.readAutoUpdatePolicyForPeer(),
