@@ -1389,3 +1389,57 @@ it('renders a single pin divider between pinned and unpinned avatars in the stri
   await act(async () => byId('home.teammatesStrip.menu.group..grp-pinned.menu.item.unpin')!.click());
   expect(byId('home.teammatesStrip.pinDivider')).toBeNull();
 });
+
+it('keeps a confirmed optimistic pin when an unrelated revision update arrived while the pin request was in flight', async () => {
+  const hostBot = {
+    key: 'host:bot-host',
+    host: { deviceId: 'host', deviceName: 'Mac' },
+    item: {
+      ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-host' },
+      revision: '1',
+      links: [],
+      display: { title: 'Nova', timestamp: 100, pinned: false },
+    },
+  };
+  roster.error = null;
+  roster.items = [hostBot];
+  groups.items = [];
+
+  let resolvePin: ((value: { effects: never[]; pinned: boolean; pinnedAt: number }) => void) | null = null;
+  let resolveRefresh: (() => void) | null = null;
+  const previousRefresh = roster.refresh;
+  h.invoke.mockImplementationOnce(() => new Promise((resolve) => { resolvePin = resolve; }));
+  roster.refresh = vi.fn(() => new Promise<void>((resolve) => { resolveRefresh = resolve; }));
+
+  try {
+    await render(0);
+    await act(async () => byId('swipePin.bot.bot-host')!.click());
+    expect(byId('entry.bot.bot-host')?.getAttribute('data-pinned')).toBe('true');
+
+    const hostBotUpdated = {
+      ...hostBot,
+      item: { ...hostBot.item, revision: '2', display: { ...hostBot.item.display, timestamp: 120, pinned: false } },
+    };
+    roster.items = [hostBotUpdated];
+    await render(0);
+    expect(byId('entry.bot.bot-host')?.getAttribute('data-pinned')).toBe('true');
+
+    await act(async () => {
+      resolvePin?.({ effects: [], pinned: true, pinnedAt: 1_500 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(byId('entry.bot.bot-host')?.getAttribute('data-pinned')).toBe('true');
+    expect(roster.refresh).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRefresh?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(byId('entry.bot.bot-host')?.getAttribute('data-pinned')).toBe('false');
+  } finally {
+    roster.refresh = previousRefresh;
+  }
+});

@@ -174,7 +174,12 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     return () => { mountedRef.current = false; };
   }, []);
   const localPins = useTeammateLocalPins(owner);
-  type OptimisticPin = TeammatePinState & { baseRevision: string; confirmed: boolean };
+  type OptimisticPin = TeammatePinState & {
+    baseRevision: string;
+    confirmed: boolean;
+    awaitingRefresh: boolean;
+    token: number;
+  };
   const [optimisticPins, setOptimisticPins] = useState<ReadonlyMap<string, OptimisticPin>>(() => new Map());
   const optimisticPinsRef = useRef(optimisticPins);
   optimisticPinsRef.current = optimisticPins;
@@ -196,7 +201,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           !row
           || (settled && hostSupportsTeammatePin(row) && (
             hostTeammatePinState(row).pinned === expected.pinned
-            || (expected.confirmed && row.item.revision !== expected.baseRevision)
+            || (expected.confirmed && !expected.awaitingRefresh && row.item.revision !== expected.baseRevision)
           ))
         ) {
           next.delete(key);
@@ -303,7 +308,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     prepareDisclosure();
     setOptimisticPins((previous) => {
       const next = new Map(previous);
-      next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinnedAt, baseRevision, confirmed: false });
+      next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinnedAt, baseRevision, confirmed: false, awaitingRefresh: false, token: lockToken });
       return next;
     });
     let succeeded = false;
@@ -320,15 +325,24 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       const serverPinnedAt = typeof result?.pinnedAt === 'number' && Number.isFinite(result.pinnedAt) && result.pinnedAt > 0
         ? result.pinnedAt : nextPinnedAt;
       setOptimisticPins((previous) => {
-        if (!previous.has(rowKey)) return previous;
+        const current = previous.get(rowKey);
+        if (!current || current.token !== lockToken) return previous;
         const next = new Map(previous);
-        next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinned ? serverPinnedAt : 0, baseRevision, confirmed: true });
+        next.set(rowKey, {
+          pinned: nextPinned,
+          pinnedAt: nextPinned ? serverPinnedAt : 0,
+          baseRevision,
+          confirmed: true,
+          awaitingRefresh: true,
+          token: lockToken,
+        });
         return next;
       });
     } catch {
       if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
       setOptimisticPins((previous) => {
-        if (!previous.has(rowKey)) return previous;
+        const current = previous.get(rowKey);
+        if (!current || current.token !== lockToken) return previous;
         const next = new Map(previous);
         if (previousOptimistic) next.set(rowKey, previousOptimistic);
         else next.delete(rowKey);
@@ -339,7 +353,20 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       if (inFlightPins.current.get(entryKey) === lockToken) inFlightPins.current.delete(entryKey);
       if (succeeded && mountedRef.current && ownerRef.current === capturedOwner) {
         reconcileOptimisticPins(itemsRef.current);
-        void roster.refresh();
+        void Promise.resolve(roster.refresh()).then(
+          () => {
+            if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
+            setOptimisticPins((previous) => {
+              const current = previous.get(rowKey);
+              if (!current || current.token !== lockToken || !current.awaitingRefresh) return previous;
+              const next = new Map(previous);
+              next.set(rowKey, { ...current, awaitingRefresh: false });
+              return next;
+            });
+            reconcileOptimisticPins(itemsRef.current);
+          },
+          () => undefined,
+        );
       }
     }
   }, [i18n.language, invoke, localPins, openLink, pinStateOf, prepareDisclosure, reconcileOptimisticPins, roster, swipeRegistry, t]);
