@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { deriveAvailableModels } from '../catalog-to-descriptors.js';
+import { resolveSendToSessionExecutionConfig } from '../../maker-ipc/sendToSessionExecutionConfig.js';
+import type { OrcaWorkerProviderRoutingContext } from '../../maker-ipc/orcaWorkerCreationService.js';
+
 it('isolates excess additions and duplicate tags without discarding valid local overrides', () => {
   const model = (n: number) => ({
     id: 'local-' + n,
@@ -451,6 +455,66 @@ describe('metadata layers through the active catalog', () => {
     });
     expect(getActiveCatalog().providers.find((p) => p.id === 'xd')?.models.codex).toHaveLength(1);
   });
+  it('clears the main-side valid: none gate once the user declares the effort tiers', () => {
+    const runtime = { baseUrl: 'https://relay.example/v1', models: [{ id: 'hand-filled', name: 'Hand filled' }] };
+    setCustomProviders([
+      buildUserProvider({ id: 'relay', name: 'Relay', runtimes: { pi: runtime } }),
+    ]);
+    const available = () => deriveAvailableModels(getActiveCatalog(), 'pi');
+    const routing = (): OrcaWorkerProviderRoutingContext => ({
+      availability: {
+        'claude-code': [],
+        codex: [],
+        pi: [{
+          id: 'relay',
+          name: 'Relay',
+          models: available().map((m) => m.id),
+          fastModels: [],
+          effortMetaByModel: Object.fromEntries(
+            available().map((m) => [
+              m.id,
+              {
+                efforts: m.efforts,
+                defaultEffort: m.defaultEffort,
+                ...(m.effortsUnknown === true ? { effortsUnknown: true } : {}),
+              },
+            ]),
+          ),
+        }],
+      },
+      resolveDefaultProviderIdForModel: () => 'relay',
+    });
+    const submit = () =>
+      resolveSendToSessionExecutionConfig({
+        source: {
+          agentKind: 'pi',
+          model: 'hand-filled',
+          effort: 'high',
+          fastMode: false,
+          providerId: 'relay',
+        },
+        overrides: { effort: 'high' },
+        availableModels: available(),
+        providerRouting: routing(),
+        hasCindyAiApiKey: true,
+      });
+
+    const before = submit();
+    expect(before).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(before.ok === false && before.message).toContain(
+      'effort "high" not supported by model "hand-filled". valid: none',
+    );
+
+    setLocalCatalogOverrides(
+      sanitizeModelCatalogOverrides({
+        version: 1,
+        patches: { 'relay:hand-filled': { base: { efforts: ['high'] } } },
+      }).overrides,
+    );
+    expect(available().find((m) => m.id === 'hand-filled')?.efforts).toEqual(['high']);
+    expect(submit()).toMatchObject({ ok: true, config: { effort: 'high', model: 'hand-filled' } });
+  });
+
   it('keeps explicit custom Pi values above force and inherits public metadata for an unknown supplier', () => {
     const r = registry();
     setActiveCatalog({ ...BUNDLED_CATALOG, modelRegistry: r });

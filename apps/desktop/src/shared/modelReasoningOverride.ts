@@ -3,11 +3,11 @@ import { isOrganizationManagedProvider, type CatalogModel, type ProviderView } f
 export type ReasoningOverride = NonNullable<CatalogModel['reasoningOverride']>;
 
 export function isReasoningOverride(value: unknown): value is ReasoningOverride {
-  return value === 'low-high' || value === 'low-medium-high' || value === 'omit';
+  return value === 'low-high' || value === 'low-medium-high' || value === 'low-medium-high-xhigh-max' || value === 'omit';
 }
 
 export function supportsReasoningOverride(provider: ProviderView): boolean {
-  return provider.source === 'user' && !provider.auth?.native && !provider.subscriptionAccount &&
+  return !provider.auth?.native && !provider.subscriptionAccount &&
     !provider.subscriptionAccountPool && !isOrganizationManagedProvider(provider);
 }
 
@@ -21,9 +21,10 @@ export function reasoningCapability(model: CatalogModel) {
 }
 
 export function canSetReasoning(model: CatalogModel, value: ReasoningOverride | null): boolean {
+  if (value === null) return true;
   const capability = reasoningCapability(model);
-  return value === null || capability === 'unknown' ||
-    (value === 'omit' && capability !== 'unsupported');
+  if (capability === 'unknown' || capability === 'unsupported') return true;
+  return value === 'omit';
 }
 
 export function canWriteReasoningOverride(
@@ -32,13 +33,23 @@ export function canWriteReasoningOverride(
   value: ReasoningOverride | null,
 ): boolean {
   const model = provider.models[target.agent]?.find(candidate => candidate.id === target.modelId);
-  return supportsReasoningOverride(provider) && !!model?.userModelConfig && canSetReasoning(model, value);
+  return supportsReasoningOverride(provider) && !!model && canSetReasoning(model, value);
+}
+
+const OVERRIDDEN_EFFORTS: Record<ReasoningOverride, CatalogModel['efforts'] | null> = {
+  'low-high': ['low', 'high'],
+  'low-medium-high': ['low', 'medium', 'high'],
+  'low-medium-high-xhigh-max': ['low', 'medium', 'high', 'xhigh', 'max'],
+  omit: null,
+};
+
+function overrideEfforts(value: ReasoningOverride): CatalogModel['efforts'] {
+  return OVERRIDDEN_EFFORTS[value] ?? [];
 }
 
 export function applyReasoningOverride(model: CatalogModel, value: ReasoningOverride): CatalogModel {
-  if (!model.userModelConfig || !canSetReasoning(model, value)) return model;
-  const efforts: CatalogModel['efforts'] = value === 'omit' ? [] :
-    value === 'low-high' ? ['low', 'high'] : ['low', 'medium', 'high'];
+  if (!canSetReasoning(model, value)) return model;
+  const efforts = overrideEfforts(value);
   return {
     ...model,
     reasoningOverride: value,

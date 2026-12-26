@@ -109,6 +109,7 @@ export const MAKER_INVOKE = {
   MODEL_CONTEXT_LIMIT_GET: 'maker:model-context-limit:get',
   MODEL_IMAGE_INPUT_GET: 'maker:model-image-input:get',
   MODEL_REASONING_SET: 'maker:model-reasoning:set',
+  MODEL_REASONING_SET_V2: 'maker:model-reasoning:set:v2',
   MODEL_IMAGE_INPUT_SET: 'maker:model-image-input:set',
   MODEL_COMPACTION_SET: 'maker:model-compaction:set',
   MODEL_CONTEXT_LIMIT_SET: 'maker:model-context-limit:set',

@@ -1767,7 +1767,8 @@
     "REMOTE_AGENT_SHARE_UNAVAILABLE": "Model tidak diganti: penyedia yang dibagikan sementara tidak tersedia (komputer pemiliknya offline atau berbagi dimatikan sementara). Coba lagi nanti atau pilih model lain.",
     "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "Model tidak diganti: ini adalah pembagian versi lama dan tidak bisa dipakai selama “Hanya pakai Agent-Net” aktif. Matikan sakelar itu atau pilih model lain.",
     "SSH_HOST_KEY_MISMATCH": "Kunci host SSH berubah",
-    "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy tidak dapat membaca lampiran sumber; pesan tidak dikirim. Simpan salinan ke “Unduhan” atau folder lain yang dapat diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran dan kirim lagi."
+    "DEVICE_LINK_MEDIA_ACCESS_DENIED": "Cindy tidak dapat membaca lampiran sumber; pesan tidak dikirim. Simpan salinan ke “Unduhan” atau folder lain yang dapat diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran dan kirim lagi.",
+    "PI_IMAGE_CAPABILITY_REFRESH_FAILED": "Failed to apply the image input capability change. The change was rolled back or will be retried; retry the action, and reopen the task if it keeps failing."
   },
   "providerError": {
     "AUTH_INVALID": "Autentikasi antarmuka ini gagal. Periksa alamat, kunci, dan metode autentikasinya.",
@@ -5215,6 +5216,7 @@
           "reasoningManual": "Manual · {{levels}}",
           "reasoningOmit": "Tidak ditentukan",
           "reasoningUnknownHint": "Tidak ada informasi tingkat. Pilih secara manual hanya jika layanan mendukungnya.",
+          "reasoningUnsupportedHint": "Dinyatakan tidak didukung. Pilih secara manual hanya jika layanan benar-benar mendukung penalaran.",
           "reasoningManualHint": "Hanya berlaku untuk model ini. Layanan harus mendukung tingkat tersebut.",
           "reasoningOmitHint": "Gunakan setelan bawaan layanan tanpa mengirim tingkat penalaran.",
           "defaultEffort": "Tingkat penalaran bawaan",
@@ -5291,7 +5293,15 @@
           "codexContextUnknown": "Konfigurasi CLI tidak terbaca",
           "codexContextValues": "Total jendela {{total}} · bisa dipakai {{usable}} · pemadatan otomatis {{compact}} token",
           "contextLimitGptHint": "GPT default memakai paling banyak 272K; di sini bisa diatur sampai 1M. Codex menerapkan jendela dan ambang pemadatan otomatis bersamaan, menyisakan 5% ruang cadangan; kapasitas sebenarnya bergantung pada layanan model.",
-          "contextLimitClaudeHint": "Model Claude 1M secara default memakai paling banyak 400K konteks untuk menghemat pemakaian; di sini bisa diatur hingga 1M. Berlaku untuk semua engine yang tersedia bagi model ini pada proses berikutnya. Kapasitas sebenarnya tetap bergantung pada layanan model."
+          "contextLimitClaudeHint": "Model Claude 1M secara default memakai paling banyak 400K konteks untuk menghemat pemakaian; di sini bisa diatur hingga 1M. Berlaku untuk semua engine yang tersedia bagi model ini pada proses berikutnya. Kapasitas sebenarnya tetap bergantung pada layanan model.",
+          "imageInputOverride": {
+            "label": "Image input capability",
+            "inherit": "Follow provider",
+            "declaredTrue": "Supports image input",
+            "declaredFalse": "No image input",
+            "saveFailed": "Failed to save image input capability",
+            "saveFailedWithReason": "Failed to save image input capability: {{message}}"
+          }
         },
         "kindFilter": {
           "all": "Semua",

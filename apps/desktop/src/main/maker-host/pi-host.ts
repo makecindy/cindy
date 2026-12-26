@@ -38,7 +38,12 @@ import {
   runtimeCustomProviderId,
   storedCustomProviderId,
 } from '@cindy/model-providers';
-import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
+import {
+  providerCatalogForPi,
+  providerModelRecord,
+  providerModelGenerationRecord,
+  resolveModelImageInputSupport,
+} from '@cindy/model-providers';
 import type {
   ModelCost,
   ProviderWireProtocol,
@@ -381,6 +386,23 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
     },
     registerPiProxySession,
     resolvePiNativeProviders: (ctx) => resolvePiNativeProviders(ctx),
+    readModelImageInput: (providerId, modelId) =>
+      getActiveCatalog()
+        .providers.find((provider) => provider.id === providerId)
+        ?.models.pi?.find((model) => model.id === modelId)?.supportsImageInput,
+    readModelCatalogImageCapability: (providerId, modelId) => {
+      const model = getActiveCatalog()
+        .providers.find((provider) => provider.id === providerId)
+        ?.models.pi?.find((entry) => entry.id === modelId);
+      return resolveModelImageInputSupport(model);
+    },
+    readModelCatalogThinkingTiers: (providerId, modelId) => {
+      const model = getActiveCatalog()
+        .providers.find((provider) => provider.id === providerId)
+        ?.models.pi?.find((entry) => entry.id === modelId);
+      if (!model) return undefined;
+      return [...model.efforts];
+    },
     isNativeProviderSourceConnected: subscriptionSourceConnected,
     resolvePiRuntimeModelDescriptor: opts.resolvePiRuntimeModelDescriptor,
     resolvePiRuntimeModels: opts.resolvePiRuntimeModels,

@@ -67,7 +67,6 @@ import { useModelSettingsSource } from './modelSettingsSource';
 import { EFFORT_TIER_COLORS } from '@/themes/effortTierColors';
 
 import {
-  classifyVisionCapability,
   clampEffortToSupported,
   EFFORT_VALUES,
   isAgentSelectableModel,
@@ -75,6 +74,7 @@ import {
   modelProtocolComparison,
   openAiSpecializedModelDefaults,
   pickRecommendedAgent,
+  resolveModelImageInputSupport,
 } from '@cindy/model-providers';
 import type {
   AgentKind,
@@ -615,19 +615,12 @@ export function ModelAdvancedDrawer({
   const capabilityModel = primaryModel.mode === 'video_generation' ? videoModel ?? primaryModel : imageModel ?? videoModel ?? primaryModel;
   const displayModalities = planDetails ? planDetails.modalities : capabilityModel.modalities;
   const planImageInput = planDetails?.imageInput ?? planDetails?.modalities?.input.includes('image');
+  const primaryImageInput = resolveModelImageInputSupport(primaryModel);
   const vision = planDetails
     ? planImageInput === true ? 'vision' : planImageInput === false ? 'no-vision' : 'unknown'
     : imageModel?.modalities
     ? imageModel.modalities.input.includes('image') ? 'vision' : 'no-vision'
-    : primaryModel.supportsImageInput !== undefined
-      ? primaryModel.supportsImageInput
-        ? 'vision'
-        : 'no-vision'
-      : primaryModel.modalities
-        ? primaryModel.modalities.input.includes('image')
-          ? 'vision'
-          : 'no-vision'
-        : classifyVisionCapability(primaryModel.id);
+    : primaryImageInput === undefined ? 'unknown' : primaryImageInput ? 'vision' : 'no-vision';
   const imageDefaultFor = (candidate: CatalogModel, agent: AgentKind, ignoreOverride = false) => {
     const details = subscriptionPlanModelDetails(provider, agent, candidate);
     if (details) {
@@ -661,12 +654,13 @@ export function ModelAdvancedDrawer({
   });
   const reasoningModels = chatAgents.map(agent => row.byAgent[agent]!);
   const showReasoning = conversational && !source && contextTarget && supportsReasoningOverride(provider) &&
-    reasoningModels.every(model => model.userModelConfig);
+    (provider.source === 'user'
+      ? reasoningModels.every(model => model.userModelConfig)
+      : reasoningModels.some(model => ['unknown', 'unsupported'].includes(reasoningCapability(model))));
   const reasoningMixed = reasoningModels.some(model => model.reasoningOverride !== primaryModel.reasoningOverride);
   const reasoningMode = primaryModel.reasoningOverride ?? 'auto';
   const reasoningToggle = reasoningModels.some(model => reasoningCapability(model) === 'toggle');
   const canSpecify = reasoningModels.every(model => canSetReasoning(model, 'low-high'));
-  const canOmit = reasoningModels.every(model => canSetReasoning(model, 'omit'));
   const saveReasoning = async (value: string) => {
     if (!contextTarget || (value !== 'auto' && !isReasoningOverride(value))) return;
     const owner = getDataOwnerGeneration();
@@ -1330,33 +1324,33 @@ export function ModelAdvancedDrawer({
                         { value: 'auto', label: reasoningToggle
                           ? t('settings.providers.models.advanced.reasoningToggle')
                           : t('settings.providers.connection.modelTypeAutomatic') },
-                        ...(canSpecify ? ['low-medium-high', 'low-high'].map(value => ({
+                        ...(canSpecify ? ['low-medium-high-xhigh-max', 'low-medium-high', 'low-high'].map(value => ({
                           value,
                           label: t('settings.providers.models.advanced.reasoningManual', {
                             levels: value.split('-').map(level => t(`effortLevels.${level}`)).join(' / '),
                           }),
                         })) : []),
-                        ...(canOmit ? [{ value: 'omit', label: t('settings.providers.models.advanced.reasoningOmit') }] : []),
+                        { value: 'omit', label: t('settings.providers.models.advanced.reasoningOmit') },
                       ], t('settings.providers.models.advanced.imageInputMixed'));
                       const hint = reasoningMixed ? null : reasoningMode === 'omit'
                         ? t('settings.providers.models.advanced.reasoningOmitHint')
                         : reasoningMode !== 'auto' ? t('settings.providers.models.advanced.reasoningManualHint')
-                        : canSpecify
-                          ? t('settings.providers.models.advanced.reasoningUnknownHint') : null;
+                        : reasoningCapability(primaryModel) === 'unsupported'
+                          ? t('settings.providers.models.advanced.reasoningUnsupportedHint')
+                          : canSpecify
+                            ? t('settings.providers.models.advanced.reasoningUnknownHint') : null;
                       return (
                         <>
                           <Row label={label}>
-                            {canOmit || reasoningMixed || reasoningMode !== 'auto' ? (
-                              <Select data-settings-search-action="Set supported reasoning levels for this custom model"
-                                label={label}
-                                size="compact"
-                                width="sm"
-                                value={field.value}
-                                options={field.options}
-                                disabled={reasoningSaving || localConfigurationBlocked || paymentRequired}
-                                onValueChange={(value) => void saveReasoning(value)}
-                              />
-                            ) : <CapabilityValue state={false} label={t('settings.providers.models.advanced.unsupported')} />}
+                            <Select data-settings-search-action="Set supported reasoning levels for this custom model"
+                              label={label}
+                              size="compact"
+                              width="sm"
+                              value={field.value}
+                              options={field.options}
+                              disabled={reasoningSaving || localConfigurationBlocked || paymentRequired}
+                              onValueChange={(value) => void saveReasoning(value)}
+                            />
                           </Row>
                           {hint && <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{hint}</p>}
                         </>

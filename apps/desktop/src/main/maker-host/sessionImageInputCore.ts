@@ -1,4 +1,4 @@
-import { classifyVisionCapability, findCatalogModel, type AgentKind, type Catalog, type CatalogModel } from '@cindy/model-providers';
+import { classifyVisionCapability, findCatalogModel, resolveModelImageInputSupport, type AgentKind, type Catalog, type CatalogModel } from '@cindy/model-providers';
 import type { EngineKind, UserMessage } from '@cindy/maker-core';
 import { createModelImageInputUnsupportedError } from '../../shared/inputError.js';
 import { sessionModelInterface } from './session-model-interface.js';
@@ -95,8 +95,7 @@ export function resolveSessionSupportsImageInput(input: {
     }
     const catalogImageInput = declaredImageInput(catalogModel);
     if (catalogImageInput !== undefined) return catalogImageInput;
-    const capability = classifyVisionCapability(catalogModel.id);
-    return capability === 'unknown' ? null : capability === 'vision';
+    return resolveModelImageInputSupport(catalogModel) ?? null;
   }
 
   return classifyVisionCapability(trimmedModel) === 'no-vision' ? false : null;

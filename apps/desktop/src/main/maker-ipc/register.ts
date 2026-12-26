@@ -10360,6 +10360,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         target.agentDeviceId,
       ),
     }),
+    syncLocalCatalogOverrides: () => syncLocalCatalogOverridesIntoActiveCatalog(),
     readModelCompaction: (target) => {
       const agentDeviceId = target.agentDeviceId;
       const provider = agentDeviceId

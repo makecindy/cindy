@@ -261,6 +261,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   writeModelImageInputOverride?(targets: readonly ModelPriceOverrideTarget[], value: boolean | null): Promise<void>;
   validateModelContextLimit?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], limit: number): Promise<void>;
   writeModelContextLimit?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], limit: number | null): void | Promise<void>;
+  syncLocalCatalogOverrides?(): void;
   readModelCompaction?(target: ModelPriceOverrideTarget & { agentDeviceId?: string }): { pct: number; isCustomized: boolean };
   writeModelCompaction?(targets: readonly (ModelPriceOverrideTarget & { agentDeviceId?: string })[], pct: number | null): Promise<void>;
 }
@@ -1477,6 +1478,10 @@ export function registerProviderHandlers(
     assertTrustedProviderMutationSender(event);
     return modelSettingsSetReasoning(input, value, ownerInput);
   });
+  registry.handle(MAKER_INVOKE.MODEL_REASONING_SET_V2, async (event, input: unknown, value: unknown, ownerInput: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    return modelSettingsSetReasoning(input, value, ownerInput);
+  });
 
   const readImageInputTargets = (targets: ModelPriceOverrideTarget[]) => {
     if (!deps.readModelImageInputOverride) throwIpcError('INTERNAL', 'model image input override unavailable');
@@ -1641,6 +1646,28 @@ export function registerProviderHandlers(
     return modelSettingsResetContext(input, ownerInput);
   });
 
+  const parseCatalogOverrideTarget = (input: unknown): ModelPriceOverrideTarget =>
+    parsePriceTarget(input);
+  const parseCatalogOverrideTargets = (input: unknown): ModelPriceOverrideTarget[] => {
+    const target = parseCatalogOverrideTarget(input);
+    const related = (input as { relatedTargets?: unknown }).relatedTargets;
+    if (related === undefined) return [target];
+    if (!Array.isArray(related) || related.length > 2) {
+      throwIpcError('INVALID_PARAMS', 'invalid related catalog override targets');
+    }
+    const targets = [target, ...related.map(parsePriceTarget)];
+    if (
+      targets.some((candidate) => candidate.providerId !== target.providerId) ||
+      new Set(targets.map((candidate) => candidate.agent)).size !== targets.length
+    ) {
+      throwIpcError(
+        'INVALID_PARAMS',
+        'catalog override targets must name distinct harnesses of one provider',
+      );
+    }
+    return targets;
+  };
+
   async function createProviderFromInput(
     event: unknown,
     input: unknown,
@@ -1657,6 +1684,7 @@ export function registerProviderHandlers(
     if (!options) throwIpcError('INVALID_PARAMS', 'invalid custom provider create options');
     return providerMutations.createCustomProvider(input as CustomProviderConfig, keys, options, assertActionCurrent);
   }
+
   registry.handle(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, (event, input, keys, options) =>
     createProviderFromInput(event, input, keys, options));
   mainProcessProviderCreate = (input, keys) => createProviderFromInput(MAIN_PROCESS_SENDER, input, keys);

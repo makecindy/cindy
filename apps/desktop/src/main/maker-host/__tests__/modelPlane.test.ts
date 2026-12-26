@@ -22,6 +22,7 @@ import {
   setXdGatewayModels,
 } from '../active-catalog.js';
 import {
+  applyExistingModelLocalPatch,
   EMPTY_MODEL_CATALOG_OVERRIDES,
   sanitizeModelCatalogOverrides,
   type ModelCatalogOverrides,
@@ -771,6 +772,52 @@ describe('retired tombstone 与 discovery 回补', () => {
       status: 'active',
     });
     expect(models('openai', 'pi').find((m) => m.id === 'chatgpt/gpt-dead')).toBeUndefined();
+  });
+});
+
+describe('图片输入能力的本地声明(未声明 → 显式声明)', () => {
+  const customModel = (id: string): CatalogModel =>
+    ({ id, name: id, contextWindow: 200_000, efforts: [], defaultEffort: null }) as CatalogModel;
+
+  const patchFor = (modelId: string, value: boolean): ModelCatalogOverrides =>
+    sanitizeModelCatalogOverrides({
+      version: 1,
+      additions: {},
+      patches: {
+        [`opencode-go:${modelId}`]: { base: { supportsImageInput: value } },
+      },
+    }).overrides;
+
+  it('把未声明的模型改成显式支持，false 也如实落成明确关闭', () => {
+    const overrides = patchFor('mimo-v2.6-flash', true);
+    const patched = applyExistingModelLocalPatch(
+      'opencode-go',
+      'pi',
+      customModel('mimo-v2.6-flash'),
+      overrides,
+    );
+    expect(patched.supportsImageInput).toBe(true);
+    expect(patched.supportsImageInput === true).toBe(true);
+
+    const denied = applyExistingModelLocalPatch(
+      'opencode-go',
+      'pi',
+      customModel('mimo-v2.6-flash'),
+      patchFor('mimo-v2.6-flash', false),
+    );
+    expect(denied.supportsImageInput).toBe(false);
+  });
+
+  it('不影响同 provider 的其它模型，也不影响别的 provider', () => {
+    const overrides = patchFor('mimo-v2.6-flash', true);
+    expect(
+      applyExistingModelLocalPatch('opencode-go', 'pi', customModel('other'), overrides)
+        .supportsImageInput,
+    ).toBeUndefined();
+    expect(
+      applyExistingModelLocalPatch('openai', 'pi', customModel('mimo-v2.6-flash'), overrides)
+        .supportsImageInput,
+    ).toBeUndefined();
   });
 });
 

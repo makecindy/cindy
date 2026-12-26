@@ -1726,17 +1726,42 @@ describe('model advanced editor', () => {
       const label = 'newChat.modelSelector.effortLabel';
       fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
       const options = await screen.findAllByRole('option');
-      expect(options).toHaveLength(4);
+      expect(options).toHaveLength(5);
       fireEvent.click(options[1]);
       await waitFor(() => expect(setModelReasoningOverride).toHaveBeenCalledWith(
         expect.objectContaining({ providerId: 'custom', relatedTargets: [expect.objectContaining({ providerId: 'custom' })] }),
-        'low-medium-high', { dataOwnerId: 'owner', ownerGeneration: 1 },
+        'low-medium-high-xhigh-max', { dataOwnerId: 'owner', ownerGeneration: 1 },
       ));
       view.rerender(drawer({ ...local, supportsReasoning: false }, null, [], custom));
-      expect(screen.queryByRole('combobox', { name: label })).toBeNull();
+      expect(screen.getByText('settings.providers.models.advanced.reasoningUnsupportedHint')).toBeTruthy();
       view.rerender(drawer({ ...local, efforts: ['low', 'high'] }, 'low', ['low', 'high'], custom));
       fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
       expect(await screen.findAllByRole('option')).toHaveLength(2);
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
+    }
+  });
+
+  it('offers manual reasoning for a preset model whose catalog declares no levels and hides it once levels exist', async () => {
+    const previous = window.electronAPI;
+    const setModelReasoningOverride = vi.fn(async () => ({ ok: true }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { setModelReasoningOverride } } });
+    try {
+      const undeclared = { ...model, efforts: [], defaultEffort: null, supportsReasoning: undefined };
+      const view = render(drawer(undeclared, null, []));
+      const label = 'newChat.modelSelector.effortLabel';
+      fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+      const options = await screen.findAllByRole('option');
+      expect(options).toHaveLength(5);
+      fireEvent.click(options[3]);
+      await waitFor(() => expect(setModelReasoningOverride).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: provider.id }),
+        'low-high', { dataOwnerId: 'owner', ownerGeneration: 1 },
+      ));
+      view.rerender(drawer({ ...undeclared, efforts: ['low', 'medium', 'high'] }, 'medium', ['low', 'medium', 'high']));
+      expect(screen.queryByRole('combobox', { name: label })).toBeNull();
+      view.rerender(drawer({ ...undeclared, supportsReasoning: false }));
+      expect(screen.getByRole('combobox', { name: label })).toBeTruthy();
     } finally {
       Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous });
     }

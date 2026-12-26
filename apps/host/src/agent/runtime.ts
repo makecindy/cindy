@@ -765,6 +765,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getRemoteAgentFileOps: undefined,
     remoteCcQueryFactory: undefined,
     resolveRemoteClaudeRoute: undefined,
+    readModelImageInput: undefined,
+    readModelCatalogImageCapability: undefined,
+    readModelCatalogThinkingTiers: undefined,
     resolveSessionEnvironment: undefined,
     scanLocalCustomizations: undefined,
   })) : null;
@@ -837,6 +840,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         prepareCodexSkills: undefined,
         resolveSessionEnvironment: undefined,
         scanLocalCustomizations: undefined,
+        readModelImageInput: undefined,
+        readModelCatalogImageCapability: undefined,
+        readModelCatalogThinkingTiers: undefined,
       }))
     : null;
   const piNativeCompatOverrides = createPiNativeCompatOverridesStore({ app: { getPath: () => options.userDataDir } });
@@ -958,6 +964,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         remotePiSkipMcpBridge: undefined,
         resolveRemotePiBinaryPath: undefined,
         resolvePiProjectTrustInput: undefined,
+        readModelImageInput: undefined,
+        readModelCatalogImageCapability: undefined,
+        readModelCatalogThinkingTiers: undefined,
         resolveSessionEnvironment: undefined,
         scanLocalCustomizations: undefined,
       }))

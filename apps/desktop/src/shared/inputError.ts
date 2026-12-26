@@ -1,5 +1,7 @@
 export const PI_IMAGE_INPUT_UNSUPPORTED_CODE = 'PI_IMAGE_INPUT_UNSUPPORTED';
 export const PI_IMAGE_INPUT_UNSUPPORTED_MARKER = `[${PI_IMAGE_INPUT_UNSUPPORTED_CODE}]`;
+export const PI_IMAGE_CAPABILITY_REFRESH_FAILED_CODE = 'PI_IMAGE_CAPABILITY_REFRESH_FAILED';
+export const PI_IMAGE_CAPABILITY_REFRESH_FAILED_MARKER = `[${PI_IMAGE_CAPABILITY_REFRESH_FAILED_CODE}]`;
 export const MODEL_IMAGE_INPUT_UNSUPPORTED_CODE = 'MODEL_IMAGE_INPUT_UNSUPPORTED';
 export const MODEL_IMAGE_INPUT_UNSUPPORTED_MARKER = `[${MODEL_IMAGE_INPUT_UNSUPPORTED_CODE}]`;
 
@@ -14,6 +16,15 @@ export function isPiImageInputUnsupportedError(value: unknown): boolean {
   const code = readErrorCode(value);
   return (
     code === PI_IMAGE_INPUT_UNSUPPORTED_CODE || message.includes(PI_IMAGE_INPUT_UNSUPPORTED_MARKER)
+  );
+}
+
+export function isPiImageCapabilityRefreshFailedError(value: unknown): boolean {
+  const message = value instanceof Error ? value.message : String(value ?? '');
+  const code = readErrorCode(value);
+  return (
+    code === PI_IMAGE_CAPABILITY_REFRESH_FAILED_CODE ||
+    message.includes(PI_IMAGE_CAPABILITY_REFRESH_FAILED_MARKER)
   );
 }
 

@@ -335,7 +335,9 @@ describe('Host and desktop Pi native providers', () => {
       setCustomProviderConfigs([{ ...cfg, runtimes: { pi: { ...cfg.runtimes.pi, models: [
         { id: model, name: model, discoveredMetadata: { supportsReasoning: false, efforts: [] } },
       ] } } }]);
-      expect((await resolve('existing', 'native-resume')).reasoning).toBe(false);
+      expect(await resolve('existing', 'native-resume')).toMatchObject({
+        reasoning: true, thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' },
+      });
       const registry = structuredClone(base.modelRegistry!);
       registry.interfaceProfiles!.find(p => p.id === catalog.selectedInterface!.profileId)!.retired = true;
       setActiveCatalog({ ...base, modelRegistry: registry });
