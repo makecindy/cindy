@@ -2,8 +2,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  isCollapsedTeammateAvatarsStorageEvent,
   isPinnedBotGroupsStorageEvent,
   readCollapsedTeammateAvatars,
+  readCollapsedTeammateAvatarsPreference,
   readHiddenRemoteBotKeys,
   readPinnedBotGroups,
   readTeammatesSectionCollapsed,
@@ -49,18 +51,31 @@ it('stores icon mode independently from collapse and other accounts', () => {
 });
 
 it('defaults collapsed avatars off and stores the explicit choice independently per account', () => {
+  expect(readCollapsedTeammateAvatarsPreference('owner-a')).toBeNull();
   expect(readCollapsedTeammateAvatars('owner-a')).toBe(false);
   writeTeammatesSectionCollapsed('owner-a', true);
   writeTeammatesViewMode('owner-a', 'icons');
-  writeCollapsedTeammateAvatars('owner-a', true);
+  expect(writeCollapsedTeammateAvatars('owner-a', true)).toBe(true);
+  expect(readCollapsedTeammateAvatarsPreference('owner-a')).toBe(true);
   expect(readCollapsedTeammateAvatars('owner-a')).toBe(true);
+  expect(readCollapsedTeammateAvatarsPreference('owner-b')).toBeNull();
   expect(readCollapsedTeammateAvatars('owner-b')).toBe(false);
   expect(readTeammatesSectionCollapsed('owner-a')).toBe(true);
   expect(readTeammatesViewMode('owner-a')).toBe('icons');
-  writeCollapsedTeammateAvatars('owner-a', false);
+  expect(writeCollapsedTeammateAvatars('owner-a', false)).toBe(true);
+  expect(readCollapsedTeammateAvatarsPreference('owner-a')).toBe(false);
   expect(readCollapsedTeammateAvatars('owner-a')).toBe(false);
-  writeCollapsedTeammateAvatars(null, true);
+  expect(writeCollapsedTeammateAvatars(null, true)).toBe(false);
+  expect(readCollapsedTeammateAvatarsPreference(null)).toBeNull();
   expect(readCollapsedTeammateAvatars(null)).toBe(false);
+  localStorage.setItem('sidebar.teammatesCollapsedAvatars.v1.owner.owner-b', 'unknown');
+  expect(readCollapsedTeammateAvatarsPreference('owner-b')).toBeNull();
+  expect(readCollapsedTeammateAvatars('owner-b')).toBe(false);
+
+  expect(isCollapsedTeammateAvatarsStorageEvent(new StorageEvent('storage', { key: 'sidebar.teammatesCollapsedAvatars.v1.owner.owner-a' }), 'owner-a')).toBe(true);
+  expect(isCollapsedTeammateAvatarsStorageEvent(new StorageEvent('storage', { key: null }), 'owner-a')).toBe(true);
+  expect(isCollapsedTeammateAvatarsStorageEvent(new StorageEvent('storage', { key: 'sidebar.teammatesCollapsedAvatars.v1.owner.owner-b' }), 'owner-a')).toBe(false);
+  expect(isCollapsedTeammateAvatarsStorageEvent(new StorageEvent('storage', { key: null }), null)).toBe(false);
 });
 
 it('stores hidden remote companion keys per account and tolerates malformed storage', () => {

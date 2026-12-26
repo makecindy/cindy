@@ -19,7 +19,7 @@ import {
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
@@ -1072,7 +1072,9 @@ function stableCodexToolSignatureValue(value: unknown): string | null {
       return val;
     });
     if (typeof text !== 'string') return null;
-    return text.length > 4096 ? `${text.slice(0, 4096)}:${text.length}` : text;
+    return text.length > 4096
+      ? `sha256:${createHash('sha256').update(text).digest('hex')}`
+      : text;
   } catch {
     return null;
   }
@@ -1115,16 +1117,28 @@ function codexCompletedToolSignature(item: unknown): string | null {
         ? rec.receiverThreadIds.filter((id): id is string => typeof id === 'string').join(',')
         : '';
       const model = typeof rec.model === 'string' ? rec.model : '';
-      return `collabAgentToolCall:${tool}:${receivers}:${model}`;
+      const prompt = typeof rec.prompt === 'string' ? rec.prompt : '';
+      const reasoningEffort = typeof rec.reasoningEffort === 'string' ? rec.reasoningEffort : '';
+      const payload = stableCodexToolSignatureValue({ tool, receivers, model, prompt, reasoningEffort });
+      return payload ? `collabAgentToolCall:${payload}` : null;
     }
     case 'webSearch': {
-      if (rec.action === undefined || rec.action === null) return null;
-      const action = stableCodexToolSignatureValue(rec.action);
-      return action ? `webSearch:${action}` : null;
+      const query = requiredString(rec.query) ?? '';
+      if (!query && (rec.action === undefined || rec.action === null)) return null;
+      const payload = stableCodexToolSignatureValue({ query, action: rec.action ?? null });
+      return payload ? `webSearch:${payload}` : null;
     }
     case 'imageGeneration': {
-      const target = requiredString(rec.savedPath) ?? requiredString(rec.revisedPrompt);
-      return target ? `imageGeneration:${target}` : null;
+      const savedPath = requiredString(rec.savedPath);
+      const revisedPrompt = requiredString(rec.revisedPrompt);
+      const result = requiredString(rec.result);
+      if (!savedPath && !revisedPrompt && !result) return null;
+      const payload = stableCodexToolSignatureValue({
+        savedPath: savedPath ?? '',
+        revisedPrompt: revisedPrompt ?? '',
+        result: result ?? '',
+      });
+      return payload ? `imageGeneration:${payload}` : null;
     }
     case 'imageView': {
       const path = requiredString(rec.path);
@@ -1132,18 +1146,27 @@ function codexCompletedToolSignature(item: unknown): string | null {
     }
     case 'fileChange': {
       if (!Array.isArray(rec.changes)) return null;
-      const parts: string[] = [];
+      const changes: Array<{ path: string; kind: string; movePath?: string; diff?: string }> = [];
       for (const change of rec.changes) {
         if (!change || typeof change !== 'object') continue;
         const entry = change as Record<string, unknown>;
         const path = requiredString(entry.path);
         if (!path) continue;
-        const kind = entry.kind && typeof entry.kind === 'object'
-          ? (entry.kind as Record<string, unknown>).type
+        const kindRecord = entry.kind && typeof entry.kind === 'object'
+          ? entry.kind as Record<string, unknown>
           : null;
-        parts.push(`${path}:${typeof kind === 'string' ? kind : 'update'}`);
+        const kind = kindRecord?.type;
+        const movePath = requiredString(kindRecord?.move_path) ?? requiredString(kindRecord?.movePath);
+        changes.push({
+          path,
+          kind: typeof kind === 'string' ? kind : 'update',
+          ...(movePath ? { movePath } : {}),
+          ...(typeof entry.diff === 'string' ? { diff: entry.diff } : {}),
+        });
       }
-      return parts.length ? `fileChange:${parts.join(',')}` : null;
+      if (changes.length === 0) return null;
+      const payload = stableCodexToolSignatureValue(changes);
+      return payload ? `fileChange:${payload}` : null;
     }
     default:
       return null;
@@ -7507,6 +7530,7 @@ assertRouteCurrent();
         });
     };
     const useProxyChannel = isCodexProxyChannelReady();
+    const proxyDeveloperInstructions = useProxyChannel ? developerInstructions : '';
     let threadId!: string;
     let sessionRolloutPath: string | undefined;
     const recordNativeThreadLocation = async (thread: { id: string; [key: string]: unknown }): Promise<void> => {
@@ -7682,7 +7706,7 @@ assertRouteCurrent();
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
       refreshCodexAutoReviewerRoute(threadId);
       if (hostUsesCodexProxy) {
-        registerCodexDeveloperInstructions(threadId, developerInstructions);
+        registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
       }
       if (useProxyChannel) {
         codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -7899,7 +7923,7 @@ assertRouteCurrent();
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         refreshCodexAutoReviewerRoute(threadId);
         if (hostUsesCodexProxy) {
-          registerCodexDeveloperInstructions(threadId, developerInstructions);
+          registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
         }
         if (useProxyChannel) {
           codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -8129,6 +8153,7 @@ assertRouteCurrent();
       signal?: AbortSignal,
       retainHistory = false,
       beforeDispatch?: () => void,
+      reportMcpReadiness = true,
     ): Promise<void> => {
       const withStartContext = (options: object, run: () => Promise<ThreadStartResponse>) => {
         if (beforeDispatch) Object.assign(options, { beforeDispatch });
@@ -8227,7 +8252,7 @@ assertRouteCurrent();
           }
         }
         if (hostUsesCodexProxy) {
-          registerCodexDeveloperInstructions(threadId, developerInstructions);
+          registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
         }
         if (useProxyChannel) {
           codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -8241,7 +8266,7 @@ assertRouteCurrent();
           ? replacementProfileFingerprint
           : null;
         threadMayHaveRollout = retainHistory;
-        await reportExpectedRuntimeMcpAvailability();
+        if (reportMcpReadiness) await reportExpectedRuntimeMcpAvailability();
         log.debug('thread replaced with workspace permission profile', {
           previousThreadId,
           threadId,
@@ -8327,7 +8352,7 @@ assertRouteCurrent();
       return (async () => {
         if (signal?.aborted || closed) throw new Error('Codex context settings update cancelled');
         if (!threadMayHaveRollout) {
-          await replaceThreadWithCurrentProfile(signal);
+          await replaceThreadWithCurrentProfile(signal, false, undefined, reportMcpReadiness);
         } else {
           const released = await releaseCurrentThreadSubscription('context settings refresh', { retireHostOnFailure: false });
           if (!released) throw new Error('Codex context settings update could not release the thread');
@@ -8382,19 +8407,20 @@ assertRouteCurrent();
 
     const ensureExpectedMcpForNextTurn = (signal?: AbortSignal): Promise<void> | null => {
       if (mcpRecoveryPending) return mcpRecoveryPending;
-      if (!expectedMcpNeedsRecheck || !threadMayHaveRollout || mcpRecoveryAttempts >= 2
+      if (!expectedMcpNeedsRecheck || mcpRecoveryAttempts >= 2
         || Date.now() < mcpRecoveryNotBefore || !expectedRuntimeMcpConfig()) return null;
       const pending = (async () => {
         const abort = new AbortController();
         mcpRecoveryAbort = abort;
         const recoverySignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
-        const recoveringThread = threadId;
+        const replacesFreshThread = !threadMayHaveRollout;
+        let recoveryThreadId = threadId;
         const mcpConfig = JSON.stringify(expectedRuntimeMcpConfig());
         const assertRecoveryCurrent = () => {
           recoverySignal.throwIfAborted();
           assertCurrentHost('MCP recovery');
           nativeSubscriptionAccount?.assertCurrent();
-          if (closed || threadId !== recoveringThread || JSON.stringify(expectedRuntimeMcpConfig()) !== mcpConfig) {
+          if (closed || threadId !== recoveryThreadId || JSON.stringify(expectedRuntimeMcpConfig()) !== mcpConfig) {
             throw new Error('Codex MCP recovery cancelled because the task configuration changed');
           }
         };
@@ -8424,6 +8450,7 @@ assertRouteCurrent();
           await withMcpDiscoveryContext(async () => {
             assertRecoveryCurrent();
             await ensureContextLimitForNextTurn(recoverySignal, true, false);
+            if (replacesFreshThread) recoveryThreadId = threadId;
           });
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(undefined, recoverySignal);
@@ -11854,7 +11881,8 @@ assertRouteCurrent();
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
-            turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error));
+            turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
+            turn.status === 'failed');
           eventQueue.push({
             type: 'error',
             data: {
@@ -15150,7 +15178,9 @@ assertRouteCurrent();
           subscription = host.subscribeThread(threadId, handlers, threadOwner);
           registerRootCodexMcpContext();
           refreshCodexAutoReviewerRoute(threadId);
-          registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+          if (hostUsesCodexProxy) {
+            registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+          }
           eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
           await reportExpectedRuntimeMcpAvailability();
         } else {

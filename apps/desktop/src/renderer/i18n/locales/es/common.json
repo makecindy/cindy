@@ -1740,7 +1740,7 @@
     "INVALID_PARAMS": "Entrada no válida. Revísala e inténtalo de nuevo.",
     "PRECONDITION_FAILED": "Esta acción no está disponible en el estado actual. Inténtalo de nuevo.",
     "PROVIDER_GROUP_CHANGED": "El grupo de equipos cambió en otro lugar, por lo que esta acción no se aplicó. Revisa la configuración más reciente y vuelve a intentarlo.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar cuánto contexto usa esta tarea. Mantén el modelo actual o inicia una nueva tarea.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "No se cambió el modelo. Cindy no puede medir el contexto utilizado ni confirmar si cabe en el modelo de destino. Mantén el modelo actual o inicia una nueva tarea.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar la ventana de contexto del modelo actual. Si es un modelo personalizado, revisa su configuración de ventana. Si no se puede cambiar, mantén el modelo actual o inicia una nueva tarea.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar la ventana de contexto del modelo de destino. Si es un modelo personalizado, en la computadora donde está configurada la conexión, ve a “Configuración → Proveedores”, selecciona su conexión, abre “Configuración avanzada” del modelo e introduce su ventana real en “Límite de contexto”. Después, vuelve a seleccionar el modelo. Si no se puede cambiar, elige otro modelo o inicia una nueva tarea.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo no cambiado: esta tarea remota no puede preparar de forma segura su contexto para la ventana más pequeña. Mantén el modelo actual o elige el modelo de destino en una nueva tarea.",
@@ -2845,7 +2845,18 @@
         "importWriteError": "No se pudo guardar el tema. Revisa el espacio en disco y los permisos.",
         "importInternalError": "El archivo no se pudo leer ni procesar. Intenta seleccionarlo de nuevo.",
         "openDirFailed": "No se pudo abrir la carpeta: {{error}}",
-        "refreshed": "Temas locales actualizados"
+        "refreshed": "Temas locales actualizados",
+        "installed": "Temas importados",
+        "installedNote": "Elimina los temas de uno en uno. Los demás temas del mismo paquete siguen disponibles; los archivos del paquete se borran solo cuando no queda ningún tema de él.",
+        "remove": "Quitar {{name}} ({{type}})",
+        "removeConfirm": "¿Quitar {{name}} ({{type}})?",
+        "removeDetail": "Solo se quita este tema. Los demás temas del mismo paquete siguen disponibles; los archivos del paquete se borran cuando no queda ninguno de ese paquete.",
+        "removeConfirmAction": "Quitar tema",
+        "removeSuccess": "Se quitó {{name}} ({{type}})",
+        "removeFailed": "No se pudo quitar {{name}} ({{type}}). Revisa los permisos de la carpeta de temas e inténtalo de nuevo.",
+        "removeNotFound": "{{name}} ({{type}}) ya no está instalado. La lista se ha actualizado.",
+        "removeBusy": "Hay otro cambio de tema en curso. Inténtalo de nuevo en un momento.",
+        "removeInvalid": "Este tema no se puede quitar desde aquí."
       },
       "font": {
         "reset": "Restablecer los valores predeterminados",
@@ -6112,6 +6123,10 @@
         "reset": "Restaurar valor predeterminado",
         "unavailable": "El directorio seleccionado no está disponible. Las nuevas conversaciones utilizan temporalmente un directorio administrado por Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sincronizar respuestas del escritorio con WeChat",
+        "hint": "Si está activado, las respuestas finales de los turnos iniciados en el escritorio dentro de una conversación personal de WeChat vinculada también se envían a su contacto de WeChat. No se sincronizan el progreso, las llamadas a herramientas ni los errores."
+      },
       "unbind": {
         "title": "¿Desvincular WeChat personal?",
         "description": "La desvinculación detiene la mensajería, elimina las credenciales locales de WeChat y borra las tareas sin terminar. Las tareas existentes de Cindy, el historial y los archivos adjuntos guardados permanecen.",
@@ -6125,7 +6140,8 @@
         "unbindFailed": "Error al desvincular. Vuelve a intentarlo más tarde.",
         "workingDirSaved": "Directorio de trabajo para nuevas conversaciones WeChat actualizado",
         "workingDirReset": "Las nuevas conversaciones WeChat ahora usan el directorio predeterminado",
-        "workingDirFailed": "No se pudo actualizar el directorio de trabajo. Selecciónelo nuevamente."
+        "workingDirFailed": "No se pudo actualizar el directorio de trabajo. Selecciónelo nuevamente.",
+        "syncDesktopRepliesFailed": "No se pudo actualizar la sincronización de respuestas del escritorio. Inténtalo de nuevo."
       },
       "companion": {
         "assigned": "Las respuestas provienen del amigo vinculado.",
@@ -6661,6 +6677,27 @@
           "idle": "No hizo falta limpiar nada",
           "skipped": "No hay amigos pendientes de limpieza",
           "failed": "Error al limpiar la memoria"
+        },
+        "history": {
+          "title": "Ejecuciones recientes",
+          "empty": "Aún no hay ejecuciones",
+          "period": "Inicio: {{start}}; fin: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Programada"
+          },
+          "outcomes": {
+            "idle": "Sin cambios necesarios",
+            "updated": "Actualizado",
+            "error": "Error"
+          },
+          "reasons": {
+            "usageLimited": "Se alcanzó el límite de uso del modelo. Inténtalo más tarde o elige otro modelo.",
+            "timeout": "La ejecución tardó demasiado y se detuvo. Inténtalo más tarde.",
+            "notReady": "Cindy aún no estaba lista. Inténtalo de nuevo en un momento.",
+            "noModel": "No había ningún modelo disponible. Revisa los ajustes de modelos e inténtalo de nuevo.",
+            "failed": "La limpieza no se completó. Inténtalo más tarde."
+          }
         }
       }
     },
@@ -7330,7 +7367,7 @@
         "description": "Permite que los Agents consulten y controlen un dispositivo Android conectado mediante ADB",
         "toggleAria": "Activar o desactivar la automatización de Android",
         "refresh": "Volver a comprobar",
-        "toggleHint": "Se aplica en toda la máquina a las nuevas sesiones Agent únicamente.",
+        "toggleHint": "Se aplica en todo este ordenador. Las nuevas sesiones de Agent usan el ajuste actual y las sesiones compatibles en ejecución sincronizan los cambios al quedar inactivas o en el siguiente turno.",
         "status": {
           "checking": "Comprobando el estado del ADB…",
           "disabled": "La automatización de Android está desactivada. Actívala para detectar ADB y dispositivos.",
@@ -7468,7 +7505,7 @@
           "windowsHint": "Windows no requiere permisos adicionales del sistema. Mantén visible la aplicación de destino en el escritorio activo mientras trabaja el Agent.",
           "linuxHint": "Linux no usa los permisos TCC de macOS; asegúrate de que la sesión de escritorio actual permita inspeccionar ventanas y automatizar la entrada."
         },
-        "toggleHint": "Esta opción solo se aplica a las sesiones de Agent que se inicien después; no afecta a las sesiones que ya están en ejecución.",
+        "toggleHint": "Las nuevas sesiones de Agent usan el ajuste actual y las sesiones compatibles en ejecución sincronizan los cambios al quedar inactivas o en el siguiente turno. Las sesiones sin actualización automática necesitan una nueva sesión.",
         "noProjectHint": "Abre Configuración desde una tarea de proyecto para activar o desactivar el control directo de la computadora para ese proyecto.",
         "update": {
           "available": "Nueva versión v{{version}} disponible. Es posible que debas volver a conceder los permisos del sistema después de actualizar.",
@@ -10832,7 +10869,6 @@
         "debugTitle": "Confirmar identidad de depuración de Cindy",
         "debugDescription": "Después de la instalación, esta copia de desarrollo adjuntará un token de depuración emitido con tu identidad personal actual cuando envíe solicitudes a los dominios que aparecen abajo. Confirma que este es el complemento que acabas de compilar. Si no lo confirmas, se instalará igualmente, pero sin identidad de depuración.",
         "debugHostsLabel": "Dominios que reciben el token de depuración",
-        "typedIdLabel": "Ingresa el identificador del complemento <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar y permitir pruebas",
         "cancel": "Cancelar",
         "debugConfirm": "Instalar y usar identidad de depuración",
@@ -14583,6 +14619,7 @@
       "doneCount_one": "{{count}} completado",
       "doneCount_other": "{{count}} completados",
       "recentTasks": "Tareas recientes",
+      "silentTasks": "Tareas silenciosas",
       "activeTasksHint": "Ver el resultado no completa la tarea.",
       "unread": "Resultado no leído",
       "outputs": "Salidas",
@@ -15313,7 +15350,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} no tiene ningún Cindy en línea en una computadora ahora mismo.\nAbre y conecta Cindy en tu computadora y vuelve a intentarlo.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} aún no ha elegido una computadora para este grupo.\nElige una computadora y esta solicitud continuará automáticamente.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "La computadora que {{name}} eligió para este grupo está desconectada.\nConecta Cindy en esa computadora o elige otra.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite responder sin herramientas. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo, o cambiar los permisos para los miembros del grupo."
         }
       },
       "settings": {
@@ -20013,6 +20051,8 @@
       "subtitle_many": "{{count}} mensajes seleccionados"
     },
     "errorBanner": {
+      "currentModelLabel": "Modelo actual: {{model}}",
+      "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Elige un modelo disponible para esta conversación o configura el modelo del amigo en Ajustes → Proveedores de modelos → Enrutamiento inteligente, en su ordenador principal. Después, reintenta el mensaje original.",
       "companionDefaultModelHint": "{{message}} Si acabas de cambiar el modelo predeterminado de los amigos, puedes volver al anterior en Proveedores → Enrutamiento inteligente. Si el cambio sigue fallando, abre los ajustes de Amigos y elige «Reiniciar amigo» para reconstruir el contexto (se conservan el historial de conversaciones y los mensajes pendientes, y se borra la selección de modelo pendiente fallida); después elige un modelo disponible o con una ventana de contexto más pequeña y vuelve a enviar.",
       "companionRequestTooLarge": "Esta conversación con tu amigo superó el límite de tamaño del proxy local. Compáctala o reconstrúyela para conservar el progreso en texto y la cola pendiente.",
@@ -20877,6 +20917,11 @@
       "openInCurrentWindow": "Abrir en la ventana actual",
       "locateProject": "Localizar proyecto",
       "shiftClick": "Shift+clic"
+    },
+    "draftFrame": {
+      "defaultTitle": "Borrador",
+      "copy": "Copiar",
+      "copied": "Copiado"
     },
     "ghostSummon": {
       "directiveLabel": "Directiva añadida para el modelo",
@@ -25855,6 +25900,8 @@
         "saveChanges": "Guardar cambios",
         "saving": "Guardando…",
         "saved": "Guardado",
+        "openSession": "Ir a la tarea",
+        "openSessionAria": "Ir a la tarea de {{name}}",
         "saveAndContinue": "Guardar y continuar",
         "editingMember": "Editando a {{name}}",
         "remainingChanges": "Se guardaron algunos cambios. Vuelve a intentar guardar los demás.",
@@ -28470,6 +28517,7 @@
       "SETUP_TRANSFER_BUSY": "La otra computadora está atendiendo otra solicitud de configuración. Vuelve a intentarlo en un momento",
       "SETUP_TRANSFER_INVALID": "La respuesta de la otra computadora no se puede leer",
       "SETUP_SOURCE_OUTDATED": "Actualiza Cindy en la otra computadora para copiar esto",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Este equipo no pudo conectarse. Comprueba la conexión de este equipo e inténtalo de nuevo.",
       "SETUP_SOURCE_UNAVAILABLE": "La otra computadora no responde",
       "SSH_AUTHORIZE_FAILED": "La otra computadora no pudo agregar la nueva clave a este servidor",
       "SSH_KEYGEN_FAILED": "Esta computadora no pudo crear una clave SSH (se necesita ssh-keygen)",
