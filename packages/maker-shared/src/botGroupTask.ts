@@ -218,8 +218,10 @@ function replyDelimiterEnds(input: string, tokens: RegExp): Map<number, number> 
   if (input.includes('\\(') || input.includes('\\[')) {
     const targets = input.includes('](') ? new Map(ends) : undefined;
     if (targets) indexReplyLinks(input, delimiters, targets, 'targets');
-    const beforeLabels: Map<string, number>[] = [];
-    let mathStarts = new Map<string, number>();
+    type MathStart = { index: number; bracketDepth: number };
+    const beforeLabels: Map<string, MathStart>[] = [];
+    let mathStarts = new Map<string, MathStart>();
+    let bracketDepth = 0;
     const isDisplayMath = createDisplayMathChecker(input);
     for (let match; (match = delimiters.exec(input)); ) {
       const { 0: token, index } = match;
@@ -232,24 +234,32 @@ function replyDelimiterEnds(input: string, tokens: RegExp): Map<number, number> 
       } else if (token.startsWith('$') && !mathStarts.size) {
         const close = (targets ?? ends).get(index);
         if (close !== undefined) delimiters.lastIndex = close + 1;
-      } else if (token === '[' && targets?.has(index)) {
-        beforeLabels.push(mathStarts);
-        mathStarts = new Map();
-      } else if (token === ']' && input[index + 1] === '(') {
+      } else if (token === '[') {
+        if (targets?.has(index)) {
+          beforeLabels.push(mathStarts);
+          const insideLabelMath = [...mathStarts.values()].some(start => start.bracketDepth > 0);
+          if (!insideLabelMath) mathStarts = new Map();
+        }
+        bracketDepth++;
+      } else if (token === ']') {
+        if (bracketDepth > 0) bracketDepth--;
+        if (input[index + 1] !== '(') continue;
         if (targets?.has(index)) mathStarts = beforeLabels.pop() ?? new Map();
         const close = targets?.get(index + 1);
         if (close !== undefined) delimiters.lastIndex = close + 1;
       } else if (token === '\\(' || token === '\\[') {
         const closer = token === '\\(' ? '\\)' : '\\]';
-        if (!mathStarts.has(closer)) mathStarts.set(closer, index);
+        if (!mathStarts.has(closer)) mathStarts.set(closer, { index, bracketDepth });
       } else if (token === '\\)' || token === '\\]') {
-        const start = mathStarts.get(token);
-        if (start === undefined) continue;
+        const opening = mathStarts.get(token);
+        if (!opening) continue;
+        const start = opening.index;
         mathStarts.delete(token);
         if (index === start + 2 || (token === '\\]' && !isDisplayMath(start, index + 2))) continue;
         ends.set(start, index + 1);
+        bracketDepth = opening.bracketDepth;
         for (const [closer, other] of mathStarts) {
-          if (other > start) mathStarts.delete(closer);
+          if (other.index > start) mathStarts.delete(closer);
         }
       }
     }
@@ -264,6 +274,19 @@ function indexReplyLinks(input: string, delimiters: RegExp, ends: Map<number, nu
   const destinations: number[] = [];
   const angle = /[ \t]*<(?:\\.|[^<>\\])*>/y;
   const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))/y;
+  const skipTargetPart = (pattern: RegExp, start: number) => {
+    pattern.lastIndex = start;
+    const match = pattern.exec(input);
+    if (!match) return;
+    if (mode === 'targets') {
+      const mathEnd = match[0].search(/\\[)\]]/);
+      if (mathEnd >= 0) {
+        const rest = match[0].slice(mathEnd + 2);
+        if (rest.includes('](') && /\\[(\[]|\$/.test(rest)) return;
+      }
+    }
+    delimiters.lastIndex = pattern.lastIndex;
+  };
   for (let match; (match = delimiters.exec(input)); ) {
     const { 0: token, index } = match;
     const destination = destinations.at(-1) ?? -1;
@@ -293,10 +316,7 @@ function indexReplyLinks(input: string, delimiters: RegExp, ends: Map<number, nu
       else brackets.pop();
     } else if (token === '(') {
       parens.push(index);
-      if (index === destination) {
-        angle.lastIndex = index + 1;
-        if (angle.test(input)) delimiters.lastIndex = angle.lastIndex;
-      }
+      if (index === destination) skipTargetPart(angle, index + 1);
     } else if (token === ')') {
       const open = parens.pop();
       if (open === destination) {
@@ -309,11 +329,7 @@ function indexReplyLinks(input: string, delimiters: RegExp, ends: Map<number, nu
       }
       if (open !== undefined) ends.set(open, index);
     } else if (!token.startsWith('\\')) {
-      const open = parens.at(-1);
-      title.lastIndex = index + 1;
-      if (open === destination && title.test(input)) {
-        delimiters.lastIndex = title.lastIndex;
-      }
+      if (parens.at(-1) === destination) skipTargetPart(title, index + 1);
     }
   }
 }

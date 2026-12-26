@@ -277,6 +277,36 @@ describe('live group task card (revision 2)', () => {
   });
 
   it.each([
+    [String.raw`[\(x\in[0,1)\)](guide)`, String.raw`\(x\in[0,1)\)`],
+    [String.raw`[\(open](d) [\(x\in[0,1)\)](r)`, String.raw`\(open \(x\in[0,1)\)`],
+    [String.raw`[\((0,1] + [2,3)\)](r)`, String.raw`\((0,1] + [2,3)\)`],
+    [String.raw`[\(x\in[0,1)\)](r) \(x= [**end** \)](d)`, String.raw`\(x\in[0,1)\) \(x= end \)`],
+    [String.raw`[\(P[X](<0)+[0,1)\)](a) [docs](v) \(Q[Y](>0)\)`, String.raw`\(P[X](<0)+[0,1)\) docs \(Q[Y](>0)\)`],
+    [String.raw`\(P[i](a "x)+[0,1)\) [docs](v) \(Q[j](b")\)`, String.raw`\(P[i](a "x)+[0,1)\) docs \(Q[j](b")\)`],
+    [String.raw`\(see[doc](v(2)/a\)b) **ok**`, String.raw`\(seedoc ok`],
+    [String.raw`\(see [doc](ref "a)b\)c](x)") **ok**`, String.raw`\(see doc ok`],
+    [String.raw`[\(x\in[0,1)\)](v\)2) **ok**`, String.raw`\(x\in[0,1)\) ok`],
+    [String.raw`[Range \([a,b)\) here](v(2)) **end**`, String.raw`Range \([a,b)\) here end`],
+    [String.raw`![\(x\in[0,1)\cup[2,3)\)](plot) [doc](r)`, String.raw`\(x\in[0,1)\cup[2,3)\) doc`],
+    [String.raw`[\(\left[0,1\right)\)](api/$id) **ok**`, String.raw`\(\left[0,1\right)\) ok`],
+    [String.raw`[\([i__j,n)\) and $[a,b)$](ref)`, String.raw`\([i__j,n)\) and $[a,b)$`],
+    [String.raw`[a [b] \(x\in[0,1)\)](ref) **ok**`, String.raw`a [b] \(x\in[0,1)\) ok`],
+    [String.raw`[\(a\in[0,1)\)](one) [\(b\in[1,2)\)](two)`, String.raw`\(a\in[0,1)\) \(b\in[1,2)\)`],
+    [String.raw`[\(f[i](t)\in[a,b)\)](guide) **end**`, String.raw`\(f[i](t)\in[a,b)\) end`],
+    [String.raw`[\(x\in[0,1)=f[i](t)\)](doc)`, String.raw`\(x\in[0,1)=f[i](t)\)`],
+    [String.raw`[\(x\in[0,1)=a\\b\)](img)`, String.raw`\(x\in[0,1)=a\\b\)`],
+    [String.raw`**https://a.test/x**[\(x\in[0,1)\)](doc) **ok**`, String.raw`https://a.test/x\(x\in[0,1)\) ok`],
+    [String.raw`[\[x\in[a,b)\]](guide)`, String.raw`\[x\in[a,b)\]`],
+    [String.raw`[\(x\in[0,1)\)](` + 'guide/'.repeat(20) + ') **ok**', String.raw`\(x\in[0,1)\) ok`],
+    [String.raw`[\(x=](v) **after** \)`, String.raw`\(x= after \)`],
+    [String.raw`\(x= [**end** \)](v)`, String.raw`\(x= end \)`],
+    [String.raw`[\(x=](a\)b) **ok**`, String.raw`\(x= ok`],
+    [String.raw`[\[**done**\]](ref) **ok**`, String.raw`\[done\] ok`],
+  ])('keeps backslash math separate from link-label brackets (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
     ['[$[0,1)$](guide)', '$[0,1)$'],
     ['[$1∈[0,2)$+$x__y$](guide)', '$1∈[0,2)$+$x__y$'],
     ['[$[a,b[$units](doc)', '$[a,b[$units'],
