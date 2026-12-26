@@ -56,6 +56,20 @@ describe('collectGeneratedFiles', () => {
     expect(refs).toEqual([expect.objectContaining({ path: `${WORKDIR}/apple.svg`, delivered: true, displayTitle: 'Apple' })]);
   });
 
+  it.each([
+    'cp "/media/My Files/original.svg" ./apple.svg',
+    'cp "/media/My Files/original.svg" ./apple.svg && echo done',
+  ])('shows a file once when an unquoted ./ copy destination is delivered: %s', (command) => {
+    const refs = collectGeneratedFiles([
+      { ...toolUse('Bash', { command }), toolUseId: 'copy' },
+      { role: 'tool_result', toolUseId: 'copy', content: '' },
+      { ...toolUse('mcp__cindy__deliver_files', {}), toolUseId: 'send' },
+      { role: 'tool_result', toolUseId: 'send', content: JSON.stringify({ ok: true,
+        xdt_delivered_files: [{ url: `xdt-file://open?path=${encodeURIComponent(`${WORKDIR}/apple.svg`)}`, title: 'Apple' }] }) },
+    ], WORKDIR);
+    expect(refs).toEqual([expect.objectContaining({ path: `${WORKDIR}/apple.svg`, delivered: true, displayTitle: 'Apple' })]);
+  });
+
   it.each(['Write', 'write'])('retains the generated ACP %s target across repeated compaction', toolName => {
     const path = '/work/report.txt ';
     const input = { file_path: '/work/other.txt', content: 'x'.repeat(10000) };
@@ -686,6 +700,9 @@ describe('extractCommandOutputPathCandidates', () => {
     expect(extractCommandOutputPathCandidates(
       'cp "/media/My Files/a.svg" "green.svg" && cp "/media/My Files/b.svg" red.svg && ls -l green.svg red.svg',
     )).toEqual(['green.svg', 'red.svg']);
+    expect(extractCommandOutputPathCandidates(
+      'cp "/media/My Files/a.svg" ./green.svg && cp "/media/My Files/b.svg" red.svg && ls -l green.svg red.svg',
+    )).toEqual(['./green.svg', 'red.svg']);
     expect(extractCommandOutputPathCandidates('copy source.txt report.txt')).toEqual([
       'report.txt',
     ]);

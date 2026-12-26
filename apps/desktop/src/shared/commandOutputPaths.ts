@@ -259,8 +259,12 @@ function extractTransferPlainFilenameDestinations(command: string): CommandPathT
     const argsText = commandMatch[2] ?? '';
     const argsStart = (commandMatch.index ?? 0) + commandMatch[0].length - argsText.length;
     const args = extractCommandArguments(argsText, argsStart);
-    const isPlainFilename = (value: string): boolean =>
-      EXT_RE.test(value) && !/[\\/<>|?*]/.test(value);
+    const isDestinationPath = (value: string): boolean => {
+      if (value.length < 3 || value.length > 512) return false;
+      if (!EXT_RE.test(value) || TEMP_DIR_RE.test(value) || /[<>|?*]/.test(value)) return false;
+      if (!/[\\/]/.test(value)) return true;
+      return !/^(?:[\\/]|[A-Za-z]:|~[\\/])/.test(value) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+    };
     if (commandName !== 'copy-item' && commandName !== 'move-item') {
       const supportsTargetDirectoryOption = commandName === 'cp' || commandName === 'mv';
       const targetDirectoryOptionIndex = supportsTargetDirectoryOption
@@ -292,7 +296,7 @@ function extractTransferPlainFilenameDestinations(command: string): CommandPathT
           !((commandName === 'copy' || commandName === 'move') && /^\/[A-Za-z]+$/.test(arg.value)),
       );
       const destination = positional.length >= 2 ? positional.at(-1) : undefined;
-      if (destination && isPlainFilename(destination.value)) {
+      if (destination && isDestinationPath(destination.value)) {
         out.push({ path: destination.value, start: destination.start, end: destination.end });
       }
       continue;
@@ -302,7 +306,7 @@ function extractTransferPlainFilenameDestinations(command: string): CommandPathT
     );
     if (explicitDestinationIndex >= 0) {
       const destination = args[explicitDestinationIndex + 1];
-      if (destination && isPlainFilename(destination.value)) {
+      if (destination && isDestinationPath(destination.value)) {
         out.push({ path: destination.value, start: destination.start, end: destination.end });
       }
       continue;
@@ -322,7 +326,7 @@ function extractTransferPlainFilenameDestinations(command: string): CommandPathT
       }
     }
     const destination = namedSource ? positional[0] : positional[1];
-    if (destination && isPlainFilename(destination.value)) {
+    if (destination && isDestinationPath(destination.value)) {
       out.push({ path: destination.value, start: destination.start, end: destination.end });
     }
   }
