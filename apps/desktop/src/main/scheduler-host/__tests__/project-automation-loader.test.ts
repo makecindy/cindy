@@ -12,8 +12,11 @@ import {
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
-import { schedules, sessions } from '../../localDb/schema';
+import { projectAutomationConsents, recentWorkdirs, schedules, sessions } from '../../localDb/schema';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
+import * as workdirProbe from '../../workdir-probe-host';
+import { MainProcessWorkdirProbeError } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
+import * as worktreeDetection from '../../worktree/detectCwd';
 
 const workingDir = 'C:\\project';
 
@@ -205,6 +208,7 @@ async function withConcurrentProject(
     getDb: () => ({
       select: (projection: { projectDir?: unknown; remoteHostId?: unknown } = {}) => ({
         from: (table: unknown) => ({
+          orderBy: async () => [],
           where: () => {
             if (table === sessions) return 'projectDir' in projection
               ? sessionDirs.map((workingDir, index) => ({
@@ -424,6 +428,105 @@ it('does not discover local project automations from SSH session paths', async (
     sessionRemoteHostIds.push('ssh-host');
 
     expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
+
+describe('temporary unregistered external linked worktree filtering', () => {
+  it('skips unregistered temporary linked worktrees while keeping registered, saved, and non-worktree directories', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-temp-linked-filter-'));
+    const review = path.join(root, 'review');
+    const registered = path.join(root, 'registered');
+    const registeredAlias = path.join(root, 'registered-alias');
+    const saved = path.join(root, 'saved');
+    const normalRepo = path.join(root, 'normal-repo');
+    const dirs = [review, registered, saved, normalRepo];
+    const realpath = vi.spyOn(workdirProbe, 'realpathWorkingDirectory').mockImplementation(async (dir) => {
+      if (dir === registeredAlias) return fs.realpath(registered);
+      return fs.realpath(dir).catch(() => dir);
+    });
+    const detect = vi.spyOn(worktreeDetection, 'detectCwd').mockImplementation(async (dir) => ({
+      isGitRepo: true,
+      isInsideWorktree: path.basename(dir) !== 'normal-repo',
+      gitInstalled: true,
+      supportsRecoveryKeyDiscard: true,
+      supportsCheckout: true,
+    }));
+    try {
+      for (const dir of dirs) {
+        const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
+      }
+      const loader = new ProjectAutomationLoader({
+        scheduler: {} as Scheduler,
+        storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({
+          select: () => ({
+            from: (table: unknown) => {
+              if (table === sessions) {
+                return { where: async () => dirs.map(workingDir => ({ workingDir, projectDir: null, remoteHostId: null })) };
+              }
+              if (table === schedules) return { where: async () => [{ workingDir: saved }] };
+              if (table === recentWorkdirs) return { orderBy: async () => [{ path: registeredAlias }] };
+              if (table === projectAutomationConsents) return { where: () => ({ limit: async () => [] }) };
+              throw new Error('Unexpected discovery table');
+            },
+          }),
+        }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: {},
+      });
+      expect((await loader.listPendingImports()).map(item => item.workingDir).sort())
+        .toEqual([normalRepo, registered, saved].sort());
+    } finally {
+      detect.mockRestore();
+      realpath.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('stops probing and preserves candidates when the first worktree probe times out', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-temp-linked-timeout-'));
+    const first = path.join(root, 'first-review');
+    const second = path.join(root, 'second-review');
+    const dirs = [first, second];
+    const realpath = vi.spyOn(workdirProbe, 'realpathWorkingDirectory').mockImplementation(async (dir) =>
+      fs.realpath(dir).catch(() => dir),
+    );
+    const detect = vi.spyOn(worktreeDetection, 'detectCwd').mockImplementation(async () => {
+      throw new MainProcessWorkdirProbeError('WORKDIR_PROBE_TIMEOUT', 'probe timed out');
+    });
+    try {
+      for (const dir of dirs) {
+        const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
+      }
+      const loader = new ProjectAutomationLoader({
+        scheduler: {} as Scheduler,
+        storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({
+          select: () => ({
+            from: (table: unknown) => {
+              if (table === sessions) {
+                return { where: async () => dirs.map(workingDir => ({ workingDir, projectDir: null, remoteHostId: null })) };
+              }
+              if (table === schedules) return { where: async () => [] };
+              if (table === recentWorkdirs) return { orderBy: async () => [] };
+              if (table === projectAutomationConsents) return { where: () => ({ limit: async () => [] }) };
+              throw new Error('Unexpected discovery table');
+            },
+          }),
+        }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: {},
+      });
+      expect((await loader.listPendingImports()).map(item => item.workingDir).sort())
+        .toEqual([first, second].sort());
+      expect(detect).toHaveBeenCalledTimes(1);
+    } finally {
+      detect.mockRestore();
+      realpath.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });
 

@@ -312,7 +312,7 @@ export async function removeRecentWorkdir(
 }
 
 export async function listRegisteredProjectPaths(
-  client: DbClient = getDbClient(),
+  client: Pick<DbClient, 'drizzle'> = getDbClient(),
 ): Promise<string[]> {
   const rows = await client.drizzle
     .select({ path: recentWorkdirs.path })
