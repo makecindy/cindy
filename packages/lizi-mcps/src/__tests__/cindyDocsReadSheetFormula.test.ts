@@ -72,6 +72,34 @@ describe('read_sheet 公式缓存值', () => {
     ]);
   });
 
+  it('无缓存的共享公式按本格位置展开，即使起始格在读取窗口之外', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('明细');
+    sheet.getCell('A1').value = 12;
+    sheet.getCell('A2').value = 18;
+    sheet.getCell('A3').value = 0;
+    sheet.fillFormula('B1:B3', 'A1*2', [24, 36, 0]);
+    sheet.getCell('B2').value = { sharedFormula: 'B1' };
+    sheet.mergeCells('B2:C2');
+    sheet.getCell('C3').value = { formula: 'A3-B3' };
+    await fs.writeFile(
+      path.join(workdir, 'shared-formula.xlsx'),
+      Buffer.from((await workbook.xlsx.writeBuffer()) as ArrayBuffer),
+    );
+
+    const result = await callTool(await connect(), 'read_sheet', {
+      path: 'shared-formula.xlsx',
+      startRow: 2,
+      startColumn: 2,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.rows).toEqual([
+      ['=A2*2', '=A2*2'],
+      [0, '=A3-B3'],
+    ]);
+  });
+
   it('合并单元格里的公式缓存结果同样返回算好的值', async () => {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('汇总');

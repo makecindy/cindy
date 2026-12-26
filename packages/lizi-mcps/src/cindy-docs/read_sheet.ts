@@ -155,6 +155,19 @@ async function assertSafeXlsxArchive(archive) {
   }
 }
 
+function readCell(cell) {
+  const master = cell.master || cell;
+  if (master.type !== ExcelJS.ValueType.Formula) return normalizeCell(cell.value);
+  const result = master.result;
+  if (result !== undefined && result !== null) return normalizeCell(result);
+  try {
+    const formula = master.formula;
+    return formula ? normalizeCell({ formula }) : null;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeCell(value) {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
@@ -215,10 +228,7 @@ function normalizeCell(value) {
         const row = worksheet.getRow(r);
         const cells = [];
         for (let c = firstColumn; c <= lastColumn; c += 1) {
-          const cell = row.getCell(c);
-          const master = cell.master || cell;
-          const cached = master.type === ExcelJS.ValueType.Formula ? master.result : undefined;
-          cells.push(normalizeCell(cached !== undefined && cached !== null ? cached : cell.value));
+          cells.push(readCell(row.getCell(c)));
         }
         rows.push(cells);
       }
