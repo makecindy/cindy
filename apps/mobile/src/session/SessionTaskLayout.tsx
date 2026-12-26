@@ -548,6 +548,8 @@ export function SessionTaskLayout({ children }: {
             deviceName={companionTargetDeviceName}
             botId={companionHomeTarget.botId}
             onBack={goBack}
+            sessionEntry={readRouteParam(params.sessionEntry) ?? undefined}
+            taskListEntry={readRouteParam(params.taskListEntry) ?? undefined}
             onResolved={(canonicalSessionId) => setResolvedCanonical({
               scope: companionLookupScope,
               sessionId: canonicalSessionId,

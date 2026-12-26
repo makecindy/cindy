@@ -138,5 +138,7 @@
 
 - `source` 区分触摸被取消（`touchCancelled`）、手势取消或失败（`gestureCancelled`、`gestureFailed`）、视图离窗或换窗（`windowDetached`、`windowChanged`）、离窗时抬手（`releaseWhileDetached`）、应用进入后台（`appBackground`）和系统音频中断（`audioInterruption`，有时带 `audioReason`）。
 - `touchElapsedMs` 从触摸开始算，`nativeElapsedMs` 从原生浮层启动算。浮层动作的 `elapsedMs` 从 JS 处理开始事件算。原生中断时的 `targetInWindow` 与 JS 观察到的 `targetDetached` 可能不同。
+- `touchCancelled` 带 `resumed: true` 表示录音没有结束，浮层已改为点按操作，之后的 `overlay action` 是用户的选择。没有 `resumed` 时仍按中断收尾，旧原生包全部如此。
+- `hold-to-talk started` 和触摸中断都带触摸信息，供正常与被取消的长按对照：`touchX`、`touchY` 是窗口坐标，`touchTravel` 是离起点的最大位移，`touchRadius` 是最大接触半径，`touchCount` 是同时触摸的最大数量，`windowWidth`、`windowHeight` 是窗口尺寸。不记录触摸轨迹。
 - `overlay action` 中的 `interrupted` 最后可能得到 `cancelled`，与主动选择 `cancel` 分开统计。只有旧记录时无法反推原生中断来源。
 - 长按控件被移除后，模块仍按完整会话编号传递收尾动作，日志只保留短编号。若看到 `windowDetached` 和 `targetDetached=true`，检查已启动的采集是否有 `stop requested` 和最终结果。若只有 `start failed` 且阶段为 `microphone`，另查前一次结束提示音和本次音频会话激活，避免混作手势中断。
