@@ -746,7 +746,6 @@ function killRegisteredChild(pid: number, original: WindowsProcessIdentity, scan
   if (result.status === 'terminated') return true;
   if (result.status === 'identity-mismatch' || result.status === 'not-found') return false;
 
-  // Keep the short taskkill fallback for scanned direct children, but account for PID reuse.
   log.debug('retrying registered child cleanup', { pid, status: result.status });
   try {
     const current = readInitialTaskHostIdentity(pid);
