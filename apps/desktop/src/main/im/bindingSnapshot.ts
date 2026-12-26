@@ -1,6 +1,17 @@
 import type { IdentityKey } from '@cindy/im';
 import type { ImBindingSnapshotRow } from '../../shared/imClientControl.js';
 
+// 飞书私聊接管属于整个私聊。根消息只区分原生会话和回复位置。
+export function taskBindingIdentity(
+  channel: IdentityKey['channel'],
+  botContextId: string,
+  userId: string,
+  scopeKey?: string,
+): IdentityKey {
+  const privateRoot = channel === 'feishu' && userId.startsWith('ou_') && scopeKey?.startsWith('feishu-root:');
+  return { channel, botContextId, userId, ...(scopeKey && !privateRoot ? { scopeKey } : {}) };
+}
+
 export function bindingIdentityKey(id: IdentityKey): string {
   return [id.channel, id.botContextId, id.userId, id.scopeKey ?? ''].join('\u0000');
 }
