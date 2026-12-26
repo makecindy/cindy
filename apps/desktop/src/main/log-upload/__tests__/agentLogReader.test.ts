@@ -1,4 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+const capturedLog = vi.hoisted(() => ({ blocks: [] as string[] }));
+vi.mock('../../logger.js', () => ({
+  getLogLevel: () => 'warn',
+  createLogger: () => ({
+    warn: (message: string) => { capturedLog.blocks.push(message); },
+  }),
+}));
 
 import { __testing, parseAgentLogText } from '../agentLogReader';
 import {
@@ -234,5 +242,47 @@ describe('行级健壮性', () => {
 
   it('时间戳非法 ⇒ 丢', () => {
     expect(parse([ndjson({ ts: 'not-a-number' })]).records).toHaveLength(0);
+  });
+});
+
+describe('Codex 上游准入拒绝诊断的受控字段', () => {
+  it('经 maker logger 格式化后上传解析仍带出受控字段', async () => {
+    const { createMakerLogger } = await import('../../maker-host/logger-adapter');
+    createMakerLogger('codex-proxy').warn('codex upstream rejected request', {
+      reqId: 42,
+      providerId: 'byok-openai-codex',
+      providerSource: 'organization',
+      model: 'anthropic/claude-sonnet-4.5',
+      originator: 'cindy',
+      status: 403,
+      code: 'PROVIDER_CLIENT_ADMISSION_REJECTED',
+    });
+    const result = parse([ndjson({ level: 'warn', scope: 'codex-proxy', msg: capturedLog.blocks.at(-1) ?? '' })]);
+    expect(result.records).toHaveLength(1);
+    expect(result.records[0].msg).toBe(
+      'codex upstream rejected request reqId=42 providerId=byok-openai-codex providerSource=organization'
+      + ' model=anthropic/claude-sonnet-4.5 originator=cindy status=403 code=PROVIDER_CLIENT_ADMISSION_REJECTED',
+    );
+  });
+
+  it('只投影受控字段，名单外上下文与形状不符的值都不带出', () => {
+    const msg = [
+      'codex upstream rejected request',
+      '  reqId          : 42',
+      '  providerId     : byok-openai-codex',
+      '  providerSource : partner-secret',
+      '  model          : gpt-5-codex',
+      '  originator     : browser',
+      '  status         : 403',
+      '  code           : not a code',
+      '  detail         : upstream body',
+      '  authorization  : Bearer abc',
+      '  body           : messages',
+    ].join('\n');
+    const out = parse([ndjson({ level: 'warn', scope: 'codex-proxy', msg })]).records[0].msg;
+    expect(out).toBe('codex upstream rejected request reqId=42 providerId=byok-openai-codex model=gpt-5-codex status=403');
+    expect(out).not.toContain('partner-secret');
+    expect(out).not.toContain('Bearer');
+    expect(out).not.toContain('upstream body');
   });
 });

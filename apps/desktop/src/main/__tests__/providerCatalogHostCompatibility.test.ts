@@ -61,6 +61,18 @@ for (const channel of Object.keys(legacy) as (keyof typeof legacy)[]) {
     } finally { f.close(); }
   });
 
+  it('negotiates ' + channel + ':v3 when the Host offers the admission rejection code', async () => {
+    const extended = findHostIpcEntry(channel + ':v2')!;
+    const latest = findHostIpcEntry(channel + ':v3')!;
+    const catalog = { ok: true, complete: false, models: [{ id: 'chat', name: 'Chat' }] };
+    const f = fixture(channel, new Map([[channel, legacy[channel]], [extended.channel, hostIpcFingerprint(extended)],
+      [latest.channel, hostIpcFingerprint(latest)]]), catalog);
+    try {
+      await expect(f.invoke('https://ordinary.test/v1')).resolves.toEqual(f.result);
+      expect(f.calls).toEqual([latest.channel]);
+    } finally { f.close(); }
+  });
+
   it('never replays ' + channel + ' on the legacy route after the Host rejects a negotiated contract', async () => {
     const extended = findHostIpcEntry(channel + ':v2')!;
     const f = fixture(channel, new Map([[channel, legacy[channel]], [extended.channel, hostIpcFingerprint(extended)]]), {}, true);

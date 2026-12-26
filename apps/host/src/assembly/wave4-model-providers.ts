@@ -5,6 +5,7 @@ import type { ModelAccessStatus } from '../../../desktop/src/shared/modelAccess.
 import type { LocalProviderImportScan, LocalProviderImportItem } from '../../../desktop/src/shared/localProviderImport.js';
 import type { ProviderImportPreview } from '../../../desktop/src/shared/providerImport.js';
 import type { ProviderConnectionTestResult, ProtocolProbeAttempt } from '../../../desktop/src/shared/providerConnectionTest.js';
+import type { ProviderErrorCode } from '../../../desktop/src/shared/providerErrors.js';
 import type { DeploymentDetectionResult, DetectionCatalog } from '../../../desktop/src/shared/providerDetection.js';
 import type { ProviderModelRefreshResult, ProviderModelAutoRefreshResult } from '../../../desktop/src/shared/providerModelRefresh.js';
 import { PI_MODEL_APIS, isLoopbackProviderUrl, isProviderRequestPath } from '@cindy/model-providers';
@@ -92,26 +93,70 @@ function fetchFields(imageCatalog: boolean) {
   };
 }
 
-function detect(ctx: HostAssemblyContext, imageCatalog: boolean): HostIpcBinding {
+function legacyAdmissionCode(result: { code?: ProviderErrorCode; status?: number }): ProviderErrorCode | undefined {
+  if (result.code !== 'PROVIDER_CLIENT_ADMISSION_REJECTED') return result.code;
+  return result.status === 403 ? 'AUTH_FORBIDDEN' : 'UNKNOWN';
+}
+
+function detect(ctx: HostAssemblyContext, imageCatalog: boolean, legacyCodes: boolean): HostIpcBinding {
   return async ([raw], caller) => {
     const input = raw as Parameters<Diagnostics['detect']>[1];
     checkId(input.requestId);
     if (!('cancel' in input)) checkEndpoint(input);
     const result = await ctx.providerDocument(caller).diagnostics.detect(caller, input, imageCatalog);
-    if (imageCatalog || !result.catalog) return result;
-    const { complete, ...catalog } = result.catalog;
-    return { ...result, catalog };
+    if (!result.catalog) return result;
+    const catalog = imageCatalog ? result.catalog : (({ complete, ...rest }) => rest)(result.catalog);
+    const code = legacyCodes ? legacyAdmissionCode(catalog) : catalog.code;
+    if (catalog === result.catalog && code === catalog.code) return result;
+    return { ...result, catalog: code === catalog.code ? catalog : { ...catalog, code } };
   };
 }
-function fetchModels(ctx: HostAssemblyContext, imageCatalog: boolean): HostIpcBinding {
-  return ([raw], caller) => {
+function fetchModels(ctx: HostAssemblyContext, imageCatalog: boolean, legacyCodes: boolean): HostIpcBinding {
+  return async ([raw], caller) => {
     const input = raw as Catalog;
     checkEndpoint(input);
-    return ctx.providerDocument(caller).diagnostics.modelsFetch(caller, input, imageCatalog);
+    const result = await ctx.providerDocument(caller).diagnostics.modelsFetch(caller, input, imageCatalog);
+    if (!legacyCodes) return result;
+    const code = legacyAdmissionCode(result);
+    return code === result.code ? result : { ...result, code };
+  };
+}
+function testConnection(ctx: HostAssemblyContext, legacyCodes: boolean): HostIpcBinding {
+  return async ([raw], caller) => {
+    const input = raw as Parameters<Diagnostics['testConnection']>[1];
+    checkId(input.requestId);
+    if (input.kind === 'adhoc') {
+      const { spec } = input;
+      checkEndpoint(spec);
+      if ((spec.api !== undefined && !PI_MODEL_APIS.includes(spec.api)) ||
+          (spec.requestPath !== undefined && !isProviderRequestPath(spec.requestPath))) invalid();
+      if (input.strategy && (!input.requestId || spec.agent !== 'pi' || spec.catalogPresetId || spec.api ||
+          spec.requestPath || spec.authMethod === 'oauth')) invalid();
+      if (spec.agent === 'pi') delete spec.requestPath;
+    }
+    const result = await ctx.providerDocument(caller).diagnostics.testConnection(caller, input);
+    if (!legacyCodes) return result;
+    const code = legacyAdmissionCode(result);
+    return {
+      ...result,
+      ...(code !== result.code && { code }),
+      ...(result.attempts && { attempts: result.attempts.map(attempt => {
+        const attemptCode = legacyAdmissionCode(attempt);
+        return attemptCode === attempt.code ? attempt : { ...attempt, code: attemptCode };
+      }) }),
+    };
   };
 }
 
 const quotaFields = { result: { kind: req, value: opt, ticket: opt, binding: opt, plan: opt, generation: opt } } as const;
+const testConnectionFields = {
+  result: {
+    ok: req, code: opt, billingCode: opt, retryAt: opt, status: opt, latencyMs: req, detail: opt,
+    modelId: opt, decision: opt, selected: opt, attempts: opt,
+  } satisfies ResultFields<ProviderConnectionTestResult>,
+  'result.selected': selectedFields,
+  'result.attempts[]': { ...selectedFields, code: opt, status: opt, decision: req } satisfies ResultFields<ProtocolProbeAttempt>,
+};
 
 export const wave4ModelProvidersFamily = {
   family: 'wave4-model-providers',
@@ -123,6 +168,7 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:qianfan-quota-connection': quotaFields,
     'maker:provider:detect': detectFields(false),
     'maker:provider:detect:v2': detectFields(true),
+    'maker:provider:detect:v3': detectFields(true),
     'maker:provider:import:cancel': { result: okFields },
     'maker:provider:import:local-edit': { result: itemFields, 'result.endpoints[]': endpointFields },
     'maker:provider:import:local-scan': {
@@ -145,20 +191,15 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:models-auto-refresh': { result: okFields },
     'maker:provider:models-fetch': fetchFields(false),
     'maker:provider:models-fetch:v2': fetchFields(true),
+    'maker:provider:models-fetch:v3': fetchFields(true),
     'maker:provider:models-rediscover': {
       'result|0': okFields,
       'result|1': { ok: req, failure: req } satisfies ResultFields<{ ok: false; failure: ProviderModelDiscoveryFailureView }>,
       'result|1.failure': { kind: req, at: req } satisfies ResultFields<ProviderModelDiscoveryFailureView>,
     },
     'maker:provider:models-refresh': { result: { ok: req, providerId: req } satisfies ResultFields<ProviderModelRefreshResult> },
-    'maker:provider:test-connection': {
-      result: {
-        ok: req, code: opt, billingCode: opt, retryAt: opt, status: opt, latencyMs: req, detail: opt,
-        modelId: opt, decision: opt, selected: opt, attempts: opt,
-      } satisfies ResultFields<ProviderConnectionTestResult>,
-      'result.selected': selectedFields,
-      'result.attempts[]': { ...selectedFields, code: opt, status: opt, decision: req } satisfies ResultFields<ProtocolProbeAttempt>,
-    },
+    'maker:provider:test-connection': testConnectionFields,
+    'maker:provider:test-connection:v2': testConnectionFields,
     'model-access:rotate': {
       result: { state: req, errorCode: opt, source: req, endpoint: req, accountTier: req } satisfies ResultFields<ModelAccessStatus>,
     },
@@ -167,8 +208,9 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:account-usage': (args, caller) => ctx.providerDocument(caller).quota(caller, 'usage', args),
     'maker:provider:bailian-quota-connection': (args, caller) => ctx.providerDocument(caller).quota(caller, 'bailian', args),
     'maker:provider:qianfan-quota-connection': (args, caller) => ctx.providerDocument(caller).quota(caller, 'qianfan', args),
-    'maker:provider:detect': detect(ctx, false),
-    'maker:provider:detect:v2': detect(ctx, true),
+    'maker:provider:detect': detect(ctx, false, true),
+    'maker:provider:detect:v2': detect(ctx, true, true),
+    'maker:provider:detect:v3': detect(ctx, true, false),
     'maker:provider:import:cancel': ([id], caller) => {
       ctx.providerDocument(caller).imports().cancel(caller, id as string);
       return { ok: true };
@@ -179,24 +221,13 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:import:preview': ([id, target], caller) =>
       ctx.providerDocument(caller).imports().preview(caller, id as string, target ?? undefined),
     'maker:provider:models-auto-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-auto-refresh', args),
-    'maker:provider:models-fetch': fetchModels(ctx, false),
-    'maker:provider:models-fetch:v2': fetchModels(ctx, true),
+    'maker:provider:models-fetch': fetchModels(ctx, false, true),
+    'maker:provider:models-fetch:v2': fetchModels(ctx, true, true),
+    'maker:provider:models-fetch:v3': fetchModels(ctx, true, false),
     'maker:provider:models-rediscover': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-rediscover', args),
     'maker:provider:models-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-refresh', args),
-    'maker:provider:test-connection': ([raw], caller) => {
-      const input = raw as Parameters<Diagnostics['testConnection']>[1];
-      checkId(input.requestId);
-      if (input.kind === 'adhoc') {
-        const { spec } = input;
-        checkEndpoint(spec);
-        if ((spec.api !== undefined && !PI_MODEL_APIS.includes(spec.api)) ||
-            (spec.requestPath !== undefined && !isProviderRequestPath(spec.requestPath))) invalid();
-        if (input.strategy && (!input.requestId || spec.agent !== 'pi' || spec.catalogPresetId || spec.api ||
-            spec.requestPath || spec.authMethod === 'oauth')) invalid();
-        if (spec.agent === 'pi') delete spec.requestPath;
-      }
-      return ctx.providerDocument(caller).diagnostics.testConnection(caller, input);
-    },
+    'maker:provider:test-connection': testConnection(ctx, true),
+    'maker:provider:test-connection:v2': testConnection(ctx, false),
     'maker:sync-provider-model-memory': ([snapshot], caller) => ctx.providerDocument(caller).memory(caller, snapshot),
     'model-access:rotate': (args, caller) => ctx.modelProviderCommand(caller, 'model-access:rotate', args),
     'model-groups:apply-switch-offer': (args, caller) => ctx.modelProviderCommand(caller, 'model-groups:apply-switch-offer', args),

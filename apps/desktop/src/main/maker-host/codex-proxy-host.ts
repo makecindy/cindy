@@ -152,6 +152,7 @@ import {
 } from '../subscription-accounts/session.js';
 import { composeResponseObservers } from './claude-rate-limit-headers-observer.js';
 import { createProviderUpstreamErrorObserver, reportProviderUpstreamError } from './provider-upstream-error-observer.js';
+import { buildCodexUpstreamIdentityDiagnostic, shouldLogCodexUpstreamIdentity } from './codex-upstream-identity-diagnostic.js';
 import { xaiServerSideTools } from './xai-server-side-tools.js';
 import {
   encryptedStripController,
@@ -5129,6 +5130,15 @@ async function createCodexProxyHandle(
         },
         resolveUserProviderName: (providerId) =>
           getActiveCatalog().providers.find((provider) => provider.id === providerId)?.name ?? null,
+        onUpstreamError: ({ ctx, providerId, classification }) => {
+          if (!shouldLogCodexUpstreamIdentity(providerId, classification.code)) return;
+          log.warn('codex upstream rejected request', buildCodexUpstreamIdentityDiagnostic({
+            ctx,
+            providerId,
+            providerSource: getActiveCatalog().providers.find((provider) => provider.id === providerId)?.source ?? null,
+            classification,
+          }));
+        },
       }),
       createXaiProxyAuthInvalidationObserver((ctx) => {
         const sessionId = sessionIdFromHeaders(ctx.requestHeaders);
