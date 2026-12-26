@@ -123,12 +123,19 @@ function prefetchLocal(ports: Ports, original: DocumentRegistration, ctx: HostIp
   };
 }
 
-function resolveEffectiveAction(channel: Channel, input: unknown): EffectiveAction {
-  if (channel !== 'maker:chat-server:manage') return declarations[channel];
+function manageActionOf(channel: Channel, input: unknown) {
+  if (channel !== 'maker:chat-server:manage') return null;
   const record = input && typeof input === 'object' && !Array.isArray(input)
     ? input as { action?: unknown } : null;
-  const action = record?.action && typeof record.action === 'object' && !Array.isArray(record.action)
-    ? record.action as { type?: unknown; archived?: unknown; action?: unknown; conversationKind?: unknown } : null;
+  return record?.action && typeof record.action === 'object' && !Array.isArray(record.action)
+    ? record.action as {
+      type?: unknown; archived?: unknown; action?: unknown; conversationKind?: unknown; transferToActorId?: unknown;
+    } : null;
+}
+
+function resolveEffectiveAction(channel: Channel, input: unknown): EffectiveAction {
+  if (channel !== 'maker:chat-server:manage') return declarations[channel];
+  const action = manageActionOf(channel, input);
   switch (action?.type) {
     case 'update':
     case 'groupAvatar':
@@ -221,21 +228,54 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
     };
     const before = () => { delivery(); if (admitted) { scope.assertBeforeCommit(); admitted(); } };
     before();
-    const effects = new Map<string, {
-      type: string; target?: string; archive?: boolean; dissolve?: boolean; transfer?: boolean; botAccess?: boolean;
-      committed: boolean; observed: boolean;
-    }>();
+    const manageAction = manageActionOf(channel, input);
+    const leaveTransferTarget = manageAction?.type === 'member' && manageAction.action === 'leave'
+      && typeof manageAction.transferToActorId === 'string' && manageAction.transferToActorId.length > 0
+      ? manageAction.transferToActorId : undefined;
+    type TrackedEffect = {
+      type: string;
+      target?: string;
+      transferTargets?: ReadonlySet<string>;
+      archive?: boolean;
+      dissolve?: boolean;
+      transfer?: boolean;
+      leave?: boolean;
+      botAccess?: boolean;
+      committed: boolean;
+      observed: boolean;
+    };
+    const effects = new Map<string, TrackedEffect>();
     const invalidate = (change?: ChatChange) => {
       const data = change?.data as Record<string, unknown> | undefined;
       const id = change?.operationId ?? data?.operationId;
       const effect = typeof id === 'string' && effects.get(id);
+      const actorId = typeof data?.actorId === 'string'
+        ? data.actorId
+        : (change?.type === 'membership.changed' && typeof change.entityId === 'string' && change.entityId !== room
+          ? change.entityId
+          : undefined);
+      const targetMatch = !effect || (effect.transferTargets
+        ? typeof actorId === 'string' && effect.transferTargets.has(actorId)
+        : !effect.target || effect.target === actorId);
+      const stayAllowed = (data?.state === undefined || data?.state === 'joined')
+        && (data?.action === undefined || data?.action === 'joined');
+      const leaveAllowed = (data?.state === 'left'
+          || (data?.state === undefined && (data?.action === 'leave' || data?.action === 'left')))
+        && (data?.action === undefined || data?.action === 'leave' || data?.action === 'left');
+      const selfStateAllowed = actorId !== pin.self
+        || change?.type === 'conversation.updated'
+        || Boolean(effect && (effect.botAccess === true
+          || (effect.leave === true && leaveAllowed)
+          || (effect.transfer === true && !effect.leave && stayAllowed)));
+      const nonSelfTransferAllowed = !effect || !effect.transfer || actorId === pin.self || stayAllowed;
       if (effect && effect.type === change?.type
         && (data?.archived === undefined || effect.archive === undefined || data.archived === effect.archive)
-        && (!effect.target || effect.target === data?.actorId)
+        && targetMatch
         && (!data?.dissolvedAt || effect.dissolve === true)
         && (data?.role === undefined || effect.transfer === true)
         && ((data?.accessRevision === undefined && data?.guestAccess === undefined) || effect.botAccess === true)
-        && (effect.target !== pin.self || data?.state === 'left' || effect.transfer === true || effect.botAccess === true || change?.type === 'conversation.updated')) effect.observed = true;
+        && selfStateAllowed
+        && nonSelfTransferAllowed) effect.observed = true;
       else retired = true;
     };
     const options = channel === 'maker:bot-group:get' && input && typeof input === 'object' && 'options' in input ? input.options : undefined;
@@ -277,31 +317,101 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
         assertReadable(id);
         return { authority, revision, assertGrantCurrent };
       };
+      const ownedOwnerIds = new Set(snapshot?.members
+        .filter(member => member.state === 'joined' && member.role === 'owner'
+          && (member.id === pin.self || member.ownerActorId === pin.self))
+        .map(member => member.id) ?? []);
+      let leaveArchived = false;
+      let leaveTransfer: TrackedEffect | null = null;
+      let leaveMember: { id: string; effect: TrackedEffect } | null = null;
+      let leaveRetried = false;
       const trackDispatch = (route: string, method: string, body: unknown) => {
-        if (action === 'leave' && effects.size) deny();
         assertWritable(room);
         const data = body as Record<string, unknown> | undefined;
         const id = data?.operationId;
+        const patch = !!room && method === 'PATCH' && route === '/conversations/' + room;
+        const members = !!room && method === 'POST' && route === '/conversations/' + room + '/members';
+        const dissolve = !!room && method === 'POST' && route === '/conversations/' + room + '/dissolve';
+        const transfer = !!room && method === 'POST' && route === '/conversations/' + room + '/transfer';
+        const botAccess = !!room && method === 'POST' && route === '/conversations/' + room + '/bot-access';
+        const nickname = !!room && method === 'POST' && route === '/conversations/' + room + '/nickname';
+        const assistantDevice = !!room && method === 'POST' && route === '/conversations/' + room + '/assistant-device';
+        if (action === 'leave') {
+          if (!room || typeof id !== 'string' || !id) deny();
+          if (patch && channel === 'maker:bot-group:delete' && data?.archived === true
+            && !leaveArchived && !leaveTransfer && !leaveMember) {
+            const effect: TrackedEffect = { type: 'conversation.updated', archive: true, committed: false, observed: false };
+            leaveArchived = true;
+            effects.set(id, effect);
+            return () => { effect.committed = true; };
+          }
+          if (transfer && channel === 'maker:chat-server:manage' && ownedOwnerIds.size > 0 && leaveTransferTarget
+            && data?.actorId === leaveTransferTarget && !leaveArchived && !leaveTransfer && !leaveMember) {
+            const effect: TrackedEffect = {
+              type: 'membership.changed',
+              target: leaveTransferTarget,
+              transferTargets: new Set([leaveTransferTarget, ...ownedOwnerIds]),
+              transfer: true,
+              committed: false,
+              observed: false,
+            };
+            leaveTransfer = effect;
+            effects.set(id, effect);
+            return () => { effect.committed = true; };
+          }
+          if (members && data?.action === 'leave' && data?.actorId === pin.self && !leaveArchived) {
+            const atomicTransfer = data?.transferOwnerTo;
+            if (atomicTransfer !== undefined) {
+              if (channel !== 'maker:chat-server:manage' || ownedOwnerIds.size === 0 || !leaveTransferTarget
+                || atomicTransfer !== leaveTransferTarget || leaveTransfer || leaveMember) deny();
+              const effect: TrackedEffect = {
+                type: 'membership.changed',
+                target: pin.self,
+                transferTargets: new Set([pin.self, leaveTransferTarget]),
+                transfer: true,
+                leave: true,
+                committed: false,
+                observed: false,
+              };
+              leaveMember = { id, effect };
+              effects.set(id, effect);
+              return () => { effect.committed = true; };
+            }
+            if (leaveTransfer && !leaveTransfer.committed) deny();
+            if (leaveMember) {
+              if (channel !== 'maker:chat-server:manage' || leaveMember.id !== id
+                || leaveMember.effect.committed || leaveMember.effect.observed || leaveMember.effect.transfer || leaveRetried) deny();
+              leaveRetried = true;
+              const { effect } = leaveMember;
+              return () => { effect.committed = true; };
+            }
+            if (effects.has(id)) deny();
+            const effect: TrackedEffect = {
+              type: 'membership.changed', target: pin.self, transfer: false, leave: true, committed: false, observed: false,
+            };
+            leaveMember = { id, effect };
+            effects.set(id, effect);
+            return () => { effect.committed = true; };
+          }
+          deny();
+        }
         if (typeof id !== 'string' || !room) return () => {};
-        const patch = method === 'PATCH' && route === '/conversations/' + room;
-        const members = method === 'POST' && route === '/conversations/' + room + '/members';
-        const dissolve = method === 'POST' && route === '/conversations/' + room + '/dissolve';
-        const transfer = method === 'POST' && route === '/conversations/' + room + '/transfer';
-        const botAccess = method === 'POST' && route === '/conversations/' + room + '/bot-access';
-        const nickname = method === 'POST' && route === '/conversations/' + room + '/nickname';
-        const assistantDevice = method === 'POST' && route === '/conversations/' + room + '/assistant-device';
-        let effect: {
-          type: string; target?: string; archive?: boolean; dissolve?: boolean; transfer?: boolean; botAccess?: boolean;
-          committed: boolean; observed: boolean;
-        } | undefined;
-        if (patch && (action === 'manage' || action === 'unarchive' || action === 'leave')) {
+        let effect: TrackedEffect | undefined;
+        if (patch && (action === 'manage' || action === 'unarchive')) {
           effect = { type: 'conversation.updated', archive: data?.archived === true, committed: false, observed: false };
-        } else if (members && (action === 'manage' || action === 'chat' || (action === 'leave' && data?.action === 'leave'))) {
+        } else if (members && (action === 'manage' || action === 'chat')) {
           effect = { type: 'membership.changed', target: String(data?.actorId), transfer: typeof data?.transferOwnerTo === 'string', committed: false, observed: false };
         } else if (dissolve && action === 'manage') {
           effect = { type: 'conversation.updated', dissolve: true, committed: false, observed: false };
-        } else if (transfer && (action === 'manage' || action === 'leave')) {
-          effect = { type: 'membership.changed', target: String(data?.actorId), transfer: true, committed: false, observed: false };
+        } else if (transfer && action === 'manage') {
+          effect = {
+            type: 'membership.changed',
+            target: String(data?.actorId),
+            transferTargets: new Set([String(data?.actorId), ...ownedOwnerIds]),
+            transfer: true,
+            committed: false,
+            observed: false,
+          };
         } else if (botAccess && (action === 'manage' || action === 'chat')) {
           effect = { type: 'membership.changed', target: String(data?.actorId), botAccess: true, committed: false, observed: false };
         } else if (nickname && (action === 'manage' || action === 'chat')) {
