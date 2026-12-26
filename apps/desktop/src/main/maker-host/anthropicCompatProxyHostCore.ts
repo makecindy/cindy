@@ -182,7 +182,10 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
     const base = route.upstreamOverride ?? routing.upstream;
     const protocol = routing.wireProtocol === 'openai-responses' ? 'openai-responses' : 'openai-chat';
     const requestPath = routing.requestPath ?? (protocol === 'openai-chat' ? '/chat/completions' : '/responses');
-    const row = nativeRow ?? providerModelRecord(model.id, base, protocol);
+    const rawRow = nativeRow ?? providerModelRecord(model.id, base, protocol);
+    const row = rawRow && model.reasoningOverride === 'omit'
+      ? { ...rawRow, reasoning: false, efforts: [], defaultEffort: null }
+      : rawRow;
     const thinkingFormat = row?.execution.pi.compat?.thinkingFormat;
     const handler = createClaudeProviderBridge({
       url: `${base.replace(/\/+$/, '')}/${requestPath.replace(/^\/+/, '')}`,
@@ -194,7 +197,8 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
       ...(row && (protocol === 'openai-chat' || model.api) ? { model: row, nativeUpstream: base } : {}),
       capabilities: {
         ...(model.supportsImageInput ? { imageInput: 'image_url' as const } : {}),
-        reasoningField: thinkingFormat === 'qwen' ? 'enable_thinking'
+        reasoningField: model.reasoningOverride === 'omit' ? 'none'
+          : thinkingFormat === 'qwen' ? 'enable_thinking'
           : thinkingFormat === 'zai' ? 'thinking.type' : 'reasoning_effort',
       },
       fetchImpl: outboundFetch,

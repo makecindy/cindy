@@ -944,6 +944,72 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     expect(translateResponsesRequest(body, { capabilities: route('omit') })).not.toHaveProperty('reasoning_effort');
   });
 
+  it('honors reasoningOverride omit on a custom openai-chat model matched by providerModelRecord after prefix rewrite', async () => {
+    const host = await freshCodexProxyHost();
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders, setLocalCatalogOverrides } = await import('../active-catalog.js');
+    const { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } = await import('../model-plane/localCatalogOverrides.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const transport = await vi.importActual<typeof import('../pi-provider-transport.js')>('../pi-provider-transport.js');
+    const provider = buildUserProvider({
+      id: 'custom-cerebras',
+      name: 'Custom Cerebras',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://api.cerebras.ai/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'custom/gpt-oss-120b', name: 'gpt-oss-120b' }],
+        },
+      },
+    });
+    provider.routing.codex!.modelIdRewrite = { stripPrefix: 'custom/' };
+    setCustomProviders([provider]);
+    setLocalCatalogOverrides(sanitizeModelCatalogOverrides({
+      version: 1,
+      patches: {
+        [`${encodeURIComponent(provider.id)}:custom/gpt-oss-120b`]: {
+          perAgent: { codex: { reasoningOverride: 'omit' } },
+        },
+      },
+    }).overrides);
+    setCustomProviderKeyReader(() => 'fixture-key');
+    host.registerComposed('session-cerebras-omit', 'thread-cerebras-omit', 'PRODUCT_PROMPT');
+    setSessionProvider('session-cerebras-omit', provider.id);
+    host.setCodexProxyAuthInjection('env-key');
+    try {
+      const body = { model: 'custom/gpt-oss-120b', input: 'Reply OK', stream: true, reasoning: { effort: 'high' } };
+      const ctx = { reqId: 10371, method: 'POST', url: '/responses', headers: { 'thread-id': 'thread-cerebras-omit' } };
+      const decision = await host.createModelRoutingTransform()(body, ctx);
+      if (!decision?.localHandler) throw new Error('expected native Chat handler');
+      await decision.localHandler({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: {} as never });
+      const options = vi.mocked(mockState.createPiProviderFetch as typeof transport.createPiProviderFetch).mock.lastCall?.[0];
+      const request = vi.mocked(mockState.handlePiProviderRequest as typeof transport.handlePiProviderRequest).mock.lastCall?.[1];
+      if (!options || !request) throw new Error('native dispatch was not exercised');
+      let outbound: Record<string, unknown> | undefined;
+      const piFetch = transport.createPiProviderFetch({
+        ...options,
+        fetchImpl: async (_url, init) => {
+          outbound = JSON.parse(String(init?.body));
+          return new Response('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            { headers: { 'content-type': 'text/event-stream' } });
+        },
+      });
+      const response = await piFetch('https://unused.invalid', { body: JSON.stringify(request) });
+      expect(await response.text()).toContain('response.completed');
+      expect(outbound).toBeDefined();
+      for (const field of ['reasoning_effort', 'reasoning', 'thinking', 'enable_thinking', 'think', 'chat_template_kwargs']) {
+        expect(outbound).not.toHaveProperty(field);
+      }
+    } finally {
+      host.unregister('session-cerebras-omit');
+      clearSessionProvider('session-cerebras-omit');
+      setCustomProviderKeyReader(() => null);
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviders([]);
+    }
+  });
+
   it('does not forward unsupported passthrough fields into the translator', async () => {
     const { chatBridgeCapabilitiesForRoute } = await freshCodexProxyHost();
     const capabilities = chatBridgeCapabilitiesForRoute(
