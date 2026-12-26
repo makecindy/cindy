@@ -103,6 +103,9 @@ describe('SessionPrChip', () => {
     const link = screen.getByRole('link');
     expect(link.getAttribute('href')).toBe('https://github.com/cyancity/cindy/pull/42');
     expect(link.textContent).toContain('#42');
+    expect(link.classList.contains('focus-visible:outline-none')).toBe(true);
+    expect(link.classList.contains('focus-visible:ring-2')).toBe(true);
+    expect(link.classList.contains('focus-visible:ring-[var(--focus-ring)]')).toBe(true);
   });
 
   it('releases the PR consumer on unmount', () => {

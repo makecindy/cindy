@@ -376,6 +376,13 @@ function timelineOrderedMessages(
   const overlaysHistory = (message: ChatMessage) => message.isStreaming === true
     || (message.role === 'assistant' && overlay?.pending?.has(message.clientId) === true)
     || (overlay?.tail?.has(message.clientId) === true && !isLocalHistoryOverlayRow(message));
+  const renderedTailOnly = (message: ChatMessage) => message.isStreaming === true
+    || isLocalHistoryOverlayRow(message)
+    || (message.role === 'assistant' && overlay?.pending?.has(message.clientId) === true)
+    || overlay?.tail?.has(message.clientId) === true;
+  const tailMessages = overlay
+    ? messages.filter((message) => historyById.has(message.clientId) || renderedTailOnly(message))
+    : messages;
   const effective = (message: ChatMessage) => {
     const tail = tailById.get(message.clientId);
     const history = historyById.get(message.clientId);
@@ -386,7 +393,7 @@ function timelineOrderedMessages(
   };
   const combined: ChatMessage[] = [];
   const seen = new Set<string>();
-  for (const message of [...historyMessages, ...messages]) {
+  for (const message of [...historyMessages, ...tailMessages]) {
     if (seen.has(message.clientId)) continue;
     seen.add(message.clientId);
     combined.push(effective(message));
@@ -398,7 +405,7 @@ function timelineOrderedMessages(
   });
   if (stamps.every((stamp): stamp is number => stamp !== null)) {
     const tailIndex = new Map<string, number>();
-    messages.forEach((message, index) => {
+    tailMessages.forEach((message, index) => {
       if (!tailIndex.has(message.clientId)) tailIndex.set(message.clientId, index);
     });
     const sorted = combined
@@ -407,7 +414,7 @@ function timelineOrderedMessages(
         || (a.tail !== undefined && b.tail !== undefined ? a.tail - b.tail : 0)
         || a.index - b.index)
       .map((entry) => entry.message);
-    return placeLocalHistoryRows(sorted, messages, historyIds);
+    return placeLocalHistoryRows(sorted, tailMessages, historyIds);
   }
   const historyIndex = new Map<string, number>();
   historyMessages.forEach((message, index) => {
@@ -415,14 +422,14 @@ function timelineOrderedMessages(
   });
   const anchors: Array<{ message: ChatMessage; history: number; tail: number }> = [];
   let previousHistory = -1;
-  messages.forEach((message, tail) => {
+  tailMessages.forEach((message, tail) => {
     const history = historyIndex.get(message.clientId);
     if (history !== undefined && history > previousHistory) {
       anchors.push({ message: historyMessages[history]!, history, tail });
       previousHistory = history;
     }
   });
-  if (anchors.length === 0) return placeLocalHistoryRows(combined, messages, historyIds);
+  if (anchors.length === 0) return placeLocalHistoryRows(combined, tailMessages, historyIds);
   const ordered: ChatMessage[] = [];
   const emitted = new Set<string>();
   const emit = (message: ChatMessage) => {
@@ -436,7 +443,7 @@ function timelineOrderedMessages(
   for (const anchor of anchors) {
     for (; historyCursor < anchor.history; historyCursor++) emit(historyMessages[historyCursor]!);
     for (; tailCursor < anchor.tail; tailCursor++) {
-      const message = messages[tailCursor]!;
+      const message = tailMessages[tailCursor]!;
       if (!historyIds.has(message.clientId)) emit(message);
     }
     emit(anchor.message);
@@ -444,12 +451,12 @@ function timelineOrderedMessages(
     tailCursor = anchor.tail + 1;
   }
   for (; historyCursor < historyMessages.length; historyCursor++) emit(historyMessages[historyCursor]!);
-  for (; tailCursor < messages.length; tailCursor++) {
-    const message = messages[tailCursor]!;
+  for (; tailCursor < tailMessages.length; tailCursor++) {
+    const message = tailMessages[tailCursor]!;
     if (!historyIds.has(message.clientId)) emit(message);
   }
   for (const message of combined) emit(message);
-  return placeLocalHistoryRows(ordered, messages, historyIds);
+  return placeLocalHistoryRows(ordered, tailMessages, historyIds);
 }
 
 function placeLocalHistoryRows(

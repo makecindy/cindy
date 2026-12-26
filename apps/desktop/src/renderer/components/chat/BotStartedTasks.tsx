@@ -729,7 +729,10 @@ function SessionPrChip({ sessionId, hostSessionId }: { sessionId?: string; hostS
       target="_blank"
       rel="noreferrer"
       onClick={(event) => event.stopPropagation()}
-      className="ml-1.5 inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2 text-12 font-medium text-[var(--msg-assistant-text)] hover:bg-[var(--cmd-palette-item-hover)]"
+      className={cn(
+        'ml-1.5 inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2 text-12 font-medium text-[var(--msg-assistant-text)] hover:bg-[var(--cmd-palette-item-hover)]',
+        CHAT_FOCUS_CLASS,
+      )}
     >
       <GitPullRequest size={12} aria-hidden style={{ color: prStatusColor(pr.status) }} />
       #{pr.prNumber}
