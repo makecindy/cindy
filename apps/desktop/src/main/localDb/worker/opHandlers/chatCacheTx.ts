@@ -15,6 +15,7 @@ export interface ChatCacheProtectedRoom {
 
 export type ChatCacheTransaction =
   | { action: 'read'; namespace: string; room: string }
+  | { action: 'readVersion'; namespace: string; room: string }
   | {
       action: 'write';
       namespace: string;
@@ -47,6 +48,7 @@ export type ChatCacheTransaction =
 
 export interface ChatCacheResult {
   version: number | null;
+  generation?: string | null;
   state?: ChatHistoryState;
   conflict?: boolean;
   evictedRooms?: number;
@@ -199,6 +201,11 @@ export function runChatCacheTransaction(db: Database.Database, input: ChatCacheT
     }
 
     const args = [input.namespace, input.room];
+    if (input.action === 'readVersion') {
+      const version = db.prepare("SELECT version,json_extract(state,'$.generation') AS generation FROM chat_cache_rooms WHERE namespace=? AND room_id=?")
+        .get(...args) as { version: number; generation: string | null } | undefined;
+      return version ?? { version: null };
+    }
     const row = db.prepare('SELECT version,state FROM chat_cache_rooms WHERE namespace=? AND room_id=?').get(...args) as
       { version: number; state: string } | undefined;
 
