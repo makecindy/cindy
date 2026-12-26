@@ -7882,6 +7882,7 @@ describe('main group timeline unread divider', () => {
     ['goes to the background', 'background'],
     ['loses focus', 'blur'],
     ['is covered by the session drawer', 'drawer'],
+    ['goes offline', 'offline'],
   ] as const)('opens the unread window when a pending send resolves after the app %s', async (_, interruption) => {
     const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
       message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
@@ -7906,6 +7907,9 @@ describe('main group timeline unread divider', () => {
         h.appState = 'background';
         h.appStateListeners.forEach(listener => listener('background'));
       });
+    } else if (interruption === 'offline') {
+      Object.assign(h.chat, { online: false, verified: false });
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     } else if (interruption === 'blur') {
       h.focused = false;
       await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
@@ -7918,6 +7922,8 @@ describe('main group timeline unread divider', () => {
         h.appState = 'active';
         h.appStateListeners.forEach(listener => listener('active'));
       });
+    } else if (interruption === 'offline') {
+      Object.assign(h.chat, { online: true, verified: true });
     } else if (interruption === 'blur') {
       h.focused = true;
       await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');

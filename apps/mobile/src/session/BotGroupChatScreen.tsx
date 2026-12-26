@@ -1539,8 +1539,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     })();
   }, [chat, report, t, topicMode]);
 
-  const followSentMessageRef = useRef<(beforeVerification: boolean, sendScope: string, canProtectSend: boolean) => void>(() => {});
-  followSentMessageRef.current = (beforeVerification, sendScope, canProtectSend) => {
+  const followSentMessageRef = useRef<(beforeVerification: boolean, sendScope: string, canProtectSend: boolean, sentFromOfflineFallback: boolean) => void>(() => {});
+  followSentMessageRef.current = (beforeVerification, sendScope, canProtectSend, sentFromOfflineFallback) => {
     if (restoreOffset.current !== null) {
       restoreOffset.current = null;
       setJumpTarget('');
@@ -1555,7 +1555,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       stayAtLatestScopeRef.current = readingVisitScope;
       reading.showLatest();
     } else if (mainGroupTimeline && chat.server) {
-      if (offlineFallbackLatched) stayAtLatestScopeRef.current = readingVisitScope;
+      if (sentFromOfflineFallback && sendScope === readingVisitScope) stayAtLatestScopeRef.current = readingVisitScope;
       else if (canProtectSend && sendScope === readingVisitScope && foreground && focused && AppState.currentState === 'active'
         && !timelineCovered && !sendTimelineCovered && chat.online && chat.verified !== false) {
         sendStayAtLatestRef.current = { scope: readingVisitScope, revision: latestGroup?.historyRevision };
@@ -1602,6 +1602,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           waitingForRead,
           sendScope,
           sendStayAtLatestInterruptedRef.current === sendProtectEpoch,
+          offlineFallbackLatched,
         );
       }
       if (quote) setReplyTo(current => current === quote ? null : current);
