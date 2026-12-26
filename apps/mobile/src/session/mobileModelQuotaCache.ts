@@ -130,7 +130,7 @@ interface Scope {
   storageKey: string;
   quotas: Map<string, CachedQuotaEntry & { deviceId: string }>;
   pools: Map<string, CachedPoolEntry & { deviceId: string }>;
-  pluginUsage: Map<string, CachedPluginUsageEntry & { deviceId: string; engineKey: string }>;
+  pluginUsage: Map<string, CachedPluginUsageEntry & { deviceId: string; engineKey: string; persistedExpiresAt: number }>;
   routeQuota: Map<string, CachedRouteQuotaEntry & { deviceId: string; routeId: string }>;
   touched: Set<string>;
   hydrated: boolean;
@@ -786,6 +786,7 @@ export function activateModelQuotaScope(accountKey: string, relayKey: string): P
               usage,
               fetchedAt: row.fetchedAt,
               expiresAt: row.expiresAt,
+              persistedExpiresAt: row.expiresAt,
               fromDisk: true,
             });
           }
@@ -1050,15 +1051,21 @@ export function putCachedPluginEngineUsage(
   if (!safe) return;
   const k = pluginUsageEntryKey(deviceId, engineKey);
   if (!scope.hydrated) scope.touched.add(`u:${k}`);
+  const previous = scope.pluginUsage.get(k);
+  const same = previous !== undefined && JSON.stringify(previous.usage) === JSON.stringify(safe);
+  const expiresAt = now + MODEL_QUOTA_SWR_TTL_MS;
+  const keepPersisted = same && previous.persistedExpiresAt - now >= MODEL_QUOTA_SWR_TTL_MS / 2;
   scope.pluginUsage.delete(k);
   scope.pluginUsage.set(k, {
     deviceId,
     engineKey,
     usage: safe,
     fetchedAt: now,
-    expiresAt: now + MODEL_QUOTA_SWR_TTL_MS,
+    expiresAt,
+    persistedExpiresAt: keepPersisted ? previous.persistedExpiresAt : expiresAt,
   });
   enforceLimit(scope.pluginUsage, MAX_PLUGIN_ENTRIES);
+  if (keepPersisted) return;
   scheduleWrite(scope);
 }
 
