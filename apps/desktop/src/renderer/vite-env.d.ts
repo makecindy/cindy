@@ -4945,6 +4945,7 @@ interface ElectronAPI {
     onChanged(cb: (event: { providerId: string }) => void): () => void;
   };
   deviceLink: {
+    openWebPage(target: import('../shared/remoteWebPage').RemoteWebPageTarget): Promise<{ url: string }>;
     cloudComputerEntry(): Promise<unknown>;
     cloudComputerList(): Promise<import('../shared/cloudComputer').CloudComputerListResult>;
     cloudComputerRestoredModel?(previous: string): Promise<{ deviceId: string | null }>;

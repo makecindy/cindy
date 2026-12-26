@@ -19,6 +19,7 @@ import {
   PROTOCOL_VERSION,
   SSH_ACCESS_CHANNEL,
   SSH_TUNNEL_CHANNEL,
+  WEB_TUNNEL_CHANNEL,
   isTransportSkipPayload,
   parseTransportPayload,
   providerShareGuestPeer,
@@ -42,6 +43,12 @@ const state = vi.hoisted(() => ({
     handle: ReturnType<typeof vi.fn>;
     controllerGone: ReturnType<typeof vi.fn>;
     closeAll: ReturnType<typeof vi.fn>;
+  },
+  webTunnel: null as null | {
+    handle: ReturnType<typeof vi.fn>;
+    controllerGone: ReturnType<typeof vi.fn>;
+    closeAll: ReturnType<typeof vi.fn>;
+    sessionEnded: ReturnType<typeof vi.fn>;
   },
   remoteTerminal: null as null | {
     handleInvoke: ReturnType<typeof vi.fn>;
@@ -72,6 +79,9 @@ vi.mock('../../ssh-access/sshAccessTarget.desktop', () => ({
   currentSshAccessTarget: () => state.sshTarget,
   currentSshTunnelTarget: () => state.sshTunnel,
 }));
+vi.mock('../../loopback-tunnel/webTunnelTarget.desktop', () => ({
+  currentWebTunnelTarget: () => state.webTunnel,
+}));
 vi.mock('../../terminal/remoteTerminalService.desktop', () => ({
   getDesktopRemoteTerminalService: () => state.remoteTerminal,
 }));
@@ -97,6 +107,7 @@ import { clearControllerPlatforms, setControllerPlatform } from '../controllerPl
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
 import { SshAccessTargetError } from '../../ssh-access/sshAccessTargetCore';
 import { SshTunnelError } from '../../ssh-access/sshTunnelTarget';
+import { WebTunnelError } from '../../loopback-tunnel/webTunnelTarget';
 
 const CHANNEL = 'cloud:provider-settings:v1';
 const GUEST = providerShareGuestPeer('share-1', 'member-1', 'laptop');
@@ -114,6 +125,7 @@ beforeEach(() => {
   };
   state.sshTarget = { handleRemote: vi.fn(async () => ({ version: 1, enabled: true })) };
   state.sshTunnel = { handle: vi.fn(async () => ({ seq: 0 })), controllerGone: vi.fn(), closeAll: vi.fn() };
+  state.webTunnel = { handle: vi.fn(async () => ({ grantId: 'grant_0123456789abcdef0' })), controllerGone: vi.fn(), closeAll: vi.fn(), sessionEnded: vi.fn() };
   state.remoteTerminal = {
     handleInvoke: vi.fn(async () => ({ version: 1, enabled: true })),
     controllerGone: vi.fn(),
@@ -281,6 +293,51 @@ describe('SSH tunnel channel admission', () => {
   it('closes a revoked device\'s tunnels', () => {
     purgeRevokedController('laptop');
     expect(state.sshTunnel!.controllerGone).toHaveBeenCalledWith('laptop');
+  });
+});
+
+describe('Web tunnel channel admission', () => {
+  const AUTHORIZE = { action: 'authorize', sessionId: 'task-1', host: 'localhost', port: 5173 };
+  const call = (src: string) => runInvoke(src, { channel: WEB_TUNNEL_CHANNEL, args: [AUTHORIZE] });
+
+  it('passes a same-account desktop\'s request on under its own device id', async () => {
+    setControllerPlatform('laptop', 'darwin');
+    await expect(call('laptop')).resolves.toEqual({ ok: true, result: { grantId: 'grant_0123456789abcdef0' } });
+    expect(state.webTunnel!.handle).toHaveBeenCalledWith('laptop', AUTHORIZE);
+  });
+
+  it('refuses guests, phones, remote control turned off and revoked devices before any port is checked', async () => {
+    state.access = { shareId: 'share-1', memberId: 'member-1', providerId: 'anthropic' };
+    await expect(call(GUEST)).resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    await expect(call(sharedTaskGuestPeer('share-1', 'member-1', 'guest-laptop'))).resolves.toMatchObject({ ok: false });
+    setControllerPlatform('phone', 'ios');
+    await expect(call('phone')).resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    state.settings.revokedControllers = ['laptop'];
+    await expect(call('laptop')).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    state.settings.remoteControlEnabled = false;
+    await expect(call('studio')).resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
+    expect(state.webTunnel!.handle).not.toHaveBeenCalled();
+  });
+
+  it('keeps only web tunnel codes from its errors', async () => {
+    const tunnel = state.webTunnel!;
+    tunnel.handle.mockRejectedValueOnce(new WebTunnelError('WEB_TUNNEL_NOT_IN_TASK', 'task-1'));
+    await expect(call('laptop')).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message: '[WEB_TUNNEL_NOT_IN_TASK] web tunnel request failed' } });
+    tunnel.handle.mockRejectedValueOnce(new Error('SQLITE_ERROR: /home/tester/cindy.db'));
+    await expect(call('laptop')).resolves.toEqual({ ok: false, error: { code: 'IPC_ERROR', message: '[WEB_TUNNEL_UNAVAILABLE] web tunnel request failed' } });
+    state.webTunnel = null;
+    await expect(call('laptop')).resolves.toMatchObject({ ok: false, error: { code: 'IPC_ERROR', message: expect.stringMatching(/^\[WEB_TUNNEL_UNAVAILABLE\]/) } });
+  });
+
+  it('closes the pages of a revoked device and of a closed task', () => {
+    purgeRevokedController('laptop');
+    expect(state.webTunnel!.controllerGone).toHaveBeenCalledWith('laptop');
+    const patched = (sessionId: string, patch: Record<string, unknown>) =>
+      __testing.forwardPush('local-db:sessions:patched', { sessionId, patch });
+    patched('renamed', { title: 'New name' });
+    patched('archived', { status: 'archived' });
+    patched('deleted', { status: 'deleted' });
+    expect(state.webTunnel!.sessionEnded.mock.calls).toEqual([['archived'], ['deleted']]);
   });
 });
 

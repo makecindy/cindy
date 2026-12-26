@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { noteOwnLoopbackPort } from '../loopback-tunnel/ownLoopbackPorts.js';
 import { trackMemoryWorker } from '../process-monitor/worker-memory.js';
 
 import { parseOutboundProxyUrl, type OutboundProxyTarget } from '@cindy/anthropic-compat-proxy';
@@ -594,6 +595,7 @@ export function ensureCliProxyBridge(
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'listening') {
         log.info('proxy bridge listening', { port: msg.port });
+        w.once('exit', noteOwnLoopbackPort(msg.port));
         settleResolve(`http://127.0.0.1:${msg.port}`);
         return;
       }

@@ -143,7 +143,8 @@ describe('AskUserQuestionPrompt action labels', () => {
     expect(links.html).toHaveBeenCalledWith('evidence', '/repo/sidebar-layout-v1.html', expect.any(Function),
       expect.objectContaining({ workingDir: '/repo', origin: remoteHostId ? { kind: 'ssh', remoteHostId } : { kind: 'local' } }));
     fireEvent.click(view.getByRole('link', { name: 'https://example.com/view' }));
-    expect(links.url).toHaveBeenCalledWith(expect.anything(), 'evidence', 'https://example.com/view', expect.any(Function));
+    expect(links.url).toHaveBeenCalledWith(expect.anything(), 'evidence', 'https://example.com/view', expect.any(Function),
+      { sessionId: 'evidence', origin: remoteHostId ? { kind: 'ssh', remoteHostId } : { kind: 'local' } });
     expect(onAnswer).not.toHaveBeenCalled();
     expect(view.queryByRole('link', { name: 'missing.html' })).toBeNull();
     if (remoteHostId) expect(resolvePathBatch).not.toHaveBeenCalled();

@@ -63,6 +63,7 @@ import {
   isProviderSharePeer,
   isScopedPeer,
   isSshTunnelOpenInvoke,
+  isWebTunnelLinkInvoke,
   parseSharedTaskPeer,
   parseProviderSharePeer,
   probeSharedTaskHost,
@@ -221,6 +222,7 @@ import {
 } from './wolService.desktop';
 import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { createDesktopSshAccessController } from '../ssh-access/sshAccessController.desktop.js';
+import { createDesktopWebTunnelTarget } from '../loopback-tunnel/webTunnelTarget.desktop.js';
 import { broadcastSshAccessChanged, broadcastSshDeviceHostsChanged } from '../ssh-access/ipc.desktop.js';
 import type { SshAccessTarget } from '../ssh-access/sshAccessTargetCore.js';
 import type { SshAccessController } from '../ssh-access/sshAccessController.js';
@@ -2639,6 +2641,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     onLinkClosed: (deviceId, listener) => onRemoteLinkClosed(deviceId, listener),
     notifyChanged: () => broadcastSshDeviceHostsChanged(),
   });
+  createDesktopWebTunnelTarget((deviceId) => hasDirectDesktopFilePath(deviceId));
   const stopSshAccessSettingsWatch = onDeviceLinkSettingChanged(() => {
     refreshRemoteStatus();
     sshAccessTarget?.settingsChanged();
@@ -3966,7 +3969,7 @@ async function remoteInvokeLive(
       && snapshotSubscriptions(deviceId).some(({ topics }) => topics.includes('sessions'));
     await ensureInvokeLinkReady(
       () => invokeClient.needsLinkRecovery(deviceId)
-        || ((needsSessionActivityPush || isSshTunnelOpenInvoke(channel, args)) && !invokeClient.isLinkReady(deviceId)),
+        || ((needsSessionActivityPush || isSshTunnelOpenInvoke(channel, args) || isWebTunnelLinkInvoke(channel, args)) && !invokeClient.isLinkReady(deviceId)),
       () => openRemoteLink(deviceId, { observed: false, preSend }),
       preSend,
     );

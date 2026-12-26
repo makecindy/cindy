@@ -41,6 +41,9 @@ sources:
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
+  - "apps/desktop/src/renderer/components/chat/taskWebLink.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webGateway.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webTunnelTarget.ts"
   - "docs/faq.md"
 verified: 2026-12-20
 verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
@@ -139,3 +142,13 @@ Open **Display & Sound** on a computer or **Controls → Display** on a phone:
 4. Describe what to verify. Try “Report the computer name and checked-out commit first. Build the extension, install it and check that the popup opens. List the results, any errors and the output path.” Open the same task on the Mac to read the reply. The path points to a file or folder on Windows.
 
 For Cindy to click or type on Windows, turn on **Computer automation** under **Settings → Automation** on that computer. Follow the driver installation prompts and keep the target window visible. You can also leave automation off, run command-line tests first and use Remote Desktop to check the interface yourself.
+
+## Open a local web page from another computer
+
+When Cindy starts a web service on another computer, its reply includes an address such as `http://localhost:3000`. Open the task on the computer in front of you and click the link. The page opens there, and Remote Desktop can stay off.
+
+1. Sign in to the same account on both computers and update both to a version of Cindy that supports this. On the computer running the web service, enable **Allow same-account devices to control this machine**.
+2. Wait for the reply to finish, then click a link that starts with `http://localhost` or `http://127.0.0.1`. A notice names the computer whose page is opening.
+3. If you see **This page is closed**, go back to the task and click the link again. The connection ends when the task is closed, the device disconnects, remote control is turned off or the page has been idle for 30 minutes.
+
+Each click opens only that address. If the page also relies on another local port, that part may not load. Addresses starting with `https://localhost`, phones and tasks running on an SSH host are not supported yet.
