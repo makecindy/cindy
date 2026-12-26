@@ -7,14 +7,29 @@ export interface CommitStagedChangesOptions {
   includeUnstaged?: boolean;
 }
 
+export type GitReviewCommitErrorKind = 'generic' | 'commit-failed';
+
 export class GitReviewCommitError extends Error {
   readonly stderr?: string;
+  readonly kind: GitReviewCommitErrorKind;
 
-  constructor(message: string, stderr?: string) {
+  constructor(message: string, stderr?: string, kind: GitReviewCommitErrorKind = 'generic') {
     super(message);
     this.name = 'GitReviewCommitError';
     this.stderr = stderr;
+    this.kind = kind;
   }
+}
+
+function commitErrorFromGit(err: GitRunError): GitReviewCommitError {
+  const timedOut = err.timeoutMs !== undefined;
+  const ranCommit = err.args[0] === 'commit' && (timedOut || err.exitCode !== null);
+  const output = err.stderr.trim() ? err.stderr : err.stdout.trim() ? err.stdout : err.message;
+  return new GitReviewCommitError(
+    timedOut ? err.message : output,
+    err.stderr,
+    ranCommit ? 'commit-failed' : 'generic',
+  );
 }
 
 function assertCanCommit(
@@ -64,7 +79,7 @@ export async function commitStagedChanges(
     return { commitOid: stdout.trim(), stdout: result.stdout, stderr: result.stderr };
   } catch (err) {
     if (err instanceof GitRunError) {
-      throw new GitReviewCommitError(err.stderr || err.message, err.stderr);
+      throw commitErrorFromGit(err);
     }
     throw err;
   }
