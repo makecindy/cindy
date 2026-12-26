@@ -3661,6 +3661,24 @@ describe('group settings', () => {
     expect(h.chat.act).toHaveBeenCalledTimes(1);
   });
 
+  it('explains the guest task messaging restriction before granting tools from chat', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
+    data.members[1] = { ...data.members[1], actorId: 'bot', actorKind: 'bot', isOwned: true, guestAccess: 'chat', accessRevision: 1 };
+    h.chat.server = true;
+    const manage = vi.fn(async () => ({ effects: [] }));
+    h.management = { group: data, editable: false, ready: true, loading: false, reason: 'permission', act: manage, refresh: vi.fn() };
+    await openSettings(data);
+    await click('botGroup.settings.teammate.abu');
+    h.confirm.mockResolvedValueOnce(false);
+    await click('botGroup.settings.access.tools');
+    const restriction = 'When other members ask, the buddy cannot send messages to other sessions';
+    expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining(restriction) }));
+    expect(manage).not.toHaveBeenCalled();
+    expect(i18n.t('groupChat.mask.access.toolsHint', { lng: 'en' })).toContain(restriction);
+  });
+
   it('explains the guest task messaging restriction in the member list and tools editor', async () => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
     const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });

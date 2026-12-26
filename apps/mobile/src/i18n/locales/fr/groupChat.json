@@ -679,7 +679,7 @@
       "chat": "Conversation de groupe uniquement",
       "tools": "Outils et informations autorisés par le propriétaire",
       "authorizeTitle": "Autoriser ce groupe à utiliser les outils et les informations de {{name}} ?",
-      "toolsHint": "Les membres pourront utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d'approbation existantes restent appliquées. La révocation arrête les demandes en cours, mais ne peut pas annuler les actions déjà terminées.",
+      "toolsHint": "Les membres pourront utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d'approbation existantes restent appliquées. La révocation arrête les demandes en cours, mais ne peut pas annuler les actions déjà terminées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
       "confirm": "Autoriser les outils"
     }
   },
@@ -802,7 +802,7 @@
     "projectDirOnComputer": "Choisissez ou modifiez le dossier du projet sur un ordinateur.",
     "saveFailed": "Impossible d’enregistrer. Réessayez.",
     "authorizeTitle": "Autoriser ce groupe à utiliser les outils et les informations de {{name}} ?",
-    "toolsHint": "Les membres pourront utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions terminées.",
+    "toolsHint": "Les membres pourront utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions terminées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
     "yourTeammate": "Votre ami",
     "leaveAndDissolveHint": "Aucun autre membre ; dissout et retire de votre liste",
     "transferLeaveTitle": "Transférer la propriété et quitter",

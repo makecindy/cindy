@@ -16359,7 +16359,7 @@
           "member": "Membro",
           "guest": "Convidado",
           "companionOf": "Amigo de {{name}}",
-          "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados ficam visíveis para todos. As regras de aprovação existentes continuam em vigor. A revogação interrompe solicitações ativas, mas não pode desfazer ações concluídas.",
+          "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados ficam visíveis para todos. As regras de aprovação existentes continuam em vigor. A revogação interrompe solicitações ativas, mas não pode desfazer ações concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "ownerOnly": "Somente o proprietário deste amigo pode alterar esta permissão.",
           "authorizeTitle": "Permitir que este grupo use as ferramentas e informações de {{name}}?",
           "makeAdmin": "Tornar administrador",

@@ -16359,7 +16359,7 @@
           "member": "Membre",
           "guest": "Invité",
           "companionOf": "Ami de {{name}}",
-          "toolsHint": "Les membres peuvent utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d'approbation existantes s'appliquent toujours. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions déjà effectuées.",
+          "toolsHint": "Les membres peuvent utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d'approbation existantes s'appliquent toujours. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions déjà effectuées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "ownerOnly": "Seul le propriétaire de cet ami peut modifier cette autorisation.",
           "authorizeTitle": "Autoriser ce groupe à utiliser les outils et les informations de {{name}} ?",
           "makeAdmin": "Nommer administrateur",

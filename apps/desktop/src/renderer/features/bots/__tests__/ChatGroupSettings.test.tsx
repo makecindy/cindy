@@ -1132,7 +1132,16 @@ it('shows the named tools hint in the companion access editor', () => {
     .toContain(`${key('accessToolsHint')}:Partner`);
 });
 
-it.each(['accessToolsHint', 'ownedMemberAccessToolsHint', 'memberAccessToolsHint'] as const)(
+it('shows the tools disclosure before granting access from chat', async () => {
+  const data = group(true);
+  data.members[1] = { ...data.members[1]!, botId: 'unlisted' };
+  renderAt(data, 'companion:bot');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await act(async () => fireEvent.click(screen.getByRole('radio', { name: new RegExp(key('accessToolsTitle')) })));
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: key('toolsHint') }));
+});
+
+it.each(['toolsHint', 'accessToolsHint', 'ownedMemberAccessToolsHint', 'memberAccessToolsHint'] as const)(
   'explains the guest task messaging restriction in %s',
   hint => {
     expect(zh.bots.groupChat.server.settings[hint]).toContain('其他成员提问时，伙伴不能向其他任务发消息');

@@ -16185,7 +16185,7 @@
           "member": "Mitglied",
           "guest": "Gast",
           "companionOf": "Freund von {{name}}",
-          "toolsHint": "Mitglieder dürfen die vorhandenen Tools und privaten Informationen dieses Freundes nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin. Ein Widerruf stoppt aktive Anfragen, kann aber abgeschlossene Aktionen nicht rückgängig machen.",
+          "toolsHint": "Mitglieder dürfen die vorhandenen Tools und privaten Informationen dieses Freundes nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin. Ein Widerruf stoppt aktive Anfragen, kann aber abgeschlossene Aktionen nicht rückgängig machen. Bei Anfragen anderer Mitglieder kann der Freund auch mit Toolzugriff keine Nachrichten an andere Aufgaben senden.",
           "ownerOnly": "Nur der Eigentümer dieses Freundes kann diese Freigabe ändern.",
           "authorizeTitle": "Dieser Gruppe erlauben, die Tools und Informationen von {{name}} zu nutzen?",
           "makeAdmin": "Zum Admin machen",

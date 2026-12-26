@@ -679,7 +679,7 @@
       "chat": "Apenas a conversa de grupo",
       "tools": "Ferramentas e informações autorizadas pelo proprietário",
       "authorizeTitle": "Permitir que este grupo utilize as ferramentas e informações de {{name}}?",
-      "toolsHint": "Os membros podem utilizar as ferramentas existentes e as informações privadas deste amigo. Os resultados são visíveis para todos. As regras de aprovação existentes continuam a aplicar-se. A revogação interrompe os pedidos ativos, mas não pode anular ações concluídas.",
+      "toolsHint": "Os membros podem utilizar as ferramentas existentes e as informações privadas deste amigo. Os resultados são visíveis para todos. As regras de aprovação existentes continuam a aplicar-se. A revogação interrompe os pedidos ativos, mas não pode anular ações concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
       "confirm": "Permitir ferramentas"
     }
   },
@@ -802,7 +802,7 @@
     "projectDirOnComputer": "Escolha ou altere a pasta do projeto num computador.",
     "saveFailed": "Não foi possível guardar. Tente novamente.",
     "authorizeTitle": "Permitir que este grupo use as ferramentas e informações de {{name}}?",
-    "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados são visíveis para todos os membros. As regras de aprovação existentes continuam a aplicar-se. A revogação interrompe os pedidos ativos, mas não pode anular ações já concluídas.",
+    "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados são visíveis para todos os membros. As regras de aprovação existentes continuam a aplicar-se. A revogação interrompe os pedidos ativos, mas não pode anular ações já concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
     "yourTeammate": "O seu amigo",
     "leaveAndDissolveHint": "Não existem outros membros; dissolve e remove da sua lista",
     "transferLeaveTitle": "Transferir propriedade e sair",

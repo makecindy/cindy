@@ -16198,7 +16198,7 @@
           "member": "Member",
           "guest": "Guest",
           "companionOf": "{{name}}’s buddy",
-          "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions.",
+          "toolsHint": "Members may use this buddy’s existing tools and private information. Results are visible to everyone. Existing approval rules still apply. Revoking stops active requests, but cannot undo completed actions. When other members ask, the buddy cannot send messages to other sessions, even with tool access.",
           "ownerOnly": "Only this buddy’s owner can change this grant.",
           "authorizeTitle": "Allow this group to use {{name}}’s tools and information?",
           "makeAdmin": "Make admin",
