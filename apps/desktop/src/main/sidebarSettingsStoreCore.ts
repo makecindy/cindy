@@ -226,8 +226,9 @@ export function inspectSidebarHiddenProjectKeys(profileRoot?: string): readonly 
   if (snapshot.status !== 'ready') return null;
   if (!snapshot.missing) return snapshot.value;
   if (scopedSidebarPathState(file) !== 'missing') return null;
+  if (session.mode === 'local' || platform.isLegacyOwnerNamespaceClaimedByOtherOwner(session.dataOwnerId)) return [];
   const noLegacyFile = profileRoot && sidebarPathState(path.join(profileRoot, SETTINGS_FILE_NAME)) === 'missing';
-  return session.mode === 'local' || noLegacyFile ? [] : null;
+  return noLegacyFile ? [] : null;
 }
 
 export function inspectSidebarSettings(ownerRoot: string, mode: 'local' | 'cloud') {
