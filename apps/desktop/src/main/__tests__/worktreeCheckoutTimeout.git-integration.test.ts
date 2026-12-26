@@ -96,6 +96,11 @@ it.each(['retry', 'restart'])('cleans up its owned lock and revalidates manual r
   await fs.writeFile(path.join(repo, '.gitattributes'), 'file.txt filter=slow\n');
   await git(repo, 'add', '.gitattributes');
   await git(repo, 'commit', '-m', 'slow filter');
+  await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'), [
+    '#!/bin/sh', 'if test "$3" = 1; then',
+    'marker=$(git rev-parse --git-path checkout-initialized) || exit 1',
+    'printf "%s" "$3" > "$marker"', 'fi',
+  ].join('\n') + '\n', { mode: 0o755 });
   const run = commands.gitExec;
   vi.spyOn(commands, 'gitExec').mockImplementation((args, cwd, opts) => run(args, cwd,
     args.includes('checkout') || args.includes('read-tree') ? { ...opts, idleTimeoutMs: 1_000 } : opts));
@@ -121,6 +126,7 @@ it.each(['retry', 'restart'])('cleans up its owned lock and revalidates manual r
   await Promise.all([ensureBackgroundCheckoutReady(sessionId), ensureBackgroundCheckoutReady(sessionId)]);
   expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
   expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+  expect(await fs.readFile(path.join(path.dirname(index), 'checkout-initialized'), 'utf8')).toBe('1');
   expect((await git(tree, 'status', '--porcelain')).stdout).toBe('');
 });
 
@@ -161,6 +167,7 @@ it.each([false, true])('publishes a complete clean index after successful backgr
   }
   await fs.writeFile(path.join(repo, '.git', 'hooks', 'post-checkout'), [
     '#!/bin/sh', 'test -z "$GIT_INDEX_FILE" || exit 1',
+    selective ? 'test "$3" = 0 || exit 1' : 'test "$3" = 1 || exit 1',
     'if test -f file.txt; then', 'git diff --cached --quiet HEAD || exit 1',
     'git ls-files --error-unmatch file.txt >/dev/null || exit 1', 'fi',
   ].join('\n') + '\n', { mode: 0o755 });
@@ -179,7 +186,7 @@ it('keeps a timeout pending when the post-checkout hook fails and recovers when 
   const tree = await cleanPendingTree();
   recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
   const hooks = path.join(repo, '.git', 'hooks');
-  await fs.writeFile(path.join(hooks, 'post-checkout'), '#!/bin/sh\ntest -f hook-ready\n', { mode: 0o755 });
+  await fs.writeFile(path.join(hooks, 'post-checkout'), '#!/bin/sh\ntest "$3" = 1 && test -f hook-ready\n', { mode: 0o755 });
   await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toBeInstanceOf(commands.GitExecError);
   expect(state.registry.get(sessionId)?.backgroundCheckoutPending).toBe(true);
   await fs.writeFile(path.join(tree, 'hook-ready'), '');

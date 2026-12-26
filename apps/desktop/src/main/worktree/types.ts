@@ -22,7 +22,7 @@ export interface WorktreeMeta {
   quarantinePath?: string;
   backgroundCheckoutPending?: boolean;
   longPathRecovery?: { generation: string; head: string };
-  checkoutTimeoutRecovery?: { generation: string; head?: string; retryBlocked?: true };
+  checkoutTimeoutRecovery?: { generation: string; head?: string; checkoutFlag?: '0' | '1'; retryBlocked?: true };
   ephemeral?: boolean;
   sparseProfile?: string;
   multibox?: boolean;

@@ -13,6 +13,16 @@ export function isConfirmedCheckoutTimeout(failure?: Error): boolean {
     && (failure.args.includes('checkout') || failure.args.includes('read-tree'));
 }
 
+export function checkoutTimeoutHookFlag(meta: WorktreeMeta, failure?: Error): '0' | '1' {
+  const recorded = meta.checkoutTimeoutRecovery?.checkoutFlag;
+  if (recorded === '0' || recorded === '1') return recorded;
+  if (failure instanceof GitExecError) {
+    const checkout = failure.args.indexOf('checkout');
+    if (checkout >= 0 && !failure.args.slice(checkout + 1).includes('--')) return '1';
+  }
+  return '0';
+}
+
 export function canRevalidateCheckoutTimeout(meta: WorktreeMeta, failure?: Error): boolean {
   return Boolean(meta.backgroundCheckoutPending && meta.generation && meta.creationMs != null
     && !meta.pendingCommit && !meta.activatingBranch && !meta.multibox && !meta.sparseProfile && !meta.quarantinePath
@@ -22,7 +32,7 @@ export function canRevalidateCheckoutTimeout(meta: WorktreeMeta, failure?: Error
     && (isConfirmedCheckoutTimeout(failure) || (!failure && meta.checkoutTimeoutRecovery?.generation === meta.generation)));
 }
 
-export async function revalidateCheckoutTimeout(meta: WorktreeMeta, options: GitExecOpts): Promise<boolean> {
+export async function revalidateCheckoutTimeout(meta: WorktreeMeta, options: GitExecOpts, checkoutFlag: '0' | '1'): Promise<boolean> {
   const root = await physicalWorktreeKey(meta.path);
   const base = await physicalWorktreeKey(meta.baseRepo);
   const expected = path.join(base, MANAGED_WORKTREE_DIR_NAME, meta.name);
@@ -55,6 +65,6 @@ export async function revalidateCheckoutTimeout(meta: WorktreeMeta, options: Git
   };
   const head = await verify();
   if (!head) return false;
-  await git(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0']);
+  await git(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, checkoutFlag]);
   return await verify() === head;
 }

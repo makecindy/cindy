@@ -83,7 +83,7 @@ import {
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { canRetryLongPathCheckout, restoreMissingLongPaths } from './longPathCheckout';
 import { withCheckoutIndex } from './checkoutIndexCore';
-import { canRevalidateCheckoutTimeout, isConfirmedCheckoutTimeout, revalidateCheckoutTimeout } from './checkoutTimeoutRecoveryCore';
+import { canRevalidateCheckoutTimeout, checkoutTimeoutHookFlag, isConfirmedCheckoutTimeout, revalidateCheckoutTimeout } from './checkoutTimeoutRecoveryCore';
 import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
@@ -724,7 +724,7 @@ async function checkoutRemainingPaths(
   options: GitExecOpts,
   runHookSeparately = false,
   precheckedPaths: readonly string[] = [],
-  assertCurrent?: () => void,
+  backgroundCheckout?: { assertCurrent: () => void },
 ): Promise<void> {
   const splitHook = (runHookSeparately || precheckedPaths.length > 0)
     && (await gitExec(['--list-cmds=builtins'], worktreePath, options)).stdout.split(/\r?\n/).includes('hook');
@@ -748,12 +748,13 @@ async function checkoutRemainingPaths(
       });
     }
   };
-  if (assertCurrent && splitHook) await withCheckoutIndex(worktreePath, options, assertCurrent, materialize);
+  if (backgroundCheckout && splitHook) await withCheckoutIndex(worktreePath, options, backgroundCheckout.assertCurrent, materialize);
   else await materialize(options);
   if (splitHook) {
     const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, options);
     const head = stdout.trim();
-    await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, options);
+    const checkoutFlag = backgroundCheckout && precheckedPaths.length === 0 ? '1' : '0';
+    await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, checkoutFlag], worktreePath, options);
   }
 }
 
@@ -831,7 +832,7 @@ async function stageCheckout(
       },
       true,
       existingPaths,
-      assertCurrent,
+      { assertCurrent },
     ), signal, onQueueWaitStart)
     .then(() => {
       log.info(
@@ -1475,8 +1476,9 @@ async function retryBackgroundCheckout(
       owner, expectedGeneration: generation, syncDb: false, assertWriteAllowed: assertCurrent,
     });
     try {
+      const checkoutFlag = checkoutTimeoutHookFlag(latest, failure);
       if (timeoutRecovery) {
-        await publish({ ...latest, checkoutTimeoutRecovery: { generation, head: latest.checkoutTimeoutRecovery?.head, retryBlocked: true } });
+        await publish({ ...latest, checkoutTimeoutRecovery: { generation, head: latest.checkoutTimeoutRecovery?.head, checkoutFlag, retryBlocked: true } });
         timeoutRetryMarked = true;
       }
       const gitOptions = {
@@ -1484,7 +1486,7 @@ async function retryBackgroundCheckout(
         ...(timeoutRecovery ? { deadlineAtMs: performance.now() + BACKGROUND_FULL_CHECKOUT_TIMEOUT_MS } : {}),
       };
       const restored = await withCheckoutQueue(() => timeoutRecovery
-        ? revalidateCheckoutTimeout(latest, gitOptions)
+        ? revalidateCheckoutTimeout(latest, gitOptions, checkoutFlag)
         : restoreMissingLongPaths(latest, gitOptions, head => publish({ ...latest, longPathRecovery: { generation, head } })), signal);
       if (!restored) {
         if (timeoutRetryMarked) await publish(latest);
@@ -1900,7 +1902,9 @@ async function createWorktreeInner(
           const current = store.get(req.sessionId);
           if (!current || current.generation !== generation || !current.backgroundCheckoutPending || current.path !== worktreePath) return;
           await store.set(req.sessionId, {
-            ...current, checkoutTimeoutRecovery: { generation, head: checkoutCommit },
+            ...current, checkoutTimeoutRecovery: {
+              generation, head: checkoutCommit, checkoutFlag: checkoutTimeoutHookFlag(current, getBackgroundCheckoutFailure(req.sessionId)),
+            },
           }, assertPublish, { ...metadataOnlyWrite, owner, expectedGeneration: generation });
         });
       } catch (error) {
