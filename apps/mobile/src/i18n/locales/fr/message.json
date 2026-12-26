@@ -379,6 +379,7 @@
     "saveImage": "Enregistrer",
     "imageSaved": "Image enregistrée",
     "saveFailed": "Impossible d’enregistrer l’image. Réessayez.",
+    "cachedOriginal": "La copie en cache affichée peut ne pas être à jour.",
     "originalUnavailable": "Image originale indisponible",
     "retryOriginal": "Réessayer l'image originale",
     "loadingOriginal": "Chargement de l'image originale…",

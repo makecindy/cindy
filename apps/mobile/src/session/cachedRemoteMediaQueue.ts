@@ -229,7 +229,7 @@ export function createCachedRemoteMediaQueue(
           const cached = media.thumbnail
             ? await lookupImage(diskCache, diskSource, bareDiskSource, retain)
             : await lookupImage(diskCache, bareDiskSource, undefined, retain);
-          if (cached) return cached;
+          if (cached) return media.thumbnail ? cached : { ...cached, cachedOriginalFallback: true };
         }
         throw error;
       });
