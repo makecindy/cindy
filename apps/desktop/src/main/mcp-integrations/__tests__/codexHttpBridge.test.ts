@@ -3055,10 +3055,10 @@ describe('codexHttpBridge', () => {
     });
   });
 
-  it('evicts the least-recently-active owned transports across owners above the global cap and reconnects with the same context', async () => {
+  it('evicts the least-recently-active owner above the owner limit and reconnects with the same context', async () => {
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_orca: createTestServer },
-      maxTotalOwnedTransports: 3,
+      maxOwners: 3,
       maxTransportsPerOwner: 4,
       ownedTransportHandshakeGraceMs: 0,
       sweepIntervalMs: 60_000,
@@ -3141,7 +3141,7 @@ describe('codexHttpBridge', () => {
     }
   });
 
-  it('keeps active and freshly handshaken owned transports while the global cap evicts an older idle one', async () => {
+  it('keeps active and freshly handshaken owners while the owner limit evicts an older idle one', async () => {
     let releaseSlow!: () => void;
     let notifySlowStarted!: () => void;
     const slowStarted = new Promise<void>((resolve) => { notifySlowStarted = resolve; });
@@ -3157,7 +3157,7 @@ describe('codexHttpBridge', () => {
     };
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_orca: createSlowServer },
-      maxTotalOwnedTransports: 2,
+      maxOwners: 2,
       ownedTransportHandshakeGraceMs: 0,
       sweepIntervalMs: 60_000,
       memoryPressure: () => false,
@@ -3236,7 +3236,7 @@ describe('codexHttpBridge', () => {
 
     const freshBridge = await startCodexHttpBridge({
       serverFactories: { cindy_orca: createTestServer },
-      maxTotalOwnedTransports: 1,
+      maxOwners: 1,
       ownedTransportHandshakeGraceMs: 60_000,
       sweepIntervalMs: 60_000,
       memoryPressure: () => false,
@@ -3285,7 +3285,7 @@ describe('codexHttpBridge', () => {
     let pressure = false;
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_orca: createTestServer },
-      maxTotalOwnedTransports: 10,
+      maxOwners: 10,
       maxTransportsPerOwner: 4,
       ownedTransportIdleTimeoutMs: 1_000,
       ownedTransportHandshakeGraceMs: 0,
@@ -3374,7 +3374,7 @@ describe('codexHttpBridge', () => {
   it('keeps orphan and owned transport caps independent', async () => {
     bridge = await startCodexHttpBridge({
       serverFactories: { cindy_orca: createTestServer },
-      maxTotalOwnedTransports: 2,
+      maxOwners: 2,
       maxTotalOrphanTransports: 2,
       maxOrphanTransportsPerServer: 2,
       ownedTransportHandshakeGraceMs: 0,
@@ -3456,6 +3456,325 @@ describe('codexHttpBridge', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  describe('owner slots', () => {
+    const initializeBody = JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'antigravity-client', version: '1.0.0' } },
+    });
+    const headersFor = (sid?: string) => ({
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      authorization: `Bearer ${bridge!.token}`,
+      ...(sid ? { 'mcp-session-id': sid } : {}),
+    });
+    const urlFor = (instance: string, server: string) =>
+      withMcpRouteIdentity(bridge!.url(server), { sessionInstanceId: instance });
+    const open = async (instance: string, server: string) => {
+      const resp = await fetch(urlFor(instance, server), { method: 'POST', headers: headersFor(), body: initializeBody });
+      await resp.text();
+      return { status: resp.status, retryAfter: resp.headers.get('retry-after'), sid: resp.headers.get('mcp-session-id') ?? '' };
+    };
+    const openAll = (instance: string, servers: readonly string[]) => Promise.all(servers.map(server => open(instance, server)));
+    const callInstance = async (instance: string, server: string, sid: string) => {
+      const resp = await fetch(urlFor(instance, server), {
+        method: 'POST', headers: headersFor(sid),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'current_instance', arguments: {} } }),
+      });
+      if (resp.status !== 200) {
+        await resp.text();
+        return resp.status;
+      }
+      const body = await readRpcResponse(resp) as { result: { content: Array<{ text: string }> } };
+      return body.result.content[0]!.text;
+    };
+    const register = (instance: string) => bridge!.registerThreadContext(`thread-${instance}`, {
+      agentKind: 'codex', sessionId: `session-${instance}`, sessionInstanceId: instance, workingDir: '/repo', vendorOptions: {},
+    });
+    const gatedServer = (gate: Promise<void>, onConnect: () => void): McpServer => {
+      const server = createTestServer();
+      const connect = server.connect.bind(server);
+      server.connect = async (transport) => {
+        onConnect();
+        await gate;
+        await connect(transport);
+      };
+      return server;
+    };
+    const servers = ['server_a', 'server_b', 'server_c'] as const;
+    const testServers = () => Object.fromEntries(servers.map(name => [name, createTestServer]));
+
+    it('gives six tasks starting together every one of their 16 to 18 tool servers', async () => {
+      const names = Array.from({ length: 18 }, (_, index) => `server_${index}`);
+      bridge = await startCodexHttpBridge({
+        serverFactories: Object.fromEntries(names.map(name => [name, createTestServer])),
+        memoryPressure: () => false,
+        logger: noopLogger(),
+      });
+      const tasks = [18, 18, 18, 18, 16, 18].map((count, index) => ({ instance: `task-${index}`, names: names.slice(0, count) }));
+      for (const { instance } of tasks) register(instance);
+      const opened = await Promise.all(tasks.map(async task => ({ ...task, sessions: await openAll(task.instance, task.names) })));
+      expect(opened.flatMap(task => task.sessions.filter(session => session.status !== 200))).toEqual([]);
+      expect(bridge.mcpSessionCount()).toBe(106);
+      for (const { instance, names: taskNames, sessions } of opened) {
+        const seen = await Promise.all(taskNames.map((name, index) => callInstance(instance, name, sessions[index]!.sid)));
+        expect(new Set(seen)).toEqual(new Set([instance]));
+      }
+    });
+
+    it('admits more servers for a current owner and evicts only whole idle owners', async () => {
+      const info = vi.fn();
+      const warn = vi.fn();
+      const logger = noopLogger();
+      logger.info = info;
+      logger.warn = warn;
+      bridge = await startCodexHttpBridge({
+        serverFactories: testServers(), maxOwners: 2, sweepIntervalMs: 60_000, memoryPressure: () => false, logger,
+      });
+      for (const instance of ['instance-a', 'instance-b', 'instance-c']) register(instance);
+      const openedAt = 100_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+      try {
+        const a = await openAll('instance-a', servers);
+        const b = [await open('instance-b', 'server_a')];
+        const refused = await openAll('instance-c', servers);
+        expect(refused.map(({ status, retryAfter }) => [status, retryAfter])).toEqual([[503, '1'], [503, '1'], [503, '1']]);
+        expect(warn).toHaveBeenCalledWith('rejected MCP initialize because all transport slots are busy',
+          { serverName: 'server_a', ownerKey: 'inst:instance', reason: 'instance_limit' });
+        b.push(await open('instance-b', 'server_b'), await open('instance-b', 'server_c'));
+        expect(b.map(session => session.status)).toEqual([200, 200, 200]);
+
+        clock.mockReturnValue(openedAt + 31_000);
+        expect(await callInstance('instance-a', 'server_a', a[0]!.sid)).toBe('instance-a');
+        const c = await openAll('instance-c', servers);
+        expect(c.map(session => session.status)).toEqual([200, 200, 200]);
+        expect(bridge.mcpSessionCount()).toBe(6);
+        expect(await Promise.all(servers.map((name, index) => callInstance('instance-b', name, b[index]!.sid)))).toEqual([404, 404, 404]);
+        expect(await Promise.all(servers.map((name, index) => callInstance('instance-a', name, a[index]!.sid))))
+          .toEqual(['instance-a', 'instance-a', 'instance-a']);
+        expect(info.mock.calls.filter(([message]) => String(message).includes('to free a slot'))).toEqual([
+          [expect.any(String), { ownerKey: 'inst:instance', closed: 3, maxOwners: 2 }],
+        ]);
+
+        clock.mockReturnValue(openedAt + 62_000);
+        const again = await open('instance-b', 'server_a');
+        expect(again.status).toBe(200);
+        expect(await callInstance('instance-b', 'server_a', again.sid)).toBe('instance-b');
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('keeps a whole owner while any one of its servers is handling a call', async () => {
+      let releaseSlow!: () => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => { markStarted = resolve; });
+      const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve; });
+      bridge = await startCodexHttpBridge({
+        serverFactories: {
+          ...testServers(),
+          server_slow: () => {
+            const server = new McpServer({ name: 'cindy_slow', version: '1.0.0' });
+            server.tool('slow', 'Wait until released.', {}, async () => {
+              markStarted();
+              await slowGate;
+              return { content: [{ type: 'text' as const, text: 'done' }] };
+            });
+            return server;
+          },
+        },
+        maxOwners: 1, ownedTransportHandshakeGraceMs: 0, sweepIntervalMs: 60_000, memoryPressure: () => false, logger: noopLogger(),
+      });
+      register('busy');
+      const quiet = await open('busy', 'server_a');
+      const slow = await open('busy', 'server_slow');
+      const running = fetch(urlFor('busy', 'server_slow'), {
+        method: 'POST', headers: headersFor(slow.sid),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'slow', arguments: {} } }),
+      });
+      try {
+        await started;
+        expect((await open('other', 'server_a')).status).toBe(503);
+        expect(await callInstance('busy', 'server_a', quiet.sid)).toBe('busy');
+      } finally {
+        releaseSlow();
+        await (await running).text();
+      }
+      expect((await open('other', 'server_a')).status).toBe(200);
+      expect(await callInstance('busy', 'server_a', quiet.sid)).toBe(404);
+    });
+
+    it('holds one slot for an owner whose servers are still connecting', async () => {
+      let releaseGate!: () => void;
+      let connecting = 0;
+      let gated = false;
+      const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+      const factory = () => gated ? gatedServer(gate, () => { connecting += 1; }) : createTestServer();
+      bridge = await startCodexHttpBridge({
+        serverFactories: { server_a: factory, server_b: factory },
+        maxOwners: 2, ownedTransportHandshakeGraceMs: 0, sweepIntervalMs: 60_000, memoryPressure: () => false, logger: noopLogger(),
+      });
+      for (const instance of ['old', 'recent']) register(instance);
+      const old = await open('old', 'server_a');
+      const recent = await open('recent', 'server_a');
+      gated = true;
+      const starting = [open('starting', 'server_a'), open('starting', 'server_b')];
+      try {
+        await vi.waitFor(() => expect(connecting).toBe(2));
+        gated = false;
+        expect(await callInstance('old', 'server_a', old.sid)).toBe(404);
+        expect(await callInstance('recent', 'server_a', recent.sid)).toBe('recent');
+        gated = true;
+        const next = open('next', 'server_a');
+        starting.push(next);
+        await vi.waitFor(() => expect(connecting).toBe(3));
+        gated = false;
+        expect(await callInstance('recent', 'server_a', recent.sid)).toBe(404);
+        expect((await open('extra', 'server_a')).status).toBe(503);
+      } finally {
+        releaseGate();
+      }
+      expect((await Promise.all(starting)).map(session => session.status)).toEqual([200, 200, 200]);
+      expect(bridge.mcpSessionCount()).toBe(3);
+    });
+
+    it('protects the connected servers of an owner that is still connecting another one', async () => {
+      let releaseGate!: () => void;
+      let connecting = 0;
+      const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+      bridge = await startCodexHttpBridge({
+        serverFactories: { server_a: createTestServer, server_b: () => gatedServer(gate, () => { connecting += 1; }) },
+        maxOwners: 1, ownedTransportHandshakeGraceMs: 0, sweepIntervalMs: 60_000, memoryPressure: () => false, logger: noopLogger(),
+      });
+      register('current');
+      const connected = await open('current', 'server_a');
+      const second = open('current', 'server_b');
+      try {
+        await vi.waitFor(() => expect(connecting).toBe(1));
+        expect((await open('other', 'server_a')).status).toBe(503);
+        expect(await callInstance('current', 'server_a', connected.sid)).toBe('current');
+      } finally {
+        releaseGate();
+      }
+      expect((await second).status).toBe(200);
+    });
+
+    it('releases only its own reservation when one of two connections to the same server completes', async () => {
+      const releases: Array<() => void> = [];
+      bridge = await startCodexHttpBridge({
+        serverFactories: {
+          server_a: () => {
+            const gate = new Promise<void>((resolve) => { releases.push(resolve); });
+            return gatedServer(gate, () => undefined);
+          },
+        },
+        maxTransportsPerOwner: 2, sweepIntervalMs: 60_000, memoryPressure: () => false, logger: noopLogger(),
+      });
+      register('current');
+      const opening = [open('current', 'server_a'), open('current', 'server_a')];
+      try {
+        await vi.waitFor(() => expect(releases).toHaveLength(2));
+        releases[0]!();
+        const completed = await Promise.race(opening);
+        expect(await callInstance('current', 'server_a', completed.sid)).toBe('current');
+        expect((await open('current', 'server_a')).status).toBe(503);
+      } finally {
+        for (const release of releases) release();
+      }
+      expect((await Promise.all(opening)).map(session => session.status)).toEqual([200, 200]);
+      expect(bridge.mcpSessionCount()).toBe(2);
+    });
+
+    it('counts connecting servers toward the per-server limit and frees every reservation when connecting fails', async () => {
+      let failGate!: (error: Error) => void;
+      let connecting = 0;
+      let gated = true;
+      const gate = new Promise<void>((_resolve, reject) => { failGate = reject; });
+      gate.catch(() => undefined);
+      bridge = await startCodexHttpBridge({
+        serverFactories: { server_a: () => gated ? gatedServer(gate, () => { connecting += 1; }) : createTestServer() },
+        maxOwners: 1, maxTransportsPerOwner: 2, sweepIntervalMs: 60_000, memoryPressure: () => false, logger: noopLogger(),
+      });
+      const first = [open('first', 'server_a'), open('first', 'server_a')];
+      try {
+        await vi.waitFor(() => expect(connecting).toBe(2));
+        expect((await open('first', 'server_a')).status).toBe(503);
+        expect((await open('second', 'server_a')).status).toBe(503);
+      } finally {
+        failGate(new Error('connect failed'));
+      }
+      expect((await Promise.all(first)).map(session => session.status)).toEqual([500, 500]);
+      gated = false;
+      expect((await open('second', 'server_a')).status).toBe(200);
+      expect(bridge.mcpSessionCount()).toBe(1);
+    });
+
+    it.each([
+      { scope: 'instance', expected: 410 },
+      { scope: 'task', expected: 401 },
+      { scope: 'replaced task', expected: 401 },
+    ] as const)('does not evict another owner when the $scope ended while its request body was arriving', async ({ scope, expected }) => {
+      bridge = await startCodexHttpBridge({
+        serverFactories: testServers(),
+        maxOwners: 1, ownedTransportHandshakeGraceMs: 0, sweepIntervalMs: 60_000, memoryPressure: () => false, logger: noopLogger(),
+      });
+      register('healthy');
+      const endingCtx = { agentKind: 'pi' as const, sessionId: 'ending-session', sessionInstanceId: 'ending', workingDir: '/repo', vendorOptions: {} };
+      if (scope !== 'instance') {
+        bridge.registerSessionCtx('ending-session', endingCtx);
+        bridge.registerSessionToken('ending-session', 'ending-token');
+      }
+      const endingUrl = {
+        instance: urlFor('ending', 'server_a'),
+        task: withMcpRouteIdentity(bridge.url('server_a'), { sessionId: 'ending-session', sessionInstanceId: 'ending' }),
+        'replaced task': `${bridge.url('server_a')}?session=ending-session`,
+      }[scope];
+      const endingHeaders = {
+        ...headersFor(),
+        ...(scope === 'instance' ? {} : { authorization: 'Bearer ending-token' }),
+        'content-length': Buffer.byteLength(initializeBody),
+      };
+      const agent = new http.Agent();
+      const arrived = new Promise<void>((resolve) => {
+        const emit = http.Server.prototype.emit;
+        const spy = vi.spyOn(http.Server.prototype, 'emit').mockImplementation(function (this: http.Server, event: string | symbol, ...args: unknown[]) {
+          const handled = emit.call(this, event, ...args);
+          if (event === 'request') {
+            spy.mockRestore();
+            resolve();
+          }
+          return handled;
+        });
+      });
+      const request = http.request(endingUrl, { method: 'POST', agent, headers: endingHeaders });
+      const status = new Promise<number | undefined>((resolve, reject) => {
+        request.once('response', (response) => { response.resume(); resolve(response.statusCode); });
+        request.once('error', reject);
+      });
+      try {
+        request.write(initializeBody.slice(0, 1));
+        await arrived;
+        const healthy = await openAll('healthy', servers);
+        expect(healthy.map(session => session.status)).toEqual([200, 200, 200]);
+        if (scope === 'instance') bridge.closeSessionInstance('ending', 'task');
+        else bridge.unregisterSessionCtx('ending-session', endingCtx);
+        if (scope === 'replaced task') bridge.registerSessionCtx('ending-session', { ...endingCtx, sessionInstanceId: 'replacement' });
+        request.end(initializeBody.slice(1));
+        expect(await status).toBe(expected);
+        expect(await Promise.all(servers.map((name, index) => callInstance('healthy', name, healthy[index]!.sid))))
+          .toEqual(['healthy', 'healthy', 'healthy']);
+        if (scope === 'replaced task') {
+          const current = await fetch(endingUrl, {
+            method: 'POST', headers: { ...headersFor(), authorization: 'Bearer ending-token' }, body: initializeBody,
+          });
+          await current.text();
+          expect(current.status).toBe(200);
+        }
+      } finally {
+        agent.destroy();
+      }
+    });
   });
 
   it('keeps zero sweep interval timers while idle and starts/stops the timer lazily with active transports', async () => {
