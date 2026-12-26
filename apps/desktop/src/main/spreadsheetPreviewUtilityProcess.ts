@@ -137,8 +137,8 @@ function formatCellValue(value: unknown): string {
         .map((part) => (part && typeof part.text === 'string' ? part.text : ''))
         .join('');
     }
-    if ('text' in record && typeof record.text === 'string') return record.text;
-    if ('hyperlink' in record && typeof record.hyperlink === 'string') return record.hyperlink;
+    if (typeof record.hyperlink === 'string') return formatCellValue(record.text) || record.hyperlink;
+    if (typeof record.text === 'string') return record.text;
     if ('error' in record) return String(record.error);
   }
   return String(value);
