@@ -254,6 +254,35 @@ describe('history reading projection', () => {
     }
   });
 
+  describe('command images on folded work', () => {
+    const media = (...letters: string[]) => letters.map((letter) => (
+      { kind: 'image' as const, url: `cindy-media://blobs/${letter.repeat(64)}.png`, source: 'command' as const }));
+    const call = (id: number, toolUseId: string) => row(id, 'tool_use', { toolName: 'Bash', toolUseId, input: {} });
+    const result = (id: number, toolUseId: string, content: unknown) => ({ ...row(id, 'tool_result', content), toolUseId });
+    const drew = (...letters: string[]) => withToolProcessMedia('ok', media(...letters));
+    const summaries = (...rows: HistoryMessageSource[]) => historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), ...rows,
+      { ...row(9, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }], false, true));
+
+    it('keeps the newest four and leaves screenshots a tool returned in their step', () => {
+      const [summary, ...rest] = summaries(call(1, 't'), result(2, 't', drew('a', 'b', 'c')),
+        call(3, 'u'), result(4, 'u', withToolProcessMedia('Captured', [{ kind: 'image', url: media('d')[0]!.url }])),
+        call(5, 'v'), result(6, 'v', { text: 'ok', cindy_process_media: media('a', 'e', 'f') }));
+      expect(rest).toEqual([]);
+      expect(summary).toMatchObject({ toolCount: 3, images: media('c', 'a', 'e', 'f') });
+      expect(summaries(call(1, 't'), result(2, 't', 'ok'))[0]).not.toHaveProperty('images');
+    });
+
+    it('follows the order of the calls, and changes the revision when a late result brings images', () => {
+      expect(summaries(call(1, 't'), call(2, 'u'), result(3, 'u', drew('b')), result(4, 't', drew('a')))[0]!.images)
+        .toEqual(media('a', 'b'));
+      const late = (content: string) => summaries(call(1, 't'), row(2, 'assistant', 'Still drawing'), result(3, 't', content))
+        .find((summary) => summary.toolCount === 1 && summary.messageCount === 1)!;
+      expect(late(drew('a')).images).toEqual(media('a'));
+      expect(late(drew('a')).revision).not.toBe(late('ok').revision);
+      expect(late(drew('a')).revision).not.toBe(late(drew('b')).revision);
+    });
+  });
+
   it('preserves escaped visible results and content/order-sensitive work revisions', () => {
     expect(hasVisibleHistoryResult('{"\\u0078dt_card_id":"card-1"}')).toBe(true);
     expect(hasVisibleHistoryResult('{"url":"xdt-file:\\/\\/\\/work\\/out.pdf"}')).toBe(true);

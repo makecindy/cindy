@@ -81,7 +81,10 @@ export function createToolProcessMedia(ports: ToolMediaPorts) {
           buffer: preview?.bytes ?? buffer, mimeType: preview?.contentType ?? mimeType, refs: [], assertStillValid,
         }, db);
         if (encoded) onStoredFromBytes?.(media.url);
-        result.push({ kind: item.kind, url: media.url });
+        result.push({
+          kind: item.kind, url: media.url,
+          ...(item.createdAfter !== undefined ? { source: 'command' as const } : {}),
+        });
         if (item.createdAfter !== undefined) commandImages.add(media.url);
       } catch {
         assertStillValid();
