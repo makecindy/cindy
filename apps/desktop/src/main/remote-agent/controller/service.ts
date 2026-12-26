@@ -1648,7 +1648,6 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       });
       return await Promise.race([startup, cancelled]);
     } catch (error) {
-      // Startup recovery sees only the message. A transport policy denial cannot heal on reconnect.
       if (error instanceof Error && 'code' in error && error.code === 'CHANNEL_NOT_ALLOWED'
         && !isLegacyRemoteChannelDenial(error.code, error.message)) {
         error.message = error.message.replace(/^\[REMOTE_AGENT_UNAVAILABLE\]/, '[REMOTE_AGENT_ACCESS_DENIED]');
