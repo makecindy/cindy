@@ -1277,6 +1277,15 @@ function scheduleErrorLiveActivityExpiryTimer(): void {
   }, delay);
 }
 
+function hasPendingActivityAfterTurn(sessionId: string, event: Record<string, unknown>): boolean {
+  const projection = inputProjections.get(sessionId);
+  if (!projection) return false;
+  if (event.type === 'error') return !!projection.autoResumePending;
+  const data = isRecord(event.data) ? event.data : null;
+  if (data?.cancelled === true || data?.status === 'cancelled') return false;
+  return !!projection.autoResumePending || projection.pendingQueue.length > 0;
+}
+
 function deleteSessionLiveActivity(
   sessionId: string,
   options?: { preserveManualUnreadHold?: boolean },
@@ -6406,6 +6415,7 @@ export const remoteSessionStore = {
     const endedRunningActivity = endsHostTurn && !staleHostTurn && event.turnScope !== 'background'
       && (turnBoundaryEvent || isProductTurnCompletionTailEvent(event))
       && sessionLiveActivity.get(sessionId)?.phase === 'running'
+      && !hasPendingActivityAfterTurn(sessionId, event)
       && deleteSessionLiveActivity(sessionId);
     const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
     const previousTurnEndSeen = sessionMakerTurnRunning.get(sessionId) !== true;
