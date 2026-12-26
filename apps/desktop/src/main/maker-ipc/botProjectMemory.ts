@@ -1,7 +1,7 @@
 import { lstatSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { CORE_MEMORY_INDEX_MAX_BYTES, MemoryError, memoryScopeDirName, readProjectCoreMemoryIndex, resolveMemoryScopeKey } from '@cindy/maker-core';
+import { CORE_MEMORY_INDEX_MAX_BYTES, MemoryError, readProjectCoreMemoryIndex, resolveMemoryScopeKey, sanitizeWorkdir } from '@cindy/maker-core';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
@@ -22,7 +22,7 @@ export function teammateProjectMemoryDir(workspace: string): string {
 }
 
 export async function legacyTeammateProjectMemoryDir(ownerRoot: string, workspace: string): Promise<string> {
-  return path.join(ownerRoot, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
+  return path.join(ownerRoot, 'maker-memory', sanitizeWorkdir(await resolveMemoryScopeKey(workspace)));
 }
 
 function samePath(a: string, b: string): boolean {

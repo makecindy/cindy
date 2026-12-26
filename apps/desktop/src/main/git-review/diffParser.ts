@@ -181,6 +181,14 @@ function parseDiffGit(line: string): { oldPath: string | null; path: string | nu
       path: stripGitPathPrefix(unquoteGitPathToken(newToken)),
     };
   }
+  const middle = (body.length - 1) / 2;
+  if (
+    body[middle] === ' ' && body.startsWith('a/') && body.startsWith('b/', middle + 1)
+    && body.slice(2, middle) === body.slice(middle + 3)
+  ) {
+    const path = stripGitPathPrefix(body.slice(0, middle));
+    return { oldPath: path, path };
+  }
   const quotedMarker = ' "b/';
   const quotedIdx = body.indexOf(quotedMarker);
   const marker = ' b/';
@@ -430,6 +438,7 @@ function matchPatchMeta(patch: string, byPath: ReadonlyMap<string, RawMeta>): Ra
 }
 
 export function parseGitDiffs(raw: string, opts: {
+  storedTurnFiles?: readonly Pick<FileDiff, 'id' | 'path' | 'oldPath' | 'status' | 'additions' | 'deletions'>[];
   source: FileDiff['source'];
   idPrefix?: string;
   kind?: FileDiff['kind'];
@@ -459,6 +468,19 @@ export function parseGitDiffs(raw: string, opts: {
   const matchByOrder = patchMetas.length === patches.length;
   return patches.map((patch, index) => {
     const rawMeta = matchByOrder ? patchMetas[index] : matchPatchMeta(patch, rawMetaByPath);
-    return parseGitDiff(`${rawMeta?.rawHeader ?? ''}${patch}`, opts);
+    const diff = parseGitDiff(`${rawMeta?.rawHeader ?? ''}${patch}`, opts);
+    const stored = opts.storedTurnFiles?.[index];
+    if (
+      !stored || opts.source !== 'turn' || !opts.idPrefix || rawMeta
+      || opts.storedTurnFiles?.length !== patches.length || stored.path === diff.path
+      || stored.oldPath !== diff.oldPath || stored.additions !== diff.additions || stored.deletions !== diff.deletions
+      || (diff.status !== 'unknown' && stored.status !== diff.status)
+    ) return diff;
+    const marker = diff.path.indexOf(' b/');
+    if (marker < 0 || !patch.startsWith(`diff --git a/${diff.path} b/${diff.path}\n`)) return diff;
+    const previousPath = `${diff.path.slice(marker + 3)} b/${diff.path}`;
+    return stored.path === previousPath && stored.id === makeFileId('turn', previousPath, opts.idPrefix)
+      ? { ...diff, id: stored.id }
+      : diff;
   });
 }
