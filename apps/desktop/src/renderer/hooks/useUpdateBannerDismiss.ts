@@ -123,7 +123,6 @@ export function invalidateUpdateBanner(status: string, version?: string | null) 
     return;
   }
   if (status !== 'downloading' || !version) return;
-  // A fresh manual request has no target until the first download arrives.
   if (state.revealRequested && state.revealBoundKey === null) return;
   const previous = downloadingVersionFromBoundKey(state.revealBoundKey)
     ?? (state.dismissedStatus === 'downloading' ? state.dismissedVersion : state.decidedVersion);

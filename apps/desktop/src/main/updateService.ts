@@ -1376,7 +1376,6 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
     total: lastTotal > 0 ? lastTotal : null,
     emit: (download) => {
       lastDownloadProgress = download;
-      // Let the normalizer send the same tick with its updated integer percentage first.
       if (download.phase === 'downloading') pendingBytes = true;
       else if (download.phase !== 'completed') pushProgress(download);
     },

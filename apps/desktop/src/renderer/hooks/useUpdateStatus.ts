@@ -77,7 +77,6 @@ export function useUpdateStatus() {
       if (cancelled) return;
       if (payload && typeof payload.status === 'string') {
         liveEventSeq += 1;
-        // React may batch a terminal status with the next check.
         invalidateUpdateBanner(payload.status, payload.downloadingVersion ?? payload.version);
         if (payload.status === 'checking') {
           ensureCheckingPoll();
