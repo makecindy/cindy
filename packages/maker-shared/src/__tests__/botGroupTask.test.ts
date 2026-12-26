@@ -121,6 +121,16 @@ describe('live group task card (revision 2)', () => {
     ['[a](a "literal \\"(word") and `**`', 'a and **'],
     ['[one](/one "info (`") and [two](/two "info )`")', 'one and two'],
     ['Use \\``x` and `__init__`', 'Use `x and __init__'],
+    ['Vector $\\begin{pmatrix}1\\\\2\\end{pmatrix}$.', 'Vector $\\begin{pmatrix}1\\\\2\\end{pmatrix}$.'],
+    ['**See our file https://example.test/a__b**', 'See our file https://example.test/a__b'],
+    ['**Updated [one](x) https://example.test/a__b**.', 'Updated one https://example.test/a__b.'],
+    ['**Link** https://example.test/a**', 'Link https://example.test/a**'],
+    ['__Two https://example.test/x https://example.test/y__', 'Two https://example.test/x https://example.test/y'],
+    ['[one](abc$) and [two](xyz$)', 'one and two'],
+    ['Wrap $$a__b\\\\c__d$$', 'Wrap $$a__b\\\\c__d$$'],
+    ['**X _Y_ https://example.test/x**!', 'X Y https://example.test/x!'],
+    ['*Read https://example.test/a__b*。', 'Read https://example.test/a__b。'],
+    ['（_See https://example.test/a__b_）', '（See https://example.test/a__b）'],
   ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });

@@ -2,7 +2,7 @@ import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
 import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
 import { botGroupOwnWords } from './botGroupSelectionQuote.js';
-import { cutBeforeClosingMarkdownWrap, markdownWrapMarkerFromPrefix } from './urlTextBoundary';
+import { isMarkdownWrapOpenBoundary } from './urlTextBoundary';
 
 export const BOT_GROUP_TASK_NAMESPACE = 'cindy.task';
 export const BOT_GROUP_TASK_SCHEMA_REVISION = 1;
@@ -172,10 +172,18 @@ function plainReplyLine(input: string): string {
   const labels: number[] = [];
   const ends = replyDelimiterEnds(input);
   let cursor = 0;
-  for (const { 0: token, index } of input.matchAll(/\\[\\!`\[\]]|!?\[|\]|`+/g)) {
-    if (index < cursor) continue;
+  const tokens = /\\[\\!`\[\]$]|(\${1,2})(?=\S)(?:\\[^`]|[^\\`$])+(?<!\s)\1(?!\d)|!?\[|\]|`+/g;
+  while (cursor < input.length) {
+    tokens.lastIndex = cursor;
+    const match = tokens.exec(input);
+    if (!match) break;
+    const { 0: token, index } = match;
     parts.push(input.slice(cursor, index));
-    cursor = index + token.length;
+    cursor = tokens.lastIndex;
+    if (token.startsWith('$')) {
+      parts.push(keep(token));
+      continue;
+    }
     if (token === '\\`' || token === '\\\\') {
       parts.push(keep(token.charAt(1)));
       continue;
@@ -202,15 +210,22 @@ function plainReplyLine(input: string): string {
     parts.push(token);
   }
   parts.push(input.slice(cursor));
+  const open = new Set<string>();
   return parts.join('')
-    .replace(/https?:\/\/[^\s`<>"']+/gi, (url, index: number, line: string) => {
-      const marker = markdownWrapMarkerFromPrefix(line.slice(Math.max(0, index - 3), index));
-      const cut = cutBeforeClosingMarkdownWrap(url, marker);
-      return keep(url.slice(0, cut)) + url.slice(cut);
+    .replace(/https?:\/\/[^\s`<>"'，。！？；：、）】》」』”’]+|\*\*|__|~~|[*_]/gi, (token, index: number, line: string) => {
+      if (token.length <= 2) {
+        if (open.has(token) && index > 0 && !/\s/.test(line[index - 1]!)) open.delete(token);
+        else if (isMarkdownWrapOpenBoundary(line[index - 1]) && /\S/.test(line.charAt(index + token.length))) {
+          open.add(token);
+        }
+        return token;
+      }
+      const closer = /(\*\*|__|~~|[*_])(?=[.,;:!?)\]]*$)/.exec(token);
+      if (closer && open.delete(closer[0])) return keep(token.slice(0, closer.index)) + token.slice(closer.index);
+      return keep(token);
     })
-    .replace(/\$(?=\S)(?:\\.|[^\\`$])+(?<!\s)\$(?!\d)/g, keep)
     .replace(/(\*\*|__|~~)/g, '')
-    .replace(/(^|[\s(])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)])/g, '$1$2')
+    .replace(/(^|[\s(（【《「『“‘])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)，。！？；：、）】》」』”’])/g, '$1$2')
     .replace(/`(\d+)`/g, (_, index) => literals[Number(index)]);
 }
 
