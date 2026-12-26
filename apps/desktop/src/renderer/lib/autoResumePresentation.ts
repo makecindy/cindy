@@ -231,6 +231,9 @@ const NO_RESPONSE_REASONS = new Set([
 
 const SERVER_ERROR_REASONS = new Set([UPSTREAM_SERVER_ERROR_REASON, 'provider_server_error']);
 
+const UNTAGGED_STREAM_ERROR_RE =
+  /^\s*(?:OpenAI Responses stream ended before a terminal response event\s*$|(?:API Error:\s*)?upstream stream error:)/i;
+
 export function autoResumeInterruptionKind(info: AutoResumeCardInfo): AutoResumeInterruptionKind {
   const reason = info.interruptionReason;
   if (reason === 'pi-gateway-drop' || isStreamInterruptedErrorMessage(info.error ?? '', reason)) {
@@ -239,5 +242,6 @@ export function autoResumeInterruptionKind(info: AutoResumeCardInfo): AutoResume
   if (reason && NO_RESPONSE_REASONS.has(reason)) return 'no-response';
   if (reason && SERVER_ERROR_REASONS.has(reason)) return 'server';
   if (reason === 'empty-response') return 'empty';
+  if (!reason && UNTAGGED_STREAM_ERROR_RE.test(info.error ?? '')) return 'stream';
   return 'network';
 }
