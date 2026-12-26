@@ -16,6 +16,8 @@ describe('repoAccessProbe', () => {
     expect(classifyRepoAccessFailure(Object.assign(new Error('x'), { status: 403 }))).toBe('forbidden');
     expect(classifyRepoAccessFailure(Object.assign(new Error('x'), { status: 429 }))).toBe('rate-limited');
     expect(classifyRepoAccessFailure(Object.assign(new Error('x'), { code: 'GITHUB_RATE_LIMITED' }))).toBe('rate-limited');
+    expect(classifyRepoAccessFailure(new Error('GITHUB_AUTH_CHANGED'))).toBeNull();
+    expect(classifyRepoAccessFailure(Object.assign(new Error('x'), { code: 'GITHUB_AUTH_CHANGED' }))).toBeNull();
     expect(classifyRepoAccessFailure(Object.assign(new Error('x'), { status: 502 }))).toBe('server-error');
     expect(classifyRepoAccessFailure(new TypeError('fetch failed'))).toBe('network-error');
   });

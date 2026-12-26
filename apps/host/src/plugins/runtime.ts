@@ -113,6 +113,7 @@ import { handleGhostConnectionsRequest } from '../../../desktop/src/main/cindy-b
 import type { User } from '../../../desktop/src/shared/authUser.js';
 import { hostOutbound } from '../outbound.mjs';
 import { githubConnection } from '../../../desktop/src/main/git-context/githubConnection.js';
+import { invalidateHostGithubStatuses } from '../git-context/github.js';
 import { createGithubSetup, type GithubDeviceFlowResult } from '../../../desktop/src/main/git-context/githubSetup.js';
 import { getSharedGhCliTokenSource } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
 import type { GithubConnectionState, GithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
@@ -290,7 +291,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const current = () => !closed && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
   const assertCurrent = () => { if (!current()) throw new Error('PLUGIN_OWNER_CHANGED'); };
   const ghTokenSource = getSharedGhCliTokenSource();
-  const githubSetup = createGithubSetup(() => ghTokenSource.invalidate());
+  const githubSetup = createGithubSetup(() => {
+    ghTokenSource.invalidate();
+    invalidateHostGithubStatuses();
+  });
   let restoring: Pause | null = null;
   const uninstallRecovery = new AsyncLocalStorage<Pause>();
   const pausedReason = () => desktopPause?.reason ?? restoring?.reason;

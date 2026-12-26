@@ -69,6 +69,11 @@ const githubPlugin = 'cindy-github';
 const githubInstance = pluginInstallStoragePart(pluginNewInstallRelId(createPluginLogicalIdentity(null, githubPlugin)));
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const sameOwner = (a: Stamp, b: Stamp) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
+const statusInvalidators = new Set<() => void>();
+
+export function invalidateHostGithubStatuses(): void {
+  for (const invalidate of statusInvalidators) invalidate();
+}
 
 function readCredential(store: Credentials, key: string) {
   const revision = store.revision?.(key);
@@ -407,6 +412,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
       };
     },
   });
+  statusInvalidators.add(() => pulls.invalidateStatuses());
 
   function captureReplyScope(channel: string) {
     const credentialScoped = [

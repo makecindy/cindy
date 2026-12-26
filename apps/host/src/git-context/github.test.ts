@@ -40,7 +40,7 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
-import { createHostGithubService, type GithubHostDeps } from './github.js';
+import { createHostGithubService, invalidateHostGithubStatuses, type GithubHostDeps } from './github.js';
 import { createHostPullRequestReader } from './github-pr-read.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 
@@ -139,6 +139,13 @@ async function fixture(t: TestContext, options: {
 }
 
 const channel = (suffix: string) => 'git-context:github-' + suffix;
+
+test('MCP device-flow completion invalidates Host pull request status cache', deadline, async t => {
+  const { github } = await fixture(t);
+  const invalidate = t.mock.method(github.pulls, 'invalidateStatuses');
+  invalidateHostGithubStatuses();
+  assert.equal(invalidate.mock.callCount(), 1);
+});
 
 test('Host startup restores the installed gh directory after existing PATH entries', deadline, async t => {
   const artifact = ghArtifact(process.platform, process.arch);

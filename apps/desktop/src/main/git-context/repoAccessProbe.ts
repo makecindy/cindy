@@ -8,17 +8,17 @@ const FAILURE_LOG_INTERVAL_MS = 60_000;
 type ProbeQuery = { owner: string; repo: string };
 
 export function classifyRepoAccessFailure(err: unknown): string | null {
-  const { status, code, name } = (err ?? {}) as { status?: unknown; code?: unknown; name?: unknown };
+  const { status, code, name, message } = (err ?? {}) as { status?: unknown; code?: unknown; name?: unknown; message?: unknown };
   if (status === 404) return null;
   if (name === 'AbortError') return null;
   if (name === 'TimeoutError') return 'timeout';
+  if (code === 'GITHUB_AUTH_CHANGED' || message === 'GITHUB_AUTH_CHANGED') return null;
   if (code === 'GITHUB_SAML_SSO_REQUIRED') return 'sso-required';
   if (code === 'GITHUB_RATE_LIMITED' || status === 429) return 'rate-limited';
   if (status === 401) return 'unauthorized';
   if (status === 403) return 'forbidden';
   if (typeof status === 'number' && status >= 500) return 'server-error';
   if (typeof status === 'number') return 'http-error';
-  if (code === 'GITHUB_AUTH_CHANGED') return 'auth-changed';
   return 'network-error';
 }
 
