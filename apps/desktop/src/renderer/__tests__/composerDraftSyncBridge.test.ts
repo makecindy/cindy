@@ -1645,7 +1645,7 @@ describe('composerDraftSyncBridge', () => {
       flushComposerDraftPersistence();
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(textMutationCalls()).toHaveLength(2);
-      expect(stored?.text).toBe(`unsent-${mode}`);
+      expect(stored).toMatchObject({ text: `unsent-${mode}` });
 
       saveDraft(sessionKey, { text, attachments: [droppedImage] });
       flushComposerDraftPersistence();
