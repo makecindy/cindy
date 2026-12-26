@@ -6,7 +6,6 @@ export function pluginContextUsage(
   snapshotWindow: number,
   model: string,
 ): ContextUsageData | null {
-  // A resumed ACP session can return fresh estimates before its first usage update.
   if ((usage && usage.maxTokens > 0) || !(snapshotWindow > 0)) return usage;
   return {
     ...(usage ?? {
