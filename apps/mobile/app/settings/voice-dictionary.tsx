@@ -7,6 +7,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
@@ -430,7 +431,12 @@ export default function VoiceDictionaryScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.modalBackdrop}
         >
-          <View style={styles.modalCard}>
+          <ScrollView
+            bounces={false}
+            contentContainerStyle={styles.modalContent}
+            keyboardShouldPersistTaps="handled"
+            style={styles.modalCard}
+          >
             <Text accessibilityRole="header" style={styles.modalTitle}>
               {editorMode?.kind === 'add'
                 ? t('settings.voiceDictionary.addModalTitle')
@@ -506,7 +512,7 @@ export default function VoiceDictionaryScreen() {
                 </Pressable>
               </View>
             </View>
-          </View>
+          </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
@@ -575,9 +581,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderColor: colors.border,
     borderRadius: radius.container,
     borderWidth: StyleSheet.hairlineWidth,
+    flexGrow: 0,
+    maxHeight: '90%',
     maxWidth: 420,
-    padding: spacing.lg,
     width: '100%',
+  },
+  modalContent: {
+    padding: spacing.lg,
   },
   modalTitle: {
     ...textStyles.title,
@@ -629,13 +639,18 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   modalActions: {
     alignItems: 'center',
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
     justifyContent: 'space-between',
     marginTop: spacing.lg,
   },
   modalRightActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.sm,
+    justifyContent: 'flex-end',
     marginLeft: 'auto',
+    maxWidth: '100%',
   },
   secondaryButton: {
     alignItems: 'center',
