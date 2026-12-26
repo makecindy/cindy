@@ -14,6 +14,7 @@ import {
 } from '@/device-link/selfHostedRelayRouting';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
+import { isPluginEngineProviderId } from '@/session/pluginEngineIdentity';
 
 import {
   classifyShareManagementError,
@@ -39,6 +40,7 @@ const REQUEST_POLL_MS = 5_000;
 const QUOTA_REFRESH_MS = 60_000;
 const QUOTA_CONCURRENCY = 3;
 export const SHARE_HOST_QUOTA_KEY = 'host';
+const SINGLE_HOST_GROUP: ShareGroupView = { grouped: false, members: [] };
 
 const MAX_DETAIL_CACHE = 32;
 const DETAIL_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -186,12 +188,13 @@ export function useProviderShareDetail(input: {
   providerId: string;
 }): ProviderShareDetail {
   const { deviceId, providerId } = input;
+  const pluginEngine = isPluginEngineProviderId(providerId);
   const { invoke } = useDeviceLinkActions();
   const initialCached = getCachedDetail(deviceId, providerId);
   const [share, setShare] = useState<ShareManagementShare | null>(() => initialCached?.share ?? null);
   const [sharesLoaded, setSharesLoaded] = useState(() => initialCached?.sharesLoaded ?? false);
   const [sharesError, setSharesError] = useState<ShareManagementErrorCode | null>(null);
-  const [group, setGroup] = useState<ShareGroupView | null>(() => initialCached?.group ?? null);
+  const [group, setGroup] = useState<ShareGroupView | null>(() => initialCached?.group ?? (pluginEngine ? SINGLE_HOST_GROUP : null));
   const [groupError, setGroupError] = useState<ShareManagementErrorCode | null>(null);
   const [quotas, setQuotas] = useState<Record<string, ShareQuotaReading>>(() =>
     initialCached ? { ...initialCached.quotas } : {},
@@ -214,7 +217,7 @@ export function useProviderShareDetail(input: {
   const hasPendingRequestsRef = useRef((initialCached?.share?.requests.length ?? 0) > 0);
   const linkIdRef = useRef<string | null>(null);
   const linkSeenInListRef = useRef(false);
-  const groupRef = useRef<ShareGroupView | null>(initialCached?.group ?? null);
+  const groupRef = useRef<ShareGroupView | null>(initialCached?.group ?? (pluginEngine ? SINGLE_HOST_GROUP : null));
   const busy = useRef({ shares: false, group: false, quota: false, write: false });
   const lastAt = useRef({ group: 0, quota: 0 });
   const kick = useRef<() => void>(() => undefined);
@@ -310,6 +313,14 @@ export function useProviderShareDetail(input: {
   }, [deviceId, fence, invoke, providerId]);
 
   const loadGroup = useCallback(async () => {
+    if (pluginEngine) {
+      const cacheScope = captureDetailScope();
+      groupRef.current = SINGLE_HOST_GROUP;
+      setGroup(SINGLE_HOST_GROUP);
+      setGroupError(null);
+      patchCachedDetail(cacheScope, deviceId, providerId, { group: SINGLE_HOST_GROUP });
+      return;
+    }
     if (busy.current.group) return;
     busy.current.group = true;
     const current = fence();
@@ -326,7 +337,7 @@ export function useProviderShareDetail(input: {
     } finally {
       busy.current.group = false;
     }
-  }, [deviceId, fence, invoke, providerId]);
+  }, [deviceId, fence, invoke, pluginEngine, providerId]);
 
   useEffect(() => {
     if (!active) return;

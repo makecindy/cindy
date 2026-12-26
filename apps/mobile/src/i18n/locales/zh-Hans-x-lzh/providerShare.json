@@ -69,6 +69,7 @@
       "footer": "链接仅可用一次，生后二十四时内有效。传予彼后即可离此页，彼启之即入。",
       "gateInvocation": "此供方尚未启「允许远程调用」，既有分享暂不可用，亦不能生新链接。",
       "gateMissing": "彼机上寻不得此供方，或已移除。",
+      "gateUnsupported": "此法器供方暂不支持分享。",
       "failed": "分享链接未能生，请稍后再试。",
       "needsUpdate": "须先更新供方所在之机的 Cindy 或分享服务，方可于手机生链接。",
       "expiresInHours": "{{hours}} 时后失效",

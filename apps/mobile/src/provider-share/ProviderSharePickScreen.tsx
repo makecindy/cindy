@@ -18,7 +18,8 @@ import { spacing } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 
-import { shareableProviders } from './providerShareManagementPresentation';
+import { shareableProviderOptions } from './providerShareManagementPresentation';
+import { useDevicePluginEngines } from './useDevicePluginEngines';
 
 export default function ProviderSharePickScreen() {
   const { accountGeneration } = useAuth();
@@ -34,8 +35,17 @@ function ProviderSharePickContent({ deviceId, deviceName }: { deviceId: string; 
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const catalog = useDeviceProviders(deviceId, useIsFocused());
-  const providers = catalog.ready ? shareableProviders(catalog.providers) : [];
+  const focused = useIsFocused();
+  const catalog = useDeviceProviders(deviceId, focused);
+  const pluginCatalog = useDevicePluginEngines(deviceId, focused);
+  const providers = shareableProviderOptions(
+    catalog.ready ? catalog.providers : [],
+    pluginCatalog.ready ? pluginCatalog.engines : [],
+  );
+  const settling = (!catalog.ready && !catalog.error) || (!pluginCatalog.ready && !pluginCatalog.error);
+  const showError = providers.length === 0 && !settling && (catalog.error !== null || pluginCatalog.error !== null);
+  const showLoading = providers.length === 0 && settling;
+  const showEmpty = providers.length === 0 && catalog.ready && pluginCatalog.ready;
 
   return (
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.screen} testID="providerSharePick.screen">
@@ -46,13 +56,13 @@ function ProviderSharePickContent({ deviceId, deviceName }: { deviceId: string; 
         onBack={() => goBackGuarded(router)}
       />
       <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content}>
-        {!catalog.ready && catalog.error ? (
+        {showError ? (
           <ErrorNotice accessibilityRole="alert" message={t('providerShare.manage.loadFailed')} />
         ) : null}
-        {!catalog.ready && !catalog.error ? (
+        {showLoading ? (
           <ActivityIndicator color={colors.textSecondary} style={styles.loading} />
         ) : null}
-        {catalog.ready && providers.length === 0 ? (
+        {showEmpty ? (
           <MainWindowEmptyState
             copy={t('providerShare.manage.pick.footer')}
             testID="providerSharePick.empty"

@@ -72,6 +72,7 @@
       "footer": "O link funciona uma vez e expira 24 horas após a criação. Depois de enviar, você pode sair desta página — a pessoa entra diretamente ao abrir.",
       "gateInvocation": "“Permitir uso remoto” está desativado para este provedor, então os compartilhamentos existentes estão pausados e você não pode criar novos links.",
       "gateMissing": "Não foi possível encontrar este provedor nesse computador. Ele pode ter sido removido.",
+      "gateUnsupported": "Este provedor de plugin não oferece suporte a compartilhamento.",
       "failed": "Não foi possível criar o link de compartilhamento. Tente novamente em instantes.",
       "needsUpdate": "Para criar links pelo celular, é preciso atualizar o Cindy no computador do provedor ou o serviço de compartilhamento.",
       "expiresInHours": "Expira em {{hours}}h",

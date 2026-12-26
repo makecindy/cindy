@@ -72,6 +72,7 @@
       "footer": "El enlace funciona una sola vez y caduca a las 24 horas. Después de enviarlo puedes salir de esta página: podrán abrirlo para unirse directamente.",
       "gateInvocation": "“Permitir uso remoto” está desactivado para este proveedor, por lo que los recursos compartidos existentes se pausan y no se pueden crear nuevos enlaces.",
       "gateMissing": "No se encuentra este proveedor en esa computadora. Es posible que se haya eliminado.",
+      "gateUnsupported": "Este proveedor de complemento no admite el uso compartido.",
       "failed": "No se pudo crear el enlace para compartir. Inténtalo de nuevo en un momento.",
       "needsUpdate": "Para crear enlaces desde tu teléfono, hay que actualizar Cindy en la computadora del proveedor o el servicio de uso compartido.",
       "expiresInHours": "Caduca en {{hours}} h",
