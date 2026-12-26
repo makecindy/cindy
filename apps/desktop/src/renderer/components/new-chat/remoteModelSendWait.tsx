@@ -43,7 +43,6 @@ export function useRemoteModelSendWait<Mode>(options: {
   const waiting = pending !== null && pending.scope === scope;
   const current = useRef(options);
   current.current = options;
-  // 就绪与超时两个定时器各自在 effect 里，需共用一个“已结束”标记，避免同一次等待既发送又提示超时。
   const settled = useRef(false);
 
   const start = useCallback((mode: Mode) => {
