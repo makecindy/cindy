@@ -385,6 +385,13 @@ export async function readComposerDraft(sessionId: string): Promise<string | nul
   return storedDraft;
 }
 
+export function hasComposerDraftForFork(sessionId: string, keys: readonly string[]): boolean {
+  const id = normalizeSessionId(sessionId);
+  return !id || drafts.has(id) || documentDrafts.has(id)
+    || clearedDrafts.has(id) || clearedDocumentDrafts.has(id)
+    || keys.includes(storageKeyForSession(id)) || keys.includes(documentStorageKeyForSession(id));
+}
+
 export async function consumeComposerDraft(sessionId: string): Promise<string | null> {
   const value = await readComposerDraft(sessionId);
   clearComposerDraft(sessionId);
