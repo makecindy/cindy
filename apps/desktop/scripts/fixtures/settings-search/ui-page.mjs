@@ -337,6 +337,8 @@ export default {
     }
     if (ui.case === 'automatic-creation') {
       const search = page.getByRole('combobox', { name: await ui.t('settings.search.ariaLabel') });
+      await search.fill(await ui.t('settings.autoCreation.hostLabel'));
+      await page.locator('[id="settings-search-result-general.autoCreationHost"]').waitFor();
       await search.fill('send_to_session');
       await page.locator('[id="settings-search-result-general.autoCreation"]').click();
       const section = panel.locator('#settings-auto-creation');

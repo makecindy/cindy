@@ -523,6 +523,7 @@ import {
 } from './cindy-make/versionRuntimeIdentity.js';
 import { createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
+import { autoCreationDialog } from './maker-host/autoCreation.desktop.js';
 import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
 import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
@@ -9469,7 +9470,6 @@ const registerIpcHandlers = () => {
 
   ipcMain.handle('dialog:auto-creation', async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const { autoCreationDialog } = await import('./maker-host/autoCreation.desktop.js');
     return autoCreationDialog(event.sender, requireObject(input));
   });
 

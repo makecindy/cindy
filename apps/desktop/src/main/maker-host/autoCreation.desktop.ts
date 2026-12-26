@@ -1,34 +1,17 @@
-import { activeOwnerScopeKey, ownerScopedUserDataPath, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { BrowserWindow, dialog, type WebContents } from 'electron';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { BrowserWindow, type WebContents } from 'electron';
 import { inArray, isNull, and } from 'drizzle-orm';
-import { DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS as limits } from '@cindy/mcps';
 import type { QuotaDetails } from '../../shared/autoCreation.js';
+import { confirmInWindow } from '../mainConfirmation.js';
+import { getDesktopSendToSessionCreateBreaker } from '../mcp-integrations/mcp-providers.js';
 import { t } from '../i18n.desktop.js';
 import { sessions } from '../localDb/schema.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { desktopMakerLogger } from './logger-adapter.js';
-import { createOverrideSettingsFile } from './override-settings-file.js';
-
-function validDaily(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
-}
+import { autoCreationStore, defaults, validDaily } from './autoCreationSettingsCore.js';
 
 const log = desktopMakerLogger.child('auto-creation');
-const defaults = { daily: limits.callerDailyLimit, hostDaily: limits.hostDailyLimit };
-export const autoCreationStore = createOverrideSettingsFile<Pick<QuotaDetails, 'daily' | 'hostDaily'>>({
-  filePath: () => ownerScopedUserDataPath('auto-creation.json'),
-  scopeKey: activeOwnerScopeKey,
-  label: 'auto-creation', log,
-  defaults,
-  normalize(raw) {
-    const { daily, hostDaily } = (raw ?? {}) as Record<string, unknown>;
-    return {
-      daily: daily === null || validDaily(daily) ? daily : limits.callerDailyLimit,
-      hostDaily: validDaily(hostDaily) ? hostDaily : limits.hostDailyLimit,
-    };
-  },
-});
 
 export async function autoCreationDialog(sender: WebContents, input: Record<string, unknown>): Promise<QuotaDetails> {
   const owner = BrowserWindow.fromWebContents(sender);
@@ -41,23 +24,26 @@ export async function autoCreationDialog(sender: WebContents, input: Record<stri
   const assertWritable = () => {
     if (isAppSessionBoundaryPending() || scope !== activeOwnerScopeKey()) throw new Error('Account changed');
   };
+  let stage = 'read';
   try {
     assertWritable();
     const current = autoCreationStore.read();
     const change = hostDaily !== undefined ? { hostDaily } : daily !== undefined ? { daily } : undefined;
     if (change && (hostDaily !== undefined ? hostDaily !== current.hostDaily : daily !== current.daily)) {
       const next = { ...current, ...change };
-      const answer = await dialog.showMessageBox(owner, {
-        type: 'warning', defaultId: 0, cancelId: 0,
-        buttons: [t('settings.autoCreation.cancel'), t('settings.autoCreation.apply')],
+      stage = 'confirm';
+      const confirmed = await confirmInWindow(owner, {
+        cancelText: t('settings.autoCreation.cancel'),
+        confirmText: t('settings.autoCreation.apply'),
         message: daily === null ? t('settings.autoCreation.confirmOff')
           : t(hostDaily !== undefined ? 'settings.autoCreation.confirmHost' : 'settings.autoCreation.confirm').replace('{{limit}}', String(hostDaily ?? daily)),
         detail: t('settings.autoCreation.warning').replace('{{host}}', String(next.hostDaily))
           .replace('{{caller}}', next.daily === null ? t('settings.autoCreation.disabled') : String(next.daily)),
       });
-      if (answer.response === 1) await autoCreationStore.writePatchAtomic(change, { assertWritable });
+      stage = 'write';
+      if (confirmed) await autoCreationStore.writePatchAtomic(change, { assertWritable });
     }
-    const { getDesktopSendToSessionCreateBreaker } = await import('../mcp-integrations/mcp-providers.js');
+    stage = 'usage';
     const breaker = getDesktopSendToSessionCreateBreaker();
     const db = tryGetDbClient();
     const ids = breaker.recentCallers();
@@ -66,8 +52,11 @@ export async function autoCreationDialog(sender: WebContents, input: Record<stri
     assertWritable();
     return { ...autoCreationStore.read(), defaults, sessions: rows,
       ...breaker.snapshot(rows.some(row => row.id === id) ? id : undefined) };
-  } catch {
-    log.warn('Automatic task creation settings unavailable');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    log.warn('Automatic task creation settings unavailable', {
+      stage, code: typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unexpected_error',
+    });
     throwIpcError('INTERNAL', 'Automatic task creation settings unavailable');
   }
 }

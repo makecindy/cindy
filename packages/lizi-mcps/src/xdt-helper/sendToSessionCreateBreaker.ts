@@ -150,7 +150,6 @@ export const DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS = {
 interface CallerBucket {
   timestamps: number[];
   inFlight: number;
-  lastTouchedAt: number;
 }
 
 interface ScopeState {
@@ -390,7 +389,7 @@ export function createSendToSessionCreateBreaker(
   ): CallerBucket => {
     let bucket = scope.callers.get(callerKey);
     if (!bucket) {
-      bucket = { timestamps: [], inFlight: 0, lastTouchedAt: currentTime };
+      bucket = { timestamps: [], inFlight: 0 };
       scope.callers.set(callerKey, bucket);
       if (scope.callers.size > maxTrackedCallers) {
         for (const [key, entry] of scope.callers) {
@@ -400,22 +399,7 @@ export function createSendToSessionCreateBreaker(
             scope.callers.delete(key);
           }
         }
-        while (scope.callers.size > maxTrackedCallers) {
-          let oldestKey: string | undefined;
-          let oldestTime = Infinity;
-          for (const [key, entry] of scope.callers) {
-            if (key === callerKey || entry.inFlight > 0) continue;
-            if (entry.lastTouchedAt < oldestTime) {
-              oldestTime = entry.lastTouchedAt;
-              oldestKey = key;
-            }
-          }
-          if (oldestKey === undefined) break;
-          scope.callers.delete(oldestKey);
-        }
       }
-    } else {
-      bucket.lastTouchedAt = currentTime;
     }
     return bucket;
   };
@@ -601,7 +585,6 @@ export function createSendToSessionCreateBreaker(
           if (reservation?.sessionId !== null && (countsTowardQuota || reservation?.sessionId !== undefined)) {
             const recordedAt = now();
             caller.timestamps.push(recordedAt);
-            caller.lastTouchedAt = recordedAt;
             scope.hostTimestamps.push(recordedAt);
             scope.lastTouchedAt = recordedAt;
           }

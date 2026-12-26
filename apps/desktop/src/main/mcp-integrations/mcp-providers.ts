@@ -1,4 +1,4 @@
-import { autoCreationStore } from '../maker-host/autoCreation.desktop.js';
+import { autoCreationStore } from '../maker-host/autoCreationSettingsCore.js';
 import { desktopCatalogContext } from '../model-groups/catalogDesktop.js';
 import { describeModelCatalog } from '../model-groups/modelCatalog.js';
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';

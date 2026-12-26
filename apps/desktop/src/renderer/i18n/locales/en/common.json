@@ -7001,9 +7001,9 @@
       "toggleAria": "Toggle suggestions for the next message"
     },
     "autoCreation": {
-      "title": "Automatic task creation",
+      "title": "Automatic session creation",
       "label": "24-hour limit per session",
-      "hint": "Only tasks created automatically by one session count toward its rolling 24-hour limit.",
+      "hint": "Only sessions created automatically by the calling session count toward its rolling 24-hour limit.",
       "warning": "Per session: {{caller}}. This account on this computer: {{host}}. Any exhausted window blocks creation. Shorter windows, concurrency and delegation depth still apply.",
       "off": "Disable this limit",
       "apply": "Apply",
@@ -7026,7 +7026,7 @@
       "ten": "10 min",
       "hour": "1 hour",
       "day": "24 hours",
-      "task": "Untitled task",
+      "task": "Untitled session",
       "disabled": "Off",
       "hostLabel": "24-hour limit for this account on this computer",
       "hostHint": "One session can use all slots on this computer. Other devices are separate.",

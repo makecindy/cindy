@@ -117,3 +117,15 @@ it('keeps reservations across host changes and reports estimates until settlemen
   f.setTime(86_460_000);
   expect(f.breaker.recentCallers()).toEqual([]);
 });
+
+it('keeps unexpired caller history beyond the cleanup threshold', async () => {
+  const f = fixture();
+  f.setLimit(1);
+  f.setHost(600);
+  for (let i = 0; i < 513; i++) {
+    f.setTime(i * 90_000);
+    expect(await f.create(true, 'session:' + i)).toEqual({ ok: true });
+  }
+  expect(f.breaker.snapshot('0').caller?.[2].remaining).toBe(0);
+  expect(await f.create(true, 'session:0')).toMatchObject({ reason: 'caller_daily_limit' });
+});
