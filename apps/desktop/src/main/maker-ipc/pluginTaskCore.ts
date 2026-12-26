@@ -595,16 +595,19 @@ export function summarizePluginSessionMessages(
     const at = new Date(row.createdAt);
     let monies: UsageCostMoney[] = costRows.map(entry => entry.money);
     const hasExplicitUnpricedUsage = row.role === 'assistant' && details?.hasUnpricedUsage === true;
-    const isClaudeCodeRow = normalizeRecordedAgentKind(row.agentKind) === 'cc';
-    if (hasExplicitUnpricedUsage && (monies.length > 0 || isClaudeCodeRow)) {
+    const recordedAgentKind = normalizeRecordedAgentKind(row.agentKind);
+    const isClaudeCodeRow = recordedAgentKind === 'cc';
+    const isAcpRow = recordedAgentKind === 'acp';
+    if (hasExplicitUnpricedUsage && (monies.length > 0 || turnTokens <= 0 || isClaudeCodeRow)) {
       hasUnpricedTurn = true;
     } else if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+      const requireStandardOnly = hasExplicitUnpricedUsage && !isAcpRow;
       const fallback = fallbackReferenceMoneyForTurnDetails(
         details,
         registry,
         at,
-        hasExplicitUnpricedUsage ? undefined : sessionMaxRequestInputTokens,
-        hasExplicitUnpricedUsage,
+        requireStandardOnly ? undefined : sessionMaxRequestInputTokens,
+        requireStandardOnly,
       );
       monies = fallback.rows;
       if (fallback.unpriced) hasUnpricedTurn = true;
