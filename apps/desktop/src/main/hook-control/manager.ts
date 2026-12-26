@@ -1514,6 +1514,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (!accountActive || generation !== accountGeneration) {
         return { ok: false, error: { code: 'NOT_BOUND', message: 'Feishu group settings changed.' } };
       }
+      const feishuLane = laneByProvider.get('feishu');
+      const bindings = feishuLane ? confirmedLaneBindings(feishuLane).filter((row) => row.scopeId === scopeId) : [];
+      if (bindings.length > 0 && bindings.every((row) => row.workingDevice?.isCurrent === false)) {
+        return { ok: true, result: null };
+      }
       const settings = store.get().feishuGroupSettings?.[scopeId] ?? DEFAULT_FEISHU_GROUP_SETTINGS;
       return manager.callOfficialImTool('feishu', FEISHU_GROUP_SETTINGS_SYNC, {
         scopeId, ...feishuGroupDecisionScope(settings),

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { act, renderHook } from '@testing-library/react';
+import { DeviceLinkError, InvokeScheduler, resolveInvokePriority } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';
 
@@ -311,6 +312,129 @@ describe('schedulerTransport', () => {
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:run-now', ['rs2']);
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:delete', ['rs2']);
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:list-runs', ['rs2', 30]);
+  });
+
+  it('turns off requested desktop notifications only when a remote computer does not support them', async () => {
+    invoke
+      .mockRejectedValueOnce(new Error("Agent 'claude-code' is not registered"))
+      .mockResolvedValueOnce({ supportsScheduleDesktopNotification: false })
+      .mockResolvedValueOnce({ id: 'created-host' });
+    await expect(createScheduleOnDevice('host-1', {
+      name: 'Host job', agentKind: 'claude-code', notify: { desktop: true, feishu: false },
+    } as never)).resolves.toEqual({ id: 'created-host' });
+    expect(invoke.mock.calls[1]).toEqual(['host-1', 'maker:get-capabilities', ['codex'], { background: false }]);
+    expect(invoke.mock.calls[2]).toEqual(['host-1', 'maker:schedule:create', [
+      expect.objectContaining({ notify: { desktop: false, feishu: false } }),
+    ]]);
+
+    invoke.mockReset();
+    invoke
+      .mockResolvedValueOnce({ supportsScheduleDesktopNotification: true })
+      .mockResolvedValueOnce({ id: 'created-desktop' });
+    await createScheduleOnDevice('desktop-1', {
+      name: 'Desktop job', agentKind: 'codex', notify: { desktop: true, feishu: false },
+    } as never);
+    expect(invoke.mock.calls[1][2][0]).toMatchObject({ notify: { desktop: true } });
+
+    invoke.mockReset();
+    invoke
+      .mockRejectedValueOnce(new Error('capabilities probe failed'))
+      .mockResolvedValueOnce({ id: 'created-legacy' });
+    await expect(createScheduleOnDevice('legacy-1', {
+      name: 'Legacy job', agentKind: 'pi', notify: { desktop: true, feishu: false },
+    } as never)).resolves.toEqual({ id: 'created-legacy' });
+    expect(invoke.mock.calls[1][2][0]).toMatchObject({ notify: { desktop: true } });
+  });
+
+  it('probes desktop notification support outside the background queue during relay connectivity checks', async () => {
+    const created: Array<Record<string, unknown>> = [];
+    const invoke = vi.fn(async (
+      _deviceId: string,
+      channel: string,
+      args: unknown[],
+      scheduling?: { background?: boolean },
+    ) => {
+      if (resolveInvokePriority(channel, scheduling?.background, args) === 'background') {
+        throw new Error('[BACKPRESSURE] background refresh paused while checking relay connectivity');
+      }
+      if (channel === 'maker:get-capabilities') return { supportsScheduleDesktopNotification: false };
+      if (channel === 'maker:schedule:create') {
+        const input = args[0] as { notify?: { desktop?: boolean } };
+        if (input.notify?.desktop) {
+          throw new Error('[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.');
+        }
+        created.push(input as Record<string, unknown>);
+        return { id: 'created-connectivity-check', ...(input as object) };
+      }
+      throw new Error(`unexpected channel ${channel}`);
+    });
+    window.electronAPI = {
+      maker: { schedule: localScheduleApi },
+      deviceLink: { invoke },
+    } as unknown as typeof window.electronAPI;
+    await expect(createScheduleOnDevice('host-1', {
+      name: 'Host job', agentKind: 'codex', notify: { desktop: true, feishu: false },
+    } as never)).resolves.toMatchObject({ id: 'created-connectivity-check' });
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ notify: { desktop: false } });
+  });
+
+  it('saves on a remote Host while background capability reads fill the invoke queue', async () => {
+    vi.useFakeTimers();
+    const scheduler = new InvokeScheduler();
+    let releaseBlockers!: () => void;
+    const blockersGate = new Promise<void>((resolve) => { releaseBlockers = resolve; });
+    try {
+      const created: Array<Record<string, unknown>> = [];
+      const invoke = vi.fn(async (
+        deviceId: string,
+        channel: string,
+        args: unknown[],
+        scheduling?: { background?: boolean },
+      ) => {
+        if (channel === 'maker:get-capabilities') {
+          return scheduler.run(
+            deviceId,
+            resolveInvokePriority(channel, scheduling?.background, args),
+            30_000,
+            async () => ({ supportsScheduleDesktopNotification: false }),
+          );
+        }
+        if (channel === 'maker:schedule:create') {
+          const input = args[0] as { notify?: { desktop?: boolean } };
+          if (input.notify?.desktop) {
+            throw new Error('[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.');
+          }
+          created.push(input as Record<string, unknown>);
+          return { id: 'created-busy-host', ...(input as object) };
+        }
+        throw new Error(`unexpected channel ${channel}`);
+      });
+      window.electronAPI = {
+        maker: { schedule: localScheduleApi },
+        deviceLink: { invoke },
+      } as unknown as typeof window.electronAPI;
+      const blockingReads = Array.from({ length: 4 }, () =>
+        scheduler.run('host-busy', 'background', 30_000, () => blockersGate));
+      const saving = createScheduleOnDevice('host-busy', {
+        name: 'Host job', agentKind: 'codex', notify: { desktop: true, feishu: false },
+      } as never).then(
+        (schedule) => ({ schedule, error: undefined }),
+        (error: unknown) => ({ schedule: undefined, error }),
+      );
+      await vi.advanceTimersByTimeAsync(4_100);
+      const outcome = await saving;
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.schedule).toMatchObject({ id: 'created-busy-host' });
+      expect(created).toHaveLength(1);
+      expect(created[0]).toMatchObject({ notify: { desktop: false } });
+      releaseBlockers();
+      await Promise.all(blockingReads);
+    } finally {
+      scheduler.clear(new DeviceLinkError('NOT_CONNECTED', 'test cleanup'));
+      releaseBlockers();
+      vi.useRealTimers();
+    }
   });
 });
 

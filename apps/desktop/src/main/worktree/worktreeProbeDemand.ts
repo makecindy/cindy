@@ -8,6 +8,8 @@ export const STORAGE_OVERVIEW_PROBE_CANDIDATES = 3;
 export const STORAGE_CHECKOUT_SAMPLE = 24;
 const VIEW_PROBE_BUDGET_MS = 15_000;
 export const CURRENT_WORKTREE_SIZE_BUDGET_MS = 60_000;
+export const WINDOWS_PASSIVE_SIZE_BUDGET_MS = 15_000;
+export const CANDIDATE_SIZE_BUDGET_MS = 130_000;
 const MAX_VIEWS = 32;
 const SCAN_RESULT_GRACE_MS = 250;
 
@@ -16,6 +18,7 @@ export function boundedWorktreeProbeSignal(): AbortSignal {
 }
 
 const views = new Map<string, AbortController>();
+const viewPaths = new WeakMap<AbortController, ReadonlySet<string>>();
 
 export function beginWorktreeProbeDemand(owner: string, viewId: string, budgetMs = VIEW_PROBE_BUDGET_MS): AbortSignal {
   const key = JSON.stringify([owner, viewId]);
@@ -38,7 +41,17 @@ export function cancelWorktreeProbeDemand(owner: string, viewId: string): void {
   views.get(key)?.abort();
 }
 
-type ProbeEntry = 'candidates' | 'overview' | 'clutter' | 'current-size' | 'auto-cleanup' | 'removal';
+export function admitWorktreeViewPaths(owner: string, viewId: string, paths: Iterable<string>): void {
+  const controller = views.get(JSON.stringify([owner, viewId]));
+  if (controller && !controller.signal.aborted) viewPaths.set(controller, new Set(paths));
+}
+
+export function worktreeViewSignal(owner: string, viewId: string, directory: string): AbortSignal | null {
+  const controller = views.get(JSON.stringify([owner, viewId]));
+  return controller && !controller.signal.aborted && viewPaths.get(controller)?.has(directory) ? controller.signal : null;
+}
+
+type ProbeEntry = 'candidates' | 'overview' | 'clutter' | 'current-size' | 'candidate-size' | 'auto-cleanup' | 'removal';
 const entryScope = new AsyncLocalStorage<ProbeEntry>();
 const totals = new Map<string, { count: number; elapsedMs: number }>();
 

@@ -77,6 +77,8 @@ function PlanPane() {
   return (
     <PlanReviewCards
       pending={state.pendingPlanReview}
+      onAnnotationsChange={(requestId, annotations) =>
+        makerChatStore.setPlanReviewAnnotations(SESSION_ID, requestId, annotations)}
       viewerState={viewerState}
       workingDir="/repo"
       lastExpandedState="expanded"
@@ -220,35 +222,87 @@ describe('plan review submission recovery', () => {
     expect(approveButton().disabled).toBe(false);
   });
 
-  it('blocks every further submission while one is still waiting, even after remounting', async () => {
+  it.each(['accepted', 'not accepted', 'disconnected'] as const)(
+    'keeps the pending feedback locked across remount until the receipt is %s', async (result) => {
+      showPlan('plan-1');
+      addComment();
+      const receipt = Promise.withResolvers<Receipt>();
+      resolveInteraction.mockReturnValueOnce(receipt.promise);
+      fireEvent.click(sendButton());
+      const first = resolveInteraction.mock.calls[0];
+      expect(first[1].reason).toContain(COMMENT);
+      cleanup();
+      render(<PlanPane />);
+
+      expect(approveButton().disabled).toBe(true);
+      expect(sendButton().disabled).toBe(true);
+      fireEvent.click(sendButton());
+      fireEvent.click(approveButton());
+      fireEvent.keyDown(document.body, { key: 'Enter' });
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(resolveInteraction).toHaveBeenCalledTimes(1);
+
+      if (result === 'disconnected') receipt.reject(new Error('offline'));
+      else receipt.resolve({ accepted: result === 'accepted' });
+      await flush();
+      if (result !== 'accepted') {
+        expect(screen.getByText(COMMENT)).toBeTruthy();
+        expect(sendButton().disabled).toBe(false);
+        expect(resolveInteraction).toHaveBeenCalledTimes(1);
+        fireEvent.click(sendButton());
+        await flush();
+        expect(resolveInteraction).toHaveBeenCalledTimes(2);
+        expect(resolveInteraction.mock.calls[1]).toEqual(first);
+      }
+      expect(screen.getByText('settled')).toBeTruthy();
+      showPlan('plan-2');
+      expect(screen.queryByText(COMMENT)).toBeNull();
+    },
+  );
+
+  it('isolates matching request IDs across sessions and releases comments on purge', () => {
     showPlan('plan-1');
     addComment();
-    const settle = deferReceipt();
-    fireEvent.click(sendButton());
-    cleanup();
-    render(<PlanPane />);
+    const other = 'other-plan-session';
+    try {
+      act(() => emitRequest({ sessionId: other, ...waitingPlans[0] }));
+      const second = makerChatStore.getSnapshot(other).pendingPlanReview;
+      expect(second?.requestId).toBe('plan-1');
+      expect(second?.annotations).toBeUndefined();
+      expect(screen.getByText(COMMENT)).toBeTruthy();
+      cleanup();
+      makerChatStore.purgeSession(SESSION_ID);
+      render(<PlanPane />);
+      showPlan('plan-1');
+      expect(screen.queryByText(COMMENT)).toBeNull();
+    } finally {
+      makerChatStore.purgeSession(other);
+    }
+  });
 
-    expect(approveButton().disabled).toBe(true);
-    fireEvent.click(approveButton());
-    fireEvent.keyDown(document.body, { key: 'Enter' });
+  it('discards saved comments when cancellation is accepted', async () => {
+    showPlan('plan-1');
+    addComment();
     fireEvent.keyDown(document.body, { key: 'Escape' });
-    expect(resolveInteraction).toHaveBeenCalledTimes(1);
-
-    settle({ accepted: true });
     await flush();
     expect(screen.getByText('settled')).toBeTruthy();
+    showPlan('plan-1');
+    expect(screen.queryByText(COMMENT)).toBeNull();
   });
 
   it.each([true, false])('ignores a late result (accepted: %s) for an earlier plan', async (accepted) => {
     showPlan('plan-1');
+    addComment();
     const settleFirst = deferReceipt();
     fireEvent.click(approveButton());
     showPlan('plan-2');
+    expect(screen.queryByText(COMMENT)).toBeNull();
     expect(approveButton().disabled).toBe(false);
     addComment();
     const settleSecond = deferReceipt();
     fireEvent.click(sendButton());
 
+    act(() => makerChatStore.setPlanReviewAnnotations(SESSION_ID, 'plan-1', []));
     settleFirst({ accepted });
     await flush();
     expect(approveButton().disabled).toBe(true);

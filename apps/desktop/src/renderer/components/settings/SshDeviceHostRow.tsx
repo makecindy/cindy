@@ -97,7 +97,7 @@ function unavailableText(view: SshDeviceHostView, t: (key: string) => string): s
   return t(BLOCKED_NOTES[blocked]);
 }
 
-function stateText(view: SshDeviceHostView, t: (key: string) => string): string | null {
+export function sshHostStateText(view: SshDeviceHostView, t: (key: string) => string): string | null {
   switch (view.state) {
     case 'unavailable': return unavailableText(view, t);
     case 'user-deleted': return t('settings.remoteControl.sshAccess.device.userDeleted');
@@ -118,7 +118,7 @@ export function SshDeviceHostRow({ view, name, onRestore }: {
   const [busy, setBusy] = useState(false);
   const command = view.alias ? `ssh ${view.alias}` : null;
   const usable = view.state === 'ready' && view.hostId !== null;
-  const note = stateText(view, t);
+  const note = sshHostStateText(view, t);
 
   const restore = async () => {
     if (busy) return;

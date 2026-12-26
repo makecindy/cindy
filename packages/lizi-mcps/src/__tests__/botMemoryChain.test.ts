@@ -858,6 +858,67 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     }
   });
 
+  it('跨范围来源已删除后另一份的索引写入失败，合并仍如实返回并保持索引与搜索一致', async () => {
+    await call('memory_write', entry('feedback', 'concise-here', { body: 'project note' }));
+    const projectDir = path.join(root, 'maker-memory', memoryScopeDirName(buildMemoryScopeKey(PROJECT_DIR)));
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (!failed && path.resolve(path.dirname(String(to))) === path.resolve(projectDir)
+        && path.basename(String(to)) === 'MEMORY.md'
+        && !existsSync(path.join(projectDir, 'feedback_concise-here.md'))) {
+        failed = true;
+        throw new Error('private index error');
+      }
+      await rename(from, to);
+    });
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['feedback_concise-here.md'],
+        target: entry('user', 'concise', { body: 'merged project note' }),
+      });
+      expect(failed).toBe(true);
+      expect(merged).toEqual({ ok: true, data: {
+        ok: true, scope: 'user', filename: 'user_concise.md', deletedSources: ['feedback_concise-here.md'],
+      } });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await stored()).toEqual({ user: ['user_concise.md'], project: [] });
+    const projectStore = await manager.getStore(buildMemoryScopeKey(PROJECT_DIR));
+    expect(await projectStore.getIndex()).not.toContain('feedback_concise-here.md');
+    expect(await projectStore.search('project note')).toEqual([]);
+    expect(data(await call('memory_search', { query: 'project note', scope: 'project' })).hits).toEqual([]);
+    expect(data(await call('memory_search', { query: 'merged project note' })).hits)
+      .toMatchObject([{ scope: 'user', filename: 'user_concise.md' }]);
+  });
+
+  it('跨范围来源删除失败时保留来源并在 retainedSources 中报告', async () => {
+    await call('memory_write', entry('feedback', 'concise-here', { body: 'old project note' }));
+    const unlink = fs.unlink.bind(fs);
+    const fault = vi.spyOn(fs, 'unlink').mockImplementation(async (file) => {
+      if (path.basename(String(file)) === 'feedback_concise-here.md') throw new Error('private path');
+      await unlink(file);
+    });
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['feedback_concise-here.md'],
+        target: entry('user', 'concise', { body: 'merged' }),
+      });
+      expect(merged).toEqual({ ok: true, data: {
+        ok: true, scope: 'user', filename: 'user_concise.md',
+        deletedSources: [], retainedSources: ['feedback_concise-here.md'],
+      } });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await stored()).toEqual({ user: ['user_concise.md'], project: ['feedback_concise-here.md'] });
+    expect(data(await call('memory_read', { filename: 'feedback_concise-here.md' })))
+      .toMatchObject({ scope: 'project', body: 'old project note' });
+    expect(data(await call('memory_search', { query: 'old project note', scope: 'project' })).hits)
+      .toMatchObject([{ filename: 'feedback_concise-here.md' }]);
+  });
+
   it('合并到来源自身时同时保留两份记忆里的并发修改，跳过已消失的来源', async () => {
     for (const name of ['target', 'changed', 'gone', 'remove']) await call('memory_write', entry('user', name));
     await call('memory_write', entry('project', 'other'));
