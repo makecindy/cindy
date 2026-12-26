@@ -90,6 +90,12 @@ async function optional(repo: string, ...args: string[]) {
 const localBranch = (branch: string) => branch.replace(/^refs\/remotes\/origin\//, '');
 const isGitTimeout = (error: unknown): boolean => error instanceof GitExecError && error.timedOut;
 
+async function readCurrentBranch(repo: string): Promise<string | undefined> {
+  const ref = await optional(repo, 'symbolic-ref', '--quiet', 'HEAD');
+  const name = ref?.trim().replace(/^refs\/heads\//, '');
+  return name || undefined;
+}
+
 async function hashDirtyFiles(
   hash: ReturnType<typeof createHash>,
   repo: string,
@@ -252,7 +258,7 @@ export function createCheckoutService(
     if (target) await git(repo, 'check-ref-format', '--branch', localBranch(target));
     const head = (await optional(repo, 'rev-parse', '--verify', 'HEAD')) ?? '';
     const current = head
-      ? ((await optional(repo, 'symbolic-ref', '--short', 'HEAD')) ?? head)
+      ? ((await readCurrentBranch(repo)) ?? head)
       : 'HEAD';
     const treeOutput = (await gitExec(['worktree', 'list', '--porcelain', '-z'], repo, readOpts))
       .stdout;
@@ -641,7 +647,7 @@ export function createCheckoutService(
         } catch {
           if (carrySnapshot)
             await write(repo, 'stash', 'store', '-m', 'Cindy: checkout recovery', carrySnapshot);
-          const current = await optional(repo, 'symbolic-ref', '--short', 'HEAD');
+          const current = await readCurrentBranch(repo);
           if (current === before.current) {
             if (stash) await applyStash(repo, stash).catch(() => undefined);
             return { status: await preflight(repo), blocked: 'git' };

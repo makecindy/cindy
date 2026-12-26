@@ -4,6 +4,7 @@ import { deviceDisplayName } from '@/device-link/deviceName';
 import { randomUUID } from 'expo-crypto';
 import { useAuth } from '@/auth/AuthContext';
 import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -218,7 +219,7 @@ function RemoteResourceResolverScreenContent() {
 
   return (
     <SafeAreaView edges={simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="remoteResourceResolver.screen">
-      {returnsToTaskList ? <Stack.Screen options={{ gestureEnabled: nativeBackMatchesHome }} /> : null}
+      {returnsToTaskList ? <Stack.Screen options={stackGestureOptions(nativeBackMatchesHome)} /> : null}
       <SimpleStackHeader
         backTestID="remoteResourceResolver.backButton"
         onBack={handleBack}

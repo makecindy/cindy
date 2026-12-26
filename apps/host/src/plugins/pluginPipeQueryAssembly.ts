@@ -44,24 +44,30 @@ import { botProfiles, botSessionLinks, pluginTaskRequests, sessions } from '../.
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { createBotReadStateLedger } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
 import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
+import { createPluginCompanionRemote } from '../../../desktop/src/main/maker-ipc/pluginCompanionRemoteCore.js';
 import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
 import { selectSessionWithCount } from '../../../desktop/src/main/localDb/sessionQueries.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
-import { hasPluginTargetApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
+import { hasPluginDelegationApproval, hasPluginTargetApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
+import { readPluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import type { PluginPageBinding, PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import {
   createHostPluginPipeQueryCore,
   type HostPluginPipeQueries,
   type HostPluginPipeTargetsPorts,
 } from './pluginPipeQueryCore.js';
-import { createHostPluginTargetDelivery } from './pluginTargetDeliveryCore.js';
+import { createHostPluginTargetDelivery, type HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
+import { createHostPluginTargetProjects } from './pluginTargetProjectCore.js';
+import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
 import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
+import { createHostPluginCompanionDevices } from './pluginCompanionDevicesCore.js';
 import { createHostPluginCompanionOpen } from './pluginCompanionOpenCore.js';
 import { createHostPluginObserveOpen } from './pluginObserveOpenCore.js';
 import { createHostPluginObserveRemoteStatus, type HostPluginObserveDevicePorts } from './pluginObserveRemoteStatusCore.js';
 import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 import { createHostPluginCapabilityConsent, type HostPluginCapabilityConsentPorts } from './pluginCapabilityConsentCore.js';
+import type { HostPluginInvocationPorts } from './pluginInvocationLedgerCore.js';
 
 export interface HostPluginPipeQueryAssemblyDeps {
   taskOrigins?: PluginTaskOrigins;
@@ -70,7 +76,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   execution(): HostPluginTaskExecutionPorts | undefined;
   taskControls?(): HostPluginTaskControlPorts | undefined;
   taskWindow?(): HostPluginTaskWindow | undefined;
-  observeDevices?: HostPluginObserveDevicePorts;
+  remoteDevices?: HostPluginObserveDevicePorts;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
@@ -80,6 +86,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
   interactions?(): HostPluginPipeInteractions | undefined;
+  invocations?: HostPluginInvocationPorts;
   confirmCompanionAllow?(id: string, prompt: HostPluginCompanionConfirmPrompt, isCurrent: () => boolean): Promise<boolean>;
   hostRequests: HostPluginHostRequestPorts;
   capabilityConsent?: Omit<HostPluginCapabilityConsentPorts, 'getGhost'>;
@@ -568,7 +575,19 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
   };
 
+  const targetProjects = createHostPluginTargetProjects({
+    getGhost: deps.getGhost,
+    execution: deps.execution,
+    captureTaskDb,
+    serializeWrite,
+    modelRouteSources: deps.modelRouteSources,
+    readSession: readPluginTaskSession,
+    readLiveSession: deps.getSession,
+  });
+
   const targetDelivery = createHostPluginTargetDelivery({
+    projects: targetProjects,
+    ...(deps.invocations ? { invocations: deps.invocations } : {}),
     store(guard) {
       const { client, check } = captureDb(guard);
       return createPluginTargetStore(client, check);
@@ -576,6 +595,18 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     approvalRevision(pluginId) {
       const ghost = deps.getGhost(pluginId);
       return hasPluginTargetApproval(ghost) && ghost?.approval.state === 'approved' ? ghost.approval.revision : null;
+    },
+    delegation: {
+      revision(pluginId) {
+        const ghost = deps.getGhost(pluginId);
+        return hasPluginDelegationApproval(ghost) && ghost?.approval.state === 'approved' ? ghost.approval.revision : null;
+      },
+      permissionCeiling: pluginId =>
+        pluginTaskDefaultsOf(deps.getGhost(pluginId), readPluginTaskConfig(pluginId, { allowMigrate: false }))?.permissionMode,
+      owner() {
+        const snapshot = getCurrentDbClientSnapshot();
+        return snapshot && snapshot.userId === deps.ownerId && unbind && availableExecution() ? snapshot : null;
+      },
     },
     candidates: listTargetCandidates,
     targetForSession: targetPorts.targetForSession,
@@ -605,7 +636,18 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
   });
 
+  const companionRemote = createPluginCompanionRemote({
+    ...(deps.remoteDevices ? { remote: createHostPluginCompanionDevices(deps.remoteDevices) } : {}),
+    readPosition: async () => null,
+    ...(deps.remoteDevices?.now ? { now: deps.remoteDevices.now } : {}),
+  });
+  const isRemoteCompanion = (companionId: string) => !companionHomes.isHomeHere(companionId) && companionRemote.actor(companionId) !== null;
+
   const companionAnswers = createHostPluginCompanionAnswers({
+    remote: {
+      request: (companionId, ref, guard) => companionRemote.request(companionId, ref, guard),
+      resolve: (found, decision, guard) => companionRemote.resolve(found, decision, guard),
+    },
     view: guard => makeCompanionCore(guard).localView(guard),
     pending: sessionId => deps.interactions?.()?.pending(sessionId) ?? [],
     respond: (sessionId, requestId, decision) => deps.interactions?.()?.respond(sessionId, requestId, decision) === true,
@@ -649,10 +691,11 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       return row ?? null;
     },
   });
-  const remoteStatus = deps.observeDevices && createHostPluginObserveRemoteStatus(deps.observeDevices);
+  const remoteStatus = deps.remoteDevices && createHostPluginObserveRemoteStatus(deps.remoteDevices);
 
   const queries = createHostPluginPipeQueryCore({
     getGhost: deps.getGhost,
+    invocationsCarried: () => deps.invocations !== undefined && deps.invocations.carried?.() !== false,
     availableGhosts: deps.availableGhosts,
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
     sendToPlugin: deps.sendToPlugin,
@@ -698,32 +741,40 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           readStateLedger.load(),
           readStateLedger.loadAcknowledged(),
         );
-        return local.companions.map(companion => {
+        const homes = await companionRemote.homes(new Set(local.companions.map(companion => companion.id)), check);
+        check();
+        const remote = await companionRemote.companions(homes);
+        check();
+        return [...local.companions.map(companion => {
           const readAt = hostReadAt.get(companion.id);
           return {
             ...companion,
             unread: readAt !== undefined && (companion.lastReplyAt ?? 0) > readAt,
           };
-        });
+        }), ...remote];
       },
       async avatar(companionId, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
         const sources = await readLocalBotSources(check);
         const local = sources.find(source => source.id === companionId && companionHomes.isHomeHere(source.id));
-        if (!local) throw coded('TARGET_UNAVAILABLE');
-        const avatar = local.avatar.trim();
-        const fallback = isSingleBotAvatarGrapheme(avatar) ? avatar : Array.from(local.name.trim())[0] ?? '?';
+        const actor = !local && isRemoteCompanion(companionId) ? companionRemote.actor(companionId) : null;
+        if (!local && !actor) throw coded('TARGET_UNAVAILABLE');
+        const avatar = (local?.avatar ?? actor?.avatar ?? '').trim();
+        const name = local?.name ?? actor?.name ?? '';
+        const fallback = isSingleBotAvatarGrapheme(avatar) ? avatar : Array.from(name.trim())[0] ?? '?';
         check();
         return { src: null, fallback };
       },
       async reply(companionId, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
+        if (isRemoteCompanion(companionId)) return await companionRemote.reply(companionId, check);
         const reply = await makeCompanionCore(check).localReply(companionId, check);
         check();
         return reply;
       },
       async history(companionId, limit, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
+        if (isRemoteCompanion(companionId)) return await companionRemote.history(companionId, limit, check);
         const history = await makeCompanionCore(check).localHistory(companionId, limit, check);
         check();
         return history;
@@ -745,6 +796,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       ...targetPorts,
       deliver: (pluginId, request, assertAuthorized, canWrite) =>
         targetDelivery.handle(pluginId, request, assertAuthorized, canWrite),
+      delegationExecution: () => targetDelivery.delegationExecution(),
     },
     tasks: {
       async list(pluginId, after = '', limit = 50, assertAuthorized) {
@@ -853,6 +905,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           readSession: id => readPluginTaskSession(client, id, check),
           readLiveSession: deps.getSession, modelRouteSources: deps.modelRouteSources,
           getGhost: deps.getGhost, scheduleAutoTitle: execution.scheduleAutoTitle,
+          ...(deps.invocations ? { invocations: deps.invocations } : {}),
         });
         return serializeWrite(async () => {
           const result = await run();
@@ -976,6 +1029,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
   });
   return {
     ...queries,
+    targetReview: targetDelivery.review,
     bindTaskQueue(ports: HostPluginTaskExecutionPorts) {
       unbind?.();
       dispatch.reset();
@@ -1000,8 +1054,11 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
     pause() {
       dispatch.reset();
-      targetDelivery.reset();
+      targetDelivery.hold();
       queries.pause();
+    },
+    resume() {
+      targetDelivery.resume();
     },
     close() {
       unbind?.();
@@ -1011,5 +1068,6 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       permissions.reset();
       queries.close();
     },
-  } satisfies HostPluginPipeQueries & { bindTaskQueue(ports: HostPluginTaskExecutionPorts): void; recoverTaskWriteAccess: typeof permissions.recover };
+  } satisfies HostPluginPipeQueries & { bindTaskQueue(ports: HostPluginTaskExecutionPorts): void; recoverTaskWriteAccess: typeof permissions.recover;
+    targetReview: HostPluginTargetReview; resume(): void };
 }

@@ -37,6 +37,7 @@ import {
 import { PdfDocumentPreview } from "./PdfDocumentPreview";
 import { ModelDocumentPreview } from "./ModelDocumentPreview";
 import { NativeVideoPlayer } from "./NativeVideoPlayer";
+import { useVideoPreviewChrome } from "./useVideoPreviewChrome";
 import { AudioAttachmentPlayer } from "./AudioAttachmentPlayer";
 import { RemoteMediaPlayerWebView } from "./mediaPlayerWebView";
 import type { MobileMediaPlayerStatus } from "./mediaPlayerWebViewHtml";
@@ -265,7 +266,7 @@ function RemoteAttachmentBody({
   const [file, setFile] = useState<ResolvedPreviewFile | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   const [failure, setFailure] = useState<ReturnType<typeof attachmentFailureKey> | null>(null);
-  const [videoChrome, setVideoChrome] = useState(true);
+  const videoChrome = useVideoPreviewChrome();
   const [nativeFailed, setNativeFailed] = useState(false);
   const [webFailed, setWebFailed] = useState(false);
   const lastAudioPhase = useRef<AudioAttachmentPhase>('idle');
@@ -492,7 +493,7 @@ function RemoteAttachmentBody({
         ) : kind === "video" && !nativeFailed ? (
           <NativeVideoPlayer
             key={file.url}
-            preview={{ onControlsVisible: setVideoChrome }}
+            preview={videoChrome.preview}
             url={file.url}
             visible
             onError={() => setNativeFailed(true)}
@@ -529,7 +530,8 @@ function RemoteAttachmentBody({
         )}
       </View>
       <PreviewFooter />
-      {videoChrome || sharing ? <PreviewHeader quickShare
+      {videoChrome.visible || sharing ? <PreviewHeader quickShare
+        onMenuOpenChange={videoChrome.onMenuOpenChange}
         name={name}
         showTitle={kind !== "audio"}
         detail={file?.mimeType}
