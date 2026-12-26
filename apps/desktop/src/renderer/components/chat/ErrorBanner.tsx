@@ -82,7 +82,7 @@ import { isOverloadErrorMessage, parseOverloadRetryProgress } from '@/utils/over
 import {
   isStreamInterruptedErrorMessage,
 } from '@/utils/streamInterruptError';
-import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
+import { isProviderRateLimitError, isQuotaExhaustedErrorMessage, providerRateLimitText } from '@/utils/quotaError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
@@ -314,8 +314,9 @@ export function ErrorBanner({
   const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
-  const isQuotaExhausted =
-    !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
+  const canClassifyProviderLimit = !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null;
+  const isProviderRateLimit = canClassifyProviderLimit && isProviderRateLimitError(error);
+  const isQuotaExhausted = canClassifyProviderLimit && !isProviderRateLimit && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
@@ -780,6 +781,8 @@ export function ErrorBanner({
       ? t('chat.errorBanner.usageLimitReachedWithProvider', { provider: externalProviderName })
       : t('chat.errorBanner.usageLimitReached');
     explain = buildChatErrorExplain('usageLimit', t, { providerName: externalProviderName });
+  } else if (isProviderRateLimit && !terminalRateLimitRetryProgress && !isOverloadError) {
+    displayError = providerRateLimitText(t, usageLimitResetAt);
   } else if (isAccountUsageLimit) {
     displayError = usageLimitResetAt
       ? externalProviderName
@@ -958,6 +961,7 @@ export function ErrorBanner({
     isCodexRemoteAuthMissing ||
     isOpenAiConnectionExpired ||
     isCodexLocalOAuthAuthMissing ||
+    isProviderRateLimit ||
     isQuotaExhausted;
 
   const handleSwitchToClaudeSubscription = async (): Promise<void> => {

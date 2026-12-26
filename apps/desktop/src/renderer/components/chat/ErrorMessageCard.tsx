@@ -38,7 +38,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { isInvalidEncryptedContentError } from '@/utils/encryptedContentError';
 import { isNetworkishErrorMessage } from '@/utils/networkError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
-import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
+import { isProviderRateLimitError, isQuotaExhaustedErrorMessage, providerRateLimitText } from '@/utils/quotaError';
 import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { chatRemoteErrorGuidanceKey } from '../../lib/autoReviewUnavailableGuidance';
@@ -246,6 +246,9 @@ export function ErrorMessageCard({
       providerName: externalProviderName,
       status: upstreamStatusError.status,
     });
+  } else if (!isProviderSafetyRefusal && !remoteGuidance && !localizedReasonError && isProviderRateLimitError(decoded)) {
+    showRetry = canOfferRetry;
+    fallbackText = providerRateLimitText(t, formatUsageLimitResetAt(usageResetAt, i18n.resolvedLanguage ?? i18n.language));
   } else if (
     isAccountUsageLimit &&
     !remoteGuidance &&
