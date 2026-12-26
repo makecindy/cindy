@@ -595,6 +595,37 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect(prism.discoveredMetadata?.modalities?.output).toEqual(phase === 'timeout' ? ['text', 'image'] : ['text']);
   });
 
+  it('keeps a mixed model chat-selectable when the API key changes before an incomplete image catalog refresh', async () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const row = { id: 'fixture/prism', architecture: { input_modalities: ['text'], output_modalities: ['text'] } };
+    const listing = await collectModelDiscoveryPagesWithStatus({ data: [row] }, baseUrl + '/models', async url => {
+      if (url.endsWith('=image')) throw new Error('image catalog unavailable');
+      return { data: [] };
+    });
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: listing.models!, complete: listing.complete,
+    });
+    await open('pi', { id: 'studio', name: 'Studio', runtimes: { pi: {
+      baseUrl, wireProtocol: 'openai-chat',
+      models: [{ id: 'fixture/prism', name: 'Prism', discoveredMetadata: {
+        mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] },
+      } }],
+    } } });
+    fireEvent.change(keyInput(), { target: { value: 'changed-key' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+    await screen.findByRole('heading', { name: 'settings.providers.custom.fetch.pickerTitle' });
+    fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.custom\.fetch\.confirm/ }));
+    save();
+    const [config] = await saved();
+    const provider = buildUserProvider(config);
+    expect(provider.models.pi!.filter(m => isModelSelectableForNewRoute(m, { userProvider: true })).map(m => m.id))
+      .toEqual(['fixture/prism']);
+    expect((provider.imageModels ?? []).map(m => m.id)).toEqual(['fixture/prism']);
+    const prism = config.runtimes.pi!.models.find(m => m.id === 'fixture/prism')!;
+    expect(prism.discoveredMetadata?.mode).toBe('image_generation');
+    expect(prism.discoveredMetadata?.modalities?.output).toEqual(['text', 'image']);
+  });
+
   it('keeps a late editor catalog from a closed connection out of the next saved connection', async () => {
     const baseUrl = 'https://openrouter.ai/api/v1';
     const config = (id: string): CustomProviderConfig => ({ id, name: id, runtimes: {

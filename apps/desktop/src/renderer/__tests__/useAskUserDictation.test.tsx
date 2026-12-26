@@ -468,6 +468,66 @@ describe('useAskUserDictation', () => {
     }
   });
 
+  it('keeps a real ASR failure that arrives while stopping a long silent dictation', async () => {
+    let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
+    let captureOptions: CaptureSessionOptionsStub | undefined;
+    let releaseDrain!: () => void;
+    const drain = new Promise<void>((resolve) => { releaseDrain = resolve; });
+    vi.mocked(startVoiceInputCaptureSession).mockImplementationOnce(async (options) => {
+      captureOptions = options as unknown as CaptureSessionOptionsStub;
+      options.setEngine({
+        drainBufferedAudio: () => drain,
+        stop: async () => undefined,
+      } as never);
+      return { ok: true, drainPendingChunks: () => undefined };
+    });
+    const logToMain = vi.fn();
+    const start = vi.fn(async () => ({ ok: true, runId: 'ask-error-run' }));
+    const stop = vi.fn(async () => ({ ok: true }));
+    const cancel = vi.fn(async () => ({ ok: true }));
+    installVoiceInputApi({
+      start,
+      stop,
+      cancel,
+      logToMain,
+      onEvent: (callback) => { onEvent = callback; return () => { onEvent = undefined; }; },
+    });
+    const toastError = vi.spyOn(toast, 'error');
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    try {
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      expect(captureOptions).toBeDefined();
+      act(() => { appendSilentChunks(captureOptions!, 75); });
+      let stopping!: Promise<boolean>;
+      act(() => { stopping = hook.result.current.stop(); });
+      act(() => {
+        onEvent?.({ type: 'state', runId: 'ask-error-run', state: 'error' } as VoiceInputRendererEvent);
+      });
+      await act(async () => {
+        releaseDrain();
+        expect(await stopping).toBe(false);
+      });
+      expect(toastError).not.toHaveBeenCalled();
+      expect(cancel).not.toHaveBeenCalled();
+      expect(stop).not.toHaveBeenCalled();
+      expect(JSON.stringify(logToMain.mock.calls)).not.toContain('long_silent_recording');
+      act(() => {
+        onEvent?.({ type: 'error', runId: 'ask-error-run', message: 'ASR failed during drain' } as VoiceInputRendererEvent);
+      });
+      expect(hook.result.current.state).toBe('error');
+      expect(hook.result.current.lastError).toBe('ASR failed during drain');
+      expect(toastError).toHaveBeenCalledExactlyOnceWith('ASR failed during drain');
+      expect(cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'ask-error-run' });
+    } finally {
+      toastError.mockRestore();
+      hook.unmount();
+    }
+  });
+
   it('logs sanitized microphone capture diagnostics', async () => {
     let captureOptions: CaptureSessionOptionsStub | undefined;
     queueCaptureSession((options) => { captureOptions = options; });
