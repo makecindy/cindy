@@ -37,7 +37,7 @@ import {
 } from '../sendToSessionLock.js';
 import { createOrcaInterAgentDispatcher, type OrcaInterAgentSendToSessionInternalResult } from '../orcaInterAgentDispatcher.js';
 import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
-import type { Session } from '@cindy/maker-core';
+import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
   captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, channelReplyRequestFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
@@ -1143,14 +1143,14 @@ describe('private topic delivery ownership between bots', () => {
     const sync = vi.fn(async () => undefined);
     const rows = Object.fromEntries(['a-root', 'a-thread-1', 'a-thread-2', 'b-root', 'b-thread-1', 'task-plain']
       .map(id => [id, { permissionMode: 'ask', planModeEnabled: false }]));
-    const harness = () => {
+    const harness = (runtime?: Session) => {
       const sender = {
         getStatus: () => 'active', remoteHostId: undefined as string | undefined, instanceId: 'first', workDir: '/fixture',
         stablePermissionModeState: { mode: 'auto', generation: 1 }, stablePlanModeState: { enabled: false, generation: 1 },
       };
-      const live: Record<string, typeof sender> = { 'task-plain': sender };
+      const live: Record<string, typeof sender | Session> = { 'task-plain': runtime ?? sender };
       const getSession = (id: string) => live[id] as unknown as Session | undefined;
-      const snapshot = resolveGhostFsSessionSnapshot(getSession, 'task-plain', sender.instanceId)!;
+      const snapshot = resolveGhostFsSessionSnapshot(getSession, 'task-plain', live['task-plain'].instanceId)!;
       const input = { key: 'dispatch-turn', ownerInput: false, automatic: true, accountScoped: true, boundary: 'task-instance',
         dispatcherSessionId: 'a-thread-1' as string | undefined, orcaSenderSessionId: undefined as string | undefined,
         permission: snapshot };
@@ -1367,6 +1367,55 @@ describe('private topic delivery ownership between bots', () => {
       }
     },
   );
+
+  it.each(['closing', 'aborting', 'error'] as const)('rechecks queued returns while the sender is %s', async state => {
+    const { harness, setCreator } = privateTopicHarness();
+    setCreator(directCreator);
+    const finish = Promise.withResolvers<void>();
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    let plan = false;
+    const session = new Session({
+      id: 'task-plain', agentKind: 'claude-code', workDir: '/fixture', permissionMode: 'auto', logger,
+      capabilities: { planMode: { supported: true }, permissionModes: [{ id: 'auto' }, { id: 'ask' }], setPermissionModeMidSession: { supported: true } } as never,
+      handle: {
+        async *events() { await finish.promise; },
+        getPlanMode: () => plan, async setPlanMode(enabled: boolean) { plan = enabled; },
+        async setPermissionMode() {}, setInteractionResolver() {},
+        abort: () => finish.promise,
+        async close() {
+          if (state === 'error') throw new Error('close failed');
+          await finish.promise;
+        },
+      } as unknown as AgentSessionHandle,
+    });
+    const enqueue = async (receipt = false) => {
+      const h = harness(session);
+      if (!receipt) h.input.dispatcherSessionId = undefined;
+      expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true });
+      const deliver = taskActionInputGuard('a-thread-1', await h.buildQueuedItem(h.queued()))!;
+      return { deliver, admission: h.deliveryGuard() };
+    };
+    const revoked = await enqueue();
+    await session.setPermissionMode('ask');
+    const previousPlan = await enqueue();
+    await session.setPlanMode(true);
+    await session.setPlanMode(false);
+    const admitted = await enqueue(true);
+    const stopping = state === 'aborting' ? session.abort() : session.close();
+    try {
+      if (state === 'error') await expect(stopping).rejects.toThrow('close failed');
+      expect(session.getStatus()).toBe(state === 'closing' ? 'active' : state);
+      expect(session.stablePermissionModeState).toBeNull();
+      await expect(revoked.deliver()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      await expect(previousPlan.deliver()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      await expect(admitted.admission.validate()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      await expect(admitted.deliver()).resolves.toBeUndefined();
+    } finally {
+      finish.resolve();
+      await stopping.catch(() => undefined);
+      if (state === 'aborting') await session.close();
+    }
+  });
 
   it.each([true, false])('drops a queued return when runtime permission expires (receipt: %s)', async receipt => {
     const { harness, setCreator } = privateTopicHarness();

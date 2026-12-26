@@ -221,7 +221,7 @@ export function describeTaskActionBlock(params: {
 
 type TaskActionSession = Pick<Session,
   'stablePermissionModeState' | 'stablePlanModeState' |
-  'getCurrentTurnOrigin' | 'reviewHostPermissionAction'> & { readonly instanceId?: string };
+  'getCurrentTurnOrigin' | 'reviewHostPermissionAction'> & Partial<Pick<Session, 'instanceId' | 'stoppingDeliveryState'>>;
 
 
 function captureScheduledRuntime(
@@ -339,6 +339,9 @@ export function createDesktopTaskActionAuthorizer(deps: {
           return null;
         }
         const sendingSession = deps.getSession(sessionId);
+        const privateReturn = caller.privateTopicTarget && caller.source === 'desktop';
+        const permissionGeneration = privateReturn ? sendingSession?.stablePermissionModeState?.generation : undefined;
+        const planGeneration = privateReturn ? sendingSession?.stablePlanModeState?.generation : undefined;
         const channelScope = readChannelToolScope({
           sessionId,
           sessionInstanceId: sendingSession?.instanceId,
@@ -404,7 +407,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
         const runtimePermissionApplies =
           evaluateTaskActionPolicy(subject, { action: call, permission }).verdict === 'allow-runtime-permissions';
         const assertPermissionCurrent = () => {
-          if (runtimePermissionApplies && !receiptRoute && permission?.isCurrent?.() !== true)
+          if ((privateReturn || (runtimePermissionApplies && !receiptRoute)) && permission?.isCurrent?.() !== true)
             throw expired('The task permission changed.');
         };
         const useRuntimePermissions = policyVerdict.verdict === 'allow-runtime-permissions';
@@ -466,12 +469,19 @@ export function createDesktopTaskActionAuthorizer(deps: {
           verifyLocalTaskActionDelivery({
             db,
             baseline: deliveryBaseline,
-            assertHostOwnerCurrent: caller.privateTopicTarget && caller.source === 'desktop' ? () => {
+            assertHostOwnerCurrent: privateReturn ? () => {
               const current = deps.getSession(sessionId);
-              if (current === sendingSession) {
+              if (!current) return;
+              const stopping = current.stoppingDeliveryState;
+              if (current === sendingSession && !stopping) {
                 if (permission?.isCurrent?.() !== true) throw expired('The task permission changed.');
-              } else if (current && (!permission || current.stablePermissionModeState?.mode !== permission.permissionMode ||
-                current.stablePlanModeState?.enabled !== permission.planModeEnabled)) {
+                return;
+              }
+              const mode = stopping?.permission ?? current.stablePermissionModeState;
+              const plan = stopping?.plan ?? current.stablePlanModeState;
+              if (!permission || !mode || !plan ||
+                (mode.mode ?? 'ask') !== permission.permissionMode || plan.enabled !== permission.planModeEnabled ||
+                (current === sendingSession && (mode.generation !== permissionGeneration || plan.generation !== planGeneration))) {
                 throw expired('The task permission or plan mode changed.');
               }
             } : undefined,
