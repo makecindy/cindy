@@ -1,16 +1,35 @@
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { mock } from 'node:test';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { migrationScope } from '../../../desktop/src/main/task-migration/journal.js';
+import { configureWindowsDirectoryPin } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createArrivalQueue } from './taskArrivalQueue.js';
 import { taskCopyHost } from './taskCopyHost.js';
 import { captureLinkLogs, copyMaintenance, startCopyLink } from './taskCopyLive.js';
 
-const [url, mode = ''] = process.argv.slice(2);
+if (process.env.CINDY_TASK_COPY_WINDOWS_PIN_BINARY) {
+  configureWindowsDirectoryPin(process.env.CINDY_TASK_COPY_WINDOWS_PIN_BINARY);
+}
+if (!process.send) throw new Error('relay url missing');
+let url = process.argv[2] ?? '';
+let mode = process.argv[3] ?? '';
+if (url === '--standby') {
+  if (!process.connected) process.exit(0);
+  const exitIdle = () => process.exit(0);
+  process.once('disconnect', exitIdle);
+  const bootPromise = once(process, 'message') as Promise<[{ op?: string; url?: string; mode?: string }]>;
+  process.send({ op: 'standby' });
+  const [boot] = await bootPromise;
+  process.off('disconnect', exitIdle);
+  if (boot?.op !== 'boot' || !boot.url) throw new Error('relay url missing');
+  url = boot.url;
+  mode = boot.mode ?? '';
+}
 const modes = new Set(mode.split('+'));
-if (!process.send || !url) throw new Error('relay url missing');
+if (!url) throw new Error('relay url missing');
 const steps: Array<() => unknown> = [];
 const context = { after: (step: () => unknown) => { steps.push(step); }, mock } as unknown as TestContext;
 let link: Awaited<ReturnType<typeof startCopyLink>> | undefined;
