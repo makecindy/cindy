@@ -1178,7 +1178,7 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
             readModelDisableOverrides(),
           )
             .filter((model) =>
-              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video'] as const).some(
+              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video', 'video.draft_to_video'] as const).some(
                 (capability) =>
                   isMediaModelExecutable(
                     model.id,

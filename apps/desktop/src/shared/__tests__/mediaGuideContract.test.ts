@@ -148,7 +148,17 @@ describe('媒体 Guide 容错：规范化、operation 级 requires 与未知枚�
     expect(parseMediaInvocationGuide(undeclared, { strict: true }))
       .toMatchObject({ ok: false, error: expect.stringContaining('errorPath') });
     expect(parseMediaInvocationGuide(undeclared)).toMatchObject({ ok: true });
-    expect([...MEDIA_GUIDE_FEATURES]).toEqual(['strictInput', 'errorPath', 'filters', 'encoding.hex', 'encoding.base64url', 'localMedia.base64']);
+    expect([...MEDIA_GUIDE_FEATURES]).toEqual(['strictInput', 'errorPath', 'filters', 'encoding.hex', 'encoding.base64url', 'localMedia.base64', 'pollQuery']);
+  });
+
+  it('认识 pollQuery 特性，但不强求用户自定义 Guide 声明它', () => {
+    const queryPoll = (requires: string[]) => withOperation(videoGuide(), (operation) => ({ ...operation, requires,
+      response: { ...operation.response, poll: { ...operation.response.poll, path: '/tasks?task_id={taskId}' } } }));
+    const { requires } = videoGuide().operations[0];
+    for (const guide of [queryPoll(requires), queryPoll([...requires, 'pollQuery'])]) {
+      expect(parseMediaInvocationGuide(guide, { strict: true })).toEqual({ ok: true, value: guide });
+      expect(parseMediaInvocationGuide(guide)).toEqual({ ok: true, value: guide });
+    }
   });
 });
 
@@ -202,6 +212,69 @@ describe('媒体 Guide 新契约字段的校验', () => {
         media: [{ ...operation.response.media[0], allowedUrlHosts: ['example.com'] }] } }))))
         .toMatchObject({ ok: false, code: 'GUIDE_INVALID' });
     }
+  });
+});
+
+describe('结果附带字段 itemFields', () => {
+  const pollGuide = (itemFields: unknown, path = ['data', '*', 'outputs', '*', 'url']) => withOperation(videoGuide(), (operation) => ({
+    ...operation, response: { ...operation.response, poll: { ...operation.response.poll,
+      media: [{ ...operation.response.poll.media[0], path, itemFields }] } },
+  }));
+  const syncGuide = (itemFields: unknown) => withOperation(tokenhubGuide('tokenhub-si-image-v1'), (operation) => ({
+    ...operation, response: { ...operation.response, media: [{ ...operation.response.media[0], path: ['data', '*', 'b64_json'], itemFields }] },
+  }));
+  const extractorOf = (guide: Json) => {
+    const parsed = parseMediaInvocationGuide(guide);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const { response } = parsed.value.operations[0]!;
+    return (response.mode === 'sync' ? response.media : response.poll.media)[0]!;
+  };
+
+  it('接受通配层对象字段与任务编号两种来源，且不要求登记特性', () => {
+    const guide = pollGuide([{ name: 'output_id', at: 3, field: 'id' }, { name: 'expires_at', at: 1, field: 'expire_time' },
+      { name: 'task_id', source: 'taskId' }]);
+    expect(parseMediaInvocationGuide(guide, { strict: true })).toEqual({ ok: true, value: guide });
+    expect(parseMediaInvocationGuide(guide)).toEqual({ ok: true, value: guide });
+    const sync = syncGuide([{ name: 'output_id', at: 1, field: 'id' }]);
+    expect(parseMediaInvocationGuide(sync, { strict: true })).toEqual({ ok: true, value: sync });
+  });
+
+  it.each([
+    ['空数组', []],
+    ['超过 8 项', Array.from({ length: 9 }, (_, index) => ({ name: `field_${index}`, at: 1, field: 'id' }))],
+    ['不是数组', { name: 'output_id', at: 1, field: 'id' }],
+    ['未知字段', [{ name: 'output_id', at: 1, field: 'id', note: 'x' }]],
+    ['缺少名称', [{ at: 1, field: 'id' }]],
+    ['大写名称', [{ name: 'outputId', at: 1, field: 'id' }]],
+    ['名称过长', [{ name: 'a'.repeat(33), at: 1, field: 'id' }]],
+    ['保留名称 url', [{ name: 'url', at: 1, field: 'id' }]],
+    ['保留名称 kind', [{ name: 'kind', at: 1, field: 'id' }]],
+    ['保留前缀', [{ name: 'xdt_video_url', at: 1, field: 'id' }]],
+    ['重复名称', [{ name: 'output_id', at: 1, field: 'id' }, { name: 'output_id', source: 'taskId' }]],
+    ['at 不指向通配段', [{ name: 'output_id', at: 0, field: 'id' }]],
+    ['at 为负数', [{ name: 'output_id', at: -1, field: 'id' }]],
+    ['at 越界', [{ name: 'output_id', at: 9, field: 'id' }]],
+    ['缺少 field', [{ name: 'output_id', at: 1 }]],
+    ['field 为通配符', [{ name: 'output_id', at: 1, field: '*' }]],
+    ['field 不安全', [{ name: 'output_id', at: 1, field: '__proto__' }]],
+    ['未知来源', [{ name: 'output_id', source: 'requestId' }]],
+    ['两种来源混用', [{ name: 'output_id', at: 1, field: 'id', source: 'taskId' }]],
+  ])('严格模式拒绝%s', (_label, itemFields) => {
+    expect(parseMediaInvocationGuide(pollGuide(itemFields), { strict: true }))
+      .toMatchObject({ ok: false, code: 'GUIDE_INVALID', error: expect.stringContaining('itemFields') });
+  });
+
+  it('同步响应没有任务编号来源', () => {
+    expect(parseMediaInvocationGuide(syncGuide([{ name: 'task_id', source: 'taskId' }]), { strict: true }))
+      .toMatchObject({ ok: false, code: 'GUIDE_INVALID', error: expect.stringContaining('poll results') });
+  });
+
+  it('线上 Guide 的 itemFields 不合法时只丢弃这个可选字段，媒体仍可提取', () => {
+    for (const itemFields of [[{ name: 'output_id', source: 'requestId' }], [], 'output_id']) {
+      expect(extractorOf(pollGuide(itemFields))).toMatchObject({ path: ['data', '*', 'outputs', '*', 'url'], kind: 'video' });
+      expect(extractorOf(pollGuide(itemFields))).not.toHaveProperty('itemFields');
+    }
+    expect(extractorOf(syncGuide([{ name: 'task_id', source: 'taskId' }]))).not.toHaveProperty('itemFields');
   });
 });
 
