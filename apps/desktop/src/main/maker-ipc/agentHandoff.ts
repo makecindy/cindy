@@ -976,7 +976,7 @@ export function isHandoffSafetyRefusal(msg: HandoffSourceMessage): boolean {
     || isProviderSafetyRefusalError(text, error?.reason);
 }
 
-function refusedUserAtSwitch(row: HandoffSourceMessage): string | undefined {
+export function refusedUserAtSwitch(row: HandoffSourceMessage): string | undefined {
   if (row.role !== 'agent_switch') return;
   const content = asRecord(parseJsonObjectString(row.content));
   return typeof content?.refusedTurnClientId === 'string' ? content.refusedTurnClientId.trim() || undefined : undefined;
@@ -1067,10 +1067,10 @@ function refusedTurnFragmentSet(
   return dropped;
 }
 
-export function stripRefusedTurnFragments(
-  messages: HandoffSourceMessage[],
+export function stripRefusedTurnFragments<T extends HandoffSourceMessage>(
+  messages: T[],
   stripAfterRefusedUserClientId?: string | readonly string[],
-): HandoffSourceMessage[] {
+): T[] {
   const dropped = refusedTurnFragmentSet(messages, stripAfterRefusedUserClientId);
   return dropped.size > 0 ? messages.filter((row) => !dropped.has(row)) : messages;
 }

@@ -2466,6 +2466,13 @@ function forkSession(readyDb, args) {
   const toolParentUuids = normalizeStringSet(payload.toolParentUuids, 'toolParentUuids');
   const detachAgentSwitchSessions = payload.detachAgentSwitchSessions === true;
   const resetHandoffBoundaryClientId = nullableString(payload.resetHandoffBoundaryClientId);
+  const handoff = payload.resetHandoff == null ? null : asRecord(payload.resetHandoff, 'resetHandoff');
+  const resetHandoff = handoff ? {
+    handoff: expectString(handoff.handoff, 'resetHandoff.handoff'),
+    handoffChars: expectNumber(handoff.handoffChars, 'resetHandoff.handoffChars'),
+    handoffTokens: expectNumber(handoff.handoffTokens, 'resetHandoff.handoffTokens'),
+    handoffCoverage: expectString(handoff.handoffCoverage, 'resetHandoff.handoffCoverage'),
+  } : null;
   const newMessageIds = normalizeNewMessageIds(payload.newMessageIds);
   return readyDb.transaction(() => {
     if (payload.sourceAnchorClientId != null && !readyDb.prepare(
@@ -2484,7 +2491,7 @@ function forkSession(readyDb, args) {
       throw invalidArgs('Source history changed while preparing recovery fork');
     }
     const sourceMessages = readyDb.prepare(
-      'SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM messages WHERE session_id = ? AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?)) AND rewind_at IS NULL ORDER BY created_at ASC, rowid ASC',
+      'SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM messages WHERE session_id = ? AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?)) AND rewind_at IS NULL ORDER BY created_at ASC, rowid ASC',
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt, targetRowid, targetCreatedAt, targetRowid);
     let sourceDigest;
     const getSourceDigest = () => {
@@ -2557,6 +2564,43 @@ function forkSession(readyDb, args) {
       }
       return forkClientIds;
     };
+    const latestSwitchByMissingRefusedId = new Map();
+    for (const message of sourceMessages) {
+      if (message.role !== 'agent_switch') continue;
+      const refusedId = parseRefusedTurnClientId(message.content);
+      if (refusedId && !getForkClientIds().has(refusedId)) {
+        latestSwitchByMissingRefusedId.set(refusedId, { created_at: message.created_at, rowid: message.rowid });
+      }
+    }
+    const refusalTombstones = [];
+    if (latestSwitchByMissingRefusedId.size > 0) {
+      const missingRefusedIds = Array.from(latestSwitchByMissingRefusedId.keys());
+      for (let offset = 0; offset < missingRefusedIds.length; offset += 500) {
+        const chunk = missingRefusedIds.slice(offset, offset + 500);
+        const placeholders = chunk.map(() => '?').join(',');
+        const anchors = readyDb.prepare(
+          "SELECT client_id, created_at, rowid FROM messages WHERE session_id = ? AND role IN ('user', 'message_tombstone') AND client_id IN (" + placeholders + ')',
+        ).all(sourceSessionId, ...chunk);
+        for (const anchor of anchors) {
+          const switchPos = latestSwitchByMissingRefusedId.get(anchor.client_id);
+          if (!switchPos) continue;
+          if (
+            anchor.created_at < switchPos.created_at
+            || (anchor.created_at === switchPos.created_at && anchor.rowid < switchPos.rowid)
+          ) {
+            const childClientId = crypto.randomUUID();
+            getForkClientIds().set(anchor.client_id, childClientId);
+            refusalTombstones.push({ created_at: anchor.created_at, rowid: anchor.rowid, childClientId });
+          }
+        }
+      }
+      refusalTombstones.sort((a, b) => a.created_at - b.created_at || a.rowid - b.rowid);
+    }
+    const insertTombstone = refusalTombstones.length > 0
+      ? readyDb.prepare(
+          "INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, 'message_tombstone', 'null', NULL, NULL, NULL, ?, ?)",
+        )
+      : null;
     const insertBatch = createBatchedValuesWriter(
       readyDb,
       'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES ',
@@ -2564,15 +2608,33 @@ function forkSession(readyDb, args) {
       '',
       9,
     );
+    let tombstoneIndex = 0;
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
+      while (
+        tombstoneIndex < refusalTombstones.length
+        && (refusalTombstones[tombstoneIndex].created_at < message.created_at
+          || (refusalTombstones[tombstoneIndex].created_at === message.created_at
+            && refusalTombstones[tombstoneIndex].rowid < message.rowid))
+      ) {
+        insertBatch.flush();
+        const tombstone = refusalTombstones[tombstoneIndex];
+        insertTombstone.run(
+          crypto.randomUUID(),
+          tombstone.childClientId,
+          newSessionId,
+          tombstone.created_at - historyTimeOffset,
+          childCreatedAt,
+        );
+        tombstoneIndex += 1;
+      }
       const ids = newMessageIds[i];
       insertBatch.push(
         ids.id,
         ids.clientId,
         newSessionId,
         message.role,
-        sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId, getForkClientIds }),
+        sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId, getForkClientIds, resetHandoff }),
         message.tool_use_id,
         remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message),
         message.agent_kind,
@@ -2622,6 +2684,17 @@ function forkSession(readyDb, args) {
   })();
 }
 
+function parseRefusedTurnClientId(rawContent) {
+  try {
+    const parsed = JSON.parse(rawContent);
+    if (!isRecord(parsed) || typeof parsed.refusedTurnClientId !== 'string') return undefined;
+    const trimmed = parsed.refusedTurnClientId.trim();
+    return trimmed || undefined;
+  } catch (_) {
+    return undefined;
+  }
+}
+
 function sanitizeForkedMessageContent(message, opts) {
   if (message.role !== 'agent_switch') return message.content;
   const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
@@ -2636,7 +2709,7 @@ function sanitizeForkedMessageContent(message, opts) {
       ...parsed,
       ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
       ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
-      ...(resetConsumed ? { consumed: false } : {}),
+      ...(resetConsumed ? { ...opts.resetHandoff, consumed: false } : {}),
     });
   } catch (_) {
     return message.content;
