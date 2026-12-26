@@ -359,30 +359,16 @@ function backfillPresetMetadata(
     );
     let runtimeChanged = false;
     const models = runtime.models.map((model) => {
-      const bundledModel = bundledModels.get(model.id);
-      const bundledContextWindow = bundledModel?.contextWindow;
+      const bundledContextWindow = bundledModels.get(model.id)?.contextWindow;
       if (
         model.contextWindow !== undefined ||
-        bundledContextWindow === undefined
+        bundledContextWindow === undefined ||
+        (primary.id === "minimax-cn" && isMiniMaxChinaPlanModel(model.id))
       )
         return model;
-      const hasPublishedImageMetadata =
-        model.supportsImageInput !== undefined ||
-        model.modalities !== undefined ||
-        model.discoveredMetadata?.supportsImageInput !== undefined ||
-        model.discoveredMetadata?.modalities !== undefined;
       runtimeChanged = true;
       changed = true;
-      return {
-        ...model,
-        contextWindow: bundledContextWindow,
-        ...(primary.id === "minimax-cn" &&
-        !hasPublishedImageMetadata &&
-        bundledModel?.supportsImageInput !== undefined &&
-        isMiniMaxChinaPlanModel(model.id)
-          ? { supportsImageInput: bundledModel.supportsImageInput }
-          : {}),
-      };
+      return { ...model, contextWindow: bundledContextWindow };
     });
     runtimes[agent] = runtimeChanged ? { ...runtime, models } : runtime;
   }

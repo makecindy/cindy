@@ -444,7 +444,7 @@ describe('active-catalog discovered augment', () => {
     });
   });
 
-  it('keeps published MiniMax image capabilities when backfilling a preset without top-level contextWindow', () => {
+  it('keeps published MiniMax image capabilities and OAuth plan windows when preset omits top-level contextWindow', () => {
     const id = 'MiniMax-M2.7';
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
     const baseUrl = preset.runtimes['claude-code']!.baseUrl;
@@ -459,9 +459,21 @@ describe('active-catalog discovered augment', () => {
           wireProtocol: 'anthropic-messages' as const,
           models: [{ id, name: id }],
         },
+        codex: {
+          catalogPresetId: 'minimax-cn',
+          baseUrl: preset.runtimes.codex!.baseUrl,
+          wireProtocol: preset.runtimes.codex!.wireProtocol,
+          models: [{ id, name: id }],
+        },
+        pi: {
+          catalogPresetId: 'minimax-cn',
+          baseUrl: preset.runtimes.pi!.baseUrl,
+          wireProtocol: preset.runtimes.pi!.wireProtocol,
+          models: [{ id, name: id }],
+        },
       },
     };
-    const project = (model: Record<string, unknown>) => {
+    const projectApiKey = (model: Record<string, unknown>) => {
       const catalog = parseCatalog({
         ...BUNDLED_CATALOG,
         presets: [{
@@ -471,35 +483,126 @@ describe('active-catalog discovered augment', () => {
               ...preset.runtimes['claude-code']!,
               models: [{ id, name: id, route, ...model }],
             },
+            codex: {
+              ...preset.runtimes.codex!,
+              models: [{ id, name: id, ...model }],
+            },
+            pi: {
+              ...preset.runtimes.pi!,
+              models: [{ id, name: id, route, ...model }],
+            },
           },
         }],
       });
       try {
         setActiveCatalog(mergeWithBundled(catalog), { authorityCatalog: catalog });
         setCustomProviderConfigs([apiKeyConfig]);
-        return getActiveCatalog().providers.find(provider => provider.id === apiKeyConfig.id)!
-          .models['claude-code']!.find(entry => entry.id === id)!;
+        const provider = getActiveCatalog().providers.find(item => item.id === apiKeyConfig.id)!;
+        return {
+          'claude-code': provider.models['claude-code']!.find(entry => entry.id === id)!,
+          codex: provider.models.codex!.find(entry => entry.id === id)!,
+          pi: provider.models.pi!.find(entry => entry.id === id)!,
+        };
       } finally {
         setCustomProviderConfigs([]);
         setActiveCatalog(BUNDLED_CATALOG);
       }
     };
-    expect(project({ discoveredMetadata: { supportsImageInput: true } })).toMatchObject({
+    const projectOAuth = (model: Record<string, unknown>) => {
+      const catalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [{
+          ...preset,
+          runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [
+            agent,
+            runtime && { ...runtime, models: [{ id, name: id, ...model }] },
+          ])),
+        }],
+      });
+      try {
+        setActiveCatalog(mergeWithBundled(catalog), { authorityCatalog: catalog });
+        const activePreset = getActiveCatalog().presets!.find(item => item.id === 'minimax-cn')!;
+        const oauthConfig = {
+          id: 'minimax-oauth-new', name: 'MiniMax OAuth',
+          auth: { method: 'oauth' as const, oauth: providerPresetOAuth(activePreset.id)! },
+          runtimes: providerPresetOAuthRuntimes(activePreset),
+        };
+        setCustomProviderConfigs([oauthConfig]);
+        const provider = getActiveCatalog().providers.find(item => item.id === oauthConfig.id)!;
+        return (['claude-code', 'codex', 'pi'] as const).map(agent => ({
+          agent,
+          entry: provider.models[agent]!.find(entry => entry.id === id)!,
+        }));
+      } finally {
+        setCustomProviderConfigs([]);
+        setActiveCatalog(BUNDLED_CATALOG);
+      }
+    };
+    for (const model of [
+      { discoveredMetadata: { supportsImageInput: true } },
+      { modalities: { input: ['text', 'image'], output: ['text'] } },
+      { discoveredMetadata: { modalities: { input: ['text', 'image'], output: ['text'] } } },
+    ]) {
+      const apiKey = projectApiKey(model);
+      expect(apiKey['claude-code']).toMatchObject({
+        contextWindow: 204_800,
+        supportsImageInput: true,
+        modalities: { input: ['text', 'image'], output: ['text'] },
+      });
+      expect(apiKey.codex).toMatchObject({ contextWindow: 204_800 });
+      expect(apiKey.pi).toMatchObject({ contextWindow: 204_800, supportsImageInput: true });
+      for (const { entry } of projectOAuth(model)) {
+        expect(entry).toMatchObject({
+          contextWindow: 1_000_000,
+          maxOutput: 524_288,
+          supportsImageInput: true,
+        });
+      }
+    }
+    for (const model of [
+      { discoveredMetadata: { supportsImageInput: false } },
+      { modalities: { input: ['text'], output: ['text'] } },
+      { discoveredMetadata: { modalities: { input: ['text'], output: ['text'] } } },
+    ]) {
+      const apiKey = projectApiKey(model);
+      expect(apiKey['claude-code']).toMatchObject({
+        contextWindow: 204_800,
+        supportsImageInput: false,
+      });
+      expect(apiKey.codex).toMatchObject({ contextWindow: 204_800 });
+      expect(apiKey.pi).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+      for (const { entry } of projectOAuth(model)) {
+        expect(entry).toMatchObject({
+          contextWindow: 1_000_000,
+          maxOutput: 524_288,
+          supportsImageInput: false,
+        });
+      }
+    }
+    const apiKeyTopTrue = projectApiKey({ supportsImageInput: true });
+    expect(apiKeyTopTrue['claude-code']).toMatchObject({
+      contextWindow: 204_800,
       supportsImageInput: true,
-      modalities: { input: ['text', 'image'], output: ['text'] },
     });
-    expect(project({
-      modalities: { input: ['text', 'image'], output: ['text'] },
-    })).toMatchObject({
-      supportsImageInput: true,
-      modalities: { input: ['text', 'image'], output: ['text'] },
+    for (const { entry } of projectOAuth({ supportsImageInput: true })) {
+      expect(entry).toMatchObject({
+        contextWindow: 1_000_000,
+        maxOutput: 524_288,
+        supportsImageInput: true,
+      });
+    }
+    const apiKeyTopFalse = projectApiKey({ supportsImageInput: false });
+    expect(apiKeyTopFalse['claude-code']).toMatchObject({
+      contextWindow: 204_800,
+      supportsImageInput: false,
     });
-    expect(project({
-      discoveredMetadata: { modalities: { input: ['text', 'image'], output: ['text'] } },
-    })).toMatchObject({
-      supportsImageInput: true,
-      modalities: { input: ['text', 'image'], output: ['text'] },
-    });
+    for (const { entry } of projectOAuth({ supportsImageInput: false })) {
+      expect(entry).toMatchObject({
+        contextWindow: 1_000_000,
+        maxOutput: 524_288,
+        supportsImageInput: false,
+      });
+    }
   });
 
   it('keeps a saved MiniMax context window when supportsImageInput is not declared', () => {
