@@ -26,7 +26,7 @@ export function MobileBoundaryNotice({ type, data }: {
   const content = (
     <>
       <Icon color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-      <Text style={styles.label} numberOfLines={1}>{card.title}</Text>
+      <Text style={styles.label} numberOfLines={type === 'task-move' ? undefined : 1}>{card.title}</Text>
       {hasDetail && (expanded
         ? <ChevronDown color={colors.textTertiary} size={iconSize.xs} />
         : <ChevronRight color={colors.textTertiary} size={iconSize.xs} />)}
@@ -47,7 +47,7 @@ export function MobileBoundaryNotice({ type, data }: {
             style={styles.pill}
           >{content}</Pressable>
         ) : (
-          <View accessible accessibilityLabel={label} style={styles.pill}>{content}</View>
+          <View accessible accessibilityLabel={label} style={[styles.pill, type === 'task-move' && styles.taskMovePill]}>{content}</View>
         )}
         <View style={styles.divider} />
       </View>
@@ -79,6 +79,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
   },
+  taskMovePill: { borderRadius: radius.container },
   label: {
     color: colors.textTertiary,
     flexShrink: 1,

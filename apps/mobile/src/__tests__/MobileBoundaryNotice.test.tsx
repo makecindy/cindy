@@ -7,9 +7,9 @@ import { i18n } from '@/i18n';
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
-  type Props = { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string; accessibilityState?: { expanded?: boolean }; selectable?: boolean };
-  const view = (tag: string) => ({ children, onPress, accessibilityLabel, accessibilityState, selectable }: Props) =>
-    createElement(tag, { onClick: onPress, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, 'data-selectable': selectable }, children);
+  type Props = { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string; accessibilityState?: { expanded?: boolean }; selectable?: boolean; numberOfLines?: number };
+  const view = (tag: string) => ({ children, onPress, accessibilityLabel, accessibilityState, selectable, numberOfLines }: Props) =>
+    createElement(tag, { onClick: onPress, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, 'data-selectable': selectable, 'data-lines': numberOfLines }, children);
   return { View: view('div'), Pressable: view('button'), Text: view('span'), StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
@@ -55,6 +55,19 @@ describe('MobileBoundaryNotice', () => {
     expect(host.querySelector('[data-selectable="true"]')?.textContent).toBe(detail);
     act(() => button.click());
     expect(host.textContent).not.toContain(detail);
+  });
+
+  it('allows both computer names to wrap in narrow panes without changing compact notices', () => {
+    const move = { from: '研发测试环境共享构建工作站一号机', to: '研发测试环境共享构建工作站二号机' };
+    const title = i18n.t('message.systemCard.taskMove.moved', move);
+    act(() => root.render(<MobileBoundaryNotice type="task-move" data={move} />));
+    const label = host.querySelector('span')!;
+    expect(label.textContent).toBe(title);
+    expect(label.hasAttribute('data-lines')).toBe(false);
+    expect(label.parentElement?.getAttribute('aria-label')).toBe(title);
+    expect(host.querySelector('button')).toBeNull();
+    act(() => root.render(<MobileBoundaryNotice type="compact" />));
+    expect(host.querySelector('span')?.getAttribute('data-lines')).toBe('1');
   });
 
   it('marks a task that moved between computers, with a model it could not keep beneath', () => {
