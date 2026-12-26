@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
+import { DownloadError } from '../../../desktop/src/main/downloader/types.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -170,6 +171,20 @@ for (const [error, message] of [
     assert.equal(state.transfers, 0);
   });
 }
+
+test('local model proxy preserves transfer failures across retries', async t => {
+  const { first, state } = await fixture(t);
+  for (const [error, message] of [
+    [new DownloadError('HTTP_4XX', 'missing', undefined, 404), /DOWNLOAD_NOT_FOUND/],
+    [new DownloadError('HTTP_4XX', 'gone', undefined, 410), /DOWNLOAD_NOT_FOUND/],
+    [new DownloadError('URL_POLICY', 'redirect'), /DOWNLOAD_BLOCKED/],
+    [new DownloadError('SIZE', 'mismatch'), /DOWNLOAD_SIZE/],
+    [new DownloadError('HTTP_5XX', 'unavailable', undefined, 503), /DOWNLOAD_FAILED/],
+  ] as const) {
+    state.gate = async () => { throw error; };
+    await assert.rejects(first.call('download', input), message);
+  }
+});
 
 test('local model proxy preserves metadata errors and allows retry', async t => {
   const { first, state } = await fixture(t);

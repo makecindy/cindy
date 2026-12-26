@@ -177,7 +177,7 @@ test('maps invalid, missing and off-origin repositories to the Desktop error cod
   assert.equal(f.hits.length, 0);
   await assert.rejects(f.files('private/repo'), { code: 'PRECONDITION_FAILED', message: /DOWNLOAD_FORBIDDEN/ });
   await assert.rejects(f.files('absent/repo'), { code: 'PRECONDITION_FAILED', message: /MODEL_NOT_FOUND/ });
-  await assert.rejects(f.files('escape/repo'), { code: 'PRECONDITION_FAILED', message: /LLAMACPP_OPERATION_FAILED/ });
+  await assert.rejects(f.files('escape/repo'), { code: 'PRECONDITION_FAILED', message: /DOWNLOAD_BLOCKED/ });
   assert.ok(f.dispatched.every(url => url.startsWith(HF + '/')));
 });
 
