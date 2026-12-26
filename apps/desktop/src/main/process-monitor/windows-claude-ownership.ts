@@ -17,7 +17,6 @@ function forget(file: string): void {
   }
 }
 
-// Keep only a digest on disk. The selected executable may also run outside Cindy.
 export function rememberClaudeProcess(pid: number, identity: RegisteredProcessIdentity): (() => void) | undefined {
   try {
     const dir = userDataPath('claude-processes');
