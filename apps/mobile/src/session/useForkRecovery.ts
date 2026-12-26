@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Alert } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -24,11 +24,26 @@ export function useForkRecovery(input: {
   onComplete(session: RemoteSession, draft: MobileMessageDraft | undefined, outcome?: ForkOutcome): void;
 }) {
   const { t } = useTranslation();
+  const visit = useRef({ scope: input.scope, generation: 0 });
   const current = useRef(input);
-  current.current = input;
   const tRef = useRef(t);
-  tRef.current = t;
   const active = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const changed = visit.current.scope !== input.scope;
+    if (changed) visit.current = { scope: input.scope, generation: visit.current.generation + 1 };
+    current.current = { ...input, scope: `${visit.current.generation}:${input.scope}` };
+    tRef.current = t;
+    if (!changed) return;
+    if (active.current !== null) {
+      active.current = null;
+      input.onBusy(null);
+    }
+    if (selection.current) {
+      selection.current = undefined;
+      pickedTarget.current = undefined;
+      input.setPickerOpen(false);
+    }
+  });
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const request = useRef<{ scope: string; value: ForkRequest } | undefined>(undefined);

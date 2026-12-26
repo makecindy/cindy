@@ -3,6 +3,7 @@ import { useCallback } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { textComposerDocument } from '@/session/composerDocument';
 import { useForkRecovery } from '@/session/useForkRecovery';
 
 const { alert, storage } = vi.hoisted(() => ({ alert: vi.fn(), storage: new Map<string, string>() }));
@@ -270,6 +271,71 @@ describe('phone fork recovery', () => {
     await act(async () => { finish({ state: 'complete', session: { id: 'stale' } }); await running; });
     expect(complete).not.toHaveBeenCalled(); expect(alert).not.toHaveBeenCalled();
   });
+  it.each(['provider-changed', 'history-cleared'])('releases the busy action after %s without handling the stale reply', async scope => {
+    let finish!: (value: unknown) => void;
+    requestFork.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ state: 'complete', session: { id: 'found' } });
+    const source = input();
+    const { result, rerender } = renderHook(useForkRecovery, { initialProps: source });
+    let running!: Promise<void>;
+    await act(async () => { running = result.current.run('anchor'); });
+    const initial = requestFork.mock.calls[0]![0];
+    expect(source.onBusy).toHaveBeenLastCalledWith('anchor');
+    rerender({ ...source, scope });
+    expect(source.onBusy).toHaveBeenLastCalledWith(null);
+    await act(async () => { finish({ state: 'complete', session: { id: 'late' } }); await running; });
+    expect(complete).not.toHaveBeenCalled();
+    expect(storage.size).toBe(1);
+    const next = scope === 'history-cleared' ? 'new-anchor' : 'anchor';
+    await act(async () => result.current.run(next));
+    const retry = requestFork.mock.calls[1]![0];
+    if (next === 'anchor') expect(retry).toEqual({ ...initial, action: 'status' });
+    else {
+      expect(retry).toMatchObject({ action: 'create', messageClientId: next });
+      expect(retry.requestId).not.toBe(initial.requestId);
+    }
+    expect(complete).toHaveBeenCalledExactlyOnceWith({ id: 'found' }, undefined, undefined);
+  });
+
+  it('keeps a new check in charge when the original provider returns before the old reply', async () => {
+    let finish!: (value: unknown) => void;
+    let checked!: (value: unknown) => void;
+    requestFork.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { checked = resolve; }));
+    const source = input();
+    const { result, rerender } = renderHook(useForkRecovery, { initialProps: source });
+    const before = { text: 'before', document: textComposerDocument('before'), quotes: [] };
+    const now = { text: 'now', document: textComposerDocument('now'), quotes: [] };
+    let original!: Promise<void>;
+    let checking!: Promise<void>;
+    await act(async () => { original = result.current.run('anchor', before); });
+    rerender({ ...source, scope: 'another-provider' });
+    rerender(source);
+    await act(async () => { checking = result.current.run('anchor', now); });
+    await act(async () => { finish({ state: 'complete', session: { id: 'late' } }); await original; });
+    expect(complete).not.toHaveBeenCalled();
+    expect(storage.size).toBe(1);
+    expect(source.onBusy).toHaveBeenLastCalledWith('anchor');
+    expect(requestFork.mock.calls[1]![0]).toEqual({ ...requestFork.mock.calls[0]![0], action: 'status' });
+    await act(async () => { checked({ state: 'complete', session: { id: 'found' } }); await checking; });
+    expect(source.onBusy).toHaveBeenLastCalledWith(null);
+    expect(complete).toHaveBeenCalledExactlyOnceWith({ id: 'found' }, now, undefined);
+  });
+
+  it('closes the old provider picker and rejects its selection after a change and return', async () => {
+    requestFork.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] offline'));
+    const source = input();
+    const { result, rerender } = renderHook(useForkRecovery, { initialProps: source });
+    await act(async () => result.current.run('anchor'));
+    await press('session.forkRecovery.choose');
+    expect(picker).toHaveBeenLastCalledWith(true);
+    rerender({ ...source, scope: 'another-provider' });
+    expect(picker).toHaveBeenLastCalledWith(false);
+    rerender(source);
+    expect(result.current.pick({ agentKind: 'pi', model: 'stale', providerId: null, agentDeviceId: null })).toBe(false);
+    expect(requestFork).toHaveBeenCalledOnce();
+  });
+
   it('coalesces a duplicate tap and suppresses navigation after leaving the page', async () => {
     let finish!: (value: unknown) => void;
     requestFork.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
