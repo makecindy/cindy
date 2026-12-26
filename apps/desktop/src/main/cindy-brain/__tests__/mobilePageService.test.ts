@@ -583,6 +583,85 @@ describe('mobile plugin pages', () => {
     await h.invoke('close', { pageId });
     expect(() => h.service.assertInteraction(pageId, 'practice', 'phone-a')).toThrow();
   });
+
+  it('tracks live mobile pages per instance and sweeps expired or invalidated leases', async () => {
+    const h = setup();
+    expect(h.service.hasActivePage('practice')).toBe(false);
+
+    const a = await h.open('phone-a');
+    expect(h.service.hasActivePage('practice')).toBe(true);
+    expect(h.service.hasActivePage('other')).toBe(false);
+
+    await h.invoke('suspend', { pageId: a.pageId }, 'phone-a');
+    expect(h.service.hasActivePage('practice')).toBe(true);
+
+    const b = await h.open('phone-b');
+    h.expire();
+    expect(h.service.hasActivePage('practice')).toBe(false);
+    expect(h.disconnect).toHaveBeenCalledWith('practice', a.pageId);
+    expect(h.disconnect).toHaveBeenCalledWith('practice', b.pageId);
+    await expect(h.invoke('poll', { pageId: a.pageId, after: 0 }, 'phone-a')).rejects.toThrow();
+
+    const freshA = await h.open('phone-a');
+    await h.invoke('poll', { pageId: freshA.pageId, after: 0 }, 'phone-a');
+    const freshB = await h.open('phone-b');
+    await h.invoke('close', { pageId: freshA.pageId }, 'phone-a');
+    expect(h.service.hasActivePage('practice')).toBe(true);
+    await h.invoke('close', { pageId: freshB.pageId }, 'phone-b');
+    expect(h.service.hasActivePage('practice')).toBe(false);
+
+    await h.open('phone-a');
+    h.changePeer();
+    expect(h.service.hasActivePage('practice')).toBe(false);
+  });
+
+  it('keeps an active mobile page when one controller expires while another stays live', async () => {
+    const h = setup();
+    let clock = 1_000;
+    const disconnect = vi.fn(async () => {});
+    const service = new MobilePluginPages({
+      list: () => h.ghosts,
+      revision: () => 'r1',
+      captureOwner: () => () => true,
+      captureController: () => () => true,
+      unread: () => null,
+      clearUnread: () => {},
+      setEnabled: async () => {},
+      bundle: async () => [{ path: 'panel.html', mime: 'text/html', size: 3 }],
+      asset: async () => ({ mime: 'text/html', base64: 'YWJj' }),
+      connect: async () => {},
+      post: async () => {},
+      poll: async () => [],
+      disconnect,
+      fetch: async () => ({ status: 200, mime: 'application/json', base64: 'e30=' }),
+      now: () => clock,
+    });
+    const provider = service.provider();
+    const call = (actionId: string, input = {}, controllerDeviceId = 'phone-a') =>
+      provider.invoke!(
+        { controllerDeviceId },
+        {
+          collectionId: 'plugins',
+          resourceRef: { collectionId: 'plugins', kind: 'plugin', id: 'practice' },
+          actionId,
+          input,
+          client: { protocolVersion: 1, primitives: ['plugin-page'] },
+        },
+      );
+
+    const a = (await call('open:panel', {}, 'phone-a')).result as { pageId: string };
+    clock += 60_000;
+    const b = (await call('open:panel', {}, 'phone-b')).result as { pageId: string };
+    clock += 70_000;
+
+    expect(service.hasActivePage('practice')).toBe(true);
+    expect(disconnect).toHaveBeenCalledWith('practice', a.pageId);
+    expect(disconnect).not.toHaveBeenCalledWith('practice', b.pageId);
+
+    clock += 60_000;
+    expect(service.hasActivePage('practice')).toBe(false);
+    expect(disconnect).toHaveBeenCalledWith('practice', b.pageId);
+  });
 });
 
 describe('native remote plugin directory consent', () => {
