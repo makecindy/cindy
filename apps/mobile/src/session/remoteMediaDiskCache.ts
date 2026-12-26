@@ -36,7 +36,7 @@ export interface RemoteMediaDiskCache {
   protect(sourceUrl: string, expectedUri?: string): () => void;
   lookup(sourceUrl: string, version?: string, retain?: RetainCacheHit): Promise<RemoteMediaDiskCacheHit | null>;
   prune(requiredBytes?: number, protectedSourceUrl?: string): Promise<boolean>;
-  remove(sourceUrl: string): Promise<void>;
+  remove(sourceUrl: string, expected?: RemoteMediaDiskCacheHit): Promise<void>;
   store(
     sourceUrl: string,
     downloadUrl: string,
@@ -257,12 +257,14 @@ export function createRemoteMediaDiskCache(
       return entry ? protectEntry(key, entry.name) : () => undefined;
     },
     prune,
-    async remove(sourceUrl) {
+    async remove(sourceUrl, expected) {
       await init();
       const key = cacheKeyOf(sourceUrl);
       await downloading.get(key)?.task.catch(() => false);
       const entry = entries?.get(key);
       if (!entry) return;
+      if (expected && (entry.version !== expected.version || entry.sourceVersion !== expected.sourceVersion
+        || io.fileUri(entry.name) !== expected.uri)) return;
       entries!.delete(key);
       await retire(entry.name);
       await persistIndex().catch(() => undefined);

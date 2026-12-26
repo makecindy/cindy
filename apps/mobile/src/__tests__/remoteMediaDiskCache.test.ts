@@ -124,6 +124,38 @@ describe('remoteMediaDiskCache', () => {
     await cache.store(URL_A, 'https://new', 'application/pdf', 1000, 'b'.repeat(64));
     expect(await cache.lookup(URL_A)).toMatchObject({ version: 'b'.repeat(64), size: 1000 });
   });
+
+  it.each(['download', 'inline'] as const)('keeps a replacement committed during conditional removal (%s)', async (write) => {
+    const { io, files } = memoryIO();
+    const cache = createRemoteMediaDiskCache(io);
+    const old = 'a'.repeat(64);
+    const next = 'b'.repeat(64);
+    await cache.store(URL_A, 'file:///old', 'image/png', 1000, old, old);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const replace = async (name: string) => {
+      started.resolve();
+      await finish.promise;
+      files.set(name, 1000);
+      return 1000;
+    };
+    io.download = (_, name) => replace(name);
+    io.writeFileBase64 = replace;
+    const version = write === 'download' ? next : old;
+    const pending = write === 'download'
+      ? cache.store(URL_A, 'file:///new', 'image/png', 1000, version, next)
+      : cache.storeBytes(URL_A, 'aGVsbG8=', 'image/png', version, next);
+    await started.promise;
+    const observed = (await cache.lookup(URL_A))!;
+    expect(observed.sourceVersion).toBe(old);
+    const removal = cache.remove(URL_A, observed);
+    finish.resolve();
+    expect(await pending).toBe(true);
+    await removal;
+    const reopened = createRemoteMediaDiskCache(io);
+    expect(await reopened.lookup(URL_A, version)).toMatchObject({ sourceVersion: next });
+  });
+
   it.each(['download', 'inline'] as const)('rechecks the same revision after a concurrent %s write', async (write) => {
     const { io, files } = memoryIO();
     const version = 'a'.repeat(64);

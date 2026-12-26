@@ -165,20 +165,13 @@ export function createCachedRemoteMediaQueue(
         const counterpart = source === bareDiskSource ? thumbDiskSource : bareDiskSource;
         const existing = await diskCache.lookup(counterpart).catch(() => null);
         if (!existing) return;
-        if (sourceVersion) {
-          const counterpartVersion = counterpart === bareDiskSource
-            ? existing.sourceVersion ?? existing.version
-            : existing.sourceVersion;
-          if (counterpartVersion) {
-            if (counterpartVersion !== sourceVersion) {
-              await diskCache.remove(counterpart).catch(() => undefined);
-            }
-            return;
-          }
-        }
-        if (previousVersion && revision && previousVersion !== revision) {
-          await diskCache.remove(counterpart).catch(() => undefined);
-        }
+        const counterpartVersion = counterpart === bareDiskSource
+          ? existing.sourceVersion ?? existing.version
+          : existing.sourceVersion;
+        const stale = sourceVersion && counterpartVersion
+          ? counterpartVersion !== sourceVersion
+          : previousVersion && revision && previousVersion !== revision;
+        if (stale) await diskCache.remove(counterpart, existing).catch(() => undefined);
       };
       if (media.kind === 'image' && !mutable && !opts?.skipCache && diskCache) {
         const hit = hooks?.diskChecked
