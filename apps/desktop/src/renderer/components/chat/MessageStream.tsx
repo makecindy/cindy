@@ -7376,7 +7376,6 @@ export function MessageStream({
     if (cannotMove) settleChipJump();
   }, [railJumpRequest, section, allRenderItems, visibleRenderItems, beginChipJump, settleChipJump]);
 
-  // Cloud pagination cannot supply a local fork anchor.
   const hasOlderLocalRows = scopedHistory ? scopedHistory.hasMore : hasMoreLocalMessages;
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(metadataMessages, Boolean(hasOlderLocalRows)),
