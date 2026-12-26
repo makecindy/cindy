@@ -5742,6 +5742,60 @@ it('opens at the cached NEW divider and keeps the reading position after refresh
   } finally { height.mockRestore(); rect.mockRestore(); mocks.cachedGroup = null; }
 });
 
+it('restores a partially visible message only in the same group and history, then forgets it at the bottom', async () => {
+  const messages = ['old', 'unread', 'reading', 'latest'].map((id, index) =>
+    msg({ id, sequence: index + 1, content: id, authorKind: 'bot' }));
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000);
+  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.testid === 'bot-group-timeline') return new DOMRect(0, 100, 500, 400);
+    const top = this.dataset.testid === 'bot-group-new-messages' ? 500 : this.dataset.botGroupMessageId === 'reading' ? 850 : 0;
+    const scroller = this.closest<HTMLElement>('[data-testid="bot-group-timeline"]');
+    return new DOMRect(0, 100 + top - (scroller?.scrollTop ?? 0), 500, 80);
+  });
+  const open = async (id = 'g1', historyRevision = 'rev-a') => {
+    mocks.groupId = id;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ id, historyRevision, messages, serverBacked: true, readSequence: '1' }) });
+    const view = renderView();
+    const scroller = await screen.findByTestId('bot-group-timeline');
+    return { scroller, leave: view.unmount };
+  };
+  try {
+    const first = await open();
+    expect(first.scroller.scrollTop).toBe(500);
+    first.scroller.scrollTop = 873;
+    fireEvent.scroll(first.scroller);
+    first.leave();
+    const other = await open('g2');
+    expect(other.scroller.scrollTop).toBe(500);
+    other.leave();
+    const owner = mocks.ownerGeneration;
+    mocks.ownerGeneration = { dataOwnerId: 'account-b', generation: owner.generation + 1 };
+    const otherAccount = await open();
+    expect(otherAccount.scroller.scrollTop).toBe(500);
+    otherAccount.leave();
+    mocks.ownerGeneration = owner;
+    messages.push(msg({ id: 'arrival', sequence: 5, content: 'Arrived while away', authorKind: 'bot' }));
+    const resumed = await open();
+    expect(resumed.scroller.scrollTop).toBe(873);
+    resumed.scroller.scrollTop = 1600;
+    fireEvent.scroll(resumed.scroller);
+    resumed.leave();
+    const cleared = await open();
+    expect(cleared.scroller.scrollTop).toBe(500);
+    cleared.scroller.scrollTop = 873;
+    fireEvent.scroll(cleared.scroller);
+    cleared.leave();
+    const changed = await open('g1', 'rev-b');
+    expect(changed.scroller.scrollTop).toBe(500);
+  } finally {
+    mocks.groupId = 'g1';
+    height.mockRestore();
+    client.mockRestore();
+    rect.mockRestore();
+  }
+});
+
 it('shows the NEW unread divider on the main timeline for local groups, keeps it after read acknowledgement, and breaks author continuation', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   resetBotReadStateForTests();
