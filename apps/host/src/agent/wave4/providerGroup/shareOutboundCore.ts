@@ -20,7 +20,7 @@ export const PROVIDER_GROUP_SHARE_OUTBOUND_CORE_NOTES = {
   dormant: '分组共享出站组合核心：休眠，零生产导入者，不注册通道，不起定时器，不碰桌面与数据库实现。',
   shared: '启动器、路由证明与分组交接共用同一份执行器出站实例，任何一侧持有的授权、续租与断链作废保持一致。',
   fence: '每次捕获取权、交接和分派复核都同时锁住账号作用域、资料保护代次与销毁状态；hold 撤回、跨 hold 往返、换号、切库或旧代晚到均立即中止并作废，且旧代晚到的 release 不会误伤新一代活跃租约，不降级到本机或同账号设备。',
-  dispose: 'dispose 幂等且防重入、不等待未决远端回包：同步置销毁态、中止在途交接并通知监听者结束活跃会话，再释放出站与执行器资源。',
+  dispose: 'dispose 幂等且防重入：同步置销毁态、中止在途交接并通知监听者结束活跃会话（不等待在途交接与会话消息回包），在原账号、可写与 hold 代次仍一致时仅对已有活跃授权保留有界归还窗口（由执行器 releaseTimeoutMs 15s 兜底，外层 #25894 另设 10s 关闭上限），随后关闭归还窗口。',
 } as const;
 
 type Unsubscribe = () => void;
@@ -92,20 +92,33 @@ function allShareKeys(config: ProviderGroupConfig): ReadonlySet<string> {
 }
 
 export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOutboundCoreDeps) {
-  let disposedState = false;
-  let disposing: Promise<void> | null = null;
-  let handoffEpoch = 0;
+  type ScopeSnapshot = { readonly owner: string | null; readonly holdGeneration: number };
+  type ActiveAdmission = {
+    readonly admission: SharedAdmission;
+    readonly scope: ScopeSnapshot;
+  };
   type InFlightHandoff = {
     readonly epoch: number;
     readonly admission: SharedAdmission;
+    readonly scope: ScopeSnapshot;
     readonly priorAdmission: SharedAdmission | null;
     deferredPriorRelease: boolean;
   };
+  let disposedState = false;
+  let disposing: Promise<void> | null = null;
+  let disposeReleaseScope: ScopeSnapshot | null = null;
+  let disposeReleaseShares: ReadonlySet<string> = new Set();
+  let handoffEpoch = 0;
   const disposeAbort = new AbortController();
   const internalListeners = new Set<() => void>();
-  const activeAdmissions = new Map<string, SharedAdmission>();
+  const activeAdmissions = new Map<string, ActiveAdmission>();
   const inFlightHandoffs = new Map<string, InFlightHandoff>();
   const sessionEpochs = new Map<string, number>();
+
+  const clearDisposeRelease = () => {
+    disposeReleaseScope = null;
+    disposeReleaseShares = new Set();
+  };
 
   const emitInternalChange = () => {
     for (const listener of [...internalListeners]) {
@@ -126,15 +139,26 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
 
   const isHeld = (): boolean => disposedState || deps.held() === true;
 
-  const isScopeActive = (): boolean =>
-    !disposedState && deps.writable() === true && deps.held() !== true && deps.ownerScope() !== null;
+  const isLiveScope = (): boolean =>
+    deps.writable() === true && deps.held() !== true && deps.ownerScope() !== null;
 
-  const captureScope = () => ({
+  const isScopeActive = (): boolean => !disposedState && isLiveScope();
+
+  const isDisposeReleaseActive = (): boolean =>
+    disposeReleaseScope !== null
+    && isLiveScope()
+    && deps.ownerScope() === disposeReleaseScope.owner
+    && deps.holdGeneration() === disposeReleaseScope.holdGeneration;
+
+  const isExecutorWritable = (): boolean =>
+    (disposedState ? isDisposeReleaseActive() : isScopeActive());
+
+  const captureScope = (): ScopeSnapshot => ({
     owner: deps.ownerScope(),
     holdGeneration: deps.holdGeneration(),
   });
 
-  const assertScopeUnchanged = (captured: { readonly owner: string | null; readonly holdGeneration: number }) => {
+  const assertScopeUnchanged = (captured: ScopeSnapshot) => {
     if (!isScopeActive() || deps.ownerScope() !== captured.owner || deps.holdGeneration() !== captured.holdGeneration) {
       throw unavailable();
     }
@@ -160,9 +184,37 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
     };
   };
 
+  const executorShareDirectory = (): Pick<HostShareDirectoryAccess, 'captureShareGuestAccess'> | null => {
+    if (!disposedState) return shareDirectory();
+    if (!isDisposeReleaseActive()) return null;
+    const pinned = disposeReleaseScope!;
+    const allowedShares = disposeReleaseShares;
+    const raw = deps.shareDirectory();
+    if (!raw) return null;
+    return {
+      captureShareGuestAccess(shareId: string) {
+        if (!allowedShares.has(shareId) || !isDisposeReleaseActive()
+          || deps.ownerScope() !== pinned.owner || deps.holdGeneration() !== pinned.holdGeneration) {
+          throw unavailable();
+        }
+        const access = raw.captureShareGuestAccess(shareId);
+        return {
+          ...access,
+          assertCurrent() {
+            if (!allowedShares.has(shareId) || !isDisposeReleaseActive()
+              || deps.ownerScope() !== pinned.owner || deps.holdGeneration() !== pinned.holdGeneration) {
+              throw unavailable();
+            }
+            access.assertCurrent();
+          },
+        };
+      },
+    };
+  };
+
   const executorOutbound = deps.createExecutorOutbound({
-    writable: isScopeActive,
-    shareDirectory,
+    writable: isExecutorWritable,
+    shareDirectory: executorShareDirectory,
     changes: combinedChanges,
   });
 
@@ -215,15 +267,14 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
       }
       const captured = captureScope();
       const myEpoch = ++handoffEpoch;
-      const priorAdmission = activeAdmissions.get(sessionId) ?? null;
+      const priorAdmission = activeAdmissions.get(sessionId)?.admission ?? null;
       const flight: InFlightHandoff = {
         epoch: myEpoch,
         admission,
+        scope: captured,
         priorAdmission,
         deferredPriorRelease: false,
       };
-      inFlightHandoffs.set(sessionId, flight);
-      sessionEpochs.set(sessionId, myEpoch);
       const scopeAbort = new AbortController();
       const checkScope = () => {
         if (scopeAbort.signal.aborted) return;
@@ -233,20 +284,25 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
           scopeAbort.abort(error);
         }
       };
-      const offs = combinedChanges.map(subscribe => subscribe(checkScope));
+      const offs: Unsubscribe[] = [];
       const detachScope = () => {
         for (const off of offs.splice(0)) {
           try { off(); } catch {}
         }
       };
-      const combinedSignal = AbortSignal.any([signal, disposeAbort.signal, scopeAbort.signal]);
-      const guardedCheck = () => {
-        combinedSignal.throwIfAborted();
-        assertScopeUnchanged(captured);
-        check();
-      };
       let succeeded = false;
+      inFlightHandoffs.set(sessionId, flight);
+      sessionEpochs.set(sessionId, myEpoch);
       try {
+        for (const subscribe of combinedChanges) {
+          offs.push(subscribe(checkScope));
+        }
+        const combinedSignal = AbortSignal.any([signal, disposeAbort.signal, scopeAbort.signal]);
+        const guardedCheck = () => {
+          combinedSignal.throwIfAborted();
+          assertScopeUnchanged(captured);
+          check();
+        };
         checkScope();
         const leased = await groupShare.handoff.handoff(sessionId, admission, guardedCheck, combinedSignal);
         try {
@@ -258,7 +314,7 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
           }
           throw error;
         }
-        activeAdmissions.set(sessionId, admission);
+        activeAdmissions.set(sessionId, { admission, scope: captured });
         succeeded = true;
         return leased;
       } finally {
@@ -267,7 +323,7 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
           inFlightHandoffs.delete(sessionId);
         }
         if (!succeeded && flight.deferredPriorRelease && flight.priorAdmission
-          && activeAdmissions.get(sessionId) === flight.priorAdmission) {
+          && activeAdmissions.get(sessionId)?.admission === flight.priorAdmission) {
           activeAdmissions.delete(sessionId);
           if (!disposedState && isScopeActive()) {
             let current = true;
@@ -292,7 +348,7 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
         }
         return Promise.resolve();
       }
-      if (activeAdmissions.get(sessionId) !== admission) return Promise.resolve();
+      if (activeAdmissions.get(sessionId)?.admission !== admission) return Promise.resolve();
       try {
         admission.access.assertCurrent();
       } catch {
@@ -337,14 +393,51 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
     if (disposing) return disposing;
     const settled = Promise.withResolvers<void>();
     disposing = settled.promise;
+    const currentScope = isLiveScope() ? captureScope() : null;
+    const releaseShares = new Set<string>();
+    if (currentScope) {
+      for (const { admission, scope } of activeAdmissions.values()) {
+        if (scope.owner === currentScope.owner && scope.holdGeneration === currentScope.holdGeneration) {
+          releaseShares.add(admission.target.shareId);
+        }
+      }
+      for (const flight of inFlightHandoffs.values()) {
+        if (flight.scope.owner === currentScope.owner && flight.scope.holdGeneration === currentScope.holdGeneration) {
+          releaseShares.add(flight.admission.target.shareId);
+        }
+      }
+    }
     disposedState = true;
+    if (currentScope && releaseShares.size > 0) {
+      disposeReleaseScope = currentScope;
+      disposeReleaseShares = releaseShares;
+    }
     activeAdmissions.clear();
     inFlightHandoffs.clear();
     sessionEpochs.clear();
     if (!disposeAbort.signal.aborted) disposeAbort.abort(unavailable());
+    let outboundDisposing: Promise<void>;
+    try {
+      outboundDisposing = Promise.resolve(executorOutbound.dispose());
+    } catch (error) {
+      clearDisposeRelease();
+      emitInternalChange();
+      internalListeners.clear();
+      settled.reject(error);
+      return disposing;
+    }
     emitInternalChange();
     internalListeners.clear();
-    executorOutbound.dispose().then(settled.resolve, settled.reject);
+    outboundDisposing.then(
+      () => {
+        clearDisposeRelease();
+        settled.resolve();
+      },
+      error => {
+        clearDisposeRelease();
+        settled.reject(error);
+      },
+    );
     return disposing;
   };
 

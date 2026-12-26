@@ -22,6 +22,7 @@ import {
 import { createProviderGroupDeviceDispatch } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { ProviderExecutionSources } from '../agent/wave4/providerGroup/executionCore.js';
 import type { ProviderGroupShareAdmission } from '../agent/wave4/providerGroup/shareHandoffCore.js';
+import { PROVIDER_SHARE_TASK_EXECUTOR_LIMITS } from '../agent/wave4/providerShareTaskExecutorCore.js';
 import { LOCAL, owner as FIXTURE_OWNER, providerGroupFixture } from '../test-support/provider-group-fixture.js';
 import {
   CROSS_SHARE,
@@ -994,4 +995,157 @@ test('production teardown boundary before clearCurrentDbClient immediately abort
     () => h.combo.handoff.handoff(secondSession, inflightAdmission, () => {}, new AbortController().signal),
     /SHARE_UNAVAILABLE/,
   );
+});
+
+test('dispose returns active owner slot exactly once on normal teardown, skips direct-release on hold/account change, refuses new work, and bounds hung release', async t => {
+  await t.test('normal dispose sends direct-release exactly once, frees owner slot, refuses new admissions/sends, and ignores repeated dispose', async st => {
+    const h = await setupCombo(st, { holdFirstSend: true });
+    const admission = h.admitShare(SHARE);
+    assert.equal(await h.combo.handoff.handoff(SESSION_ID, admission, () => {}, new AbortController().signal), true);
+    assert.equal(h.p.ledger.slots.size, 1);
+
+    const handle = await h.combo.starter.startDeviceAgentSession({
+      deviceId: `share:${SHARE}`,
+      agentKind: 'claude-code',
+      options: { sessionId: SESSION_ID, workingDir: h.workDir, model: MODEL, providerId: PROVIDER_ID },
+    });
+    const done = (async () => { for await (const _e of handle.events()) {} })();
+    const sending = handle.send({ type: 'user', content: 'live-before-normal-dispose' });
+    void sending.catch(() => undefined);
+    await waitFor(() => h.hostedRuns.get('exec-1')!.sends.length === 1, 'send reached exec-1');
+
+    let releaseEntered!: () => void;
+    const enteredRelease = new Promise<void>(resolve => { releaseEntered = resolve; });
+    let allowReleaseReply!: () => void;
+    const replyGate = new Promise<void>(resolve => { allowReleaseReply = resolve; });
+    const origBeforeReply = h.p.wire.beforeReply;
+    h.p.wire.beforeReply = async (req, target) => {
+      await origBeforeReply(req, target);
+      if (req.op === 'direct-release') {
+        releaseEntered();
+        await replyGate;
+      }
+    };
+    st.after(() => { h.p.wire.beforeReply = origBeforeReply; });
+
+    const firstDispose = h.combo.dispose();
+    const secondDispose = h.combo.dispose();
+    assert.equal(secondDispose, firstDispose);
+    await Promise.race([enteredRelease, firstDispose]);
+
+    assert.equal(h.combo.disposed(), true);
+    assert.deepEqual(h.admit(SHARE), { kind: 'refused', reason: 'unreachable' });
+    await assert.rejects(() => handle.send({ type: 'user', content: 'after-dispose-start' }));
+    await assert.rejects(() => h.combo.starter.startDeviceAgentSession({
+      deviceId: `share:${SHARE}`,
+      agentKind: 'claude-code',
+      options: { sessionId: SESSION_ID, workingDir: h.workDir, model: MODEL, providerId: PROVIDER_ID },
+    }));
+
+    allowReleaseReply();
+    await firstDispose;
+    await h.combo.dispose();
+    await done;
+    await sending.catch(() => undefined);
+
+    assert.equal(h.p.writes('direct-release').length, 1);
+    assert.equal(h.p.ledger.releases.length, 1);
+    assert.equal(h.p.ledger.slots.size, 0);
+  });
+
+  await t.test('hold before dispose, hold bounce without change event, or mid-dispose hold before preSend sends zero direct-release', async st => {
+    const hBefore = await setupCombo(st);
+    const admBefore = hBefore.admitShare(SHARE);
+    await hBefore.combo.handoff.handoff(SESSION_ID, admBefore, () => {}, new AbortController().signal);
+    hBefore.state.held = true;
+    hBefore.state.holdGeneration++;
+    await hBefore.combo.dispose();
+    assert.equal(hBefore.p.writes('direct-release').length, 0);
+    assert.equal(hBefore.p.ledger.releases.length, 0);
+    assert.equal(hBefore.p.ledger.slots.size, 1);
+
+    const hBounce = await setupCombo(st);
+    const admBounce = hBounce.admitShare(SHARE);
+    await hBounce.combo.handoff.handoff(SESSION_ID, admBounce, () => {}, new AbortController().signal);
+    hBounce.state.held = true;
+    hBounce.state.holdGeneration++;
+    hBounce.state.held = false;
+    await hBounce.combo.dispose();
+    assert.equal(hBounce.p.writes('direct-release').length, 0);
+    assert.equal(hBounce.p.ledger.releases.length, 0);
+    assert.equal(hBounce.p.ledger.slots.size, 1);
+
+    const hMid = await setupCombo(st);
+    const admMid = hMid.admitShare(SHARE);
+    await hMid.combo.handoff.handoff(SESSION_ID, admMid, () => {}, new AbortController().signal);
+    const origBeforeWrite = hMid.p.wire.beforeWrite;
+    hMid.p.wire.beforeWrite = async (req, target) => {
+      await origBeforeWrite(req, target);
+      if (req.op === 'direct-release') {
+        hMid.state.held = true;
+        hMid.state.holdGeneration++;
+      }
+    };
+    st.after(() => { hMid.p.wire.beforeWrite = origBeforeWrite; });
+    await hMid.combo.dispose();
+    assert.equal(hMid.p.writes('direct-release').length, 0);
+    assert.equal(hMid.p.ledger.releases.length, 0);
+    assert.equal(hMid.p.ledger.slots.size, 1);
+  });
+
+  await t.test('account switch before dispose or mid-dispose before preSend sends zero direct-release', async st => {
+    const hBefore = await setupCombo(st);
+    const admBefore = hBefore.admitShare(SHARE);
+    await hBefore.combo.handoff.handoff(SESSION_ID, admBefore, () => {}, new AbortController().signal);
+    setCurrentDbClient(hBefore.dbSnapshot.client, 'other-account');
+    await hBefore.combo.dispose();
+    assert.equal(hBefore.p.writes('direct-release').length, 0);
+    assert.equal(hBefore.p.ledger.releases.length, 0);
+    assert.equal(hBefore.p.ledger.slots.size, 1);
+
+    const hMid = await setupCombo(st);
+    const admMid = hMid.admitShare(SHARE);
+    await hMid.combo.handoff.handoff(SESSION_ID, admMid, () => {}, new AbortController().signal);
+    const origBeforeWrite = hMid.p.wire.beforeWrite;
+    hMid.p.wire.beforeWrite = async (req, target) => {
+      await origBeforeWrite(req, target);
+      if (req.op === 'direct-release') {
+        setCurrentDbClient(hMid.dbSnapshot.client, 'other-account');
+      }
+    };
+    st.after(() => { hMid.p.wire.beforeWrite = origBeforeWrite; });
+    await hMid.combo.dispose();
+    assert.equal(hMid.p.writes('direct-release').length, 0);
+    assert.equal(hMid.p.ledger.releases.length, 0);
+    assert.equal(hMid.p.ledger.slots.size, 1);
+  });
+
+  await t.test('unresponsive owner during dispose settles on time at releaseTimeoutMs without hanging', async st => {
+    const h = await setupCombo(st);
+    const admission = h.admitShare(SHARE);
+    await h.combo.handoff.handoff(SESSION_ID, admission, () => {}, new AbortController().signal);
+    const origBeforeReply = h.p.wire.beforeReply;
+    let releaseWritten!: () => void;
+    const written = new Promise<void>(resolve => { releaseWritten = resolve; });
+    h.p.wire.beforeReply = async (req, target) => {
+      await origBeforeReply(req, target);
+      if (req.op === 'direct-release') {
+        releaseWritten();
+        await new Promise<void>(() => {});
+      }
+    };
+    st.after(() => { h.p.wire.beforeReply = origBeforeReply; });
+
+    let settled = false;
+    const disposing = h.combo.dispose().then(() => { settled = true; });
+    await Promise.race([written, disposing]);
+    assert.equal(h.p.writes('direct-release').length, 1);
+    assert.equal(settled, false);
+
+    await h.p.advance(PROVIDER_SHARE_TASK_EXECUTOR_LIMITS.releaseTimeoutMs - 1);
+    assert.equal(settled, false);
+    await h.p.advance(1);
+    await disposing;
+    assert.equal(settled, true);
+  });
 });

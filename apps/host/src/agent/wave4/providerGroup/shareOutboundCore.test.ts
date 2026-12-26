@@ -461,3 +461,262 @@ test('failed successor handoff never orphans the prior admission whether release
   assert.ok(h.state.releasedCalls.length > releasesBefore);
   await h.combo.dispose();
 });
+
+test('normal dispose preserves a fenced release-only path for active shares while rejecting new admissions and pre-dispose access, and blocks release on hold or owner change', async () => {
+  const runCase = async (mutate: null | ((s: { held: boolean; holdGeneration: number; ownerScope: string | null }) => void)) => {
+    const state = {
+      writable: true,
+      held: false,
+      holdGeneration: 1,
+      ownerScope: 'owner-1' as string | null,
+      shared: true,
+      releaseCaptureOk: false,
+      releaseAssertBeforeMutate: false,
+      releaseAssertAfterMutate: false,
+      admitDuringDisposeRefused: false,
+      preAccessThrewDuringDispose: false,
+      postDisposeCaptureNull: false,
+      postDisposeAccessThrew: false,
+    };
+    let executorWiring!: {
+      writable(): boolean;
+      shareDirectory(): { captureShareGuestAccess(shareId: string): { assertCurrent(): void } } | null;
+    };
+    let preAccess!: { assertCurrent(): void };
+    let releaseAccess: { assertCurrent(): void } | null = null;
+    const grants = new Map<string, ProviderGroupShareGrant>();
+    let releaseGate!: () => void;
+    const waitingRelease = new Promise<void>(resolve => { releaseGate = resolve; });
+    let enteredDispose!: () => void;
+    const disposeEntered = new Promise<void>(resolve => { enteredDispose = resolve; });
+
+    const combo = createProviderGroupShareOutboundCore({
+      writable: () => state.writable,
+      held: () => state.held,
+      holdGeneration: () => state.holdGeneration,
+      ownerScope: () => state.ownerScope,
+      shareDirectory: () => (state.shared ? {
+        captureShareGuestAccess(shareId) {
+          return {
+            shareId,
+            memberId: 'm1',
+            hostDeviceId: 'owner-host',
+            accessEpoch: 1,
+            assertCurrent() { if (!state.shared) throw new Error('revoked'); },
+          } as never;
+        },
+      } : null),
+      createExecutorOutbound(wiring) {
+        executorWiring = wiring;
+        return {
+          executor: {
+            reachable: () => wiring.writable(),
+            authorization: (sessionId, memberKey) => grants.get(`${sessionId}:${memberKey}`) ?? null,
+            async handoff(sessionId, target) {
+              preAccess = wiring.shareDirectory()!.captureShareGuestAccess(target.shareId);
+              grants.set(`${sessionId}:${target.memberKey}`, {
+                shareId: target.shareId,
+                sessionId,
+                memberKey: target.memberKey,
+                executorDeviceId: 'exec-1',
+                phase: 'granted',
+                expiresAt: Date.now() + 30 * 60_000,
+                historyChecked: true,
+                assertCurrent() { preAccess.assertCurrent(); },
+              });
+            },
+            async release(sessionId, target) {
+              grants.delete(`${sessionId}:${target.memberKey}`);
+            },
+          },
+          outbound: { acquireTransport: () => { throw new Error('unused'); }, disposed: () => false },
+          async dispose() {
+            enteredDispose();
+            state.admitDuringDisposeRefused = combo.handoff.admit(PICK_SHARE, {
+              sessionId: 's2',
+              agentKind: 'cc',
+              model: 'claude-opus',
+              exclude: new Set(),
+              controller: null,
+            }).kind === 'refused';
+            try { preAccess.assertCurrent(); } catch { state.preAccessThrewDuringDispose = true; }
+            if (wiring.writable()) {
+              const dir = wiring.shareDirectory();
+              if (dir) {
+                try {
+                  releaseAccess = dir.captureShareGuestAccess(SHARE_ID);
+                  releaseAccess.assertCurrent();
+                  state.releaseCaptureOk = true;
+                  state.releaseAssertBeforeMutate = true;
+                } catch {}
+              }
+            }
+            await waitingRelease;
+            if (releaseAccess) {
+              try {
+                releaseAccess.assertCurrent();
+                state.releaseAssertAfterMutate = true;
+              } catch {
+                state.releaseAssertAfterMutate = false;
+              }
+            }
+          },
+        };
+      },
+      createSessionStarter: () => ({
+        startDeviceAgentSession: async () => { throw new Error('unused'); },
+        canStartShare: () => true,
+        lastDiagnostic: () => null,
+        poolForPeer: () => null,
+      }),
+      createShareRoute: wiring => ({
+        routeReady: () => !wiring.held(),
+        readTask: () => ({ agentKind: 'cc', model: 'claude-opus', sdkSessionId: null }),
+      }),
+      createGroupShare: wiring => ({
+        handoff: createProviderGroupShareHandoff({
+          captureAccess: shareId => wiring.shareDirectory()!.captureShareGuestAccess(shareId),
+          executor: wiring.executor,
+          readTask: wiring.readTask,
+          routable: wiring.routeReady,
+        }),
+        shareAccess: () => null,
+      }),
+    });
+
+    const admission = combo.handoff.admit(PICK_SHARE, {
+      sessionId: 's1',
+      agentKind: 'cc',
+      model: 'claude-opus',
+      exclude: new Set(),
+      controller: null,
+    });
+    assert.equal(admission.kind, 'share');
+    await combo.handoff.handoff('s1', admission as Extract<ProviderGroupShareAdmission, { kind: 'share' }>, () => {}, new AbortController().signal);
+
+    const disposing = combo.dispose();
+    await disposeEntered;
+    mutate?.(state);
+    releaseGate();
+    await disposing;
+    state.postDisposeCaptureNull = executorWiring.shareDirectory() === null && executorWiring.writable() === false;
+    if (releaseAccess) {
+      try { (releaseAccess as { assertCurrent(): void }).assertCurrent(); } catch { state.postDisposeAccessThrew = true; }
+    }
+    return state;
+  };
+
+  const normal = await runCase(null);
+  assert.equal(normal.releaseCaptureOk, true);
+  assert.equal(normal.releaseAssertBeforeMutate, true);
+  assert.equal(normal.releaseAssertAfterMutate, true);
+  assert.equal(normal.admitDuringDisposeRefused, true);
+  assert.equal(normal.preAccessThrewDuringDispose, true);
+  assert.equal(normal.postDisposeCaptureNull, true);
+  assert.equal(normal.postDisposeAccessThrew, true);
+
+  const midHold = await runCase(s => { s.held = true; s.holdGeneration++; });
+  assert.equal(midHold.releaseCaptureOk, true);
+  assert.equal(midHold.releaseAssertAfterMutate, false);
+
+  const midOwnerChange = await runCase(s => { s.ownerScope = 'owner-2'; });
+  assert.equal(midOwnerChange.releaseCaptureOk, true);
+  assert.equal(midOwnerChange.releaseAssertAfterMutate, false);
+});
+
+test('subscription failure during handoff unsubscribes earlier listeners, clears in-flight state, and allows subsequent handoff', async () => {
+  let firstSubscribed = 0;
+  let firstUnsubscribed = 0;
+  let shouldThrow = true;
+  const grants = new Map<string, ProviderGroupShareGrant>();
+  const combo = createProviderGroupShareOutboundCore({
+    writable: () => true,
+    held: () => false,
+    holdGeneration: () => 1,
+    ownerScope: () => 'owner-1',
+    shareDirectory: () => ({
+      captureShareGuestAccess(shareId) {
+        return { shareId, memberId: 'm1', hostDeviceId: 'owner-host', accessEpoch: 1, assertCurrent() {} } as never;
+      },
+    }),
+    changes: [
+      () => {
+        firstSubscribed++;
+        return () => { firstUnsubscribed++; };
+      },
+      () => {
+        if (shouldThrow) throw new Error('subscribe-boom');
+        return () => {};
+      },
+    ],
+    createExecutorOutbound: () => ({
+      executor: {
+        reachable: () => true,
+        authorization: (sessionId, memberKey) => grants.get(`${sessionId}:${memberKey}`) ?? null,
+        async handoff(sessionId, target) {
+          grants.set(`${sessionId}:${target.memberKey}`, {
+            shareId: target.shareId,
+            sessionId,
+            memberKey: target.memberKey,
+            executorDeviceId: 'exec-1',
+            phase: 'granted',
+            expiresAt: Date.now() + 30 * 60_000,
+            historyChecked: true,
+            assertCurrent() {},
+          });
+        },
+        async release(sessionId, target) { grants.delete(`${sessionId}:${target.memberKey}`); },
+      },
+      outbound: { acquireTransport: () => { throw new Error('unused'); }, disposed: () => false },
+      async dispose() { grants.clear(); },
+    }),
+    createSessionStarter: () => ({
+      startDeviceAgentSession: async () => { throw new Error('unused'); },
+      canStartShare: () => true,
+      lastDiagnostic: () => null,
+      poolForPeer: () => null,
+    }),
+    createShareRoute: () => ({
+      routeReady: () => true,
+      readTask: () => ({ agentKind: 'cc', model: 'claude-opus', sdkSessionId: null }),
+    }),
+    createGroupShare: wiring => ({
+      handoff: createProviderGroupShareHandoff({
+        captureAccess: shareId => wiring.shareDirectory()!.captureShareGuestAccess(shareId),
+        executor: wiring.executor,
+        readTask: wiring.readTask,
+        routable: wiring.routeReady,
+      }),
+      shareAccess: () => null,
+    }),
+  });
+
+  const first = combo.handoff.admit(PICK_SHARE, {
+    sessionId: 's1',
+    agentKind: 'cc',
+    model: 'claude-opus',
+    exclude: new Set(),
+    controller: null,
+  }) as Extract<ProviderGroupShareAdmission, { kind: 'share' }>;
+
+  const beforeSub = firstSubscribed;
+  const beforeUnsub = firstUnsubscribed;
+  await assert.rejects(
+    () => combo.handoff.handoff('s1', first, () => {}, new AbortController().signal),
+    /subscribe-boom/,
+  );
+  assert.equal(firstSubscribed, beforeSub + 1);
+  assert.equal(firstUnsubscribed, beforeUnsub + 1);
+
+  shouldThrow = false;
+  const second = combo.handoff.admit(PICK_SHARE, {
+    sessionId: 's1',
+    agentKind: 'cc',
+    model: 'claude-opus',
+    exclude: new Set(),
+    controller: null,
+  }) as Extract<ProviderGroupShareAdmission, { kind: 'share' }>;
+  assert.equal(await combo.handoff.handoff('s1', second, () => {}, new AbortController().signal), true);
+  assert.equal(combo.handoff.authorized('s1', second).executorDeviceId, 'exec-1');
+  await combo.dispose();
+});
