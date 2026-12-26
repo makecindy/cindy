@@ -3494,44 +3494,30 @@ function CCAgentSessionContent({
     });
   }, [errorTailMsg, markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
   const [sessionInterruptAcked, setSessionInterruptAcked] = useState(false);
+  const turnActiveDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId ?? null;
   useEffect(() => {
     setSessionInterruptAcked(false);
-  }, [sessionId]);
+  }, [sessionId, turnActiveDeviceId, session?.interruptedTurnStartedAt]);
   useEffect(() => {
     if (syntheticContinuationPending && sessionInterruptAcked) {
       setSessionInterruptAcked(false);
     }
   }, [syntheticContinuationPending, sessionInterruptAcked]);
   const activeTurnStartedAt = session?.activeTurnStartedAt ?? null;
-  const turnActiveDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId ?? null;
   const mainTurnActiveForSession = useSessionTurnActiveTruth({
-    sessionId,
-    activeTurnStartedAt,
+    session,
     deviceId: turnActiveDeviceId,
     online: remoteConn === 'local' || remoteConn === 'connected',
   });
   useEffect(() => {
     if (agentStatus.isRunning || remoteTurnActive || mainTurnActiveForSession === true) setSessionInterruptAcked(true);
   }, [sessionId, agentStatus.isRunning, remoteTurnActive, mainTurnActiveForSession]);
-  const interruptedFromSession = useMemo(
-    () =>
-      resolveSessionInterruptCandidate({
-        acked: sessionInterruptAcked,
-        remoteTurnActive,
-        mainTurnActive: mainTurnActiveForSession,
-        activeTurnStartedAt,
-        lastTurnEndedAt: session?.lastTurnEndedAt ?? null,
-        clearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
-      }),
-    [
-      activeTurnStartedAt,
-      session?.lastTurnEndedAt,
-      session?.clearedAt,
-      sessionInterruptAcked,
-      remoteTurnActive,
-      mainTurnActiveForSession,
-    ],
-  );
+  const interruptedFromSession = resolveSessionInterruptCandidate({
+    acked: sessionInterruptAcked,
+    remoteTurnActive,
+    mainTurnActive: mainTurnActiveForSession,
+    session,
+  });
   const interruptedAwaitingAskClientId = useInterruptedAskClientId(
     interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
