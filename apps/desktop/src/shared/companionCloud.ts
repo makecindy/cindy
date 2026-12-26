@@ -146,6 +146,7 @@ export interface CompanionProfileConfigSkill {
   description: string;
   body: string;
   enabled: boolean;
+  hasSidecarFiles?: true;
 }
 
 export interface CompanionProfileConfigCapabilities {

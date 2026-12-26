@@ -110,6 +110,7 @@ export interface BotConfigSyncResult {
   missingMcpServers: string[];
   missingToolsets: string[];
   failedPersonalSkills: string[];
+  skillsWithUncopiedFiles: string[];
 }
 
 const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
@@ -316,6 +317,7 @@ async function readLocalPersonalSkills(
         description: detail.description,
         body: detail.body,
         enabled: detail.enabled !== false && summary.enabled !== false,
+        ...(summary.hasSidecarFiles ? { hasSidecarFiles: true as const } : {}),
       });
     } catch (error) {
       if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
@@ -458,7 +460,7 @@ export async function readPortableBotConfig(
     let skillsComplete = false;
     if (ops.has('capabilities.catalog') && ops.has('skills.read')) {
       const catalog = await invokeBotSettings<{
-        personal?: Array<{ slug: string; name?: string; enabled?: boolean; unreadable?: boolean }>;
+        personal?: Array<{ slug: string; name?: string; enabled?: boolean; unreadable?: boolean; hasSidecarFiles?: boolean }>;
         personalComplete?: boolean;
       }>(bot.deviceId, 'capabilities.catalog', bot.id, { forConfigSync: true });
       assertCurrent();
@@ -484,6 +486,7 @@ export async function readPortableBotConfig(
               description: detail.description,
               body: detail.body,
               enabled: detail.enabled !== false && summary.enabled !== false,
+              ...(summary.hasSidecarFiles ? { hasSidecarFiles: true as const } : {}),
             });
           } catch (error) {
             if (error instanceof BotConfigSyncError && error.code === 'OWNER_CHANGED') throw error;
@@ -866,6 +869,17 @@ export async function syncBotConfigAcrossDevices(input: {
       }
     }
 
+    const skillsWithUncopiedFiles: string[] = [];
+    const uncopiedFileSkillSlugs = new Set<string>();
+    for (const skill of config.skills) {
+      if (!skill.hasSidecarFiles || failedPersonalSkillSlugs.has(skill.slug)) continue;
+      if (uncopiedFileSkillSlugs.has(skill.slug)) continue;
+      const label = skill.name.trim() || skill.slug.trim();
+      if (!label) continue;
+      uncopiedFileSkillSlugs.add(skill.slug);
+      skillsWithUncopiedFiles.push(label);
+    }
+
     return {
       botId: targetBotId,
       deviceId: input.target.deviceId,
@@ -874,6 +888,7 @@ export async function syncBotConfigAcrossDevices(input: {
       missingMcpServers: partitioned.missingMcpServers,
       missingToolsets: partitioned.missingToolsets,
       failedPersonalSkills,
+      skillsWithUncopiedFiles,
     };
   }
 
@@ -1067,6 +1082,17 @@ export async function syncBotConfigAcrossDevices(input: {
     }
   }
 
+  const skillsWithUncopiedFiles: string[] = [];
+  const uncopiedFileSkillSlugs = new Set<string>();
+  for (const skill of config.skills) {
+    if (!skill.hasSidecarFiles || failedPersonalSkillSlugs.has(skill.slug)) continue;
+    if (uncopiedFileSkillSlugs.has(skill.slug)) continue;
+    const label = skill.name.trim() || skill.slug.trim();
+    if (!label) continue;
+    uncopiedFileSkillSlugs.add(skill.slug);
+    skillsWithUncopiedFiles.push(label);
+  }
+
   return {
     botId: targetBot.id,
     mode: input.target.mode,
@@ -1074,5 +1100,6 @@ export async function syncBotConfigAcrossDevices(input: {
     missingMcpServers,
     missingToolsets,
     failedPersonalSkills,
+    skillsWithUncopiedFiles,
   };
 }

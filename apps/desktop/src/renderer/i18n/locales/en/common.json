@@ -16877,6 +16877,7 @@
       "openBuddy": "Open Buddy",
       "missingCapabilitiesNotice": "{{count}} referenced capabilities are not installed on the target computer ({{items}}).",
       "partialSkillsNotice": "{{count}} personal skills could not be copied.",
+      "partialSkillFilesNotice": "Additional files for {{count}} personal skills were not copied ({{items}}); only SKILL.md was copied.",
       "errors": {
         "snapshotMissing": "No synced configuration snapshot is available in the cloud for “{{name}}”. Bring its main computer online to sync or enable remote control first.",
         "remoteUnsupported": "{{device}} needs a newer version of Cindy to copy buddy configurations.",

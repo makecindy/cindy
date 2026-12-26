@@ -55,6 +55,25 @@ async function isExecutable(file: string, mode: number): Promise<boolean> {
   } finally { await handle.close(); }
 }
 
+export async function hasSkillFolderSidecarFiles(skillDir: string): Promise<boolean> {
+  const walk = async (dir: string, prefix: string): Promise<boolean> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error?.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (travels(entry.name, true) && await walk(path.join(dir, entry.name), relative)) return true;
+      } else if (entry.isFile() && travels(entry.name, false) && isSkillFilePath(relative)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return walk(skillDir, '');
+}
+
 export async function listSkillFolderFiles(skillDir: string): Promise<LocalBotSkillFile[]> {
   const files: LocalBotSkillFile[] = [];
   const walk = async (dir: string, prefix: string): Promise<void> => {

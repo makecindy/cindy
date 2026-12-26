@@ -9,6 +9,7 @@ import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { assertBotSkillDirectory, BotSkillStoreError, deleteBotSkill, listBotSkills, listBotSkillsInDirectory, readBotSkill,
   parseBotSkillFile, readCompatibleBotSkillSource, saveBotSkillSettings, setBotProjectSkillsDir, setBotSkillEnabled,
   withBotSkillWrite } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
+import { hasSkillFolderSidecarFiles } from '../../../desktop/src/main/maker-ipc/botSkillFiles.js';
 import { botSkillSettingsDetail, botSkillSettingsList, patchBotSkillForSettings, readBotCoreSkill } from '../../../desktop/src/main/maker-ipc/botSkillSettingsCore.js';
 import { captureWorkspaceResources, WorkspaceResourceError } from '../../../desktop/src/main/workspace-migration/service.js';
 import { botProfileDir, isRealSkillSlot, migrateHostBotSkillHomeExclusively, readLegacyBotSkillHomes } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
@@ -216,6 +217,19 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     return [...bySlug.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  const listForSync = (includeSidecars: boolean): HostIpcBinding => ([id], ctx) =>
+    skills(ctx, id as string, false, async ({ root }, bot) => {
+      const unreadable = new Set<string>();
+      const items = await listSkills(root, bot, undefined, unreadable);
+      if (!includeSidecars) return botSkillSettingsList(items, unreadable);
+      const withSidecarFiles = new Set<string>();
+      for (const item of items) {
+        if (unreadable.has(item.slug)) continue;
+        if (await hasSkillFolderSidecarFiles(item.dirPath).catch(() => true)) withSidecarFiles.add(item.slug);
+      }
+      return botSkillSettingsList(items, unreadable, withSidecarFiles);
+    });
+
   const bindings: Record<string, HostIpcBinding> = {
     [base + 'projects:list']: async ([rawId], ctx) => {
       const scope = capture(ctx, false);
@@ -244,10 +258,8 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     [base + 'skills:core']: (_args, ctx) => { capture(ctx, false); return readBotCoreSkill(); },
     [base + 'skills:list']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) =>
       botSkillSettingsList(await listSkills(root, bot))),
-    [base + 'skills:list-for-sync']: ([id], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
-      const unreadable = new Set<string>();
-      return botSkillSettingsList(await listSkills(root, bot, undefined, unreadable), unreadable);
-    }),
+    [base + 'skills:list-for-sync']: listForSync(false),
+    [base + 'skills:list-for-sync:v2']: listForSync(true),
     [base + 'skills:read']: ([id, slug], ctx) => skills(ctx, id as string, false, async ({ root }, bot) => {
       const name = (slug as string).trim();
       const current = await readBotSkill(root, bot.botId, name, bot);
@@ -292,6 +304,7 @@ export const BOT_RESOURCES_RESULT_FIELDS = {
   },
   [`${base}skills:core`]: { result: { name: 'required', description: 'required', body: 'required' } satisfies ResultFields<BotCoreSkill> },
   [`${base}skills:list`]: { 'result[]': skillFields },
-  [`${base}skills:list-for-sync`]: { 'result[]': { ...skillFields, unreadable: 'optional' } satisfies ResultFields<BotSkillListItem> },
+  [`${base}skills:list-for-sync`]: { 'result[]': { ...skillFields, unreadable: 'optional' } satisfies ResultFields<Omit<BotSkillListItem, 'hasSidecarFiles'>> },
+  [`${base}skills:list-for-sync:v2`]: { 'result[]': { ...skillFields, unreadable: 'optional', hasSidecarFiles: 'optional' } satisfies ResultFields<BotSkillListItem> },
   [`${base}skills:read`]: { result: { ...skillFields, body: 'required' } satisfies ResultFields<BotSkillDetail> },
 } as const;

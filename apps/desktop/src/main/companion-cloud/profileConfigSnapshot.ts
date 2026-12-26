@@ -7,9 +7,11 @@ import { createBotSkillFrontmatterReader } from '../maker-ipc/botSkillFrontmatte
 import { restoreCloudAvatar, type RestoredCloudAvatar } from './avatarRestore.js';
 import { parseCompanionCapabilities } from './capabilities.js';
 import { isCindyCompanion } from './merge.js';
+import { parseCompanionSkillFiles } from './skillFiles.js';
 import {
   COMPANION_CAPABILITIES_KEY,
   COMPANION_PROFILE_KEY,
+  COMPANION_SKILL_FILES_PREFIX,
   COMPANION_SKILL_PREFIX,
   isCompanionProfileSnapshot,
 } from './uploader.js';
@@ -123,7 +125,17 @@ export async function buildCompanionProfileConfigSnapshot(input: {
       skills.push(makeUnreadableSkill(slug, fallbackSkillLabel(entry, trimmedSlug), entry.enabled !== false));
       continue;
     }
-    skills.push(parseSkillMarkdown(slug, entry.content, entry.enabled !== false));
+    const parsedSkill = parseSkillMarkdown(slug, entry.content, entry.enabled !== false);
+    const sidecarRow = byKey.get(`${COMPANION_SKILL_FILES_PREFIX}${slug}`);
+    let hasSidecarFiles = false;
+    if (sidecarRow !== undefined && sidecarRow.value !== null) {
+      const parsedSidecars = parseCompanionSkillFiles(sidecarRow.value);
+      hasSidecarFiles = parsedSidecars === null
+        || parsedSidecars.files.length > 0
+        || parsedSidecars.omitted.length > 0
+        || parsedSidecars.truncated;
+    }
+    skills.push(hasSidecarFiles ? { ...parsedSkill, hasSidecarFiles: true } : parsedSkill);
   }
   if (hasSluglessUnreadable) {
     skills.push(makeUnreadableSkill('', ''));

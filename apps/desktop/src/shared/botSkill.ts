@@ -8,6 +8,7 @@ export interface BotSkillSummary {
 
 export interface BotSkillListItem extends BotSkillSummary {
   unreadable?: true;
+  hasSidecarFiles?: true;
 }
 
 export interface BotSkillDetail extends BotSkillSummary {

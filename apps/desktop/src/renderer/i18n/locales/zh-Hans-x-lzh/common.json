@@ -16794,6 +16794,7 @@
       "openBuddy": "启同伴",
       "missingCapabilitiesNotice": "受录之机未具所引之能 {{count}} 项（{{items}}），余置已存。",
       "partialSkillsNotice": "有自修之技 {{count}} 项未能写入。",
+      "partialSkillFilesNotice": "有自修之技 {{count}} 项所附之卷未抄录（{{items}}），仅抄录其 SKILL.md。",
       "errors": {
         "snapshotMissing": "云间尚无「{{name}}」之全置录影，请令主司之机在网同步或先开遥驭。",
         "remoteUnsupported": "「{{device}}」所行 Cindy 版本尚旧，未能跨机录置，请更版本后再试。",

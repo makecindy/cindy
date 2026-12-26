@@ -16794,6 +16794,7 @@
       "openBuddy": "打开伙伴",
       "missingCapabilitiesNotice": "目标电脑尚未安装 {{count}} 项关联能力（{{items}}），其余配置已保留。",
       "partialSkillsNotice": "有 {{count}} 项自有技能未能写入。",
+      "partialSkillFilesNotice": "有 {{count}} 项自有技能的附带文件未复制（{{items}}），仅复制了 SKILL.md。",
       "errors": {
         "snapshotMissing": "云端暂无「{{name}}」的完整配置快照，请先让主力电脑在线完成同步，或开启远程控制后再复制。",
         "remoteUnsupported": "「{{device}}」的 Cindy 版本暂不支持跨设备复制配置，请更新后重试。",

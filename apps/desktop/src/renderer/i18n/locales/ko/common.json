@@ -16794,6 +16794,7 @@
       "openBuddy": "동반자 열기",
       "missingCapabilitiesNotice": "대상 컴퓨터에 설치되지 않은 참조 기능 {{count}}개가 있습니다({{items}}).",
       "partialSkillsNotice": "개인 스킬 {{count}}개를 복사하지 못했습니다.",
+      "partialSkillFilesNotice": "개인 스킬 {{count}}개의 추가 파일은 복사되지 않았습니다({{items}}). SKILL.md만 복사되었습니다.",
       "errors": {
         "snapshotMissing": "클라우드에 “{{name}}”의 동기화된 설정 스냅샷이 없습니다. 메인 컴퓨터를 온라인으로 동기화하거나 원격 제어를 켠 뒤 다시 시도하세요.",
         "remoteUnsupported": "{{device}}의 Cindy 버전이 낮아 설정을 복사할 수 없습니다. 업데이트 후 다시 시도하세요.",

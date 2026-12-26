@@ -7,6 +7,7 @@ import {
   COMPANION_MEMORY_PREFIX,
   COMPANION_PROFILE_KEY,
   COMPANION_PROJECT_RULES_KEY,
+  COMPANION_SKILL_FILES_PREFIX,
   COMPANION_SKILL_PREFIX,
   COMPANION_WORKBENCH_KEY,
 } from '../uploader';
@@ -327,5 +328,43 @@ describe('buildCompanionProfileConfigSnapshot', () => {
     expect(result.snapshot.skills).toEqual([
       { slug: '', name: '', description: '', body: '', enabled: false },
     ]);
+  });
+
+  it('marks skills with non-empty, omitted, truncated, or malformed skill-files rows as having sidecar files', async () => {
+    const result = await buildCompanionProfileConfigSnapshot({
+      actor,
+      restoreAvatar: vi.fn(async () => ({ portable: '' })),
+      rows: [
+        {
+          key: COMPANION_PROFILE_KEY,
+          value: { name: 'Writer', description: '', soul: 'Direct.', user: '', systemPrompt: '' },
+        },
+        { key: `${COMPANION_SKILL_PREFIX}with-file`, value: { content: '---\nname: With File\n---\nRun script.' } },
+        {
+          key: `${COMPANION_SKILL_FILES_PREFIX}with-file`,
+          value: { files: [{ path: 'scripts/run.sh', size: 12, sha256: 'abc', mediaId: 'm1' }], omitted: [], truncated: false },
+        },
+        { key: `${COMPANION_SKILL_PREFIX}with-omitted`, value: { content: '---\nname: With Omitted\n---\nUse data.' } },
+        {
+          key: `${COMPANION_SKILL_FILES_PREFIX}with-omitted`,
+          value: { files: [], omitted: ['data/large.bin'], truncated: false },
+        },
+        { key: `${COMPANION_SKILL_PREFIX}corrupt-manifest`, value: { content: '---\nname: Corrupt Manifest\n---\nCheck.' } },
+        { key: `${COMPANION_SKILL_FILES_PREFIX}corrupt-manifest`, value: 'unexpected-shape' },
+        { key: `${COMPANION_SKILL_PREFIX}tombstone-files`, value: { content: '---\nname: Tombstone\n---\nClean.' } },
+        { key: `${COMPANION_SKILL_FILES_PREFIX}tombstone-files`, value: null },
+        { key: `${COMPANION_SKILL_PREFIX}empty-files`, value: { content: '---\nname: Empty Files\n---\nClean.' } },
+        { key: `${COMPANION_SKILL_FILES_PREFIX}empty-files`, value: { files: [], omitted: [], truncated: false } },
+      ],
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error('expected ok');
+    const bySlug = new Map(result.snapshot.skills.map((skill) => [skill.slug, skill]));
+    expect(bySlug.get('with-file')?.hasSidecarFiles).toBe(true);
+    expect(bySlug.get('with-omitted')?.hasSidecarFiles).toBe(true);
+    expect(bySlug.get('corrupt-manifest')?.hasSidecarFiles).toBe(true);
+    expect(bySlug.get('tombstone-files')?.hasSidecarFiles).toBeUndefined();
+    expect(bySlug.get('empty-files')?.hasSidecarFiles).toBeUndefined();
   });
 });
