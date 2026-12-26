@@ -752,12 +752,10 @@ function killRegisteredChild(pid: number, original: WindowsProcessIdentity, scan
     const native = readWin32ProcessIdentityNative(pid);
     const scannedImage = original.executable.endsWith('\\claude.exe');
     if (native.status === 'fallback') {
-      // Preserve the scanner's direct-child cleanup when both native probes are unavailable.
       return scannedImage && result.status === 'fallback' && killProcessTree(pid, scan.childrenByParent);
     }
     const current = readInitialTaskHostIdentity(pid, { readWindowsNative: () => native });
     if (current?.start !== original.start || current.commandHash !== original.commandHash) return false;
-    // Toolhelp retains the launch name even if an update renames the running executable.
     if (current.executable !== original.executable) {
       if (!scannedImage) return false;
     } else if (result.status === 'identity-mismatch') {
