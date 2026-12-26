@@ -453,9 +453,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     };
   }
   setPeerPathPreference(deviceId: string, preference: PathPreference): void {
+    const retryWebRtc = preference === 'direct' && this.peerPathPreferences.get(deviceId) !== 'direct';
     if (preference === 'auto') this.peerPathPreferences.delete(deviceId);
     else this.peerPathPreferences.set(deviceId, preference);
-    this.peers.get(deviceId)?.channel.setPathPreference?.(preference);
+    this.peers.get(deviceId)?.channel.setPathPreference?.(preference, retryWebRtc);
   }
   private relayDialTimeoutMs(deviceId: string): number | undefined {
     const step = this.redialSteps.get(deviceId) ?? 0;
