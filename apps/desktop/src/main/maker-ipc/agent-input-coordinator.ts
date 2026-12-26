@@ -1862,7 +1862,6 @@ export class AgentInputCoordinator {
     this.observeIdleHead(sessionId, state);
     const watch = this.idleHeads.get(state);
     if (!watch || watch.timer || state.recovery || !this.freshSessionInputs.has(watch.head)) return;
-    // A read never initiates delivery. Recheck once after a missed admission wakeup.
     watch.timer = setTimeout(() => {
       if (this.states.get(sessionId) !== state || this.observeIdleHead(sessionId, state) !== watch
         || !this.freshSessionInputs.has(watch.head) || this.deps.mayStartQueuedDispatch?.(sessionId) === false
