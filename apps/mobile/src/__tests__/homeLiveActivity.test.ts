@@ -565,6 +565,41 @@ it('bounds expiry reads while offline and ignores a result from an earlier disco
   } finally { controller.dispose(); vi.useRealTimers(); }
 });
 
+it('flush completes an async expiry check while inactive but yields if a recovery lands first', async () => {
+  vi.useFakeTimers();
+  let active = true;
+  let value: string | null | undefined = 'running';
+  let resolveFirst!: (expired: boolean) => void;
+  const expiry = vi.fn<() => Promise<boolean>>()
+    .mockImplementationOnce(() => new Promise(done => { resolveFirst = done; }))
+    .mockResolvedValueOnce(true);
+  const setState = vi.fn();
+  const controller = createAgentActivitySync(
+    () => (typeof value === 'string' ? activityWrite(value) : value),
+    { setState, markStale: vi.fn() },
+    () => active,
+    expiry,
+  );
+  try {
+    controller.sync();
+    active = false;
+    value = undefined;
+    controller.flush();
+    active = true;
+    value = 'recovered';
+    controller.sync(true);
+    resolveFirst(true);
+    await Promise.resolve();
+    expect(setState.mock.calls).toEqual([['running'], ['recovered']]);
+
+    active = false;
+    value = undefined;
+    controller.flush();
+    await Promise.resolve();
+    expect(setState.mock.calls).toEqual([['running'], ['recovered'], [null]]);
+  } finally { controller.dispose(); vi.useRealTimers(); }
+});
+
 it('does not badge a result that is held in Working until its next automatic run', () => {
   const nowMs = Date.parse('2026-12-23T03:00:00Z');
   const task = session('held', { deviceLinkDeviceId: 'mac-a', lastActivityAt: new Date(nowMs).toISOString() });
