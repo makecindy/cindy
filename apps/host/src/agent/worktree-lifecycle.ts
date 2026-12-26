@@ -40,6 +40,7 @@ import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resource
 import { getWorktreeRestoreMutation } from '../../../desktop/src/main/worktree/restoreLock.js';
 import {
   parseManagedWorktreePath,
+  registeredToAnotherTask,
   resolveUnownedManagedWorktreeReadiness,
   type UnownedWorktreeStatState,
 } from '../../../desktop/src/main/worktree/restorePlanCore.js';
@@ -259,6 +260,12 @@ export function createHostWorktreeLifecycle(profileDir: string) {
           );
           if (!isOwnRecoverableTransition) return 'retry';
         } else if (dirExists && !(record?.phase === 'removed' && hasRecordedRecovery(record))) {
+          if (registeredToAnotherTask(readWorktreesForRead(profileDir), sessionId, worktreeRoot)) {
+            const [binding] = await admission.client.client.drizzle.select({ worktreePath: sessions.worktreePath })
+              .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+            assertCurrent();
+            if (!binding || pathKey(binding.worktreePath) === worktreeKey) return 'retry';
+          }
           return 'ready';
         }
 
@@ -372,6 +379,9 @@ export function createHostWorktreeLifecycle(profileDir: string) {
         worktreeRoot = path.resolve(row.worktreePath);
         const targetKey = pathKey(worktreeRoot);
         if (!targetKey) return { status: 'ready' };
+        if (registeredToAnotherTask(readWorktreesForRead(profileDir), sessionId, worktreeRoot)) {
+          return { status: 'retry', worktreePath: worktreeRoot };
+        }
 
         const mutating = getWorktreeRestoreMutation(sessionId);
         if (mutating) await mutating;

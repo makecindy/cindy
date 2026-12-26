@@ -20,7 +20,7 @@ import {
   worktreeRestoreBannerSignature,
 } from '@/lib/worktreeRestoreBannerDismissal';
 
-type BannerPhase = 'hidden' | 'restorable' | 'restoring';
+type BannerPhase = 'gone' | 'hidden' | 'restorable' | 'restoring';
 type BannerVariant = 'missing' | 'pending';
 type AutoRestoreFailureReason = 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
 type RestoreFailureReason = 'gone' | 'no-worktree' | AutoRestoreFailureReason | 'unknown';
@@ -105,6 +105,11 @@ export function WorktreeRestoreBanner({
             ? await api.deviceLink.invoke(deviceId, 'worktree:restore-status', [sessionId]) as Awaited<ReturnType<typeof api.worktreeRestoreStatus>>
             : await api.worktreeRestoreStatus(sessionId);
           if (cancelled) return;
+          if (status?.state === 'gone' && recheckKey) {
+            setWorktreePath(status.worktreePath);
+            setPhase('gone');
+            return;
+          }
           let nextVariant: BannerVariant;
           let failure: typeof autoRestoreFailure = null;
           if (status?.state === 'restorable') {
@@ -207,7 +212,7 @@ export function WorktreeRestoreBanner({
       data-testid="worktree-restore-banner"
       icon={<FolderX size={16} />}
       message={
-        pending
+        phase === 'gone' ? t('chat.worktreeRestoreBanner.textGone', { name }) : pending
           ? t('chat.worktreeRestoreBanner.textPendingSnapshot', { name })
           : autoRestoreFailure
             ? t('chat.worktreeRestoreBanner.textAutoRestoreFailed', {
@@ -218,7 +223,7 @@ export function WorktreeRestoreBanner({
       }
       onDismiss={() => {
         setPhase('hidden');
-        if (!sessionId) return;
+        if (!sessionId || phase === 'gone') return;
         if (autoRestoreFailure) {
           clearOwnAttentionFor(sessionId);
           return;
@@ -230,7 +235,7 @@ export function WorktreeRestoreBanner({
         clearOwnAttentionFor(sessionId);
       }}
       dismissLabel={t('chat.worktreeRestoreBanner.dismissTitle')}
-      actions={
+      actions={phase !== 'gone' &&
         <Button
           size="sm"
           compact

@@ -20949,6 +20949,7 @@
     "worktreeCheckoutPending": "Extraction en attente. La branche réservée {{branch}} sera créée lors de l’extraction de l’espace de travail de la tâche. D’ici là, les appels aux extensions et les accès externes sont limités. L’absence d’un outil dans cet état ne permet pas de diagnostiquer l’installation, les autorisations ou l’état de la passerelle.",
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
+      "textGone": "Impossible de restaurer automatiquement le worktree « {{name}} ». Restaurez le worktree d’origine au même emplacement, puis réessayez d’envoyer le message en attente.",
       "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
       "textPendingSnapshot": "Le worktree « {{name}} » de cette tâche contient un instantané de modifications non appliqué.",
       "restoreAction": "Restaurer le worktree",

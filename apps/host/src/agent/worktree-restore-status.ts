@@ -11,7 +11,7 @@ import { hasRecordedRecovery } from '../../../desktop/src/main/worktree/recycleR
 import { InvalidRecycleRecordError, readRecycleRecordFrom, type WorktreeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
 import {
-  getWorktreeRestorePlan, parseManagedWorktreePath, type WorktreeRestoreStatus,
+  getWorktreeRestorePlan, parseManagedWorktreePath, registeredToAnotherTask, type WorktreeRestoreStatus,
 } from '../../../desktop/src/main/worktree/restorePlanCore.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import { normalizeWorktreeRegistry } from '../../../desktop/src/main/worktree/worktreeStoreCore.js';
@@ -218,6 +218,11 @@ export async function readHostWorktreeRestorePlan(
   });
   const mayReadCheckout = checkoutAdmission(registry);
   if (!(await mayReadCheckout(repo)) || !(await mayReadCheckout(checkout))) denied();
+
+  if (registeredToAnotherTask(registry, sessionId, worktree)) {
+    return { status: { state: 'restorable', worktreePath: worktree, hasSnapshot: false,
+      autoRestoreFailed: true, autoRestoreFailureReason: 'in-use' } };
+  }
 
   async function inspectHead(directory: string, expectedCommon?: string) {
     let common: string | undefined;

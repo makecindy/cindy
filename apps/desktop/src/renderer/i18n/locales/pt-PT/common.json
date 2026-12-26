@@ -20949,6 +20949,7 @@
     "worktreeCheckoutPending": "Checkout pendente. O ramo reservado {{branch}} será criado quando for feito o checkout do espaço de trabalho da tarefa. Até lá, as chamadas a extensões e o acesso externo são limitados. A ausência de uma ferramenta neste estado não permite diagnosticar a instalação da extensão, a autorização ou o estado do gateway.",
     "worktreeRestoreBanner": {
       "text": "O worktree «{{name}}» desta tarefa foi limpo (diretório em falta).",
+      "textGone": "Não foi possível restaurar automaticamente o worktree {{name}}. Restaure o worktree original no mesmo caminho e tente enviar de novo a mensagem em fila.",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",
       "textPendingSnapshot": "O worktree «{{name}}» desta tarefa tem um instantâneo de alterações por aplicar.",
       "restoreAction": "Restaurar worktree",

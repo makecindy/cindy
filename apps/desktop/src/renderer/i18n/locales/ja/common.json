@@ -20609,6 +20609,7 @@
     "worktreeCheckoutPending": "チェックアウト待ちです。予約済みのブランチ {{branch}} は、タスクの作業領域をチェックアウトすると作成されます。それまではプラグインの呼び出しと外部アクセスが制限されます。この状態でツールが表示されなくても、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
+      "textGone": "worktree「{{name}}」を自動で復元できません。元の場所に元の worktree を復元してから、キュー内のメッセージを再送してください。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
       "textPendingSnapshot": "このタスクの worktree「{{name}}」には未適用の変更スナップショットがあります。",
       "restoreAction": "worktree を復元",
