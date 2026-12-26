@@ -158,7 +158,9 @@ import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/l
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
 import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
-import { createHostPluginInvocationSlot, type HostPluginInvocationRuntimeCarrier } from './pluginInvocationLedgerCore.js';
+import {
+  createHostPluginInvocationSlot, type HostPluginInvocationRuntimeCarrier, type HostPluginRecordedUsage,
+} from './pluginInvocationLedgerCore.js';
 import { provideHostPluginTargetReview } from '../agent/review-context.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
@@ -1462,6 +1464,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const pause = { reason, signal: delivery.signal, cleanup: Promise.resolve<CleanupJob[]>([]), resuming: false };
     desktopPause = pause;
     options.cindyVideos?.settlement.stop();
+    invocations.invalidateReporting();
     taskOrigins.reset(false);
     track(marketInstalls.clear());
     clearDeferredRestarts();
@@ -2241,6 +2244,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     isAvailableForSessionReadOnly: (id: string, roster?: readonly InstalledGhost[]) => current()
       && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true, roster }),
     ownerId: options.ownerId,
+    reportRecordedUsage(usage: HostPluginRecordedUsage) {
+      if (current() && !pausedReason()) invocations.reportRecorded(usage);
+    },
     readScheduleGhosts() {
       if (!current()) return null;
       const states = options.manager.readRegisteredGhostStates();

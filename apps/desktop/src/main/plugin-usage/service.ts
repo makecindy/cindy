@@ -12,7 +12,7 @@ import type {
   PluginUsageEntryKind,
 } from '../../shared/pluginUsage.js';
 import { PluginUsageBuckets } from './buckets.js';
-import type { PluginUsageReporting } from './reporting.js';
+import type { PluginUsageReporting } from './reportingCore.js';
 import { PluginRosterRanking, rosterUsageCutoff, ROSTER_USAGE_SQL, type RosterUsageRow } from './rosterRankingCore.js';
 
 const MAX_AWAITING_OUTCOMES = 4096;
@@ -222,6 +222,19 @@ export class PluginUsageService {
       )
         this.handles.set(handle.identity.ghostId, refreshed);
     }).catch(() => undefined);
+  }
+
+  reportAccepted(
+    subjectId: string,
+    identity: PluginUsageIdentity,
+    occurredAt: number,
+    entryKind: PluginUsageEntryKind,
+    source: PluginUsageSource = 'unspecified',
+  ): void {
+    const admission = this.captureReporting();
+    const target = admission === null ? null : this.deps.reporting?.target(identity);
+    if (target && identity.releaseId && this.reporter && !this.pendingClears.has(null) && !this.pendingClears.has(subjectId))
+      this.reporter.add(admission, subjectId, target, identity.releaseId, occurredAt, entryKind, source);
   }
 
   settle(handle: PluginUsageHandle, callId: string, outcome: PluginUsageOutcome): void {
