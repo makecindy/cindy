@@ -248,6 +248,7 @@ import {
   type InlinePlanVisibility,
 } from '@/components/chat/MessageStream';
 import { useDisplayDensity } from '@/components/chat/useAnswersOnly';
+import { isPendingQueueEntryRetainedInDensity } from '@/components/chat/pendingQueueItems';
 import {
   readSendFollowCancelGeneration,
   tryRequestFollowLatest,
@@ -6887,8 +6888,7 @@ function CCAgentSessionContent({
       pendingQueueRetained: true as const,
     })),
     ...pendingQueue
-      .filter(entry => displayDensity === 'detailed' || !entry.origin || entry.held || entry.remoteDelivery ||
-        entry.chatMessage.blockedByGhost || entry.chatMessage.askUserStatus === 'pending')
+      .filter(entry => isPendingQueueEntryRetainedInDensity(entry, displayDensity))
       .map(entry => entry.held || entry.remoteDelivery
         ? { ...entry.chatMessage, pendingQueueRetained: true as const }
         : entry.chatMessage),

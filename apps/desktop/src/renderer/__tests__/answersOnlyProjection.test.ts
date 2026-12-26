@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { projectAnswersOnly, projectDensityTimeline } from '../components/chat/answersOnlyProjection';
 import { botProcessItems, buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
-import { appendPendingQueueItems } from '../components/chat/pendingQueueItems';
+import { appendPendingQueueItems, isPendingQueueEntryRetainedInDensity } from '../components/chat/pendingQueueItems';
 import type { MessageRenderItem, RenderItem } from '../components/chat/messageWorkGroups';
 import type { ChatMessage } from '../lib/makerChatStore';
 import { latestSettledAssistantMs, tailReplyClientIds } from '../features/bots/botConversationPresentation';
@@ -841,6 +841,92 @@ describe('seventh-round codex review findings', () => {
     ).toEqual(['own-q', 'owner-im', 'guest-im', 'plugin-q', 'ask-1'].filter((id) =>
       id === 'own-q' || id === 'owner-im' || id === 'ask-1'),
     );
+  });
+});
+
+describe('sixteenth-round codex review findings', () => {
+  it('retains unphased rich answers attributed to an internal steer in minimal density', () => {
+    const steer = row('machine-steer', 'user', {
+      automationOrigin: { kind: 'session' },
+      delivery: 'steer',
+    });
+    const body = '```cindy-ui\n' + JSON.stringify({ seq: 1, op: 'create', id: 'heading', kind: 'heading', props: { text: 'Result' } }) + '\n';
+    const rich = row('rich', 'assistant', { replyToClientId: 'machine-steer', content: body });
+    const summary = row('summary', 'assistant', {
+      replyToClientId: 'machine-steer', content: 'Final summary', turnCompleted: true,
+    });
+    const items: RenderItem[] = [question, steer, rich, toolRow('tool-1'), summary];
+    for (const source of [items, groupWorkRuns(items, false)]) {
+      expect(projectAnswersOnly(source, false)).toEqual([question, rich, summary]);
+    }
+  });
+
+  it('retains voice-call transcripts after machine activity in both densities', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const voiceCard = row('voice-call:call-2', 'assistant', {
+      systemCardType: 'voice-call',
+      systemCardData: {
+        record: {
+          version: 1,
+          callId: 'call-2',
+          startedAt: 1,
+          endedAt: 2,
+          turns: [{ id: 'turn-1', role: 'user', text: 'What changed?', createdAt: 1, complete: true }],
+          handoffs: [],
+        },
+      },
+    });
+    const items: RenderItem[] = [internal, receipt, voiceCard];
+    expect(projectAnswersOnly(items, false)).toEqual([voiceCard]);
+    expect(projectDensityStandard(items, false)).toEqual([voiceCard]);
+  });
+
+  it('filters plugin-sourced pending queue entries in minimal and standard density while keeping exceptions', () => {
+    const chatMessage: ChatMessage = {
+      clientId: 'plugin-queued', role: 'user', content: 'background plugin request',
+    };
+    const pluginSource: NonNullable<ChatMessage['sourcePlugin']> = { pluginId: 'plugin-1', name: 'Plugin' };
+    const ownerSource: NonNullable<ChatMessage['sourcePlugin']> = {
+      pluginId: 'plugin-1',
+      name: 'IM',
+      relay: {
+        platform: 'feishu',
+        chatType: 'direct',
+        sender: { id: 'u1', name: 'Owner', isOwner: true },
+      },
+    };
+    const guestSource: NonNullable<ChatMessage['sourcePlugin']> = {
+      ...ownerSource,
+      relay: { ...ownerSource.relay!, sender: { id: 'u2', name: 'Guest', isOwner: false } },
+    };
+    expect(isPendingQueueEntryRetainedInDensity({ chatMessage, sourcePlugin: pluginSource }, 'minimal')).toBe(false);
+    expect(isPendingQueueEntryRetainedInDensity({ chatMessage, sourcePlugin: pluginSource }, 'standard')).toBe(false);
+    expect(isPendingQueueEntryRetainedInDensity({ chatMessage, sourcePlugin: pluginSource }, 'detailed')).toBe(true);
+    expect(isPendingQueueEntryRetainedInDensity({ chatMessage, sourcePlugin: guestSource }, 'standard')).toBe(false);
+    expect(isPendingQueueEntryRetainedInDensity(
+      { chatMessage: { ...chatMessage, sourcePlugin: guestSource } }, 'standard',
+    )).toBe(false);
+    expect(isPendingQueueEntryRetainedInDensity({ chatMessage, sourcePlugin: ownerSource }, 'minimal')).toBe(true);
+    expect(isPendingQueueEntryRetainedInDensity({ chatMessage, sourcePlugin: ownerSource }, 'standard')).toBe(true);
+    expect(isPendingQueueEntryRetainedInDensity({ chatMessage, sourcePlugin: pluginSource, held: true }, 'standard'))
+      .toBe(true);
+    expect(isPendingQueueEntryRetainedInDensity(
+      { chatMessage, sourcePlugin: pluginSource, remoteDelivery: { state: 'waiting' } }, 'standard',
+    )).toBe(true);
+    expect(isPendingQueueEntryRetainedInDensity(
+      { chatMessage: { ...chatMessage, askUserStatus: 'pending' }, sourcePlugin: pluginSource }, 'standard',
+    )).toBe(true);
+    expect(isPendingQueueEntryRetainedInDensity(
+      {
+        chatMessage: { ...chatMessage, blockedByGhost: { ghostId: 'g-1', ghostName: 'Ghost', reason: 'blocked' } },
+        sourcePlugin: pluginSource,
+      },
+      'standard',
+    )).toBe(true);
+    expect(isPendingQueueEntryRetainedInDensity(
+      { chatMessage, origin: { kind: 'session', senderSessionId: 's-1', displayText: 'task' }, sourcePlugin: pluginSource },
+      'standard',
+    )).toBe(false);
   });
 });
 

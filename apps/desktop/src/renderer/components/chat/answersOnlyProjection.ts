@@ -52,6 +52,10 @@ function isUserStartedReviewCard(message: ChatMessage): boolean {
   return message.role === 'assistant' && message.systemCardType === 'review';
 }
 
+function isVoiceCallTranscriptCard(message: ChatMessage): boolean {
+  return message.role === 'assistant' && message.systemCardType === 'voice-call';
+}
+
 function isActionableLearnCard(message: ChatMessage): boolean {
   return message.systemCardType === 'learn'
     && message.systemCardData?.status === 'awaiting-review';
@@ -235,9 +239,9 @@ export function projectAnswersOnly(
     const explicitDelivery = message.role === 'assistant' && message.explicitDelivery === true;
     const personalDelivery = groupDelivery || explicitDelivery;
     const explicitLocalCard = isExplicitLocalResultCard(message);
-    const userStartedReviewCard = isUserStartedReviewCard(message);
+    const independentPersonalCard = isUserStartedReviewCard(message) || isVoiceCallTranscriptCard(message);
     const revealedMessage = revealed?.has(message.clientId) === true;
-    const inputVisibility = explicitLocalCard || userStartedReviewCard || personalDelivery
+    const inputVisibility = explicitLocalCard || independentPersonalCard || personalDelivery
       ? 'personal'
       : message.replyToClientId
         ? visibleByInput.get(message.replyToClientId) ?? (inputLoaded && personalTurn ? 'personal' : 'hidden')
@@ -246,7 +250,7 @@ export function projectAnswersOnly(
     const inherited = inputVisibility === 'inherited';
     const receipt = revealedMessage
       ? false
-      : explicitLocalCard || userStartedReviewCard || personalDelivery
+      : explicitLocalCard || independentPersonalCard || personalDelivery
         ? false
         : message.replyToClientId
           ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
@@ -280,7 +284,8 @@ export function projectAnswersOnly(
       answerRunOpen = false;
       continue;
     }
-    if (inherited && !revealedMessage && message.assistantPhase !== 'final_answer') {
+    if (inherited && !revealedMessage && message.assistantPhase !== 'final_answer'
+      && (message.systemCardType !== undefined || !hasRichAnswer(message.content))) {
       if (!message.systemCardType && message.turnCompleted === true) {
         if (inheritedFinals) inheritedFinals.items.push(item);
         else inheritedFinals = { items: [item], index: result.length };
@@ -355,6 +360,7 @@ export function projectDensityStandard(
     const explicitDelivery = message.role === 'assistant' && message.explicitDelivery === true;
     const personal = revealed?.has(message.clientId) === true
       || groupDelivery || explicitDelivery || isExplicitLocalResultCard(message) || isUserStartedReviewCard(message)
+      || isVoiceCallTranscriptCard(message)
       || (message.replyToClientId
         ? personalByInput.get(message.replyToClientId) ?? (inputLoaded && personalTurn)
         : personalTurn);
