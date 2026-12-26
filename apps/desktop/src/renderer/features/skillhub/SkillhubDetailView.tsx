@@ -1527,8 +1527,10 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
   const enterEditMode = useCallback(async () => {
     if (target || !viewingPath) return;
     setSaveError(null);
+    const token = saveTokenRef.current;
     try {
       const res = await window.electronAPI.skillhub.readRaw({ filePath: viewingPath });
+      if (saveTokenRef.current !== token) return;
       if (!res.success) {
         toast.error(res.error ?? t('skillhub.detail.readFileFailed'));
         return;
@@ -1538,6 +1540,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       setEditMode(true);
       setDirty(false);
     } catch (err) {
+      if (saveTokenRef.current !== token) return;
       toast.error(err instanceof Error ? err.message : String(err));
     }
   }, [viewingPath, t, target === null]);

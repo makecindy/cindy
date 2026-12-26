@@ -81,6 +81,8 @@ function makeSkill(id = 'alpha-skill'): SkillhubSkill {
   };
 }
 
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 describe('SkillhubDetailView save while typing and switching', () => {
   let writeFile: ReturnType<typeof vi.fn>;
   let readSkill: ReturnType<typeof vi.fn>;
@@ -400,5 +402,61 @@ describe('SkillhubDetailView save while typing and switching', () => {
     await waitFor(() => expect(saved).toHaveBeenCalled());
     expect(screen.getByText('# ALPHA SECOND')).toBeTruthy();
     expect(getCachedContent('/fixture/alpha-skill/SKILL.md')).toBe('# ALPHA SECOND');
+  });
+
+  it('ignores a late second edit read so the save in flight can still finish', async () => {
+    const reads: Array<() => void> = [];
+    for (let i = 0; i < 2; i += 1) {
+      vi.mocked(window.electronAPI.skillhub.readRaw).mockImplementationOnce(
+        () => new Promise((resolve) => { reads.push(() => resolve({ success: true, content: '# ALPHA SKILL MD' })); }),
+      );
+    }
+    let resolveWrite!: (res: { success: boolean }) => void;
+    writeFile.mockImplementationOnce(
+      () => new Promise<{ success: boolean }>((resolve) => { resolveWrite = resolve; }),
+    );
+    render(
+      <MemoryRouter initialEntries={['/skillhub/detail']}>
+        <SkillhubDetailView entryOverride={makeSkill('alpha-skill')} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('# ALPHA SKILL MD')).toBeTruthy();
+    const edit = screen.getByRole('button', { name: 'skillhub.detail.edit' });
+    fireEvent.click(edit);
+    fireEvent.click(edit);
+    expect(reads).toHaveLength(2);
+
+    reads[0]();
+    fireEvent.change(await screen.findByTestId('plaintext-editor'), { target: { value: '# ALPHA SAVED' } });
+    fireEvent.click(screen.getByRole('button', { name: 'skillhub.detail.save' }));
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    reads[1]();
+    await flush();
+    resolveWrite({ success: true });
+
+    await waitFor(() => expect(screen.queryByTestId('plaintext-editor') === null).toBe(true));
+  });
+
+  it('does not open an editor when the edit read returns after switching skills', async () => {
+    let resolveRead!: () => void;
+    vi.mocked(window.electronAPI.skillhub.readRaw).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveRead = () => resolve({ success: true, content: '# ALPHA SKILL MD' }); }),
+    );
+    const view = render(
+      <MemoryRouter initialEntries={['/skillhub/detail']}>
+        <SkillhubDetailView entryOverride={makeSkill('alpha-skill')} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('# ALPHA SKILL MD')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'skillhub.detail.edit' }));
+    view.rerender(
+      <MemoryRouter initialEntries={['/skillhub/detail']}>
+        <SkillhubDetailView entryOverride={makeSkill('beta-skill')} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('# BETA SKILL MD')).toBeTruthy();
+    resolveRead();
+    await flush();
+    expect(screen.queryByTestId('plaintext-editor') === null).toBe(true);
   });
 });
