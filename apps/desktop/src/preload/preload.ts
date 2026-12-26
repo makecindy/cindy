@@ -7588,6 +7588,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         sessionId?: string;
         allowManagedPiPackagePreview?: boolean;
         forceReload?: boolean;
+        paletteRefreshId?: string;
       } = {},
     ): Promise<{
       success: boolean;
@@ -7602,6 +7603,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         workingDir?: string;
         remoteHostId?: string;
         forceReload?: boolean;
+        paletteRefreshId?: string;
         sessionId?: string;
       },
     ): Promise<{

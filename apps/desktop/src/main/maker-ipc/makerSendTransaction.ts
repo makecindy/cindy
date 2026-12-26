@@ -14,6 +14,7 @@ import {
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { readSharedTaskReplayAuthor, type SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import {
   isIndependentSchedulerOrigin,
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
@@ -259,6 +260,7 @@ type MakerSendOptions = {
   readonly [INHERITED_CAPABILITY_SELECTION]?: string;
   readonly [MAIN_OWNED_SEND_CONTEXT]?: MainOwnedSendContext;
   readonly [ASYNC_QUESTION_ANSWER]?: true;
+  readonly [SHARED_TASK_REPLAY_AUTHOR]?: AgentInputQueuedMessage['sharedTaskAuthor'];
   messageUuid?: string;
   userName?: string;
   throwOnStartFailure?: boolean;
@@ -2227,6 +2229,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : undefined;
       const meta = await deps.getSessionMeta(sessionId).catch(() => null);
       let persistUserMessage = readPersistUserMessageOption(so);
+      const sharedTaskAuthor = persistUserMessage?.sharedTaskAuthor ?? readSharedTaskReplayAuthor(so);
       const startCardReply = so[FEISHU_CARD_REPLY] && persistUserMessage && typeof persistUserMessage.content === 'string'
         ? await (await import('../hook-control/taskCards.js')).prepareFeishuCardReply(sessionId, persistUserMessage.clientId, persistUserMessage.content, so[FEISHU_CARD_REPLY])
         : so.peerInbox
@@ -2246,7 +2249,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : mainOwnedSendContext?.origin.kind === 'desktop' ? mainOwnedSendContext.rawChannelText : undefined;
       const autoReviewSourceContent = so[AUTO_REVIEW_SOURCE_CONTENT]
         ?? (typeof normalized === 'string' ? normalized : normalized.content) as UserMessage['content'];
-      let restoredAutoReviewIntent = persistUserMessage?.sharedTaskAuthor ? '' : so[AUTO_REVIEW_USER_INTENT];
+      let restoredAutoReviewIntent = sharedTaskAuthor ? '' : so[AUTO_REVIEW_USER_INTENT];
       const plannedModes = createOpts as Partial<CreateOpts> | undefined;
       const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
       const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
@@ -2290,7 +2293,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         && !so.peerInbox
         && !so.channelGuestInput
         && !persistUserMessage?.sourcePlugin
-        && !persistUserMessage?.sharedTaskAuthor
+        && !sharedTaskAuthor
         && !persistUserMessage?.botTaskCoordination
         && hasInterruptedReceipt;
       let applyInterruptedScope = false;
@@ -2327,7 +2330,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             && readAutoReviewUserText(currentContent) === null,
         });
         if (
-          !persistUserMessage?.sharedTaskAuthor &&
+          !sharedTaskAuthor &&
           !persistUserMessage?.sourcePlugin &&
           !so.feishuGuestScope &&
           !so.peerInbox &&
@@ -2544,7 +2547,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
             return withImTurnPermissions({ session: imSession, policy }, dispatch);
           }
-          if (persistUserMessage?.sharedTaskAuthor) {
+          if (sharedTaskAuthor) {
             const guestDispatch = withSharedGuestTurn(sess, dispatch);
             if (canAttachSharedGuestMemoryPolicy(sess)) {
               return withConfirmedSharedGuestMemory(sess, guestDispatch)({
@@ -2558,7 +2561,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const rosterNote = readKnownOrcaSessionRole(sess.id) === 'lead' && allowsEnvironmentNotes && !startsWithSlashCommand &&
           !isPureControlSlashCommand(normalized as HandoffWireMessage) &&
           !persistUserMessage?.autoResume && !so.persistUserMessage?.automaticReplaySourceClientId &&
-          (!recovery || !!recovery.liveQuotaNativeId) && !so.retryUserClientId && !persistUserMessage?.sharedTaskAuthor &&
+          (!recovery || !!recovery.liveQuotaNativeId) && !so.retryUserClientId && !sharedTaskAuthor &&
           !so[PI_CACHE_RECOVERY_EXPECTATION] &&
           !acceptedAttachmentReplay(requestedSendOpts) && persistUserMessage?.delivery !== 'steer' &&
           !reconcilePersistText.startsWith('[UI_ACTION_TRIGGER]') &&

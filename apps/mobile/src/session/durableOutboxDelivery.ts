@@ -318,10 +318,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         clickToHistoryMs: Date.now() - record.createdAt,
       });
       if (!alreadyCached && deps.cacheHistory && !await deps.cacheHistory(record, nextAnchor)) {
-        if (current(record) && (!record.historyConfirmed || (nextAnchor && !record.historyAnchor)))
-          await update({ state: 'host-owned', historyConfirmed: true,
-            ...(nextAnchor ? { historyAnchor: nextAnchor } : {}),
-            historyConfirmation: undefined, retryAfterConfirmedMiss: undefined, error: undefined });
+        if (!current(record)) return;
+        if (!record.historyConfirmed || record.cancelRequested || record.state !== 'host-owned'
+          || (nextAnchor && !record.historyAnchor)) {
+          if (record.state !== 'host-owned') await deps.accepted?.(record);
+          if (current(record))
+            await update({ state: 'host-owned', historyConfirmed: true, cancelRequested: false,
+              ...(nextAnchor ? { historyAnchor: nextAnchor } : {}),
+              historyConfirmation: undefined, retryAfterConfirmedMiss: undefined, error: undefined });
+        }
         return;
       }
       if (current(record)) await finish();
@@ -788,7 +793,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             return await retireDeletedSession();
           }
         }
-        if (deps.retryable(error) && inspectSent(record)
+        if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))
           && (retryDeadline === undefined || retryDeadline <= Date.now())) {
           const epoch = deps.connectionEpoch?.(record.deviceId);
           const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
@@ -1246,6 +1251,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       || record.state === 'confirming' || record.state === 'host-owned')
     && !isDurableOutboxHandedOff(record) && !record.chat && !record.cancelRequested
     && !record.suspended && !record.historyConfirmation
+    && !(record.creation && !record.creation.hostCreated)
+    && !deps.retainedInView?.(record);
+  const cancellingSent = (record: DurableOutboxRecord) => record.cancelRequested === true
+    && !isDurableOutboxUnsent(record) && !record.suspended && !record.historyConfirmation
     && !(record.creation && !record.creation.hostCreated)
     && !deps.retainedInView?.(record);
   let historyInFlight = false;
