@@ -19,6 +19,7 @@ import {
   type DraftSyncAdapter,
 } from '@/lib/composerDraftSyncBridge';
 import {
+  COMPOSER_DRAFT_MAX_BYTES,
   readMissingHostDrafts,
   writePersistedLocalComposerDraftReplay,
   writePersistedComposerDraft,
@@ -2472,6 +2473,172 @@ describe('composerDraftSyncBridge', () => {
       remoteInvoke.mockResolvedValueOnce({ revision: 7, draft: null, clearedAt });
       await bridge.syncRemoteDraft('mac-mini', sessionKey);
       expect(remoteInvoke).not.toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, expect.anything());
+    },
+  );
+
+  it.each([
+    'replay-resolved-before-get-reply',
+    'legacy-resolved-before-get-reply',
+    'replay-resumed-during-in-flight-get',
+    'older-get-tombstone-preserves-newer-replay',
+  ] as const)(
+    'reconciles remote GET tombstones before completing ownership handoff: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `remote-get-tombstone-${mode}`;
+      const now = Date.now();
+      const saved = plainTextToComposerDocument('saved before remote get tombstone');
+      if (mode === 'legacy-resolved-before-get-reply') {
+        expect(writePersistedComposerDraft(ownerPrefix + sessionKey, saved, now)).toBe(true);
+      } else {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+          v: 1, text: saved, updatedAt: now, missingHostHandler: true,
+        })).toBe(true);
+      }
+      localList.mockResolvedValueOnce({ revision: 1, drafts: [] });
+      let device: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: () => device,
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      if (mode !== 'legacy-resolved-before-get-reply') expect(activeText.get(sessionKey)).toEqual(saved);
+
+      const pendingGet = Promise.withResolvers<unknown>();
+      remoteInvoke.mockReturnValueOnce(pendingGet.promise);
+      const syncPromise = bridge.syncRemoteDraft('mac-mini', sessionKey);
+      await vi.waitFor(() => {
+        expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+      });
+
+      device = 'mac-mini';
+      if (mode === 'replay-resumed-during-in-flight-get') {
+        bridge.resumeLegacyDrafts();
+      }
+      const clearedAt = mode === 'older-get-tombstone-preserves-newer-replay' ? now - 1000 : now + 1000;
+      pendingGet.resolve({ sessionKey, revision: 7, draft: null, clearedAt });
+      await syncPromise;
+
+      if (mode === 'older-get-tombstone-preserves-newer-replay') {
+        expect(activeText.get(sessionKey)).toEqual(saved);
+        const remoteDraft = {
+          sessionKey,
+          revision: 8,
+          text: 'saved before remote get tombstone',
+          richDoc: saved,
+          richDocText: 'saved before remote get tombstone',
+          attachments: [],
+          updatedAt: now + 2000,
+        };
+        remoteInvoke.mockResolvedValueOnce({ applied: true, revision: 8, draft: remoteDraft });
+        remoteInvoke.mockResolvedValueOnce({ sessionKey, revision: 8, draft: remoteDraft });
+        await bridge.syncRemoteDraft('mac-mini', sessionKey);
+        expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({
+            op: 'setText',
+            sessionKey,
+            text: 'saved before remote get tombstone',
+            baseRevision: 7,
+          }),
+        ]);
+        return;
+      }
+
+      expect(activeText.get(sessionKey)).toBeNull();
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+      remoteInvoke.mockResolvedValueOnce({ sessionKey, revision: 7, draft: null, clearedAt });
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+      expect(remoteInvoke).not.toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, expect.anything());
+    },
+  );
+
+  it.each([
+    'resolves-remote',
+    'resolves-remote-already-synced',
+    'resolves-local',
+  ] as const)(
+    'retains oversized pending-legacy edits across local acknowledgements: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `oversized-pending-legacy-${mode}`;
+      const oldLegacy = plainTextToComposerDocument('old legacy text');
+      const oversizedText = 'x'.repeat(COMPOSER_DRAFT_MAX_BYTES / 2);
+      const oversizedDoc = plainTextToComposerDocument(oversizedText);
+      const startedAt = Date.now() - 5000;
+      expect(writePersistedComposerDraft(ownerPrefix + sessionKey, oldLegacy, startedAt)).toBe(true);
+      localList.mockResolvedValueOnce({ revision: 1, drafts: [] });
+      let local = false;
+      let device: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: () => local,
+        resolveRemoteSessionDeviceId: () => device,
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      activeText.set(sessionKey, oversizedDoc);
+      bridge.stageLocalTextEdit(sessionKey, oversizedDoc);
+      expect(readPersistedComposerDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: oldLegacy }]);
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: oversizedDoc }]);
+
+      localMutate.mockResolvedValueOnce({
+        applied: true,
+        revision: 2,
+        draft: {
+          sessionKey,
+          revision: 2,
+          text: oversizedText,
+          richDoc: oversizedDoc,
+          richDocText: oversizedText,
+          attachments: [],
+          updatedAt: Date.now(),
+        },
+      });
+      await bridge.pushText(sessionKey, oversizedDoc);
+      if (mode === 'resolves-remote-already-synced') {
+        await bridge.pushText(sessionKey, oversizedDoc);
+      }
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: oversizedDoc }]);
+
+      if (mode === 'resolves-local') {
+        local = true;
+        localMutate.mockResolvedValueOnce({ applied: true, revision: 2, draft: null });
+        localList.mockResolvedValueOnce({ revision: 2, drafts: [] });
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => {
+          expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+          expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+        });
+        return;
+      }
+
+      device = 'mac-mini';
+      bridge.resumeLegacyDrafts();
+      const remoteDraft = {
+        sessionKey,
+        revision: 3,
+        text: oversizedText,
+        richDoc: oversizedDoc,
+        richDocText: oversizedText,
+        attachments: [],
+        updatedAt: Date.now() + 1000,
+      };
+      remoteInvoke.mockResolvedValueOnce({ applied: true, revision: 3, draft: remoteDraft });
+      remoteInvoke.mockResolvedValueOnce({ sessionKey, revision: 3, draft: remoteDraft });
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+
+      expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({
+          op: 'setText',
+          sessionKey,
+          text: oversizedText,
+        }),
+      ]);
+      expect(activeText.get(sessionKey)).toEqual(oversizedDoc);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
     },
   );
 

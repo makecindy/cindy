@@ -697,10 +697,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function stageLocalReplay(localKey: string, key: string, text: JSONContent | null): void {
     const doc = text ?? { type: 'doc', content: [] };
     const updatedAt = Date.now();
+    let legacyWritten = true;
     if (pendingLegacySessions.has(localKey)) {
-      writePersistedComposerDraft(key, doc, updatedAt, !!composerDocumentToPlainText(doc).trim());
+      legacyWritten = writePersistedComposerDraft(key, doc, updatedAt, !!composerDocumentToPlainText(doc).trim());
     }
-    const missingHostHandler = Boolean(window.electronAPI?.hostClientMode && awaitingReplayOwnership(localKey));
+    const missingHostHandler = Boolean(
+      window.electronAPI?.hostClientMode &&
+      (awaitingReplayOwnership(localKey) || (pendingLegacySessions.has(localKey) && !legacyWritten)),
+    );
     if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, {
       v: 1, text: doc, updatedAt, ...(missingHostHandler ? { missingHostHandler: true } : {}),
     })) {
@@ -1683,15 +1687,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       resolvedDeferred.set(sessionId, { deviceId: remoteDeviceId, state });
     };
     for (const sessionId of pendingLegacySessions) {
+      const key = `${prefix}${sessionId}`;
       const remote = adapter.resolveRemoteSessionDeviceId?.(sessionId);
       if (remote || (localReady && (confirmed?.has(sessionId) || adapter.isKnownLocalSession?.(sessionId)))) {
         ready.add(sessionId);
         pendingLegacySessions.delete(sessionId);
         if (!remote) {
+          deferredLocalStagingConfirms.get(key)?.();
+          deferredLocalStagingConfirms.delete(key);
           claimDeferredRemote(sessionId);
           applyDeferredHostClear(sessionId);
           reconcileDeferredLocalFallback(sessionId);
         } else {
+          deferredLocalStagingConfirms.delete(key);
           claimDeferredRemote(sessionId, remote);
         }
       }
@@ -2260,39 +2268,80 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const parsed = parseComposerDraftGetResult(raw);
       if (!parsed) return;
       if (pendingLegacySessions.has(localKey) || pendingReplaySessions.has(localKey)) {
+        const hasDeferredEvent = Boolean(parsed.draft || parsed.clearedAt !== undefined);
+        if (parsed.draft) {
+          deferPreOwnershipRemoteEvent(key, deviceId, {
+            sessionKey: parsed.draft.sessionKey,
+            op: 'setText',
+            draft: parsed.draft,
+            revision: parsed.draft.revision,
+            updatedAt: parsed.draft.updatedAt,
+          });
+        } else if (parsed.clearedAt !== undefined) {
+          deferPreOwnershipRemoteEvent(key, deviceId, {
+            sessionKey,
+            op: 'clear',
+            draft: null,
+            revision: parsed.revision,
+            updatedAt: parsed.clearedAt,
+            clearedAt: parsed.clearedAt,
+          });
+        }
         if (adapter.resolveRemoteSessionDeviceId?.(localKey) || adapter.isKnownLocalSession?.(localKey)) {
           resumeLegacyDrafts();
         }
-        if (pendingLegacySessions.has(localKey) || pendingReplaySessions.has(localKey)) {
-          if (parsed.draft) {
-            deferPreOwnershipRemoteEvent(key, deviceId, {
-              sessionKey: parsed.draft.sessionKey,
-              op: 'setText',
-              draft: parsed.draft,
-              revision: parsed.draft.revision,
-              updatedAt: parsed.draft.updatedAt,
-            });
-          } else if (parsed.clearedAt !== undefined) {
-            deferPreOwnershipRemoteEvent(key, deviceId, {
-              sessionKey,
-              op: 'clear',
-              draft: null,
-              revision: parsed.revision,
-              updatedAt: parsed.clearedAt,
-              clearedAt: parsed.clearedAt,
-            });
+        if (hasDeferredEvent || pendingLegacySessions.has(localKey) || pendingReplaySessions.has(localKey)) {
+          if (
+            retryAttachments &&
+            !pendingLegacySessions.has(localKey) &&
+            !pendingReplaySessions.has(localKey) &&
+            isOwnerGenerationCurrent(ownerAtStart, generation) &&
+            isClearEpochCurrent(key, clearEpochAtGet)
+          ) {
+            const target = resolveTarget(localKey);
+            if (target?.kind === 'remote' && target.deviceId === deviceId && hasPendingRemoteAttachments(localKey, target)) {
+              void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
+            }
           }
           return;
         }
+        if (remoteSessionDeviceFor(localKey, key) !== deviceId) return;
       }
       const revKey = hostRevisionKey(key, deviceId);
       if (!isDraftSnapshotCurrent(revKey, parsed.draft?.revision ?? parsed.revision)) return;
       if (parsed.draft) {
         applyRecord(parsed.draft, 'hydrate', deviceId);
       } else {
+        const dirtyBefore = dirtyRemoteTextByKey.get(key);
+        const coveredDirty = Boolean(
+          parsed.clearedAt !== undefined &&
+          dirtyBefore &&
+          dirtyBefore.deviceId === deviceId &&
+          dirtyBefore.updatedAt <= parsed.clearedAt,
+        );
         const knownClear = parsed.clearedAt !== undefined && lastRevisionByKey.has(revKey);
-        if (knownClear) adapter.flushEditor(localKey);
-        if (knownClear && !readLocalDraftText(localKey, key, revKey).pending) {
+        if (knownClear || coveredDirty) adapter.flushEditor(localKey);
+        const dirtyAfter = dirtyRemoteTextByKey.get(key);
+        const stillCoveredDirty = Boolean(
+          parsed.clearedAt !== undefined &&
+          dirtyAfter &&
+          dirtyAfter.deviceId === deviceId &&
+          dirtyAfter.updatedAt <= parsed.clearedAt,
+        );
+        if (stillCoveredDirty) {
+          const current = settledEditorSnapshot(localKey);
+          if (
+            current &&
+            !inFlightTextByKey.has(key) &&
+            current.attachments.length === 0 &&
+            (!current.text || JSON.stringify(current.text) === dirtyAfter!.richKey)
+          ) {
+            const removed = pendingRemoteRemovedByKey.get(key);
+            const uncertain = uncertainRemoteAddsByKey.get(key);
+            applyClearEvent(sessionKey, parsed.revision, deviceId, undefined, parsed.clearedAt);
+            restoreAwaitedRemovals(key, removed, uncertain);
+          }
+        } else if (knownClear && !readLocalDraftText(localKey, key, revKey).pending) {
           const removed = pendingRemoteRemovedByKey.get(key);
           const uncertain = uncertainRemoteAddsByKey.get(key);
           applyClearEvent(sessionKey, parsed.revision, deviceId, undefined, parsed.clearedAt);
@@ -2389,7 +2438,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               confirmDisplayed?.();
             }
           : undefined;
-        if (awaitingReplayOwnership(localKey)) {
+        if (awaitingDraftOwnership(localKey)) {
           if (confirmLocal) deferredLocalStagingConfirms.set(key, confirmLocal);
         } else if (isLocalProjection(localKey, key) && !restoredHostFallbacks.has(key)) {
           confirmLocal?.();
@@ -2469,7 +2518,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const confirmedEmpty = !res.draft && plain.trim().length === 0;
       const confirmedText = Boolean(res.draft && recordMatchesText(res.draft, edit));
       if (confirmedEmpty || confirmedText) {
-        const pendingReplay = awaitingReplayOwnership(localKey);
+        const pendingOwnership = awaitingDraftOwnership(localKey);
         const localProjection = isLocalProjection(localKey, key);
         const confirmLocal = confirmStaging || confirmDisplayed
           ? () => {
@@ -2477,8 +2526,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               confirmDisplayed?.();
             }
           : undefined;
-        if (pendingReplay || !localProjection) {
-          if (pendingReplay && localProjection && confirmLocal) {
+        if (pendingOwnership || !localProjection) {
+          if (pendingOwnership && localProjection && confirmLocal) {
             deferredLocalStagingConfirms.set(key, confirmLocal);
           }
         } else {
