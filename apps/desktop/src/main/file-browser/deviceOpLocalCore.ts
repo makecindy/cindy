@@ -37,6 +37,7 @@ export interface LocalFileOpPorts {
   logger: SearcherLogger;
   assertWritable?(): void;
   searchExclude?: readonly string[];
+  accepts?(relPath: string): boolean;
 }
 
 const DEVICE_READ_MAX_JSON_BYTES = 1_800_000;
@@ -344,7 +345,7 @@ export async function runLocalFileOp(
     }
     case 'listAllFiles': {
       try {
-        return await listAllFiles({ workdir, rgPath: ports.rgPath(), cap: args.cap });
+        return await listAllFiles({ workdir, rgPath: ports.rgPath(), cap: args.cap, accepts: ports.accepts });
       } catch (err) {
         return { files: [] as string[], truncated: false, elapsedMs: 0, error: String(err) };
       }

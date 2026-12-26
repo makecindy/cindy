@@ -7,7 +7,7 @@ import type { PeerLinks } from '@cindy/agent-net';
 import { FILE_BROWSER_EVENT_CHANNEL, FILE_BROWSER_REMOTE_OP_CHANNEL, parseFsWatchTopic,
   type InvokePayload, type PushOwnerStamp } from '@cindy/device-link';
 import { assertInsideWorkdir, getSensitiveMediaBlocklist, isDirectoryArchiveAllowed, isPathAllowedAgainst,
-  type SearcherLogger } from '@cindy/file-browser-core';
+  type DirEntry, type SearcherLogger } from '@cindy/file-browser-core';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { captureSharedTaskPeer, sharedTaskFileOperation } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
@@ -23,10 +23,10 @@ import { captureDeviceController, type DeviceReviewAuthority } from './deviceGit
 
 export const DEVICE_FILE_BROWSER_NOTES = {
   arrival: 'A request is bound to the link, sign-in, account database and hold generation it arrived with, before the dispatcher waits for anything. A replaced link or a finished hold never lets an older request through.',
-  visibility: 'A folder that belongs to a session is judged by the nearest session folder above it: hidden companion sessions stay hidden. Lists, searches and change notices for a wider folder leave out hidden, sensitive and profile files. A folder no session uses behaves as it does on Desktop, because phones browse folders before they start a task.',
-  paths: 'The checks read a relative path exactly as the file operation does, so a backslash cannot mean one file here and another there. A read is judged by where the file really is; a change also by where the entry itself is, since renaming or deleting a link changes the folder that holds it. The requested folder is resolved once, and that same folder is checked and opened. Whole-folder lists and searches ignore relPath, so the folder itself is checked. A search leaves protected folders out before it counts, because a total or a truncated flag that still counted them would let someone guess their text one character at a time. System names for the same disk, such as /System/Volumes/Data on macOS or a share of this computer on Windows, are refused because they hide where a file really is. A home folder that is itself a blocked system folder, such as /root, does not hide the workspaces in it.',
+  visibility: 'A folder that belongs to a session is judged by the nearest session folder above it: hidden companion sessions stay hidden. Folder contents, lists, searches and change notices for a wider folder leave out hidden, sensitive and profile files. A folder no session uses behaves as it does on Desktop, because phones browse folders before they start a task.',
+  paths: 'The checks read a relative path exactly as the file operation does, so a backslash cannot mean one file here and another there. A read is judged by where the file really is; a change also by where the entry itself is, since renaming or deleting a link changes the folder that holds it. The requested folder is resolved once, and that same folder is checked and opened. Whole-folder lists and searches ignore relPath, so the folder itself is checked. A list or search leaves protected files out before it counts, because a total or a truncated flag that still counted them would let someone guess their text one character at a time. System names for the same disk, such as /System/Volumes/Data on macOS or a share of this computer on Windows, are refused because they hide where a file really is. A home folder that is itself a blocked system folder, such as /root, does not hide the workspaces in it.',
   profile: 'The Cindy profile holds sign-ins and databases. Only folders that sessions use inside it can be reached, also through a linked profile path. A folder that holds the profile or a hidden companion folder cannot be renamed or deleted.',
-  watches: 'A change watch belongs to the sign-in it started under and survives a hold. When that sign-in is replaced it sends nothing more, and the next subscription starts a new one.',
+  watches: 'A change watch belongs to the sign-in it started under and survives a hold. When that sign-in is replaced it sends nothing more, and the next subscription starts a new one. Access and the names it may send are checked again for every batch of changes, so a folder that is hidden later stops at once. While the account database is briefly closed, changes are left out and the watch stays.',
   transfers: 'fileUrl and exports need the media transfer that Host does not serve yet, so caps does not offer them and they answer REMOTE_UNSUPPORTED.',
 };
 
@@ -202,17 +202,18 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
     const whole = WHOLE_FOLDER_OPS.has(input.op);
     const targets = input.op === 'renameEntry' ? [input.fromRel ?? '', input.toRel ?? ''] : [whole ? '' : input.relPath ?? ''];
     await assertReachable(ports.profileDir, workdir, targets, write, !!shared);
-    const kept = whole ? await protectedBelow(workdir, ports.profileDir) : null;
+    const listing = input.op === 'listDir';
+    const kept = whole || listing ? await protectedBelow(path.join(workdir, assertInsideWorkdir(workdir, targets[0])), ports.profileDir) : null;
     await sharedWorkdir();
     admitted();
-    const result = await runLocalFileOp(kept?.root ?? workdir, input, decoded.content, {
-      rgPath: ports.rgPath, logger: ports.logger, assertWritable: arrival.assertWritable, searchExclude: kept?.paths,
+    const result = await runLocalFileOp(whole && kept ? kept.root : workdir, input, decoded.content, {
+      rgPath: ports.rgPath, logger: ports.logger, assertWritable: arrival.assertWritable, searchExclude: kept?.paths, accepts: kept?.shown,
     });
     await sharedWorkdir();
     arrival.assertCurrent(operation);
     if (!kept) return result;
-    const listed = result as { files?: string[]; matches?: { relPath: string }[] };
-    if (listed.files) return { ...listed, files: listed.files.filter(kept.shown) };
+    if (listing) return (result as DirEntry[]).filter(entry => kept.shown(entry.name));
+    const listed = result as { matches?: { relPath: string }[] };
     return listed.matches ? { ...listed, matches: listed.matches.filter(match => kept.shown(match.relPath)) } : result;
   }
 
@@ -226,26 +227,39 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
     drop(topicDir);
     const entry = { sameOwner: () => true, stop() {} };
     watches.set(topicDir, entry);
+    const failed = (error: unknown, ends = true) => {
+      ports.logger.warn('device file watch failed', { ends, error: String(error) });
+      if (ends) drop(topicDir, entry);
+    };
     try {
       const { owner, sameOwner, current } = captureOwner(ports);
       entry.sameOwner = sameOwner;
       const wanted = () => watches.get(topicDir) === entry && sameOwner();
       const { exec, workdir } = await openedFolder({ op: 'watch', workdir: topicDir }, null, ports.logger);
       if (exec.kind === 'ssh') return drop(topicDir, entry);
-      await assertReachable(ports.profileDir, workdir, [''], false, false);
-      const { shown } = await protectedBelow(workdir, ports.profileDir);
+      const visible = async () => {
+        await assertReachable(ports.profileDir, workdir, [''], false, false);
+        return protectedBelow(workdir, ports.profileDir);
+      };
+      await visible();
       if (!wanted() || !current()) return drop(topicDir, entry);
+      let changes: Parameters<ConstructorParameters<typeof WorkdirWatchManager>[0]>[0][] = [];
+      let sent = Promise.resolve();
+      const send = async () => {
+        const batch = changes;
+        changes = [];
+        const { shown } = await visible();
+        if (!wanted()) return drop(topicDir, entry);
+        for (const event of batch) if (shown(event.relPath)) ports.push(FILE_BROWSER_EVENT_CHANNEL, { ...event, workdir: topicDir }, owner);
+      };
       const manager = new WorkdirWatchManager(event => {
         if (!wanted()) return drop(topicDir, entry);
-        if (shown(event.relPath)) ports.push(FILE_BROWSER_EVENT_CHANNEL, { ...event, workdir: topicDir }, owner);
+        if (changes.push(event) === 1) sent = sent.then(send).catch(error => failed(error, error?.code === 'PERMISSION_DENIED'));
       });
       entry.stop = () => manager.stopAll();
       await manager.start(workdir, { hideMetaFiles: true });
       if (!wanted()) drop(topicDir, entry);
-    } catch (error) {
-      ports.logger.warn('device file watch did not start', { error: String(error) });
-      drop(topicDir, entry);
-    }
+    } catch (error) { failed(error); }
   }
 
   const folders = (topics: readonly string[]) => topics.map(parseFsWatchTopic).filter(dir => dir !== null);

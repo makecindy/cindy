@@ -20,6 +20,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -61,7 +62,8 @@ function setup(t: TestContext) {
     .map(c => c.name + ' ' + c.getSQLType() + (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
   sql.exec('CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, hidden_at INTEGER)');
   sql.exec('CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT)');
-  const insert = sql.prepare("INSERT INTO sessions(id,status,working_dir,remote_host_id,source) VALUES(?,'idle',?,?,?)");
+  sql.function('stored', dir => normalizeWorkingDirForStorage(dir as string));
+  const insert = sql.prepare("INSERT INTO sessions(id,status,working_dir,remote_host_id,source) VALUES(?,'idle',stored(?),?,?)");
   insert.run('task', dirs.repo, null, 'desktop');
   insert.run('chat', dirs.chat, null, 'desktop');
   insert.run('companion', dirs.companion, null, 'bot');
@@ -260,7 +262,7 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
     blocked.push([home, '.SSH/note.txt']);
     for (const alias of ['/System/Volumes/Data', '/.nofollow']) blocked.push([alias + w.profileDir, 'note.txt'], [alias + home, '.ssh/note.txt']);
   }
-  w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('wide','idle',?,'desktop')").run(w.root);
+  w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('wide','idle',stored(?),'desktop')").run(w.root);
   for (const [workdir, relPath] of blocked) {
     for (const op of ['readFile', 'stat', 'thumbnail', 'deleteEntry']) await refused(call(op, { workdir, relPath }));
     await refused(call('writeFile', { workdir, relPath, content: 'late' }));
@@ -279,12 +281,19 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   await refused(call('deleteEntry', { workdir: w.root, relPath: 'CindyHost' }));
   await refused(call('deleteEntry', { workdir: base, relPath: 'home' }));
   for (const dir of [w.companion, w.profileDir]) assert.ok(fs.lstatSync(path.join(dir, 'way-out')).isSymbolicLink());
+  const names = async (workdir: string, relPath = '') =>
+    (await call('listDir', { workdir, relPath, includeIgnored: true }) as { name: string }[]).map(entry => entry.name);
+  fs.symlinkSync(path.join(w.root, 'team'), path.join(w.root, 'crew'), 'junction');
+  assert.deepEqual([await names(w.root, 'team'), await names(w.root, 'crew'), await names(path.join(w.root, 'team'))], [[], [], []]);
+  assert.deepEqual([(await names(home)).includes('.ssh'), await names(path.dirname(w.profileDir))], [false, []]);
+  assert.ok((await names(w.root)).includes('plain'));
   for (const dir of [w.profileDir, w.companion, w.ssh, w.root, w.chat])
     assert.equal(fs.readFileSync(path.join(dir, 'note.txt'), 'utf8'), PRIVATE);
   assert.match(JSON.stringify(await call('readFile', { workdir: w.chat })), new RegExp(PRIVATE));
   assert.match(JSON.stringify(await call('readFile', { workdir: w.plain })), new RegExp(PRIVATE));
   w.sql.exec("INSERT INTO bot_profiles VALUES('bot','active',NULL); INSERT INTO bot_session_links VALUES('companion','bot')");
   assert.match(JSON.stringify(await call('readFile', { workdir: w.companion })), new RegExp(PRIVATE));
+  assert.deepEqual(await names(w.root, 'team'), ['companion']);
 });
 
 test('a linked profile path still opens its session folders and nothing else', async t => {
@@ -293,7 +302,7 @@ test('a linked profile path still opens its session folders and nothing else', a
   fs.symlinkSync(w.root, linked, 'junction');
   const profileDir = path.join(linked, path.relative(w.root, w.profileDir));
   const chat = path.join(profileDir, 'workspaces', 'chat');
-  w.sql.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'chat'").run(chat);
+  w.sql.prepare("UPDATE sessions SET working_dir = stored(?) WHERE id = 'chat'").run(chat);
   const { call } = routed(t, { ...w, profileDir });
   assert.match(JSON.stringify(await call('readFile', { workdir: chat })), new RegExp(PRIVATE));
   for (const workdir of [profileDir, w.profileDir]) await refused(call('readFile', { workdir }));
@@ -301,7 +310,7 @@ test('a linked profile path still opens its session folders and nothing else', a
 
 test('a companion with a custom folder opens through its link, and a hidden one stays closed by either path', async t => {
   const w = setup(t);
-  const add = w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES(?,'idle',?,?)");
+  const add = w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES(?,'idle',stored(?),?)");
   const folders = ['shown', 'closed'].map(name => {
     const link = path.join(w.profileDir, 'workspaces', name);
     const real = path.join(w.root, 'custom-' + name);
@@ -359,7 +368,7 @@ test('file lists and searches leave out sensitive, profile and hidden files belo
   const rg = path.join(w.root, 'rg');
   const accented = path.join(w.root, 'École');
   fs.mkdirSync(accented);
-  w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('accented','idle',?,'bot')").run(accented);
+  w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('accented','idle',stored(?),'bot')").run(accented);
   const names = ['home/.ssh/note.txt', ...[accented, w.companion, w.profileDir, w.plain].map(dir => path.join(path.relative(base, dir), 'note.txt'))];
   const search = (honours: boolean) => fs.writeFileSync(rg, `#!${process.execPath}
 const args = process.argv.slice(2);
@@ -378,6 +387,8 @@ process.stdout.write(args[0] === '--files' ? names.map(name => './' + name + '\\
       assert.doesNotMatch(JSON.stringify(reply), /\.ssh|companion|CindyHost|cole/);
       if (honours && op === 'searchCollect') assert.equal(reply.totalMatches, 1);
     }
+    const capped = await call('listAllFiles', { workdir: base, relPath: undefined, cap: 1 }) as { files: string[]; truncated: boolean };
+    assert.deepEqual([capped.files.length, capped.truncated], [1, false]);
   }
 });
 
@@ -393,16 +404,16 @@ test('a shared-task guest reaches only the shared workspace, and only with the p
   const inner = path.join(w.repo, 'inner');
   fs.mkdirSync(inner);
   fs.writeFileSync(path.join(inner, 'note.txt'), PRIVATE);
-  const own = (dir: string, source: string) => w.sql.prepare("UPDATE sessions SET working_dir = ?, source = ? WHERE id = 'companion'").run(dir, source);
+  const own = (dir: string, source: string) => w.sql.prepare("UPDATE sessions SET working_dir = stored(?), source = ? WHERE id = 'companion'").run(dir, source);
   own(inner, 'bot');
   await refused(call('readFile', { relPath: 'inner/note.txt' }, guestPeer));
   own(w.companion, 'bot');
   w.sql.exec("UPDATE sessions SET source = 'bot' WHERE id = 'task'");
   assert.match(JSON.stringify(await call('readFile', {}, guestPeer)), new RegExp(PRIVATE));
   w.sql.exec("UPDATE sessions SET source = 'desktop' WHERE id = 'task'");
-  const moved = () => { w.sql.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'task'").run(w.plain); };
+  const moved = () => { w.sql.prepare("UPDATE sessions SET working_dir = stored(?) WHERE id = 'task'").run(w.plain); };
   await refused(call('readFile', {}, guestPeer, moved));
-  w.sql.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'task'").run(w.repo);
+  w.sql.prepare("UPDATE sessions SET working_dir = stored(?) WHERE id = 'task'").run(w.repo);
   state.canWrite = false;
   await refused(call('writeFile', { content: 'late' }, guestPeer));
   await refused(call('deleteEntry', {}, guestPeer));
@@ -456,6 +467,34 @@ test('a folder watch follows its subscription and sign-in, survives a hold and n
     watchers.at(-1)!.change(name.replace('CindyHost', path.relative(w.root, w.profileDir)));
   await until(() => pushes.length === 3);
   assert.equal((pushes[2].payload as { relPath: string }).relPath, 'plain/note.txt');
+
+  w.sql.exec("INSERT INTO bot_profiles VALUES('bot','active',NULL); INSERT INTO bot_session_links VALUES('companion','bot')");
+  const wide = watchers.at(-1)!;
+  subscriptions.subscribe('tablet', [fsWatchTopic(w.companion)]);
+  await until(() => watchers.at(-1)!.dir === w.companion && files.watching() === 2);
+  wide.change('team/companion/note.txt');
+  await until(() => pushes.length === 4);
+  watchers.at(-1)!.change('note.txt');
+  await until(() => pushes.length === 5);
+  w.sql.exec('UPDATE bot_profiles SET hidden_at = 1');
+  wide.change('team/companion/note.txt');
+  wide.change('plain/seen.txt');
+  watchers.at(-1)!.change('note.txt');
+  await until(() => watchers.at(-1)!.closed && pushes.length === 6);
+  assert.equal((pushes[5].payload as { relPath: string }).relPath, 'plain/seen.txt');
+  let asked = false;
+  setCurrentDbClient({ get drizzle() { asked = true; throw new Error('closed'); } } as never, 'A');
+  wide.change('plain/lost.txt');
+  await until(() => asked);
+  setCurrentDbClient(w.db, 'A');
+  wide.change('plain/note.txt');
+  await until(() => pushes.length === 7);
+  assert.equal((pushes[6].payload as { relPath: string }).relPath, 'plain/note.txt');
+  assert.equal(wide.closed, false);
+  setCurrentDbClient({ get drizzle() { commitVolatileAppSession('cloud', 'B', true); return w.db.drizzle; } } as never, 'A');
+  wide.change('plain/note.txt');
+  await until(() => wide.closed);
+  assert.equal(pushes.length, 7);
   files.dispose();
   assert.ok(watchers.every(watcher => watcher.closed));
 });

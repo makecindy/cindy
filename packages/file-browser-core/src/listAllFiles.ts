@@ -16,6 +16,7 @@ export interface ListAllFilesArgs {
   workdir: string;
   rgPath: string;
   cap?: number;
+  accepts?(relPath: string): boolean;
 }
 
 export interface ListAllFilesResult {
@@ -72,7 +73,7 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
       for (const raw of paths) {
         const normalized = raw.replace(/\\/g, '/');
         const clean = normalized.startsWith('./') ? normalized.slice(2) : normalized;
-        if (!clean) continue;
+        if (!clean || args.accepts?.(clean) === false) continue;
         if (files.length >= cap) {
           truncated = true;
           killRg('cap exceeded');

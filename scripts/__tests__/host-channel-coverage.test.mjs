@@ -278,7 +278,7 @@ test('completed companion, review and draft device invokes require a bound provi
     ['assembly/device-file-browser.ts', 'registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, files.invoke)', 'registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, other)', [files]],
     ['assembly/device-file-browser.ts', 'setTopicsReleasedListener(files.released)', 'noop()', [files]],
     ['agent/deviceFileBrowserCore.ts', 'arrival.assertWritable()', 'noop()', [files]],
-    ['agent/deviceFileBrowserCore.ts', 'await assertReachable(ports.profileDir, targets', 'await noop(ports.profileDir, targets', [files]],
+    ['agent/deviceFileBrowserCore.ts', 'await assertReachable(ports.profileDir, workdir', 'await noop(ports.profileDir, workdir', [files]],
     ['agent/composer-drafts.ts', 'store.get(sessionKey, true)', 'store.get(sessionKey)', [draft]],
     ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
   ]) {
