@@ -59,7 +59,8 @@ describe('Projects sidebar section', () => {
     expect(mainLayoutSource).toContain(': { sessionId, deviceId }),');
     expect(mainLayoutSource).toContain('cancelSupersededSessionLocate(committedPath)');
     expect(mainLayoutSource).toContain('locateDirectSessionRoute(committedPath)');
-    expect(mainLayoutSource).toContain('shouldLocateDirectSessionRoute({ previousCommittedPath, committedPath, restored })');
+    expect(mainLayoutSource).toContain('shouldLocateDirectSessionRoute({ previousCommittedPath, committedPath, restored, linkActivated })');
+    expect(mainLayoutSource).toContain('consumeSessionLinkActivation(committedPath)');
     expect(mainLayoutSource).not.toContain('requestMainListSectionExpand');
   });
 

@@ -1,17 +1,23 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const mockListSessions = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/sessionService', () => ({ list: mockListSessions }));
 
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { sessionsStore } from '@/lib/sessionsStore';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   cancelSupersededSessionLocate,
   consumeAutomaticSessionRouteRestore,
   consumePendingProjectFocus,
+  consumeSessionLinkActivation,
   createSessionNavigationSuppression,
   getPendingProjectFocus,
   locateDirectSessionRoute,
   markAutomaticSessionRouteRestore,
+  markSessionLinkActivation,
   ordinarySessionTargetFromRoute,
   pendingFocusMatchesSession,
   requestProjectFocus,
@@ -21,7 +27,22 @@ import {
 
 afterEach(() => {
   consumePendingProjectFocus();
+  sessionsStore.reset();
+  mockListSessions.mockReset();
 });
+
+function localSession(id: string, extra?: Partial<Session>): Session {
+  return {
+    id,
+    title: id,
+    agentKind: 'cc',
+    status: 'active',
+    workingDir: null,
+    createdAt: '2026-07-30T00:00:00.000Z',
+    updatedAt: '2026-07-30T00:00:00.000Z',
+    ...extra,
+  } as Session;
+}
 
 function remoteSession(id: string, extra?: Partial<Session>): Session {
   return {
@@ -242,6 +263,61 @@ describe('device-aware session locate requests', () => {
     }
   });
 
+  it('retargets an implicit locate from a cached remote origin when the local row hydrates', async () => {
+    remoteProjectsStore.setDeviceSessions('device-hydrate-1', 'Cached device', [
+      remoteSession('shared-hydrate-1'),
+    ]);
+    const { result } = renderHook(() => usePendingProjectFocus());
+    try {
+      act(() => {
+        requestProjectFocus('', { sessionId: 'shared-hydrate-1' });
+      });
+      expect(result.current).toMatchObject({
+        sessionId: 'shared-hydrate-1',
+        deviceId: 'device-hydrate-1',
+      });
+      mockListSessions.mockResolvedValue([localSession('shared-hydrate-1')]);
+      await act(async () => {
+        await sessionsStore.ensureByFilter('active');
+      });
+      expect(result.current?.sessionId).toBe('shared-hydrate-1');
+      expect(result.current?.deviceId).toBeUndefined();
+      expect(pendingFocusMatchesSession(result.current, {
+        id: 'shared-hydrate-1',
+        deviceLinkDeviceId: null,
+      })).toBe(true);
+      expect(pendingFocusMatchesSession(result.current, {
+        id: 'shared-hydrate-1',
+        deviceLinkDeviceId: 'device-hydrate-1',
+      })).toBe(false);
+    } finally {
+      remoteProjectsStore.removeDevice('device-hydrate-1');
+    }
+  });
+
+  it('keeps watching a late-resolved remote origin until local hydration arrives', async () => {
+    requestProjectFocus('', { sessionId: 'late-hydrate-2' });
+    try {
+      act(() => {
+        remoteProjectsStore.setDeviceSessions('device-hydrate-2', 'Late device', [
+          remoteSession('late-hydrate-2'),
+        ]);
+      });
+      expect(getPendingProjectFocus()).toMatchObject({
+        sessionId: 'late-hydrate-2',
+        deviceId: 'device-hydrate-2',
+      });
+      mockListSessions.mockResolvedValue([localSession('late-hydrate-2')]);
+      await act(async () => {
+        await sessionsStore.ensureByFilter('active');
+      });
+      expect(getPendingProjectFocus()?.sessionId).toBe('late-hydrate-2');
+      expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+    } finally {
+      remoteProjectsStore.removeDevice('device-hydrate-2');
+    }
+  });
+
   it('notifies usePendingProjectFocus subscribers when the implicit origin resolves', () => {
     const { result } = renderHook(() => usePendingProjectFocus());
     act(() => {
@@ -448,6 +524,39 @@ describe('automatic session route restoration suppression', () => {
       previousCommittedPath: '/cc-agent/orca/lead-1',
       committedPath: '/cc-agent/lead-1',
     })).toBe(false);
+  });
+
+  it('locates the same session again when an explicit link activation re-enters its route', () => {
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-1',
+      committedPath: '/cc-agent/session-1',
+      linkActivated: true,
+    })).toBe(true);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-1?device=device-1',
+      committedPath: '/cc-agent/session-1?device=device-1',
+      linkActivated: true,
+    })).toBe(true);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-1',
+      committedPath: '/cc-agent/session-1',
+      restored: true,
+      linkActivated: true,
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/settings',
+      committedPath: '/settings',
+      linkActivated: true,
+    })).toBe(false);
+  });
+
+  it('consumes a link activation marker only for the matching commit', () => {
+    markSessionLinkActivation('/cc-agent/session-1');
+    expect(consumeSessionLinkActivation('/cc-agent/session-2')).toBe(false);
+    expect(consumeSessionLinkActivation('/cc-agent/session-1')).toBe(false);
+    markSessionLinkActivation('/cc-agent/session-1');
+    expect(consumeSessionLinkActivation('/cc-agent/session-1')).toBe(true);
+    expect(consumeSessionLinkActivation('/cc-agent/session-1')).toBe(false);
   });
 
   it('consumes an automatic restore marker only for the matching commit', () => {

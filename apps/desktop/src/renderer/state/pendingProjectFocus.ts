@@ -43,27 +43,37 @@ function resolveImplicitSessionDeviceId(sessionId: string): string | undefined {
   });
 }
 
+function rebuildPendingSession(
+  focus: PendingFocus & { sessionId: string },
+  deviceId: string | undefined,
+): PendingFocus {
+  return {
+    sessionId: focus.sessionId,
+    ...(deviceId === undefined ? {} : { deviceId }),
+    workingDir: focus.workingDir,
+    nonce: focus.nonce,
+  };
+}
+
 function watchImplicitSession(nonce: number, sessionId: string): void {
   pendingImplicitSession = { nonce, sessionId };
   stopWatchingImplicitSession();
   const refresh = (): void => {
     if (!pendingImplicitSession || pendingImplicitSession.nonce !== nonce) return;
-    if (!pending || pending.nonce !== nonce) {
+    if (!pending || pending.nonce !== nonce || pending.sessionId !== sessionId) {
       pendingImplicitSession = null;
       stopWatchingImplicitSession();
       return;
     }
-    if (sessionsStore.findById(sessionId) !== null) {
-      pendingImplicitSession = null;
-      stopWatchingImplicitSession();
-      return;
-    }
+    const hasLocalSession = sessionsStore.findById(sessionId) !== null;
     const deviceId = resolveImplicitSessionDeviceId(sessionId);
-    if (deviceId === undefined) return;
-    pending = { sessionId, deviceId, workingDir: pending.workingDir, nonce: pending.nonce };
-    pendingImplicitSession = null;
-    stopWatchingImplicitSession();
-    emit();
+    const changed = (pending.deviceId ?? undefined) !== deviceId;
+    if (changed) pending = rebuildPendingSession(pending, deviceId);
+    if (hasLocalSession) {
+      pendingImplicitSession = null;
+      stopWatchingImplicitSession();
+    }
+    if (changed) emit();
   };
   const unsubscribeRemote = typeof remoteProjectsStore.subscribe === 'function'
     ? remoteProjectsStore.subscribe(refresh)
@@ -82,20 +92,20 @@ export function requestProjectFocus(workingDir: string, options?: ProjectFocusOp
   const rawDeviceId = options?.deviceId;
   const sessionId = options?.sessionId;
   let deviceId: string | undefined;
-  let implicitUnresolved = false;
+  let watchImplicit = false;
   if (rawDeviceId === 'local') {
     deviceId = undefined;
   } else if (rawDeviceId !== undefined) {
     deviceId = rawDeviceId;
   } else if (sessionId !== undefined) {
     deviceId = resolveImplicitSessionDeviceId(sessionId);
-    implicitUnresolved = deviceId === undefined && sessionsStore.findById(sessionId) === null;
+    watchImplicit = sessionsStore.findById(sessionId) === null;
   }
   const focus: ProjectFocusOptions = sessionId !== undefined
     ? { sessionId, ...(deviceId === undefined ? {} : { deviceId }) }
     : { ...(options?.onlyIfVisible === undefined ? {} : { onlyIfVisible: options.onlyIfVisible }) };
   pending = { ...focus, workingDir, nonce: nextNonce++ };
-  if (implicitUnresolved && sessionId !== undefined) {
+  if (watchImplicit && sessionId !== undefined) {
     watchImplicitSession(pending.nonce, sessionId);
   } else {
     pendingImplicitSession = null;
@@ -198,6 +208,7 @@ export function locateDirectSessionRoute(committedPath: string): void {
 }
 
 let automaticRestoredRoute: string | null = null;
+let explicitLinkActivationPath: string | null = null;
 
 export function markAutomaticSessionRouteRestore(targetPath: string): void {
   automaticRestoredRoute = targetPath;
@@ -209,6 +220,16 @@ export function consumeAutomaticSessionRouteRestore(committedPath: string): bool
   return restored;
 }
 
+export function markSessionLinkActivation(targetPath: string): void {
+  explicitLinkActivationPath = targetPath;
+}
+
+export function consumeSessionLinkActivation(committedPath: string): boolean {
+  const activated = explicitLinkActivationPath === committedPath;
+  explicitLinkActivationPath = null;
+  return activated;
+}
+
 function isCCAgentIndexPath(committedPath: string): boolean {
   const url = new URL(committedPath, 'https://cindy.invalid');
   return url.pathname === '/cc-agent' || url.pathname === '/cc-agent/';
@@ -218,12 +239,14 @@ export function shouldLocateDirectSessionRoute(args: {
   previousCommittedPath: string | null;
   committedPath: string;
   restored?: boolean;
+  linkActivated?: boolean;
 }): boolean {
   if (args.restored) return false;
-  if (args.previousCommittedPath === null) return false;
-  if (isCCAgentIndexPath(args.previousCommittedPath)) return false;
   const target = ordinarySessionTargetFromRoute(args.committedPath);
   if (!target) return false;
+  if (args.linkActivated) return true;
+  if (args.previousCommittedPath === null) return false;
+  if (isCCAgentIndexPath(args.previousCommittedPath)) return false;
   const previousTarget = ordinarySessionTargetFromRoute(args.previousCommittedPath);
   if (previousTarget
     && previousTarget.sessionId === target.sessionId

@@ -210,8 +210,10 @@ import { MainLayout } from '../MainLayout';
 import {
   consumeAutomaticSessionRouteRestore,
   consumePendingProjectFocus,
+  consumeSessionLinkActivation,
   getPendingProjectFocus,
   markAutomaticSessionRouteRestore,
+  markSessionLinkActivation,
 } from '@/state/pendingProjectFocus';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
@@ -700,9 +702,10 @@ describe('MainLayout session notifications across settings routes', () => {
 });
 
 describe('MainLayout session locate on route restoration', () => {
+  type LayoutNavigate = (url: string, options?: { state?: unknown; replace?: boolean }) => void;
   function mountLayout(path: string) {
     installElectronApi('darwin');
-    let navigateTo: ((url: string) => void) | null = null;
+    let navigateTo: LayoutNavigate | null = null;
     const NavigatorProbe = () => {
       const navigate = useNavigate();
       useEffect(() => {
@@ -720,9 +723,9 @@ describe('MainLayout session locate on route restoration', () => {
       </MemoryRouter>,
     );
     return {
-      visit: (url: string) => act(async () => {
+      visit: (url: string, options?: { state?: unknown; replace?: boolean }) => act(async () => {
         expect(navigateTo).not.toBeNull();
-        navigateTo?.(url);
+        navigateTo?.(url, options);
       }),
     };
   }
@@ -730,6 +733,7 @@ describe('MainLayout session locate on route restoration', () => {
   afterEach(() => {
     consumePendingProjectFocus();
     consumeAutomaticSessionRouteRestore('__reset__');
+    consumeSessionLinkActivation('__reset__');
   });
 
   it('does not locate when the renderer reloads directly on an ordinary task', () => {
@@ -770,5 +774,40 @@ describe('MainLayout session locate on route restoration', () => {
     await waitFor(() => {
       expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'notified-task' });
     });
+  });
+
+  it('locates a same-task message link that only changes navigation state', async () => {
+    const { visit } = mountLayout('/cc-agent/same-task');
+    expect(getPendingProjectFocus()).toBeNull();
+    markSessionLinkActivation('/cc-agent/same-task');
+    await visit('/cc-agent/same-task', {
+      state: {
+        searchJump: {
+          kind: 'conversation-search',
+          sessionId: 'same-task',
+          messageId: 'm1',
+          messageIdKind: 'clientId',
+          messageClientId: 'm1',
+        },
+      },
+    });
+    expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'same-task' });
+  });
+
+  it('does not locate same-path commits that only restore or canonicalize state', async () => {
+    const { visit } = mountLayout('/cc-agent/same-task');
+    expect(getPendingProjectFocus()).toBeNull();
+    await visit('/cc-agent/same-task', {
+      state: {
+        searchJump: {
+          kind: 'conversation-search',
+          sessionId: 'same-task',
+          messageId: 'm1',
+          messageIdKind: 'clientId',
+          messageClientId: 'm1',
+        },
+      },
+    });
+    expect(getPendingProjectFocus()).toBeNull();
   });
 });
