@@ -104,7 +104,16 @@ function RemoteBotSessionGate() {
     unresponsiveDevicesStore.subscribe,
     () => (deviceId ? unresponsiveDevicesStore.getSnapshot().has(deviceId) : false),
   );
-  const [unreachableDeviceId, setUnreachableDeviceId] = useState<string | null>(null);
+  const [unreachableDeviceId, setUnreachableDeviceId] = useState<string | null>(() => (
+    !requestedSessionId
+    && !!cloudActor
+    && !!deviceId
+    && cloudActor.homeDeviceId !== cloud.selfDeviceId
+    && !recoveryHere
+    && unresponsiveDevicesStore.getSnapshot().has(deviceId)
+      ? deviceId
+      : null
+  ));
   const [readInFlight, setReadInFlight] = useState(false);
   const readInFlightRef = useRef(false);
   const homeUnreachable = !!deviceId && unreachableDeviceId === deviceId;
@@ -143,6 +152,16 @@ function RemoteBotSessionGate() {
     setFailed(false);
     setOriginalTask(false);
     if (recoveringLocalLoad || (homeUnresponsive && cloudActor) || !deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) {
+      if (
+        homeUnresponsive
+        && cloudActor
+        && deviceId
+        && !requestedSessionId
+        && !recoveringLocalLoad
+        && cloudActor.homeDeviceId !== cloud.selfDeviceId
+      ) {
+        setUnreachableDeviceId(deviceId);
+      }
       readInFlightRef.current = false;
       setReadInFlight(false);
       return;

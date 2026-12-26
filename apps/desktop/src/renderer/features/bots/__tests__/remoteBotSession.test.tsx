@@ -1227,3 +1227,69 @@ it('keeps cloud recovery mounted until local-db:sessions:get finishes during an 
     vi.useRealTimers();
   }
 });
+
+it('keeps store-driven cloud recovery mounted until validation completes after the home responds again', async () => {
+  h.online = true;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  const defaultInvoke = h.invoke.getMockImplementation()!;
+  let resolveResource!: (value: unknown) => void;
+  let rejectSession!: (error: Error) => void;
+  let resourceAttempt = 0;
+  let sessionAttempt = 0;
+  h.invoke.mockImplementation((device, channel, args) => {
+    if (channel === 'maker:remote-resources:get') {
+      resourceAttempt += 1;
+      if (resourceAttempt === 1) return new Promise((resolve) => { resolveResource = resolve; });
+    }
+    if (channel === 'local-db:sessions:get') {
+      sessionAttempt += 1;
+      if (sessionAttempt === 1) return new Promise((_, reject) => { rejectSession = reject; });
+    }
+    return defaultInvoke(device, channel, args);
+  });
+  unresponsiveDevicesStore.apply('home', true);
+  vi.useFakeTimers();
+  try {
+    render(<RemoteBotSessionView />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const offlineNode = screen.getByText('cloud-offline-view');
+    expect(offlineNode.isConnected).toBe(true);
+    expect(resourceAttempt).toBe(0);
+
+    act(() => { unresponsiveDevicesStore.apply('home', false); });
+    expect(resourceAttempt).toBe(1);
+    expect(screen.getByText('cloud-offline-view')).toBe(offlineNode);
+    expect(offlineNode.isConnected).toBe(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(resourceAttempt).toBe(1);
+    expect(offlineNode.isConnected).toBe(true);
+
+    await act(async () => {
+      resolveResource({
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+        display: { title: 'Writer' },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'new-canonical' } }],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(sessionAttempt).toBe(1);
+    expect(screen.getByText('cloud-offline-view')).toBe(offlineNode);
+    expect(offlineNode.isConnected).toBe(true);
+
+    await act(async () => {
+      rejectSession(new Error('[DEVICE_LINK_TIMEOUT] session read timed out'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText('cloud-offline-view')).toBe(offlineNode);
+    expect(offlineNode.isConnected).toBe(true);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByText('remote-conversation')).toBeTruthy();
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+  } finally {
+    vi.useRealTimers();
+  }
+});
