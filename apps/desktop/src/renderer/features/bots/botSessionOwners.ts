@@ -174,6 +174,7 @@ export function createSessionEntryNavigator(
   let committedPath: string | null = null;
   let committedSinceOpen = new Set<string>();
   let pending: { entry: number; sessionId: string; islandEntryId: string; route: string } | null = null;
+  let pendingOrdinaryLocate: { entry: number; sessionId: string; isLatest: () => boolean } | null = null;
   const openBotTarget = (entry: number, sessionId: string, target: BotSessionEntryTarget, disposalId: string | undefined, messageClientId?: string) => {
     if (target.consumesAlert && disposalId) {
       if (committedPath === target.route) {
@@ -201,6 +202,7 @@ export function createSessionEntryNavigator(
   const open = (sessionId: string, messageClientId?: string, islandEntryId?: string, deviceId?: string) => {
     const entry = ++sequence;
     pending = null;
+    pendingOrdinaryLocate = null;
     committedSinceOpen = new Set();
     const ownerCurrent = deps.captureOwner?.() ?? (() => true);
     const isLatest = () => sequence === entry && ownerCurrent();
@@ -225,12 +227,6 @@ export function createSessionEntryNavigator(
       }
       let movedToBotPage = false;
       const ordinaryIsLatest = () => isLatest() && !movedToBotPage && committedSinceOpen.size === 0;
-      if (known) {
-        locateOrdinary(sessionId);
-        deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
-        return;
-      }
-      deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
       const locateSettledOrdinary = () => {
         if (!isLatest() || movedToBotPage) return;
         let targetSessionId: string | null = null;
@@ -239,8 +235,21 @@ export function createSessionEntryNavigator(
           if (!resolved || (targetSessionId !== null && targetSessionId !== resolved)) return;
           targetSessionId = resolved;
         }
-        locateOrdinary(targetSessionId ?? sessionId);
+        if (targetSessionId === null && committedPath !== null) {
+          targetSessionId = locateSessionIdForCommittedRoute(committedPath, sessionId);
+        }
+        if (targetSessionId !== null) {
+          locateOrdinary(targetSessionId);
+          return;
+        }
+        pendingOrdinaryLocate = { entry, sessionId, isLatest };
       };
+      if (known) {
+        deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
+        locateSettledOrdinary();
+        return;
+      }
+      deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
       void deps.resolveBotRoute(sessionId).then((target) => {
         if (!isLatest()) return;
         if (!target || target.route.startsWith('/cc-agent/')) {
@@ -262,10 +271,19 @@ export function createSessionEntryNavigator(
       committedPath = path;
       committedSinceOpen.add(path);
       const waiting = pending;
-      if (!waiting) return;
-      pending = null;
-      if (waiting.entry === sequence && waiting.route === path) {
-        deps.consumeAlert(waiting.sessionId, waiting.islandEntryId);
+      if (waiting) {
+        pending = null;
+        if (waiting.entry === sequence && waiting.route === path) {
+          deps.consumeAlert(waiting.sessionId, waiting.islandEntryId);
+        }
+      }
+      const waitingLocate = pendingOrdinaryLocate;
+      if (waitingLocate) {
+        pendingOrdinaryLocate = null;
+        if (waitingLocate.entry === sequence && waitingLocate.isLatest()) {
+          const owner = locateSessionIdForCommittedRoute(path, waitingLocate.sessionId);
+          if (owner !== null) locateOrdinary(owner);
+        }
       }
     },
   });

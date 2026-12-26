@@ -177,6 +177,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       resolveBotRoute: vi.fn(async () => null),
       openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
     });
+    open.locationCommitted('/cc-agent/same');
     open('same', 'message-1');
     await Promise.resolve();
     open('same');
@@ -243,9 +244,12 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       resolveBotRoute: vi.fn(async () => { throw new Error('profiles unavailable'); }),
       openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
     });
+    open.locationCommitted('/cc-agent/new');
     open('s-plain');
     await Promise.resolve();
     await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/s-plain');
     expect(locateOrdinarySession).toHaveBeenCalledWith('s-plain');
   });
 
@@ -265,6 +269,55 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     await Promise.resolve();
     expect(locateOrdinarySession).toHaveBeenCalledTimes(1);
     expect(locateOrdinarySession).toHaveBeenCalledWith('lead-1');
+  });
+
+  it('waits for the committed route before locating a local worker deep link', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('worker-1');
+    resolveBot({ route: '/cc-agent/worker-1', consumesAlert: false });
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-1');
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(1);
+    expect(locateOrdinarySession).toHaveBeenCalledWith('lead-1');
+  });
+
+  it('locates an already displayed worker route from its resolved lead owner', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-1');
+    open('worker-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(1);
+    expect(locateOrdinarySession).toHaveBeenCalledWith('lead-1');
+  });
+
+  it('drops the deferred locate when another route commits after the bot route settles', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('worker-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    open.locationCommitted('/settings');
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-1');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
   });
 
   it('does not treat a worker route for another session as the deferred entry target', async () => {
@@ -298,7 +351,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     expect(locateOrdinarySession).not.toHaveBeenCalled();
   });
 
-  it('locates a known ordinary cc-agent route immediately without re-reading bot profiles', () => {
+  it('locates a known ordinary cc-agent route once its route commits without re-reading bot profiles', () => {
     const locateOrdinarySession = vi.fn();
     const resolveBotRoute = vi.fn();
     const open = createSessionEntryNavigator({
@@ -306,9 +359,12 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       resolveBotRoute,
       openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
     });
+    open.locationCommitted('/cc-agent/new');
     open('s-task');
-    expect(locateOrdinarySession).toHaveBeenCalledWith('s-task');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
     expect(resolveBotRoute).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/s-task');
+    expect(locateOrdinarySession).toHaveBeenCalledWith('s-task');
   });
 
   it('carries the remote device identity into the locate request', async () => {
@@ -350,6 +406,8 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(openOrdinary).toHaveBeenCalledWith('self-task', 'message-1', expect.any(Function));
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/self-task');
     expect(locateOrdinarySession).toHaveBeenCalledWith('self-task');
   });
 
@@ -362,6 +420,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       resolveBotRoute: vi.fn(),
       openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
     });
+    open.locationCommitted('/cc-agent/self-task');
     open('self-task', 'message-1', undefined, 'self-device');
     await Promise.resolve();
     expect(openOrdinary).toHaveBeenCalledWith('self-task', 'message-1', expect.any(Function));

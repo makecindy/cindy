@@ -84,9 +84,6 @@ vi.mock('@/features/bots/companionCloudStore', () => ({
   getCompanionCloudSnapshot: () => ({ bots: emptyArray }),
   useCompanionCloud: () => ({ bots: emptyArray }),
 }));
-vi.mock('@/features/bots/useSessionEntryLocationCommits', () => ({
-  useSessionEntryLocationCommits: () => {},
-}));
 vi.mock('@/features/remote-device/DeviceConnectionIndicator', () => ({
   DeviceConnectionIndicator: () => null,
   NewDeviceArrivalNotice: () => null,
