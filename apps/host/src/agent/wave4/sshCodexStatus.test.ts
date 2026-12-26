@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,7 +36,7 @@ const remote = { remoteExists: true, remoteMtime: '2023-11-14T22:13:20.000Z' };
 const inert = 'invalid fixture, not a credential';
 type Hook = () => void | Promise<void>;
 
-async function fixture(t: TestContext, legacy = false, restart?: (host: unknown) => Promise<Restart>) {
+async function fixture(t: TestContext, legacy = false, restart?: (host: unknown, version: string) => Promise<Restart>) {
   const name = restart ? SSH_CODEX_SYNC_CHANNEL : channel;
   const routed: HostIpcEntry = restart ? { ...entry, channel: name, access: 'write' } : entry;
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-status-')));
@@ -337,7 +337,12 @@ test('old admission without a delivery guard keeps the strict hold check', async
 
 function restarts(outcome: Restart = { ok: true }) {
   const hosts: unknown[] = [];
-  return { hosts, async restart(host: unknown) { hosts.push(host); return outcome; } };
+  const versions: string[] = [];
+  return { hosts, versions, async restart(host: unknown, version: string) {
+    hosts.push(host);
+    versions.push(version);
+    return outcome;
+  } };
 }
 
 for (const outcome of [{ ok: true }, { ok: true, deferred: true }, { ok: false, reason: 'pkill_failed' }] as const) {
@@ -352,6 +357,8 @@ for (const outcome of [{ ok: true }, { ok: true, deferred: true }, { ok: false, 
     assert.ok(!JSON.stringify(result).includes(inert));
     assert.deepEqual(f.state.pushes, [inert]);
     assert.deepEqual(daemon.hosts, [f.host]);
+    assert.deepEqual(daemon.versions, [createHash('sha256').update(inert).digest('hex')]);
+    assert.ok(!JSON.stringify(result).includes(daemon.versions[0]!));
   });
 }
 

@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { __testing as dataOwner, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   collectProjectDevices,
   projectDisplayLabelWithMachine,
   resolveRemoteProjectMachineIdentity,
 } from '@/features/cc-agent/lib/remoteProjectIdentity';
-import { remoteSshHostsStore } from '@/lib/remoteSshHostsStore';
 
 function sshHost(
   id: string,
@@ -162,8 +162,22 @@ describe('projectDisplayLabelWithMachine', () => {
 });
 
 describe('remoteSshHostsStore', () => {
+  let remoteSshHostsStore: typeof import('@/lib/remoteSshHostsStore').remoteSshHostsStore;
+  let push: (value: RemoteHostSnapshot) => void;
+
+  beforeAll(async () => {
+    const remoteSsh = { onStatusChanged(fn: typeof push) { push = fn; } };
+    vi.stubGlobal('window', { electronAPI: { remoteSsh } });
+    try {
+      ({ remoteSshHostsStore } = await import('@/lib/remoteSshHostsStore'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   afterEach(() => {
     remoteSshHostsStore.reset();
+    dataOwner.reset();
     vi.unstubAllGlobals();
   });
 
@@ -197,6 +211,20 @@ describe('remoteSshHostsStore', () => {
     await ensurePromise;
 
     expect(remoteSshHostsStore.get()).toEqual([freshHost]);
+  });
+
+  it('keeps a pending restart across list refresh only for the same connection and account', () => {
+    const store = remoteSshHostsStore;
+    const host = { ...sshHost('remote'), statusChangedAt: 42 };
+    push({ ...host, codexRestartPending: true });
+    expect(store.replace([host])[0]?.codexRestartPending).toBe(true);
+    expect(store.replace([{ ...host, statusChangedAt: 43 }])[0]?.codexRestartPending).toBeUndefined();
+    push({ ...host, codexRestartPending: true });
+    setDataOwnerGeneration('other');
+    expect(store.replace([host])[0]?.codexRestartPending).toBeUndefined();
+    push({ ...host, codexRestartPending: true });
+    push(host);
+    expect(store.replace([host])[0]?.codexRestartPending).toBeUndefined();
   });
 
   it('removes a deleted host from the shared snapshot', () => {
