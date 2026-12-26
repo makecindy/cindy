@@ -1219,8 +1219,8 @@ export function SessionMenuSheet({
       onClosed={tagsSheet.closed}
     />
   ) : null;
+  const showingInfo = !messageOnly && view === 'info';
   if (Platform.OS === 'ios') {
-    const showingInfo = !messageOnly && view === 'info';
     return (
       <>
         <SessionDetailsNative
@@ -1259,6 +1259,7 @@ export function SessionMenuSheet({
       visible={tagsSheet.parentVisible}
     >
       <SheetSurface
+        importantForAccessibility={Platform.OS === 'android' && showingInfo ? 'no-hide-descendants' : undefined}
         bottomInset={insets.bottom}
         footer={showingQuestions ? undefined : renameFooter}
         pinnedTop={questionHeader}
@@ -1275,7 +1276,7 @@ export function SessionMenuSheet({
       >
         {showingQuestions ? null : menuContent}
       </SheetSurface>
-      {!messageOnly && view === 'info' ? (
+      {showingInfo ? (
         <Animated.View
           style={[styles.secondaryLayer, { transform: [{ translateY: secondaryTranslate }] }]}
           testID="session.infoLayer"
