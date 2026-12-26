@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InteractiveCardSpec } from '@cindy/im';
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
+import type { InteractionDecision } from '@cindy/maker-core';
+import { setMainLocale } from '../../../i18n.desktop';
 import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
-import { presentSharedPermissionCard } from '../permissionPresentation';
+import { permissionOutcomeText, presentSharedPermissionCard } from '../permissionPresentation';
 import {
   cancelPending,
   lookupPending,
@@ -109,6 +112,29 @@ describe('shared IM permission presentation', () => {
     await expect(p.result).resolves.toMatchObject({ behavior: 'deny', reason: 'session_disposed' });
     await vi.waitFor(() => expect(p.update).toHaveBeenCalledOnce());
     expect(p.update.mock.calls[0][1].body).toContain('来源：群 A');
+  });
+});
+
+describe('permissionOutcomeText', () => {
+  beforeEach(() => setMainLocale('zh-CN'));
+  afterEach(() => setMainLocale('en'));
+
+  it('distinguishes Forge persistent always-allow from session-scoped always-allow', () => {
+    const forge: InteractionDecision = {
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    };
+    expect(permissionOutcomeText(forge)).toBe('✅ 已允许（始终允许）');
+    expect(permissionOutcomeText({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ destination: 'session' }],
+    })).toBe('✅ 已允许（本任务）');
+    expect(permissionOutcomeText({ kind: 'permission', behavior: 'allow' })).toBe('✅ 已允许（仅本次）');
+
+    setMainLocale('en');
+    expect(permissionOutcomeText(forge)).toBe('✅ Allowed (always)');
   });
 });
 

@@ -622,6 +622,7 @@
       "modelUnavailable": "Modelo indisponível"
     },
     "memberTokenLimit": {
+      "repairOwner": "Não foi possível ler o limite salvo. Insira um novo limite ou desmarque a caixa para removê-lo e salve as alterações.",
       "menuItem": "Limite de uso",
       "title": "Limite de uso",
       "description": "Defina o máximo de tokens para {{name}} nos últimos 30 dias corridos. Ilimitado por padrão. Conta apenas tokens de entrada + saída (sem cache), não afeta seu próprio uso e também se aplica a chamadas recompartilhadas por esta pessoa.",
@@ -4664,7 +4665,13 @@
         "downloadError": {
           "incomplete": "Faltam partes deste modelo no repositório. Escolha outra versão ou outro modelo.",
           "checksum": "O arquivo do modelo baixado não passou na verificação. Tente novamente ou escolha outra versão se continuar falhando.",
-          "unavailable": "Não foi possível obter as informações dos arquivos deste modelo. Tente novamente mais tarde ou escolha outro modelo."
+          "unavailable": "Não foi possível obter as informações dos arquivos deste modelo. Tente novamente mais tarde ou escolha outro modelo.",
+          "network": "Não foi possível conectar ao Hugging Face. Verifique as configurações de rede ou proxy e tente novamente.",
+          "timeout": "A conexão com o Hugging Face expirou. Verifique as configurações de rede ou proxy e tente novamente.",
+          "forbidden": "Este modelo não pode ser baixado porque exige autorização do Hugging Face ou está restrito. Escolha outro modelo.",
+          "notFound": "O arquivo do modelo não existe ou foi removido. Escolha outro modelo.",
+          "blocked": "O endereço de download foi bloqueado pela política de segurança. Verifique as configurações de rede ou proxy e tente novamente.",
+          "size": "O tamanho do arquivo do modelo não corresponde ao catálogo. Escolha outro modelo ou tente novamente mais tarde."
         },
         "progress": {
           "install": "Instalando llama.cpp…",
@@ -7081,6 +7088,19 @@
       "toggleAria": "Alternar sugestões para a próxima mensagem"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Renovação do chat principal do amigo",
+        "hint": "O contexto do modelo é renovado após inatividade. Limites rígidos são imediatos. Deixe os tokens em branco para desativar.",
+        "softMessages": "Mensagens",
+        "hardMessages": "Limite rígido (mensagens)",
+        "softBytes": "Bytes",
+        "hardBytes": "Limite rígido (bytes)",
+        "idleMinutes": "Inatividade (min)",
+        "intervalMinutes": "Intervalo de verificação (min)",
+        "contextTokens": "Contexto atual (tokens)",
+        "invalid": "Use inteiros positivos. Os limites rígidos não podem ser inferiores aos normais. Intervalo máximo de 35791 minutos.",
+        "reset": "Redefinir renovação"
+      },
       "loading": "Carregando configurações de colaboração…",
       "title": "Colaboração",
       "remoteWorkerModel": "Modelo padrão para Workers remotos",
@@ -14955,7 +14975,7 @@
   },
   "update": {
     "banner": {
-      "title": "Atualizado para {{version}}",
+      "title": "Versão {{version}} pronta",
       "subtitle": "Reiniciar para aplicar",
       "nativeBuildTitle": "Versão para Apple silicon pronta",
       "nativeBuildSubtitle": "Reinicie para trocar; suas tarefas e configurações são mantidas",
@@ -18211,6 +18231,7 @@
           "previewTruncated": "…(truncado)",
           "choiceReceived": "Recebemos sua escolha.",
           "allowedSession": "✅ Permitido (esta tarefa)",
+          "allowedAlways": "✅ Permitido (sempre)",
           "allowedOnce": "✅ Permitido (só desta vez)",
           "expired": "⌛ Esta confirmação expirou",
           "denied": "❌ Negado",
@@ -21773,6 +21794,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "O computador que executa o modelo não consegue retomar esta tarefa. Crie uma nova tarefa pela lista de tarefas e copie o conteúdo necessário para continuar. A tarefa original e as mensagens na fila são mantidas.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "O limite de uso de 30 dias deste provedor pausou as solicitações remotas. Confira o uso em Acesso remoto e compartilhamento, aumente ou desative o limite e reenvie a mensagem.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Este modelo atingiu o limite de compartilhamento definido pelo proprietário. Escolha outro modelo disponível para continuar.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Este provedor compartilhado atingiu o limite de uso de 30 dias definido por quem compartilhou. Troque para outro provedor ou peça para ajustar o limite.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Esse computador não liberou para você este provedor ou o modelo selecionado. Se for seu próprio computador, ative “Permitir uso remoto” neste provedor lá. Se alguém compartilhou com você, peça ao proprietário para ajustar o acesso em Acesso remoto e compartilhamento. Você também pode escolher outro modelo.",
       "REMOTE_AGENT_FORK_FAILED": "O computador que executa o Agent não conseguiu iniciar uma nova tarefa a partir daqui. Tente novamente ou tente outra mensagem.",
       "REMOTE_AGENT_SHARE_PAUSED": "O proprietário pausou este compartilhamento para você, então estes modelos não podem ser usados até que ele seja retomado. Troque para outro modelo para continuar.",

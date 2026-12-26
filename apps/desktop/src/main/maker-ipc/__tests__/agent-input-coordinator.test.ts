@@ -42,7 +42,7 @@ import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, r
 import { createRestoredLocalTaskActionDeliveryGuard } from '../taskActionHost.js';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
-import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createInputEnqueueHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createDirectSteerHarness, createInputEnqueueHarness, createInputSteerHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import { beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction } from '../interactionRouter.js';
@@ -58,6 +58,7 @@ import { applyQueueHold } from '../queueHoldHandler.js';
 import { telegramQuestionOrigin, stampTelegramQuestionAnswer, TELEGRAM_QUESTION_ORIGIN, hasTelegramQuestionRoute } from '../telegramQuestionReply';
 import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, runHostWake, stampHostWakeInput } from '../channelTurnSignal';
 import { FORWARDED_REQUEST_RECEIPT } from '../../../shared/forwardedRequest.js';
+import { captureAgentRequest } from '../forwardedRequest.js';
 import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
 import { readFileSync } from 'node:fs';
@@ -65,7 +66,7 @@ import { resolve } from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AppServerResponseError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, isSessionAgentRequestReceipt, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   admitTaskAction,
@@ -159,6 +160,7 @@ import { manualQueueEditApproval } from '../../../shared/manualQueueEdit.js';
 import { HOST_ONLY_AGENT_PREFIX, NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices, buildMakerUserMessage, updateQueuedMessageText } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
+import { forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../orcaManualInterrupt.js';
 import {
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
@@ -619,11 +621,14 @@ describe('task action dispatch authorization', () => {
     expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
   });
 
-  it.each(['before group replies', 'inline group reply slot', 'current', 'revoked after restore'] as const)(
+  it.each(['before group replies', 'inline group reply slot', 'legacy plugin reply slot', 'current', 'revoked after restore'] as const)(
     'keeps paused local task messages across upgrades and rechecks delivery (%s)', async version => {
       const sid = 'target';
       const item = makeItem('queued-before-upgrade', 'Approved body', {
-        origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+        origin: {
+          kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body',
+          ...(version === 'legacy plugin reply slot' ? { pluginReply: { pluginId: 'plugin-a' } } : {}),
+        },
         taskActionRequiresAuthorization: true,
       });
       const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
@@ -662,7 +667,9 @@ describe('task action dispatch authorization', () => {
         } else {
           const textDigest = version === 'before group replies'
             ? '230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7'
-            : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
+            : version === 'legacy plugin reply slot'
+              ? '21a0d093f1d7fd4500be820f4e50451dc5a5cacaea5435793e05802ba851a69f'
+              : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
           sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1)').run(sid, JSON.stringify([
             item, { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: { ...baseline, textDigest } },
             { type: 'queue-user-paused', version: 1 },
@@ -1419,6 +1426,93 @@ describe('new images for a text-only local Codex task', () => {
   });
 
   it.each<[string, CodexImageRoute]>([
+    ['catalog says text only', { model: textOnly }],
+    ['pinned interface is text only', { model: alternate, pinnedImageInput: false }],
+  ])('stops a running-task image before steer when the %s', async (_name, codexImageRoute) => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.steerToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute });
+    await expect(steer({}, sid, imageItem('steer-fresh'))).rejects.toMatchObject(unsupported);
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [], steeringQueueClientIds: [], error: null, recovery: null,
+    });
+    const steerDirect = vi.fn(async () => { throw createModelImageInputUnsupportedError(); });
+    await expect(createDirectSteerHarness(codexImageRoute, { steer: steerDirect })(sid, imageMessage))
+      .rejects.toMatchObject(unsupported);
+    expect(steerDirect).not.toHaveBeenCalled();
+  });
+
+  it('lets the coordinator handle an image that was already queued before the route became text only', async () => {
+    const route: CodexImageRoute = { model: { id: 'fixture-model', supportsImageInput: true } };
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, imageItem('queued-image', '.png', route.model.id));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(({ clientId }) => clientId)).toContain('queued-image');
+
+    route.model.supportsImageInput = false;
+    h.steerToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute: route });
+    await expect(steer({}, sid, imageItem('queued-image', '.png', route.model.id), { removeFromQueue: true }))
+      .resolves.toBe(false);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [{ clientId: 'queued-image' }],
+      error: expect.stringContaining('[MODEL_IMAGE_INPUT_UNSUPPORTED]'),
+      recovery: { kind: 'queue-head', clientId: 'queued-image' },
+    });
+  });
+
+  it('does not cancel startup auto-resume when rejecting a text-only image enqueue or steer', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const noteStartupUserInput = vi.fn();
+    const codexImageRoute = { model: textOnly };
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      remote: false, codexImageRoute, noteStartupUserInput,
+    });
+    await expect(enqueue({}, sid, imageItem('fresh-enqueue'))).rejects.toMatchObject(unsupported);
+    expect(noteStartupUserInput).not.toHaveBeenCalled();
+
+    h.setRunning(true);
+    const { steer } = createInputSteerHarness(h.coordinator, {
+      remote: false, codexImageRoute, noteStartupUserInput,
+    });
+    await expect(steer({}, sid, imageItem('fresh-steer'))).rejects.toMatchObject(unsupported);
+    expect(noteStartupUserInput).not.toHaveBeenCalled();
+  });
+
+  it('rejects a direct image steer when the account changes during the route check', async () => {
+    let owner: object | null = {};
+    const route: CodexImageRoute = {
+      model: { id: 'fixture-model', supportsImageInput: true },
+      beforeRead: async () => { owner = {}; },
+    };
+    const steer = vi.fn(async () => 'steered');
+    await expect(createDirectSteerHarness(route, {
+      steer, getCurrentDbClientSnapshot: () => owner,
+    })(sid, imageMessage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED', message: 'Account changed before input',
+    });
+    expect(steer).not.toHaveBeenCalled();
+
+    const steerWithoutOwner = vi.fn(async () => 'steered');
+    await expect(createDirectSteerHarness({ model: textOnly }, {
+      steer: steerWithoutOwner, getCurrentDbClientSnapshot: () => null,
+    })(sid, imageMessage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED', message: 'Account changed before input',
+    });
+    expect(steerWithoutOwner).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, CodexImageRoute]>([
     ['the model supports images', { model: { id: 'fixture-model', supportsImageInput: true } }],
     ['the capability is unknown', { model: { id: 'fixture-model' } }],
     ['only the model name suggests text only', { model: { id: 'deepseek/deepseek-v4-pro' } }],
@@ -1449,6 +1543,15 @@ describe('new images for a text-only local Codex task', () => {
     const send = vi.fn(async () => 'sent');
     await createDirectSendHarness(codexImageRoute, { send })(sid, imageMessage);
     expect(send).toHaveBeenCalledOnce();
+
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute });
+    await expect(steer({}, sid, imageItem('steer-fresh', '.png', codexImageRoute.model.id))).resolves.toBe(true);
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    const steerDirect = vi.fn(async () => 'steered');
+    await createDirectSteerHarness(codexImageRoute, { steer: steerDirect })(sid, imageMessage);
+    expect(steerDirect).toHaveBeenCalledOnce();
   });
 
   it('does not stop GIF files, text, a requested route change or input from another device', async () => {
@@ -1464,11 +1567,20 @@ describe('new images for a text-only local Codex task', () => {
       await enqueue({}, sid, item);
       await flush();
       expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      await expect(createInputSteerHarness(h.coordinator, { remote, codexImageRoute })
+        .steer({}, sid, { ...item, clientId: item.clientId + '-steer' })).resolves.toBe(true);
+      expect(h.steerToAgent).toHaveBeenCalledOnce();
     }
     const send = vi.fn(async () => 'sent');
     await createDirectSendHarness(codexImageRoute, { send })(sid, { type: 'user', content: 'text' });
     await createDirectSendHarness(codexImageRoute, { send, remote: true })(sid, imageMessage);
     expect(send).toHaveBeenCalledTimes(2);
+    const directSteer = vi.fn(async () => 'steered');
+    await createDirectSteerHarness(codexImageRoute, { steer: directSteer })(sid, { type: 'user', content: 'text' });
+    await createDirectSteerHarness(codexImageRoute, { steer: directSteer, remote: true })(sid, imageMessage);
+    expect(directSteer).toHaveBeenCalledTimes(2);
   });
 
   it('keeps one recoverable message when dispatch rejects an image the early check allowed', async () => {
@@ -1524,6 +1636,80 @@ describe('INPUT_ENQUEUE from another computer for an ordinary plugin engine task
       message: expect.stringContaining('Plugin engine input requires the Worker Lead computer'),
     });
     expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('INPUT_ENQUEUE remote ACP companion input', () => {
+  const sid = 'companion-chat';
+  const canonical = {
+    clearedAt: null, agentKind: 'acp', source: 'bot', companion: { id: 'bot-1', role: 'canonical' },
+    orcaRole: null, orcaRemoteLead: null,
+  };
+  function companionInput() {
+    const item = makeItem('companion-input', 'Hello');
+    item.createOpts.agentKind = 'acp';
+    item.createOpts.providerId = 'acp-plugin:fixture:engine';
+    return item;
+  }
+
+  it('accepts a canonical conversation once and keeps its ACP route on a desktop retry', async () => {
+    const h = createHarness();
+    h.setAgentKind('acp');
+    h.setRunning(true);
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { getInputSessionRow: async () => canonical });
+    const item = companionInput();
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    expect(accept).toHaveBeenCalledOnce();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([
+      expect.objectContaining({ clientId: item.clientId, createOpts: item.createOpts }),
+    ]);
+    h.setRunning(false);
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { orcaRole: 'worker' },
+    { orcaRole: 'lead' },
+    { orcaRemoteLead: '{' },
+    { companion: null },
+    { companion: { id: 'bot-1', role: 'history' } },
+    { source: 'user' },
+    { agentKind: 'pi' },
+  ] as const)('rejects a session outside the canonical ACP case (%j)', async patch => {
+    const h = createHarness();
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      getInputSessionRow: async () => ({ ...canonical, ...patch }),
+    });
+    await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing controller', 'scoped peer', 'Orca input'])('does not admit %s as ordinary companion input', async scenario => {
+    const h = createHarness();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      controllerDeviceId: scenario === 'scoped peer' ? sharedTaskHostPeer('share', 'host') :
+        scenario === 'missing controller' ? '' : 'desktop',
+      getInputSessionRow: async () => canonical,
+    });
+    const item = companionInput();
+    if (scenario === 'Orca input') item.origin = makeOrcaBatchItem(item.clientId, item.text).origin;
+    await expect(enqueue({}, sid, item)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
+  it('rechecks the companion role under the send lock before enqueue', async () => {
+    const h = createHarness();
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const getInputSessionRow = vi.fn().mockResolvedValueOnce(canonical).mockResolvedValueOnce(canonical)
+      .mockResolvedValue({ ...canonical, orcaRole: 'worker' });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { getInputSessionRow });
+    await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(getInputSessionRow).toHaveBeenCalledTimes(3);
+    expect(accept).not.toHaveBeenCalled();
   });
 });
 
@@ -3946,6 +4132,7 @@ function createHarness(opts?: {
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
   isAwaitingBackgroundTasks?: AgentInputCoordinatorDeps['isAwaitingBackgroundTasks'];
+  hasPendingAgentSwitch?: AgentInputCoordinatorDeps['hasPendingAgentSwitch'];
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
   onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
   restoreLocalTaskActionGuard?: AgentInputCoordinatorDeps['restoreLocalTaskActionGuard'];
@@ -4127,6 +4314,7 @@ function createHarness(opts?: {
     isTurnRunning: () => running,
     ...(opts?.supportsSameTurnSteer ? { supportsSameTurnSteer: opts.supportsSameTurnSteer } : {}),
     ...(opts?.isAwaitingBackgroundTasks ? { isAwaitingBackgroundTasks: opts.isAwaitingBackgroundTasks } : {}),
+    ...(opts?.hasPendingAgentSwitch ? { hasPendingAgentSwitch: opts.hasPendingAgentSwitch } : {}),
     ...(opts?.remoteStartupRecovery ? { remoteStartupRecovery: opts.remoteStartupRecovery } : {}),
     isLiveTurnRunning: () => {
       if (liveRunningOverride === 'unknown') return undefined;
@@ -5517,6 +5705,35 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
     h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+  });
+
+  it('checks only pending owner text in the same Worker and delivers it once after the turn', async () => {
+    const h = createHarness(), sid = 'worker-queued-input';
+    const typed = (id: string) => stampTrustedDesktopQueuedOrigin(makeItem(id, 'Do not write.'), false);
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, typed('active'));
+    await flush();
+    h.coordinator.enqueue(sid, typed('withdrawn'));
+    expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(false);
+    markKnownOrcaWorkerSession(sid);
+    try {
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(true);
+      expect(h.coordinator.hasQueuedWorkerUserInput('other')).toBe(false);
+      h.coordinator.remove(sid, 'withdrawn');
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(false);
+      h.coordinator.enqueue(sid, { ...typed('lead'), origin: { kind: 'orca', senderLabel: 'Lead' } });
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(false);
+      h.coordinator.remove(sid, 'lead');
+      h.coordinator.enqueue(sid, typed('pending'));
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(true);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.coordinator.hasQueuedWorkerUserInput(sid)).toBe(false);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.coordinator.getAcceptedInputProvenance(sid)).toMatchObject({ clientId: 'pending' });
+    } finally { forgetKnownOrcaWorkerSession(sid); }
   });
 
   it('keeps a Worker Lead directive distinct from accepted human input', async () => {
@@ -13037,6 +13254,22 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
       expect(h.steerToAgent).not.toHaveBeenCalled();
       expect(queuedIds(h)).toEqual(['follow-up']);
     });
+
+  it('keeps a message queued while a model switch is pending', async () => {
+    let pendingSwitch = true;
+    const { h, setAwaiting } = await waitingHarness({ hasPendingAgentSwitch: () => pendingSwitch });
+    setAwaiting(true);
+    h.coordinator.enqueue(sid, makeItem('follow-up', 'follow up'));
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h)).toEqual(['follow-up']);
+
+    pendingSwitch = false;
+    h.coordinator.wakeSession(sid, 'pending-switch-cleared');
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(queuedIds(h)).toEqual([]);
+  });
 
   it('keeps a rejected message queued without retrying until the turn ends', async () => {
     const { h, setAwaiting } = await waitingHarness();
@@ -22750,6 +22983,53 @@ describe('Orca report durable recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([
+    { mode: 'result', shutdown: false },
+    { mode: 'throw', shutdown: false },
+    { mode: 'result', shutdown: true },
+    { mode: 'throw', shutdown: true },
+  ])('recovers an unaccepted report only on service shutdown ($mode, shutdown=$shutdown)', async ({ mode, shutdown }) => {
+    const h = createHarness();
+    const failure = '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_owner]';
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>(resolve => { releaseSend = resolve; });
+    let releaseAbort!: () => void;
+    const abortGate = new Promise<void>(resolve => { releaseAbort = resolve; });
+    h.abortSession.mockImplementationOnce(() => abortGate);
+    const entered = vi.fn();
+    h.sendToAgent.mockImplementationOnce(async () => {
+      entered();
+      await sendGate;
+      if (mode === 'throw') throw new Error(failure);
+      return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED', message: failure };
+    });
+    h.onResumableTurnError.mockImplementation((_sid, signals) => {
+      if (!canRecoverUndeliveredOrcaReport(signals.message)) return null;
+      return { reason: 'orca-report-preparation', error: signals.message, attempt: 1, maxAttempts: 5, sessionTotal: 1 };
+    });
+    await h.coordinator.ensureQueueRestored('lead');
+    h.coordinator.enqueue('lead', report());
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce());
+    try {
+      if (shutdown) h.coordinator.enqueue('lead', makeItem('ordinary', 'queued manual input'));
+      h.coordinator.stop('lead', { keepQueue: true, pauseQueue: true }, shutdown ? 'service-shutdown' : undefined);
+      releaseSend();
+      await flush();
+      if (shutdown) {
+        expect(h.coordinator.getProjection('lead').autoResumePending).toMatchObject({ reason: 'orca-report-preparation' });
+      } else {
+        expect(h.onResumableTurnError).not.toHaveBeenCalled();
+        expect(h.coordinator.getProjection('lead').autoResumePending).toBeUndefined();
+      }
+    } finally {
+      releaseAbort();
+      await flush();
+    }
+    const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+    expect(saved[0].clientId).toBe('report-1');
+    expect(saved[0].orcaReportDelivery?.recoveryBlocked).toBe(shutdown ? undefined : true);
+  });
+
   it.each(['unknown', 'denied', 'budget', 'capacity', 'unsupported', 'history'])('retains a classified %s failure without automatic replay', async reason => {
     const h = createHarness();
     const failure = `[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_${reason}] [SHARED_TASK_STAGE_allocation]`;
@@ -23058,6 +23338,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
       };
       const ports = {
         assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false,
+        isSessionAgentRequestReceipt,
         readTaskActionDispatchReceipt: () => undefined, readSenderIdentity: async () => ({}),
         sessionQueueOriginForDispatcher: () => ({
           kind: 'session', senderSessionId: 'parent', senderBotId: 'fixture', displayText: item.text,
@@ -27932,6 +28213,99 @@ describe('task receipt review intent', () => {
     expect(await restoreAutoReviewSteerIntent(receiptText, opts, async () => history, sid)).toBe(ownerText);
   });
 
+  it('keeps the owner request and request provenance across two task receipt and rework rounds', async () => {
+    const sid = 'buddy-task-receipt-two-rounds';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText1 = '任务完成：第一轮修复和测试。';
+    const reworkText1 = '请按原范围再修一次。';
+    const receiptText2 = '任务完成：第二轮修复和测试。';
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-1', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    const sendOpts: Array<Parameters<MakerSendTransactionSession['send']>[1]> = [];
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'runtime', agentKind: 'codex', workDir: '/answer', remoteHostId: null, isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts) => {
+        sendOpts.push(opts);
+        await opts?.onAccepted?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
+      statDirectory: async () => ({ isDirectory: () => true }),
+      getSession: () => session, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {}, checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/answer',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/answer', model: 'm' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {}, prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (_id, row) => {
+        history.push(JSON.parse(JSON.stringify({ ...row, createdAt: history.length + 1 })));
+      },
+      readAutoReviewHistory: async () => history, isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    const h = createHarness();
+    h.sendToAgent.mockImplementation(async (...args) => {
+      const result = await transaction.sendToAgentAccepted(...args);
+      expect(result.accepted).toBe(true);
+      return sendSuccess();
+    });
+    const receiptText = (text: string) => ({
+      origin: { kind: 'session' as const, senderSessionId: 'child-task', displayText: text, dispatchReceipt: { status: 'done' as const } },
+      autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId: sid, clientId: 'owner-1', plainBody: true as const } },
+    });
+    h.coordinator.enqueue(sid, makeItem('receipt-turn-1', receiptText1, receiptText(receiptText1)));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    await h.sendToAgent.mock.results[0]?.value;
+    expect(sendOpts[0]?.[AUTO_REVIEW_USER_INTENT]).toBe(ownerText);
+    expect(appendAutoReviewUserIntent(ownerText, receiptText1, sendOpts[0])).toBe(ownerText);
+    expect(history.at(-1)?.clientId).toBe('receipt-turn-1');
+    expect(history.at(-1)?.agentMeta?.autoReviewUserText).toEqual({
+      kind: 'agent-request', request: { sessionId: sid, clientId: 'owner-1', plainBody: true },
+    });
+    const active = h.coordinator.getAcceptedInputProvenance(sid);
+    expect(active?.delegatedRequest).toEqual({ sessionId: sid, clientId: 'owner-1', plainBody: true });
+    const rework = await captureAgentRequest(sid, reworkText1, {
+      clientId: active!.clientId,
+      ...(active!.delegatedRequest ? { delegatedRequest: active!.delegatedRequest } : {}),
+    }, async () => [], true, true, 'child-task');
+    expect(rework.autoReviewUserText).toEqual({
+      kind: 'agent-request',
+      request: { sessionId: sid, clientId: 'owner-1', plainBody: true, delegatedText: reworkText1 },
+    });
+    const secondReceipt = await captureAgentRequest('child-task', receiptText2, {
+      clientId: 'rework-1',
+      ...(rework.autoReviewUserText.request ? { delegatedRequest: rework.autoReviewUserText.request } : {}),
+    }, async () => [], true, true, sid);
+    expect(secondReceipt.autoReviewUserText).toEqual({
+      kind: 'agent-request', request: { sessionId: sid, clientId: 'owner-1', plainBody: true },
+    });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    h.coordinator.enqueue(sid, makeItem('receipt-turn-2', receiptText2, {
+      origin: { kind: 'session', senderSessionId: 'child-task', displayText: receiptText2, dispatchReceipt: { status: 'done' } },
+      autoReviewUserText: secondReceipt.autoReviewUserText,
+    }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    await h.sendToAgent.mock.results[1]?.value;
+    expect(sendOpts[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(ownerText);
+    expect(appendAutoReviewUserIntent(ownerText, receiptText2, sendOpts[1])).toBe(ownerText);
+    expect(history.at(-1)?.clientId).toBe('receipt-turn-2');
+    expect(history.at(-1)?.agentMeta?.autoReviewUserText).toEqual({
+      kind: 'agent-request', request: { sessionId: sid, clientId: 'owner-1', plainBody: true },
+    });
+  });
+
   const rejectedReceiptCases = [
     {
       label: 'without a dispatch receipt',
@@ -28007,6 +28381,7 @@ describe('task receipt review intent', () => {
       expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBeUndefined();
     } else {
       expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+      expect(appendAutoReviewUserIntent('stale live grant', receiptText, sendOpts)).toBe('');
     }
   });
 

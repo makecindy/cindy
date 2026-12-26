@@ -4818,8 +4818,10 @@ assertRouteCurrent();
     const turnRetryTracker = new TurnRetryTracker();
     const compactionStormTracker = new CompactionStormTracker();
     let modelSwitchRecord: { from: string; to: string } | null = null;
+    let contextSample: { turnId: string; usedTokens: number; sampledAt: number; contextWindow?: number } | undefined;
     const handleCompactBoundary = (): void => {
       if (sdkSessionId) this.deliveredTeammateInstructions.delete(sdkSessionId);
+      contextSample = undefined;
       nativeRecovery?.publish('codex', 'contextCompaction', {});
       compactionStormTracker.noteCompaction();
     };
@@ -4831,7 +4833,6 @@ assertRouteCurrent();
     let usageExecutionGeneration = 0;
     let contextRoute = randomUUID();
     let invalidatedContextTurn: string | null = null;
-    let contextSample: { turnId: string; usedTokens: number; sampledAt: number; contextWindow?: number } | undefined;
     const invalidateContextRoute = () => {
       invalidatedContextTurn = currentTurnId;
       contextRoute = randomUUID();
@@ -13020,7 +13021,7 @@ assertRouteCurrent();
             modelConfirmed,
             priceVariant,
           }));
-          if (isTurnInFlight && currentTurnId === params.turnId && currentTurnId !== invalidatedContextTurn && !manualCompact) {
+          if (lastUsageBoundaryAccepted && isTurnInFlight && currentTurnId === params.turnId && currentTurnId !== invalidatedContextTurn && !manualCompact) {
             contextSample = Number.isSafeInteger(last.inputTokens) && last.inputTokens > 0
               ? {
                   turnId: params.turnId,

@@ -34,6 +34,7 @@ import {
   visibleMessageTextForConversationSearch,
 } from './conversationSearch.pure';
 import { buildSnippetFromContent, SNIPPET_SOURCE_MAX_CHARS } from './cjkSeg';
+import { createRankedFtsReader } from './rankedFtsHits';
 import { resolveStoredWorkingDirCandidates } from './workingDirHistoryFilter';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
 import { describeErrorChain } from '../utils/errorChain.js';
@@ -473,6 +474,7 @@ async function runFtsArm(
   }
 
   const { clause, params } = buildFilterClause(args, workdirCandidates);
+  const rankedFilter = buildFilterClause(args, workdirCandidates, RANKED_HIT_COLUMNS);
   const limit = clampInternalPoolLimit(args.ftsPoolLimit, ARM_POOL);
   const baseResolveClient = readClient ?? getDbClient;
   const searchClient = baseResolveClient();
@@ -634,10 +636,21 @@ async function runFtsArm(
     const extraSelect = needsProjection
       ? ',\n           m.client_id   AS clientId,\n           m.agent_meta  AS agentMeta,\n           length(m.content) AS contentLength'
       : '';
-    const joinKeyword = isCloudStage ? 'CROSS JOIN' : 'JOIN';
-    const rankOrder = isCloudStage
-      ? '+messages_fts.rank, messages_fts.rowid'
-      : 'messages_fts.rank';
+    const rowSelect = `m.id          AS messageId,
+           m.session_id  AS sessionId,
+           m.role        AS role,
+           m.created_at  AS createdAt,
+           substr(m.content, 1, ?) AS content${extraSelect}`;
+    const readRankedRows = isCloudStage
+      ? null
+      : createRankedFtsReader<FtsQueryRow>(resolveClient, {
+          match: stage.match,
+          select: rowSelect,
+          selectParams: [SNIPPET_SOURCE_MAX_CHARS],
+          where: `${rankedFilter.clause}\n       ${extraClause}`,
+          whereParams: [...rankedFilter.params, ...extraParams],
+          firstReadSize: queryLimit,
+        });
     let stageAccepted = 0;
     let stageTruncated = false;
 
@@ -645,28 +658,25 @@ async function runFtsArm(
       const offset = page * limit;
       const offsetClause = offset > 0 ? ' OFFSET ?' : '';
       const querySql = `
-    SELECT m.id          AS messageId,
-           m.session_id  AS sessionId,
-           m.role        AS role,
-           m.created_at  AS createdAt,
-           substr(m.content, 1, ?) AS content${extraSelect}
+    SELECT ${rowSelect}
       FROM messages_fts
-      ${joinKeyword} messages m ON m.id = messages_fts.message_id
-      ${joinKeyword} sessions s ON s.id = m.session_id
+      CROSS JOIN messages m ON m.id = messages_fts.message_id
+      CROSS JOIN sessions s ON s.id = m.session_id
      WHERE messages_fts MATCH ?
        AND messages_fts.rank MATCH 'bm25()'
        AND ${clause}
        ${extraClause}
-     ORDER BY ${rankOrder}
+     ORDER BY +messages_fts.rank, messages_fts.rowid
      LIMIT ?${offsetClause}`;
       const queryParams = offset > 0
         ? [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...extraParams, queryLimit, offset]
         : [SNIPPET_SOURCE_MAX_CHARS, stage.match, ...params, ...extraParams, queryLimit];
 
-      const pageClient = resolveClient();
       let rows: FtsQueryRow[];
       try {
-        rows = await pageClient.query<FtsQueryRow>(querySql, queryParams);
+        rows = readRankedRows
+          ? await readRankedRows(offset, queryLimit)
+          : await resolveClient().query<FtsQueryRow>(querySql, queryParams);
       } catch (e) {
         handleQueryError(e);
         break stageLoop;
@@ -972,16 +982,20 @@ async function runVectorArm(
   }
 }
 
+const MESSAGE_COLUMNS = { sessionId: 'm.session_id', role: 'm.role' };
+const RANKED_HIT_COLUMNS = { sessionId: 's.id', role: 'ranked.role' };
+
 function buildFilterClause(
   args: SearchChatHistoryQueryArgs,
   workdirCandidates: string[] | null,
+  columns: typeof MESSAGE_COLUMNS = MESSAGE_COLUMNS,
 ): { clause: string; params: unknown[] } {
   const conds: string[] = ['m.rewind_at IS NULL'];
   if (args.remoteVisibleOnly) conds.push(remoteVisibleSessionSql('s'));
   const params: unknown[] = [];
   if (args.teammateId) {
     conds.push(
-      'EXISTS (SELECT 1 FROM bot_session_links hcf WHERE hcf.session_id = s.id AND hcf.bot_id = ?)',
+      's.id IN (SELECT hcf.session_id FROM bot_session_links hcf WHERE hcf.bot_id = ?)',
     );
     params.push(args.teammateId);
   }
@@ -990,7 +1004,7 @@ function buildFilterClause(
     params.push(args.source);
   }
   if (args.sessionIds && args.sessionIds.length > 0) {
-    conds.push(`m.session_id IN (${args.sessionIds.map(() => '?').join(',')})`);
+    conds.push(`${columns.sessionId} IN (${args.sessionIds.map(() => '?').join(',')})`);
     params.push(...args.sessionIds);
   }
   if (args.workdir) {
@@ -1029,7 +1043,7 @@ function buildFilterClause(
     conds.push('(s.cleared_at IS NULL OR m.created_at > s.cleared_at)');
   }
   if (args.roles && args.roles.length > 0) {
-    conds.push(`m.role IN (${args.roles.map(() => '?').join(',')})`);
+    conds.push(`${columns.role} IN (${args.roles.map(() => '?').join(',')})`);
     params.push(...args.roles);
   }
   return { clause: conds.join(' AND '), params };
@@ -1047,24 +1061,87 @@ type ContextBatchRow = MessageRow & {
   _side: 0 | 1 | 2;
 };
 
-function contextBranchSql(side: 'before' | 'anchor' | 'after', roleCount: number): string {
-  const sideOrder = side === 'before' ? 0 : side === 'anchor' ? 1 : 2;
-  const projection = `? AS _anchorOrder, ${sideOrder} AS _side,
+type ContextSide = 'before' | 'after';
+
+interface ContextRoleScan {
+  indexedRoles: string;
+  roles: readonly HistoryRole[];
+}
+
+const VISIBLE_ROLES: readonly HistoryRole[] = ['user', 'assistant'];
+const AUTHORITY_ROLES: readonly HistoryRole[] = ['user', 'ask_user', 'plan_review'];
+
+function indexedContextRoleScans(roles: readonly HistoryRole[]): ContextRoleScan[] {
+  const visible = {
+    indexedRoles: "('user', 'assistant')",
+    roles: roles.filter((role) => VISIBLE_ROLES.includes(role)),
+  };
+  const authority = {
+    indexedRoles: "('user', 'ask_user', 'plan_review')",
+    roles: roles.filter((role) => AUTHORITY_ROLES.includes(role)),
+  };
+  if (roles.length === 0) return [];
+  if (authority.roles.length === roles.length) return [authority];
+  if (visible.roles.length === roles.length) return [visible];
+  const covered = new Set([...visible.roles, ...authority.roles]);
+  return covered.size === roles.length ? [visible, authority] : [];
+}
+
+function contextProjection(side: 0 | 1 | 2): string {
+  return `? AS _anchorOrder, ${side} AS _side,
     m.id AS id, m.client_id AS clientId, m.session_id AS sessionId, m.role AS role,
     m.content AS content, m.tool_use_id AS toolUseId, m.agent_meta AS agentMeta,
     m.agent_kind AS agentKind, m.created_at AS createdAt, m.rewind_at AS rewindAt`;
-  if (side === 'anchor') {
-    return `SELECT ${projection} FROM messages m WHERE m.id = ? LIMIT 1`;
-  }
+}
+
+function contextAnchorQuery(anchor: ContextAnchor): { sql: string; params: unknown[] } {
+  return {
+    sql: `SELECT ${contextProjection(1)} FROM messages m WHERE m.id = ? LIMIT 1`,
+    params: [anchor.pageIndex, anchor.anchorId],
+  };
+}
+
+function contextSideQuery(
+  anchor: ContextAnchor,
+  side: ContextSide,
+  roles: readonly HistoryRole[],
+  radius: number,
+): { sql: string; params: unknown[] } {
+  const projection = contextProjection(side === 'before' ? 0 : 2);
   const comparison = `(m.created_at, m.id) ${side === 'before' ? '<' : '>'} (?, ?)`;
   const order = side === 'before' ? 'DESC' : 'ASC';
-  const roleClause =
-    roleCount > 0
-      ? ` AND m.role IN (${Array.from({ length: roleCount }, () => '?').join(',')})`
-      : '';
-  return `SELECT ${projection} FROM messages m
+  const nearest = (select: string, roleClause: string): string => `SELECT ${select} FROM messages m
     WHERE m.session_id = ? AND m.rewind_at IS NULL${roleClause} AND ${comparison}
     ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`;
+  const roleFilter = (scanRoles: readonly HistoryRole[]): string =>
+    ` AND m.role IN (${scanRoles.map(() => '?').join(',')})`;
+  const nearestParams = (scanRoles: readonly HistoryRole[]): unknown[] => [
+    anchor.sessionId,
+    ...scanRoles,
+    anchor.createdAt,
+    anchor.anchorId,
+    radius,
+  ];
+
+  const scans = indexedContextRoleScans(roles);
+  if (scans.length === 0) {
+    return {
+      sql: nearest(projection, roles.length > 0 ? roleFilter(roles) : ''),
+      params: [anchor.pageIndex, ...nearestParams(roles)],
+    };
+  }
+  const candidates = scans.map(
+    (scan) =>
+      `SELECT * FROM (${nearest(
+        'm.id AS id, m.created_at AS createdAt',
+        ` AND m.role IN ${scan.indexedRoles}${roleFilter(scan.roles)}`,
+      )})`,
+  );
+  return {
+    sql: `SELECT ${projection} FROM messages m WHERE m.id IN (
+      SELECT id FROM (${candidates.join(' UNION ')}) ORDER BY createdAt ${order}, id ${order} LIMIT ?)`,
+    params: [anchor.pageIndex, ...scans.flatMap((scan) => nearestParams(scan.roles)), radius],
+  };
 }
 
 async function fetchContextWindowsBatched(
@@ -1082,29 +1159,17 @@ async function fetchContextWindowsBatched(
     const parts: string[] = [];
     const params: unknown[] = [];
     for (const anchor of batch) {
-      if (radius > 0) {
-        parts.push(`SELECT * FROM (${contextBranchSql('before', uniqueRoles.length)})`);
-        params.push(
-          anchor.pageIndex,
-          anchor.sessionId,
-          ...uniqueRoles,
-          anchor.createdAt,
-          anchor.anchorId,
-          radius,
-        );
-      }
-      parts.push(`SELECT * FROM (${contextBranchSql('anchor', uniqueRoles.length)})`);
-      params.push(anchor.pageIndex, anchor.anchorId);
-      if (radius > 0) {
-        parts.push(`SELECT * FROM (${contextBranchSql('after', uniqueRoles.length)})`);
-        params.push(
-          anchor.pageIndex,
-          anchor.sessionId,
-          ...uniqueRoles,
-          anchor.createdAt,
-          anchor.anchorId,
-          radius,
-        );
+      const queries =
+        radius > 0
+          ? [
+              contextSideQuery(anchor, 'before', uniqueRoles, radius),
+              contextAnchorQuery(anchor),
+              contextSideQuery(anchor, 'after', uniqueRoles, radius),
+            ]
+          : [contextAnchorQuery(anchor)];
+      for (const query of queries) {
+        parts.push(`SELECT * FROM (${query.sql})`);
+        params.push(...query.params);
       }
     }
 

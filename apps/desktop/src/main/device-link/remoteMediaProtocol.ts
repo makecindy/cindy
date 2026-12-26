@@ -19,11 +19,13 @@ import { buildRangedFileResponse, buildRangedMediaResponse } from '../cindy-medi
 import { restrictSvg } from '../cindy-media/svgDocument';
 import { svgPreviewResponder } from '../cindy-media/svgPreview.desktop';
 import { remoteInvoke } from './index';
-import { DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
+import { DeviceLinkError, DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
 import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
 import * as cache from './remoteMediaCacheStore';
 import type { RemoteMediaEntry, StreamEntry } from './remoteMediaCacheStore';
 import { activeOwnerScopeKey } from '../appSessionState';
+import { playbackCache, playbackIdentity } from './remoteVideoCache';
+import { cachedVideoResponse } from './cachedVideoResponseCore';
 import { remoteFileVersionCache } from './remoteFileVersionCache';
 import {
   captureRemoteMediaCacheValidity,
@@ -414,6 +416,9 @@ interface InflightEntry {
 
 const inflight = new Map<string, InflightEntry>();
 
+const VIDEO_VERSION_RECHECK_MS = 30_000;
+const videoVersionChecks = new Map<string, number>();
+
 const guardIds = new WeakMap<() => void, number>();
 let nextGuardId = 0;
 function inflightKeyOf(deviceId: string, origUrl: string, guard?: () => void): string {
@@ -432,7 +437,28 @@ async function ensureEntryWithOrigin(
 ): Promise<ResolvedRemoteMediaEntry> {
   guard?.();
   const warm = lookupWarmPositiveEntry(deviceId, origUrl, preview);
-  if (warm) return warm;
+  if (warm) {
+    const stream = warm.entry;
+    if (stream.kind !== 'stream' || !stream.version || isImmutableRemoteMedia(origUrl)) return warm;
+    const current = captureFilePeerScope(deviceId);
+    const checkKey = JSON.stringify([activeOwnerScopeKey(), deviceId, origUrl, stream.version]);
+    const checkedAt = videoVersionChecks.get(checkKey);
+    if (checkedAt !== undefined && Date.now() - checkedAt < VIDEO_VERSION_RECHECK_MS) return warm;
+    const matches = await matchesVideoVersion(deviceId, origUrl, stream).catch(error => {
+      if (error instanceof DeviceLinkError) return true;
+      throw error;
+    });
+    guard?.();
+    if (!current()) throw new Error('FILE_PEER_CANCELLED');
+    if (matches) {
+      videoVersionChecks.delete(checkKey);
+      videoVersionChecks.set(checkKey, Date.now());
+      if (videoVersionChecks.size > 64) videoVersionChecks.delete(videoVersionChecks.keys().next().value!);
+      return warm;
+    }
+    videoVersionChecks.delete(checkKey);
+    cache.evictEntry(deviceId, origUrl, stream.ossKey);
+  }
   const previewKey = preview ? previewCacheUrl(origUrl, preview) : undefined;
   const k = inflightKeyOf(deviceId, previewKey ?? origUrl, guard);
   const currentGeneration = remoteMediaCacheGeneration();
@@ -540,9 +566,9 @@ function toEntry(
     );
   }
   if (isStreamable(fetched.mimeType) || fetched.size > LOCAL_BUFFER_MAX) {
-    return Promise.resolve(
-      cache.recordStream(deviceId, origUrl, fetched.ossKey, fetched.mimeType, fetched.size),
-    );
+    const entry = cache.recordStream(deviceId, origUrl, fetched.ossKey, fetched.mimeType, fetched.size);
+    if (fetched.mimeType.startsWith('video/') && validFileVersion(fetched.version)) entry.version = fetched.version;
+    return Promise.resolve(entry);
   }
   return downloadLocalEntry(deviceId, origUrl, fetched, assertCurrent);
 }
@@ -564,7 +590,7 @@ function createPeerStreamOssFallback(
 
     const resolveStreamEntry = async (): Promise<StreamEntry | null> => {
       const cached = cache.lookup(deviceId, origUrl);
-      if (cached?.kind === 'stream' && cached.size === metadata.size) return cached;
+      if (cached?.kind === 'stream' && matchesMetadata(cached)) return cached;
       const { ownerScope, generation } = syncMissingMediaCacheScope();
       const missingKey = deviceMissingMediaKey(ownerScope, deviceId, origUrl);
       if (isMissingMediaCached(missingKey, false, undefined)) return null;
@@ -582,6 +608,10 @@ function createPeerStreamOssFallback(
           assertOwner();
           guard?.();
           if (!fetched.ossKey || !matchesMetadata(fetched)) return null;
+          const version = await relayVideoVersion(deviceId, origUrl, fetched, metadata);
+          assertOwner();
+          guard?.();
+          if (!isPeerScopeCurrent() || fallbackSignal.aborted) return null;
           const recorded = cache.recordStream(
             deviceId,
             origUrl,
@@ -589,6 +619,7 @@ function createPeerStreamOssFallback(
             fetched.mimeType,
             fetched.size,
           );
+          if (version) recorded.version = version;
           markMissingMediaPresent(missingKey);
           return recorded;
         } catch (error) {
@@ -624,13 +655,13 @@ function createPeerStreamOssFallback(
     };
 
     const streamEntry = await resolveStreamEntry();
-    if (!streamEntry || fallbackSignal.aborted) return null;
+    if (!streamEntry || !matchesMetadata(streamEntry) || fallbackSignal.aborted) return null;
     assertOwner();
     guard?.();
     const expectedRange = rangeHeader.replace(/^bytes=/i, '');
     const expectedContentRange = `bytes ${expectedRange}/${metadata.size}`;
     try {
-      const response = await serveStream(streamEntry, rangeHeader, fallbackSignal);
+      const response = await serveStream(streamEntry, rangeHeader, fallbackSignal, deviceId, origUrl);
       const contentRange = response.headers.get('Content-Range')?.trim();
       if (response.status !== 206 || contentRange !== expectedContentRange || !response.body) {
         await response.body?.cancel().catch(() => undefined);
@@ -644,6 +675,21 @@ function createPeerStreamOssFallback(
   };
 }
 
+async function matchesVideoVersion(device: string, url: string, expected: MediaFetchResult) {
+  const response = await remoteInvoke(device, DL_MEDIA_FETCH_CHANNEL, [{ url, prepareOnly: true, metadataOnly: true }]);
+  if (!response.ok) return false;
+  const latest = response.result as MediaFetchResult;
+  return latest.version === expected.version && latest.size === expected.size && latest.mimeType === expected.mimeType;
+}
+
+async function relayVideoVersion(device: string, url: string, uploaded: MediaFetchResult, prepared?: MediaFetchResult) {
+  if (!uploaded.ossKey || !uploaded.mimeType.startsWith('video/') || !prepared ||
+    !validFileVersion(prepared.version) || !playbackIdentity(device, url, prepared)) return;
+  if (validFileVersion(uploaded.version)) return uploaded.version;
+  if (uploaded.size !== prepared.size || uploaded.mimeType !== prepared.mimeType) return;
+  if (await matchesVideoVersion(device, url, prepared).catch(() => false)) return prepared.version;
+}
+
 async function fetchAndCache(
   deviceId: string,
   origUrl: string,
@@ -652,6 +698,7 @@ async function fetchAndCache(
   preview?: RemoteMediaPreviewSpec,
 ): Promise<{ entry: RemoteMediaEntry | PeerStreamFileResult; isPreview: boolean }> {
   const assertCurrent = captureRemoteMediaOwner();
+  let prepared: MediaFetchResult | undefined;
   const fetched = await readRemoteDeviceFile(deviceId, origUrl, (target, channel, args) => {
     if (!(channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown })?.action === 'close')) guard?.();
     return remoteInvoke(target, channel, args);
@@ -659,6 +706,10 @@ async function fetchAndCache(
     maxPeerBytes: LOCAL_BUFFER_MAX,
     stream: true,
     playback: true,
+    playbackCache: metadata => {
+      prepared = metadata;
+      return playbackCache(deviceId, origUrl, metadata);
+    },
     playbackFallback: createPeerStreamOssFallback(deviceId, origUrl, guard),
     ...(preview ? { preview } : {}),
     assertCacheCurrent,
@@ -683,6 +734,8 @@ async function fetchAndCache(
     }
   }
   assertCurrent();
+  const version = prepared ? await relayVideoVersion(deviceId, origUrl, fetched, prepared) : undefined;
+  assertCurrent();
   const isPreview = Boolean(
     preview && fetched.inlineBase64 !== undefined && !validFileVersion(fetched.version),
   );
@@ -690,7 +743,7 @@ async function fetchAndCache(
   try {
     guard?.();
     return {
-      entry: await toEntry(deviceId, origUrl, fetched, assertCacheCurrent, cacheUrl),
+      entry: await toEntry(deviceId, origUrl, version ? { ...fetched, version } : fetched, assertCacheCurrent, cacheUrl),
       isPreview,
     };
   } catch (err) {
@@ -767,7 +820,12 @@ async function serveStream(
   entry: StreamEntry,
   rangeHeader: string | null,
   signal?: AbortSignal,
+  device?: string,
+  url?: string,
 ): Promise<Response> {
+  const video = device && url ? playbackCache(device, url, entry) : undefined;
+  if (video) return cachedVideoResponse(video, entry.size, entry.mimeType, rangeHeader, signal,
+    range => serveStream(entry, range, signal));
   cache.retainStream(entry);
   const upstreamController = new AbortController();
   let ended = false;
@@ -930,7 +988,7 @@ async function handleRemoteMedia(
           activePeerStreams.delete(peerStreamCacheKey(deviceId, parsed.origUrl));
           const promoted = cache.lookup(deviceId, parsed.origUrl);
           if (promoted?.kind === 'stream' && !signal?.aborted) {
-            const response = await serveStream(promoted, rangeHeader, signal);
+            const response = await serveStream(promoted, rangeHeader, signal, deviceId, parsed.origUrl);
             markMissingMediaPresent(missingKey);
             return response;
           }
@@ -943,7 +1001,7 @@ async function handleRemoteMedia(
       return serveLocal(entry, rangeHeader);
     }
     try {
-      const response = await serveStream(entry, rangeHeader, signal);
+      const response = await serveStream(entry, rangeHeader, signal, deviceId, parsed.origUrl);
       markMissingMediaPresent(missingKey);
       return response;
     } catch (err) {
@@ -965,7 +1023,7 @@ async function handleRemoteMedia(
           ? await fresh.serve(rangeHeader, signal)
           : fresh.kind === 'local'
             ? serveLocal(fresh, rangeHeader)
-            : await serveStream(fresh, rangeHeader, signal);
+            : await serveStream(fresh, rangeHeader, signal, deviceId, parsed.origUrl);
         markMissingMediaPresent(missingKey);
         return response;
       }
@@ -976,7 +1034,7 @@ async function handleRemoteMedia(
           return serveLocal(current, rangeHeader);
         }
         if (current && current.kind === 'stream' && current.ossKey !== entry.ossKey) {
-          const response = await serveStream(current, rangeHeader, signal);
+          const response = await serveStream(current, rangeHeader, signal, deviceId, parsed.origUrl);
           markMissingMediaPresent(missingKey);
           return response;
         }
@@ -1008,7 +1066,7 @@ async function handleRemoteMedia(
         ? await fresh.serve(rangeHeader, signal)
         : fresh.kind === 'local'
           ? serveLocal(fresh, rangeHeader)
-          : await serveStream(fresh, rangeHeader, signal);
+          : await serveStream(fresh, rangeHeader, signal, deviceId, parsed.origUrl);
       markMissingMediaPresent(missingKey);
       return response;
     }

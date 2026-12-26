@@ -149,6 +149,8 @@ import { desktopHibernationPorts } from './mcp-integrations/hibernateTaskWorktre
 import { startIdleWorktreeMaintenance } from './mcp-integrations/idleImWorktrees.js';
 import { broadcastBotProfileChanged } from './localDb/ipc/bots.js';
 import { scheduleReplyOrigins } from './scheduler-host/replyOriginFilesCore.js';
+import { readHostCollaborationSettings } from './maker-host/collaborationSettingsCore.js';
+import { getUserDataDir } from './userDataPath.js';
 import { startBotCanonicalRotationMaintenance } from './localDb/ipc/botCanonicalRotationCore.js';
 import { agentHandoffPending } from './maker-ipc/agentHandoffPendingSingleton.js';
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
@@ -924,10 +926,14 @@ import { pickSessionShareDirectory } from './session-share/sessionShareWindowCor
 import {
   consumeWritableDirectoryPickerGrants,
   issueWritableDirectoryPickerGrant,
-  issueWritableDirectoryRecentGrant,
   WritableDirectoryPickerGrantError,
 } from './maker-ipc/writableDirectoryPickerGrant.js';
-import { captureClientWritablePick, recordClientWritablePick, type ClientPickerWindow } from './maker-ipc/clientWritableDirectoryPickCore.js';
+import {
+  authorizeRecentWritablePick,
+  captureClientWritablePick,
+  recordClientWritablePick,
+  type ClientPickerWindow,
+} from './maker-ipc/clientWritableDirectoryPickCore.js';
 import { inspectProjectFolder } from './projectCreation.js';
 import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
 import { abortAllProjectImports, hasActiveProjectImports } from './projectImportCore.js';
@@ -2320,7 +2326,7 @@ function installHostClientMode(): boolean {
   });
   const regionalClient = createDesktopRegionalClientCoordinator({
     gate: regionalClientGate,
-    profileDir: () => app.getPath('userData'),
+    profileDir: () => resolveAttachedServiceProfile(app.getPath('userData')),
     publicKey: nativeWindowPublicKey,
     readOwner: () => ({ ...projectWindowOwnerStamp(), canEnterApp: authManager.getAuthState().canEnterApp }),
     readRealm: () => authManager.getActiveAuthRealm(),
@@ -9388,6 +9394,11 @@ const registerIpcHandlers = () => {
   });
   rebindChatEmbeddingSettingsWatcher();
   pluginMarketSyncScheduler.startPeriodic();
+  const clientPickerWindow = (event: Electron.IpcMainInvokeEvent): ClientPickerWindow => ({
+    document: event.senderFrame === event.sender.mainFrame ? capturePickerDocument?.(event.sender) : undefined,
+    owner: projectWindowOwnerStamp(), instance: localModeHost?.instance(),
+    boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+  });
   ipcMain.handle(
     'dialog:show-open-directory',
     async (
@@ -9419,11 +9430,7 @@ const registerIpcHandlers = () => {
           throw new Error('invalid writable directory grant scope');
         }
       }
-      const clientPicker = (): ClientPickerWindow => ({
-        document: event.senderFrame === event.sender.mainFrame ? capturePickerDocument?.(event.sender) : undefined,
-        owner: projectWindowOwnerStamp(), instance: localModeHost?.instance(),
-        boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
-      });
+      const clientPicker = (): ClientPickerWindow => clientPickerWindow(event);
       const clientPick = hostClientMode && writableGrantScope !== undefined
         ? captureClientWritablePick(clientPicker(), writableGrantScope) : undefined;
       const targetWin = projectScope !== undefined || clientPick ? BrowserWindow.fromWebContents(event.sender) : getWindow() ?? BrowserWindow.getFocusedWindow();
@@ -9494,14 +9501,28 @@ const registerIpcHandlers = () => {
       throwIpcError('INVALID_PARAMS', 'invalid writable directory grant scope');
     }
     try {
-      await issueWritableDirectoryRecentGrant({
+      await authorizeRecentWritablePick({
         scopeId: writableGrantScope,
         senderId: event.sender.id,
         directory,
         isRecentProject: (candidate) => hasRecentWorkdir(candidate),
+        ...(hostClientMode ? {
+          client: {
+            current: () => clientPickerWindow(event),
+            async listRecentProjects(signal: AbortSignal) {
+              const client = localModeHost?.authClient();
+              if (!client) throwIpcError('PRECONDITION_FAILED', 'Host unavailable');
+              const rows = await client.request('/api/recent-workdirs/list', null, signal);
+              if (!Array.isArray(rows)) throw new Error('Recent project list unavailable');
+              return rows.flatMap(row => row && typeof row === 'object'
+                && typeof (row as { path?: unknown }).path === 'string' ? [(row as { path: string }).path] : []);
+            },
+          },
+        } : {}),
       });
     } catch (error) {
       if (error instanceof WritableDirectoryPickerGrantError) throwIpcError(error.code, error.message);
+      if (isIpcError(error)) throw error;
       recentWritableDirectoryLog.warn('recent writable directory authorization failed', {
         error: String(error),
       });
@@ -12975,7 +12996,10 @@ function startReadyWorktreeMaintenance(): void {
       hasDraft: async id => (await getDesktopComposerDraft(id)).draft !== null,
       log: dbClientLog,
     };
-  }, { log: dbClientLog });
+  }, {
+    log: dbClientLog,
+    readSettings: async () => (await readHostCollaborationSettings(getUserDataDir())).botRotation,
+  });
   startWorktreeRecycleMaintenance({
     isReady,
     onReady: async () => {

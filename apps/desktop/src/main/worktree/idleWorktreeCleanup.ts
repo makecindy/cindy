@@ -85,6 +85,7 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const GIT_READ_OPTS = {
   timeoutMs: 5_000,
   disableFsMonitor: true,
+  avoidMacGitInstallPrompt: true,
   extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
 };
 const GIT_LISTING_READ_OPTS = { ...GIT_READ_OPTS, maxBuffer: GIT_LISTING_MAX_BUFFER };
@@ -1180,7 +1181,7 @@ async function inspectCleanupCandidates(
       : (wtPath: string) =>
           hasActiveGitOperation(
             wtPath,
-            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
+            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false, avoidMacGitInstallPrompt: true },
             probeExec,
           ));
   let probesPending = false;
@@ -1897,7 +1898,7 @@ async function cleanupWorktrees(
       : (wtPath: string) =>
           hasActiveGitOperation(
             wtPath,
-            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
+            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false, avoidMacGitInstallPrompt: true },
             exec,
           ));
   const allowUnpushed = req.allowUnpushed === true;
@@ -2176,7 +2177,7 @@ async function cleanupWorktrees(
               }
               await reapAbandonedWorktreeRuntimeLeases(fresh.path, deps?.assertWriteAllowed);
               if (force && fresh.protectedReason === 'locked') {
-                await exec(['worktree', 'unlock', fresh.path], physicalRepo).catch(() => {});
+                await exec(['worktree', 'unlock', fresh.path], physicalRepo, { avoidMacGitInstallPrompt: true }).catch(() => {});
               }
               const currentIdentity = await readDirectoryIdentity(fresh.path, fs).catch(() => null);
               if (!currentIdentity || currentIdentity !== beforeDirectoryIdentity) {
@@ -2186,19 +2187,19 @@ async function cleanupWorktrees(
                 deps?.assertWriteAllowed?.();
                 return fs.rm(target, options);
               }, fresh.path);
-              await exec(['worktree', 'prune'], physicalRepo).catch(() => {});
+              await exec(['worktree', 'prune'], physicalRepo, { avoidMacGitInstallPrompt: true }).catch(() => {});
             } else if (useMultibox) {
               await reapAbandonedWorktreeRuntimeLeases(fresh.path, deps?.assertWriteAllowed);
               if (force && fresh.protectedReason === 'locked') {
-                await exec(['worktree', 'unlock', fresh.path], physicalRepo).catch(() => {});
+                await exec(['worktree', 'unlock', fresh.path], physicalRepo, { avoidMacGitInstallPrompt: true }).catch(() => {});
               }
-              await exec(buildMultiboxRemoveArgs(fresh.path, { force }), physicalRepo, { extraEnv: buildMultiboxGitEnv() });
+              await exec(buildMultiboxRemoveArgs(fresh.path, { force }), physicalRepo, { extraEnv: buildMultiboxGitEnv(), avoidMacGitInstallPrompt: true });
             } else if (force && fresh.protectedReason === 'locked') {
-              await exec(['worktree', 'remove', '--force', '--force', fresh.path], physicalRepo);
+              await exec(['worktree', 'remove', '--force', '--force', fresh.path], physicalRepo, { avoidMacGitInstallPrompt: true });
             } else if (force) {
-              await exec(['worktree', 'remove', '--force', fresh.path], physicalRepo);
+              await exec(['worktree', 'remove', '--force', fresh.path], physicalRepo, { avoidMacGitInstallPrompt: true });
             } else {
-              await exec(['worktree', 'remove', fresh.path], physicalRepo);
+              await exec(['worktree', 'remove', fresh.path], physicalRepo, { avoidMacGitInstallPrompt: true });
             }
           } catch (err) {
             log.warn('worktree removal command failed', {

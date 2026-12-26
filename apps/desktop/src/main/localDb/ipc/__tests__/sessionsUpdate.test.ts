@@ -277,6 +277,8 @@ import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { recordTaskArchiveRestores } from '../../../task-management/restoreObserver.js';
 import { taskManagementStore } from '../../../task-management/store.js';
+import { createTaskArchiveEngine } from '../../../task-management/engine.js';
+import type { ArchiveCandidateRow } from '../../../task-management/eligibility.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { createRemoteSessionsCompleter, createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sessionStatusRemote.js';
 import { completeSessionsOnDesktop } from '../../completeSessions.desktop.js';
@@ -441,10 +443,10 @@ async function invokeUpdate(id: string, patch: Record<string, unknown>): Promise
   return handler({}, id, patch);
 }
 
-async function invokePatchMeta(id: string, patch: Record<string, unknown>): Promise<unknown> {
+async function invokePatchMeta(id: string, patch: Record<string, unknown>, ...options: unknown[]): Promise<unknown> {
   const handler = h.handlers.get('local-db:sessions:patch-meta');
   if (!handler) throw new Error('patch-meta handler not registered');
-  return handler({}, id, patch);
+  return handler({}, id, patch, ...options);
 }
 
 async function invokeCreate(body: Record<string, unknown>): Promise<unknown> {
@@ -1120,6 +1122,41 @@ describe('local-db:sessions:update handler wiring', () => {
       h.sqlite!.prepare("UPDATE sessions SET title = 'New Maker' WHERE id = 'codex-local'").run();
       vi.mocked(notifyGhostSessionEvent).mockClear();
       h.tapWindowBroadcast.mockClear();
+    });
+
+    const remoteRename = (title: string, ...options: unknown[]) => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'peer', channel: 'local-db:sessions:patch-meta' },
+      () => invokePatchMeta('codex-local', { title }, ...options),
+    );
+
+    it('withholds remote automatic titles before the first message is stored', async () => {
+      const placeholder = opening.slice(0, 40).trimEnd();
+      await remoteRename(placeholder, { titleRepeatsInput: true });
+      await remoteRename('Reply: Celadon lighthouse', { titleRepeatsInput: true });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe('Reply: Celadon lighthouse');
+      expect(windowTitles()).toEqual([placeholder, 'Reply: Celadon lighthouse']);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it('recognizes a legacy remote automatic title from the stored opening message', async () => {
+      h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('opening', 'opening', 'codex-local', 'user', ?, 1000)").run(opening);
+      const placeholder = opening.slice(0, 40).trimEnd();
+      await remoteRename(placeholder);
+      await remoteRename('Reply: Celadon lighthouse');
+      await remoteRename('Release notes');
+      await remoteRename('Celadon lighthouse');
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([placeholder, 'Reply: Celadon lighthouse', 'Release notes', 'Celadon lighthouse']);
+      expect(pluginTitles()).toEqual(['Release notes', 'Celadon lighthouse']);
+    });
+
+    it('reports a remote manual rename even when it repeats the stored opening message', async () => {
+      h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('opening', 'opening', 'codex-local', 'user', ?, 1000)").run(opening);
+      await remoteRename('Celadon lighthouse', { titleRepeatsInput: false });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe('Celadon lighthouse');
+      expect(pluginTitles()).toEqual(['Celadon lighthouse']);
     });
 
     it.each([
@@ -4417,4 +4454,70 @@ describe('busy archive guard', () => {
     expect(h.requestRecycle).not.toHaveBeenCalledWith('busy', expect.anything(), expect.anything());
     expect(h.runtimeCleanup).not.toHaveBeenCalledWith('busy');
   });
+});
+
+it('idle archive transaction guard rejects a task snoozed after the engine read', async () => {
+  h.sqlite!.exec(`
+    CREATE TABLE IF NOT EXISTS shared_task_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+      shared_task_id TEXT NOT NULL, session_id TEXT NOT NULL, revision INTEGER NOT NULL,
+      kind TEXT NOT NULL, terminal INTEGER NOT NULL, snapshot TEXT, recorded_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS shared_task_events_revision_idx ON shared_task_events (shared_task_id, kind, revision);
+    CREATE TABLE IF NOT EXISTS schedules (target_session_id TEXT, status TEXT);
+    CREATE TABLE IF NOT EXISTS session_goals (session_id TEXT, status TEXT);
+    CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots (session_id TEXT, payload TEXT);
+    CREATE TABLE IF NOT EXISTS im_bindings (target_session_id TEXT);
+  `);
+  h.sqlite!.prepare("UPDATE sessions SET status='active', last_activity_at=1, updated_at=1, snoozed_until=NULL, snoozed_at=NULL, user_send_at=50, source='desktop', pinned_at=NULL, hidden_at=NULL, worktree_path=NULL, remote_host_id=NULL, agent_device_id=NULL, orca_role=NULL, orca_remote_lead=NULL, active_turn_started_at=NULL, last_turn_ended_at=NULL WHERE id='codex-local'").run();
+  Object.assign(h.client!, { tx: async (name: string, args: unknown) => runDbTransaction(h.sqlite!, { name, args }) });
+  const future = Date.now() + 60_000;
+  const readCandidate = (): ArchiveCandidateRow => ({
+    ...(h.sqlite!.prepare(
+      `SELECT id, status, updated_at AS updatedAt, last_activity_at AS lastActivityAt,
+        pinned_at AS pinnedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt,
+        user_send_at AS userSendAt, hidden_at AS hiddenAt, source, worktree_path AS worktreePath,
+        remote_host_id AS remoteHostId, agent_device_id AS agentDeviceId, orca_role AS orcaRole,
+        orca_remote_lead AS orcaRemoteLead, active_turn_started_at AS activeTurnStartedAt,
+        last_turn_ended_at AS lastTurnEndedAt
+       FROM sessions WHERE id = 'codex-local'`,
+    ).get() as Omit<ArchiveCandidateRow, 'automation' | 'goal' | 'shared' | 'queued' | 'attached'>),
+    automation: 0, goal: 0, shared: 0, queued: 0, attached: 0,
+  });
+  const warnings: unknown[] = [];
+  const engine = createTaskArchiveEngine({
+    scope: () => 'owner-a:1',
+    ownerId: () => 'owner-a',
+    settings: () => ({ enabled: true, days: 7 }),
+    restoredAt: () => ({}),
+    countActive: async () => 1,
+    list: async (afterId) => afterId ? [] : [readCandidate()],
+    read: async () => {
+      const captured = readCandidate();
+      await patchSessionMetaInDb('codex-local', { snoozedUntil: new Date(future).toISOString() });
+      return captured;
+    },
+    protection: () => ({ ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false }),
+    busy: () => false,
+    waiting: () => false,
+    pending: async () => false,
+    withLock: async (_id, run) => run(),
+    archive: async (id, cutoff, beforeWrite) => {
+      const updated = await patchSessionMetaInDb(id, { status: 'archived' }, {
+        routeLockHeld: true, beforeWrite, idleArchiveCutoff: cutoff,
+      });
+      return Date.parse(updated.updatedAt);
+    },
+    restore: async () => {},
+    notice: () => {},
+    now: () => Date.now(),
+    warn: error => warnings.push(error),
+    loadBotCreatedIds: async () => new Set(),
+    isUserTakenOver: async () => false,
+  });
+  await engine.check(true);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toMatchObject({ message: expect.stringContaining('Task is no longer idle') });
+  expect(h.sqlite!.prepare("SELECT status, snoozed_until AS until, snoozed_at AS at FROM sessions WHERE id = 'codex-local'").get())
+    .toEqual({ status: 'active', until: future, at: expect.any(Number) });
 });

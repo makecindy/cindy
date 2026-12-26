@@ -9,6 +9,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
+  - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
+  - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -117,7 +119,7 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 任务绑定的自动化如果 10 分钟内还会再次运行，新结果会先留在收件箱的 **进行中**。到时间后没有开始运行，任务才会移到 **待处理**。运行失败或需要你回答时，任务会立即移到 **待处理**。
 
-其他时候，自动化在后台运行不会移动任务，那一行只显示运行中。你发送消息、出现新结果或需要你处理时，任务才会移动。手机和电脑使用相同的顺序。
+自动化开始运行时，任务会移到 **进行中**。运行结束后，如果还有结果没处理，任务会回到 **待处理** 里原来的位置，有新结果时排到前面。运行中需要你回答时，任务会立即移到 **待处理**。手机和电脑使用相同的顺序。
 
 在手机收件箱里左滑置顶、仍绑定聊天或有自动化跟进的任务，点 **完成**。如果电脑上已有新进展，Cindy 会刷新列表，保留任务和新回复的未读标记，并在列表底部短暂提示。查看最新内容后，仍想标为已处理时，再点一次 **完成**。
 
@@ -246,3 +248,9 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在侧栏打开任一本机项目的设置，点击「批量移除本机空项目」。列表会标明「无任务」或「仅有归档任务」。筛选隐藏的活动任务仍算在内。
 
 勾选项目，点击「核对所选项目」，按目录核对后点击「移除项目」。这会清除所选项目的别名、图标、置顶和最近目录记录，保留任务和磁盘文件。若有项目未完成，请检查列出的项目是否新增了活动任务，核对设置后再试。
+
+## 调整伙伴主聊轮换
+
+打开「设置」→「通用」→「协同」→「伙伴主聊轮换」。要按当前上下文占用轮换，填入 Token 数并保存。留空关闭此条件。缺少当前底层会话的读数时，仍按消息数、字节数和年龄检查。轮换保留主聊、历史、定时任务和绑定。
+
+点「重置主聊轮换」可单独恢复默认值。默认每 60 分钟检查，空闲 30 分钟后，达到 800 条消息、8 MiB，或满 30 天且至少 40 条消息即可轮换。达到 2000 条或 16 MiB 无需等空闲。
