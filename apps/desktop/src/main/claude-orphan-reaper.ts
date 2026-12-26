@@ -735,6 +735,33 @@ export function killProcessTree(pid: number, childrenByParent: Map<number, numbe
   }
 }
 
+function killRegisteredChild(pid: number, original: WindowsProcessIdentity, scan: ScanResult): boolean {
+  if (!isValidPinnedWindowsTarget(pid, original)) return false;
+  let result: Win32NativePinnedKillResult;
+  try {
+    result = terminateWin32PinnedProcessTreeNative(pid, original);
+  } catch (err) {
+    result = { status: 'fallback', reason: describeSafeWin32Error(err) };
+  }
+  if (result.status === 'terminated') return true;
+  if (result.status === 'identity-mismatch' || result.status === 'not-found') return false;
+
+  // Keep the short taskkill fallback for scanned direct children, but account for PID reuse.
+  log.debug('retrying registered child cleanup', { pid, status: result.status });
+  try {
+    const current = readInitialTaskHostIdentity(pid);
+    if (
+      current?.start !== original.start ||
+      current.executable !== original.executable ||
+      current.commandHash !== original.commandHash
+    ) return false;
+  } catch (err) {
+    log.debug('failed to verify registered child', { pid, error: describeSafeWin32Error(err) });
+    return false;
+  }
+  return killProcessTree(pid, scan.childrenByParent);
+}
+
 export function reapClaudeOrphansSync(): ReaperResult {
   const start = Date.now();
   let scan: ScanResult = { rows: [], childrenByParent: new Map() };
@@ -758,8 +785,12 @@ export function reapClaudeOrphansSync(): ReaperResult {
       const registration = resolveAgentProcessRegistration(pid);
       if (registration?.role !== 'task-host' || !registration.osIdentity) continue;
       registered.add(pid);
-      if (!scan.rows.some(row => row.pid === pid)) scannedTotal += 1;
-      if (killProcessTree(pid, scan.childrenByParent, registration.osIdentity)) killedSelfSpawned += 1;
+      const row = scan.rows.find(row => row.pid === pid);
+      if (!row) scannedTotal += 1;
+      const killed = row?.ppid === process.pid
+        ? killRegisteredChild(pid, registration.osIdentity, scan)
+        : killProcessTree(pid, scan.childrenByParent, registration.osIdentity);
+      if (killed) killedSelfSpawned += 1;
     }
   }
 

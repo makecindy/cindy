@@ -110,6 +110,36 @@ describe('reapClaudeOrphansSync', () => {
     expect(warn.mock.calls).toEqual([['Claude ownership failed', { operation: 'register', reason: 'EACCES' }]]);
   });
 
+  it.each(['fallback', 'failed', 'timeout'])('原生清理返回 %s 时仅对身份仍匹配的直接子进程使用 taskkill', async status => {
+    const execFileSync = vi.fn((file: string) => {
+      if (file !== 'taskkill') throw Object.assign(new Error(), { code: 'EPERM' });
+    });
+    const { reapClaudeOrphansSync } = await importReaper({
+      platform: 'win32', execFileSync,
+      nativePinnedKill: () => ({ status, reason: 'descendant-open-failed' }),
+      nativeScanner: () => [501, 502].map(pid => ({ pid, ppid: process.pid, cmdLine: 'claude.exe' })),
+    });
+    const probe = await import('../utils/win32NativeProbe.js');
+    let reused = false;
+    vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockImplementation(pid => ({
+      status: 'ok' as const, creationTimeTicks: reused && pid === 502 ? '456' : '123',
+      executablePath: 'D:\\Tools\\claude.exe', commandLine: 'claude.exe --print',
+    }));
+    vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+      throw Object.assign(new Error(), { code: 'EACCES' });
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+    registerAgentProcess(501, 'claude', 'task-host');
+    registerAgentProcess(502, 'claude', 'task-host');
+    reused = true;
+    expect(reapClaudeOrphansSync()).toMatchObject({ scannedTotal: 2, killedSelfSpawned: 1 });
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'taskkill', ['/T', '/F', '/PID', '501'], expect.objectContaining({ timeout: 1000 }),
+    );
+  });
+
   it('按错误码节流并隐藏未知的扫描错误', async () => {
     await importReaper({ platform: 'win32' });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
