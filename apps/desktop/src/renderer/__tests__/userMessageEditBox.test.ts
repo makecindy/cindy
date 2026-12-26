@@ -410,6 +410,56 @@ describe('UserMessageEditBox — 取消与键盘', () => {
     await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
   });
 
+  it.each([
+    { key: 'Escape', flags: { isComposing: true } },
+    { key: 'Escape', flags: { keyCode: 229 } },
+    { key: 'Enter', flags: { keyCode: 229 } },
+  ])('does not consume an IME $key event with $flags', async ({ key, flags }) => {
+    const { props, textarea } = renderBox();
+    fireEvent.change(textarea, { target: { value: '待确认的修改' } });
+
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key, ...flags });
+    });
+
+    expect(props.onCancel).not.toHaveBeenCalled();
+    expect(commitMock).not.toHaveBeenCalled();
+    expect(textarea.value).toBe('待确认的修改');
+  });
+
+  it.each(['Enter', 'Escape'])('leaves unflagged %s to the IME while composition is open', async (key) => {
+    const { props, textarea } = renderBox();
+    fireEvent.compositionStart(textarea);
+    fireEvent.change(textarea, { target: { value: '待确认的修改' } });
+
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key });
+    });
+
+    expect(props.onCancel).not.toHaveBeenCalled();
+    expect(commitMock).not.toHaveBeenCalled();
+    expect(textarea.value).toBe('待确认的修改');
+
+    fireEvent.compositionEnd(textarea);
+    fireEvent.keyDown(textarea, { key });
+    if (key === 'Enter') {
+      await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+      expect(commitMock.mock.calls[0][0]).toMatchObject({ text: '待确认的修改' });
+    } else {
+      expect(props.onCancel).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('does not carry an abandoned IME composition across a focus change', async () => {
+    const { textarea } = renderBox();
+    fireEvent.compositionStart(textarea);
+    fireEvent.blur(textarea);
+    fireEvent.focus(textarea);
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    await waitFor(() => expect(commitMock).toHaveBeenCalledTimes(1));
+  });
+
   it('preview 报告文件改动时渲染回滚提示', async () => {
     previewMock.mockResolvedValueOnce({
       canRewind: true,

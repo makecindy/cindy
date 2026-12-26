@@ -90,6 +90,7 @@ export function UserMessageEditBox({
     { kind: 'files'; count: number } | { kind: 'conversation-only' } | null
   >(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composingRef = useRef(false);
 
   const voice = useFieldVoiceInput({
     draftKey: `user-msg-edit:${sessionId}:${messageClientId}`,
@@ -316,13 +317,14 @@ export function UserMessageEditBox({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current) return;
       if (e.key === 'Escape') {
         if (voice.isBusy) return;
         e.preventDefault();
         if (!busy) onCancel();
         return;
       }
-      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         void handleSend();
       }
@@ -346,6 +348,9 @@ export function UserMessageEditBox({
         readOnly={voice.isBusy}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={handleKeyDown}
+        onCompositionStart={() => { composingRef.current = true; }}
+        onCompositionEnd={() => { composingRef.current = false; }}
+        onBlur={() => { composingRef.current = false; }}
         disabled={submitting}
         spellCheck={false}
         rows={1}
