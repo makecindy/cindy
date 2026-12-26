@@ -164,7 +164,9 @@ type TaskActionDeliveryCallbacks = {
   onRecordedDispatchRejected?: () => void;
   [LOCAL_TASK_ACTION_DELIVERY_BASELINE]?: LocalTaskActionDeliveryBaseline;
 };
-export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks;
+export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks & {
+  assertSenderCurrent?: () => void;
+};
 type BoundLocalTaskActionAuth = {
   readonly target: string;
   readonly clientId: string;
@@ -703,7 +705,7 @@ export function isTaskActionAdmittedByReceiptRoute(): boolean {
   return actionContext.getStore()?.dispatchReceipt?.receiptRoute === true;
 }
 
-export function captureTaskActionDeliveryGuard(): (() => Promise<void>) | undefined {
+export function captureTaskActionDeliveryGuard(): TaskActionDeliveryGuard | undefined {
   return actionContext.getStore()?.assertDeliveryCurrent;
 }
 

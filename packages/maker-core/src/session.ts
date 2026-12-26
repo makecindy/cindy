@@ -2000,6 +2000,10 @@ export class Session {
 
   get stablePermissionModeState(): PermissionModeState | null {
     if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPermissionModeState;
+  }
+
+  private get settledPermissionModeState(): PermissionModeState | null {
     if (
       this.permissionModeChangesInFlight > 0 ||
       this.externalPermissionModeChangesInFlight > 0
@@ -2010,7 +2014,19 @@ export class Session {
   }
 
   get stablePlanModeState(): { enabled: boolean; generation: number } | null {
-    if (this.status !== 'active' || this.terminationStarted || this.planModeChangesInFlight > 0) return null;
+    if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPlanModeState;
+  }
+
+  get stoppingDeliveryState() {
+    if (!this.terminationStarted && this.status !== 'aborting') return null;
+    const permission = this.settledPermissionModeState;
+    const plan = this.settledPlanModeState;
+    return permission && plan ? { permission, plan } : null;
+  }
+
+  private get settledPlanModeState(): { enabled: boolean; generation: number } | null {
+    if (this.planModeChangesInFlight > 0) return null;
     const enabled = this.capabilities.planMode?.supported
       ? (this.handle.getExecutionPlanMode ? this.handle.getExecutionPlanMode() : this.getPlanMode())
       : false;

@@ -13,7 +13,7 @@ import { archiveQuietSilentTask } from '../../../scheduler-host/quietRunArchive.
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
-import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { openSession, setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
 import { readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
@@ -3238,6 +3238,27 @@ it.each(['visible', 'hidden', 'missing', 'unregistered'])('checks the %s local p
     workingDir, worktreePath: workingDir, projectDir: state === 'visible' ? sourceDir : null,
     workspaceKind: state === 'visible' ? 'project' : 'dialogue',
   });
+});
+
+it('only persists a creating session supplied by the host and keeps it immutable through renderer edits', async () => {
+  const createdBySession = { kind: 'session', sessionId: 'bot-local', botId: 'fixture-bot' } as const;
+  const body = { agentKind: 'codex', model: 'fixture', workspaceKind: 'dialogue', createdBySession } as const;
+  const read = h.sqlite!.prepare('SELECT title, created_by_session FROM sessions WHERE id = ?');
+  await invokeCreate({ id: 'renderer-task', ...body });
+  expect(read.get('renderer-task')).toMatchObject({ created_by_session: null });
+
+  await openSession({ id: 'host-task', body });
+  const get = h.handlers.get('local-db:sessions:get')!;
+  expect(await get({}, 'host-task')).toMatchObject({ createdBySession });
+
+  const forged = { kind: 'session', sessionId: 'cc-local' };
+  for (const [id, origin] of [['renderer-task', null], ['host-task', JSON.stringify(createdBySession)]] as const) {
+    await invokeUpdate(id, { title: 'Updated', createdBySession: forged });
+    expect(read.get(id)).toEqual({ title: 'Updated', created_by_session: origin });
+    await expect(invokePatchMeta(id, { title: 'Patched', createdBySession: forged }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS', message: expect.stringContaining('createdBySession') });
+    expect(read.get(id)).toEqual({ title: 'Updated', created_by_session: origin });
+  }
 });
 
 it('opens a normal renderer task through shared model admission', async () => {
