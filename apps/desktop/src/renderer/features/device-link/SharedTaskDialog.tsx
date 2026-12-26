@@ -128,7 +128,6 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       if (bypassRemoteDisabledCooldown) slot.pendingBypass = true;
       return;
     }
-    // Route validation can report the same error without a credential failure.
     if (sharingVaultUnreadableRef.current && Date.now() < slot.retryAt) return;
     slot.retryAt = 0;
     slot.loading = true;
