@@ -340,7 +340,7 @@ interface ForkNativeSource {
   nextSwitch: MessagePosition | null;
   rewindBoundary?: MessagePosition;
   reuseVendorSession: boolean;
-  rebuildReason?: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
+  rebuildReason?: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap' | 'daily-fresh';
 }
 
 interface ForkTimelineMessage {
@@ -409,7 +409,8 @@ function buildForkRecoveryMarker(opts: {
     && opts.agentKind === 'codex'
     && opts.reason === 'native-session-recovery'
     && Boolean(opts.source.sdkSessionId);
-  const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
+  const boundary = opts.rows.findLastIndex(row => row.role === 'context_rebuild' && parseContextRebuildReason(row.content) === 'daily-fresh');
+  const handoffRows = opts.rows.slice(boundary + 1).filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
   const deliveredRows = opts.agentKind === 'cc' ? withoutInputsClaudeNeverReceived(handoffRows) : handoffRows;
   const replayRows = deliveredRows.map((row) => ({
@@ -426,7 +427,7 @@ function buildForkRecoveryMarker(opts: {
     fromAgentKind: dbToMakerEngineKind(opts.agentKind),
     targetContextWindow: opts.targetContextWindow,
     sessionId: opts.sessionId,
-    reason: opts.reason === 'idle-gap' ? 'native-session-recovery' : opts.reason,
+    reason: opts.reason === 'idle-gap' || opts.reason === 'daily-fresh' ? 'native-session-recovery' : opts.reason,
   });
   return {
     id: createId(),
@@ -448,7 +449,7 @@ function buildForkRecoveryMarker(opts: {
 }
 
 interface ParsedContextRebuildBoundary {
-  reason: 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap';
+  reason: NonNullable<ForkNativeSource['rebuildReason']>;
   rewound: boolean;
   sourceAgentKind?: ForkEngineKind;
   sourceModel?: string | null;
@@ -463,6 +464,7 @@ function parseContextRebuildBoundary(content: string): ParsedContextRebuildBound
       parsed.reason !== 'model-window-switch' &&
       parsed.reason !== 'pi-prompt-timeout' &&
       parsed.reason !== 'native-session-recovery' &&
+      parsed.reason !== 'daily-fresh' &&
       parsed.reason !== 'idle-gap' &&
       parsed.reason !== 'message-rewind'
     ) {
@@ -492,7 +494,7 @@ function parseContextRebuildBoundary(content: string): ParsedContextRebuildBound
 
 function parseContextRebuildReason(
   content: string,
-): 'context-overflow' | 'model-window-switch' | 'pi-prompt-timeout' | 'native-session-recovery' | 'idle-gap' | null {
+): ParsedContextRebuildBoundary['reason'] | null {
   return parseContextRebuildBoundary(content)?.reason ?? null;
 }
 

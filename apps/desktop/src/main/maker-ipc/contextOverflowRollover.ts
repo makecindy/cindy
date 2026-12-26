@@ -1,3 +1,4 @@
+import { startDailyContext, type DailyContextBoundary } from './botDailyContextCore.js';
 import {
   CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON,
   CODEX_HISTORY_OVERSIZED_REASON,
@@ -518,6 +519,10 @@ export interface ContextOverflowRolloverDeps {
   listReplayMessages?(sessionId: string): Promise<OverflowSourceMessage[] | { messages: OverflowSourceMessage[]; complete: boolean; overflowCursor?: { createdAt: number; rowid: number } }>;
   listCompanionSessionIds?(sessionId: string): Promise<{ sessionIds: string[]; chatsTruncated: boolean }>;
   findLatestUser?(sessionId: string): Promise<OverflowSourceMessage | null>;
+  dailyContext?(sessionId: string, clearedAt: number | null, clientId: string): {
+    readBoundary(): Promise<DailyContextBoundary | undefined>;
+    blocked(): Promise<boolean>;
+  };
   findLatestRebuildMeta(
     sessionId: string,
   ): Promise<{ reason?: string; sourceUserClientId?: string | null; createdAt?: number; rowid?: number } | null>;
@@ -608,6 +613,7 @@ type RecoveryTurnIdentity = { instanceId?: string; generation?: number; inputCli
 export type ClaimedOversizedInput = Required<RecoveryTurnIdentity>;
 
 export type ContextRebuildReason =
+  | 'daily-fresh'
   | 'context-overflow'
   | 'model-window-switch'
   | 'pi-prompt-timeout'
@@ -693,6 +699,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     userInitiatedRecovery?: boolean,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
     acpMediaRecovery?: AcpMediaRecovery,
+    dailyInput?: { signal?: AbortSignal },
   ): Promise<boolean>;
   prepareNativeSessionRecovery(
     sessionId: string,
@@ -708,6 +715,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
   ): Promise<ModelWindowSwitchPreparationResult>;
 } {
   const inFlight = new Map<string, AbortController | undefined>();
+  const preparingDaily = new Map<string, Promise<boolean>>();
   const claimTurns = new WeakMap<AbortController, RecoveryTurnIdentity>();
   const continuedInputs = new Map<string, string>();
   const healedCompatTurns = new Map<string, { instanceId?: string; generation?: number }>();
@@ -1230,6 +1238,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     userInitiatedRecovery = false,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
     acpMediaRecovery?: AcpMediaRecovery,
+    dailyInput?: { signal?: AbortSignal },
   ): Promise<boolean> => {
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
@@ -1251,6 +1260,42 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const accountHandoff = await deps.needsNativeSessionHandoff?.(sessionId, sessionRow) ?? false;
     const forcedHandoff = accountHandoff || sharedMemoryScrub;
     if (!sessionRow.sdkSessionId && !forcedHandoff) return false;
+    if (dailyInput && freshInputClientId && deps.dailyContext && isCanonicalBotContext(sessionRow)
+      && sessionRow.status === 'active' && sessionRow.sdkSessionId && !sessionRow.agentDeviceId
+      && !forcedHandoff && !deps.hasExternalRecoveryOwner?.(sessionId)) {
+      const nativeId = sessionRow.sdkSessionId;
+      const daily = deps.dailyContext(sessionId, sessionRow.clearedAt, freshInputClientId);
+      const generation = deps.readPendingHandoffGeneration?.(sessionId);
+      const dailySignal = dailyInput.signal ? AbortSignal.any([signal, dailyInput.signal]) : signal;
+      const changed = await startDailyContext({
+        signal: dailySignal,
+        readBoundary: daily.readBoundary,
+        blocked: async () => {
+          if (await deps.hasPendingUnconsumedHandoff?.(sessionId) || await daily.blocked()) return true;
+          const current = pluginEngine ? deps.getRuntimeSession?.(sessionId) : deps.getLiveSession(sessionId);
+          return !!current?.isTurnRunning() || (current?.listBackgroundTasks?.().length ?? 0) > 0
+            || !!deps.hasExternalRecoveryOwner?.(sessionId)
+            || deps.readPendingHandoffGeneration?.(sessionId) !== generation;
+        },
+        close: async () => {
+          if (runtime) await deps.closeSession(sessionId);
+          await deps.drainPersistQueue();
+        },
+        commit: clientId => deps.commitRebuild(sessionId, '', {
+          reason: 'daily-fresh',
+          sourceUserClientId: clientId,
+          expectedClearedAt: sessionRow.clearedAt,
+          expectedSdkSessionId: nativeId,
+          sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
+          sourceModel: sessionRow.model ?? null,
+          sourceProviderId: sessionRow.providerId ?? null,
+        }, dailySignal),
+      });
+      if (changed) {
+        deps.onRebuilt?.(sessionId);
+        return true;
+      }
+    }
     const botChat = isBotChatContext(sessionRow);
     const source = await deps.listMessages(sessionId);
     const lastError = findLatestRebuildableError(source, sessionRow.agentKind === 'pi', botChat, sessionRow.agentKind === 'cc');
@@ -1600,7 +1645,14 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       userInitiatedRecovery = false,
       afterCommitBeforeOnRebuilt?: () => Promise<void>,
       acpMediaRecovery?: AcpMediaRecovery,
+      dailyInput?: { signal?: AbortSignal },
     ): Promise<boolean> {
+      const daily = preparingDaily.get(sessionId);
+      if (daily) {
+        await daily;
+        dailyInput?.signal?.throwIfAborted();
+        return false;
+      }
       if (inFlight.has(sessionId)) {
         if (deps.needsSharedAccountIndexRebuild) {
           const row = await deps.getSessionRow(sessionId);
@@ -1613,10 +1665,11 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       const controller = new AbortController();
       inFlight.set(sessionId, controller);
       try {
-        return await deps.withCloseSuppressed(
-          sessionId,
-          () => runPrepare(sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, acpMediaRecovery),
-        );
+        const pending = deps.withCloseSuppressed(sessionId, () => runPrepare(
+          sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, acpMediaRecovery, dailyInput,
+        ));
+        if (dailyInput) preparingDaily.set(sessionId, pending);
+        return await pending;
       } catch (error) {
         deps.log.warn('unhealthy native session prepare failed', {
           sessionId,
@@ -1624,6 +1677,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         });
         throw error;
       } finally {
+        preparingDaily.delete(sessionId);
         inFlight.delete(sessionId);
       }
     },

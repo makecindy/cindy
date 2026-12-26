@@ -540,6 +540,7 @@ export interface MakerSendTransactionDeps {
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
     acpMediaRecovery?: AcpMediaRecovery,
+    dailyInput?: { signal?: AbortSignal },
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -1565,6 +1566,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const localInput = localTurn && !retryUserClientId;
       const freshInputClientId = localInput && !isSharedTask && !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())
         ? clientId : undefined;
+      const persisted = requestedSendOpts.persistUserMessage;
+      const dailyInput = freshInputClientId && createOpts && persisted && !cleanSafetyRebuildRequest
+        && !persisted.handoffRetryClientId && !persisted.sourcePlugin && !persisted.silentInput
+        && !persisted.botTaskCoordination && !persisted[FORWARDED_REQUEST_RECEIPT] && !persisted.recoveryCheckpoint
+        && (!sendOrigin || (sendOrigin as { kind?: unknown }).kind === 'desktop')
+        ? { signal: requestedSendOpts.signal } : undefined;
       const receipt = requestedSendOpts.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT];
       const desktopTurn = localTurn && !scheduled && !requestedSendOpts[QUEUED_TURN_BATCH] &&
         !requestedSendOpts.fromDeviceLinkClient && !requestedSendOpts.fromMobileClient && !requestedSendOpts.deviceLinkRecovery &&
@@ -1589,12 +1596,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       try {
         setSendToSessionLockStage(sessionId, 'prepare-unhealthy-session');
         if (acpMediaRecovery) {
-          await deps.prepareUnhealthySession?.(sessionId, undefined, freshInputClientId, userInitiatedRecovery, acpMediaRecovery);
+          await deps.prepareUnhealthySession?.(sessionId, undefined, freshInputClientId, userInitiatedRecovery, acpMediaRecovery, dailyInput);
         } else {
           await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
             userClientId: retrySource,
             onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-          } : undefined, freshInputClientId, userInitiatedRecovery);
+          } : undefined, freshInputClientId, userInitiatedRecovery, undefined, dailyInput);
         }
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;

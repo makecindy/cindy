@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { DbClient } from '../localDb/client/DbClient.js';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { MakerMemoryManager } from '@cindy/maker-core';
@@ -112,6 +114,40 @@ export function createBotMemoryCommands(memory: Memory, capture: (write: boolean
   }
   const id = (value: unknown) => readText(value, 'botId', 128, true);
   return {
+    lesson(raw: unknown, client: () => DbClient | undefined, isShadowed?: (botId: string) => boolean) {
+      const input = requireObject(raw);
+      const botId = id(input.botId);
+      if (isShadowed?.(botId)) throwIpcError('PERMISSION_DENIED', 'Local buddy required');
+      const sessionId = readText(input.sessionId, 'sessionId', 128, true);
+      const messageId = readText(input.messageId, 'messageId', 128, true);
+      const text = readText(input.body, 'body', 280, true).trim();
+      const normalized = text.normalize('NFKC').toLowerCase().replace(/[\s。.!！]+/gu, '');
+      if (!normalized || /[\r\n]/.test(text)) throwIpcError('INVALID_PARAMS', 'Invalid lesson');
+      const key = 'lesson_' + createHash('sha256').update(normalized).digest('hex').slice(0, 32);
+      return run(true, botId, `reference_import_${key}_0.md`, async (check, retained) => {
+        const authorize = async () => {
+          check();
+          const db = client();
+          if (!db) throwIpcError('PRECONDITION_FAILED', 'Companion unavailable');
+          const [allowed] = await db.query<{ ok: number }>(`SELECT 1 AS ok FROM bot_profiles p
+            JOIN bot_profile_versions v ON v.bot_id = p.id AND v.version = p.current_version
+            JOIN bot_session_links l ON l.bot_id = p.id
+            JOIN sessions s ON s.id = l.session_id
+            JOIN messages m ON m.session_id = s.id
+            WHERE p.id = ? AND s.id = ? AND m.id = ? AND p.status = 'active' AND p.hidden_at IS NULL
+              AND s.source = 'bot' AND s.status = 'active' AND l.archived_at IS NULL
+              AND ((l.role = 'canonical' AND p.canonical_session_id = s.id)
+                OR (l.role = 'thread' AND l.route_key GLOB 'buddy-chat:*'))
+              AND m.role = 'assistant' AND m.rewind_at IS NULL AND m.created_at > coalesce(s.cleared_at, 0)
+              AND json_valid(v.capabilities_json) AND coalesce(json_extract(v.capabilities_json, '$.memory'), 1) = 1`,
+          [botId, sessionId, messageId]);
+          check();
+          if (!allowed) throwIpcError('PRECONDITION_FAILED', 'Lesson source unavailable');
+        };
+        await authorize();
+        await memory.importDocument(botId, key, text, text, 'reference', { authorize, check, retained });
+      });
+    },
     list(bot: unknown, query?: unknown) {
       const botId = id(bot);
       return run(false, botId, undefined, () => memory.list(botId, query == null ? '' : readText(query, 'query', 200), { includeCoreMemory: true }));

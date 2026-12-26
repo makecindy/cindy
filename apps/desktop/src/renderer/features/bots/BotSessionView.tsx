@@ -189,8 +189,8 @@ function BotSessionGateView() {
   );
   const canonicalChat = gate.kind === 'ready' && gate.verified && gate.isCanonical && !shadowed;
   const chatIdentity = useMemo(
-    () => (gateIdentity ? { ...(identity ?? gateIdentity), canonicalChat } : null),
-    [gateIdentity, identity, canonicalChat],
+    () => (gateIdentity ? { ...(identity ?? gateIdentity), canonicalChat, localChatLibrary: gate.kind === 'ready' && gate.verified && !shadowed } : null),
+    [gateIdentity, identity, canonicalChat, gate, shadowed],
   );
 
   useEffect(() => {
@@ -226,7 +226,8 @@ function BotSessionGateView() {
         const sessions = (bot as { sessions?: unknown }).sessions;
         const profileStatus = (bot as { status?: unknown }).status;
         const activeProjection = Array.isArray(sessions)
-          ? canonicalBotSession({ sessions: sessions.filter((row) => row && typeof row === 'object') })
+          ? sessions.find(row => row?.id === sessionId && row.role === 'thread' && row.independentChat === true)
+            ?? canonicalBotSession({ sessions: sessions.filter((row) => row && typeof row === 'object') })
           : undefined;
         if (profileStatus !== 'active' || activeProjection?.id !== sessionId || activeProjection?.status !== 'active') {
           setGate({ kind: 'ordinary' });

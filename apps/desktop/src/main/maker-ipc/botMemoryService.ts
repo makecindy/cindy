@@ -232,7 +232,8 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
   }
 
   return {
-    async importDocument(botId: string, id: string, title: string, text: string, type: 'user' | 'reference' = 'reference'): Promise<void> {
+    async importDocument(botId: string, id: string, title: string, text: string, type: 'user' | 'reference' = 'reference',
+      admission?: { authorize(): Promise<void>; check(): void; retained: RefreshGuard }): Promise<void> {
       if (!/^[a-z0-9_-]{1,40}$/.test(id) || !text.trim()) throwIpcError('INVALID_PARAMS', 'Invalid imported memory');
       const { store, owner } = await storeOf(botId);
       const chunks = splitImportedMemoryText(text);
@@ -251,6 +252,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
             if (!unchanged) throw new MemoryError('version-conflict', '[PRECONDITION_FAILED] Imported memory was edited');
             return;
           }
+          if (admission) await admission.authorize();
           await store.write({ type, name, title: title.slice(0, BOT_MEMORY_TITLE_MAX).replace(/[\uD800-\uDBFF]$/u, ''),
             description: botMemoryDescriptionFromBody(body) || botMemoryDescriptionFromBody(title) || id, body, preserveBody: true });
           const saved = await store.read(`${type}_${name}.md`);
@@ -261,7 +263,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           throw error;
         }
       }
-      scheduleRefresh(owner);
+      scheduleRefresh(owner, undefined, admission?.check, admission?.retained);
     },
     async list(botId: string, rawQuery?: unknown, options?: { includeCoreMemory: boolean }): Promise<BotMemorySummary[]> {
       const { store, owner } = await storeOf(botId);

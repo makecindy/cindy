@@ -38,6 +38,7 @@ export function BotCapabilitySettings({
   skills,
   onChange,
   onInputHandoffChange,
+  onDailyFreshContextChange,
   showCompanionPayloadPlugins,
   expanded,
   onConfigure,
@@ -52,6 +53,7 @@ export function BotCapabilitySettings({
   skills: string[];
   onChange: (kind: Kind, values: string[]) => void;
   onInputHandoffChange?: (allowed: boolean) => void;
+  onDailyFreshContextChange?: (enabled: boolean) => void;
   backRef?: MutableRefObject<(() => Promise<boolean>) | null>;
   leaveRef?: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
@@ -344,6 +346,16 @@ export function BotCapabilitySettings({
         {!busy && !error && data.total === 0 && (
           <p className="px-4 py-3 text-12 leading-5 text-[var(--text-secondary)]">{t(`bots.capabilities.empty_${kind}`)}</p>
         )}
+      </Group>,
+    );
+  }
+
+  if (onDailyFreshContextChange && matches(t('bots.capabilities.dailyFreshContext.title'), t('bots.capabilities.dailyFreshContext.description'))) {
+    groups.push(
+      <Group key="context" title={t('bots.capabilities.dailyFreshContext.group')}>
+        <ListRow title={t('bots.capabilities.dailyFreshContext.title')} hint={t('bots.capabilities.dailyFreshContext.description')} wrapHint
+          control={<Switch aria-label={t('bots.capabilities.dailyFreshContext.title')} checked={capabilities.dailyFreshContext === true}
+            onCheckedChange={(value) => onDailyFreshContextChange(value === true)} />} />
       </Group>,
     );
   }

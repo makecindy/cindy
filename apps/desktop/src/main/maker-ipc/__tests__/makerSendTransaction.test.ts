@@ -3855,6 +3855,23 @@ describe('maker SEND transaction', () => {
       .toBeUndefined();
   });
 
+  it('offers daily context only for fresh explicit input with a recreatable runtime', async () => {
+    const { deps, session } = createDeps();
+    deps.prepareUnhealthySession = vi.fn(async () => false);
+    const transaction = createMakerSendTransaction(deps);
+    const send = (clientId: string, extra: Record<string, unknown>) => transaction.sendToAgentAccepted(
+      'session-1', { type: 'user', content: 'Hello' },
+      { id: 'session-1', workingDir: session.workDir, agentKind: session.agentKind, model: 'model' },
+      { persistUserMessage: { clientId, content: 'Hello', ...extra } },
+    );
+    await send('human', {});
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'human', false, undefined, expect.any(Object));
+    await send('silent', { silentInput: true });
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'silent', false, undefined, undefined);
+    await send('steer', { delivery: 'steer' });
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, false, undefined, undefined);
+  });
+
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
@@ -3897,14 +3914,14 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
-    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client', false);
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client', false, undefined, undefined);
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
-    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, false);
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, false, undefined, undefined);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
   });
 
@@ -3917,9 +3934,9 @@ describe('maker SEND transaction', () => {
       persistUserMessage: { clientId: 'retry-client', content: 'Continue', autoResume },
     });
     if (autoResume) {
-      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
+      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false, undefined, undefined);
     } else {
-      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true, { retryUserClientId: 'old-user' });
+      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true, { retryUserClientId: 'old-user' }, undefined);
     }
   });
 
@@ -10582,7 +10599,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({
       userClientId: 'visible',
       onHandoff: expect.any(Function),
-    }), undefined, false);
+    }), undefined, false, undefined, undefined);
     expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 
@@ -10878,9 +10895,9 @@ describe('inline media continuation', () => {
           },
         });
         if (scenario === 'owner') {
-          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, 'continue');
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, 'continue', undefined);
         } else {
-          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false);
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, undefined, undefined);
         }
       } finally {
         active.mockRestore();
@@ -10903,7 +10920,7 @@ describe('inline media continuation', () => {
       userInitiatedRecovery: true,
       persistUserMessage: { clientId: 'new', content: JSON.stringify({ text: 'Use this instead', images: [image] }) },
     });
-    expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, 'new', true, 'follow-up');
+    expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, 'new', true, 'follow-up', undefined);
     expect(session.send).toHaveBeenCalledOnce();
     const sent = vi.mocked(session.send).mock.calls[0][0];
     expect(sent).toMatchObject({ content: expect.arrayContaining([image]) });
@@ -10923,7 +10940,7 @@ describe('inline media continuation', () => {
           ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
         },
       });
-      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true);
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true, undefined, undefined);
     },
   );
 
@@ -10940,7 +10957,7 @@ describe('inline media continuation', () => {
           ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
         },
       });
-      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false, undefined, undefined);
     },
   );
 });

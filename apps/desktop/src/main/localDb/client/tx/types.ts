@@ -845,6 +845,7 @@ export interface BotsCreateChannelLaneArgs {
 }
 
 export interface BotsCreateThreadLaneArgs {
+  independent?: boolean;
   botId: string;
   routeKey: string;
   rootSessionId: string;

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
+import { reviewBuddyChat, type ReviewModel } from '../../../desktop/src/main/maker-ipc/botReviewCore.js';
 import type { MakerMemoryManager } from '@cindy/maker-core';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
@@ -21,6 +22,7 @@ export interface BotResourcesCollabPorts extends HostTaskWriteAdmissionDeps {
   profileDir: string;
   assertRuntime?(): void;
   makerMemory(): Pick<MakerMemoryManager, 'getStore'> | null;
+  review?: ReviewModel;
   refreshCompanionResources(session: string): Promise<unknown> | void;
   trustedWindow(ctx: HostIpcHandlerContext): 'main' | 'secondary' | 'other' | null;
   publish(event: { type: 'plugin_push'; channel: 'maker:bot-read-state:changed'; payload: BotReadStateChanged;
@@ -143,6 +145,13 @@ export function createBotResourcesCollabBindings(ports: BotResourcesCollabPorts)
       payload, ownerStamp: scope().stamp }),
   });
   const bindings = createBotCollaborationBindings(ports);
+  bindings['local-db:bots:memory:review'] = ([input], ctx) => scopes.run(capture(ctx, true, false, false), () => {
+    const s = scope();
+    if (!s.database || !ports.review) throwIpcError('PRECONDITION_FAILED', 'Review unavailable');
+    return reviewBuddyChat(input, s.database.client, s.assertCurrent, ports.review);
+  });
+  bindings['local-db:bots:memory:lesson'] = ([input], ctx) => scopes.run(capture(ctx, true, false, true),
+    () => memory.lesson(input, () => scope().database?.client));
   for (const key of ['list', 'read', 'update', 'delete'] as const) {
     bindings['local-db:bots:memory:' + key] = (args, ctx) => scopes.run(capture(ctx, true, false, key === 'update' || key === 'delete'),
       () => key === 'list' ? memory.list(args[0], args[1]) : key === 'read' ? memory.read(args[0], args[1])
