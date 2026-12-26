@@ -274,13 +274,18 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       throw error;
     }
     let pending = Promise.resolve(false);
+    let started = false;
+    let refreshing: { token: number; key: string | null } | undefined;
     function invalidate() {
       revision++;
       ready = null;
+      refreshing = undefined;
     }
-    function refresh() {
+    function scheduleRefresh(initialKey: string | null) {
       invalidate();
       const token = revision;
+      const target = { token, key: initialKey };
+      refreshing = target;
       const verify = () => {
         check();
         if (token !== revision || !deps.online()) unavailable();
@@ -331,6 +336,9 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       pending = pending.then(async () => {
         if (token !== revision || deps.held() || !deps.online()) unavailable();
         if (!command.lifecycle.runtimeKey()) await command.lifecycle.refresh('boundary');
+        const opened = command.lifecycle.runtimeKey();
+        if (!opened || (target.key !== null && target.key !== opened)) unavailable();
+        target.key = opened;
         verify();
         await standby?.refresh();
         verify();
@@ -353,8 +361,13 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
           verify();
           return reconciled();
         } finally { settle = undefined; }
-      }).catch(() => false);
+      }).catch(() => false).finally(() => {
+        if (refreshing === target) refreshing = undefined;
+      });
       return pending;
+    }
+    function refresh() {
+      return scheduleRefresh(null);
     }
     function recoverAfterAbort() {
       const at = revision;
@@ -379,6 +392,25 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       standby?.halt();
       if (sameAccount() && !deps.held()) void refresh();
     });
+    const runtimeChanged = command.lifecycle.onRuntimeChanged(() => {
+      if (controller.signal.aborted) return;
+      const key = command.lifecycle.runtimeKey();
+      if (!key) {
+        if (refreshing && refreshing.token === revision && refreshing.key === null) return;
+        invalidate();
+        return;
+      }
+      if (refreshing && refreshing.token === revision) {
+        if (refreshing.key === key) return;
+        if (refreshing.key === null) {
+          refreshing.key = key;
+          return;
+        }
+      }
+      if (ready && ready.key === key) return;
+      invalidate();
+      if (started && sameAccount() && !deps.held() && deps.online() && writable()) void scheduleRefresh(key);
+    });
     let stopping: Promise<void> | undefined;
     function halt() {
       invalidate();
@@ -389,6 +421,7 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
       halt();
       relay();
       boundary();
+      runtimeChanged();
       standby?.close();
       controller.abort();
       vault.retire();
@@ -403,6 +436,8 @@ export function assembleShareService<W extends ServiceWriter, G extends AccountG
         await command.start();
         if (controller.signal.aborted || writer.state().generation !== generation) return false;
         if (deps.online()) await standby?.connected();
+        if (controller.signal.aborted || writer.state().generation !== generation) return false;
+        started = true;
         return refresh();
       },
       reconciled() {

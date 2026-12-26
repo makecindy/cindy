@@ -1,4 +1,8 @@
 import '../boot-settings.ts';
+import { createHostShareGuestRuntime } from './provider-share-guest-runtime.js';
+import { createRemoteAgentHost } from '../../../desktop/src/main/remote-agent/host/runHost.js';
+import type { ProviderView } from '@cindy/model-providers';
+import type { OwnedShareMemberRef } from '../../../desktop/src/main/device-link/providerShareOwnedSnapshotCore.js';
 import { createHostProviderShareOwnerGate, type HostProviderShareOwnerGate } from './provider-share-owner-gate.js';
 import { createProviderShareOwnerWriteLocal } from '../agent/wave4/providerShareOwnerWriteLocalCore.js';
 import { configureProviderShareApprovalWindows } from '../../../desktop/src/main/device-link/providerShareApprovalWindows.js';
@@ -36,6 +40,9 @@ import { createHostServerApi } from '../server-api.ts';
 import { createHostShareWriter, shareDeliveryScope } from './provider-share-writer.ts';
 import { createHostShareAttribution, createHostPartyUsageGrant } from './provider-share-attribution.ts';
 import { linkedSharesFile } from './provider-share-linked-host.ts';
+import { assembleShareService } from './provider-share-wiring.ts';
+import { createShareWriteAuthority } from '../agent/wave4/providerShareWriteAuthorityCore.ts';
+import { providerShareOwnedReadSequence } from '../agent/provider-share-owned.ts';
 import { createHostProviderShareCommand, wireHostShares, type HostProviderShareCommandDeps } from './provider-share-command.ts';
 
 const usage = { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [
@@ -44,16 +51,31 @@ const usage = { kind: 'codex', providerId: 'openai', memberKey: 'local', samples
 const device = 'wire-device';
 const row = {
   shareId: 'share-a', providerId: 'anthropic', providerLabel: 'Anthropic', hostDeviceId: device, createdAt: '2026-12-01T00:00:00.000Z',
-  members: [{ displayName: 'Alice', avatarUrl: null, region: 'global', memberId: 'member-a', status: 'active', joinedAt: '2026-12-01T00:00:00.000Z' }],
+  members: [{ displayName: 'Alice', avatarUrl: null, region: 'global' as const, memberId: 'member-a', status: 'active' as const, joinedAt: '2026-12-01T00:00:00.000Z' }],
   requests: [],
 };
+const secondMember = {
+  displayName: 'Bob', avatarUrl: null, region: 'global', memberId: 'member-b', status: 'active' as const, joinedAt: '2026-12-01T00:00:00.000Z',
+};
+const guestProviderView = {
+  id: 'anthropic', name: 'Anthropic', agents: ['codex'], connected: true, auth: { method: 'oauth', native: 'codex' },
+  models: { codex: [{ id: 'gpt', name: 'gpt', disabled: false, efforts: [], defaultEffort: null }] }, routing: { codex: {} },
+} as unknown as ProviderView;
+interface FixtureExtra {
+  guests?: boolean;
+  reshareOnly?: boolean;
+  extraMember?: boolean;
+  decide?: Parameters<typeof createHostProviderShareOwnerGate>[0]['decide'];
+  abortRuns?: Parameters<typeof createHostProviderShareOwnerGate>[0]['abortRuns'];
+}
 let counter = 0;
-async function fixture(t: TestContext, actions = false, management = false, withGuestRequest = false) {
+async function fixture(t: TestContext, actions = false, management = false, withGuestRequest = false, extra: FixtureExtra = {}) {
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-share-wire-')));
   const owner = 'wiring-' + ++counter;
   configureUserDataDir(profile);
   commitVolatileAppSession('cloud', owner, true);
-  const state = { online: true, held: false, hold: 0, fail: false, aliases: true, reads: 0, checked: 0, paused: false };
+  const state = { online: true, held: false, hold: 0, fail: false, aliases: true, reads: 0, checked: 0, paused: false, abortFailures: 0 };
+  const removedMembers = new Set<string>();
   let gate: HostProviderShareOwnerGate | undefined;
   const post = {
     sent: 0, views: 0, writes: 0, status: 'active',
@@ -63,6 +85,7 @@ async function fixture(t: TestContext, actions = false, management = false, with
   const peer = { enabled: false, sessions: 0, fail: false };
   const reads: Array<() => Promise<void>> = [];
   const boundaries = new Set<() => void>();
+  const membershipListeners = new Set<(member: OwnedShareMemberRef) => void>();
   const listeners = new Set<() => void>();
   const occupancy = await acquireHostAdmission(profile, {
     async verifyRetirement(dir) { assert.equal(dir, profile); },
@@ -106,19 +129,29 @@ async function fixture(t: TestContext, actions = false, management = false, with
     state.reads++;
     await reads.shift()?.();
     if (state.fail) throw new Error('offline');
-    return Response.json({ shares: [{ ...row, members: state.paused ? [] : row.members.map(member => ({ ...member, status: post.status })) }] });
+    const baseMembers = extra.extraMember ? [...row.members, secondMember] : row.members;
+    const members = state.paused ? [] : baseMembers
+      .filter(member => !removedMembers.has(member.memberId))
+      .map(member => ({ ...member, status: member.memberId === 'member-a' ? post.status : member.status }));
+    return Response.json({ shares: [{ ...row, members }] });
   });
   const deps: HostProviderShareCommandDeps = {
     lifecycle: {
       userDataDir: profile, connected: () => true,
       effects: {
         activeControllers: () => [], async forgetDirect(_target, check) { check(); return false; },
-        async abortControllers() {}, async purgeControllers(_match, _strict, check) { check(); },
+        async abortControllers() {
+          if (state.abortFailures > 0) {
+            state.abortFailures--;
+            throw new Error('abort failed');
+          }
+        },
+        async purgeControllers(_match, _strict, check) { check(); },
         async pruneReshares(_match, check) { check(); },
         async reconcileLinked() { assert.fail('must use vault'); }, async withWriter() { assert.fail('must use ledger'); },
       },
       onBoundary(listener) { boundaries.add(listener); return () => boundaries.delete(listener); },
-      onMembershipChange: () => () => undefined,
+      onMembershipChange(listener) { membershipListeners.add(listener); return () => membershipListeners.delete(listener); },
       lists: {
         serverApi: createHostServerApi({ token: () => 'synthetic', refresh: async () => false, invalidate: async () => {}, locale: () => 'en' }),
         endpoint: () => PARITY_ENDPOINT, authorityOwnerKey: () => owner, ownerLifetime: getDataOwnerLifetime,
@@ -131,7 +164,8 @@ async function fixture(t: TestContext, actions = false, management = false, with
       directory: { revocation: () => null, read: async () => { throw new Error('unexpected directory'); } },
     },
     authority: { lease: () => deliveryLease, leaseProfile: () => profile },
-    ownerWrite: management ? { authEndpoint: () => PARITY_ENDPOINT, deviceId: () => device } : undefined,
+    ownerWrite: management && !extra.reshareOnly ? { authEndpoint: () => PARITY_ENDPOINT, deviceId: () => device } : undefined,
+    ...(extra.reshareOnly ? { reshare: { warn() {} } } : {}),
     ...(withGuestRequest ? { guestRequest: { authApiBaseUrl: () => PARITY_ENDPOINT } } : {}),
     relay: {
       online: () => state.online,
@@ -153,11 +187,89 @@ async function fixture(t: TestContext, actions = false, management = false, with
     bound = inputs.authority;
     return createHostShareWriter(inputs);
   };
+  const disposers: Array<() => void> = [];
   const build = () => wireHostShares(deps, {
     admission: () => admission,
     deliveryScope: shareDeliveryScope,
+    guests: extra.guests ? (_attribution: ReturnType<typeof createHostShareAttribution>, binding) => {
+      let host!: ReturnType<typeof createRemoteAgentHost>;
+      const runHost = {
+        activeControllers: () => host.activeControllers(),
+        async abortControllers(match: (controller: string) => boolean) {
+          if (state.abortFailures > 0) {
+            state.abortFailures--;
+            throw new Error('abort failed');
+          }
+          await host.abortControllers(match);
+        },
+        purgeControllers: (match: (controller: string) => boolean, strict?: boolean, guard?: () => void) => host.purgeControllers(match, strict, guard),
+      };
+      const captureOwner = () => {
+        const at = binding.scope()?.key;
+        return () => { if (!at || binding.scope()?.key !== at) throw new Error('owner expired'); };
+      };
+      const guestExecution = {
+        models, captureOwner,
+        ownerLifetime: getDataOwnerLifetime, policyRevision: () => 0,
+        readProviders: async () => [guestProviderView],
+        providerAllowed: (id: string) => id === 'anthropic', modelAvailable: () => true,
+        reshares: {
+          read: readProviderShareReshares, sync: syncProviderShareReshare, prune: pruneProviderShareReshares,
+          requested() {}, changed() {}, async abortRuns() {}, warn() {},
+        },
+      };
+      const guestJournal = {
+        captureOwner,
+        policyRevision: () => 0, executorAllowed: () => false, targetAllowed: () => false, standbyLimit: () => null,
+        transport: {
+          async forget(_device: string, _request: unknown, guard: { check(): void }) { guard.check(); return true; },
+          async renew() { throw new Error('unexpected renew'); },
+          async grant() {}, async disarm() {}, async revoke() {}, async revokePair() {},
+        },
+      };
+      const runtime = createHostShareGuestRuntime({
+        scope: binding.scope,
+        usage: binding.usage,
+        runHost: () => runHost,
+        captureWritable: binding.captureWritable,
+        access: lifecycle => {
+          let entry: { key: string; scope: { lifecycle: typeof lifecycle; models: typeof models; scopeKey(): string; captureOwner(): () => void; policyRevision(): number; remoteControlEnabled(): boolean } } | null = null;
+          return createHostProviderShareOwnerAccess(() => {
+            const scope = binding.scope();
+            if (!scope) return (entry = null);
+            if (entry?.key !== scope.key) {
+              entry = {
+                key: scope.key,
+                scope: { lifecycle, models, scopeKey: () => scope.key, captureOwner, policyRevision: () => 0, remoteControlEnabled: () => true },
+              };
+            }
+            return entry.scope;
+          });
+        },
+        execution: () => guestExecution,
+        journal: () => guestJournal,
+        reconcileLinked: binding.reconcileLinked,
+        handover: binding.handover,
+        warn() {},
+      });
+      host = createRemoteAgentHost({
+        ...runtime.guest, isAgentAvailable: () => true,
+        startHosted: async () => { throw new Error('unexpected start'); },
+        captureOwner: () => binding.scope()?.key ?? 'held',
+        isOwnerCurrent: key => key === binding.scope()?.key,
+        isControllerAuthorized: id => runtime.admission.access.guestAccess(id) !== null,
+        controllerTrust: () => 'guest', runsRoot: path.join(profile, 'remote-agent'),
+        async purgeHostedTranscripts() {},
+      });
+      disposers.push(() => host.dispose());
+      return runtime;
+    } : undefined,
     management: management ? writer => {
-      gate = createHostProviderShareOwnerGate({ writer });
+      gate = createHostProviderShareOwnerGate({
+        writer,
+        ...(extra.decide ? { decide: extra.decide } : {}),
+        ...(extra.abortRuns ? { abortRuns: extra.abortRuns } : {}),
+      });
       const requestView = gate.gate.requestView;
       gate.gate.requestView = () => { post.views++; return requestView(); };
       return {
@@ -255,15 +367,19 @@ async function fixture(t: TestContext, actions = false, management = false, with
   });
   const service = build();
   const notify = () => { for (const listener of [...boundaries]) listener(); };
+  const memberChanged = (member: OwnedShareMemberRef) => {
+    for (const listener of [...membershipListeners]) listener(member);
+  };
   t.after(async () => {
     await service.close();
+    for (const dispose of disposers.splice(0)) dispose();
     if (management) configureProviderShareApprovalWindows(null);
     commitVolatileAppSession('signed-out', null, true);
     occupancy.release();
     fs.rmSync(profile, { recursive: true, force: true });
   });
   return {
-    peer, cross: () => cross, gate: () => gate!, deliveryLease, post, service, state, profile, deps, build, notify, listeners, account, bound, reads, sent, pushes, engine, recorder: () => record,
+    peer, cross: () => cross, gate: () => gate!, deliveryLease, post, service, state, removedMembers, profile, deps, build, notify, memberChanged, listeners, account, bound, reads, sent, pushes, engine, recorder: () => record,
     replace: () => { admission = { ...lease }; },
     hold(value: boolean) { state.held = value; state.hold++; notify(); },
     relay(value: boolean) { state.online = value; for (const fn of [...listeners]) fn(); },
@@ -918,4 +1034,336 @@ test('wired command preserves #24947 guestReceive, ownerStamp, and receipt-scope
   assert.equal(command.authority.receiptScoped, true);
   assert.ok(command.guestReceive);
   assert.deepEqual(command.ownerStamp(), getActiveDataOwnerPushStamp());
+});
+
+async function waitUntil(check: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for condition');
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
+test('membership runtime rotation recovers readiness and guest admission without self-looping', async t => {
+  const f = await fixture(t, false, false, false, { guests: true, extraMember: true });
+  const guestA = providerShareGuestPeer(row.shareId, 'member-a', 'guest-a');
+  const guestB = providerShareGuestPeer(row.shareId, 'member-b', 'guest-b');
+  assert.equal(await f.service.start(), true);
+  const live = f.service.current()!;
+  const readsAfterStart = f.state.reads;
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.reads, readsAfterStart);
+  assert.equal(live.reconciled(), true);
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestA));
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestB));
+  assert.ok(live.guest());
+
+  const initialKey = live.command.lifecycle.runtimeKey();
+  assert.ok(initialKey);
+  f.removedMembers.add('member-a');
+  const blocked = pauseRead(f);
+  f.memberChanged({ shareId: row.shareId, memberId: 'member-a' });
+  await blocked.started;
+  assert.equal(live.reconciled(), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestA), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestB), false);
+  assert.throws(() => live.guest());
+  blocked.release();
+  await waitUntil(() => live.reconciled() && f.service.guests?.admission.state().phase === 'ready');
+  await live.settled();
+  const rotatedKey = live.command.lifecycle.runtimeKey();
+  assert.ok(rotatedKey && rotatedKey !== initialKey);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestA), false);
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestB));
+  assert.ok(live.guest());
+  const readsAfterRotate = f.state.reads;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.reads, readsAfterRotate);
+
+  const midRecovery = pauseRead(f);
+  f.memberChanged({ shareId: row.shareId, memberId: 'member-a' });
+  f.memberChanged({ shareId: row.shareId, memberId: 'member-b' });
+  await midRecovery.started;
+  assert.equal(live.reconciled(), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestB), false);
+  f.memberChanged({ shareId: row.shareId, memberId: 'member-a' });
+  midRecovery.release();
+  await waitUntil(() => live.reconciled() && live.command.lifecycle.runtimeKey() !== rotatedKey
+    && f.service.guests?.admission.state().phase === 'ready');
+  await live.settled();
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestA), false);
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestB));
+  const readsSettled = f.state.reads;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.reads, readsSettled);
+});
+
+test('runtime key rotation after a 5s lifecycle retry automatically recovers guest admission', async t => {
+  const f = await fixture(t, false, false, false, { guests: true, extraMember: true });
+  const guestA = providerShareGuestPeer(row.shareId, 'member-a', 'guest-a');
+  const guestB = providerShareGuestPeer(row.shareId, 'member-b', 'guest-b');
+  assert.equal(await f.service.start(), true);
+  const live = f.service.current()!;
+  const initialKey = live.command.lifecycle.runtimeKey();
+  assert.ok(initialKey);
+
+  let retryCallback: (() => void) | undefined;
+  let retryHandle: ReturnType<typeof setTimeout> | undefined;
+  const realSetTimeout = globalThis.setTimeout;
+  const timeoutMock = t.mock.method(globalThis, 'setTimeout', ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    const handle = realSetTimeout(fn, delay, ...args);
+    if (delay === 5_000) {
+      retryCallback = () => fn(...args);
+      retryHandle = handle;
+    }
+    return handle;
+  }) as typeof setTimeout);
+  t.after(() => {
+    if (retryHandle) clearTimeout(retryHandle);
+    timeoutMock.mock.restore();
+  });
+
+  f.removedMembers.add('member-a');
+  f.state.abortFailures = 2;
+  f.memberChanged({ shareId: row.shareId, memberId: 'member-a' });
+  await waitUntil(() => retryCallback !== undefined);
+  assert.equal(live.command.lifecycle.runtimeKey(), null);
+  assert.equal(live.reconciled(), false);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestB), false);
+
+  if (retryHandle) clearTimeout(retryHandle);
+  retryCallback!();
+  await waitUntil(() => live.reconciled() && f.service.guests?.admission.state().phase === 'ready');
+  await live.settled();
+  const nextKey = live.command.lifecycle.runtimeKey();
+  assert.ok(nextKey && nextKey !== initialKey);
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestA), false);
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestB));
+});
+
+test('membership change while held does not recover or write disk, and late runtime notifications after drain are ignored', async t => {
+  const f = await fixture(t, false, false, false, { guests: true, extraMember: true });
+  const guestA = providerShareGuestPeer(row.shareId, 'member-a', 'guest-a');
+  const guestB = providerShareGuestPeer(row.shareId, 'member-b', 'guest-b');
+  assert.equal(await f.service.start(), true);
+  const live = f.service.current()!;
+  const usageFile = path.join(f.profile, 'remote-agent', 'provider-share-usage.json');
+
+  f.hold(true);
+  await live.settled();
+  await new Promise(resolve => setImmediate(resolve));
+  const readsWhileHeld = f.state.reads;
+  const writesWhileHeld = f.post.writes;
+  const usageBytesWhileHeld = fs.readFileSync(usageFile);
+
+  f.removedMembers.add('member-a');
+  f.memberChanged({ shareId: row.shareId, memberId: 'member-a' });
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(live.reconciled(), false);
+  assert.equal(live.command.lifecycle.runtimeKey(), null);
+  assert.equal(f.state.reads, readsWhileHeld);
+  assert.equal(f.post.writes, writesWhileHeld);
+  assert.deepEqual(fs.readFileSync(usageFile), usageBytesWhileHeld);
+
+  f.hold(false);
+  await waitUntil(() => live.reconciled() && f.service.guests?.admission.state().phase === 'ready');
+  await live.settled();
+  assert.equal('access' in live.command.lifecycle.guestAccess(guestA), false);
+  assert.ok('access' in live.command.lifecycle.guestAccess(guestB));
+
+  const readsBeforeClose = f.state.reads;
+  await f.service.close();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.reads, readsBeforeClose);
+  assert.equal(live.reconciled(), false);
+
+  const f2 = await fixture(t);
+  let capturedRuntimeListener: (() => void) | undefined;
+  let unsubscribed = false;
+  let refreshCalls = 0;
+  let runtimeKey: string | null = 'runtime-1';
+  const raw = {
+    sequence: 1, revision: 1, key: 'runtime-1',
+    complete: () => [row],
+  };
+  const directAdmission = { profile: f2.profile, assertCurrent() {} };
+  const directCodec = { encrypt: (value: string) => value, decrypt: (value: string) => value };
+  const direct = assembleShareService({
+    profile: f2.profile,
+    stamp: getActiveDataOwnerPushStamp,
+    ownerScope: () => f2.deps.lifecycle.lists.shareOwnerKey(),
+    captureRead: () => () => {},
+    device: () => device,
+    online: () => true,
+    held: () => false,
+    subscribe: () => () => {},
+    boundary: () => () => {},
+    sequence: () => 0,
+    admission: () => directAdmission,
+    writer: input => createHostShareWriter(input),
+    attribution: inputs => createHostShareAttribution({
+      ...inputs, account: f2.account, selfDeviceId: () => device,
+      holdGeneration: () => 0, isProfileHeld: () => false,
+      session: { providerOf: () => 'openai', bindingOf: () => null }, recordFailed() {},
+    }),
+    grant(shareScope) {
+      const sources = {
+        lease: () => f2.deliveryLease, leaseProfile: () => f2.profile,
+        ownerStamp: getActiveDataOwnerPushStamp, shareScope,
+        holdGeneration: () => 0, policyGeneration: () => 0,
+        isAuthenticated: () => true, isBoundaryPending: () => false, isProfileHeld: () => false,
+        deliveryScope: () => 'scope',
+      };
+      const share = createShareWriteAuthority(sources);
+      return createHostPartyUsageGrant({ share, sources, authority: createShareWriteAuthority, account: f2.account });
+    },
+    vault: {
+      codec: () => directCodec,
+      linkedSharesFile,
+      routes: {
+        network: {
+          service: () => null, encryptedActive: () => false, allowLegacy: () => true, member: () => null,
+          realm: 'global', serverRoot: PARITY_ENDPOINT, app: 'cindy', displayName: () => null,
+          fetch: async () => { throw new Error('unexpected transport'); },
+          createWebSocket: () => { throw new Error('unexpected socket'); },
+          identityCard: async () => { throw new Error('unexpected identity'); },
+        },
+        legacy() { throw new Error('unexpected legacy'); },
+        extras: { failed(error) { throw error; }, identityCard: async () => 'synthetic' },
+      },
+      linked: {
+        createLinked: createProviderShareLinkedHost, member: () => null, official: () => null, realm: () => 'global',
+        supportsLinked: () => false, now: Date.now, schedule() { throw new Error('unexpected timer'); },
+        retryFailed: () => assert.fail(), executors: { invalidate() {} }, business() { throw new Error('unexpected call'); },
+      },
+    },
+    command: () => ({
+      async start() {},
+      async stop() {},
+      reconnect: { open: () => true },
+      lifecycle: {
+        rawOwned: () => (runtimeKey ? { ...raw, key: runtimeKey } : null),
+        listSource: () => 'legacy' as const,
+        runtimeKey: () => runtimeKey,
+        async refresh() { refreshCalls++; },
+        complete: () => (runtimeKey ? [row] : null),
+        guestAccess: () => ({ denied: 'host-not-running' as const }),
+        onRuntimeChanged(listener) {
+          capturedRuntimeListener = listener;
+          return () => { unsubscribed = true; };
+        },
+      },
+    }),
+  });
+  t.after(() => direct.close());
+  assert.equal(await direct.start(), true);
+  assert.ok(capturedRuntimeListener);
+  assert.equal(unsubscribed, false);
+  const directLive = direct.current()!;
+  await direct.stop();
+  assert.equal(unsubscribed, true);
+  const callsAfterStop = refreshCalls;
+  runtimeKey = 'runtime-2';
+  capturedRuntimeListener();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(refreshCalls, callsAfterStop);
+  assert.equal(directLive.reconciled(), false);
+  assert.ok(providerShareOwnedReadSequence() >= 0);
+});
+
+test('owner management fresh() retries once when a list read was already in flight before mark and still rejects stale retry', async t => {
+  const f = await fixture(t, false, true);
+  assert.equal(await f.service.start(), true);
+  const { command } = f.service.current()!;
+  const controller = new AbortController();
+  const registration = { connection: Symbol(), document: 'main', owner: getActiveDataOwnerPushStamp(), signal: controller.signal };
+  const input = { action: 'set-member', memberId: 'member-a', status: 'pause' };
+
+  const inflight = pauseRead(f);
+  const background = command.lifecycle.refresh('poll');
+  await inflight.started;
+  const port = command.local(registration, input.action)!;
+  const prepared = await port.prepare(input, { registration, signal: controller.signal, assertCurrent() {} });
+  assert.ok('commit' in prepared);
+  const committing = prepared.commit(() => {});
+  inflight.release();
+  assert.deepEqual(await committing, { ok: true });
+  await background;
+  assert.equal(f.post.sent, 1);
+  controller.abort();
+
+  const f2 = await fixture(t, false, true);
+  assert.equal(await f2.service.start(), true);
+  const command2 = f2.service.current()!.command;
+  const controller2 = new AbortController();
+  const registration2 = { connection: Symbol(), document: 'main', owner: getActiveDataOwnerPushStamp(), signal: controller2.signal };
+  const inflight2 = pauseRead(f2);
+  const background2 = command2.lifecycle.refresh('poll');
+  await inflight2.started;
+  const port2 = command2.local(registration2, input.action)!;
+  const prepared2 = await port2.prepare(input, { registration: registration2, signal: controller2.signal, assertCurrent() {} });
+  assert.ok('commit' in prepared2);
+  const committing2 = prepared2.commit(() => {});
+  const nextRead = pauseRead(f2);
+  inflight2.release();
+  await nextRead.started;
+  f2.state.fail = true;
+  nextRead.release();
+  await assert.rejects(committing2, /Fresh owner list unavailable/);
+  await background2;
+  assert.equal(f2.post.sent, 0);
+  controller2.abort();
+});
+
+test('wireHostShares supports reshare-only management without ownerWrite while rejecting owner-write actions', async t => {
+  const decided: string[] = [];
+  const f = await fixture(t, false, true, false, {
+    reshareOnly: true,
+    abortRuns: async () => {},
+    decide: async (requestId, decision, now, check) => {
+      check();
+      decided.push(`${requestId}:${decision}`);
+      return {
+        previous: 'pending' as const,
+        record: {
+          id: requestId, key: 'k1', shareId: row.shareId, memberId: 'member-a', deviceId: 'guest-pc',
+          name: 'Guest', avatar: null, state: decision === 'approve' ? 'approved' as const : 'rejected' as const,
+          requestedAt: now, decidedAt: now,
+        },
+      };
+    },
+  });
+  assert.equal(await f.service.start(), true);
+  const { command } = f.service.current()!;
+  assert.equal(command.routes.includes('reshare'), true);
+  assert.equal(command.routes.includes('owner-write'), false);
+
+  const controller = new AbortController();
+  const registration = { connection: Symbol(), document: 'main', owner: getActiveDataOwnerPushStamp(), signal: controller.signal };
+  assert.equal(command.local(registration, 'set-member'), undefined);
+  assert.equal(command.local(registration, 'create-link'), undefined);
+
+  const inbound = f.gate().inbound({
+    local: command.local, owner: command.lifecycle.owner, ownerStamp: getActiveDataOwnerPushStamp, changed() {},
+    peers: { remoteControlEnabled: () => true, controllerAllowed: id => id === 'laptop', linkEpoch: () => 0 },
+  });
+  const rejectedInbound = inbound.handle('laptop', {
+    action: 'manage-share',
+    command: { action: 'set-member', memberId: 'member-a', status: 'pause' },
+  });
+  assert.ok(rejectedInbound);
+  await assert.rejects(rejectedInbound);
+
+  const resharePort = command.local(registration, 'reshare-decide');
+  assert.ok(resharePort);
+  const prepared = await resharePort.prepare(
+    { action: 'reshare-decide', id: 'req-1', decision: 'approve' },
+    { registration, signal: controller.signal, assertCurrent() {} },
+  );
+  assert.ok('commit' in prepared);
+  await prepared.commit(() => {});
+  assert.deepEqual(decided, ['req-1:approve']);
+  controller.abort();
 });

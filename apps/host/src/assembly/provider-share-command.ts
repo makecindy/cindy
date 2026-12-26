@@ -167,51 +167,58 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
   const management = services?.management;
   if (management) {
     const { gate, vault, refresh, onPending } = management;
-    const guarded = gate.lifecycle(lifecycle);
-    const config = deps.ownerWrite ?? throwIpcError('PRECONDITION_FAILED', 'Missing owner ports');
-    ports['owner-write'] = gate.local((registration, action) => ({
-      registration, assertCurrent,
-      async prepare(raw, scope) {
-        if (raw.action !== action || scope.registration !== registration) throwIpcError('INVALID_PARAMS', 'Invalid share action');
-        scope.assertCurrent();
-        const request = structuredClone(raw);
-        let consumed = false;
-        return { async commit(check) {
-          if (consumed) throwIpcError('PRECONDITION_FAILED', 'Share request already used');
-          consumed = true;
-          check();
-          const run = async (owner: Post['owner'], routes?: Parameters<Parameters<typeof withOwnerPost>[1]>[1]) => {
-            const api = createHostProviderShareOwnerWriteApi({
-              ...lists, authEndpoint: config.authEndpoint, deviceId: owned.selfDeviceId, profileHoldGeneration: owned.profileHoldGeneration,
-              owner, allowsLegacy: () => routes?.agentNet.allowsLegacy() === true,
-            });
-            const port = management.create({
-              owner() { const current = owner(); return current && hostProviderShareOwnerRuntime(current); },
-              api, agentNet: routes?.agentNet, ownerLinks: routes?.link, link: config.link,
-              memberNotes: gate.memberNotes, approvalWindows: gate.approvalWindows,
-              captureOwner, assertCurrent, listSource: lifecycle.listSource,
-            })(registration, action) ?? throwIpcError('INVALID_PARAMS', 'Unsupported owner command');
-            const prepared = await port.prepare(request, scope);
-            return 'commit' in prepared ? prepared.commit(check) : prepared.result;
-          };
-          if (action === 'set-member-note') return run(guarded.owner);
-          return withOwnerPost({
-            action, check, owner: guarded.owner, view: () => gate.requestView(), vault, onPending, refresh,
-            async fresh() {
-              const mark = providerShareOwnedReadSequence();
-              await lifecycle.refresh('management');
-              check();
-              const raw = lifecycle.rawOwned();
-              return () => {
-                if (!raw || raw.sequence <= mark || !raw.complete() || !lifecycle.complete()) {
-                  throwIpcError('PRECONDITION_FAILED', 'Fresh owner list unavailable');
+    if (deps.ownerWrite) {
+      const guarded = gate.lifecycle(lifecycle);
+      const config = deps.ownerWrite;
+      ports['owner-write'] = gate.local((registration, action) => ({
+        registration, assertCurrent,
+        async prepare(raw, scope) {
+          if (raw.action !== action || scope.registration !== registration) throwIpcError('INVALID_PARAMS', 'Invalid share action');
+          scope.assertCurrent();
+          const request = structuredClone(raw);
+          let consumed = false;
+          return { async commit(check) {
+            if (consumed) throwIpcError('PRECONDITION_FAILED', 'Share request already used');
+            consumed = true;
+            check();
+            const run = async (owner: Post['owner'], routes?: Parameters<Parameters<typeof withOwnerPost>[1]>[1]) => {
+              const api = createHostProviderShareOwnerWriteApi({
+                ...lists, authEndpoint: config.authEndpoint, deviceId: owned.selfDeviceId, profileHoldGeneration: owned.profileHoldGeneration,
+                owner, allowsLegacy: () => routes?.agentNet.allowsLegacy() === true,
+              });
+              const port = management.create({
+                owner() { const current = owner(); return current && hostProviderShareOwnerRuntime(current); },
+                api, agentNet: routes?.agentNet, ownerLinks: routes?.link, link: config.link,
+                memberNotes: gate.memberNotes, approvalWindows: gate.approvalWindows,
+                captureOwner, assertCurrent, listSource: lifecycle.listSource,
+              })(registration, action) ?? throwIpcError('INVALID_PARAMS', 'Unsupported owner command');
+              const prepared = await port.prepare(request, scope);
+              return 'commit' in prepared ? prepared.commit(check) : prepared.result;
+            };
+            if (action === 'set-member-note') return run(guarded.owner);
+            return withOwnerPost({
+              action, check, owner: guarded.owner, view: () => gate.requestView(), vault, onPending, refresh,
+              async fresh() {
+                const mark = providerShareOwnedReadSequence();
+                await lifecycle.refresh('management');
+                check();
+                let raw = lifecycle.rawOwned();
+                if (raw && raw.sequence <= mark) {
+                  await lifecycle.refresh('management');
+                  check();
+                  raw = lifecycle.rawOwned();
                 }
-              };
-            },
-          }, run);
-        } };
-      },
-    }));
+                return () => {
+                  if (!raw || raw.sequence <= mark || !raw.complete() || !lifecycle.complete()) {
+                    throwIpcError('PRECONDITION_FAILED', 'Fresh owner list unavailable');
+                  }
+                };
+              },
+            }, run);
+          } };
+        },
+      }));
+    }
     ports.reshare = gate.local(createProviderShareReshareLocal({
       ...deps.reshare, reshares: gate.reshares, abortRuns: gate.abortRuns, assertCurrent,
     }));
