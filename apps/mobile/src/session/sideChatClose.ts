@@ -93,10 +93,10 @@ export async function closeMobileSideChat(
 
   const finalizeClosed = async (status: 'deleted' | 'archived') => {
     await removePendingId(shardId, parentId, childId).catch(() => {});
-    if (status === 'deleted' && cancelOutbox) {
-      await cancelOutbox(childId, shardId).catch(() => {});
+    if (status === 'deleted') {
+      if (cancelOutbox) await cancelOutbox(childId, shardId).catch(() => {});
+      clearDraft(childId);
     }
-    clearDraft(childId);
     if (!isCurrent()) return 'cancelled' as const;
     commitStoreStatus(status);
     return 'closed' as const;
