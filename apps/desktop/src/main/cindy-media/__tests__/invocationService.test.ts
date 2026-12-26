@@ -4002,6 +4002,29 @@ describe('Cindy Core media invocation state and security boundary', () => {
         allowedActions: ['choose_another_model', 'use_another_tool'] });
       expect(JSON.stringify(result)).not.toMatch(/manage_media_guide|configure_model_connection/);
     });
+
+    it.each([
+      { status: 404, headers: undefined, errorCode: 'UPSTREAM_REJECTED', retryable: false },
+      { status: 404, headers: { 'x-should-retry': 'false' }, errorCode: 'UPSTREAM_REJECTED', retryable: false },
+      { status: 404, headers: { 'x-should-retry': 'true' }, errorCode: 'UPSTREAM_REJECTED', retryable: true },
+      { status: 410, headers: undefined, errorCode: 'UPSTREAM_REJECTED', retryable: false },
+      { status: 502, headers: { 'x-should-retry': 'false' }, errorCode: 'UPSTREAM_REJECTED', retryable: false },
+      { status: 502, headers: undefined, errorCode: 'POLL_UNAVAILABLE', retryable: true },
+    ])('轮询返回 HTTP $status ($headers) 时按状态码与 x-should-retry 返回 retryable=$retryable 并保留任务记录', async ({
+      status, headers, errorCode, retryable,
+    }) => {
+      const invocationId = await submitQueryTask();
+      mocks.outboundFetch.mockResolvedValueOnce(
+        Response.json({ error: { code: 'kling_task_not_found', message: 'task missing' } }, { status, headers }),
+      );
+      expect(await callCindyMedia({ action: 'poll', invocationId })).toMatchObject({
+        ok: false,
+        errorCode,
+        retryable,
+        http_status: status,
+      });
+      expect(mocks.rows.get(invocationId)?.state).toBe('pending');
+    });
   });
 
   describe('TokenHub Guide 契约执行', () => {

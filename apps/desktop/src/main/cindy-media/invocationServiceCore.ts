@@ -170,6 +170,7 @@ class MediaInvocationError extends Error {
     message: string,
     readonly outcomeUnknown = false,
     readonly httpStatus?: number,
+    readonly pollRetryable?: boolean,
   ) {
     super(message);
     this.name = 'MediaInvocationError';
@@ -708,11 +709,31 @@ async function dispatchRequest(input: {
         throw new MediaInvocationError(VIDEO_BUDGET_EXCEEDED.code, VIDEO_BUDGET_EXCEEDED.message, false, response.status);
       }
       const message = providerErrorMessage(buffer, managedHeaders);
+      const retryHeader = response.headers.get('x-should-retry')?.trim().toLowerCase();
+      const pollRetryable = retryHeader === 'false'
+        ? false
+        : retryHeader === 'true'
+          ? true
+          : response.status === 404 || response.status === 410
+            ? false
+            : undefined;
       if (response.status >= 500) {
         if (input.operation === 'poll') {
+          if (pollRetryable === false) {
+            throw new MediaInvocationError(
+              'UPSTREAM_REJECTED',
+              `上游状态查询返回 HTTP ${response.status}: ${message}`,
+              false,
+              response.status,
+              false,
+            );
+          }
           throw new MediaInvocationError(
             'POLL_UNAVAILABLE',
             `上游状态查询返回 HTTP ${response.status}，可稍后重试`,
+            false,
+            response.status,
+            true,
           );
         }
         throw new MediaInvocationError(
@@ -727,6 +748,7 @@ async function dispatchRequest(input: {
         `上游返回 HTTP ${response.status}: ${message}`,
         false,
         response.status,
+        pollRetryable,
       );
     }
     try {
@@ -2619,7 +2641,12 @@ async function pollInvocation(
       });
     }
     if (error instanceof MediaInvocationError) {
-      return failure(error.code, error.message, error.code !== 'CONNECTION_CHANGED' && !hasSavedResult);
+      return failure(
+        error.code,
+        error.message,
+        error.code !== 'CONNECTION_CHANGED' && !hasSavedResult && error.pollRetryable !== false,
+        error.httpStatus !== undefined ? { http_status: error.httpStatus } : {},
+      );
     }
     return failure('POLL_UNAVAILABLE', '媒体任务状态查询失败', !hasSavedResult);
   }
