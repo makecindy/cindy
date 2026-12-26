@@ -20599,6 +20599,9 @@
     },
     "worktreeCheckoutPending": "工作區待檢出。及正式檢出，始建所預留之分支 {{branch}}。未檢出時，法器呼叫及外部存取皆受限。此時工具不見，未可據以斷法器之裝設、授權或閘道之常否。",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "worktree 已刪。續則於暫存目錄重發待發之信，原卷與所改皆不復。",
+      "temporaryAction": "於暫存目錄續談",
+      "temporaryFailed": "未能續談，請查 worktree 及待發之信。",
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
       "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
       "textPendingSnapshot": "此差事之 worktree「{{name}}」有一份未施之更改快照。",

@@ -20,7 +20,7 @@ export type WorktreeRestoreStatus =
       autoRestoreFailed?: boolean;
       autoRestoreFailureReason?: WorktreeRestoreFailureReason;
     }
-  | { state: 'gone'; worktreePath: string };
+  | { state: 'gone'; worktreePath: string; confirmedMissing?: true };
 
 export type ManagedWorktreeReadiness = 'ready' | 'gone' | 'retry';
 

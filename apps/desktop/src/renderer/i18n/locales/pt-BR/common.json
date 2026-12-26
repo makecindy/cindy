@@ -20948,6 +20948,9 @@
     },
     "worktreeCheckoutPending": "Checkout pendente. O branch reservado {{branch}} será criado ao fazer checkout do espaço de trabalho da tarefa. Até lá, as chamadas de plugins e o acesso externo são limitados. A ausência de uma ferramenta nesse estado não permite diagnosticar a instalação do plugin, a autorização ou o estado do gateway.",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "O Worktree foi excluído. Ao continuar, o envio da mensagem na fila será tentado novamente em uma pasta temporária sem restaurar arquivos ou alterações.",
+      "temporaryAction": "Continuar em uma pasta temporária",
+      "temporaryFailed": "Não foi possível continuar. Verifique o Worktree e a fila.",
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
       "textPendingSnapshot": "O worktree “{{name}}” desta tarefa tem um snapshot de alterações não aplicado.",

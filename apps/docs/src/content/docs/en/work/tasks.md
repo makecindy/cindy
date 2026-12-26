@@ -21,6 +21,8 @@ sources:
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
+  - "apps/desktop/src/main/maker-ipc/worktreeContinuationCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
@@ -179,6 +181,8 @@ In desktop branch review for a local worktree task, select a local target indepe
 If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
 
 ## Restore an archived task’s worktree
+
+If the worktree and its recovery branch are gone, a blocked message on the local desktop can show **Continue in temporary folder**. Select it to retry the queued message in the same conversation. The folder does not contain the original files or edits. The task stays linked to the original project and worktree. Dismiss the banner to leave the message queued.
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
 

@@ -20608,6 +20608,9 @@
     },
     "worktreeCheckoutPending": "チェックアウト待ちです。予約済みのブランチ {{branch}} は、タスクの作業領域をチェックアウトすると作成されます。それまではプラグインの呼び出しと外部アクセスが制限されます。この状態でツールが表示されなくても、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "worktreeは削除されました。続けると、一時フォルダーで待機中のメッセージの送信を再試行します。元のファイルや変更は復元されません。",
+      "temporaryAction": "一時フォルダーで続ける",
+      "temporaryFailed": "続行できません。worktreeと送信待ちのメッセージを確認してください。",
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
       "textPendingSnapshot": "このタスクの worktree「{{name}}」には未適用の変更スナップショットがあります。",

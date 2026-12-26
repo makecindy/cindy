@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   refreshWorktreeForSession: vi.fn(),
   restoreForSession: vi.fn(),
   restoreStatus: vi.fn(),
+  retry: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -42,10 +43,10 @@ import { WorktreeRestoreBanner } from '../WorktreeRestoreBanner';
 const WORKTREE_PATH = '/repo/.cindy-worktrees/bold-hertz';
 const RECYCLED = { state: 'restorable', worktreePath: WORKTREE_PATH, hasSnapshot: false };
 
-function banner(sessionId: string, deviceId?: string, online = true, recheckKey?: string | null) {
+function banner(sessionId: string, deviceId?: string, online = true, recheckKey?: string | null, eligible?: boolean) {
   return (
     <Tooltip.Provider>
-      <WorktreeRestoreBanner sessionId={sessionId} deviceId={deviceId} online={online} recheckKey={recheckKey} />
+      <WorktreeRestoreBanner sessionId={sessionId} deviceId={deviceId} online={online} recheckKey={recheckKey} canContinueInTemporaryWorkspace={eligible} />
     </Tooltip.Provider>
   );
 }
@@ -66,6 +67,7 @@ describe('WorktreeRestoreBanner', () => {
     vi.clearAllMocks();
     mocks.restoreStatus.mockResolvedValue(RECYCLED);
     (window as unknown as { electronAPI: unknown }).electronAPI = {
+      maker: { input: { retryLastError: mocks.retry } },
       worktreeRestoreStatus: mocks.restoreStatus,
       worktreeRestoreForSession: mocks.restoreForSession,
     };
@@ -73,6 +75,71 @@ describe('WorktreeRestoreBanner', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('hides temporary continuation when the base repository or branch inventory cannot be verified', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH });
+    render(banner('s1', undefined, true, 'attempt', true));
+    await expectNoBannerAfterStatusCheck(1);
+    expect(mocks.retry).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit eligibility even on the local desktop and hides a revoked offer', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH, confirmedMissing: true });
+    const view = render(banner('s1', undefined, true, 'attempt'));
+    await expectNoBannerAfterStatusCheck(1);
+    view.rerender(banner('s1', undefined, true, 'attempt', true));
+    await screen.findByText('chat.worktreeRestoreBanner.temporaryAction');
+    view.rerender(banner('s1', undefined, true, 'attempt', false));
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    expect(mocks.retry).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the latest blocked send immediately when the initial status check is still deferred', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH, confirmedMissing: true });
+      const view = render(banner('s1', undefined, true, 'first', true));
+      view.rerender(banner('s2', undefined, true, 'second', true));
+      expect(mocks.restoreStatus).not.toHaveBeenCalled();
+
+      view.rerender(banner('s2', undefined, true, 'latest', true));
+      expect(mocks.restoreStatus.mock.calls).toEqual([['s2']]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(mocks.restoreStatus).toHaveBeenCalledTimes(1);
+      expect(mocks.retry).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.click(screen.getByText('chat.worktreeRestoreBanner.temporaryAction')); });
+      expect(mocks.retry.mock.calls).toEqual([['s2', { temporaryWorktreeFailureId: 'latest' }]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers a temporary workspace only after a local blocked send and waits for a click', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH, confirmedMissing: true });
+    const view = mountBanner();
+    await expectNoBannerAfterStatusCheck(1);
+    view.rerender(banner('s1', undefined, true, 'attempt', true));
+    const action = await screen.findByText('chat.worktreeRestoreBanner.temporaryAction');
+    expect(mocks.retry).not.toHaveBeenCalled();
+    mocks.retry.mockRejectedValueOnce(new Error('failed'));
+    fireEvent.click(action);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('chat.worktreeRestoreBanner.temporaryFailed'));
+    expect(mocks.retry.mock.calls).toEqual([['s1', { temporaryWorktreeFailureId: 'attempt' }]]);
+    fireEvent.click(action);
+    await waitFor(() => expect(screen.queryByTestId('worktree-restore-banner')).toBeNull());
+    expect(mocks.restoreForSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the queue untouched on dismissal or when connected to a separate Host', async () => {
+    mocks.restoreStatus.mockResolvedValue({ state: 'gone', worktreePath: WORKTREE_PATH, confirmedMissing: true });
+    const view = render(banner('s1', undefined, true, 'attempt', true));
+    fireEvent.click(await screen.findByLabelText('chat.worktreeRestoreBanner.dismissTitle'));
+    expect(screen.queryByTestId('worktree-restore-banner')).toBeNull();
+    window.electronAPI.hostClientMode = true;
+    view.rerender(banner('s1', undefined, true, 'new-attempt', true));
+    await expectNoBannerAfterStatusCheck(2);
+    expect(mocks.retry).not.toHaveBeenCalled();
   });
 
   it('queries and restores on the device that owns the session', async () => {

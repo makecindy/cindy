@@ -2592,6 +2592,7 @@ export type SessionChatLightState = Pick<
   blockedQueueHeadClientId: string | null;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
+  canContinueInTemporaryWorkspace: boolean;
 };
 
 const EMPTY_WINDOW_ISLANDS: readonly LoadedWindowIsland[] = [];
@@ -2851,6 +2852,7 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   inputNotDispatched: false,
   blockedQueueHeadClientId: null,
   worktreeRestoreRecheckKey: null,
+  canContinueInTemporaryWorkspace: false,
 });
 
 const sessions = new Map<string, SessionChatState>();
@@ -10879,6 +10881,8 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     failedLocalCodexProviderId: state.inputRecovery?.kind === 'queue-head' && queueHead?.clientId === state.inputRecovery.clientId
       ? state.inputRecovery.failedLocalCodexProviderId : undefined,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
+    canContinueInTemporaryWorkspace: state.inputRecovery?.kind === 'queue-head'
+      && state.inputRecovery.canContinueInTemporaryWorkspace === true,
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
       && !queueHead.origin && !queueHead.originalSyntheticTrigger && !queueHead.sourcePlugin,
@@ -10952,6 +10956,7 @@ function lightStateEqualsExceptAgentStatus(
     a.recoverableError === b.recoverableError &&
     a.errorRetryText === b.errorRetryText &&
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
+    a.canContinueInTemporaryWorkspace === b.canContinueInTemporaryWorkspace &&
     a.queueHeadRetry === b.queueHeadRetry &&
     a.inputNotDispatched === b.inputNotDispatched &&
     a.blockedQueueHeadClientId === b.blockedQueueHeadClientId &&

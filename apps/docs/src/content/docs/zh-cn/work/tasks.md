@@ -21,6 +21,8 @@ sources:
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
+  - "apps/desktop/src/main/maker-ipc/worktreeContinuationCore.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
   - "apps/desktop/src/main/localDb/completeSessionsCore.ts"
   - "apps/desktop/src/main/mcp-integrations/idleImWorktrees.ts"
@@ -179,6 +181,8 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 如果目标工作区有改动或 Git 操作尚未结束，请先处理后重新预览。分支已经分叉时，需要手动合并或变基。
 
 ## 恢复已归档任务的 worktree
+
+如果 worktree 和恢复分支都已删除，本机桌面端发送消息受阻后可能会显示**在临时目录继续**。点击后，Cindy 会在原对话中重试排队的消息。任务仍关联原项目和 worktree，临时目录里没有原来的文件和改动。关闭提示会保留排队消息。
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
 

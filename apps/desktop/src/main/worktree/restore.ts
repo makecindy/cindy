@@ -147,6 +147,13 @@ const autoRestoreFailures = new Map<string, WorktreeRestoreFailureReason>();
 
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
   const { status } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
+  if (status.state === 'gone') {
+    const key = pathKey(status.worktreePath);
+    if (key && await confirmedMissingWorktree(status.worktreePath, worktreeSendProbeScope(sessionId, key))) {
+      return { ...status, confirmedMissing: true };
+    }
+    return status;
+  }
   if (status.state !== 'restorable') return status;
   const reason = autoRestoreFailures.get(sessionId);
   return { ...status, autoRestoreFailed: !!reason, ...(reason && { autoRestoreFailureReason: reason }) };

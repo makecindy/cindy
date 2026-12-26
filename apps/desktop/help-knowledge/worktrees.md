@@ -28,6 +28,7 @@ A session can run inside its own **git worktree** — a separate working copy of
 - **Restoring:** just send a message in the session. Cindy recreates the worktree from the kept branch and re-applies the snapshot automatically; a missing worktree alone shows no banner.
   - **Finished work starts fresh:** if everything on the kept branch is already in the latest default branch (for example its pull request was merged, including squash merges) and there are no uncommitted changes, Cindy moves the branch to the latest default branch instead, so the session continues as new work. The agent is told about it in that message. Otherwise the branch is restored exactly as it was.
   - A banner appears only when something needs you: the worktree couldn't be recreated automatically (it shows the reason and **Restore worktree** to retry), or a saved snapshot couldn't be applied (**Apply changes**). Older computers that don't report automatic restores still show the banner whenever the worktree is missing.
+  - If the worktree and its recovery branch are gone, a blocked message on the local desktop can show **Continue in temporary folder**. Select it to retry the queued message in the same conversation. The folder does not contain the original files or edits. The task stays linked to the original project and worktree. Dismiss the banner to leave the message queued.
 - **Settings > Storage > Worktree cleanup** lists worktrees still awaiting cleanup, with **Retry cleanup** and **Keep directory**.
 
 **When the control doesn't appear:**
