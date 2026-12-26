@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
+import { openAcpSession, PiByomModelAbsentError, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { customProviders } from '../../localDb/schema.js';
@@ -2000,5 +2000,627 @@ describe('switching away from a deleted custom provider connection', () => {
 
     const scopedDeviceLink = setupDeletedCustomFixture({ contextTokens: 190_000 });
     await expect(scopedDeviceLink.apply({ origin: 'scoped', deviceLink: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+});
+
+describe('switching away from a renamed or removed model on an active custom provider (#25261)', () => {
+  function setupRenamedModelFixture(options: {
+    agentKind?: 'pi' | 'cc' | 'codex';
+    currentProviderId?: string;
+    targetProviderId?: string;
+    oldModelId?: string;
+    newModelId?: string;
+    oldModelStillOffered?: boolean;
+    providerConnected?: boolean;
+    providerSuspended?: boolean;
+    providerSource?: 'user' | 'builtin' | 'organization';
+    contextTokens?: number | null;
+    contextWindow?: number;
+    lastTurnEndedAt?: number;
+    targetWindow?: number | null;
+    rehydrateError?: Error;
+    remoteHostId?: string | null;
+    orcaRole?: 'worker' | 'lead' | null;
+    liveSession?: boolean;
+    piPreviewAction?: 'hot' | 'refresh' | 'rebuild';
+    liveContextTokens?: number;
+    sessionBudget?: number | null;
+    targetWindowVerified?: boolean;
+  } = {}) {
+    const id = 'renamed-model-custom-session';
+    const dbAgentKind = options.agentKind ?? 'pi';
+    const makerAgentKind = dbAgentKind === 'cc' ? 'claude-code' : dbAgentKind;
+    const currentProviderId = options.currentProviderId ?? 'bailian-custom-conn';
+    const targetProviderId = options.targetProviderId ?? currentProviderId;
+    const oldModelId = options.oldModelId ?? 'deepseek-v4.1-flash-1214';
+    const newModelId = options.newModelId ?? '百炼-deepseek-v4.1-flash-1214';
+    const targetWindow = options.targetWindow === undefined ? 200_000 : options.targetWindow;
+    const sameConnection = currentProviderId === targetProviderId;
+    const row = {
+      id,
+      source: 'desktop',
+      status: 'active',
+      agentKind: dbAgentKind,
+      agentDeviceId: null as string | null,
+      model: oldModelId,
+      providerId: currentProviderId,
+      effort: '',
+      fastMode: false,
+      remoteHostId: options.remoteHostId ?? null,
+      orcaRole: options.orcaRole ?? null,
+      orcaRemoteLead: null as string | null,
+      clearedAt: null as number | null,
+      sdkSessionId: 'native-history-1' as string | null,
+      contextTokens: options.contextTokens === undefined ? 50_000 : options.contextTokens,
+      contextWindow: options.contextWindow ?? 500_000,
+      lastTurnEndedAt: options.lastTurnEndedAt ?? Date.now(),
+      workingDir: '/tmp/renamed-model-work',
+      scheduledModelBaseline: null,
+    };
+    const buildCatalogModel = (modelId: string, win: number | null) => ({
+      id: modelId,
+      name: modelId,
+      contextWindow: win ?? undefined,
+      contextWindowVerified: win !== null && options.targetWindowVerified !== false,
+      efforts: [],
+      defaultEffort: null,
+      ...(makerAgentKind === 'pi' ? { piApi: 'openai-completions' as const } : {}),
+    });
+    const currentModels = [
+      ...(options.oldModelStillOffered ? [buildCatalogModel(oldModelId, targetWindow)] : []),
+      ...(sameConnection ? [buildCatalogModel(newModelId, targetWindow)] : [buildCatalogModel('other-active-model', 200_000)]),
+    ];
+    const currentProvider: ProviderView = {
+      id: currentProviderId,
+      name: 'Bailian Custom',
+      source: options.providerSource ?? 'user',
+      connected: options.providerConnected ?? true,
+      ...(options.providerSuspended !== undefined ? { suspended: options.providerSuspended } : {}),
+      agents: [makerAgentKind],
+      routing: { [makerAgentKind]: {} },
+      models: { [makerAgentKind]: currentModels },
+    } as unknown as ProviderView;
+    const providers: ProviderView[] = sameConnection
+      ? [currentProvider]
+      : [
+          currentProvider,
+          {
+            id: targetProviderId,
+            name: 'Healthy Target Custom',
+            source: 'user',
+            connected: true,
+            agents: [makerAgentKind],
+            routing: { [makerAgentKind]: {} },
+            models: { [makerAgentKind]: [buildCatalogModel(newModelId, targetWindow)] },
+          } as unknown as ProviderView,
+        ];
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const closeSession = vi.fn(async () => { active = undefined; });
+    const getContextUsage = vi.fn(async () => ({
+      tokens: options.liveContextTokens ?? (row.contextTokens ?? 0),
+      contextWindow: row.contextWindow,
+      totalTokens: options.liveContextTokens ?? (row.contextTokens ?? 0),
+    }));
+    let active: Record<string, unknown> | undefined = options.liveSession
+      ? {
+          id,
+          agentKind: makerAgentKind,
+          model: row.model,
+          remoteHostId: row.remoteHostId,
+          isTurnRunning: () => false,
+          getUsageSnapshot: () => ({ contextTokens: row.contextTokens ?? 0, contextWindow: row.contextWindow }),
+          getContextUsage,
+          previewModelSwitch: vi.fn(async () => ({
+            action: options.piPreviewAction ?? 'rebuild',
+            targetContextWindow: targetWindow,
+            windowVerified: targetWindow !== null && options.targetWindowVerified !== false,
+            reason: 'model switched',
+          })),
+          setModel: vi.fn(async (next: string) => { if (active) active.model = next; }),
+          setEffort: vi.fn(async () => {}),
+          setFastMode: vi.fn(async () => {}),
+          getEffort: () => null,
+          getFastMode: () => false,
+        }
+      : undefined;
+    const rehydrate = vi.fn(async () => {
+      throw options.rehydrateError ?? new ColdPiRehydrationError(
+        'bootstrap-failed',
+        `session ${id} bootstrap failed: model absent`,
+        {
+          cause: new PiByomModelAbsentError(
+            currentProviderId,
+            oldModelId,
+            `BYOM provider '${currentProviderId}' cannot serve model '${oldModelId}'`,
+          ),
+        },
+      );
+    });
+    const handoffs: string[] = [];
+    const commitRebuild = vi.fn(async (_sid: string, handoff: string) => {
+      row.sdkSessionId = null;
+      row.contextTokens = 0;
+      handoffs.push(handoff);
+    });
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => row,
+      listMessages: async () => [{ role: 'user', content: 'Continue work after model rename', clientId: 'u1', createdAt: 1 }],
+      findLatestRebuildMeta: async () => null,
+      getLiveSession: () => active as never,
+      rehydrateColdPiRuntimeForWindowVerification: rehydrate,
+      closeSession,
+      drainPersistQueue: async () => {},
+      commitRebuild,
+      setPendingHandoff: vi.fn(),
+      replayUserMessage: vi.fn(async () => ({ accepted: true })),
+      withCloseSuppressed: async (_sid, fn) => fn(),
+      log,
+    });
+    const prepareModelWindowSwitch = vi.spyOn(rollover, 'prepareModelWindowSwitch');
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const persistSessionFields = vi.fn(async (_sid: string, patch: Record<string, unknown>) => {
+      Object.assign(row, patch);
+    });
+    const select = createHandleSetModel(() => ({
+      maker: {
+        getSession: () => active,
+        getSessionMeta: async () => ({ id, agentKind: makerAgentKind, model: row.model }),
+        closeSession,
+        listActiveSessions: () => (active ? [active] : []),
+        requiresCodexThreadHostTransfer: async () => false,
+      },
+      needsSubscriptionAccountHandoff: undefined,
+      agentSwitchPending: pendingSwitches,
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      assertReviewSettingsUnlocked: vi.fn(async () => {}),
+      canApplyAutomaticRuntimeSelection: () => true,
+      applyAgentDeviceRuntimeSelection: vi.fn(),
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      agentSwitchDeps: {},
+      resolvePendingRuntimeAxisPatch: vi.fn(async (_sid, patch) => patch),
+      rehydrateColdPiRuntimeForWindowVerification: rehydrate,
+      updateScheduledPreference: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      log,
+      localModelWindowSwitchErrorCode: (code: string) => (isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : code),
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      pendingCredentialSwitchHolder: null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      isSessionInTurn: () => false,
+      contextOverflowRolloverHolder: rollover,
+      getPendingCredentialSwitchTarget: () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      registerPendingCredentialSwitchForSession: vi.fn(async () => {}),
+      agentInputCoordinatorHolder: null,
+      getSessionDbAgentKind: () => dbAgentKind,
+      broadcastSessionPatched: vi.fn(),
+      persistSessionFields,
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
+      getDesktopProviderService: () => ({ listProviders: async () => providers }),
+      resolveConfiguredContextWindow: (
+        _catalog: unknown, _kind: string, pid: string | null, modelId: string,
+        budget?: number | null, verification?: 'required',
+      ) => {
+        if (pid !== targetProviderId || modelId !== newModelId) return null;
+        if (options.targetWindowVerified === false) {
+          return verification === 'required' ? null : (budget ?? null);
+        }
+        return targetWindow;
+      },
+      readStoredSessionContextWindowBudget: async () => options.sessionBudget ?? null,
+      listSshCodexProviders: async () => [],
+      getCodexProxyAuthInjectionState: () => null,
+      recordSessionContextSnapshot: vi.fn(async () => {}),
+    } as unknown as SessionRuntimeSelectionPorts));
+    setCurrentDbClient({
+      drizzle: {
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => ({
+              orderBy: () => ({ limit: async () => [] }),
+              limit: async () => [row],
+              get: async () => {
+                if (table === customProviders) {
+                  return { id: currentProviderId, name: 'Bailian Custom', runtimes: '{}', auth: null, sortOrder: 0, createdAt: 1, updatedAt: 1 };
+                }
+                return row;
+              },
+            }),
+          }),
+        }),
+      },
+    } as never, 'fixture-owner');
+    setSessionProvider(id, currentProviderId);
+    const cleanup = () => {
+      forgetSessionLastLiveUsage(id);
+      clearSessionProvider(id);
+      clearSessionRuntimeControlState(id);
+    };
+    return {
+      id,
+      row,
+      log,
+      currentProviderId,
+      targetProviderId,
+      oldModelId,
+      newModelId,
+      rehydrate,
+      commitRebuild,
+      prepareModelWindowSwitch,
+      persistSessionFields,
+      handoffs,
+      closeSession,
+      getContextUsage,
+      cleanup,
+      apply: (
+        opts: {
+          source?: 'user' | 'agent' | 'fallback';
+          configStaged?: boolean;
+          runtimeSource?: 'agent';
+          origin?: 'owner' | 'scoped';
+          deviceLink?: boolean;
+          confirmedContextWindow?: number;
+        } = {},
+      ) => {
+        const selection = opts.confirmedContextWindow !== undefined
+          ? { effort: null, fastMode: false, confirmedContextWindow: opts.confirmedContextWindow }
+          : undefined;
+        const run = () => select(id, newModelId, targetProviderId, undefined, selection, {
+          source: opts.source ?? 'user',
+          applyingUserSelectionOnSend: true,
+          ...(opts.configStaged ? { configStaged: true } : {}),
+          ...(opts.runtimeSource ? { runtimeSource: opts.runtimeSource } : {}),
+          ...(opts.origin ? { deviceLinkModelSelectionOrigin: opts.origin } : {}),
+        });
+        return opts.deviceLink
+          ? runDeviceLinkInvokeContext({ channel: 'maker:set-model', controllerId: 'phone-1',
+              modelSelectionOrigin: opts.origin } as never, run)
+          : run();
+      },
+    };
+  }
+
+  it.each([
+    { mode: 'same-connection', entry: 'local' as const },
+    { mode: 'same-connection', entry: 'owner' as const },
+    { mode: 'cross-connection', entry: 'local' as const },
+    { mode: 'cross-connection', entry: 'owner' as const },
+  ])(
+    'commits a cold Pi switch with headroom to a renamed model ($mode, $entry) without rebuilding',
+    async ({ mode, entry }) => {
+      const f = setupRenamedModelFixture({
+        targetProviderId: mode === 'same-connection' ? 'bailian-custom-conn' : 'healthy-other-conn',
+        contextTokens: 50_000,
+        targetWindow: 200_000,
+      });
+      try {
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .resolves.toMatchObject({ deferred: false, superseded: false });
+        expect(f.rehydrate).toHaveBeenCalledOnce();
+        expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
+        expect(f.commitRebuild).not.toHaveBeenCalled();
+        expect(f.row).toMatchObject({
+          model: f.newModelId,
+          providerId: f.targetProviderId,
+          sdkSessionId: 'native-history-1',
+        });
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
+
+  it.each([
+    { mode: 'same-connection', entry: 'local' as const },
+    { mode: 'same-connection', entry: 'owner' as const },
+    { mode: 'cross-connection', entry: 'local' as const },
+    { mode: 'cross-connection', entry: 'owner' as const },
+  ])(
+    'rebuilds a pressured cold Pi task via persisted history when switching to a renamed model ($mode, $entry)',
+    async ({ mode, entry }) => {
+      const f = setupRenamedModelFixture({
+        targetProviderId: mode === 'same-connection' ? 'bailian-custom-conn' : 'healthy-other-conn',
+        contextTokens: 190_000,
+        targetWindow: 200_000,
+      });
+      try {
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .resolves.toMatchObject({ deferred: false, superseded: false });
+        expect(f.rehydrate).toHaveBeenCalledOnce();
+        expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(
+          f.id,
+          expect.objectContaining({
+            contextWindow: 200_000,
+            allowPersistedColdPiHandoff: true,
+          }),
+        );
+        expect(f.commitRebuild).toHaveBeenCalledOnce();
+        expect(f.handoffs[0]).toContain('Continue work after model rename');
+        expect(f.row).toMatchObject({
+          model: f.newModelId,
+          providerId: f.targetProviderId,
+          sdkSessionId: null,
+          contextWindow: 200_000,
+        });
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
+
+  it.each([
+    { mode: 'same-connection', entry: 'local' as const },
+    { mode: 'same-connection', entry: 'owner' as const },
+    { mode: 'cross-connection', entry: 'local' as const },
+    { mode: 'cross-connection', entry: 'owner' as const },
+  ])(
+    'rebuilds a zero-usage completed cold Pi task instead of throwing MODEL_CONTEXT_USAGE_UNKNOWN ($mode, $entry)',
+    async ({ mode, entry }) => {
+      for (const cachedTokens of [0, 10_000]) {
+        const f = setupRenamedModelFixture({
+          targetProviderId: mode === 'same-connection' ? 'bailian-custom-conn' : 'healthy-other-conn',
+          contextTokens: 0,
+          contextWindow: 500_000,
+          lastTurnEndedAt: Date.now(),
+          targetWindow: 200_000,
+        });
+        rememberSessionLastLiveUsage(f.id, { contextTokens: cachedTokens, contextWindow: 500_000 });
+        try {
+          await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+            .resolves.toMatchObject({ deferred: false, superseded: false });
+          expect(f.rehydrate).toHaveBeenCalledOnce();
+          expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(
+            f.id,
+            expect.objectContaining({
+              contextWindow: 200_000,
+              allowPersistedColdPiHandoff: true,
+              forceRebuildWhenUsageUnknown: true,
+            }),
+          );
+          expect(f.commitRebuild).toHaveBeenCalledOnce();
+          expect(f.row).toMatchObject({
+            model: f.newModelId,
+            providerId: f.targetProviderId,
+            sdkSessionId: null,
+            contextWindow: 200_000,
+          });
+        } finally {
+          f.cleanup();
+        }
+      }
+    },
+  );
+
+  it.each([
+    { piPreviewAction: 'hot' as const, entry: 'local' as const },
+    { piPreviewAction: 'refresh' as const, entry: 'local' as const },
+    { piPreviewAction: 'rebuild' as const, entry: 'local' as const },
+    { piPreviewAction: 'rebuild' as const, entry: 'owner' as const },
+  ])(
+    'rebuilds a zero-usage live Pi task switching to a renamed model on the same custom connection (preview=$piPreviewAction, $entry)',
+    async ({ piPreviewAction, entry }) => {
+      const f = setupRenamedModelFixture({
+        agentKind: 'pi',
+        liveSession: true,
+        piPreviewAction,
+        contextTokens: 0,
+        liveContextTokens: 0,
+        contextWindow: 500_000,
+        lastTurnEndedAt: Date.now(),
+        targetWindow: 200_000,
+      });
+      try {
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .resolves.toMatchObject({ deferred: false, superseded: false });
+        if (entry === 'local' && (piPreviewAction === 'hot' || piPreviewAction === 'refresh')) {
+          expect(f.getContextUsage).toHaveBeenCalledOnce();
+        }
+        expect(f.closeSession).toHaveBeenCalledOnce();
+        expect(f.commitRebuild).toHaveBeenCalledOnce();
+        expect(f.handoffs[0]).toContain('Continue work after model rename');
+        expect(f.row).toMatchObject({
+          model: f.newModelId,
+          providerId: f.currentProviderId,
+          sdkSessionId: null,
+          contextWindow: 200_000,
+        });
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
+
+  it.each(['local', 'owner'] as const)(
+    'rejects with MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN without switch-back guidance when renamed target lacks a verified window (%s)',
+    async (entry) => {
+      const f = setupRenamedModelFixture({
+        contextTokens: 50_000,
+        targetWindow: null,
+      });
+      try {
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .rejects.toSatisfy((error: unknown) => {
+            const err = error as { code?: string; message?: string };
+            return err.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' &&
+              !err.message?.includes('Switch back to the previous model');
+          });
+        expect(f.commitRebuild).not.toHaveBeenCalled();
+        expect(f.row.model).toBe(f.oldModelId);
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
+
+  it('does not let leftover sessionBudget or confirmedContextWindow bypass strict target verification for a renamed model', async () => {
+    const withBudget = setupRenamedModelFixture({
+      contextTokens: 50_000,
+      targetWindow: null,
+      targetWindowVerified: false,
+      sessionBudget: 200_000,
+    });
+    try {
+      await expect(withBudget.apply()).rejects.toSatisfy((error: unknown) => {
+        const err = error as { code?: string; message?: string };
+        return err.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' &&
+          !err.message?.includes('Switch back to the previous model');
+      });
+      expect(withBudget.row.model).toBe(withBudget.oldModelId);
+    } finally {
+      withBudget.cleanup();
+    }
+
+    const withConfirmed = setupRenamedModelFixture({
+      contextTokens: 50_000,
+      targetWindow: null,
+      targetWindowVerified: false,
+    });
+    try {
+      await expect(withConfirmed.apply({ confirmedContextWindow: 200_000 }))
+        .rejects.toSatisfy((error: unknown) => {
+          const err = error as { code?: string; message?: string };
+          return err.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' &&
+            !err.message?.includes('Switch back to the previous model');
+        });
+      expect(withConfirmed.row.model).toBe(withConfirmed.oldModelId);
+    } finally {
+      withConfirmed.cleanup();
+    }
+  });
+
+  it.each(['cc', 'codex'] as const)(
+    'rebuilds a zero-usage completed %s task via persisted history when switching to a renamed model on the same custom connection',
+    async (agentKind) => {
+      const f = setupRenamedModelFixture({
+        agentKind,
+        contextTokens: 0,
+        contextWindow: 500_000,
+        lastTurnEndedAt: Date.now(),
+        targetWindow: 200_000,
+      });
+      try {
+        await expect(f.apply()).resolves.toMatchObject({ deferred: false, superseded: false });
+        expect(f.commitRebuild).toHaveBeenCalledOnce();
+        expect(f.handoffs[0]).toContain('Continue work after model rename');
+        expect(f.row).toMatchObject({
+          model: f.newModelId,
+          providerId: f.currentProviderId,
+          sdkSessionId: null,
+          contextWindow: 200_000,
+        });
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
+
+  it('omits misleading switch-back guidance when owner recovery for a renamed model still lacks context usage', async () => {
+    for (const targetProviderId of ['bailian-custom-conn', 'healthy-other-conn']) {
+      const f = setupRenamedModelFixture({
+        targetProviderId,
+        contextTokens: null,
+        contextWindow: 200_000,
+        targetWindow: 200_000,
+      });
+      try {
+        await expect(f.apply({ origin: 'owner', deviceLink: true })).rejects.toSatisfy((error: unknown) => {
+          const err = error as { code?: string; message?: string };
+          return err.code === 'PRECONDITION_FAILED' &&
+            err.message?.includes(f.currentProviderId) === true &&
+            err.message?.includes(f.oldModelId) === true &&
+            !err.message?.includes('Switch back to the previous model');
+        });
+        expect(f.log.warn).toHaveBeenCalledWith(
+          'set-model: model window gate refused the runtime selection',
+          expect.objectContaining({
+            missingCurrentColdPiRoute: 'current-model-missing',
+          }),
+        );
+        expect(f.persistSessionFields).not.toHaveBeenCalled();
+        expect(f.commitRebuild).not.toHaveBeenCalled();
+        expect(f.row.model).toBe(f.oldModelId);
+        expect(f.row.providerId).toBe(f.currentProviderId);
+      } finally {
+        f.cleanup();
+      }
+    }
+  });
+
+  it('keeps fail-closed refusal when old model is still in catalog, connection is unhealthy, rehydration fails for another reason, or switch is non-user/remote/Orca/scoped', async () => {
+    const stillOffered = setupRenamedModelFixture({ contextTokens: 190_000, oldModelStillOffered: true });
+    try {
+      await expect(stillOffered.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+      expect(stillOffered.row.model).toBe(stillOffered.oldModelId);
+    } finally {
+      stillOffered.cleanup();
+    }
+
+    const disconnected = setupRenamedModelFixture({ contextTokens: 190_000, providerConnected: false });
+    try {
+      await expect(disconnected.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+      expect(disconnected.row.model).toBe(disconnected.oldModelId);
+    } finally {
+      disconnected.cleanup();
+    }
+
+    const suspended = setupRenamedModelFixture({ contextTokens: 190_000, providerSuspended: true });
+    try {
+      await expect(suspended.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+      expect(suspended.row.model).toBe(suspended.oldModelId);
+    } finally {
+      suspended.cleanup();
+    }
+
+    const workDirMissing = setupRenamedModelFixture({
+      contextTokens: 190_000,
+      rehydrateError: new ColdPiRehydrationError('working-dir-missing', 'working directory missing'),
+    });
+    try {
+      await expect(workDirMissing.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+    } finally {
+      workDirMissing.cleanup();
+    }
+
+    const automaticSwitch = setupRenamedModelFixture({ contextTokens: 190_000 });
+    try {
+      await expect(automaticSwitch.apply({ source: 'agent' })).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+    } finally {
+      automaticSwitch.cleanup();
+    }
+
+    const configStaged = setupRenamedModelFixture({ contextTokens: 190_000 });
+    try {
+      await expect(configStaged.apply({ configStaged: true })).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+    } finally {
+      configStaged.cleanup();
+    }
+
+    const agentRuntimeSource = setupRenamedModelFixture({ contextTokens: 190_000 });
+    try {
+      await expect(agentRuntimeSource.apply({ runtimeSource: 'agent' })).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+    } finally {
+      agentRuntimeSource.cleanup();
+    }
+
+    const remoteSsh = setupRenamedModelFixture({ contextTokens: 190_000, remoteHostId: 'ssh-box' });
+    try {
+      await expect(remoteSsh.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    } finally {
+      remoteSsh.cleanup();
+    }
+
+    const orcaWorker = setupRenamedModelFixture({ contextTokens: 190_000, orcaRole: 'worker' });
+    try {
+      await expect(orcaWorker.apply({ origin: 'owner', deviceLink: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    } finally {
+      orcaWorker.cleanup();
+    }
+
+    const scopedDeviceLink = setupRenamedModelFixture({ contextTokens: 190_000 });
+    try {
+      await expect(scopedDeviceLink.apply({ origin: 'scoped', deviceLink: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    } finally {
+      scopedDeviceLink.cleanup();
+    }
   });
 });

@@ -55,7 +55,7 @@ import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
-import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { Maker, PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import { ColdPiRehydrationError } from '../../../desktop/src/main/maker-ipc/coldPiRehydrationFailure.ts';
 import { createCustomProvider, deleteCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { getSessionLastLiveUsage, _resetSessionLastLiveUsageForTests } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
@@ -744,6 +744,194 @@ test('deleted custom provider: Node Host recovers explicit user switch on cold P
     error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
   );
   assert.equal((await f.row(blockedId)).providerId, storedId);
+});
+
+test('renamed model on active custom provider: Node Host recovers explicit user switch on cold Pi with real SQLite customProviders table', { timeout: 30_000 }, async t => {
+  const providerId = 'host-renamed-model-conn';
+  const stillOffersId = 'host-still-offers-conn';
+  const oldModelId = 'big';
+  const newModelId = 'small';
+  const providerViews = [
+    {
+      id: providerId,
+      name: 'Renamed Host Provider',
+      source: 'user',
+      connected: true,
+      agents: ['pi'],
+      routing: { pi: {} },
+      models: {
+        pi: [{
+          id: newModelId,
+          name: 'Small Pi',
+          contextWindow: 100_000,
+          contextWindowVerified: true,
+          efforts: [],
+          defaultEffort: null,
+          piApi: 'openai-responses',
+        }],
+      },
+    },
+    {
+      id: stillOffersId,
+      name: 'Still Offers Host Provider',
+      source: 'user',
+      connected: true,
+      agents: ['pi'],
+      routing: { pi: {} },
+      models: {
+        pi: [
+          {
+            id: oldModelId,
+            name: 'Big Pi',
+            contextWindow: 200_000,
+            contextWindowVerified: true,
+            efforts: [],
+            defaultEffort: null,
+            piApi: 'openai-responses',
+          },
+          {
+            id: newModelId,
+            name: 'Small Pi',
+            contextWindow: 100_000,
+            contextWindowVerified: true,
+            efforts: [],
+            defaultEffort: null,
+            piApi: 'openai-responses',
+          },
+        ],
+      },
+    },
+  ];
+  const f = await fixture(t, { providerViews });
+  await createCustomProvider({
+    id: providerId,
+    name: 'Renamed Host Provider',
+    runtimes: { pi: { baseUrl: 'https://renamed.example.invalid/v1', models: [{ id: newModelId, name: 'Small', contextWindow: 100_000 }] } },
+  });
+  await createCustomProvider({
+    id: stillOffersId,
+    name: 'Still Offers Host Provider',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://still.example.invalid/v1',
+        models: [
+          { id: oldModelId, name: 'Big', contextWindow: 200_000 },
+          { id: newModelId, name: 'Small', contextWindow: 100_000 },
+        ],
+      },
+    },
+  });
+
+  const id = 'host-pi-renamed-model';
+  await f.task(id, { agentKind: 'pi', model: oldModelId, contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId,
+    sdkSessionId: 'pi-native-renamed-1',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, id));
+  setSessionProvider(id, providerId);
+
+  const handoffs = [];
+  let rehydrateCalls = 0;
+  const rollover = createContextOverflowRollover({
+    getSessionRow: async sid => f.row(sid),
+    listMessages: async () => [{ role: 'user', content: 'Resume renamed model on host', clientId: 'u1', createdAt: 1 }],
+    findLatestRebuildMeta: async () => null,
+    getLiveSession: () => undefined,
+    rehydrateColdPiRuntimeForWindowVerification: async sid => {
+      rehydrateCalls += 1;
+      const row = await f.row(sid);
+      throw new ColdPiRehydrationError('bootstrap-failed', `session ${sid} bootstrap failed`, {
+        cause: new PiByomModelAbsentError(row.providerId, row.model, 'model absent'),
+      });
+    },
+    closeSession: async () => {},
+    drainPersistQueue: async () => {},
+    commitRebuild: async (sid, handoff) => {
+      handoffs.push(handoff);
+      await f.database.drizzle.update(sessions).set({ sdkSessionId: null, contextTokens: 0 }).where(eq(sessions.id, sid));
+    },
+    setPendingHandoff: () => {},
+    replayUserMessage: async () => ({ accepted: true }),
+    withCloseSuppressed: async (_sid, fn) => fn(),
+    log: quiet,
+  });
+
+  const published = [];
+  const selection = createHostRuntimeSelection({
+    getMaker: () => ({
+      getSession: () => undefined,
+      getSessionMeta: async () => ({ id, agentKind: 'pi', model: oldModelId }),
+      closeSession: async () => {},
+      listActiveSessions: () => [],
+    }),
+    getMakerIfReady: () => ({ getSession: () => undefined }),
+    publish: event => published.push(event),
+    createDbMessage: async () => {},
+    pendingHandoff: { set() {}, readGeneration: () => 0 },
+    listProviderViews: async () => providerViews,
+    resolveConfiguredContextWindow: (_catalog, _agentKind, pid, modelId) =>
+      (pid === providerId || pid === stillOffersId) && modelId === newModelId ? 100_000 : null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    inputQueue: {
+      contextRecoveryRollover: () => rollover,
+      accountSelectionReplay: () => undefined,
+      sessionDbAgentKind: () => 'pi',
+      isTurnRunning: () => false,
+      isHeldForDesktop: () => false,
+      profileRouteStartupSignal: () => new AbortController().signal,
+      wakeSession() {},
+      refreshQueuedRoute() {},
+      cancelUsageLimitWait() {},
+      startPorts: () => ({
+        buildCreateOptsWithStderr: opts => opts,
+        checkWorkDirExists: async () => true,
+        synthesizeOrcaVendorOptionsFromDb: async () => {},
+        readSessionExtraDirsFromDb: async () => [],
+        bootstrapSession: async () => {
+          rehydrateCalls += 1;
+          throw new PiByomModelAbsentError(providerId, oldModelId, 'model absent');
+        },
+      }),
+    },
+    log: quiet,
+  });
+
+  const staged = await selection.setModel(id, newModelId, providerId, undefined, undefined);
+  assert.equal(staged.pendingUntilSend, true);
+  await selection.applyPendingAgentSwitch(id, { bootstrapAfterSwitch: false });
+  assert.equal(rehydrateCalls, 1);
+  assert.equal(handoffs.length, 1);
+  assert.match(handoffs[0], /Resume renamed model on host/);
+  const updated = await f.row(id);
+  assert.equal(updated.providerId, providerId);
+  assert.equal(updated.model, newModelId);
+  assert.equal(updated.sdkSessionId, null);
+  assert.ok(published.some(event =>
+    event.type === 'session_changed' && event.sessionId === id &&
+    event.patch?.contextTokens === 0 && event.patch?.contextWindow === 100_000));
+
+  const blockedId = 'host-pi-still-offers-model';
+  await f.task(blockedId, { agentKind: 'pi', model: oldModelId, contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId: stillOffersId,
+    sdkSessionId: 'pi-native-still-2',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, blockedId));
+  setSessionProvider(blockedId, stillOffersId);
+  await selection.setModel(blockedId, newModelId, stillOffersId, undefined, undefined);
+  await assert.rejects(
+    selection.applyPendingAgentSwitch(blockedId, { bootstrapAfterSwitch: false }),
+    error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  );
+  assert.equal((await f.row(blockedId)).providerId, stillOffersId);
+  assert.equal((await f.row(blockedId)).model, oldModelId);
 });
 
 test('effort: with no pick pending, the change applies to the task\'s runtime and row at once', { timeout: 30_000 }, async t => {

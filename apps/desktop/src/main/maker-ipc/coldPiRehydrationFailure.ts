@@ -1,5 +1,5 @@
-import { isByokProviderId } from '@cindy/model-providers';
-import { AgentStartupStoppedError, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { findCatalogModel, isByokProviderId, type ProviderView } from '@cindy/model-providers';
+import { AgentStartupStoppedError, PiByomModelAbsentError, PiByomRouteAbsentError, type AgentKind } from '@cindy/maker-core';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 
 export type ColdPiRehydrationFailureCategory =
@@ -84,6 +84,54 @@ export async function describeMissingColdPiConnection(input: {
   return {
     category: 'current-provider-missing',
     detail: `the previous model connection '${currentProviderId}' is missing on this computer` +
+      (input.applyingOnSend ? '; the message was not sent' : ''),
+  };
+}
+
+export function isMissingSavedCustomModel(input: {
+  providerId: string | null | undefined;
+  modelId: string | null | undefined;
+  agentKind: AgentKind;
+  providers: readonly ProviderView[];
+}): boolean {
+  const { providerId, modelId } = input;
+  if (
+    !providerId ||
+    !CUSTOM_PROVIDER_ID_RE.test(providerId) ||
+    SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) ||
+    RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) ||
+    isByokProviderId(providerId) ||
+    !modelId?.trim()
+  ) {
+    return false;
+  }
+  const provider = input.providers.find(candidate => candidate.id === providerId);
+  return provider?.source === 'user' && provider.connected === true && provider.suspended !== true &&
+    findCatalogModel(provider, modelId, input.agentKind, { exact: true }) === undefined;
+}
+
+export function describeMissingColdPiModel(input: {
+  error: unknown;
+  currentProviderId: string | null | undefined;
+  currentModelId: string | null | undefined;
+  agentKind: AgentKind;
+  providers: readonly ProviderView[];
+  applyingOnSend?: boolean;
+}): { category: string; detail: string } | null {
+  const { error, currentProviderId, currentModelId } = input;
+  if (!(error instanceof ColdPiRehydrationError) || error.category !== 'bootstrap-failed') return null;
+  const cause = error.cause instanceof AgentStartupStoppedError ? error.cause.cause : error.cause;
+  if (!(cause instanceof PiByomModelAbsentError) ||
+      cause.providerId !== currentProviderId || cause.modelId !== currentModelId) return null;
+  if (!isMissingSavedCustomModel({
+    providerId: currentProviderId,
+    modelId: currentModelId,
+    agentKind: input.agentKind,
+    providers: input.providers,
+  })) return null;
+  return {
+    category: 'current-model-missing',
+    detail: `the previous model '${currentModelId}' is no longer offered by connection '${currentProviderId}'` +
       (input.applyingOnSend ? '; the message was not sent' : ''),
   };
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PiByomRouteAbsentError } from '@cindy/maker-core';
+import { AgentStartupStoppedError, PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
+import type { ProviderView } from '@cindy/model-providers';
 import { createIpcError } from '../../../shared/ipc-errors';
 import {
   classifyColdPiRehydrationOutcome,
@@ -9,6 +10,8 @@ import {
 import {
   ColdPiRehydrationError,
   describeMissingColdPiConnection,
+  describeMissingColdPiModel,
+  isMissingSavedCustomModel,
   isMissingSavedCustomProvider,
   reportColdPiRehydrationFailure,
 } from '../coldPiRehydrationFailure';
@@ -125,6 +128,275 @@ describe('cold Pi rehydration for window verification (#5508)', () => {
     await expect(isMissingSavedCustomProvider({
       providerId: 'db-failed', providers: [], providerExists: async () => { throw new Error('sqlite busy'); },
     })).resolves.toBe(false);
+  });
+
+  it('verifies missing saved custom models on healthy connections while failing closed on active models, unhealthy states, and reserved IDs (#25261)', () => {
+    const providerId = 'bailian-custom';
+    const oldModelId = 'deepseek-v4.1-flash-1214';
+    const renamedModelId = '百炼-deepseek-v4.1-flash-1214';
+    const buildProvider = (overrides: Partial<ProviderView> = {}): ProviderView => ({
+      id: providerId,
+      name: 'Bailian Custom',
+      source: 'user',
+      connected: true,
+      agents: ['pi'],
+      routing: { pi: { upstream: 'https://bailian.example.invalid/v1', authStrategy: 'api-key-header' } },
+      models: {
+        pi: [
+          {
+            id: renamedModelId,
+            name: 'DeepSeek V4.1 Flash',
+            efforts: [],
+            defaultEffort: null,
+            piApi: 'openai-completions',
+          },
+        ],
+      },
+      ...overrides,
+    } as ProviderView);
+
+    expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+    })).toBe(true);
+
+    expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: renamedModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+    })).toBe(false);
+
+    expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ connected: false })],
+    })).toBe(false);
+
+    expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ suspended: true })],
+    })).toBe(false);
+
+    expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ source: 'builtin' })],
+    })).toBe(false);
+
+    expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ source: 'organization' })],
+    })).toBe(false);
+
+    expect(isMissingSavedCustomModel({
+      providerId,
+      modelId: oldModelId,
+      agentKind: 'pi',
+      providers: [],
+    })).toBe(false);
+
+    for (const reservedId of [
+      'openai', 'anthropic', 'gemini', 'xai', 'xd', 'cindy',
+      'byok-openai', 'openai-sub-1234abcd', 'anthropic-sub-deadbeef',
+      'org:team', 'acp-plugin:a:b', '', null, undefined,
+    ]) {
+      expect(isMissingSavedCustomModel({
+        providerId: reservedId,
+        modelId: oldModelId,
+        agentKind: 'pi',
+        providers: reservedId ? [buildProvider({ id: reservedId })] : [],
+      })).toBe(false);
+    }
+  });
+
+  it('distinguishes a missing saved custom model from other cold Pi rehydration failures (#25261)', async () => {
+    const providerId = 'bailian-custom';
+    const oldModelId = 'deepseek-v4.1-flash-1214';
+    const renamedModelId = '百炼-deepseek-v4.1-flash-1214';
+    const buildProvider = (overrides: Partial<ProviderView> = {}): ProviderView => ({
+      id: providerId,
+      name: 'Bailian Custom',
+      source: 'user',
+      connected: true,
+      agents: ['pi'],
+      routing: { pi: { upstream: 'https://bailian.example.invalid/v1', authStrategy: 'api-key-header' } },
+      models: {
+        pi: [
+          {
+            id: renamedModelId,
+            name: 'DeepSeek V4.1 Flash',
+            efforts: [],
+            defaultEffort: null,
+            piApi: 'openai-completions',
+          },
+        ],
+      },
+      ...overrides,
+    } as ProviderView);
+
+    const modelAbsentError = await failure(harness({
+      bootstrapSession: async () => {
+        throw new PiByomModelAbsentError(providerId, oldModelId, 'model absent');
+      },
+    }).rehydrate('s-1'));
+
+    const matchedOnSend = describeMissingColdPiModel({
+      error: modelAbsentError,
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+      applyingOnSend: true,
+    });
+    expect(matchedOnSend).toEqual({
+      category: 'current-model-missing',
+      detail: expect.any(String),
+    });
+    expect(matchedOnSend?.detail.length).toBeGreaterThan(0);
+
+    const matchedImmediate = describeMissingColdPiModel({
+      error: modelAbsentError,
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+      applyingOnSend: false,
+    });
+    expect(matchedImmediate).toEqual({
+      category: 'current-model-missing',
+      detail: expect.any(String),
+    });
+
+    const wrappedStartupError = await failure(harness({
+      bootstrapSession: async () => {
+        throw new AgentStartupStoppedError(
+          new PiByomModelAbsentError(providerId, oldModelId, 'model absent'),
+        );
+      },
+    }).rehydrate('s-1'));
+    expect(describeMissingColdPiModel({
+      error: wrappedStartupError,
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+      applyingOnSend: false,
+    })).toEqual({
+      category: 'current-model-missing',
+      detail: expect.any(String),
+    });
+
+    const routeAbsentError = await failure(harness({
+      bootstrapSession: async () => {
+        throw new PiByomRouteAbsentError(providerId, 'route absent');
+      },
+    }).rehydrate('s-1'));
+    expect(describeMissingColdPiModel({
+      error: routeAbsentError,
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+    })).toBeNull();
+
+    expect(describeMissingColdPiModel({
+      error: modelAbsentError,
+      currentProviderId: 'other-custom',
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ id: 'other-custom' })],
+    })).toBeNull();
+
+    expect(describeMissingColdPiModel({
+      error: modelAbsentError,
+      currentProviderId: providerId,
+      currentModelId: 'different-old-model',
+      agentKind: 'pi',
+      providers: [buildProvider()],
+    })).toBeNull();
+
+    expect(describeMissingColdPiModel({
+      error: new Error('timeout'),
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+    })).toBeNull();
+
+    expect(describeMissingColdPiModel({
+      error: new ColdPiRehydrationError('working-dir-missing', 'working directory missing'),
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+    })).toBeNull();
+
+    expect(describeMissingColdPiModel({
+      error: modelAbsentError,
+      currentProviderId: providerId,
+      currentModelId: renamedModelId,
+      agentKind: 'pi',
+      providers: [buildProvider()],
+    })).toBeNull();
+
+    expect(describeMissingColdPiModel({
+      error: modelAbsentError,
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ connected: false })],
+    })).toBeNull();
+
+    expect(describeMissingColdPiModel({
+      error: modelAbsentError,
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ suspended: true })],
+    })).toBeNull();
+
+    expect(describeMissingColdPiModel({
+      error: modelAbsentError,
+      currentProviderId: providerId,
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ source: 'builtin' })],
+    })).toBeNull();
+
+    const builtinModelErr = await failure(harness({
+      bootstrapSession: async () => {
+        throw new PiByomModelAbsentError('openai', oldModelId, 'model absent');
+      },
+    }).rehydrate('s-1'));
+    expect(describeMissingColdPiModel({
+      error: builtinModelErr,
+      currentProviderId: 'openai',
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ id: 'openai' })],
+    })).toBeNull();
+
+    const byokModelErr = await failure(harness({
+      bootstrapSession: async () => {
+        throw new PiByomModelAbsentError('byok-openai', oldModelId, 'model absent');
+      },
+    }).rehydrate('s-1'));
+    expect(describeMissingColdPiModel({
+      error: byokModelErr,
+      currentProviderId: 'byok-openai',
+      currentModelId: oldModelId,
+      agentKind: 'pi',
+      providers: [buildProvider({ id: 'byok-openai' })],
+    })).toBeNull();
   });
 
   it('does nothing when the runtime is already live', async () => {
