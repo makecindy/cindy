@@ -19,6 +19,7 @@ describe('interactionTouchLayout', () => {
       planPreviewMaxHeight: 208,
       rootGap: 4,
       rootPaddingHorizontal: 12,
+      screenWidth: 320,
       stackInlineInputRows: true,
       taskCountPillMinHeight: 44,
       taskHeaderGap: 4,
@@ -43,6 +44,7 @@ describe('interactionTouchLayout', () => {
       planPreviewMaxHeight: 240,
       rootGap: 8,
       rootPaddingHorizontal: 16,
+      screenWidth: 393,
       stackInlineInputRows: false,
       taskCountPillMinHeight: 44,
       taskHeaderGap: 8,
@@ -57,6 +59,7 @@ describe('interactionTouchLayout', () => {
     })).toMatchObject({
       compact: false,
       rootPaddingHorizontal: 16,
+      screenWidth: 390,
       stackInlineInputRows: false,
     });
   });
