@@ -183,7 +183,6 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         const arrival = await waitForArrival(bot.id, current);
         if (!current()) return;
         if (arrival === 'MODEL_UNAVAILABLE') {
-          // Publishing the new home can unmount the remote settings drawer before arrival.
           toast.error(t(SWITCH_ERROR_KEYS.MODEL_UNAVAILABLE), { action: modelSettingsAction() });
           return;
         }
