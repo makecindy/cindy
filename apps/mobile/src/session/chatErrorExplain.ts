@@ -2,7 +2,8 @@ import type { TFunction } from 'i18next';
 import {
   REQUEST_BUDGET_EXCEEDED_REASON,
   isAccountUsageLimitReachedText,
-  matchesDeterministicUsageExhaustionText,
+  classifyProviderLimitMessage,
+  hasExplicitPaymentRequiredText,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
 } from '@cindy/maker-shared/error-redaction';
@@ -28,8 +29,6 @@ const RECONNECT_ATTEMPT_RE = /\bReconnecting(?:\.{3}|…)\s*\d+\s*\/\s*\d+\b/i;
 const NETWORKISH_RE =
   /\b50[234]\b|Bad Gateway|\bService(?:\s+is)?(?:\s+temporarily)?\s+Unavailable\b|\bmodel(?:'s)?\s+availability\s+is\s+(?:currently\s+)?degraded\b|Gateway Time-?out|upstream unreachable|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|EAI_AGAIN|fetch failed|network error|socket hang up|AggregateError|Request timed out|^API Error:\s*The operation timed out|^The operation timed out|stream ended before a terminal|Connection error|upstream stream error/i;
 const INVALID_ENCRYPTED_CONTENT_RE = /invalid_encrypted_content/i;
-const PAYMENT_REQUIRED_RE =
-  /\bpayment\s+required\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}402\b|\(\s*402\s*\)|\b402\s+payment\s+required\b|(?:^|[\r\n])\s*402\s*:)/i;
 
 export function resolveMobileExternalProviderName({
   providerId,
@@ -93,8 +92,12 @@ export function parseMobileUpstreamStatus(message: string): string | null {
   return match ? match[1] : null;
 }
 
+export function mobileProviderLimitFromMessage(message: string) {
+  return classifyProviderLimitMessage(message, hasExplicitPaymentRequiredText(message));
+}
+
 export function isMobileQuotaExhaustedError(message: string): boolean {
-  return matchesDeterministicUsageExhaustionText(message) || PAYMENT_REQUIRED_RE.test(message);
+  return mobileProviderLimitFromMessage(message) === 'QUOTA_EXCEEDED';
 }
 
 export function mobileRequestBudgetGuidance(reason: unknown, t: TFunction): string | null {

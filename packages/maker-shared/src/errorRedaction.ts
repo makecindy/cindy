@@ -492,6 +492,14 @@ const billingCodes: ReadonlySet<string> = new Set(BILLING_CODES);
 type ProviderAccountLimitCode = ProviderBillingCode | 'rate_limit_exceeded';
 
 export function readProviderAccountLimitCode(status: number | undefined, body: string): ProviderAccountLimitCode | undefined {
+  return parseProviderAccountLimitCode(status, body, true);
+}
+
+function parseProviderAccountLimitCode(
+  status: number | undefined,
+  body: string,
+  allowPartial: boolean,
+): ProviderAccountLimitCode | undefined {
   if (status === 402) return 'payment_required';
   if (status !== undefined && status !== 429) return undefined;
   let code: unknown;
@@ -503,6 +511,7 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
     code = error?.code;
     type = error?.type;
   } catch {
+    if (!allowPartial) return undefined;
     code = /(?:^|[\s,{])"code"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
     type = /(?:^|[\s,{])"type"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
   }
@@ -533,6 +542,30 @@ const DETERMINISTIC_USAGE_EXHAUSTION_PATTERNS = [
 
 export function matchesDeterministicUsageExhaustionText(input: string): boolean {
   return DETERMINISTIC_USAGE_EXHAUSTION_PATTERNS.some((pattern) => pattern.test(input));
+}
+
+const PROVIDER_STATUS_RE =
+  /(?:^\s*|\bHTTP(?:\/\d(?:\.\d)?)?\s+|\b(?:API error|status(?: code)?)\s*(?:[:(]\s*)?)([45]\d{2})\b/i;
+
+export function classifyProviderLimitMessage(
+  message: string,
+  paymentRequired: boolean,
+): 'RATE_LIMITED' | 'QUOTA_EXCEEDED' | undefined {
+  if (paymentRequired) return 'QUOTA_EXCEEDED';
+  if (message.includes('rate_limit_exceeded')) {
+    const start = message.indexOf('{');
+    const end = message.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      const prefix = message.slice(0, start);
+      const reported = PROVIDER_STATUS_RE.exec(prefix)?.[1] ?? PROVIDER_STATUS_RE.exec(message.slice(end + 1))?.[1];
+      const status = reported ? Number(reported) : undefined;
+      if ((status !== undefined || !prefix.trim())
+        && parseProviderAccountLimitCode(status, message.slice(start, end + 1), false) === 'rate_limit_exceeded') {
+        return 'RATE_LIMITED';
+      }
+    }
+  }
+  return matchesDeterministicUsageExhaustionText(message) ? 'QUOTA_EXCEEDED' : undefined;
 }
 
 const ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS = [

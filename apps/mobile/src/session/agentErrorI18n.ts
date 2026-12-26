@@ -31,8 +31,8 @@ import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@
 import {
   isMobileNetworkError,
   isMobileOverloadError,
-  isMobileQuotaExhaustedError,
   isMobileStreamInterruptedError,
+  mobileProviderLimitFromMessage,
   mobileRequestBudgetGuidance,
   parseMobileUpstreamStatus,
   resolveMobileExternalProviderName,
@@ -270,14 +270,14 @@ export function localizeAgentError(
   if (isAccountUsageLimitReachedText(message) && provider) {
     return i18n.t('session.tail.usageLimitReachedWithProvider', { provider });
   }
-  if (
-    !isAccountUsageLimitReachedText(message) &&
-    (providerCtx?.providerId?.trim() || null) !== 'xd' &&
-    isMobileQuotaExhaustedError(message)
-  ) {
-    return provider
-      ? i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider })
-      : i18n.t('session.tail.providerQuotaExhausted');
+  if (!isAccountUsageLimitReachedText(message) && providerCtx?.providerId?.trim() !== 'xd') {
+    const limit = mobileProviderLimitFromMessage(message);
+    if (limit === 'RATE_LIMITED') return i18n.t('session.tail.providerRateLimited');
+    if (limit === 'QUOTA_EXCEEDED') {
+      return provider
+        ? i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider })
+        : i18n.t('session.tail.providerQuotaExhausted');
+    }
   }
   return null;
 }

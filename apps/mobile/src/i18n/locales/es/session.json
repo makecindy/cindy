@@ -860,6 +860,7 @@
     "modelAccessDeniedWithProvider": "Tu cuenta de {{provider}} no tiene acceso a este modelo. Cambia de modelo o verifica los permisos de acceso.",
     "claudeSessionLoginMismatch": "Claude Code no puede reanudar esta tarea con el acceso actual. Usa la cuenta o la clave de API original o inicia una tarea nueva.",
     "requestBudgetExceeded": "La solicitud supera el presupuesto disponible. Acorta la solicitud o elige un modelo con más presupuesto y vuelve a intentarlo.",
+    "providerRateLimited": "El proveedor está limitando la frecuencia de las solicitudes. Espera un momento e inténtalo de nuevo.",
     "providerQuotaExhausted": "Cuota o saldo insuficiente en la cuenta del proveedor de modelos. Revisa tu cuenta del proveedor.",
     "providerQuotaExhaustedWithProvider": "Tu cuenta de {{provider}} no tiene suficiente cuota o saldo. Revisa el estado de la cuenta.",
     "usageLimitReachedWithProvider": "Tu cuenta de {{provider}} ha alcanzado el límite de uso"
