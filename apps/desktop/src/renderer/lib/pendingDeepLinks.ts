@@ -9,5 +9,5 @@ export async function drainPendingDeepLinks<T extends { type: string }>(
   do {
     payload = await take();
     if (payload) receive(payload);
-  } while (payload?.type === 'chat-invite' || payload?.type === 'chat-invite-malformed' || payload?.type === 'public-group');
+  } while (payload?.type === 'chat-invite' || payload?.type === 'chat-invite-malformed' || payload?.type === 'public-group' || payload?.type === 'ask');
 }
