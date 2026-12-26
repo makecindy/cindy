@@ -475,7 +475,7 @@ interface BackgroundJob {
 }
 
 function stopBackgroundChild(job: BackgroundJob): Promise<void> {
-  if (process.platform === 'win32' && job.shell.dialect === 'bash') {
+  if (process.platform === 'win32' && job.shell.dialect === 'bash' && !job.stopCleanupDone) {
     if (!job.stopCleanup) {
       job.stopCleanup = cleanupWindowsMsysGroup(job.child, job.file, job.shell, KILL_GRACE_MS + 500)
         .catch(() => false)
@@ -945,8 +945,7 @@ export class ShellSession {
         this.emitBackgroundTaskUpdate(job, 'stopped');
       }
       if (!job.exited) {
-        if (job.stopCleanupDone) terminate(job.child);
-        else stopping.push(stopBackgroundChild(job));
+        stopping.push(stopBackgroundChild(job));
       } else if (job.stopCleanup) {
         stopping.push(job.stopCleanup);
       }

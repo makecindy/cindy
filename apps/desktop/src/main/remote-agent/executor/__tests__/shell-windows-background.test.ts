@@ -148,6 +148,22 @@ describe('Windows background shell cleanup', () => {
     }
   });
 
+  it('retries termination on repeated KillShell after group cleanup finishes', async () => {
+    const session = makeSession();
+    const directKills = () => calls.filter((call) => call.file === 'taskkill' && call.args[0] === '/pid');
+    try {
+      const id = backgroundId(await session.startBackground('echo work', project));
+      expect(session.killBackground(id).isError).toBe(false);
+      await vi.waitFor(() => expect(directKills().length).toBeGreaterThan(0));
+      const beforeRetry = directKills().length;
+      expect(session.killBackground(id).isError).toBe(false);
+      expect(directKills()).toHaveLength(beforeRetry + 1);
+      expect(groupKillCalls()).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('terminates the validated MSYS group when the shell session closes', async () => {
     const session = makeSession();
     backgroundId(await session.startBackground('echo work', project));
