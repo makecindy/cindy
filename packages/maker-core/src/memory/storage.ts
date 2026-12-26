@@ -313,11 +313,12 @@ export class MemoryStorage {
     return matches.length === 1 ? matches[0] : null;
   }
 
-  async write(opts: WriteOptions, replacing: readonly string[] = []): Promise<WriteResult> {
+  async write(opts: WriteOptions, replacing: readonly string[] = [], expectedUpdatedAt?: string): Promise<WriteResult> {
     const normalized: WriteOptions = { ...opts, name: normalizeShardName(opts.name) };
     this.validateOpts(normalized);
     return this.mutate(async () => {
       const filename = await this.resolveFilename(normalized.type, opts.name);
+      if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
       return this.writeFile(normalized, filename, replacing);
     });
   }
@@ -386,11 +387,25 @@ export class MemoryStorage {
           fileText = `${updated}\n`;
         } else if (!current.hasFrontmatter) {
           const trimmedBody = changes.body.trim();
-          const cleanTitle = changes.title.replace(/\r?\n/g, ' ').trim();
-          const hasH1 = /^#\s+[^\r\n]*/.test(trimmedBody);
-          fileText = hasH1
-            ? `${trimmedBody.replace(/^#\s+[^\r\n]*/, () => `# ${cleanTitle}`)}\n`
-            : `# ${cleanTitle}\n\n${trimmedBody}\n`;
+          const cleanTitle = changes.title.replace(/\s+/g, ' ').trim();
+          const heading = findCoreHeading(trimmedBody);
+          let updated: string;
+          if (heading) {
+            const headingTitle = heading.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
+            updated = headingTitle === cleanTitle
+              ? trimmedBody
+              : `${trimmedBody.slice(0, heading.start)}${heading.indent}# ${cleanTitle}${trimmedBody.slice(heading.end)}`;
+          } else {
+            const stemTitle = freeformStemTitle(filename);
+            const derivedTitle = stemTitle.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim() || stemTitle;
+            updated = cleanTitle === derivedTitle
+              ? trimmedBody
+              : `# ${cleanTitle}\n\n${trimmedBody}`;
+          }
+          if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
+            throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
+          }
+          fileText = `${updated}\n`;
         } else {
           let existingData: Record<string, unknown> = {};
           try {
@@ -541,12 +556,23 @@ export class MemoryStorage {
 
   async delete(filename: string, expectedUpdatedAt?: string, canIndex?: () => boolean): Promise<void> {
     return this.mutate(async () => {
-      if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
-      await this.deleteFile(filename, canIndex);
+      await this.unlinkFile(filename, expectedUpdatedAt);
+      await this.finishMutation(canIndex);
     });
   }
 
-  private async deleteFile(filename: string, canIndex?: () => boolean): Promise<void> {
+  async deleteConsolidationSource(filename: string, expectedUpdatedAt?: string): Promise<void> {
+    return this.mutate(async () => {
+      try {
+        await this.unlinkFile(filename, expectedUpdatedAt);
+      } finally {
+        if (!this.nativeFileEdits) this.markIndexDirty();
+      }
+    });
+  }
+
+  private async unlinkFile(filename: string, expectedUpdatedAt?: string): Promise<void> {
+    if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
     this.assertSafeFilename(filename);
     const fullPath = path.join(this.dir, filename);
     this.beforeFileWrite?.();
@@ -557,7 +583,6 @@ export class MemoryStorage {
       throw new MemoryError('io-error', `unlink failed: ${(e as Error).message}`);
     }
     if (this.nativeFileEdits && filename === INDEX_FILENAME) this.indexCache = '';
-    await this.finishMutation(canIndex);
   }
 
   private async finishMutation(canIndex?: () => boolean): Promise<void> {
@@ -598,9 +623,8 @@ export class MemoryStorage {
   }
 
   async repairIndexIfDirty(): Promise<void> {
-    if (!this.derivedIndexDirty) return;
-    await this.rebuildIndex();
-    this.derivedIndexDirty = false;
+    if (this.nativeFileEdits || !this.derivedIndexDirty) return;
+    await this.mutate(() => this.finishMutation());
   }
 
   async getIndex(): Promise<string> {
@@ -774,11 +798,11 @@ export class MemoryStorage {
 
   async assessWarning(filename: string): Promise<WriteWarningDetail | undefined> {
     const rec = await this.read(filename);
-    await this.getIndex();
-    return this.computeWarning(rec.body);
+    const index = await this.getIndex();
+    return this.computeWarning(rec.body, this.derivedIndexDirty ? index : this.indexCache);
   }
 
-  private computeWarning(body: string): WriteWarningDetail | undefined {
+  private computeWarning(body: string, index = this.indexCache): WriteWarningDetail | undefined {
     const bodyBytes = Buffer.byteLength(body, 'utf8');
     if (bodyBytes > this.config.maxShardBytes) {
       return {
@@ -788,8 +812,7 @@ export class MemoryStorage {
         hardLimitBytes: this.config.hardShardBytes,
       };
     }
-    const indexBytes =
-      this.indexCache !== null ? Buffer.byteLength(this.indexCache, 'utf8') : 0;
+    const indexBytes = index !== null ? Buffer.byteLength(index, 'utf8') : 0;
     if (indexBytes > this.config.maxIndexBytes) {
       return {
         kind: 'index-size-exceeded',
@@ -867,7 +890,11 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
-function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+function freeformStemTitle(filename: string): string {
+  return filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
+}
+
+export function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
     const line = match[0];
@@ -915,10 +942,8 @@ function parseFreeformShard(
     }
   }
   const trimmedBody = content.trim();
-  const headingTitle = filename === INDEX_FILENAME
-    ? findCoreHeading(content)?.title
-    : /^#\s+(.+?)\s*$/m.exec(trimmedBody)?.[1]?.trim();
-  const stemTitle = filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
+  const headingTitle = findCoreHeading(content)?.title;
+  const stemTitle = freeformStemTitle(filename);
   const rawTitle = typeof data.title === 'string' && data.title.trim()
     ? data.title.trim()
     : headingTitle || stemTitle;

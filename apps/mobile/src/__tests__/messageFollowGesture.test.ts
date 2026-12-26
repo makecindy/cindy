@@ -67,6 +67,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     nearBottomRef: ref(true), readingOlderRef: ref(false),
     focusedItemKeyRef: ref<string | null>(null),
     disclosureResizePendingRef: ref(new Map<string, boolean>()),
+    disclosureUnmeasuredRef: ref(new Set<string>()),
     disclosureFollowSuspendedRef: ref(false),
     disclosureViewportRef: ref<scrollModel.MessageScrollMetrics | null>(null),
     inlineEditorCountRef: ref(0),

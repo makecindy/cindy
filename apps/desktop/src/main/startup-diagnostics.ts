@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createLogger } from './logger';
 import { readProcessStartTimes } from './processIdentity';
+import { logLinuxInputMethodEnv } from './linuxInputMethodEnv';
 
 const log = createLogger('startup-diagnostics');
 
@@ -801,6 +802,7 @@ function scheduleReusedPidCheck(store: RunMarkerStore, stillRunning: PreviousRun
 
 export function initStartupDiagnostics(): void {
   if (_store) return;
+  logLinuxInputMethodEnv();
   try {
     crashReporter.start({ uploadToServer: false });
     log.info(`crashReporter started (local-only), dumps dir: ${app.getPath('crashDumps')}`);
