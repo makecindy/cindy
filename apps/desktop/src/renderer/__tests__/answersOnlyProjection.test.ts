@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { projectAnswersOnly, projectDensityTimeline } from '../components/chat/answersOnlyProjection';
 import { botProcessItems, buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
+import { appendPendingQueueItems } from '../components/chat/pendingQueueItems';
 import type { MessageRenderItem, RenderItem } from '../components/chat/messageWorkGroups';
 import type { ChatMessage } from '../lib/makerChatStore';
+import { latestSettledAssistantMs, tailReplyClientIds } from '../features/bots/botConversationPresentation';
 
 function row(clientId: string, role: ChatMessage['role'], fields: Partial<ChatMessage> = {}): MessageRenderItem {
   return { type: 'message', key: clientId, message: { clientId, role, content: clientId, ...fields } };
@@ -413,6 +415,78 @@ describe('latest codex review findings', () => {
         'question', 'reply-a', 'reply-b',
       ]);
       expect(result.some((item) => item.type === 'work_group')).toBe(true);
+    }
+  });
+
+  it('minimal retains rich or explicitly delivered commentary answers in raw and outline timelines', async () => {
+    const body = '```cindy-ui\n' + JSON.stringify({ seq: 1, op: 'create', id: 'heading', kind: 'heading', props: { text: 'Result' } }) + '\n';
+    const progress = row('progress', 'assistant', {
+      replyToClientId: 'question', content: 'Working', assistantPhase: 'commentary',
+    });
+    const richStreaming = row('rich-streaming', 'assistant', {
+      replyToClientId: 'question', content: body, assistantPhase: 'commentary', isStreaming: true,
+    });
+    const richDone = row('rich', 'assistant', {
+      replyToClientId: 'question', content: body, assistantPhase: 'commentary', turnCompleted: true,
+    });
+    const explicit = row('explicit', 'assistant', {
+      replyToClientId: 'question', content: 'Answer', assistantPhase: 'commentary', explicitDelivery: true, isStreaming: true,
+    });
+    const items: RenderItem[] = [question, progress, richStreaming, richDone, explicit];
+    const outline = groupWorkRuns(items, false);
+    for (const source of [items, outline]) {
+      expect(projectAnswersOnly(source, true)).toEqual([question, richStreaming, richDone, explicit]);
+      expect(projectAnswersOnly(source, false)).toEqual([question, richStreaming, richDone, explicit]);
+    }
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    expect(projectDensityStandard(items, false)).toEqual(items);
+  });
+
+  it('retains held or recovery pending queue rows through density projections while hiding ordinary machine rows', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const heldMessage: ChatMessage = {
+      clientId: 'held', role: 'user', content: 'held task', automationOrigin: { kind: 'session' }, pendingQueueRetained: true,
+    };
+    const ordinaryMessage: ChatMessage = {
+      clientId: 'ordinary', role: 'user', content: 'ordinary task', automationOrigin: { kind: 'session' },
+    };
+    const raw = appendPendingQueueItems(
+      [question, reply],
+      [heldMessage, ordinaryMessage],
+      [question.message, reply.message],
+    );
+    const outline = groupWorkRuns(raw, false);
+    const heldRow = { type: 'message', key: 'msg-held', message: heldMessage, pending: true };
+    for (const source of [raw, outline]) {
+      expect(projectAnswersOnly(source, false)).toEqual([question, reply, heldRow]);
+      const projected = projectDensityTimeline(source, 'standard', false, (rows) => groupWorkRuns(rows, false));
+      expect(collectClientIds(projected)).toEqual(['question', 'reply', 'held']);
+      expect(projectDensityStandard(source, false).some(
+        (item) => item.type === 'message' && item.message.clientId === 'held' && item.pending === true,
+      )).toBe(true);
+    }
+  });
+
+  it('keeps the read watermark on the unfiltered detailed timeline for standard and minimal', () => {
+    const machineInput = row('machine-input', 'user', {
+      content: 'continue', automationOrigin: { kind: 'session' }, createdAt: '2026-01-01T00:00:02.000Z',
+    });
+    const machineReply = row('machine-reply', 'assistant', {
+      replyToClientId: 'machine-input', content: 'Task finished', turnCompleted: true, createdAt: '2026-01-01T00:00:03.000Z',
+    });
+    const items: RenderItem[] = [question, reply, machineInput, machineReply];
+    const outline = groupWorkRuns(items, false);
+    for (const source of [items, outline]) {
+      const minimal = projectAnswersOnly(source, false);
+      const standard = projectDensityTimeline(source, 'standard', false, (rows) => groupWorkRuns(rows, false));
+      expect(collectClientIds(minimal)).toEqual(['question', 'reply']);
+      expect(collectClientIds(standard)).toEqual(['question', 'reply']);
+      const detailed = botProcessItems(
+        projectDensityTimeline(source, 'detailed', false, (rows) => groupWorkRuns(rows, false)),
+        false,
+        tailReplyClientIds([question.message, reply.message, machineInput.message, machineReply.message]),
+      );
+      expect(latestSettledAssistantMs(detailed)).toBe(Date.parse('2026-01-01T00:00:03.000Z'));
     }
   });
 

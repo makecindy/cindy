@@ -6884,11 +6884,14 @@ function CCAgentSessionContent({
     ...(unsentInputs ?? []).map(({ item, receivedAt }) => ({
       ...item.chatMessage,
       unsentInputReceivedAt: receivedAt ?? Date.parse(item.chatMessage.createdAt ?? ''),
+      pendingQueueRetained: true as const,
     })),
     ...pendingQueue
       .filter(entry => displayDensity === 'detailed' || !entry.origin || entry.held || entry.remoteDelivery ||
         entry.chatMessage.blockedByGhost || entry.chatMessage.askUserStatus === 'pending')
-      .map(entry => entry.chatMessage),
+      .map(entry => entry.held || entry.remoteDelivery
+        ? { ...entry.chatMessage, pendingQueueRetained: true as const }
+        : entry.chatMessage),
   ], [pendingQueue, unsentInputs, displayDensity]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
   const missingWorkdirClientId = blockedQueueHeadClientId ?? (

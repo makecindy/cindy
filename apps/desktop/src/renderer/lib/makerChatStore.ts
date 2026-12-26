@@ -550,6 +550,7 @@ export interface ChatMessage {
   persistedAgentKind?: Message['agentKind'];
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
+  pendingQueueRetained?: true;
   cacheReceipt?: HistoryCacheReceipt;
   botPrivateReply?: boolean;
   replyToClientId?: string;

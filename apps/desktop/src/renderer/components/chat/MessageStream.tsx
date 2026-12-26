@@ -3702,6 +3702,31 @@ export function MessageStream({
     messages,
     botTailReplyIds,
   ]);
+  const botReadThroughItems = useMemo(() => {
+    if (!onBotReadThrough || displayDensity === 'detailed') return null;
+    const grouped = insertForkOriginItem(
+      projectDensityTimeline(
+        ungroupedRenderItems,
+        'detailed',
+        isSessionStreaming,
+        (items) => workGroupProjection(items, isSessionStreaming, Boolean(historySnapshot?.ready)),
+      ),
+      forkOrigin,
+    );
+    return simplifiedBotConversation
+      ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds)
+      : grouped;
+  }, [
+    onBotReadThrough,
+    displayDensity,
+    ungroupedRenderItems,
+    isSessionStreaming,
+    historySnapshot?.ready,
+    workGroupProjection,
+    forkOrigin,
+    simplifiedBotConversation,
+    botTailReplyIds,
+  ]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const { onGeneratedFilesVisibilityChange } = useBotGeneratedFileDeliveries(
     renderMetadataItems,
@@ -5235,7 +5260,7 @@ export function MessageStream({
     if (section || !onBotReadThrough || !historyLoaded || !isNearBottom || isSessionStreaming) return;
     const acknowledge = () => {
       if (restoringRef.current || document.visibilityState !== 'visible' || !document.hasFocus() || !isNearBottomRef.current) return;
-      const at = latestSettledAssistantMs(allRenderItems);
+      const at = latestSettledAssistantMs(botReadThroughItems ?? allRenderItems);
       if (at > 0) onBotReadThrough(at);
     };
     const frame = requestAnimationFrame(acknowledge);
@@ -5246,7 +5271,7 @@ export function MessageStream({
       window.removeEventListener('focus', acknowledge);
       document.removeEventListener('visibilitychange', acknowledge);
     };
-  }, [section, onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, allRenderItems]);
+  }, [section, onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, allRenderItems, botReadThroughItems]);
   const prevMessageIdsRef = useRef<Set<string>>(new Set());
 
   const unpinAutoFollowForUserUpIntent = useCallback(() => {

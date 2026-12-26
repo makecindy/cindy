@@ -145,7 +145,8 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
           receiptByInput.set(message.clientId, turnIsMachine);
         }
       }
-      if (personal || message.blockedByGhost || message.askUserStatus === 'pending') result.push(item);
+      if (personal || message.blockedByGhost || message.askUserStatus === 'pending'
+        || message.pendingQueueRetained === true) result.push(item);
       answerRunOpen = false;
       continue;
     }
@@ -183,7 +184,7 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       continue;
     }
     if (message.role !== 'assistant' || message.failedSamplingAttempt ||
-      message.assistantPhase === 'commentary') {
+      (message.assistantPhase === 'commentary' && !message.explicitDelivery && !hasRichAnswer(message.content))) {
       answerRunOpen = false;
       continue;
     }
@@ -196,7 +197,8 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       continue;
     }
     const terminalAnswer = !message.systemCardType && (
-      message.assistantPhase === 'final_answer' || message.turnCompleted || message.explicitDelivery);
+      message.assistantPhase === 'final_answer' || message.turnCompleted || message.explicitDelivery
+      || (message.assistantPhase === 'commentary' && hasRichAnswer(message.content)));
     const allowedCard = Boolean(message.systemCardType && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType));
     if (terminalAnswer || allowedCard) {
       if (terminalAnswer && fallback && answerRunOpen) {
@@ -235,7 +237,8 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
         if (!steerLike) personalTurn = personal;
         else if (personal) personalTurn = true;
       }
-      if (personal || message.blockedByGhost || message.askUserStatus === 'pending') result.push(item);
+      if (personal || message.blockedByGhost || message.askUserStatus === 'pending'
+        || message.pendingQueueRetained === true) result.push(item);
       continue;
     }
     if (message.role === 'ask_user' || message.role === 'plan_review' ||
