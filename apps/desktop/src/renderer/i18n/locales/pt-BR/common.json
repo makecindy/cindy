@@ -23019,6 +23019,13 @@
           "system": "Estado"
         }
       },
+      "hiddenProjects": {
+        "title": "Projetos ocultos",
+        "restore": "Restaurar",
+        "restoreLabel": "Restaurar “{{name}}”",
+        "restoreFailed": "Não foi possível restaurar o projeto. Tente novamente.",
+        "restored": "“{{name}}” restaurado"
+      },
       "projectAction": {
         "addFolderAsProject": "Adicionar pasta como projeto",
         "menu": "Menu do projeto {{name}}",
@@ -23029,7 +23036,7 @@
         "unpin": "Desafixar projeto",
         "hideProject": "Ocultar projeto",
         "hideProjectTitle": "Ocultar {{name}} da lista de projetos?",
-        "hideProjectDescription": "Os arquivos em {{path}} e o histórico de tarefas serão mantidos. Use a busca para abrir tarefas anteriores, inclusive as arquivadas.",
+        "hideProjectDescription": "Os arquivos em {{path}} e o histórico de tarefas serão mantidos. Use a busca para abrir tarefas anteriores, inclusive as arquivadas. Você pode restaurá-lo quando quiser em “Projetos ocultos”, no fim da lista de projetos.",
         "hideProjectFailed": "Não foi possível ocultar o projeto.",
         "emptyProjects": "Remover projetos locais vazios",
         "noProjectTasks": "Sem tarefas",

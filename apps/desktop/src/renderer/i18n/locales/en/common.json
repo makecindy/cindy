@@ -22746,6 +22746,13 @@
           "system": "State"
         }
       },
+      "hiddenProjects": {
+        "title": "Hidden projects",
+        "restore": "Restore",
+        "restoreLabel": "Restore “{{name}}”",
+        "restoreFailed": "Couldn't restore the project. Try again.",
+        "restored": "Restored “{{name}}”"
+      },
       "projectAction": {
         "addFolderAsProject": "Add folder as project",
         "menu": "Project menu for {{name}}",
@@ -22756,7 +22763,7 @@
         "unpin": "Unpin project",
         "hideProject": "Hide project",
         "hideProjectTitle": "Hide {{name}} from the project list?",
-        "hideProjectDescription": "Files in {{path}} and session history are kept. Use Search to open previous sessions, including archived ones.",
+        "hideProjectDescription": "Files in {{path}} and session history are kept. Use Search to open previous sessions, including archived ones. Restore it anytime from “Hidden projects” at the bottom of the project list.",
         "hideProjectFailed": "Could not hide the project.",
         "emptyProjects": "Remove empty local projects",
         "noProjectTasks": "No sessions",

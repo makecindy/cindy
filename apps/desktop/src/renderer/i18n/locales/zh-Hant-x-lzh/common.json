@@ -22599,6 +22599,13 @@
           "system": "狀"
         }
       },
+      "hiddenProjects": {
+        "title": "已隱之項目",
+        "restore": "復顯",
+        "restoreLabel": "復顯「{{name}}」",
+        "restoreFailed": "未能復顯此項目，請稍後再試。",
+        "restored": "已復顯項目「{{name}}」"
+      },
       "projectAction": {
         "addFolderAsProject": "將此目錄添為專案",
         "menu": "「{{name}}」專案之目",
@@ -22609,7 +22616,7 @@
         "unpin": "解置頂此案",
         "hideProject": "隱專案",
         "hideProjectTitle": "自專案錄隱「{{name}}」乎？",
-        "hideProjectDescription": "{{path}} 中文件及歷次任務皆存。於「搜尋」可閱舊任務，已歸檔者亦可查。",
+        "hideProjectDescription": "{{path}} 中文件及歷次任務皆存。於「搜尋」可閱舊任務，已歸檔者亦可查。可於側欄之末「已隱之項目」隨時復顯。",
         "hideProjectFailed": "專案未能隱。",
         "emptyProjects": "併移本機空專案",
         "noProjectTasks": "無任務",

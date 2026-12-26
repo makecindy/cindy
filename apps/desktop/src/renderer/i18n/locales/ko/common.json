@@ -22599,6 +22599,13 @@
           "system": "상태"
         }
       },
+      "hiddenProjects": {
+        "title": "숨긴 프로젝트",
+        "restore": "복원",
+        "restoreLabel": "“{{name}}” 복원",
+        "restoreFailed": "프로젝트를 복원하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        "restored": "“{{name}}” 복원됨"
+      },
       "projectAction": {
         "addFolderAsProject": "이 폴더를 프로젝트로 추가",
         "menu": "{{name}} 프로젝트 메뉴",
@@ -22609,7 +22616,7 @@
         "unpin": "프로젝트 고정 해제",
         "hideProject": "프로젝트 숨기기",
         "hideProjectTitle": "프로젝트 목록에서 {{name}}을(를) 숨길까요?",
-        "hideProjectDescription": "{{path}}의 파일과 작업 기록은 유지됩니다. 보관된 작업을 포함한 이전 작업은 검색에서 열 수 있습니다.",
+        "hideProjectDescription": "{{path}}의 파일과 작업 기록은 유지됩니다. 보관된 작업을 포함한 이전 작업은 검색에서 열 수 있습니다. 프로젝트 목록 아래의 “숨긴 프로젝트”에서 언제든 복원할 수 있습니다.",
         "hideProjectFailed": "프로젝트를 숨길 수 없습니다.",
         "emptyProjects": "빈 로컬 프로젝트 제거",
         "noProjectTasks": "작업 없음",

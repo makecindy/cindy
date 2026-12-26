@@ -23019,6 +23019,13 @@
           "system": "État"
         }
       },
+      "hiddenProjects": {
+        "title": "Projets masqués",
+        "restore": "Restaurer",
+        "restoreLabel": "Restaurer « {{name}} »",
+        "restoreFailed": "Impossible de restaurer le projet. Réessayez plus tard.",
+        "restored": "« {{name}} » a été restauré"
+      },
       "projectAction": {
         "addFolderAsProject": "Ajouter ce dossier comme projet",
         "menu": "Menu du projet {{name}}",
@@ -23029,7 +23036,7 @@
         "unpin": "Désépingler le projet",
         "hideProject": "Masquer le projet",
         "hideProjectTitle": "Masquer {{name}} de la liste des projets ?",
-        "hideProjectDescription": "Les fichiers dans {{path}} et l’historique des tâches seront conservés. La recherche permet de rouvrir les tâches précédentes, y compris celles archivées.",
+        "hideProjectDescription": "Les fichiers dans {{path}} et l’historique des tâches seront conservés. La recherche permet de rouvrir les tâches précédentes, y compris celles archivées. Restaurable à tout moment depuis « Projets masqués », en bas de la liste des projets.",
         "hideProjectFailed": "Impossible de masquer le projet.",
         "emptyProjects": "Retirer les projets locaux vides",
         "noProjectTasks": "Aucune tâche",

@@ -5,6 +5,7 @@ import {
   collectRestorableProjectKeys,
   registerSidebarProjectRestoreHandler,
   requestSidebarProjectRestore,
+  restoreHiddenProjectFromSidebar,
   restoreHiddenProjectIfPresent,
   restoreSelectedHiddenProject,
   settleUnfulfilledSidebarProjectRestoreRequests,
@@ -478,6 +479,113 @@ describe('restoreSelectedHiddenProject', () => {
     ).resolves.toBe(true);
 
     expect(ensureProjectIncluded).toHaveBeenCalledWith(PROJECT_KEY);
+  });
+});
+
+describe('restoreHiddenProjectFromSidebar', () => {
+  it('clears the hidden marker, admits the project to the filter, and expands it', async () => {
+    const order: string[] = [];
+    const setProjectHidden = vi.fn(async () => {
+      order.push('hidden');
+      return true;
+    });
+    const ensureProjectIncluded = vi.fn(() => order.push('included'));
+    const expandProject = vi.fn(() => order.push('expanded'));
+
+    await expect(
+      restoreHiddenProjectFromSidebar({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set([PROJECT_KEY]),
+        setProjectHidden,
+        ensureProjectIncluded,
+        expandProject,
+        localPlatform: 'linux',
+      }),
+    ).resolves.toBe(true);
+
+    expect(setProjectHidden).toHaveBeenCalledWith(PROJECT_KEY, false);
+    expect(ensureProjectIncluded).toHaveBeenCalledWith(PROJECT_KEY);
+    expect(expandProject).toHaveBeenCalledWith(PROJECT_KEY);
+    expect(order).toEqual(['hidden', 'included', 'expanded']);
+  });
+
+  it('reports an already-visible project yet still makes it reachable', async () => {
+    const setProjectHidden = vi.fn().mockResolvedValue(false);
+    const ensureProjectIncluded = vi.fn();
+    const expandProject = vi.fn();
+
+    await expect(
+      restoreHiddenProjectFromSidebar({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set(),
+        setProjectHidden,
+        ensureProjectIncluded,
+        expandProject,
+        localPlatform: 'linux',
+      }),
+    ).resolves.toBe(false);
+
+    expect(ensureProjectIncluded).toHaveBeenCalledWith(PROJECT_KEY);
+    expect(expandProject).toHaveBeenCalledWith(PROJECT_KEY);
+  });
+
+  it('surfaces the hidden write failure instead of silently expanding the project', async () => {
+    const ensureProjectIncluded = vi.fn();
+    const expandProject = vi.fn();
+
+    await expect(
+      restoreHiddenProjectFromSidebar({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set([PROJECT_KEY]),
+        setProjectHidden: vi.fn().mockRejectedValue(new Error('ipc failed')),
+        ensureProjectIncluded,
+        expandProject,
+        localPlatform: 'linux',
+      }),
+    ).rejects.toThrow('ipc failed');
+
+    expect(ensureProjectIncluded).not.toHaveBeenCalled();
+    expect(expandProject).not.toHaveBeenCalled();
+  });
+
+  it('clears the stored Windows UNC key only on the selected device and expands the catalogue key', async () => {
+    const projectKey = 'device:desktop://nas/game/taptrading';
+    const storedKey = 'device:desktop://NAS/Game/TapTrading';
+    const otherKey = 'device:office://NAS/Game/TapTrading';
+    const hiddenProjectKeys = new Set([otherKey, storedKey]);
+    const setProjectHidden = vi.fn(async (key: string, hidden: boolean) => !hidden && hiddenProjectKeys.delete(key));
+    const ensureProjectIncluded = vi.fn();
+    const expandProject = vi.fn();
+
+    await expect(restoreHiddenProjectFromSidebar({
+      projectKey,
+      hiddenProjectKeys,
+      setProjectHidden,
+      ensureProjectIncluded,
+      expandProject,
+      localPlatform: {
+        localPlatform: 'darwin',
+        remotePlatforms: new Map([['desktop', { platform: 'win32' }]]),
+      },
+    })).resolves.toBe(true);
+
+    expect(setProjectHidden).toHaveBeenCalledWith(storedKey, false);
+    expect([...hiddenProjectKeys]).toEqual([otherKey]);
+    expect(ensureProjectIncluded).toHaveBeenCalledWith(projectKey);
+    expect(expandProject).toHaveBeenCalledWith(projectKey);
+  });
+
+  it('resolves Windows path casing when the hidden marker differs from the catalogue key', async () => {
+    await expect(
+      restoreHiddenProjectFromSidebar({
+        projectKey: 'local:c:/workspace/cindy',
+        hiddenProjectKeys: new Set(['local:C:/Workspace/Cindy']),
+        setProjectHidden: vi.fn().mockResolvedValue(true),
+        ensureProjectIncluded: vi.fn(),
+        expandProject: vi.fn(),
+        localPlatform: 'win32',
+      }),
+    ).resolves.toBe(true);
   });
 });
 

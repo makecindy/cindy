@@ -22599,6 +22599,13 @@
           "system": "状"
         }
       },
+      "hiddenProjects": {
+        "title": "已隐之项目",
+        "restore": "复显",
+        "restoreLabel": "复显「{{name}}」",
+        "restoreFailed": "未能复显此项目，请稍后再试。",
+        "restored": "已复显项目「{{name}}」"
+      },
       "projectAction": {
         "addFolderAsProject": "将此目录添为项目",
         "menu": "「{{name}}」项目之目",
@@ -22609,7 +22616,7 @@
         "unpin": "解置顶此案",
         "hideProject": "隐项目",
         "hideProjectTitle": "自项目录隐「{{name}}」乎？",
-        "hideProjectDescription": "{{path}} 中文件及历次任务皆存。于「搜索」可阅旧任务，已归档者亦可查。",
+        "hideProjectDescription": "{{path}} 中文件及历次任务皆存。于「搜索」可阅旧任务，已归档者亦可查。可于侧栏之末「已隐之项目」随时复显。",
         "hideProjectFailed": "项目未能隐。",
         "emptyProjects": "并移本机空项目",
         "noProjectTasks": "无任务",
