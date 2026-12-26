@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
-import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type RenderItem } from '@/components/chat/messageWorkGroups';
+import { collectRunningAgentTaskKeys, groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type RenderItem } from '@/components/chat/messageWorkGroups';
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
 import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
 import { collectBotMessageTimeGroups, findFirstUnreadBotReplyClientId } from '../botConversationTimeline';
@@ -940,6 +940,32 @@ describe('companion running subtask journal', () => {
     expect(running.some((item) => item.type === 'agent_task')).toBe(false);
     expect(running.some(containsTask)).toBe(true);
     expect(completed.some(containsTask)).toBe(true);
+  });
+
+  it('pins a workflow with a launch receipt until its live status becomes terminal', () => {
+    const pinned = (status: AgentTaskUpdate['status']) => {
+      const rows: RenderItem[] = [
+        message('u1', 'user', 'Audit the project', { createdAt: at(0) }),
+        {
+          type: 'agent_task', key: 'task-task-a',
+          toolCall: {
+            clientId: 'task-a', role: 'tool_use', content: '', toolUseId: 'tu-task-a',
+            toolName: 'Workflow', createdAt: at(1_000),
+          },
+          result: 'Workflow launched in background (task_id: run-a)',
+          update: {
+            provider: 'claude-code', taskId: 'run-a', taskType: 'local_workflow', status,
+            createdAt: at(1_000), updatedAt: at(2_000),
+          },
+        },
+        message('answer', 'assistant', 'Kicked off', { createdAt: at(2_000), turnCompleted: true }),
+      ];
+      const journal = botProcessItems(groupWorkRuns(rows, false), false).find(containsTask);
+      if (journal?.type !== 'work_group' || !journal.teammateJournal) throw new Error('Missing journal');
+      return collectRunningAgentTaskKeys(journal.children);
+    };
+    expect(pinned('running')).toEqual(['task-task-a']);
+    expect(pinned('completed')).toEqual([]);
   });
 
   it('keeps a running subtask in the journal after the turn folds', () => {

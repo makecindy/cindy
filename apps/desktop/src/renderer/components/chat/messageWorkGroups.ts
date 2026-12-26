@@ -151,6 +151,7 @@ function isWorkChild(it: RenderItem): it is WorkChildItem {
 
 function isRunningAgentTask(it: RenderItem): boolean {
   if (it.type !== 'agent_task') return false;
+  if (isWorkflowTaskItem(it)) return it.update?.status ? it.update.status === 'running' : !it.result;
   const status = deriveAgentTaskStatus(it.update?.status, it.result, {
     persistedStatus: it.persistedStatus,
     durableStatus: it.durableStatus,
