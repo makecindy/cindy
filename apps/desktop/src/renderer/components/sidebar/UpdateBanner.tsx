@@ -620,7 +620,6 @@ export function FloatingUpdateBanner({
   const currentVersion =
     status === 'downloading' ? (downloadingVersion ?? version ?? null) : (version ?? null);
   const visible = revealRequested || (isPinnedFor(currentVersion) && !dismissed);
-  // Relaunch errors drop the version and clear the pin. Keep the settings dialog owner mounted.
   const [wasReadyInSettings, setWasReadyInSettings] = useState(false);
   const settingsReady = enabled && ownsPrerequisiteDialogs && visible && status === 'ready';
   const keepDialog = enabled && ownsPrerequisiteDialogs && wasReadyInSettings && status === 'error'
