@@ -994,6 +994,76 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     expect(await readFile(source, 'utf8')).toBe(original);
   });
 
+  it('preserves a later session name on a Pi copy imported by the other edition', async () => {
+    await put('Library/Application Support/CindyGlobal/pi-agent-home/sessions/imported/named.jsonl', [
+      ...piTask('named', project(), 'first request'),
+      { type: 'session_info', id: 'info', parentId: 'a', name: 'Custom title' },
+    ]);
+    const { sessions } = await piAdapter.list(scanContext());
+    expect(sessions.find((s) => s.sourceSessionId === 'named')).toMatchObject({
+      title: 'Custom title', ranByCindy: true,
+    });
+  });
+
+  it('keeps the other edition\'s imported Pi copies and nested imported folders', async () => {
+    const peerSessions = 'Library/Application Support/CindyGlobal/pi-agent-home/sessions';
+    await put('.pi/agent/sessions/external-original.jsonl', piTask('external-original', project(), 'fix the build'));
+    await put(`${peerSessions}/imported/peer-import-copy.jsonl`, piTask('peer-import-copy', project(), injected('fix the build')));
+    await put(`${peerSessions}/imported/continued-only.jsonl`, piTask('continued-only', project(), injected('continued in the other edition')));
+    await put(`${peerSessions}/native-peer-task.jsonl`, piTask('native-peer-task', project(), injected('ship it')));
+    await put(`${peerSessions}/proj/imported/nested-peer-task.jsonl`, piTask('nested-peer-task', project(), 'nested task'));
+    await put('Library/Application Support/Cindy/pi-agent-home/sessions/imported/own-imported-copy.jsonl', piTask('own-imported-copy', project(), injected('local copy')));
+    const ids = ['external-original', 'peer-import-copy', 'continued-only', 'native-peer-task', 'nested-peer-task', 'own-imported-copy'];
+
+    const listed = await piAdapter.list(scanContext());
+    const byId = new Map(listed.sessions.map((s) => [s.sourceSessionId, s]));
+    expect(byId.get('external-original')).toMatchObject({ cwd: project(), title: 'fix the build' });
+    expect(byId.get('external-original')?.ranByCindy).toBeUndefined();
+    expect(byId.get('external-original')?.peerEdition).toBeUndefined();
+    expect(byId.get('native-peer-task')).toMatchObject({ peerEdition: true, title: 'ship it' });
+    expect(byId.get('native-peer-task')?.ranByCindy).toBeUndefined();
+    expect(byId.get('nested-peer-task')).toMatchObject({ peerEdition: true, title: 'nested task' });
+    expect(byId.get('nested-peer-task')?.ranByCindy).toBeUndefined();
+    for (const id of ['peer-import-copy', 'continued-only', 'own-imported-copy']) {
+      expect(byId.get(id)).toMatchObject({ ranByCindy: true });
+      expect(byId.get(id)?.peerEdition).toBeUndefined();
+    }
+
+    const merged = mergeScannedSessions({
+      settled: [{ adapter: { id: 'pi', label: 'Pi' }, result: {
+        sessions: listed.sessions.filter((s) => ids.includes(s.sourceSessionId)),
+        internalCount: 0,
+      }, error: null }],
+      existing: { imported: new Set(), nativeDeleted: new Set() },
+      env: {
+        ...defaultClassifyEnv({
+          appDataDir: appSupport(),
+          dialogueRoots: [path.join(ownUserData(), 'owners', 'u1', 'dialogues')],
+          peerEditionDirs: scanContext().peerEditionUserDataDirs,
+        }),
+        homeDir: home,
+        tempRoots: [],
+      },
+    });
+    const candidates = new Map(merged.result.candidates.map((c) => [c.key, c]));
+    expect(candidates.get('pi:external-original')?.hidden).toBeNull();
+    expect(candidates.get('pi:native-peer-task')?.hidden).toBeNull();
+    expect(candidates.get('pi:nested-peer-task')?.hidden).toBeNull();
+    expect(candidates.get('pi:peer-import-copy')?.hidden).toBe('cindy');
+    expect(candidates.get('pi:continued-only')?.hidden).toBe('cindy');
+    expect(candidates.get('pi:own-imported-copy')?.hidden).toBe('cindy');
+    expect(merged.result.hiddenCounts.cindy).toBe(3);
+
+    const fromPeer = await piAdapter.list({
+      homeDir: home,
+      cindyUserDataDir: peerUserData(),
+      peerEditionUserDataDirs: peerEditionUserDataDirs(peerUserData()),
+    });
+    const ownCopyFromPeer = fromPeer.sessions.find((s) => s.sourceSessionId === 'own-imported-copy');
+    expect(ownCopyFromPeer).toMatchObject({ ranByCindy: true });
+    expect(ownCopyFromPeer?.peerEdition).toBeUndefined();
+  });
+
   it('lists Codex tasks from the other edition and replaces its provider tag on import', async () => {
     const threadId = '019dcd5a-6e54-7960-95e0-0000000000aa';
     const peerHome = path.join(peerUserData(), 'codex-home');

@@ -10,6 +10,7 @@ const { useCodexRuntimeRouteMock, translateMock } = vi.hoisted(() => ({
 }));
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: translateMock, i18n: { exists: () => false, language: 'en' } }),
 }));
 
@@ -27,6 +28,7 @@ vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
 }));
 
 import { ErrorBanner } from '@/components/chat/ErrorBanner';
+import { ErrorMessageCard } from '@/components/chat/ErrorMessageCard';
 
 const QUOTA_ERROR = 'litellm.BadRequestError: insufficient_quota for this key';
 
@@ -40,6 +42,45 @@ afterEach(() => {
 });
 
 describe('ErrorBanner — Cindy AI 余额不足导流', () => {
+  const rateLimited = 'OpenAI API error (429): {"error":{"code":"rate_limit_exceeded","message":"budget_exceeded"}}';
+
+  it.each([
+    ['custom', undefined],
+    ['custom', 'share:provider'],
+    ['xd', undefined],
+  ])('shows a final rate limit without a billing action for source %s on %s', (source, agentDeviceId) => {
+    render(createElement(ErrorBanner, { error: rateLimited, providerId: 'xd', errorSourceProviderId: source,
+      agentDeviceId, usageLimitRecovery: { resetAtMs: Date.now() + 60_000 },
+      onRetry: vi.fn(), onViewBalance: vi.fn() }));
+    expect(screen.getByText('providerError.RATE_LIMITED')).toBeTruthy();
+    expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
+    expect(screen.queryByText('budget_exceeded')).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(rateLimited)).toBeTruthy();
+  });
+
+  it('keeps a saved limit out of both billing and active retry guidance on reload', async () => {
+    const { ErrorTailErrorBanner } = await import('@/components/chat/InterruptedTurnBanner');
+    const error = `${rateLimited} (rate-limit-retry 1/2)`;
+    const { unmount } = render(createElement(ErrorTailErrorBanner, {
+      errorText: error, errorReason: 'terminal-rate-limit-retry', agentKind: 'cc',
+      providerId: 'custom', errorSourceProviderId: 'custom', onContinue: vi.fn(), onDismiss: vi.fn(),
+    }));
+    expect(screen.getByText('providerError.RATE_LIMITED')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+    unmount();
+    render(createElement(ErrorMessageCard, { message: error, reason: 'turn-failed', providerId: 'custom', providerName: 'Test API' }));
+    expect(screen.getByText('providerError.RATE_LIMITED')).toBeTruthy();
+    expect(screen.queryByText('budget_exceeded')).toBeNull();
+    expect(screen.queryByText('chat.errorBanner.providerQuotaExhaustedWithProvider')).toBeNull();
+  });
+
+  it('keeps explicit safety guidance ahead of conflicting provider fields', () => {
+    render(createElement(ErrorBanner, { error: rateLimited, errorReason: 'provider-safety-refusal', onRetry: vi.fn() }));
+    expect(screen.getByText('chat.errorBanner.providerSafetyRefusal')).toBeTruthy();
+    expect(screen.queryByText('providerError.RATE_LIMITED')).toBeNull();
+  });
+
   it('shows that the request exceeds the available budget without offering an immediate retry', () => {
     render(createElement(ErrorBanner, {
       error: 'This request exceeds the available budget.',

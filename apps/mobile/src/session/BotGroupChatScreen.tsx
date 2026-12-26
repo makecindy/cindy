@@ -1575,7 +1575,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   };
 
   const sendRichAnswer = useCallback(async (text: string, sourceMessage?: Pick<BotGroupMessageView, 'authorKind' | 'authorBotId'>) => {
-    if (!group || group.archived || group.dissolvedAt || (!chat.online && !chat.canQueue)) return false;
+    if (!group || rootLocked || group.archived || group.dissolvedAt || (!chat.online && !chat.canQueue)) return false;
     settleThreadEntry();
     stickToBottom.current = true;
     try {
@@ -1584,7 +1584,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         skipRootAuthorInference: true });
       return true;
     } catch { return false; }
-  }, [group?.archived, group?.dissolvedAt, group?.members, group?.assistantEnabled, direct, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
+  }, [group?.archived, group?.dissolvedAt, group?.members, group?.assistantEnabled, direct, rootLocked, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
 
   const stop = async (scope?: 'all') => {
     if (stopOwnerRef.current !== stopOwner || stopPendingRef.current?.owner === stopOwner) return;
@@ -1936,6 +1936,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     </View>;
   } else {
     const groupExecutionAvailable = group.supportsGroupExecution !== false;
+    const richSender = groupExecutionAvailable && !imageSelectionActive && !rootLocked && !group.archived && !group.dissolvedAt
+      && (chat.online || chat.canQueue) ? sendRichAnswer : undefined;
     const postingRestricted = !threadRootId && topicMode && !canPostTopic;
     const composerEditable = !postingRestricted && !rootLocked && groupExecutionAvailable && (chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt
       && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted));
@@ -2047,7 +2049,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onPlanAction: runPlanAction,
       onEditStep: editPlanStep,
       onInspectFailures: setInlineFailures,
-      onRichSend: sendRichAnswer,
+      onRichSend: richSender,
     };
     const showLatestPane = !waitingForEntryPosition && (!isReading || showWarmLatest);
     const showReadingPane = isReading || dismissedReadingOwner === viewportOwner;
@@ -2068,7 +2070,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       <View style={[styles.flex, floatingHeader && { minHeight: headerBlurHeight + HEADER_BLUR_FADE_OUTSIDE }]} testID="botGroup.timelineViewport">
       <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
       <ChatMediaTintColor.Provider value={colors.textPrimary}>
-        <SessionQuickSendProvider value={groupExecutionAvailable && !imageSelectionActive && !group.archived && !group.dissolvedAt && (chat.online || chat.canQueue) ? sendRichAnswer : null}>
+        <SessionQuickSendProvider value={richSender ?? null}>
         <BotGroupWorkArea enabled={groupExecutionAvailable && !imageSelectionActive} onMentionMember={onMentionMember} onStop={stop} stopping={stopping} group={group} deviceId={deviceId} online={chat.online} identityFor={identityFor}
           onError={message => { if (message) presentNativeInformationalAlert(message); }}>
         {workRows => <View style={styles.flex}>

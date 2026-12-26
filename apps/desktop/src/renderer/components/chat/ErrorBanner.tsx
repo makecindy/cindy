@@ -82,7 +82,7 @@ import { isOverloadErrorMessage, parseOverloadRetryProgress } from '@/utils/over
 import {
   isStreamInterruptedErrorMessage,
 } from '@/utils/streamInterruptError';
-import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
+import { providerLimitFromMessage } from '@/utils/quotaError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
@@ -314,8 +314,9 @@ export function ErrorBanner({
   const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
-  const isQuotaExhausted =
-    !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
+  const providerLimit = !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null
+    ? providerLimitFromMessage(error) : undefined;
+  const isQuotaExhausted = providerLimit === 'QUOTA_EXCEEDED';
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
@@ -495,7 +496,7 @@ export function ErrorBanner({
   const isAccountUsageLimit =
     !isProviderSafetyRefusal &&
     (isAcpUsageLimit || isAccountUsageLimitReachedText(error)
-      || (!isRecoverable && usageLimitRecovery?.resetAtMs != null));
+      || (!isRecoverable && providerLimit !== 'RATE_LIMITED' && usageLimitRecovery?.resetAtMs != null));
   const isReconnectStalled = errorReason === 'codex_reconnect_stalled';
   const isSilentStopExhausted = errorReason === 'silent-stop-exhausted';
   const isClaudeGatewayOpusPlanMismatch = errorReason === CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON;
@@ -815,6 +816,9 @@ export function ErrorBanner({
           attempt: terminalRateLimitRetryProgress.attempt,
           maxAttempts: terminalRateLimitRetryProgress.maxAttempts,
         });
+  } else if (providerLimit === 'RATE_LIMITED') {
+    displayError = t('providerError.RATE_LIMITED');
+    hasSpecialGuidance = false;
   } else if (agentKind === 'pi' && /pi ssh transport closed|ssh channel closed/.test(error)) {
     displayError = t('chat.errorBanner.piTransportClosed');
   } else if (agentKind === 'pi' && /pi-manager daemon is not available/.test(error)) {

@@ -546,6 +546,7 @@ async function setupLiveSchedulerRun(t: test.TestContext) {
     modelGroupStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false },
     resolveBoundModelGroup: async () => ({ kind: 'missing' }),
     commitBoundModelGroupDecision: () => {},
+    remoteSourceName: () => null,
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' }),
     readAutoReviewHistory: async () => [],
     scriptBroker: { call: async () => ({}) },
