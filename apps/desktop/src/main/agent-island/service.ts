@@ -1978,7 +1978,10 @@ export class AgentIslandService {
     this.persistManualUnreadStore();
   }
 
-  async handleManualUnreadMarked(sessionId: string): Promise<MarkSessionUnreadResult> {
+  async handleManualUnreadMarked(
+    sessionId: string,
+    onMarked?: (result: MarkSessionUnreadResult) => void,
+  ): Promise<MarkSessionUnreadResult> {
     if (!sessionId || this.archivedSessionIds.has(sessionId)) return { marked: false };
     this.ensureManualUnreadHydrated();
     const opSeq = this.bumpManualUnreadOpSeq(sessionId);
@@ -2005,6 +2008,7 @@ export class AgentIslandService {
       completionToken: result.completionToken,
     });
     this.persistManualUnreadStore();
+    onMarked?.(result);
     this.publish();
     return result;
   }

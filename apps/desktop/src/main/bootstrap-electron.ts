@@ -7012,8 +7012,8 @@ const registerIpcHandlers = () => {
     onSessionAttentionMarked: (sessionId) => {
       getAgentIslandService()?.handleSessionAttentionMarked(sessionId);
     },
-    onSessionManualUnreadMarked: (sessionId) =>
-      getAgentIslandService()?.handleManualUnreadMarked(sessionId) ?? { marked: false },
+    onSessionManualUnreadMarked: (sessionId, onMarked) =>
+      getAgentIslandService()?.handleManualUnreadMarked(sessionId, onMarked) ?? { marked: false },
     onListManualUnread: () =>
       getAgentIslandService()?.listManualUnreadSessionIds() ?? [],
     onSessionAttentionCleared: (sessionId, intent, expectedCompletionToken, options) =>
