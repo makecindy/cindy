@@ -775,6 +775,7 @@ describe('DiscordIM guild directory & IPC', () => {
           id: GUILD, name: 'Guild', members: { me: {} },
           channels: { cache: [
             { id: CHANNEL, name: 'general', type: 0, rawPosition: 1, permissionsFor: () => perms(['ViewChannel', 'SendMessages']) },
+            { id: '300000000000000003', name: 'dokii', type: 15, rawPosition: 2, permissionsFor: () => perms(['ViewChannel', 'SendMessages', 'AttachFiles']) },
             { id: 'voice', name: 'voice', type: 2, permissionsFor: () => perms([]) },
           ] },
         }],
@@ -790,7 +791,12 @@ describe('DiscordIM guild directory & IPC', () => {
     expect(listing.guilds[0].channels).toEqual([
       expect.objectContaining({
         id: CHANNEL,
+        type: 'text',
         permissions: { view: true, send: true, readHistory: false, embed: false, attachFiles: false, sendInThreads: false },
+      }),
+      expect.objectContaining({
+        id: '300000000000000003', name: 'dokii', type: 'forum',
+        permissions: { view: true, send: true, readHistory: false, embed: false, attachFiles: true, sendInThreads: false },
       }),
     ]);
 

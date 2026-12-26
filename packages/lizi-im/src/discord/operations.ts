@@ -2,6 +2,7 @@ import { decodeMessageId } from './codec.js';
 import { loadDiscord } from './sdk.js';
 import type { Channel, Client } from 'discord.js';
 import { decodeDiscordLaneUserId, discordLaneOfChannel, discordLaneTargetChannelId, encodeDiscordLaneUserId, type DiscordLane } from './lane.js';
+import { DISCORD_CREATE_MESSAGE_MAX_BYTES } from '../outboundLimits.js';
 
 export interface DiscordHistoryMessage {
   id: string;
@@ -14,11 +15,12 @@ export interface DiscordHistoryMessage {
 }
 
 export class DiscordOperationError extends Error {
-  constructor(readonly code: string, readonly retryAfter?: number) { super(code); }
+  constructor(readonly code: string, readonly retryAfter?: number, readonly details?: Record<string, string>) { super(code); }
 }
 
-export function discordOperationFailure(error: unknown): { ok: false; errorCode: string; retryAfter?: number } {
-  if (error instanceof DiscordOperationError) return { ok: false, errorCode: error.code, ...(error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {}) };
+export function discordOperationFailure(error: unknown): { ok: false; errorCode: string; retryAfter?: number; details?: Record<string, string> } {
+  if (error instanceof DiscordOperationError) return { ok: false, errorCode: error.code,
+    ...(error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {}), ...(error.details ? { details: error.details } : {}) };
   const e = error as { status?: number; code?: number; retry_after?: number; retryAfter?: number } | null;
   const code = e?.status === 403 || e?.code === 50001 || e?.code === 50013 ? 'DISCORD_PERMISSION_DENIED'
     : e?.status === 413 || e?.code === 40005 ? 'FILE_EMPTY_OR_TOO_LARGE'
@@ -33,14 +35,14 @@ export function discordHistoryMessage(raw: unknown): DiscordHistoryMessage {
   return { id: m.id, channelId: m.channel_id, author: { id: m.author?.id ?? '', name: m.author?.global_name ?? m.author?.username ?? 'unknown', bot: m.author?.bot === true }, text: m.content ?? '', timestamp: Date.parse(m.timestamp ?? '') || 0, contentUnavailable: !m.content && !attachments.length, attachments };
 }
 
-function guildTextLane(client: Client, channel: Channel): DiscordLane | null {
+function guildTextOrForumLane(client: Client, channel: Channel): DiscordLane | null {
   const { ChannelType } = loadDiscord();
   if (!('guildId' in channel)) return null;
   const lane = discordLaneOfChannel(channel.guildId, channel.id, channel);
   if (!lane) return null;
-  if (!lane.threadId) return channel.type === ChannelType.GuildText ? lane : null;
+  if (!lane.threadId) return channel.type === ChannelType.GuildText || channel.type === ChannelType.GuildForum ? lane : null;
   const parent = ('parent' in channel ? channel.parent : null) ?? client.channels.cache.get(lane.channelId);
-  return parent?.type === ChannelType.GuildText && parent.id === lane.channelId && parent.guildId === lane.guildId
+  return (parent?.type === ChannelType.GuildText || parent?.type === ChannelType.GuildForum) && parent.id === lane.channelId && parent.guildId === lane.guildId
     ? lane : null;
 }
 
@@ -78,26 +80,33 @@ export function createDiscordOperations(deps: {
   };
   const target = async (
     laneId: string,
-    permission: 'read' | 'send' | 'view' | 'manage' | 'poll' = 'read',
+    permission: 'read' | 'send' | 'view' | 'manage' | 'poll' | 'forumCreate' = 'read',
   ) => {
     const { client, lane } = assertLane(laneId);
     const channel = lane
       ? await client.channels.fetch(discordLaneTargetChannelId(lane))
       : await client.users.createDM(deps.ownerId);
     assertLane(laneId);
-    if (!channel || !channel.isTextBased() || !('messages' in channel)) throw new DiscordOperationError('DISCORD_CHANNEL_UNAVAILABLE');
+    const forumParent = Boolean(lane && !lane.threadId && channel && 'type' in channel &&
+      channel.type === loadDiscord().ChannelType.GuildForum);
+    if (!channel || (!channel.isTextBased() && !forumParent) || (!forumParent && !('messages' in channel))) {
+      throw new DiscordOperationError('DISCORD_CHANNEL_UNAVAILABLE');
+    }
     if (lane) {
-      const actual = guildTextLane(client, channel);
+      const actual = guildTextOrForumLane(client, channel);
       if (!actual || encodeDiscordLaneUserId(actual) !== laneId) throw new DiscordOperationError('DISCORD_LANE_DENIED');
       if (!('permissionsFor' in channel)) throw new DiscordOperationError('DISCORD_PERMISSION_DENIED');
       const permissions = channel.permissionsFor(client.user!);
+      if (forumParent && ['send', 'manage', 'poll'].includes(permission)) throw new DiscordOperationError('DISCORD_FORUM_POST_REQUIRED');
+      if (permission === 'forumCreate' && !forumParent) throw new DiscordOperationError('DISCORD_FORUM_CHANNEL_REQUIRED');
       const sendPerm = lane.threadId ? 'SendMessagesInThreads' : 'SendMessages';
       if (
         !permissions?.has('ViewChannel') ||
         (permission === 'read' && !permissions.has('ReadMessageHistory')) ||
         (permission === 'send' && !permissions.has(sendPerm)) ||
         (permission === 'manage' && !permissions.has('ManageMessages')) ||
-        (permission === 'poll' && (!permissions.has(sendPerm) || !permissions.has('SendPolls')))
+        (permission === 'poll' && (!permissions.has(sendPerm) || !permissions.has('SendPolls'))) ||
+        (permission === 'forumCreate' && (!permissions.has('SendMessages') || !permissions.has('ReadMessageHistory')))
       ) {
         throw new DiscordOperationError('DISCORD_PERMISSION_DENIED');
       }
@@ -123,18 +132,104 @@ export function createDiscordOperations(deps: {
       if (lane ? !deps.laneEnabled(lane) : deps.boundLane !== deps.ownerId) throw new DiscordOperationError('DISCORD_LANE_DENIED');
     },
     async listChannels() {
+      const { ChannelType } = loadDiscord();
       const client = check();
       if (deps.boundLane) {
         const { channel } = await target(deps.boundLane, 'view');
         return { lanes: [{ laneId: deps.boundLane, name: 'name' in channel ? channel.name : channel.id }], incomplete: false };
       }
-      const lanes: Array<{ laneId: string; name: string; thread: boolean }> = [];
+      const lanes: Array<{ laneId: string; name: string; thread: boolean; type?: 'forum' }> = [];
       for (const channel of client.channels.cache.values()) {
-        const lane = guildTextLane(client, channel);
+        const lane = guildTextOrForumLane(client, channel);
         if (!lane || !deps.laneEnabled(lane) || !('permissionsFor' in channel) || !channel.permissionsFor(client.user!)?.has('ViewChannel')) continue;
-        lanes.push({ laneId: encodeDiscordLaneUserId(lane), name: channel.name ?? channel.id, thread: !!lane.threadId });
+        lanes.push({ laneId: encodeDiscordLaneUserId(lane), name: channel.name ?? channel.id,
+          thread: !!lane.threadId, ...(channel.type === ChannelType.GuildForum ? { type: 'forum' as const } : {}) });
       }
-      return { lanes, incomplete: true, note: 'Connected cache only; use list_threads for archived public threads. Private threads require bot membership.' };
+      return { lanes, incomplete: true, note: 'Connected cache only; use list_threads for archived public threads. Forum channels are listed for post creation. Private threads require bot membership.' };
+    },
+    async createForumPost(laneId: string, title: string, body: string, attachment?: { name: string; bytes: Buffer }) {
+      if (!title.trim() || title.length > 100 || !body.length || body.length > 2000) {
+        throw new DiscordOperationError('INVALID_ARGS');
+      }
+      if (attachment && (!attachment.name || attachment.name.length > 255 || !attachment.bytes.length ||
+          attachment.bytes.length >= DISCORD_CREATE_MESSAGE_MAX_BYTES)) {
+        throw new DiscordOperationError('FILE_EMPTY_OR_TOO_LARGE');
+      }
+      const { client, lane, channel } = await target(laneId, 'forumCreate');
+      if (!lane || lane.threadId || channel.type !== loadDiscord().ChannelType.GuildForum) {
+        throw new DiscordOperationError('DISCORD_FORUM_CHANNEL_REQUIRED');
+      }
+      if (attachment && (!('permissionsFor' in channel) || !channel.permissionsFor(client.user!)?.has('AttachFiles'))) {
+        throw new DiscordOperationError('DISCORD_PERMISSION_DENIED');
+      }
+      assertLane(laneId);
+      const created = await client.rest.post(`/channels/${channel.id}/threads`, {
+        body: { name: title, message: { content: body, allowed_mentions: { parse: [] } } },
+        ...(attachment ? { files: [{ name: attachment.name, data: attachment.bytes }] } : {}),
+      }) as { id?: string };
+      const threadId = created?.id;
+      if (typeof threadId !== 'string' || !/^\d{1,25}$/.test(threadId)) {
+        throw new DiscordOperationError('DISCORD_POST_CREATE_UNCONFIRMED', undefined, { channelId: channel.id });
+      }
+      try {
+        assertLane(laneId);
+      } catch {
+        throw new DiscordOperationError('DISCORD_POST_CREATED_SCOPE_CHANGED', undefined, { channelId: channel.id, threadId });
+      }
+      const detail = await (async () => {
+        try {
+          const value = await client.rest.get(`/channels/${threadId}`) as {
+            id?: string; name?: string; parent_id?: string; guild_id?: string; type?: number;
+          };
+          assertLane(laneId);
+          return value;
+        } catch {
+          assertLane(laneId);
+          throw new DiscordOperationError('DISCORD_POST_CREATED_READBACK_UNAVAILABLE', undefined,
+            { channelId: channel.id, threadId });
+        }
+      })();
+      const { ChannelType } = loadDiscord();
+      if (detail.id !== threadId || detail.name !== title || detail.parent_id !== channel.id ||
+          detail.guild_id !== lane.guildId || detail.type !== ChannelType.PublicThread) {
+        throw new DiscordOperationError('DISCORD_POST_CREATED_READBACK_MISMATCH', undefined,
+          { channelId: channel.id, threadId });
+      }
+      assertLane(laneId);
+      const messages = await (async () => {
+        try {
+          const query = new URLSearchParams({ limit: '50' });
+          const value = await client.rest.get(`/channels/${threadId}/messages`, { query }) as unknown[];
+          assertLane(laneId);
+          return value;
+        } catch {
+          assertLane(laneId);
+          throw new DiscordOperationError('DISCORD_POST_CREATED_READBACK_UNAVAILABLE', undefined,
+            { channelId: channel.id, threadId });
+        }
+      })();
+      const post = messages.map(value => value as {
+        id?: string; channel_id?: string; content?: string; author?: { id?: string };
+        attachments?: Array<{ id: string; filename: string; url: string; size: number; content_type?: string }>;
+      }).find(message => message.channel_id === threadId && message.author?.id === client.user!.id && message.content === body);
+      const foundAttachment = attachment && post?.attachments?.some(item => item.filename === attachment.name);
+      if (!post?.id || !/^\d{1,25}$/.test(post.id) || (attachment && !foundAttachment)) {
+        throw new DiscordOperationError('DISCORD_POST_CREATED_READBACK_MISMATCH', undefined,
+          { channelId: channel.id, threadId });
+      }
+      assertLane(laneId);
+      const verified = discordHistoryMessage(post);
+      return {
+        channelId: channel.id,
+        channelName: channel.name ?? channel.id,
+        guildId: lane.guildId,
+        threadId,
+        title: detail.name,
+        body: verified.text,
+        messageId: post.id,
+        url: 'https://discord.com/channels/' + lane.guildId + '/' + threadId + '/' + post.id,
+        attachments: verified.attachments,
+      };
     },
     async listThreads(laneId: string, before?: string) {
       const { client, lane, channel } = await target(laneId);

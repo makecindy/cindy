@@ -92,7 +92,7 @@ const runtime = createTeammateImRuntime({
 export const {
   regionalTeammates, beginBotImRetirement, buildBotImConnectionListPayload,
   startBotImConnections, getBotIMessageDirectTarget, getBotIMessageLaneTarget,
-  getBotImConnectionOrchestrator, getBotFeishuTransport, findBotImConnectionByIdentity,
+  getBotImConnectionOrchestrator, getBotImDiscordTransport, listBotImDiscordSenders, getBotFeishuTransport, findBotImConnectionByIdentity,
   assertBotImConnectionAddable, listTeammateIMessageGroups,
   configureTeammateIMessageGroup, getBotIMessageConfig, updateBotIMessageConfig,
   listBotImConnectionGroups, setBotImConnectionGroupMode, listBotImDiscordChannels,
