@@ -203,6 +203,19 @@ describe('useContextSheetMediaAssets', () => {
     expect(result.current.status).toBe('denied');
   });
 
+  it('在系统设置里恢复照片授权后，预取到的照片会让未授权提示恢复为照片条', async () => {
+    mediaLibrary.getPermissionsAsync.mockResolvedValueOnce({ granted: false, canAskAgain: false });
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+    expect(result.current.status).toBe('denied');
+
+    mediaLibrary.getPermissionsAsync.mockResolvedValueOnce({ granted: true, accessPrivileges: 'all' });
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    await act(() => prefetchContextSheetMediaAssets('recent'));
+    expect(result.current.assets).toEqual(library);
+    expect(result.current.status).toBe('ready');
+  });
+
   it('较早开始的未授权预取不会清掉之后授权读到的照片，较早的查询也不会写回已收回授权的照片', async () => {
     let denyPrefetch!: (permission: { granted: boolean; canAskAgain: boolean }) => void;
     mediaLibrary.getPermissionsAsync.mockReturnValueOnce(new Promise((resolve) => { denyPrefetch = resolve; }));
