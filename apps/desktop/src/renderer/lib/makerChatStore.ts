@@ -12792,8 +12792,6 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   })().finally(() => {
     if (remoteOptimisticPumps.get(sessionId) !== run) return;
     remoteOptimisticPumps.delete(sessionId);
-    // A failed write removes the head while this run is unwinding. Only a run
-    // that stopped for the write needs a wake-up, or we may bypass retry backoff.
     if (waitingForWrite && (!isRemoteOptimisticSendRegistered(sessionId, waitingForWrite) ||
         (!waitingForWrite.outboxPersistence &&
           firstUnacceptedRemoteOptimisticSend(sessionId) === waitingForWrite))) {
