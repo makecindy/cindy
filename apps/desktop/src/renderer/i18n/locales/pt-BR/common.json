@@ -30409,4 +30409,10 @@
     "localControlDisabled": "Este computador desativou o controle remoto para o computador de destino. Reative-o nas configurações da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Autorize novamente nas configurações da Cindy neste dispositivo."
   }
+,
+  "rendererOomRecovery": {
+    "close": "Fechar",
+    "message": "A janela foi recuperada automaticamente após ficar sem memória. As tarefas em andamento foram mantidas.",
+    "return": "Voltar à tarefa original"
+  }
 }
