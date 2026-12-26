@@ -2,6 +2,7 @@ import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
 import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
 import { botGroupOwnWords } from './botGroupSelectionQuote.js';
+import { findInlineCodeRanges } from './mathMarkdown.js';
 
 export const BOT_GROUP_TASK_NAMESPACE = 'cindy.task';
 export const BOT_GROUP_TASK_SCHEMA_REVISION = 1;
@@ -172,11 +173,28 @@ function stripMarkdownLinks(input: string): string {
   return out;
 }
 
+function plainReplyLine(input: string): string {
+  const code: string[] = [];
+  let masked = '';
+  let cursor = 0;
+  for (const [start, end] of findInlineCodeRanges(input)) {
+    const span = input.slice(start, end);
+    const ticks = span.match(/^`+/)![0].length;
+    const body = span.slice(ticks, -ticks);
+    masked += input.slice(cursor, start).replaceAll('`', '') + '`' + code.length + '`';
+    code.push(body.startsWith(' ') && body.endsWith(' ') && body.trim() ? body.slice(1, -1) : body);
+    cursor = end;
+  }
+  masked += input.slice(cursor).replaceAll('`', '');
+  return stripMarkdownLinks(masked)
+    .replace(/(\*\*|__|~~)/g, '')
+    .replace(/(^|[\s(])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)])/g, '$1$2')
+    .replace(/`(\d+)`/g, (_, index) => code[Number(index)]);
+}
+
 export function botGroupLiveTaskReplyLine(reply: string): string {
   for (const raw of reply.split(/\r?\n/)) {
-    const line = stripMarkdownLinks(stripMarkdownBlockPrefixes(raw))
-      .replace(/(\*\*|__|~~|`)/g, '')
-      .replace(/(^|[\s(])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)])/g, '$1$2');
+    const line = plainReplyLine(stripMarkdownBlockPrefixes(raw));
     const text = clip(line, LINE_MAX);
     if (text) return text;
   }

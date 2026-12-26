@@ -85,4 +85,16 @@ describe('live group task card (revision 2)', () => {
   ])('takes the first line of a reply as plain text, clipped (%j)', (reply, line) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(line);
   });
+
+  it.each([
+    ['Use `__init__` here.', 'Use __init__ here.'],
+    ['## **Compare** `a ** b` and `~~mask`', 'Compare a ** b and ~~mask'],
+    ['[_see_](guide) and `[label](value)`', 'see and [label](value)'],
+    ['[`__name__`](guide) and _next_', '__name__ and next'],
+    ['Run `` `__name__` ``.', 'Run `__name__`.'],
+    ['One `_x_`, then `0` and `__y__`.', 'One _x_, then 0 and __y__.'],
+    ['```ts\n`__init__`\n```', '__init__'],
+  ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
 });
