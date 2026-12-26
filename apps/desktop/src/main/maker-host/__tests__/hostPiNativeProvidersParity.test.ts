@@ -461,6 +461,149 @@ describe('Host and desktop Pi native providers', () => {
     }
   });
 
+  it('ignores stale pinned reasoning metadata without reasoningOverride on discovery refresh and user config edits', async () => {
+    const model = 'deepseek-v4.1-flash-1214';
+    const baseCfg = {
+      id: 'token-plan-stale-auto', name: 'Token Plan', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        models: [{ id: model, name: model, discoveredMetadata: {} }],
+      } },
+    };
+    const withModel = (modelConfig: Record<string, unknown>) => ({
+      ...baseCfg,
+      runtimes: { pi: { ...baseCfg.runtimes.pi, models: [{ id: model, name: model, ...modelConfig }] } },
+    });
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const resolve = async (
+      sessionId: string,
+      resumeSessionId?: string,
+      purpose?: 'preview' | 'live-refresh',
+    ) => {
+      const ctx = { workingDir: workingDir(), sessionId, resumeSessionId, purpose, providerId: baseCfg.id, model };
+      const desktop = await resolvePiNativeProviders(ctx);
+      const hostResult = await host.resolvePiNativeProviders!(ctx);
+      const native = desktop.providers.find(p => p.id === baseCfg.id)!.models[0];
+      expect(hostResult?.providers.find(p => p.id === baseCfg.id)?.models[0]).toEqual(native);
+      return native;
+    };
+    const applyCfg = (cfg: Parameters<typeof setCustomProviderConfigs>[0][number]) => {
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+    };
+    const expectThreeLevels = async (sessionId: string, label: string) => {
+      const catalog = getActiveCatalog().providers.find(p => p.id === baseCfg.id)!.models.pi![0];
+      expect(catalog, label).toMatchObject({ efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' });
+      const resumed = await resolve(sessionId, 'native-resume');
+      const liveRefresh = await resolve(sessionId, 'native-resume', 'live-refresh');
+      const fresh = await resolve(`${sessionId}-new`);
+      for (const native of [resumed, liveRefresh, fresh]) {
+        expect(native, label).toMatchObject({
+          reasoning: true,
+          thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' },
+        });
+        expect(piSupportedEfforts(native), label).toEqual(['low', 'medium', 'high']);
+      }
+    };
+    try {
+      configureSessionModelInterfaceStorage(() => path.join(h.userDataDir, 'model-interface-snapshots'));
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+
+      applyCfg(withModel({ discoveredMetadata: {} }));
+      expect(piSupportedEfforts(await resolve('auto-a'))).toEqual([]);
+      applyCfg(withModel({
+        discoveredMetadata: { supportsReasoning: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      }));
+      await expectThreeLevels('auto-a', 'case A: empty snapshot -> discovered 3 levels');
+
+      applyCfg(withModel({ discoveredMetadata: { supportsReasoning: false, efforts: [] } }));
+      expect(piSupportedEfforts(await resolve('auto-b'))).toEqual([]);
+      applyCfg(withModel({
+        discoveredMetadata: { supportsReasoning: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      }));
+      await expectThreeLevels('auto-b', 'case B: false snapshot -> discovered 3 levels');
+
+      applyCfg(withModel({ discoveredMetadata: { supportsReasoning: false, efforts: [] } }));
+      expect(piSupportedEfforts(await resolve('auto-c-false'))).toEqual([]);
+      applyCfg(withModel({
+        discoveredMetadata: { supportsReasoning: false, efforts: [] },
+        reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high'],
+        reasoningDefaultEffort: 'medium',
+      }));
+      await expectThreeLevels('auto-c-false', 'case C1: false snapshot -> user reasoning config');
+
+      applyCfg(withModel({ discoveredMetadata: {} }));
+      expect(piSupportedEfforts(await resolve('auto-c-empty'))).toEqual([]);
+      applyCfg(withModel({
+        discoveredMetadata: {},
+        reasoning: true,
+        reasoningEfforts: ['low', 'medium', 'high'],
+        reasoningDefaultEffort: 'medium',
+      }));
+      await expectThreeLevels('auto-c-empty', 'case C2: empty snapshot -> user reasoning config');
+
+      applyCfg(withModel({
+        discoveredMetadata: { supportsReasoning: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      }));
+      expect(piSupportedEfforts(await resolve('auto-narrow'))).toEqual(['low', 'medium', 'high']);
+      applyCfg(withModel({
+        discoveredMetadata: { supportsReasoning: true, efforts: ['low', 'high'], defaultEffort: 'low' },
+      }));
+      expect(piSupportedEfforts(await resolve('auto-narrow', 'native-resume'))).toEqual(['low', 'high']);
+      applyCfg(withModel({ discoveredMetadata: { supportsReasoning: false, efforts: [] } }));
+      const disabled = await resolve('auto-narrow', 'native-resume');
+      expect(disabled.reasoning).toBe(false);
+      expect(piSupportedEfforts(disabled)).toEqual([]);
+
+      applyCfg(withModel({ discoveredMetadata: { supportsReasoning: false, efforts: [] } }));
+      expect(piSupportedEfforts(await resolve('auto-restricted'))).toEqual([]);
+      applyCfg(withModel({
+        discoveredMetadata: { supportsReasoning: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      }));
+      const catalog = getActiveCatalog().providers.find(p => p.id === baseCfg.id)!.models.pi![0];
+      const registry = structuredClone(base.modelRegistry!);
+      const profile = registry.interfaceProfiles!.find(p => p.id === catalog.selectedInterface!.profileId)!;
+      profile.defaults = { ...profile.defaults, supportsReasoning: false };
+      setActiveCatalog({ ...base, modelRegistry: registry });
+      const restricted = await resolve('auto-restricted', 'native-resume');
+      expect(restricted.reasoning).toBe(false);
+      expect(piSupportedEfforts(restricted)).toEqual([]);
+      setActiveCatalog(base);
+
+      const legacyPin = sessionModelInterface(
+        'auto-restricted', baseCfg.id, 'pi', catalog, undefined, undefined, { pinnedOnly: true },
+      );
+      expect(legacyPin?.defaults.supportsReasoning).toBe(false);
+      const refreshedPin = sessionModelInterface(
+        'auto-restricted', baseCfg.id, 'pi', catalog, base.modelRegistry, undefined, { pinnedOnly: true },
+      );
+      expect(refreshedPin?.defaults.supportsReasoning).toBeUndefined();
+      expect(refreshedPin?.defaults.efforts).toBeUndefined();
+      expect(refreshedPin?.defaults.defaultEffort).toBeUndefined();
+
+      const otherProfileRegistry = structuredClone(base.modelRegistry!);
+      const pinnedProfile = otherProfileRegistry.interfaceProfiles!.find(p => p.id === catalog.selectedInterface!.profileId)!;
+      pinnedProfile.defaults = { ...pinnedProfile.defaults, efforts: ['low', 'high'], defaultEffort: 'low' };
+      const differentProfileModel = {
+        ...catalog,
+        selectedInterface: { ...catalog.selectedInterface!, profileId: 'different-profile-id' },
+      };
+      const pinnedWithExplicitEfforts = sessionModelInterface(
+        'auto-b', baseCfg.id, 'pi', differentProfileModel, otherProfileRegistry, undefined, { pinnedOnly: true },
+      );
+      expect(pinnedWithExplicitEfforts?.defaults.efforts).toEqual([]);
+      expect(pinnedWithExplicitEfforts?.defaults.defaultEffort).toBeNull();
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
+  });
+
   it('refuse SuperGrok without the proxy before probing, on both sides', async () => {
     h.proxyReady = false;
     const unprobed = path.join(root, 'pi-bin-unprobed', 'pi');
