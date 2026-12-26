@@ -108,6 +108,11 @@ final class NotificationService: UNNotificationServiceExtension {
   static func avatar(_ input: Any?, name: String) -> INImage? {
     let avatar = input as? [String: String]
     let value = avatar?["value"] ?? ""
+    if let builtin = avatar?["builtin"], builtin.range(of: "^[a-z0-9-]{1,32}$", options: .regularExpression) != nil,
+       let url = Bundle.main.url(forResource: "builtin-" + builtin, withExtension: "jpg"),
+       let data = try? Data(contentsOf: url) {
+      return INImage(imageData: data)
+    }
     if avatar?["kind"] == "jpeg", value.utf8.count <= 2048,
        let data = Data(base64Encoded: value),
        let image = UIImage(data: data), image.size.width <= 128, image.size.height <= 128 {

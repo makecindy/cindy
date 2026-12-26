@@ -10,11 +10,23 @@ const portraits = {
   dash: '../desktop/resources/legacy-teammate-avatars/dash.png',
   lizi: '../desktop/resources/legacy-teammate-avatars/lizi.png',
 };
+const builtinPortraitDirectory = 'assets/notification-portraits';
+const builtinBlackCat = '../desktop/resources/companion-preset-avatars/blackcat.jpg';
 const androidPortraits = {
   cindy: 'assets/bot-presets/cindy.webp',
   dash: 'assets/bot-presets/dash.webp',
   lizi: 'assets/bot-presets/lizi.webp',
 };
+
+function extensionPortraitFiles(projectRoot) {
+  const directory = path.resolve(projectRoot, builtinPortraitDirectory);
+  return Object.fromEntries([
+    ...Object.entries(portraits).map(([name, file]) => [`teammate-${name}.png`, path.resolve(projectRoot, file)]),
+    ...fs.readdirSync(directory).filter(file => /^portrait-\d+\.jpg$/.test(file)).sort()
+      .map(file => [`builtin-${file}`, path.join(directory, file)]),
+    ['builtin-blackcat.jpg', path.resolve(projectRoot, builtinBlackCat)],
+  ]);
+}
 
 function extensionInfo() {
   return {
@@ -43,9 +55,8 @@ function configureProject(project, config, platformRoot, projectRoot) {
   const keychainGroup = `$(AppIdentifierPrefix)${config.ios.bundleIdentifier}.agent-net-notifications`;
   fs.writeFileSync(path.join(directory, 'Info.plist'), plist.default.build({ ...extensionInfo(), CindyAgentNetKeychainGroup: keychainGroup }));
   fs.writeFileSync(path.join(directory, `${TARGET}.entitlements`), plist.default.build({ 'keychain-access-groups': [keychainGroup] }));
-  for (const [name, file] of Object.entries(portraits)) {
-    fs.copyFileSync(path.resolve(projectRoot, file), path.join(directory, `teammate-${name}.png`));
-  }
+  const portraitFiles = extensionPortraitFiles(projectRoot);
+  for (const [name, file] of Object.entries(portraitFiles)) fs.copyFileSync(file, path.join(directory, name));
   let target = Object.entries(project.pbxNativeTargetSection())
     .find(([key, value]) => !key.endsWith('_comment') && value.name?.replaceAll('"', '') === TARGET);
   if (!target) {
@@ -53,7 +64,7 @@ function configureProject(project, config, platformRoot, projectRoot) {
     target = [added.uuid, added.pbxNativeTarget];
     project.addBuildPhase([`${TARGET}/NotificationService.swift`, `${TARGET}/AgentNetNotifications.swift`, `${TARGET}/NotificationRetirement.swift`], 'PBXSourcesBuildPhase', 'Sources', added.uuid);
     project.addBuildPhase([], 'PBXFrameworksBuildPhase', 'Frameworks', added.uuid);
-    project.addBuildPhase(Object.keys(portraits).map(name => `${TARGET}/teammate-${name}.png`), 'PBXResourcesBuildPhase', 'Resources', added.uuid);
+    project.addBuildPhase(Object.keys(portraitFiles).map(name => `${TARGET}/${name}`), 'PBXResourcesBuildPhase', 'Resources', added.uuid);
   }
   const [, nativeTarget] = target;
   const swiftSource = `${TARGET}/AgentNetNotifications.swift`;

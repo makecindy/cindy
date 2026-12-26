@@ -42,6 +42,7 @@ export const CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS = Object.freeze([
 	"apps/mobile/assets/app-icons/**",
 	"apps/mobile/assets/icon.png",
 	"apps/mobile/assets/bot-presets/cindy.webp",
+	"apps/mobile/assets/notification-portraits/**",
 ]);
 
 export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
@@ -70,6 +71,7 @@ export const CROSS_APP_DESKTOP_TO_MOBILE_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/assets/login/**",
 	"apps/desktop/src/renderer/assets/bot-presets/**",
 	"apps/desktop/resources/legacy-teammate-avatars/**",
+	"apps/desktop/resources/companion-preset-avatars/**",
 	"apps/desktop/resources/mac-permission-locales.json",
 	"apps/desktop/native/menubar/**",
 	"apps/desktop/native/agent-island/**",
@@ -114,6 +116,7 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/features/plugin/lib/pluginMarketPresentation.ts",
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",
 	"apps/desktop/src/renderer/vendor/tapdb/**",
+	"apps/desktop/src/renderer/features/bots/animated-avatar/portraitFingerprints.json",
 	"apps/desktop/src/renderer/i18n/locales/**",
 	"apps/desktop/src/renderer/i18n/crossLocaleStrings.generated.json",
 	"apps/desktop/src/renderer/assets/login/wordmark.png",
