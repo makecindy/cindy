@@ -620,11 +620,14 @@ describe('task action dispatch authorization', () => {
     expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
   });
 
-  it.each(['before group replies', 'inline group reply slot', 'current', 'revoked after restore'] as const)(
+  it.each(['before group replies', 'inline group reply slot', 'legacy plugin reply slot', 'current', 'revoked after restore'] as const)(
     'keeps paused local task messages across upgrades and rechecks delivery (%s)', async version => {
       const sid = 'target';
       const item = makeItem('queued-before-upgrade', 'Approved body', {
-        origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+        origin: {
+          kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body',
+          ...(version === 'legacy plugin reply slot' ? { pluginReply: { pluginId: 'plugin-a' } } : {}),
+        },
         taskActionRequiresAuthorization: true,
       });
       const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
@@ -663,7 +666,9 @@ describe('task action dispatch authorization', () => {
         } else {
           const textDigest = version === 'before group replies'
             ? '230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7'
-            : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
+            : version === 'legacy plugin reply slot'
+              ? '21a0d093f1d7fd4500be820f4e50451dc5a5cacaea5435793e05802ba851a69f'
+              : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
           sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1)').run(sid, JSON.stringify([
             item, { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: { ...baseline, textDigest } },
             { type: 'queue-user-paused', version: 1 },
