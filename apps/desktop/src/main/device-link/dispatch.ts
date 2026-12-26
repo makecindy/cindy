@@ -704,6 +704,7 @@ const REMOTE_INVOKE_FRAME_SAFETY_BYTES = 1024;
 const UPDATE_RELAUNCH_NON_BLOCKING_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
   'local-db:sessions:get-many',
+  PEER_APP_UPDATE_CHANNEL,
 ]);
 const offlinePushQueue = createOfflinePushQueue({
   maxBytes: 2 * 1024 * 1024,
@@ -2000,9 +2001,9 @@ function getActiveControllers(): ActiveController[] {
   );
 }
 
-function getUpdateRelaunchControllers(): ActiveController[] {
+function getUpdateRelaunchControllers(ignoredViewerDeviceId?: string): ActiveController[] {
   return remoteExecutionTracker.mergeControllers(
-    subscriptions.getUpdateRelaunchControllers(),
+    subscriptions.getUpdateRelaunchControllers().filter(({ deviceId }) => deviceId !== ignoredViewerDeviceId),
     (deviceId) => resolveControllerName(deviceId, undefined) ?? deviceId.slice(0, 8),
   );
 }
@@ -3751,6 +3752,18 @@ function dropAllControllers(
   syncForwarding();
 }
 
+function disconnectController(client: PeerLinks, deviceId: string): void {
+  retireClientInboundPendingFrames(client, deviceId);
+  remoteDesktop?.stop(deviceId, undefined, 'user-stop');
+  try {
+    client.closeLink(deviceId, 'user', 'inbound');
+  } catch (err) {
+    log.warn(`closeLink to ${shortId(deviceId)} failed during user: ${String(err)}`);
+  }
+  forgetControllerInvokeState(deviceId);
+  purgeRevokedController(deviceId, false, 'disconnected by user');
+}
+
 function deactivateControllerState(
   deviceId: string,
   observedConnectionEpoch?: number,
@@ -4119,7 +4132,11 @@ function hasUnversionedRetainedStateNeedingPurge(src: string, settings: DeviceLi
   return classifyRetainedStateStaleness(src, settings) === 'unversioned-only';
 }
 
-function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
+function purgeRevokedController(
+  deviceId: string,
+  preservePendingOpen = false,
+  cause: 'revoked' | 'disconnected by user' = 'revoked',
+): void {
   stopFilePeers?.(deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
   remoteVoiceCall?.()?.controllerGone(deviceId);
@@ -4135,7 +4152,7 @@ function purgeRevokedController(deviceId: string, preservePendingOpen = false): 
   subscriptions.forgetKnownController(deviceId);
   remoteExecutionTracker.clearDevice(deviceId);
   if (changed || wasKnown) {
-    log.info(`controller ${shortId(deviceId)} deactivated (revoked)`);
+    log.info(`controller ${shortId(deviceId)} deactivated (${cause})`);
     syncForwarding();
   }
 }
@@ -8668,6 +8685,7 @@ return {
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  disconnectController,
   dropControllersBeforeRevocation,
   getTrackedControllerIds,
   isControllerLinkBeforeRevocation,
