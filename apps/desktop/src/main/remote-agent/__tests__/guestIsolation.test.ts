@@ -3,8 +3,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  confineGuestMessage,
   declaresFrontmatterHooks,
   neutralizeExternalImports,
+  neutralizeExternalMentions,
   neutralizeShellInjection,
   sanitizeGuestClaudeSettings,
   sanitizeGuestOpenPayload,
@@ -88,6 +90,63 @@ describe('neutralizeExternalImports', () => {
       '```',
     ].join('\n');
     expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(input);
+  });
+});
+
+describe('guest messages', () => {
+  const virtualRoot = path.resolve('/srv/cindy/runs/s1/fs');
+  const workspaceDir = path.join(virtualRoot, 'workspace', 'a', 'proj');
+  const home = path.resolve('/home/host-user');
+  const confine = (content: Parameters<typeof confineGuestMessage>[0]['content']) =>
+    confineGuestMessage({ type: 'user', content }, workspaceDir, virtualRoot, home).content;
+  const outside = path.resolve('/srv/other/notes.txt');
+
+  it.each([
+    [`@${outside}`, `\`@${outside}\``],
+    [`see @"${outside}" now`, `see \`@"${outside}"\` now`],
+    [`see\n@"${outside}`, `see\n\`@"${outside}\``],
+    ['(@~/notes.txt)', '(`@~/notes.txt)`'],
+    ['@../../../../notes.txt', '`@../../../../notes.txt`'],
+    ['@./(x)/../../../../../notes.txt', '`@./(x)/../../../../../notes.txt`'],
+    [`\`\`\`\n@${outside}\n\`\`\``, `\`\`\`\n\`@${outside}\`\n\`\`\``],
+  ])('shows %j as plain text', (input, expected) => {
+    expect(confine(input)).toBe(expected);
+    expect(confine([{ type: 'text', text: input }])).toEqual([{ type: 'text', text: expected }]);
+  });
+
+  it.each([
+    'look at @src/index.ts and @../sibling/a.md',
+    `open @${path.join(workspaceDir, 'docs', 'guide.md')}`,
+    `open @"${path.join(virtualRoot, 'home', 'My Files', 'a.pdf')}"`,
+    'mail someone@example.com',
+    'import { cn } from "@/lib/utils"',
+  ])('keeps %j', (input) => {
+    expect(confine(input)).toBe(input);
+  });
+
+  it('keeps attachments of the task and turns other paths into text', () => {
+    const inside = path.join(virtualRoot, 'home', 'report.pdf');
+    const image = { type: 'image' as const, path: path.resolve('/srv/cindy/attachments/1.png'), mimeType: 'image/png' };
+    expect(confine([
+      image,
+      { type: 'file', path: inside },
+      { type: 'mention', name: 'a.ts', path: 'src/a.ts', kind: 'file' },
+      { type: 'file', path: outside },
+      { type: 'mention', name: 'other', path: path.dirname(outside), kind: 'dir' },
+    ])).toEqual([
+      image,
+      { type: 'file', path: inside },
+      { type: 'mention', name: 'a.ts', path: 'src/a.ts', kind: 'file' },
+      { type: 'text', text: `\`${outside}\`` },
+      { type: 'text', text: `\`${path.dirname(outside)}\`` },
+    ]);
+  });
+
+  it('checks every folder a relative path can start from', () => {
+    const commands = path.join(workspaceDir, '.claude', 'commands');
+    const input = 'Read @../../../../../notes.txt';
+    expect(neutralizeExternalMentions(input, [commands], virtualRoot, home)).toBe(input);
+    expect(neutralizeExternalMentions(input, [commands, workspaceDir], virtualRoot, home)).toBe('Read `@../../../../../notes.txt`');
   });
 });
 
