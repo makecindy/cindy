@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
+import { subscribeMobileProfileRefreshed } from '@/auth/profileRefreshSignal';
 import { useSelfHostedRelay } from '@/device-link/selfHostedRelay';
 import { useMobileAgentNetPreferences } from '@/device-link/agentNetPreferences';
 import { mobileAgentNetPushScope, mobileAgentNetPushSelected, subscribeMobileAgentNetPushScope } from '@/device-link/agentNetPushRegistry';
@@ -138,6 +139,8 @@ export function PushNotificationsBridge() {
     }
     previousProfile.current = auth.user;
   }, [auth.user]);
+
+  useEffect(() => subscribeMobileProfileRefreshed(() => onProfileRefresh.current?.()), []);
 
   useEffect(() => {
     if (!isPushSupported()) return;

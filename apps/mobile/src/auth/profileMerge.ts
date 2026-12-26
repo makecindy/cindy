@@ -36,3 +36,35 @@ export function mergeMembershipWithExisting(
     orgLogoUrl: mapped.orgLogoUrl ?? existing.orgLogoUrl ?? null,
   };
 }
+
+export function isSameMobileUser(
+  left: MobileUser | null,
+  right: MobileUser | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.id === right.id &&
+    left.name === right.name &&
+    left.avatar === right.avatar &&
+    left.email === right.email &&
+    left.membershipKind === right.membershipKind &&
+    left.membershipRole === right.membershipRole &&
+    left.orgId === right.orgId &&
+    left.orgName === right.orgName &&
+    left.orgLogoUrl === right.orgLogoUrl &&
+    left.passportId === right.passportId &&
+    left.tapdbChargeAlias === right.tapdbChargeAlias &&
+    left.tapdbUsageAlias === right.tapdbUsageAlias
+  );
+}
+
+export type PersistedMobileProfile = { accountKey: string | null; user: MobileUser | null };
+
+export function isMobileProfilePersisted(
+  persisted: PersistedMobileProfile | null,
+  user: MobileUser | null,
+  accountKey: string | null,
+): boolean {
+  return persisted !== null && persisted.accountKey === accountKey && isSameMobileUser(persisted.user, user);
+}

@@ -97,7 +97,13 @@ import {
   parseOAuthCallbackUrl,
 } from '@/auth/oauthCallback';
 import { createPkcePair, createState } from '@/auth/pkce';
-import { mergeMembershipWithExisting } from '@/auth/profileMerge';
+import {
+  isMobileProfilePersisted,
+  isSameMobileUser,
+  mergeMembershipWithExisting,
+  type PersistedMobileProfile,
+} from '@/auth/profileMerge';
+import { notifyMobileProfileRefreshed } from '@/auth/profileRefreshSignal';
 import { markMobileOnboardingEligible } from '@/onboarding/mobileOnboardingStore';
 import {
   deleteSecureItem,
@@ -436,6 +442,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const addAccountCancellationEpochRef = useRef<number | null>(null);
   const [accountGeneration, setAccountGeneration] = useState(0);
   const [savedAccounts, setSavedAccounts] = useState<MobileSavedAccount[]>([]);
+  const savedAccountsRef = useRef<MobileSavedAccount[]>([]);
+  const persistedProfileRef = useRef<PersistedMobileProfile | null>(null);
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [accountsError, setAccountsError] = useState<string | null>(null);
   const [user, setUser] = useState<MobileUser | null>(null);
@@ -859,19 +867,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const applyUser = useCallback(
     (next: MobileUser | null) => {
+      setDeferredSessionRecovery(false);
+      setMobileAuthOwner(next?.id, activeAuthRealmRef.current);
       const profileAccountKey = next
         ? accountVaultKey(activeAuthRealmRef.current, next.id)
         : null;
-      setDeferredSessionRecovery(false);
-      setMobileAuthOwner(next?.id, activeAuthRealmRef.current);
-      userRef.current = next;
-      setUser(next);
-      if (!next || next.membershipKind !== 'org') {
-        clearActiveMobileOrgSplash();
+      if (isSameMobileUser(userRef.current, next)) {
+        if (next && next !== userRef.current) notifyMobileProfileRefreshed();
+        if (isMobileProfilePersisted(persistedProfileRef.current, next, profileAccountKey)) return;
+      } else {
+        userRef.current = next;
+        setUser(next);
+        if (!next || next.membershipKind !== 'org') {
+          clearActiveMobileOrgSplash();
+        }
       }
-      void serializeUserProfileMutation(() =>
-        writeCachedUserProfile(next, profileAccountKey),
-      );
+      const record: PersistedMobileProfile = { accountKey: profileAccountKey, user: next };
+      persistedProfileRef.current = record;
+      void serializeUserProfileMutation(async () => {
+        const written = await writeCachedUserProfile(next, profileAccountKey);
+        if (!written && persistedProfileRef.current === record) persistedProfileRef.current = null;
+      });
     },
     [serializeUserProfileMutation],
   );
@@ -881,7 +897,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const runtimeActiveAccountKey = userRef.current
       ? accountVaultKey(activeAuthRealmRef.current, userRef.current.id)
       : null;
-    setSavedAccounts(listMobileSavedAccounts(vault, runtimeActiveAccountKey));
+    const accounts = listMobileSavedAccounts(vault, runtimeActiveAccountKey);
+    if (JSON.stringify(savedAccountsRef.current) !== JSON.stringify(accounts)) {
+      savedAccountsRef.current = accounts;
+      setSavedAccounts(accounts);
+    }
     return vault;
   }, []);
 
@@ -3251,11 +3271,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (authGenerationRef.current === cleanupGeneration) {
         await Promise.all([
-          serializeUserProfileMutation(() =>
-            authGenerationRef.current === cleanupGeneration
-              ? deleteSecureItem(USER_PROFILE_KEY).catch(() => undefined)
-              : Promise.resolve(),
-          ),
+          serializeUserProfileMutation(() => {
+            if (authGenerationRef.current !== cleanupGeneration) return Promise.resolve();
+            persistedProfileRef.current = null;
+            return deleteSecureItem(USER_PROFILE_KEY).catch(() => undefined);
+          }),
           deleteSecureItem(LEGACY_REFRESH_TOKEN_KEY).catch(() => undefined),
           deleteSecureItem(LEGACY_RESOURCE_REFRESH_TOKEN_KEY).catch(
             () => undefined,
@@ -3387,6 +3407,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const expectedPostClearGeneration = authGenerationRef.current + 1;
     await clearLocalSession({ persistedAuthAlreadyCleared: true });
     if (authGenerationRef.current === expectedPostClearGeneration) {
+      savedAccountsRef.current = [];
       setSavedAccounts([]);
     }
     if (!did) return;
@@ -3951,7 +3972,7 @@ async function readCachedUserProfile(): Promise<CachedUserProfile | null> {
 async function writeCachedUserProfile(
   user: MobileUser | null,
   accountKey: string | null,
-): Promise<void> {
+): Promise<boolean> {
   try {
     if (user && accountKey) {
       const record: CachedUserProfileRecord = { version: 1, accountKey, user };
@@ -3959,7 +3980,9 @@ async function writeCachedUserProfile(
     } else {
       await deleteSecureItem(USER_PROFILE_KEY);
     }
+    return true;
   } catch {
+    return false;
   }
 }
 
