@@ -7,6 +7,7 @@ import { readCloudHostUpdate } from '@/features/remote-connection-v2/updateAll/c
 import { readIdleSeconds } from '@/features/remote-connection-v2/updateAll/updateQueueHost';
 import type { UpdateQueueTarget } from '@/features/remote-connection-v2/updateAll/updateQueueState';
 import type { UpdateAll } from '@/features/remote-connection-v2/updateAll/useUpdateAll';
+import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { isCloudHostUpdateInProgress } from '../../../../shared/cloudComputer';
 import {
@@ -18,6 +19,7 @@ import {
 } from './restartImpact';
 import type { StatusDevice, StatusVisitor } from './statusModel';
 
+const log = createLogger('useUpdateNow');
 const RECENT_USE_SECONDS = 600;
 
 type Check =
@@ -124,8 +126,8 @@ export function useUpdateNow({ plan, updateNow, retry, installSelf }: UpdateAll)
         else busyIds.current.delete(device.id);
         if (!signal.aborted) setAskingIds(new Set(busyIds.current));
       };
+      const name = device.actionName;
       const run = async () => {
-        const name = device.actionName;
         const check = target.cloudId
           ? await checkCloudHost(device, target, target.cloudId)
           : await checkPeer(device, target);
@@ -139,7 +141,12 @@ export function useUpdateNow({ plan, updateNow, retry, installSelf }: UpdateAll)
         updateNow(check.target, { force: check.impact.work === 'cloud' });
       };
       mark(true);
-      void run().finally(() => mark(false));
+      void run()
+        .catch((error: unknown) => {
+          log.warn('update check broke off', error);
+          if (!signal.aborted) toast.error(t('settings.remoteControl.v2.peerUpdate.toast.failed', { name }));
+        })
+        .finally(() => mark(false));
     },
     [agreed, retry, t, updateNow],
   );
