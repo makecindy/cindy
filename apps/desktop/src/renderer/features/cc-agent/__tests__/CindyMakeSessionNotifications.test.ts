@@ -36,11 +36,10 @@ const provider = notifications.statements.find((statement): statement is ts.Func
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'SessionNotificationProvider',
 )!;
 const declarationNames = new Set([
-  'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef',
-  'unnamedLabelRef', 'fireSessionNotification',
+  'allSessionsForNotificationRef', 'unnamedLabelRef', 'fireSessionNotification',
 ]);
 const refNames = new Set([
-  'sessionsRef', 'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef', 'unnamedLabelRef',
+  'sessionsRef', 'allSessionsForNotificationRef', 'unnamedLabelRef',
 ]);
 const statements = provider.body!.statements.filter(statement => {
   if (ts.isVariableStatement(statement)) {
@@ -167,7 +166,7 @@ function dispatcher(
     sessionsRef: { current: local.filter(session => session.status !== 'archived' && !isCindyMakeSource(session.source)) },
     allSessionsForAttention: local.filter(session => !isCindyMakeSource(session.source)),
     allSessionsForNotification: local,
-    remoteSessionsForNotification: remote,
+    remoteProjectsStore: { getMergedRemoteSessions: () => remote },
     CINDY_MAKE_ENABLED: false,
     isCindyMakeSource,
     findSessionNotificationSession,

@@ -36,10 +36,6 @@ function useSessionScope() {
       : allSessionsForAttentionRaw.filter((session) => !isCindyMakeSource(session.source)),
     [allSessionsForAttentionRaw],
   );
-  const remoteProjectSessionsRaw = useSyncExternalStore(
-    remoteProjectsStore.subscribe,
-    remoteProjectsStore.getMergedRemoteSessions,
-  );
   const remoteProjectSessions = useRemoteProjectSessions();
   const match = useMatch('/cc-agent/:sessionId');
   const orcaMatch = useMatch('/cc-agent/orca/:sessionId');
@@ -76,10 +72,9 @@ function useSessionScope() {
     allSessionsForAttention, remoteProjectSessions, activeSessionId, filesSessionId, viewedSessionId,
     activeViewedSessionId, activeViewedDeviceId, viewedSessionSource,
     allSessionsForNotification: allSessionsForAttentionRaw,
-    remoteSessionsForNotification: remoteProjectSessionsRaw,
   }), [
     allSessionsForAttention, remoteProjectSessions, activeSessionId, filesSessionId, viewedSessionId,
-    activeViewedSessionId, activeViewedDeviceId, viewedSessionSource, allSessionsForAttentionRaw, remoteProjectSessionsRaw,
+    activeViewedSessionId, activeViewedDeviceId, viewedSessionSource, allSessionsForAttentionRaw,
   ]);
 }
 
@@ -109,12 +104,10 @@ export function useSidebarSessionStatus(sessions: Session[]) {
 export function SessionNotificationProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const scope = useSessionScope();
-  const { allSessionsForNotification, remoteSessionsForNotification } = scope;
+  const { allSessionsForNotification } = scope;
   const sessionsRef = useRef<Session[]>([]);
   const allSessionsForNotificationRef = useRef(allSessionsForNotification);
   allSessionsForNotificationRef.current = allSessionsForNotification;
-  const remoteSessionsForNotificationRef = useRef(remoteSessionsForNotification);
-  remoteSessionsForNotificationRef.current = remoteSessionsForNotification;
   const unnamedLabelRef = useRef('');
   unnamedLabelRef.current = t('ccAgent.common.unnamedSession');
   const fireSessionNotification = useStableCallback(
@@ -126,7 +119,7 @@ export function SessionNotificationProvider({ children }: { children: ReactNode 
       const session = findSessionNotificationSession(sessionId, [
         sessionsRef.current,
         allSessionsForNotificationRef.current,
-        remoteSessionsForNotificationRef.current,
+        remoteProjectsStore.getMergedRemoteSessions(),
       ]);
       if (!CINDY_MAKE_ENABLED && session && isCindyMakeSource(session.source)) return;
       if (session && !isTaskListSession(session)) {
