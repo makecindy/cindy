@@ -10992,4 +10992,252 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each(['sent', 'manual', 'clear-then-edit'] as const)(
+    'serializes explicit clear with attachment-only reconciliation after clock rollback: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      const sessionKey = `serialize-reconcile-explicit-clear-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const baseNow = Date.now();
+      const futureAt = baseNow + 60_000;
+      const legacyDoc = plainTextToComposerDocument('future legacy body');
+      const postClearDoc = plainTextToComposerDocument('after clear edit');
+      expect(writePersistedComposerDraft(key, legacyDoc, futureAt)).toBe(true);
+
+      const attachment: ComposerDraftAttachment = {
+        id: 'att-serialize-clear-1',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 64,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: 'cindy-media://blobs/att-serialize-clear-1.png',
+        addedAt: baseNow - 20_000,
+      };
+      let hostDraft: ComposerDraftRecord | null = {
+        sessionKey,
+        text: '',
+        attachments: [attachment],
+        revision: 2,
+        updatedAt: baseNow - 20_000,
+      };
+      let hostRevision = 2;
+      let hostClearedAt: number | undefined;
+
+      let knownLocal = false;
+      localList.mockImplementation(async () => ({
+        revision: hostRevision,
+        drafts: hostDraft ? [hostDraft] : [],
+        clearedBySessionKey: hostClearedAt !== undefined ? { [sessionKey]: hostClearedAt } : {},
+      }));
+
+      let resolveReconcileSetText!: (value: ComposerDraftMutateResult) => void;
+      const seenMutations: ComposerDraftMutation[] = [];
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          return { applied: false, draft: null, revision: hostRevision };
+        }
+        seenMutations.push(mutation);
+        if (mutation.op === 'setText' && seenMutations.length === 1) {
+          hostRevision += 1;
+          hostDraft = {
+            ...(hostDraft ?? { sessionKey, attachments: [] }),
+            text: mutation.text,
+            richDoc: mutation.richDoc ?? undefined,
+            richDocText: mutation.text,
+            revision: hostRevision,
+            updatedAt: Math.max(baseNow, mutation.updatedAt ?? baseNow),
+          };
+          const replyDraft = hostDraft;
+          const replyRevision = hostRevision;
+          return await new Promise<ComposerDraftMutateResult>((resolve) => {
+            resolveReconcileSetText = () =>
+              resolve({ applied: true, revision: replyRevision, draft: replyDraft });
+          });
+        }
+        if (mutation.op === 'clear') {
+          const incomingAt = mutation.updatedAt ?? baseNow;
+          if (hostDraft) {
+            const baseOk = mutation.baseRevision !== undefined && mutation.baseRevision >= hostDraft.revision;
+            if (!baseOk && incomingAt < hostDraft.updatedAt) {
+              return { applied: false, revision: hostDraft.revision, draft: hostDraft };
+            }
+          }
+          hostRevision += 1;
+          hostDraft = null;
+          hostClearedAt = Math.max(baseNow, incomingAt);
+          return { applied: true, revision: hostRevision, draft: null, clearedAt: hostClearedAt };
+        }
+        if (mutation.op === 'setText') {
+          const incomingAt = mutation.updatedAt ?? baseNow;
+          if (hostDraft) {
+            const baseOk = mutation.baseRevision !== undefined && mutation.baseRevision >= hostDraft.revision;
+            if (!baseOk && incomingAt < hostDraft.updatedAt) {
+              return { applied: false, revision: hostDraft.revision, draft: hostDraft };
+            }
+          }
+          hostRevision += 1;
+          hostDraft = {
+            sessionKey,
+            text: mutation.text,
+            ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+            attachments: hostDraft?.attachments ?? [],
+            revision: hostRevision,
+            updatedAt: Math.max(baseNow, incomingAt),
+          };
+          hostClearedAt = undefined;
+          return { applied: true, revision: hostRevision, draft: hostDraft };
+        }
+        return { applied: true, draft: null, revision: hostRevision };
+      });
+
+      const options = {
+        isKnownLocalSession: (sid: string) => knownLocal && sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      };
+      const bridge = createBridge(options);
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      knownLocal = true;
+      bridge.resumeLegacyDrafts();
+      await vi.waitFor(() => {
+        expect(seenMutations).toHaveLength(1);
+      });
+      expect(seenMutations[0]).toMatchObject({ op: 'setText', text: 'future legacy body' });
+      expect(hostDraft).toMatchObject({ revision: 3, text: 'future legacy body' });
+
+      activeText.delete(sessionKey);
+      activeAttachments.delete(sessionKey);
+      const clearReason = mode === 'manual' ? 'manual' : 'sent';
+      const clearing = bridge.pushClear(sessionKey, clearReason);
+      if (mode === 'clear-then-edit') {
+        activeText.set(sessionKey, postClearDoc);
+        bridge.stageLocalTextEdit(sessionKey, postClearDoc);
+        await bridge.pushText(sessionKey, postClearDoc);
+      }
+
+      await Promise.resolve();
+      expect(seenMutations).toHaveLength(1);
+
+      resolveReconcileSetText({ applied: true, revision: 3, draft: hostDraft });
+      await clearing;
+
+      if (mode === 'clear-then-edit') {
+        await vi.waitFor(() => {
+          expect(seenMutations).toHaveLength(3);
+        });
+        expect(seenMutations.map((item) => item.op)).toEqual(['setText', 'clear', 'setText']);
+        expect(seenMutations[1]).toMatchObject({ op: 'clear', baseRevision: 3, reason: 'sent' });
+        expect(seenMutations[2]).toMatchObject({ op: 'setText', baseRevision: 4, text: 'after clear edit' });
+        expect(hostDraft).toMatchObject({ text: 'after clear edit', attachments: [], revision: 5 });
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('after clear edit');
+        expect(activeAttachments.get(sessionKey) ?? []).toEqual([]);
+      } else {
+        expect(seenMutations.map((item) => item.op)).toEqual(['setText', 'clear']);
+        expect(seenMutations[1]).toMatchObject({ op: 'clear', baseRevision: 3, reason: clearReason });
+        expect(hostDraft).toBeNull();
+        expect(activeText.get(sessionKey)).toBeUndefined();
+        expect(activeAttachments.get(sessionKey) ?? []).toEqual([]);
+      }
+
+      bridge.resetForTest();
+      activeText.clear();
+      activeAttachments.clear();
+      await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+      if (mode === 'clear-then-edit') {
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('after clear edit');
+        expect(activeAttachments.get(sessionKey) ?? []).toEqual([]);
+      } else {
+        expect(activeText.get(sessionKey)).toBeUndefined();
+        expect(activeAttachments.get(sessionKey) ?? []).toEqual([]);
+      }
+    },
+  );
+
+  it('serializes explicit clear with an in-flight local text write after clock rollback', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    const sessionKey = 'serialize-inflight-text-explicit-clear';
+    const futureNow = Date.now() + 60_000;
+    const rolledBackNow = futureNow - 120_000;
+    const initialDoc = plainTextToComposerDocument('future typed body');
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(futureNow);
+    try {
+      let hostDraft: ComposerDraftRecord | null = null;
+      let hostRevision = 1;
+      let hostClearedAt: number | undefined;
+      localList.mockImplementation(async () => ({
+        revision: hostRevision,
+        drafts: hostDraft ? [hostDraft] : [],
+        clearedBySessionKey: hostClearedAt !== undefined ? { [sessionKey]: hostClearedAt } : {},
+      }));
+
+      let resolveSetText!: () => void;
+      const seenMutations: ComposerDraftMutation[] = [];
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        seenMutations.push(mutation);
+        if (mutation.op === 'setText') {
+          hostRevision += 1;
+          hostDraft = {
+            sessionKey,
+            text: mutation.text,
+            ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+            attachments: [],
+            revision: hostRevision,
+            updatedAt: mutation.updatedAt ?? futureNow,
+          };
+          const replyDraft = hostDraft;
+          const replyRevision = hostRevision;
+          return await new Promise<ComposerDraftMutateResult>((resolve) => {
+            resolveSetText = () =>
+              resolve({ applied: true, revision: replyRevision, draft: replyDraft });
+          });
+        }
+        if (mutation.op === 'clear') {
+          const incomingAt = mutation.updatedAt ?? rolledBackNow;
+          if (hostDraft) {
+            const baseOk = mutation.baseRevision !== undefined && mutation.baseRevision >= hostDraft.revision;
+            if (!baseOk && incomingAt < hostDraft.updatedAt) {
+              return { applied: false, revision: hostDraft.revision, draft: hostDraft };
+            }
+          }
+          hostRevision += 1;
+          hostDraft = null;
+          hostClearedAt = incomingAt;
+          return { applied: true, revision: hostRevision, draft: null, clearedAt: hostClearedAt };
+        }
+        return { applied: true, draft: null, revision: hostRevision };
+      });
+
+      const options = {
+        isKnownLocalSession: (sid: string) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      };
+      const bridge = createBridge(options);
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      activeText.set(sessionKey, initialDoc);
+      bridge.stageLocalTextEdit(sessionKey, initialDoc);
+      const writing = bridge.pushText(sessionKey, initialDoc);
+      await vi.waitFor(() => {
+        expect(seenMutations).toHaveLength(1);
+      });
+
+      nowSpy.mockReturnValue(rolledBackNow);
+      activeText.delete(sessionKey);
+      const clearing = bridge.pushClear(sessionKey, 'sent');
+      await Promise.resolve();
+      expect(seenMutations).toHaveLength(1);
+
+      resolveSetText();
+      await Promise.all([writing, clearing]);
+
+      expect(seenMutations.map((item) => item.op)).toEqual(['setText', 'clear']);
+      expect(seenMutations[1]).toMatchObject({ op: 'clear', baseRevision: 2, reason: 'sent' });
+      expect(hostDraft).toBeNull();
+      expect(activeText.get(sessionKey)).toBeUndefined();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

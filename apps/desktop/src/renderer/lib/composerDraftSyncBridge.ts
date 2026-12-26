@@ -406,6 +406,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   let localClearRecoveryRunToken: object | null = null;
   const localClearRevisionByKey = new Map<string, number>();
   const inFlightTextByKey = new Map<string, DraftTextWrite>();
+  const inFlightLocalTextDoneByKey = new Map<string, { write: DraftTextWrite; done: Promise<void>; finish: () => void }>();
   const queuedLocalTextByKey = new Map<string, { textDoc: JSONContent | null; allowDuringIme: boolean; clearEpoch: number; localOwner?: DataOwnerGeneration }>();
   const consumedHostClearByRevKey = new Map<string, { revision: number; clearedAt: number }>();
   const liveHostDraftFloorByRevKey = new Map<string, number>();
@@ -956,6 +957,48 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function isLocalClearPending(revKey: string): boolean {
     return inFlightLocalClearsByKey.has(revKey) || pendingLocalClearRecoveriesByKey.has(revKey);
+  }
+
+  function beginInFlightLocalText(key: string, write: DraftTextWrite): () => void {
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    const finish = () => {
+      if (inFlightTextByKey.get(key) === write) inFlightTextByKey.delete(key);
+      if (inFlightLocalTextDoneByKey.get(key)?.write === write) inFlightLocalTextDoneByKey.delete(key);
+      resolveDone();
+    };
+    inFlightTextByKey.set(key, write);
+    inFlightLocalTextDoneByKey.set(key, { write, done, finish });
+    return finish;
+  }
+
+  function drainQueuedLocalText(
+    localKey: string,
+    key: string,
+    ownerId: string,
+    generation: number,
+    skipIfUnchanged?: { clearEpoch: number; plain: string; richKey: string },
+  ): void {
+    if (!isOwnerGenerationCurrent(ownerId, generation)) return;
+    if (inFlightTextByKey.has(key) || inFlightLocalClearsByKey.has(hostRevisionKey(key))) return;
+    const nextLocal = queuedLocalTextByKey.get(key);
+    if (!nextLocal) return;
+    queuedLocalTextByKey.delete(key);
+    const queuedOwnerCurrent = nextLocal.localOwner
+      ? isDataOwnerGenerationCurrent(nextLocal.localOwner)
+      : !usesDesktopDraftOwnerStamp();
+    if (!queuedOwnerCurrent) return;
+    if (
+      skipIfUnchanged &&
+      nextLocal.clearEpoch === skipIfUnchanged.clearEpoch &&
+      composerDocumentToPlainText(nextLocal.textDoc) === skipIfUnchanged.plain &&
+      JSON.stringify(nextLocal.textDoc ?? null) === skipIfUnchanged.richKey
+    ) {
+      return;
+    }
+    void pushText(localKey, nextLocal.textDoc, { allowDuringIme: nextLocal.allowDuringIme });
   }
 
   function getPendingLocalClearUpdates(revKey: string) {
@@ -3009,7 +3052,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             richKey: JSON.stringify(entry.text),
             updatedAt: entry.updatedAt,
           };
-          inFlightTextByKey.set(key, reconciliationWrite);
+          const finishLocalText = beginInFlightLocalText(key, reconciliationWrite);
           try {
             const setTextRes = await invokeLocalDraftMutation(api, {
               op: 'setText',
@@ -3041,13 +3084,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               };
               listedDrafts.set(entry.sessionKey, mergedDraft);
               maxRevision = Math.max(maxRevision, mergedDraft.revision);
-              if (!isLocalClearPending(revKey) || queuedLocalTextByKey.has(key)) {
-                lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, mergedDraft.revision));
-                if (!isLocalClearPending(revKey)) observeLiveHostDraft(revKey, mergedDraft.revision);
-              }
+              lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, mergedDraft.revision));
+              if (!isLocalClearPending(revKey)) observeLiveHostDraft(revKey, mergedDraft.revision);
               entry.retire();
               remainingReconciliations.delete(entry);
               if (
+                !isLocalClearPending(revKey) &&
                 (request !== listRequest || staleRevisionReconciliations.length > 0 || queuedLocalTextByKey.has(key)) &&
                 isLocalProjection(entry.sessionId, key)
               ) {
@@ -3056,19 +3098,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             } else if (setTextRes.draft) {
               listedDrafts.set(entry.sessionKey, setTextRes.draft);
               maxRevision = Math.max(maxRevision, setTextRes.draft.revision);
-              if (!isLocalClearPending(revKey) || queuedLocalTextByKey.has(key)) {
-                lastRevisionByKey.set(
-                  revKey,
-                  Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision, setTextRes.draft.revision),
-                );
-                if (!isLocalClearPending(revKey)) observeLiveHostDraft(revKey, setTextRes.draft.revision);
-              }
+              lastRevisionByKey.set(
+                revKey,
+                Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision, setTextRes.draft.revision),
+              );
+              if (!isLocalClearPending(revKey)) observeLiveHostDraft(revKey, setTextRes.draft.revision);
               if (
                 setTextRes.draft.text.trim().length > 0 ||
                 setTextRes.draft.revision >= listedDraft.revision
               ) {
                 entry.retire();
                 if (
+                  !isLocalClearPending(revKey) &&
                   (request !== listRequest || staleRevisionReconciliations.length > 0 || queuedLocalTextByKey.has(key)) &&
                   isLocalProjection(entry.sessionId, key)
                 ) {
@@ -3081,7 +3122,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               remainingReconciliations.delete(entry);
             } else {
               listedDrafts.delete(entry.sessionKey);
-              if (queuedLocalTextByKey.has(key) || dirtyRemoteTextByKey.has(key)) {
+              if (isLocalClearPending(revKey) || queuedLocalTextByKey.has(key) || dirtyRemoteTextByKey.has(key)) {
                 lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision));
               }
               if (setTextRes.clearedAt !== undefined) {
@@ -3113,18 +3154,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             remainingReconciliations.delete(entry);
             log.warn('legacy composer draft attachment reconciliation failed', err);
           } finally {
-            if (inFlightTextByKey.get(key) === reconciliationWrite) inFlightTextByKey.delete(key);
+            finishLocalText();
             if (isOwnerGenerationCurrent(ownerId, generation)) {
               if (queuedLocalTextByKey.has(key)) {
-                const nextLocal = queuedLocalTextByKey.get(key)!;
-                queuedLocalTextByKey.delete(key);
-                const queuedOwnerCurrent = nextLocal.localOwner
-                  ? isDataOwnerGenerationCurrent(nextLocal.localOwner)
-                  : !usesDesktopDraftOwnerStamp();
-                if (queuedOwnerCurrent) {
-                  void pushText(entry.sessionId, nextLocal.textDoc, { allowDuringIme: nextLocal.allowDuringIme });
-                }
-              } else {
+                drainQueuedLocalText(entry.sessionId, key, ownerId, generation);
+              } else if (!inFlightLocalClearsByKey.has(revKey)) {
                 const nextDirty = dirtyRemoteTextByKey.get(key);
                 if (
                   nextDirty &&
@@ -3522,7 +3556,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (plain.trim().length === 0) retireRemoteLegacyDraft(key, localKey, target.deviceId);
     } else {
       if (unchangedRetained && retained?.richKey === richKey) return;
-      if (inFlightTextByKey.has(key)) {
+      if (inFlightTextByKey.has(key) || inFlightLocalClearsByKey.has(revKey)) {
         queuedLocalTextByKey.set(key, { textDoc, allowDuringIme, clearEpoch: clearEpochByKey.get(key) ?? 0, ...(localOwner ? { localOwner } : {}) });
         return;
       }
@@ -3563,7 +3597,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (inFlightTextByKey.has(key) || (target.kind === 'remote' && isRemoteDeviceUnsupported(target.deviceId))) return;
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     const { plain, richKey, textDoc, updatedAt } = edit;
-    inFlightTextByKey.set(key, edit);
+    const finishLocalText = target.kind === 'local' ? beginInFlightLocalText(key, edit) : undefined;
+    if (!finishLocalText) inFlightTextByKey.set(key, edit);
     const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
     try {
       if (target.kind === 'remote' && pendingRemoteClearsByKey.has(key)) {
@@ -3597,7 +3632,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt,
       }, localOwner);
       if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) || inFlightTextByKey.get(key) !== edit) return;
-      if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
+      if (!isClearEpochCurrent(key, clearEpochAtStart)) {
+        if (target.kind === 'local' && res && isLocalClearPending(revKey)) {
+          lastRevisionByKey.set(
+            revKey,
+            Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision, res.draft?.revision ?? 0),
+          );
+        }
+        return;
+      }
       if (!res) return;
       if (target.kind === 'remote') {
         if (res.draft && res.draft.sessionKey !== target.sessionKey) return;
@@ -3664,7 +3707,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       log.debug('pushText failed', { localKey, error: String(err) });
     } finally {
-      if (inFlightTextByKey.get(key) === edit) inFlightTextByKey.delete(key);
+      if (finishLocalText) finishLocalText();
+      else if (inFlightTextByKey.get(key) === edit) inFlightTextByKey.delete(key);
       if (isOwnerGenerationCurrent(ownerAtStart, generation)) {
         if (target.kind === 'remote') {
           const nextDirty = dirtyRemoteTextByKey.get(key);
@@ -3675,15 +3719,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           ) {
             void pushText(localKey, nextDirty.textDoc);
           }
-        } else if (queuedLocalTextByKey.has(key)) {
-          const nextLocal = queuedLocalTextByKey.get(key)!;
-          queuedLocalTextByKey.delete(key);
-          const queuedOwnerCurrent = nextLocal.localOwner ? isDataOwnerGenerationCurrent(nextLocal.localOwner) : !usesDesktopDraftOwnerStamp();
-          const nextPlain = composerDocumentToPlainText(nextLocal.textDoc);
-          const nextRichKey = JSON.stringify(nextLocal.textDoc ?? null);
-          if (queuedOwnerCurrent && (nextLocal.clearEpoch !== clearEpochAtStart || nextPlain !== plain || nextRichKey !== richKey)) {
-            void pushText(localKey, nextLocal.textDoc, { allowDuringIme: nextLocal.allowDuringIme });
-          }
+        } else {
+          drainQueuedLocalText(localKey, key, ownerAtStart, generation, {
+            clearEpoch: clearEpochAtStart,
+            plain,
+            richKey,
+          });
         }
       }
     }
@@ -4128,11 +4169,21 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       batch.count += 1;
     }
     try {
+      while (isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target)) {
+        const pendingLocalText = inFlightLocalTextDoneByKey.get(key);
+        if (!pendingLocalText) break;
+        await pendingLocalText.done;
+      }
+      if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target)) {
+        batch.unconfirmed = true;
+        return;
+      }
+      const clearBaseRevision = lastRevisionByKey.get(revKey);
       const res = await invokeMutate(target, {
         op: 'clear',
         sessionKey: target.sessionKey,
         reason,
-        ...(baseRevision !== undefined ? { baseRevision } : {}),
+        ...(clearBaseRevision !== undefined ? { baseRevision: clearBaseRevision } : {}),
         updatedAt: clearedAt,
       }, localOwner);
       if (!isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target)) {
@@ -4170,6 +4221,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         } else {
           inFlightLocalClearsByKey.delete(revKey);
           finishLocalClearBatch(revKey, ownerAtStart, generation);
+          drainQueuedLocalText(localKey, key, ownerAtStart, generation);
         }
       }
     }
@@ -4632,6 +4684,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     consumedHostClearByRevKey.clear();
     liveHostDraftFloorByRevKey.clear();
     inFlightTextByKey.clear();
+    for (const pending of inFlightLocalTextDoneByKey.values()) pending.finish();
+    inFlightLocalTextDoneByKey.clear();
     queuedLocalTextByKey.clear();
     inFlightAddIdsByKey.clear();
     cancelledAddIdsByKey.clear();
