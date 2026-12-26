@@ -208,6 +208,8 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
 export function useCloudGroupCandidates(enabled: boolean) {
   const api = useChatClient();
   const [state, setState] = useState<{ owner: string; rows: ChatActor[]; loading: boolean; failed: boolean }>();
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
   useEffect(() => {
     if (!enabled || !api.enabled) return;
     let cancelled = false;
@@ -216,6 +218,6 @@ export function useCloudGroupCandidates(enabled: boolean) {
       if (!cancelled && api.current()) setState({ owner: api.owner, rows: rows.filter(row => row.kind === 'bot'), loading: false, failed: false });
     }).catch(() => { if (!cancelled && api.current()) setState({ owner: api.owner, rows: [], loading: false, failed: true }); });
     return () => { cancelled = true; };
-  }, [api, enabled]);
-  return state?.owner === api.owner && enabled && api.enabled ? state : { rows: [], loading: enabled && api.enabled, failed: false };
+  }, [api, attempt, enabled]);
+  return { ...(state?.owner === api.owner && enabled && api.enabled ? state : { rows: [], loading: enabled && api.enabled, failed: false }), retry };
 }

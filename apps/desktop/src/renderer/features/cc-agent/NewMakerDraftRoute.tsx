@@ -132,6 +132,9 @@ import {
   type RemoteProjectTarget,
 } from '@/components/new-chat/AddRemoteProjectDialog';
 import { useHasAnyRemoteTarget } from '@/hooks/useHasAnyReadyRemoteHost';
+import { hostDraftTargetIssue, useHostClientTargets } from '@/hooks/useHostClientTargets';
+import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
+import { hostRemoteTargetErrorI18nKey } from '../../../shared/hostRemoteTargets';
 import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
@@ -984,7 +987,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     const code =
       (err as { code?: string } | null | undefined)?.code ??
       (createSessionErrorRef.current as { code?: string } | null)?.code;
-    const key =
+    const key = hostRemoteTargetErrorI18nKey(err ?? createSessionErrorRef.current) ?? (
       code === 'REMOTE_PROVIDER_UPDATING'
         ? 'ccAgent.draft.remoteProviderUpdating'
         : code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
@@ -1005,11 +1008,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   ? 'logic.errors.remoteError.LOCAL_OLLAMA_NOT_READY'
                   : isDraftRemoteAccessDenied(err ?? createSessionErrorRef.current)
                     ? 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED'
-                    : 'ccAgent.draft.createSessionFailed';
+                    : 'ccAgent.draft.createSessionFailed');
     toast.error(t(key));
   };
 
   const hasAnyRemoteTarget = useHasAnyRemoteTarget();
+  const hostTargets = useHostClientTargets();
+  const localProviderGroups = useLocalProviderGroups();
   const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
   const deviceDirectory = useDeviceLinkDeviceList();
   const [addRemoteProjectOpen, setAddRemoteProjectOpen] = useState(false);
@@ -1585,6 +1590,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const selectPluginEngine = (selection: PluginEngineSelection) => {
         if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
+          markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+            generation: dataOwnerGeneration,
+            deviceId: catalogDeviceId,
+          });
           const currentDraft = rebaseDraftFromStorage();
           if (currentDraft.agentDeviceId) {
             setDlSel(null);
@@ -1677,6 +1686,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             selectPluginEngine(selection);
             return;
           }
+          markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+            generation: dataOwnerGeneration,
+            deviceId: catalogDeviceId,
+          });
           dlRuntimeTouchedRef.current = true;
           const carriedEffort = selection.effort ?? dlPluginEngine?.effort;
           setRemoteDraftPluginEngine((prev) => {
@@ -1836,6 +1849,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       pluginEnginesAllowed,
       controlledPluginEnginesAllowed,
       effectiveDeviceLinkDeviceId,
+      dataOwnerGeneration,
+      catalogDeviceId,
+      NEW_MAKER_DRAFT_KEY,
       pluginEngineList,
       pluginEngineDevices,
       pluginEngineChoices,
@@ -3180,6 +3196,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           config: modelGroupsConfig,
           active: effectiveDisplayModelGroup,
           onSelect: (selection: ModelGroupSelection) => {
+            markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+              generation: dataOwnerGeneration,
+              sshHostId: sshCodexDraftHostId ?? undefined,
+              deviceId: catalogDeviceId ?? undefined,
+            });
             setRouteTaskEffort(null);
             setAlternateModel(null);
             forgetRemoteAlternateDraftModel();
@@ -3210,6 +3231,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           },
           ...(effectiveRemoteHostId ? {} : {
             onAttach: (selection: ModelGroupSelection, taskEffort?: string) => {
+              markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+                generation: dataOwnerGeneration,
+                sshHostId: sshCodexDraftHostId ?? undefined,
+                deviceId: catalogDeviceId ?? undefined,
+              });
               if (isDeviceLinkDraft && effectiveDeviceLinkDeviceId) {
                 dlRuntimeTouchedRef.current = true;
                 setRemoteDraftModelGroup({ deviceId: effectiveDeviceLinkDeviceId, selection, manual: true });
@@ -3298,12 +3324,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ...(routeTaskEffortKey ? {
             taskEffort: {
               value: routeTaskEffortValue,
-              onChange: (effort: string | null) => setRouteTaskEffort(effort ? { key: routeTaskEffortKey, effort } : null),
+              onChange: (effort: string | null) => {
+                markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+                  generation: dataOwnerGeneration,
+                  sshHostId: sshCodexDraftHostId ?? undefined,
+                  deviceId: catalogDeviceId ?? undefined,
+                });
+                setRouteTaskEffort(effort ? { key: routeTaskEffortKey, effort } : null);
+              },
             },
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, pluginEngineChoices, localProviders, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveRemoteHostId, pluginEngineChoices, localProviders, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine, rememberLocalWorkdirModelChoice, clearPendingLocalWorkdirModelRestore, dataOwnerGeneration, sshCodexDraftHostId, catalogDeviceId, NEW_MAKER_DRAFT_KEY],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
@@ -3482,7 +3515,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         providersLoadFailed: localProvidersLoadFailed,
       })
     : null;
-  const localModelIssueText = localModelIssue ? t(`ccAgent.draft.savedModel.${localModelIssue}`) : null;
+  const hostTargetIssueText = hostDraftTargetIssue(hostTargets, {
+    deviceLinkDeviceId: effectiveDeviceLinkDeviceId,
+    remoteHostId: effectiveRemoteHostId,
+    agentDeviceId: effectiveAgentDeviceId,
+    providerGroupSelected: !activePluginEngine && !effectiveDisplayModelGroup
+      && !!chatInitialProviderId && !!localProviderGroups[chatInitialProviderId],
+  });
+  const localModelIssueText = hostTargetIssueText
+    ?? (localModelIssue ? t(`ccAgent.draft.savedModel.${localModelIssue}`) : null);
 
   const canCheckSavedLocalDefault =
     inheritedRemoteAlternateActive &&
@@ -4474,6 +4515,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       });
       const projectEffort = keepDraftChoice ? activeRestoredWorkdir?.builtin?.effort : selectableWorkdirChoice?.effort;
       const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
+      const targetPlanMode = sshVendor === draftVendor
+        ? effectivePlanMode
+        : draft.lastByVendor?.[sshVendor]?.planMode === true;
       const selection = await loadSshSessionModelSelection(target.hostId, {
         providers: localProviders,
         loading: localProvidersLoading,
@@ -4501,7 +4545,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           model: sshModel,
           effort: sshEffort ?? '',
           fastMode: sshFastMode,
-          planModeEnabled: effectivePlanMode,
+          planModeEnabled: targetPlanMode,
           remoteHostId: target.hostId,
           providerId: sshProviderId,
           extraDirs: [],
@@ -4517,11 +4561,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setDraftPermissionMode(chatInitialPermissionMode);
         }
         carryDraftFavoriteAnchorToSession(newSession.id, sshVendor, sshModel, sshProviderId);
-        if (effectivePlanMode) patchVendorPrefs(draftVendor, { planMode: false });
+        if (targetPlanMode) patchVendorPrefs(sshVendor, { planMode: false });
         makerChatStore.setSessionRuntime(newSession.id, {
           agentKind: dbToMakerAgentKind(sshVendor),
           fastMode: sshFastMode,
-          planModeEnabled: effectivePlanMode,
+          planModeEnabled: targetPlanMode,
           remoteHostId: target.hostId,
         });
         const existingDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
@@ -4601,6 +4645,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       workdirModelSelectabilityContext,
       effectiveRemoteHostId,
       effectiveWorkingDir,
+      draft.lastByVendor,
       effectiveCollab,
       deviceDirectory,
       capabilityAgentKind,
@@ -4927,12 +4972,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const handlePlanModeChange = useCallback(
     (enabled: boolean) => {
       if (isDeviceLinkDraft) {
+        markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+          generation: dataOwnerGeneration,
+          deviceId: catalogDeviceId,
+        });
         setRemoteDraftPlan({ key: remotePlanKey, enabled });
         return;
       }
       patchActivePrefs({ planMode: enabled });
     },
-    [isDeviceLinkDraft, remotePlanKey, patchActivePrefs],
+    [isDeviceLinkDraft, remotePlanKey, patchActivePrefs, NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, catalogDeviceId],
   );
   const handleProviderDidChange = useCallback(
     (newProviderId: string | null) => {
@@ -10167,7 +10216,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effort: draftInitialEffort,
     fast: effectiveFastMode,
     providerId: chatInitialProviderId,
-    modelGroup: activeModelGroup?.type === 'route' && !activeModelGroup.deviceId ? activeModelGroup.id : null,
+    modelGroup: effectiveDisplayModelGroup?.type === 'route' && !effectiveDisplayModelGroup.deviceId ? effectiveDisplayModelGroup.id : null,
     agentDeviceId: effectiveAgentDeviceId,
   });
 
@@ -10434,8 +10483,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText ||
                       (!!effectiveRemoteHostId && pendingWorkdirModelRestore && !retryAvailableAgents)}
                     draftModelStatus={localModelIssueText}
-                    draftModelUnavailable={localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model'}
-                    preserveDraftModel={!!localModelIssue}
+                    draftModelUnavailable={!!hostTargetIssueText || localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model'}
+                    preserveDraftModel={!!hostTargetIssueText || !!localModelIssue}
                     settingsLocked={directoryRecoverySelecting}
                     onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                     externalDragOver={pageDragOver}
@@ -10785,6 +10834,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           onOpenChange={setAddRemoteProjectOpen}
           initialDeviceId={addRemoteProjectDeviceId}
           agentVendor={draft.vendor}
+          sshUnavailableReason={hostTargets.targetUnavailable('ssh')}
           onProjectAdded={handleRemoteProjectAdded}
         />
       </div>

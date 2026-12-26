@@ -12,6 +12,7 @@ export type TaskArchiveKeepReason =
   | 'recent'
   | 'restored'
   | 'pinned'
+  | 'snoozed'
   | 'viewed'
   | 'draft'
   | 'running'

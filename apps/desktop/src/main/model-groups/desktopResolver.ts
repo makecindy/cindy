@@ -35,7 +35,7 @@ import { getProviderGroupRemoteGroups, getProviderGroupRouter } from '../provide
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
 import { PROVIDER_GROUP_ADOPT_TIMEOUT_MS, withTimeout } from '../provider-group/sessionGroupCore.js';
 import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
-import { quotaWindowsScheduleState } from '../provider-group/usage.js';
+import { FIVE_HOURS_MS, quotaWindowsScheduleState } from '../provider-group/usage.js';
 import { registerMenubarRouteCatalogRefresh } from '../menubar/routeConfig.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
 import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
@@ -104,13 +104,18 @@ const autoUsageProfileStore = createAutoUsageProfileStore({
   readSamples: (sinceMs, nowMs) => readLocalAutoUsageSamples(sinceMs, nowMs),
 });
 
-function toModelGroupWindows(windows: readonly MenubarWindowInput[], source?: Pick<MenubarSubscriptionInput, 'family' | 'routingAgent'>): ModelGroupQuotaWindow[] {
+export function toModelGroupWindows(windows: readonly MenubarWindowInput[], source?: Pick<MenubarSubscriptionInput, 'family' | 'routingAgent'>): ModelGroupQuotaWindow[] {
   return windows.map((window) => {
     const label = window.displayLabel ?? window.label ?? null;
+    const windowMs = window.windowMinutes > 0
+      ? window.windowMinutes * 60_000
+      : window.kind === 'session'
+        ? FIVE_HOURS_MS
+        : 0;
     return {
       usedPercent: window.usedPercent,
       resetAtMs: window.resetsAtMs,
-      windowMs: window.windowMinutes * 60_000,
+      windowMs,
       ...(source && isRoutingQuotaPlan(source.family) ? { plan: source.family, agent: source.routingAgent } : {}),
       ...(label ? { label } : {}),
       ...(window.models !== undefined ? { models: window.models } : {}),

@@ -358,6 +358,21 @@ describe('ChatSseTranslator', () => {
     expect((out.at(-1) as { response: { incomplete_details: unknown } }).response.incomplete_details).toEqual({ reason: 'max_output_tokens' });
   });
 
+  it.each(['length', 'content_filter', 'eof'])('does not complete pending tool calls on %s', (reason) => {
+    const toolContext = ChatBridgeToolContext.fromRequest({
+      model: 'm', input: [], tools: [{ type: 'custom', name: 'format' }, { type: 'tool_search' }],
+    });
+    const translator = new ChatSseTranslator('m', { toolContext });
+    translator.push({ choices: [{ delta: { tool_calls: [
+      { index: 0, id: 'custom', function: { name: 'format', arguments: '{"input":' } },
+      { index: 1, id: 'search', function: { name: 'tool_search', arguments: '{"query":' } },
+    ] }, ...(reason === 'eof' ? {} : { finish_reason: reason }) }] });
+    const out = translator.finish(true) as Array<{ type: string; response?: { output: unknown[] } }>;
+    expect(out.map((e) => e.type)).toEqual([reason === 'eof' ? 'response.failed' : 'response.incomplete']);
+    expect(out.at(-1)?.response?.output).toEqual([]);
+    expect(translator.finish()).toEqual([]);
+  });
+
   it('emits failed once on a stream error', () => {
     const translator = new ChatSseTranslator('m');
     translator.push({ id: 'x', choices: [{ delta: { content: 'partial' } }] });

@@ -20,6 +20,15 @@
     "unavailable": "無法開啟設定助手",
     "manual": "請確認管理員已將相同版本的 Cindy 背景服務安裝在 /opt/cindy-host，且本機有可用的終端機。也可在已驗證的安裝目錄中執行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "背景服務模式下暫不支援在其他電腦上執行",
+      "share": "背景服務模式下暫不支援使用共享模型",
+      "shareCrossRegion": "背景服務模式下暫不支援使用跨區共享模型",
+      "ssh": "背景服務模式下暫不支援 SSH 遠端專案"
+    },
+    "providerGroup": "背景服務模式下暫不支援使用電腦群組"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已連接本機的 Cindy 背景服務",
     "SERVICE_HISTORY": "桌面和遠端裝置現在使用同一批任務。退出桌面後，背景任務會繼續執行。原桌面記錄已另外保留，停用開機服務並重新開啟 Cindy 即可查看。",
@@ -223,7 +232,9 @@
     "connectMessage": "允許「{{app}}」使用 Cindy？",
     "connectDetail": "此應用程式可以查看模型與供應商目錄、建立自己的執行並提供工具。原生執行可以依目前系統使用者的權限讀寫檔案、執行命令；工作目錄不限制存取範圍。供應商憑證保留在 Cindy。可在設定 → 遠端連線 → 本機應用程式連線中個別撤銷連線。",
     "cancel": "取消",
-    "allow": "允許連線",
+    "allowAlways": "永久授權",
+    "allowOnce": "單次授權",
+    "deny": "拒絕授權",
     "revokeMessage": "撤銷所有本機應用程式連線？",
     "revokeDetail": "所有本機應用程式連線將失效，正在執行的接入任務會停止。需要時可重新申請連線。",
     "clientIdentity": "應用程式自報編號：{{id}}\n版本：{{version}}\n名稱與編號由申請方提供，不代表 Cindy 已驗證其發行者。",
@@ -1422,6 +1433,7 @@
     "disconnectRevokeHint": "撤銷後對方無法再遠端連線本機，需在「設定 → 遠端連線」中恢復。",
     "back": "返回",
     "connect": "連線",
+    "reconnect": "重新連線",
     "connecting": "連線中…",
     "disconnected": "已中斷",
     "compatibility": "相容模式 · 影格率較低",
@@ -1696,7 +1708,7 @@
     "INVALID_PARAMS": "輸入無效，請檢查後重試。",
     "PRECONDITION_FAILED": "目前狀態下無法執行此操作，請稍後再試。",
     "PROVIDER_GROUP_CHANGED": "電腦組已在別處修改，本次操作未執行。請查看最新設定後重新操作",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切換：無法確認目前任務已使用的上下文。請保留目前模型，或新增任務後再選擇",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切換：無法確認目前任務已使用的上下文長度，因此無法判斷目標模型能否容納。請保留目前模型，或新增任務後再選擇",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未切換：無法確認目前模型的上下文視窗。請檢查自訂模型的視窗設定；若無法修改，請保留目前模型或新增任務",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未切換：無法確認目標模型的上下文視窗。若為自訂模型，請在設定該連線的電腦上前往「設定 → 模型供應商」，選擇對應連線，在該模型的「進階設定」中將「上下文上限」填為模型的真實視窗，再重新選擇該模型。若無法修改，請選擇其他模型或新增任務",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未切換：遠端任務無法為較小的上下文視窗安全整理上下文。請保留目前模型，或新增任務後選擇目標模型",
@@ -2747,7 +2759,18 @@
         "importWriteError": "無法儲存主題，檢查磁碟空間與權限",
         "importInternalError": "無法讀取或處理該檔案，嘗試重新選擇",
         "openDirFailed": "開啟目錄失敗：{{error}}",
-        "refreshed": "已重新整理本地主題"
+        "refreshed": "已重新整理本地主題",
+        "installed": "已匯入的主題",
+        "installedNote": "每個主題可以單獨移除；同一主題套件裡的其他主題會保留，最後一個主題被移除後才會清理套件檔案。",
+        "remove": "移除 {{name}}（{{type}}）",
+        "removeConfirm": "移除 {{name}}（{{type}}）？",
+        "removeDetail": "只會移除這一套主題。同一主題套件中的其他主題仍可使用；當這個套件裡沒有任何剩餘主題時，會一併清理套件檔案。",
+        "removeConfirmAction": "移除主題",
+        "removeSuccess": "已移除 {{name}}（{{type}}）",
+        "removeFailed": "無法移除 {{name}}（{{type}}），請檢查主題目錄權限後重試",
+        "removeNotFound": "{{name}}（{{type}}）已不在已安裝清單中，清單已重新整理",
+        "removeBusy": "另一個主題操作正在進行，請稍後重試",
+        "removeInvalid": "無法從介面移除此主題"
       },
       "font": {
         "reset": "恢復預設",
@@ -3516,6 +3539,10 @@
       "storage": {
         "dialogueDirectoryTitle": "對話工作區",
         "dialogueDirectoryDescription": "僅用於新建任務，現有檔案保留原位置。",
+        "engineRoot": "Claude Code 和 Codex 下載目錄",
+        "engineRootHint": "重新啟動後生效，現有檔案保留在原處。",
+        "engineRootUnavailable": "無法驗證引擎或其資料夾。請重新連接磁碟，或在「設定 → 關於」更換資料夾，然後重新啟動應用程式。",
+        "engineRootError": "無法使用此目錄，請選擇可寫入的空目錄。",
         "projectsRootTitle": "新專案存放位置",
         "projectsRootInferred": "推薦",
         "projectsRootDefault": "預設",
@@ -4507,7 +4534,13 @@
         "downloadError": {
           "incomplete": "模型儲存庫中的分片不完整，請選擇其他版本或模型。",
           "checksum": "下載的模型檔案驗證未通過，請重試。若仍失敗，請選擇其他版本。",
-          "unavailable": "暫時無法取得這個模型的檔案資訊，請稍後重試，或選擇其他模型。"
+          "unavailable": "暫時無法取得這個模型的檔案資訊，請稍後重試，或選擇其他模型。",
+          "network": "無法連線到 Hugging Face，請檢查網路或 Proxy 設定後重試。",
+          "timeout": "連線到 Hugging Face 逾時，請檢查網路或 Proxy 設定後重試。",
+          "forbidden": "這個模型需要 Hugging Face 授權或已被限制下載，請選擇其他模型。",
+          "notFound": "模型檔案不存在或已被移除，請選擇其他模型。",
+          "blocked": "下載位址被安全原則攔截，請檢查網路或 Proxy 設定後重試。",
+          "size": "模型檔案大小與目錄資訊不一致，請選擇其他模型或稍後重試。"
         },
         "progress": {
           "install": "正在安裝 llama.cpp…",
@@ -5957,6 +5990,10 @@
         "reset": "恢復預設",
         "unavailable": "目前無法存取已選目錄；新對話將暫時使用 Cindy 管理的專用目錄。"
       },
+      "syncDesktopReplies": {
+        "title": "同步電腦端回覆到微信",
+        "hint": "開啟後，繫結的個人微信對話中由電腦端發起的輪次，助手終稿也會傳送給對應的微信聯絡人；不同步中間進度、工具呼叫或錯誤。"
+      },
       "unbind": {
         "title": "解綁個人微信？",
         "description": "解綁會停止收發、刪除本機微信憑證並清理未完成的執行。已建立的 Cindy 任務、歷史訊息和已儲存附件會保留。",
@@ -5970,7 +6007,8 @@
         "unbindFailed": "解綁失敗，請稍後重試",
         "workingDirSaved": "微信新對話工作目錄已更新",
         "workingDirReset": "微信新對話已恢復使用預設目錄",
-        "workingDirFailed": "更新工作目錄失敗，請重新選擇"
+        "workingDirFailed": "更新工作目錄失敗，請重新選擇",
+        "syncDesktopRepliesFailed": "更新電腦端回覆同步開關失敗，請重試"
       },
       "companion": {
         "assigned": "由繫結的夥伴回覆",
@@ -6504,6 +6542,27 @@
           "idle": "目前記憶與技能皆很整潔，無需更動",
           "skipped": "暫無需要整理的夥伴",
           "failed": "記憶整理失敗"
+        },
+        "history": {
+          "title": "最近執行記錄",
+          "empty": "尚無執行記錄",
+          "period": "開始於 {{start}}，結束於 {{end}}",
+          "triggers": {
+            "manual": "手動",
+            "scheduled": "定時"
+          },
+          "outcomes": {
+            "idle": "無需更動",
+            "updated": "已更新",
+            "error": "失敗"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已達上限。請稍後重試，或改用其他模型。",
+            "timeout": "執行時間過長，已停止。請稍後重試。",
+            "notReady": "Cindy 尚未準備好，請稍後重試。",
+            "noModel": "沒有可用的模型。請檢查模型設定後重試。",
+            "failed": "整理未能完成，請稍後重試。"
+          }
         }
       }
     },
@@ -7173,7 +7232,7 @@
         "description": "讓 Agent 透過 ADB 檢查並操作已連線的 Android 裝置",
         "toggleAria": "切換 Android 自動化",
         "refresh": "重新檢查",
-        "toggleHint": "影響這台電腦，僅對新建的 Agent 會話生效",
+        "toggleHint": "適用於這台電腦上的所有專案。新建 Agent 會話使用目前設定，支援熱同步的執行中會話會在閒置或下一輪時自動同步變更。",
         "status": {
           "checking": "正在檢查 ADB 狀態…",
           "disabled": "Android 自動化未啟用。啟用後將檢測 ADB 與裝置。",
@@ -7311,7 +7370,7 @@
           "windowsHint": "Windows 不需要額外系統授權。使用時請保持目標應用在當前活動桌面中可見，Agent 會接管前景操作。",
           "linuxHint": "Linux 不需要 macOS 的 TCC 授權；請確保當前桌面會話允許視窗讀取和輸入自動化。"
         },
-        "toggleHint": "這個開關只對之後新建的 Agent 會話生效；已在執行的 Agent 會話不受影響。",
+        "toggleHint": "新建 Agent 會話使用目前設定，支援熱同步的執行中會話會在閒置或下一輪時自動同步變更；不支援自動更新的會話需要新建會話。",
         "noProjectHint": "從專案任務中開啟「設定」可針對該專案開關直接電腦控制。",
         "update": {
           "available": "發現新版本 v{{version}}，更新後如系統權限失效需重新授權。",
@@ -8728,6 +8787,11 @@
         "modelLabel": "模型",
         "effortLabel": "推理強度",
         "permissionLabel": "權限模式",
+        "worktreeModeLabel": "Git worktree 模式",
+        "worktreeModeOnDemand": "按需 worktree",
+        "worktreeModeOnDemandHint": "預設唯讀啟動，僅在需要修改程式碼或執行本機指令／腳本時建立獨立 Git worktree。",
+        "worktreeModeDirect": "直接在專案執行",
+        "worktreeModeDirectHint": "略過唯讀模式與 worktree 隔離，IM 新任務直接在專案目錄執行。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -8942,7 +9006,7 @@
           "reasonExpired": "雲主機已到期，續費後才能更新。",
           "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
           "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
-          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，無法線上更新。在網頁控制台重裝一次系統後即可線上更新；重裝會清除系統碟中的環境與檔案。",
+          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，需重裝系統才能線上更新。重裝會清除系統碟，請先在網頁控制台確認保留範圍，另行備份重要資料。",
           "outcomeUpdated": "已更新至 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，無需更新。",
           "outcomeBusy": "有任務正在執行，這次沒有更新。",
@@ -9117,6 +9181,7 @@
         },
         "officialHint": "無需自建應用，直接連接你的 Cindy 帳號。",
         "added": "已新增",
+        "wechatOnlyOne": "這台電腦一次只能連接一個微信帳號。連接後，返回上一頁並開啟「{{bot}}」，在「{{target}}」中選擇一位夥伴回覆。",
         "personalOnlyOne": "每個平台暫時只能連一個自己的機器人。想再加，可以在夥伴的「訊息平台」裡給夥伴新增。"
       },
       "rows": {
@@ -10641,7 +10706,6 @@
         "debugTitle": "確認使用 Cindy 除錯身分",
         "debugDescription": "安裝後，這個開發副本向下列網域傳送請求時，會附上以你目前個人身分簽發的除錯權杖。請確認這是你剛剛建置的插件；不確認也會照常安裝，只是不使用除錯身分。",
         "debugHostsLabel": "接收除錯權杖的網域",
-        "typedIdLabel": "輸入插件 id <strong>{{id}}</strong> 以確認",
         "confirm": "安裝並允許自測",
         "cancel": "取消",
         "debugConfirm": "安裝並使用除錯身分",
@@ -11005,6 +11069,11 @@
         "uiHost": "在 Cindy 中提供介面與主機操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "按下插件按鈕時讀取這則 AI 回覆。",
+            "append": "按下插件按鈕時讀取這則 AI 回覆，並在原文旁加入內容。",
+            "transform": "按下插件按鈕時讀取這則 AI 回覆，並可暫時隱藏、重排或取代原文的顯示。"
+          },
           "composerPet": "在輸入框上方顯示寵物，接收對話區內的滑鼠相對移動、輸入狀態、游標位置和任務狀態，不含訊息內文。",
           "viewScope": "提供插件頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
@@ -12061,7 +12130,14 @@
         "saveFailed": "未能儲存，連線可能已變更。請依目前清單重新選擇。",
         "keepThis": "保留此連線",
         "keepThese": "保留這些連線"
-      }
+      },
+      "oauthNotAuthorized": "未授權",
+      "oauthNeedsRelogin": "需重新登入",
+      "oauthAuthorize": "授權",
+      "oauthRelogin": "重新登入",
+      "oauthDisconnect": "中斷連線",
+      "oauthDisconnected": "已中斷 OAuth 授權",
+      "oauthActionFailed": "OAuth 授權失敗，請再試一次。"
     },
     "remotePermission": {
       "label": "權限模式",
@@ -12369,21 +12445,7 @@
       "view": "查看裝置"
     },
     "statusModal": {
-      "title": "狀態",
       "description": "查看在線與離線裝置、連線拓撲、近期活動並管理存取權限。",
-      "nav": {
-        "devices": "裝置",
-        "topology": "拓撲",
-        "topologyLive": "即時",
-        "activity": "活動",
-        "thisDevice": "本機",
-        "thisDeviceOn": "已開啟",
-        "thisDeviceOff": "已關閉"
-      },
-      "e2eeBadge": "Agent-Net 端對端加密",
-      "selfBadge": "本機 · {{name}}",
-      "advancedSettings": "進階網路與 SSH 設定",
-      "connectNewDevice": "連線新裝置",
       "noOnlinePeers": "目前沒有其他在線裝置。",
       "offlineGroup": "離線",
       "collapseOffline": "收起離線裝置",
@@ -12405,14 +12467,6 @@
         "permissions": "存取權限",
         "viewingThisMac": "正在檢視本機任務",
         "executingThisMac": "正在本機執行任務"
-      },
-      "thisDeviceTitle": "本機設定",
-      "thisDeviceDisabledHint": "開啟上方「允許同帳號裝置控制本機」後，即可繼續設定本機的遠端桌面與 SSH 存取。",
-      "selfStrip": {
-        "allowControlShort": "允許被控",
-        "configure": "詳細設定",
-        "openAria": "查看並設定本機詳細選項（遠端桌面、SSH 與連線線路）",
-        "controlOff": "未開啟被控"
       }
     },
     "iconEditor": {
@@ -12468,6 +12522,578 @@
         "handheld": "掌機"
       },
       "defaultDetectedHint": "預設 · 自動辨識為 {{label}}"
+    }
+  },
+  "statusDevices": {
+    "factSeparator": "，",
+    "nameLabel": "裝置名稱",
+    "action": {
+      "goEnable": "前往開啟",
+      "goLook": "去看看",
+      "goUpdate": "前往更新",
+      "openConsole": "開啟管理頁",
+      "openTerminal": "開啟終端",
+      "tryAgain": "再試一次",
+      "turnOn": "重新開啟"
+    },
+    "add": {
+      "label": "新增裝置",
+      "device": "手機或電腦",
+      "deviceNote": "登入同一個帳號就會出現",
+      "cloud": "雲主機",
+      "cloudNote": "開通後會自動出現在清單裡"
+    },
+    "group": {
+      "attention": "需要處理",
+      "active": "正在使用",
+      "online": "線上",
+      "offline": "離線"
+    },
+    "list": {
+      "back": "所有裝置",
+      "search": "搜尋裝置",
+      "loading": "正在載入裝置",
+      "signIn": "登入",
+      "signedOut": "登入後才能看到你的其他裝置",
+      "failed": "沒能取得裝置清單",
+      "stale": "清單可能不是最新的",
+      "notFound": "沒有叫「{{query}}」的裝置"
+    },
+    "start": {
+      "phone": {
+        "title": "用手機控制這台電腦",
+        "body": "用手機掃碼安裝 Cindy，登入同一個帳號",
+        "action": "顯示 QR Code"
+      },
+      "computer": {
+        "title": "再連一台電腦",
+        "body": "在那台電腦上安裝 Cindy，登入同一個帳號，它會自動出現在清單裡",
+        "action": "複製下載連結"
+      },
+      "cloud": {
+        "title": "開一台雲主機",
+        "body": "關掉電腦，任務也能繼續跑",
+        "action": "前往開通"
+      }
+    },
+    "device": {
+      "tasks_other": "{{count}} 個任務",
+      "tasksRunning_other": "{{count}} 個任務正在跑",
+      "action": {
+        "wake": "喚醒"
+      },
+      "section": {
+        "now": "現在",
+        "cost": "費用",
+        "access": "權限",
+        "link": "連線",
+        "about": "關於"
+      },
+      "status": {
+        "offline": "離線",
+        "offlineSince": "離線，上次上線 {{time}}",
+        "waking": "正在送出喚醒訊號",
+        "waiting": "訊號已送出，等它上線",
+        "reconnecting": "正在重新連線",
+        "relaunching": "正在重新啟動 Cindy，馬上回來",
+        "updating": "正在更新，通常 1–2 分鐘",
+        "identity": "連線已攔截",
+        "unresponsive": "沒有回應"
+      },
+      "line": {
+        "reconnecting": "正在重新連線…",
+        "identity": "身分沒有通過驗證",
+        "unresponsive": "沒有回應，正在重試"
+      },
+      "here": {
+        "using": "正在使用這台電腦",
+        "viewing": "正在檢視這台電腦",
+        "executing": "正在這台電腦上執行任務"
+      },
+      "session": {
+        "youControl": "你正在控制",
+        "youView": "你正在檢視",
+        "peerControls": "{{name}} 正在控制",
+        "peerViews": "{{name}} 正在檢視",
+        "youAndOthers_other": "你和另外 {{count}} 台裝置在用",
+        "several_other": "{{count}} 台裝置在用"
+      },
+      "hint": {
+        "updating": "更新中…",
+        "updateFailed": "沒更新成功",
+        "peerRevoked": "對方已收回權限",
+        "peerOff": "未允許控制",
+        "controlOff": "已關閉控制",
+        "connecting": "連線中…",
+        "slow": "延遲較高",
+        "wakeFailed": "沒有喚醒成功"
+      },
+      "now": {
+        "oldVersion": "更新那台電腦上的 Cindy 後，這裡會顯示任務數"
+      },
+      "access": {
+        "out": "這台電腦可以控制它",
+        "in": "它可以控制這台電腦",
+        "wake": "它可以喚醒這台電腦",
+        "wakeHint": "這台電腦休眠後，由它在同一個網路裡代發喚醒訊號",
+        "desktopOff": "那台電腦關閉了遠端桌面",
+        "selfOff": "這台電腦還沒有允許其他裝置控制"
+      },
+      "callout": {
+        "cloud-blocked": {
+          "title": "需要在網頁上處理",
+          "body": "去看看原因，處理完會自動恢復。"
+        },
+        "cloud-lost": {
+          "title": "雲主機開著，但 Cindy 連不上它",
+          "body": "可能是登入失效了。任務和檔案都還在，重新連線通常要 1–5 分鐘。"
+        },
+        "cloud-failed": {
+          "title": "上次開關機沒有成功"
+        },
+        "identity": {
+          "title": "身分沒有通過驗證",
+          "body": "到那台電腦的「狀態與裝置」裡點「重新加入」。還是不行的話，先結束那台的 Cindy，等它離線後在這裡刪除，再讓它重新加入。"
+        },
+        "unresponsive": {
+          "title": "正在自動重試，不用一直等著",
+          "body": "總是連不上的話，去那台電腦上看看 Cindy 是不是卡住了。"
+        },
+        "update-lost": {
+          "title": "更新後沒有連回來",
+          "body": "可能只是重新啟動得慢，也可能要在那台電腦上確認系統權限。"
+        },
+        "wake-failed": {
+          "title": "等了 1 分鐘，它還沒有上線",
+          "body": "它可能已經關機，沒有開啟網路喚醒，或者 Cindy 沒有隨系統啟動。"
+        },
+        "wake-outdated": {
+          "title": "先更新「{{name}}」，才能喚醒它",
+          "body": "喚醒訊號要由同一個網路裡的電腦代發，那台的 Cindy 版本太舊。"
+        },
+        "wake-outdated-several": {
+          "title": "先更新同一個網路裡的電腦，才能喚醒它",
+          "body": "喚醒訊號要由它們代發，那些電腦上的 Cindy 版本太舊。"
+        },
+        "wake-none": {
+          "title": "現在沒有電腦能喚醒它",
+          "body": "需要同一個網路裡有一台開著 Cindy 的電腦來代發訊號。"
+        },
+        "peer-revoked": {
+          "title": "對方收回了這台電腦的存取權限",
+          "body": "要再控制它，需要在那台電腦上重新允許。"
+        },
+        "peer-off": {
+          "title": "對方沒有允許遠端控制",
+          "body": "到那台電腦的「狀態與裝置」裡，開啟「允許我的其他裝置控制這台電腦」。"
+        },
+        "control-off": {
+          "title": "你關閉了對它的控制",
+          "body": "開啟後就能用遠端桌面、終端和遠端設定。"
+        }
+      }
+    },
+    "cloud": {
+      "status": {
+        "stopped": "已關機",
+        "starting": "正在開機，通常 1–2 分鐘後上線",
+        "stopping": "正在關機",
+        "rebooting": "正在重新啟動，完成後會自動上線",
+        "preparing": "正在準備，好了會自動上線",
+        "reinstalling": "正在重裝系統",
+        "reconnecting": "正在重新連線，通常 1–5 分鐘",
+        "deleting": "正在刪除",
+        "unknown": "暫時查不到狀態",
+        "blocked": "暫時不能用",
+        "lost": "沒有連上",
+        "failed": "已關機"
+      },
+      "hint": {
+        "stopped": "已關機",
+        "starting": "開機中…",
+        "stopping": "關機中…",
+        "rebooting": "重新啟動中…",
+        "preparing": "準備中…",
+        "reinstalling": "重裝系統中…",
+        "reconnecting": "重新連線中…",
+        "deleting": "刪除中…",
+        "unknown": "狀態未知"
+      },
+      "line": {
+        "blocked": "需要在網頁上處理",
+        "lost": "開著，但連不上",
+        "failed": "上次開關機沒有成功"
+      }
+    },
+    "link": {
+      "viaRelay": "經中轉",
+      "connecting": "正在建立連線",
+      "none": "還沒有建立連線",
+      "ssh": "SSH 登入",
+      "sshRestore": "重新加入",
+      "route": {
+        "auto": "自動選線",
+        "autoNote": "哪條快走哪條，差不多時優先直連",
+        "direct": "只走直連",
+        "relay": "只走中轉"
+      }
+    },
+    "network": {
+      "title": "網路",
+      "relay": "中轉",
+      "traffic": "流量",
+      "moreSettings": "更多網路與 SSH 設定",
+      "row": {
+        "down": "中轉連不上",
+        "requests_other": "{{count}} 個加入請求"
+      },
+      "status": {
+        "encrypted": "能直連就直連，其餘經「{{relay}}」，全程端對端加密",
+        "mixed_other": "能直連就直連，其餘經「{{relay}}」，有 {{count}} 台沒有端對端加密",
+        "relayOnly": "全部經「{{relay}}」，沒有端對端加密",
+        "down": "中轉連不上，正在重新連線"
+      },
+      "section": {
+        "graph": "現在的線路",
+        "advanced": "進階",
+        "recent": "最近上下線"
+      },
+      "graph": {
+        "identity": "已攔截",
+        "unresponsive": "沒有回應",
+        "connecting": "連線中…",
+        "unlinked": "未連線"
+      },
+      "protocol": {
+        "label": "連線協定",
+        "agentNet": "端對端加密，能直連時更快",
+        "deviceLink": "相容舊裝置，總是經過中轉，沒有端對端加密",
+        "others": "其他電腦的連線協定"
+      }
+    },
+    "self": {
+      "signedOut": "還沒有登入",
+      "connected": "這台電腦，已連線",
+      "allowed": "其他裝置可以控制",
+      "notAllowed": "其他裝置不能控制",
+      "permissionGap": "遠端桌面還差系統授權",
+      "visitors_other": "{{count}} 台裝置正在使用",
+      "allUpdates": "所有電腦的更新",
+      "power": "休眠、重新啟動和關機",
+      "visitor": {
+        "using": "{{name}} 正在使用",
+        "viewing": "{{name}} 正在檢視",
+        "executing": "{{name}} 正在執行任務"
+      },
+      "signIn": {
+        "title": "登入後，你的裝置會出現在這裡",
+        "body": "同一個帳號的手機和電腦可以互相檢視和控制。"
+      },
+      "section": {
+        "control": "遠端控制",
+        "visitors": "正在使用這台電腦",
+        "update": "更新"
+      },
+      "control": {
+        "allow": "允許我的其他裝置控制這台電腦",
+        "on": "同一個帳號的裝置不用每次確認。有人控制時這裡會提示，可以隨時中斷。",
+        "off": "關閉時，其他裝置只能看到它在線上，不能操作。"
+      },
+      "desktop": {
+        "missing": "還差系統授權：{{permissions}}"
+      },
+      "lock": {
+        "ready": "鎖定畫面後也能控制，重新啟動 Cindy 後要重新授權",
+        "missing": "鎖定畫面後不能控制，需要系統管理員授權",
+        "stopped": "鎖定畫面控制沒有在執行，鎖定後不能控制",
+        "mismatch": "更新後要重新授權，鎖定畫面後才能控制",
+        "refused": "鎖定畫面控制沒有回應，鎖定後不能控制",
+        "installRequired": "還差一個元件，鎖定畫面後不能控制",
+        "unavailable": "暫時不知道鎖定畫面後能不能控制",
+        "action": {
+          "prepare": "前往準備",
+          "authorize": "前往授權",
+          "reauthorize": "重新授權"
+        }
+      },
+      "ssh": {
+        "command": "在其他裝置的終端裡輸入 {{command}}",
+        "allowed_other": "{{count}} 台裝置可以登入",
+        "addedAt": "{{time}} 新增",
+        "howToStart": "看怎麼啟動",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "macOS 的「遠端登入」沒有開啟，其他裝置連不上",
+          "SSHD_UNREACHABLE": "SSH 服務沒有在執行，其他裝置連不上",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy 改不了 ~/.ssh/authorized_keys，請檢查它是不是連結、過大或內容損壞"
+        }
+      },
+      "action": {
+        "signInAgain": "登出並重新登入",
+        "updateCindy": "更新 Cindy",
+        "newIdentity": "給這台換新身分"
+      },
+      "issue": {
+        "removed": {
+          "state": "這台電腦，沒有連線",
+          "line": "已從帳號中移除",
+          "title": "這台電腦已從帳號中移除",
+          "body": "重新加入後就能繼續使用，任務和檔案都還在。",
+          "bodySignOut": "在這台電腦上登出，再登入一次就能恢復。"
+        },
+        "auth": {
+          "state": "這台電腦，沒有連線",
+          "line": "登入已失效",
+          "title": "登入已失效",
+          "body": "重新登入後會自動連上，其他裝置現在看不到這台電腦。"
+        },
+        "limit": {
+          "state": "這台電腦，沒有連線",
+          "line": "連線的裝置太多",
+          "title": "同一個帳號連線的裝置已達上限",
+          "body": "先在不用的裝置上結束 Cindy，這台電腦會自動連上。"
+        },
+        "version": {
+          "state": "這台電腦，沒有連線",
+          "line": "需要更新 Cindy",
+          "title": "Cindy 版本太舊，連不上其他裝置",
+          "body": "更新這台電腦上的 Cindy 就能恢復。"
+        },
+        "twin": {
+          "state": "這台電腦，連線不穩定",
+          "line": "和「{{name}}」身分相同",
+          "title": "這台電腦和「{{name}}」被認成了同一台",
+          "body": "兩邊會互相擠掉連線，還可能被登出。給其中一台換個新身分就好。"
+        },
+        "replaced": {
+          "state": "這台電腦，連線已中斷",
+          "line": "連線被另一個 Cindy 取代",
+          "title": "連線被另一個 Cindy 取代了",
+          "body": "它可能就在這台電腦上，也可能在另一台被認成同一台的電腦上。結束那一個就能恢復。"
+        },
+        "unstable": {
+          "state": "這台電腦，連線不穩定",
+          "line": "連線反覆中斷",
+          "title": "連線反覆中斷又重新連上",
+          "body": "先檢查網路。一直這樣的話，重新啟動 Cindy。"
+        },
+        "relay-down": {
+          "state": "這台電腦，只剩直連",
+          "line": "中轉連不上，正在重新連線",
+          "title": "中轉暫時連不上，正在重新連線",
+          "body": "已經直連的電腦照常可用，其他裝置要等中轉恢復。"
+        },
+        "standby": {
+          "state": "這台電腦，沒有連線",
+          "line": "另一個 Cindy 正在使用連線",
+          "title": "這台電腦上的另一個 Cindy 正在使用遠端連線",
+          "body": "關掉它，這裡會自動接上。"
+        },
+        "connecting": {
+          "state": "這台電腦，正在連線…",
+          "line": "正在連線…"
+        },
+        "stopped": {
+          "state": "這台電腦，沒有連線",
+          "line": "沒有連線",
+          "title": "這台電腦沒有連上其他裝置",
+          "body": "先檢查網路。一直這樣的話，重新啟動 Cindy。"
+        }
+      }
+    },
+    "version": {
+      "updateTo": "更新到 {{version}}",
+      "restartTo": "重新啟動以更新到 {{version}}",
+      "willUpdateTo": "會更新到 {{version}}",
+      "scheduledTo": "空閒時會更新到 {{version}}",
+      "scheduledBy": "「{{name}}」安排了空閒時更新到 {{version}}",
+      "restartsAfterDownload": "下載完會自動重新啟動，連線會中斷一小會兒",
+      "checking": "正在檢查更新",
+      "latest": "已是最新",
+      "unknown": "暫時查不到更新",
+      "later": "連上後更新",
+      "development": "開發版不能遠端更新",
+      "unsupported": "版本太舊，不能遠端更新",
+      "service": "背景服務",
+      "serviceHint": "在那台電腦上用套件管理工具更新",
+      "note": {
+        "scheduled": "已安排在空閒時更新",
+        "password": "更新時要在那台電腦上輸入系統密碼"
+      }
+    },
+    "update": {
+      "title": "更新",
+      "section": {
+        "now": "這次更新",
+        "blocked": "要你動手",
+        "auto": "以後"
+      },
+      "strip": {
+        "ready_other": "{{count}} 台電腦可更新",
+        "readySelf": "這台電腦可更新",
+        "running": "正在更新 {{done}}/{{total}}",
+        "runningOne": "正在更新",
+        "starting": "馬上開始",
+        "waiting": "等電腦空下來",
+        "updated_other": "已更新 {{count}} 台",
+        "busy_other": "還有 {{count}} 台在忙",
+        "busyAndFailed": "{{busy}} 台在忙，{{failed}} 台沒有成功",
+        "halted": "更新已停下",
+        "lost": "{{name}} 沒有連回來",
+        "lostSeveral_other": "{{count}} 台沒有連回來",
+        "failed_other": "{{count}} 台沒有更新成功",
+        "last": "只差這台電腦",
+        "lastLine": "重新啟動 Cindy 就完成",
+        "done": "都更新好了",
+        "doneSome_other": "已更新 {{count}} 台",
+        "awayLater_other": "另外 {{count}} 台連上後更新",
+        "current": "現在都是 {{version}}"
+      },
+      "status": {
+        "ready_other": "{{count}} 台電腦可更新",
+        "readyTo_other": "{{count}} 台電腦可更新到 {{version}}",
+        "readySelf": "這台電腦可更新到 {{version}}",
+        "running": "正在更新，完成 {{done}} 台，共 {{total}} 台",
+        "runningOne": "正在更新",
+        "waiting_other": "{{count}} 台在等空下來",
+        "waitingAfter_other": "已更新 {{done}} 台，還有 {{count}} 台在等空下來",
+        "waitingAndFailed_other": "還有 {{count}} 台在等空下來，{{failed}} 台沒有成功",
+        "halted_other": "已停下，其餘 {{count}} 台還沒動",
+        "failed_other": "{{count}} 台沒有更新成功",
+        "failedAfter_other": "已更新 {{done}} 台，{{count}} 台沒有成功",
+        "last": "其他電腦都更新好了",
+        "selfLater": "其他電腦都是最新的，這台空閒時會自己更新",
+        "doneOne": "已更新到 {{version}}",
+        "doneTo_other": "{{count}} 台電腦都是最新的 {{version}}",
+        "done_other": "{{count}} 台電腦都更新好了",
+        "checking": "正在檢查更新",
+        "rest": "能更新的都更新好了",
+        "latest": "所有電腦都是最新的 {{version}}",
+        "unknown": "暫時沒有發現更新"
+      },
+      "action": {
+        "update": "更新",
+        "all": "全部更新",
+        "now": "現在更新",
+        "restart": "重新啟動並更新",
+        "restartShort": "重新啟動",
+        "restartNow": "現在重新啟動",
+        "later": "空閒時再裝",
+        "whenBack": "連上後更新",
+        "retryAll": "全部重試",
+        "reconnect": "再連一次",
+        "continue": "跳過它，繼續更新",
+        "skipFailed": "先跳過",
+        "cancel": "取消",
+        "stop": "停止",
+        "releaseNotes": "更新內容"
+      },
+      "row": {
+        "done": "已更新",
+        "first": "先更新這台",
+        "next": "接著更新",
+        "skipped": "這次先不更新",
+        "selfLast": "最後，重新啟動前會問你",
+        "selfReady": "已下載好，等重新啟動",
+        "selfScheduled": "空閒時會自己重新啟動並更新"
+      },
+      "away": {
+        "label_other": "{{count}} 台現在連不上",
+        "later": "連上後更新"
+      },
+      "note": {
+        "order": "先更新一台，它能連回來再更新其餘的。有任務或有人在用的，會等它空下來。",
+        "single": "有任務或有人在用時，會等它空下來。",
+        "leave": "可以離開這個頁面，只要這台電腦開著 Cindy 就會繼續。",
+        "phones": "手機和平板由手機上的 Cindy 自己更新，不算在內。"
+      },
+      "halted": {
+        "title": "「{{name}}」更新後沒有連回來，其餘的先不更新了",
+        "titleSeveral_other": "{{count}} 台更新後沒有連回來，其餘的先不更新了",
+        "body": "可能只是重新啟動得慢，也可能要在那台電腦上確認系統權限。其他電腦不受影響。"
+      },
+      "last": {
+        "title": "只差這台電腦了",
+        "body": "重新啟動 Cindy 就完成。對話任務重新啟動後會接著跑，背景指令會中斷。",
+        "bodyDownloaded": "更新已經下載好，重新啟動 Cindy 就完成。對話任務重新啟動後會接著跑，背景指令會中斷。"
+      },
+      "confirm": {
+        "title": "現在更新「{{name}}」到 {{version}}？",
+        "you": "你正在遠端使用它，重新啟動時會中斷。",
+        "peer": "「{{name}}」正在遠端使用，重新啟動時會中斷。",
+        "peers_other": "{{count}} 台裝置正在遠端使用，重新啟動時會中斷。",
+        "recent": "那台電腦最近 10 分鐘內有人用過。",
+        "unknown": "沒法確認那台電腦有沒有人在用。",
+        "password": "更新時要在那台電腦上輸入系統密碼。"
+      },
+      "now": {
+        "downloading": "{{name}} 正在下載",
+        "relaunching": "{{name}} 正在重新啟動 Cindy",
+        "updating": "{{name}} 正在更新",
+        "reconnecting": "{{name}} 正在重新連線",
+        "self": {
+          "downloading": "這台電腦正在下載",
+          "relaunching": "這台電腦正在重新啟動 Cindy"
+        }
+      },
+      "step": {
+        "downloading": "正在下載",
+        "relaunching": "正在重新啟動 Cindy",
+        "updating": "正在更新",
+        "reconnecting": "正在重新連線"
+      },
+      "wait": {
+        "tasks_other": "等 {{count}} 個任務跑完",
+        "busy": "等它忙完",
+        "you": "等你用完",
+        "peer": "等 {{name}} 用完",
+        "peers_other": "等 {{count}} 台裝置用完",
+        "here": "等它用完這台電腦",
+        "remote": "等那邊沒人用",
+        "person": "等那邊沒人用",
+        "unknown": "沒法確認有沒有人在用",
+        "queued": "排隊中"
+      },
+      "failed": {
+        "lost": "更新後沒有連回來",
+        "download": "下載中斷，還是原來的版本",
+        "unchanged": "這次沒有裝上，還是原來的版本",
+        "same": "重新啟動後還是原來的版本，可能要在那台電腦上確認系統權限",
+        "rollback": "新版本沒有正常啟動，已恢復原來的版本",
+        "check": "查不到新版本，可能是那台電腦的網路問題"
+      },
+      "blocked": {
+        "peer-off": "沒有允許遠端控制",
+        "peer-revoked": "收回了這台電腦的存取權限",
+        "identity": "身分沒有通過驗證",
+        "control-off": "你關閉了對它的控制",
+        "service": "裝的是背景服務，要在那台電腦上用指令更新",
+        "password": "更新時要在那台電腦上輸入系統密碼",
+        "unsupported": "版本太舊，要在那台電腦上更新一次",
+        "cloud-outdated": "背景服務太舊，要在網頁上重裝系統才能更新"
+      },
+      "auto": {
+        "title": "自動更新",
+        "self": "空閒時自動安裝更新",
+        "all": "所有電腦空閒時自動更新",
+        "allHint": "沒有任務、10 分鐘沒人用時自動裝，不用再來點。",
+        "allHintCloud": "沒有任務、10 分鐘沒人用時自動裝，不用再來點。雲主機除外。",
+        "rule": "沒有任務、10 分鐘沒人用時自動裝",
+        "on": "空閒時自動裝",
+        "off": "不自動更新",
+        "someOn_other": "{{count}} 台已開啟",
+        "mixedWindow": "各不相同",
+        "deviceTimeZone": "按那台電腦的時間（{{timeZone}}）計算",
+        "deviceTime": "按那台電腦的時間計算"
+      },
+      "toast": {
+        "view": "檢視",
+        "halted": "「{{name}}」更新後沒有連回來，其餘的先不更新了",
+        "failed_other": "{{count}} 台電腦沒有更新成功",
+        "last": "其他電腦都更新好了，只差這台電腦",
+        "done": "所有電腦都更新好了",
+        "updated": "「{{name}}」已更新到 {{version}}",
+        "updatedLatest": "「{{name}}」已更新到最新版"
+      }
     }
   },
   "accountDeletion": {
@@ -13669,6 +14295,14 @@
         "unified": "統一",
         "split": "分欄"
       },
+      "addComment": "新增批註",
+      "removeComment": "刪除批註",
+      "oldSide": "舊檔案",
+      "newSide": "新檔案",
+      "requestChanges": "請根據以下審查批註修改程式碼。",
+      "commentFailed": "批註傳送失敗，請檢查任務狀態後重試。",
+      "clearComments": "傳送後清空",
+      "sendComments": "傳送批註",
       "noNewlineAtEof": "\\ 檔案末尾沒有換行符",
       "commitMenu": {
         "loading": "正在載入提交…",
@@ -13733,6 +14367,22 @@
         "label": "提交或推送",
         "disabledWriteGate": "當前狀態不允許提交或推送。",
         "disabledWriteGateWithReasons": "當前暫不能提交或推送：{{reasons}}。"
+      },
+      "localMerge": {
+        "target": "合併到本機分支",
+        "preview": "預覽合併",
+        "confirm": "確認快轉",
+        "summary": "{{commits}} 個提交 · {{files}} 個檔案",
+        "excluded": "未提交的變更不會合併。",
+        "merged": "已在本機合併，未推送到遠端，已保留 worktree。",
+        "stale": "狀態已變更，請重新預覽。",
+        "blocked": "請檢查分支和讀寫權限後重新預覽。",
+        "dirty": "請先處理目標工作區的變更，再重新預覽。",
+        "operation": "請先結束進行中的 Git 操作，再重新預覽。",
+        "diverged": "分支已分岔，未偵測到衝突。請手動變基或合併。",
+        "conflict": "請先手動解決以下衝突再重試。",
+        "current": "沒有新提交需要合併。",
+        "running": "請等待任務結束。"
       },
       "push": {
         "submit": "推送",
@@ -14337,6 +14987,7 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
+      "silentTasks": "靜默任務",
       "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
       "outputs": "輸出內容",
@@ -14992,6 +15643,13 @@
         "lockTopic": "鎖定話題",
         "unlockTopic": "解鎖話題",
         "lockTopicFailed": "無法更新話題鎖定狀態。",
+        "topicMoreActions": "更多操作",
+        "renameTopic": "重新命名話題",
+        "renameTopicTitle": "重新命名話題",
+        "renameTopicHint": "僅更新話題顯示名稱，原訊息、回覆與歷史保持完整。",
+        "renameTopicPlaceholder": "輸入話題名稱",
+        "renameTopicEmpty": "話題名稱不能為空。",
+        "renameTopicFailed": "重新命名話題失敗。",
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
         "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
@@ -15052,7 +15710,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的電腦上現在沒有在線的 Cindy，暫時沒法替你工作。\n開啟並連線電腦上的 Cindy 後再試。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 還沒選定這個群的執行電腦。\n先選一台電腦，選好後會自動繼續處理。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為這個群選的執行電腦已離線。\n請先確認那台電腦上的 Cindy 已上線，或改選其他電腦。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 目前的模型不支援唯讀查閱專案，這次無法回覆。請該夥伴的所屬成員在本群組為它改用其電腦上的 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 目前的模型不支援唯讀查閱專案，這次無法回覆。請該夥伴的所屬成員在本群組為它改用其電腦上的 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 目前的模型不支援不呼叫工具的純對話回覆，其他群組成員提問時無法回覆。請該夥伴的所屬成員在本群組為它改用其電腦上的 Codex、Claude Code 或 Pi 模型，或調整群組成員的權限。"
         }
       },
       "settings": {
@@ -15137,7 +15796,9 @@
         "messageDeleteForbidden": "無權刪除這則訊息。",
         "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再傳送。",
         "topicLocked": "此話題已鎖定，無法繼續回覆。",
-        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
+        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。",
+        "topicRenameForbidden": "只有話題建立者、群主或管理員可以重新命名此話題。",
+        "topicTitleRequired": "話題名稱不能為空。"
       },
       "organizer": "負責人",
       "plan": {
@@ -15511,7 +16172,7 @@
           "manageHintOwner": "接話方式、負責人、分工、歸檔與解散",
           "manageHintAdmin": "接話方式、負責人、分工、歸檔",
           "manageCaption": "這一頁只有群主和管理員看得到。",
-          "hideHint": "不退出群組，只是不在你的列表中顯示",
+          "hideHint": "不退出群組，但從所有裝置的列表中移除",
           "leaveRowHint": "你的夥伴會和你一起退出",
           "leaveRowHintAlone": "退出後不再收到新訊息，也看不到群組歷史",
           "leaveBlocked": "先把群主轉讓給別人，才能退出",
@@ -17350,7 +18011,10 @@
           "dirUnmapped": "這個任務所在的目錄已不屬於任何專案，本則訊息沒有執行。在側邊欄把它所在的目錄新增為專案後再傳一次。",
           "worktreeRetry": "無法準備獨立 worktree，專案未修改。可重新傳送請求再試。",
           "preparingWorktree": "正在準備 worktree…",
-          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 的模型目前無法使用，這則訊息沒有處理。請在 {{appName}} 的「設定 → 模型供應商 → 智慧路由」裡幫它換一個模型，再傳一次。",
+          "companionNoModel": "{{name}} 還沒有可用的模型，這則訊息沒有處理。請在 {{appName}} 的「設定 → 模型供應商 → 智慧路由」裡幫它選一個模型，再傳一次。",
+          "companionUnavailable": "負責回覆的夥伴目前無法使用，這則訊息沒有處理。請在 {{appName}} 的「設定 → IM 機器人」裡重新選擇「收到訊息後」交給誰，再傳一次。"
         }
       },
       "wecom": {
@@ -18210,11 +18874,14 @@
         "action": "查看付費方式"
       },
       "groupQuota": {
-        "short": "餘 {{amount}}",
+        "dailyExhausted": "今日已用盡",
+        "dailyUsed": "今日已用 / 每日上限",
+        "dailyShared": "同組模型共用今日配額",
+        "dailyShort": "今日餘 {{amount}}",
+        "short": "本月餘 {{amount}}",
         "exhausted": "本月已用完",
         "details": "模型群組配額詳情",
         "remainingAmount": "剩餘 {{amount}}",
-        "remainingPercent": "本月剩餘 {{percent}}",
         "usedTotal": "本月已用 / 總額",
         "models": "群組內模型",
         "reset": "重設時間：{{at}}",
@@ -18756,6 +19423,7 @@
         "overflowDescriptionRemote": "目前遠端任務的上下文已用 {{used}} / {{total}}（約 {{pct}}%），無法安全切換到這個小視窗模型。請保留目前模型，或新增任務後再選擇。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "保留目前模型",
         "engineNotReady": "引擎已切換，但新引擎啟動失敗；傳送訊息時會自動重試",
         "waitingForCompaction": "正在等待上下文壓縮完成，隨後登記模型切換…",
         "failed": "引擎切換失敗，未生效",
@@ -19678,6 +20346,8 @@
       "failed": "圖片生成失敗，請重試"
     },
     "errorBanner": {
+      "currentModelLabel": "目前模型：{{model}}",
+      "targetModelLabel": "目標模型：{{model}}",
       "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
       "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。若仍無法切換，請到夥伴設定裡選擇「重新啟動夥伴」重建上下文（對話記錄與待發訊息會保留，失敗的待切換模型選擇會被清除），重新啟動後重新選擇可用或上下文視窗較小的模型再傳送。",
       "companionRequestTooLarge": "目前夥伴對話的歷史請求超過本機 Proxy 大小限制。可壓縮或重建目前對話以保留文字進度與待發佇列，再繼續對話。",
@@ -20526,6 +21196,11 @@
       "openInCurrentWindow": "在目前視窗開啟",
       "locateProject": "定位到專案",
       "shiftClick": "Shift+點擊"
+    },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "複製",
+      "copied": "已複製"
     },
     "ghostSummon": {
       "directiveLabel": "追加給模型的指令",
@@ -22382,6 +23057,9 @@
           "reviewRequired": "等待審核"
         },
         "checksTotal": "共 {{count}} 項",
+        "cancelled": "已取消",
+        "timedOut": "逾時",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "通過",
         "pending": "進行中",
@@ -22539,6 +23217,7 @@
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "檔案已被外部修改，已暫停自動儲存。確認後可手動儲存覆蓋。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
+        "notUtf8": "檔案不是 UTF-8 編碼，儲存會損壞原內容，因此未寫入。請只複製新增的內容，再用支援原編碼的編輯器修改",
         "tableMenu": {
           "addRowAbove": "在上方新增列",
           "addRowBelow": "在下方新增列",
@@ -24745,6 +25424,7 @@
       "visibilityPublicTitle": "公開",
       "visibilityPublicDesc": "所有使用者可見 · 預設",
       "versionLabel": "版本號",
+      "numericVersionHint": "SKILL.md 中的版本號是數字，末尾的零可能遺失。發布前請核對並修正版本號；在 SKILL.md 中為版本號加上引號可保留原值。",
       "versionFormatHint": "格式：x.y.z (例如 1.0.1)",
       "categoryLabel": "標籤",
       "categoryPlaceholder": "請選擇標籤（可選）",
@@ -25376,6 +26056,8 @@
         "saveChanges": "儲存變更",
         "saving": "儲存中…",
         "saved": "已儲存",
+        "openSession": "前往任務",
+        "openSessionAria": "前往 {{name}} 的任務",
         "saveAndContinue": "儲存並繼續",
         "editingMember": "正在編輯 {{name}}",
         "remainingChanges": "已儲存部分變更，請重試其餘項目。",
@@ -26196,8 +26878,9 @@
         "description": "請將以下資訊寄送至客服信箱 {{email}}，以申請開立發票。",
         "requiredInfo": "郵件中請提供以下資訊：",
         "emailSubject": "申請開立訂單 {{orderId}} 的發票",
-        "personalInvoicePolicy": "Cindy 個人版儲值預設開立<strong>個人抬頭發票</strong>，抬頭可填寫姓名或「個人」。如需開立企業抬頭發票用於公司報銷，請提供<strong>加蓋公司公章的報銷說明</strong>，並在說明中註明開票抬頭。",
-        "invoiceTitleHint": "填寫說明：個人抬頭請填寫姓名或「個人」；如需企業抬頭用於公司報銷，請隨郵件附上加蓋公司公章、註明開票抬頭的報銷說明。",
+        "personalApplication": "Cindy 個人版",
+        "invoiceTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱和統一編號。",
+        "overseasTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱、登記地址和稅號（如有）。",
         "emailBody": "您好，\n\n我想申請開立以下訂單的發票：\n\n────────────────────\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n開票金額：{{amount}}\n發票抬頭：\n{{invoiceTitleHint}}\n\n聯絡人：\n聯絡電話：\n信箱：\n────────────────────\n\n謝謝。",
         "sendAction": "寄送開票申請",
         "emailCopied": "客服信箱已複製",
@@ -26213,6 +26896,8 @@
           "application": "應用程式",
           "paymentMethod": "付款方式",
           "amount": "開票金額",
+          "companyAddress": "登記地址",
+          "taxId": "統一編號",
           "invoiceTitle": "發票抬頭",
           "contact": "聯絡人",
           "phone": "聯絡電話",
@@ -26232,7 +26917,9 @@
           "phoneOptional": "聯絡電話（選填）",
           "phonePlaceholder": "手機或市話",
           "holdHint": "付款滿 7 天後將自動送交財務開票，開立後寄送至上述信箱。",
-          "companyMailHint": "請將加蓋公司公章的報銷說明與訂單資訊寄送至",
+          "companyName": "企業名稱",
+          "taxIdOptional": "稅號（選填）",
+          "domesticInvoiceOnly": "僅開立普通增值稅發票。",
           "submitAction": "提交開票申請",
           "submitting": "正在提交…",
           "detailTitle": "開票進度",
@@ -26253,7 +26940,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款滿 7 天後將自動送交財務開票，在此之前可撤回修改。",
-            "SENT": "已送交財務開立，開立後將自動寄送至接收信箱。",
+            "SENT": "已提交財務，預計 3 個工作日內開立並寄至收件信箱。",
             "ISSUED": "發票已開立並寄送至接收信箱。",
             "VOID_REQUESTED": "正在等待財務作廢處理。",
             "VOIDED": "該發票已作廢。",
@@ -26267,6 +26954,7 @@
             "numberCopyFailed": "複製發票號碼失敗，請重試"
           },
           "errors": {
+            "taxIdInvalid": "請輸入由 15–20 個英文字母或數字組成的納稅人識別號。",
             "titleRequired": "請填寫發票抬頭",
             "emailInvalid": "請填寫有效的接收信箱",
             "invalidParams": "請檢查發票抬頭與接收信箱後重試",
@@ -27660,6 +28348,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "還原原文",
     "settings": "插件設定",
     "save": "儲存",
     "settingsFailed": "無法讀取或儲存插件設定，請重新開啟此頁。",
@@ -27716,7 +28405,11 @@
     "customMcp": "自訂 MCP",
     "sourceLabel": "來源",
     "signatureLabel": "簽章",
-    "fullscreen": "全螢幕"
+    "fullscreen": "全螢幕",
+    "unauthorized": "MCP 伺服器需要授權（HTTP 401）。請在設定中完成授權。",
+    "httpClientError": "MCP 伺服器拒絕了請求，請檢查 URL 和設定。",
+    "httpServerError": "MCP 伺服器傳回伺服器錯誤，請稍後再試。",
+    "networkError": "無法連線至 MCP 伺服器，請檢查網路後再試。"
   },
   "richAnswer": {
     "rejection": {
@@ -27931,6 +28624,7 @@
       "SETUP_TRANSFER_BUSY": "那台電腦正在處理另一個遷移請求，請稍後再試",
       "SETUP_TRANSFER_INVALID": "無法辨識那台電腦的回覆",
       "SETUP_SOURCE_OUTDATED": "那台電腦的 Cindy 版本過舊，更新後才能複製",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本機未能連線。請檢查本機連線後再試。",
       "SETUP_SOURCE_UNAVAILABLE": "那台電腦現在沒有回應",
       "SSH_AUTHORIZE_FAILED": "那台電腦沒能把新金鑰加到這台伺服器上",
       "SSH_KEYGEN_FAILED": "這台電腦沒能產生 SSH 金鑰（需要系統內建的 ssh-keygen）",
@@ -28629,6 +29323,10 @@
       "title": "Cindy 上次的視窗處理程序被外部終止了",
       "description": "視窗處理程序被其他程式或系統強制結束，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 上次的介面處理程序崩潰了",
+      "description": "主視窗的介面處理程序崩潰，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
     "diagnose": "診斷問題",
     "later": "暫不處理",
     "logExcerpt": "相關日誌（節錄，可能不完整）",
@@ -29293,7 +29991,8 @@
     "saveFailed": "設定未儲存，請重新操作。",
     "archivedNotice": "已自動歸檔 {{count}} 個閒置任務",
     "undo": "復原",
-    "undoFailed": "無法復原，請在已歸檔任務中恢復。"
+    "undoFailed": "無法復原，請在已歸檔任務中恢復。",
+    "undoPartial": "已恢復 {{restored}} / {{total}} 個任務，其餘請在已歸檔任務中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29487,7 +30186,7 @@
       "rebootTitle": "重啟「{{name}}」？",
       "rebootDescription": "重啟會短暫中斷正在執行的任務與遠端連線，完成後雲主機將自動重新上線。",
       "reinstallTitle": "重裝「{{name}}」的系統？",
-      "reinstallDescription": "重裝系統會清除系統碟中的環境與檔案並還原初始映像。點擊繼續將前往網頁控制台確認並完成重裝。",
+      "reinstallDescription": "重裝會清除系統碟。即使選擇保留資料，個人目錄以外的檔案和 Docker 資料卷也不會還原。請先備份重要資料，再到網頁控制台確認重裝。",
       "reinstallAction": "前往控制台重裝"
     },
     "reconnect": {
@@ -29759,5 +30458,11 @@
     "pickUiUnsupported": "遠端插件呼叫暫不支援在本機選擇檔案或目錄，請到插件安裝裝置操作",
     "localControlDisabled": "本機已關閉對目標電腦的遠端控制，請在目前裝置的 Cindy 設定中重新開啟。",
     "localRevoked": "本機已撤銷與目標電腦的遠端存取授權，請在目前裝置的 Cindy 設定中重新授權。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "關閉",
+    "message": "視窗因記憶體不足已自動復原，正在執行的工作已保留。",
+    "return": "返回原任務"
   }
 }

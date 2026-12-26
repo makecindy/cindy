@@ -26,6 +26,8 @@ import {
   type SessionActivityTransition,
 } from '@cindy/maker-shared/session-activity';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
+import { parseAskUserFollowUpClientId } from '@cindy/maker-shared/interaction';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -99,6 +101,7 @@ import {
   parseAgentIslandRemoteSessions,
   snapAgentIslandCompactHardwareContentWidth,
   AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
+  AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL,
   type AgentIslandDisplayOption,
   type AgentIslandDisplayState,
   type AgentIslandPillSnapshot,
@@ -116,7 +119,7 @@ import {
   type AgentIslandScreenLayoutMetrics,
 } from '../../shared/agentIsland.js';
 import { getSessionRowSnapshot, patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
-import { isPersistedOrcaWorkerSessionSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
+import { isPersistedOrcaWorkerSessionSync, isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { isKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import { shouldNotifyAgentIslandForSession } from './notificationPolicy.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
@@ -169,6 +172,7 @@ import {
   getNextAgentIslandTimerAt,
   hasAgentIslandSessionAttention,
   hydrateAgentIslandManualUnread,
+  isAgentIslandManualUnread,
   isAgentIslandDeviceSession,
   isAgentIslandPendingFocusAck,
   isAgentIslandSessionDisplaySuppressed,
@@ -246,6 +250,8 @@ import {
   writeManualUnreadStore,
   type PersistedManualUnreadEntry,
 } from './manualUnreadStore.js';
+import { listPendingAsyncQuestions, registerCompletedUnreadHandoff, takeUnreadHandoff, writeCompletedUnreadHandoff } from './completedUnreadHandoff.js';
+import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion.js';
 import type { MarkSessionUnreadResult } from '../../shared/sessionAttention.js';
 
 const log = createLogger('agent-island');
@@ -270,6 +276,7 @@ interface AgentIslandSessionMeta {
 
 interface AgentIslandCachedMetadata {
   title: string | null;
+  agentKind?: string;
   workingDir: string | null;
   projectDir?: string | null;
   workspaceKind: string | null;
@@ -287,6 +294,7 @@ interface AgentIslandUserPromptDebugMeta {
   clientId?: string;
   notifiedAt?: number;
   replacesCurrentTurn?: boolean;
+  origin?: AgentEvent['turnOrigin'];
 }
 
 export interface AgentIslandServiceDeps {
@@ -428,7 +436,8 @@ export class AgentIslandService {
   private readonly metadataCache = new Map<string, AgentIslandCachedMetadata>();
   private readonly metadataLoading = new Set<string>();
   private readonly inboxFacts = new Map<string, { stamp: string; facts: SessionInboxFacts | null }>();
-  private readonly inboxFactsLoading = new Map<string, string>();
+  private readonly inboxFactsLoading = new Map<string, { stamp: string; token: number }>();
+  private inboxFactsReadSeq = 0;
   private inboxWakeTimer: ReturnType<typeof setTimeout> | undefined;
   private sidebarVisibility: {
     hiddenSessionIds: Set<string>;
@@ -478,6 +487,10 @@ export class AgentIslandService {
   private readonly manualUnreadOpSeqBySession = new Map<string, number>();
   private readonly manualUnreadEntries = new Map<string, PersistedManualUnreadEntry>();
   private hydratedManualUnreadScopeKey: string | null = null;
+  private readonly handedOffUnreadIds = new Set<string>();
+  private readonly restoredAwaitingQuestions = new Map<string, number>();
+  private restoredAwaitingTimer: ReturnType<typeof setTimeout> | undefined;
+  private unreadHandoffWritten = false;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
   private islandEntryAlert: {
     sessionId: string;
@@ -523,6 +536,7 @@ export class AgentIslandService {
       this.publish();
     });
     setAgentIslandToolWording(this.state, createLocalizedToolRowWording());
+    registerCompletedUnreadHandoff(() => this.handOffCompletedUnread());
     this.getLocalizedStrings(true);
     this.layoutPreferencesByDisplayId = readAgentIslandLayoutPreferences();
     this.detachedLayoutPreferences = readAgentIslandDetachedLayoutPreferences();
@@ -648,6 +662,10 @@ export class AgentIslandService {
       this.setCompanionChats(chats);
       return { ok: true };
     });
+    ipcMain.handle(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL, (event) => {
+      assertTrustedAppRendererEvent(event);
+      return this.listRestoredAwaitingQuestions();
+    });
     ipcMain.handle(TASK_ACTIVITY_SNAPSHOT, event => {
       if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
       return this.getForegroundTaskActivity();
@@ -703,6 +721,7 @@ export class AgentIslandService {
     screen.on('display-removed', refreshDisplays);
 
     ipcMain.handle(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL, (event, sessionId: unknown) => {
+      this.ensureManualUnreadHydrated();
       const sourceWindow = BrowserWindow.fromWebContents(event.sender);
       if (!sourceWindow || sourceWindow.isDestroyed()) {
         return { ok: true };
@@ -1153,6 +1172,8 @@ export class AgentIslandService {
     this.manualUnreadOpSeqBySession.clear();
     this.manualUnreadEntries.clear();
     this.hydratedManualUnreadScopeKey = null;
+    this.restoredAwaitingQuestions.clear();
+    clearTimeout(this.restoredAwaitingTimer);
     this.userPromptRollbackTokens.clear();
     this.deferredCompletions.clear();
     for (const sessionId of this.deferredRemoteAuthErrors.keys()) {
@@ -1316,6 +1337,7 @@ export class AgentIslandService {
       return;
     }
     const nextSession = this.state.sessions.get(hydrated.sessionId);
+    if (nextSession?.running && !isRealAutomationOrigin(event.turnOrigin)) this.dropHandedOffUnread(hydrated.sessionId);
     if (
       nextSession?.running ||
       nextSession?.phase === 'error' ||
@@ -1430,7 +1452,8 @@ export class AgentIslandService {
       hydrated.sessionId,
       hasAgentIslandSessionAttention(this.state, hydrated.sessionId),
     );
-    const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt);
+    const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt, debugMeta.origin);
+    if (changed && !isRealAutomationOrigin(debugMeta.origin)) this.dropHandedOffUnread(hydrated.sessionId);
     if (!changed) {
       if (rollbackKey) this.userPromptRollbackTokens.delete(rollbackKey);
       if (wasStopped) {
@@ -1645,6 +1668,7 @@ export class AgentIslandService {
       this.archivedSessionIds.delete(sessionId);
     }
     if (status !== 'active') this.handleSessionClosed(sessionId);
+    if (status !== 'active') this.forgetRestoredAwaitingQuestion(sessionId);
   }
 
   handleSessionClosed(
@@ -1803,6 +1827,7 @@ export class AgentIslandService {
     this.unreadAttentionGenerationBySession.delete(sessionId);
     this.sessionActivityRelay.ensureSessionTerminalClear(sessionId);
     if (ack === 'cleared') { retireReadMobileNotifications(sessionId); this.publish(); }
+    if (this.unreadHandoffWritten) this.handOffCompletedUnread();
     log.debug(`session read ack: session=${sessionId} source=${source} state=${ack}`);
     return {
       cleared: true,
@@ -1838,6 +1863,101 @@ export class AgentIslandService {
       this.manualUnreadEntries.set(sessionId, entry);
     }
     hydrateAgentIslandManualUnread(this.state, this.manualUnreadEntries.entries(), now);
+    this.handedOffUnreadIds.clear();
+    const handoff = takeUnreadHandoff(scope.userDataDir, scope.ownerId, now);
+    this.restoredAwaitingQuestions.clear();
+    for (const { sessionId, until } of handoff.awaitingQuestions) {
+      if (this.archivedSessionIds.has(sessionId)) continue;
+      this.restoredAwaitingQuestions.set(sessionId, until);
+      void readSessionInboxFacts(sessionId).then((facts) => { if (facts?.status !== 'active') this.forgetRestoredAwaitingQuestion(sessionId); }, () => undefined);
+    }
+    this.scheduleRestoredAwaitingExpiry();
+    for (const { sessionId, completionToken, completedAt } of handoff.entries) {
+      if (this.archivedSessionIds.has(sessionId) || this.state.sessions.has(sessionId) || this.state.remoteUnreadTerminals.has(sessionId)) continue;
+      this.state.remoteUnreadTerminals.set(sessionId, { sessionId, phase: 'completed', lastActivityAt: completedAt, completionToken, completionNotification: 'silent' });
+      this.handedOffUnreadIds.add(sessionId);
+    }
+  }
+
+  handOffCompletedUnread(): void {
+    const scope = this.resolveManualUnreadStorageScope();
+    if (!scope) return;
+    try {
+      const entries = this.getLocalTaskOverview().flatMap((row) => row.phase === 'completed' && row.attention && row.completionToken
+        && !isAgentIslandManualUnread(this.state, row.sessionId)
+        ? [{ sessionId: row.sessionId, completionToken: row.completionToken,
+          completedAt: this.state.sessions.get(row.sessionId)?.completedAt ?? row.lastActivityAt }]
+        : []);
+      const written = new Set(entries.map((entry) => entry.sessionId));
+      for (const sessionId of this.handedOffUnreadIds) {
+        const unread = this.state.remoteUnreadTerminals.get(sessionId);
+        if (written.has(sessionId) || this.archivedSessionIds.has(sessionId) || unread?.phase !== 'completed' || !unread.completionToken) continue;
+        entries.push({ sessionId, completionToken: unread.completionToken, completedAt: unread.lastActivityAt });
+      }
+      const now = Date.now();
+      const awaiting = new Map(this.restoredAwaitingQuestions);
+      let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
+      try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
+      for (const { sessionId, minutes } of pending) {
+        const session = this.state.sessions.get(sessionId);
+        const from = session?.running ? now : session?.lastActivityAt;
+        if (from !== undefined && !isOrcaWorkerForActivity(sessionId)) awaiting.set(sessionId, Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000));
+      }
+      writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, [...awaiting]
+        .flatMap(([sessionId, until]) => until > now && !this.archivedSessionIds.has(sessionId) ? [{ sessionId, until }] : []));
+      this.unreadHandoffWritten = true;
+    } catch (err) {
+      log.warn('completed unread handoff failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  forgetRestoredAwaitingQuestion(sessionId: string): void {
+    if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
+    this.scheduleRestoredAwaitingExpiry();
+    this.notifyTaskOverview();
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isAppContentWindow(win) && !win.webContents.isDestroyed()) win.webContents.send(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL);
+    }
+  }
+
+  noteAskUserFollowUp(sessionId: string, clientId: unknown): void {
+    if (this.restoredAwaitingQuestions.size > 0 && parseAskUserFollowUpClientId(clientId)) this.forgetRestoredAwaitingQuestion(sessionId);
+  }
+
+  listRestoredAwaitingQuestions(): string[] {
+    return this.restoredAwaitingRows(Date.now()).map(({ sessionId }) => sessionId);
+  }
+
+  restoredAwaitingQuestionTasks(): StartupInterruptedTask[] {
+    const now = Date.now();
+    const rows = this.restoredAwaitingRows(now).filter(({ sessionId }) => this.inboxFacts.get(sessionId)?.facts
+      && !isLocalActivitySuppressed(sessionId) && !isSessionHiddenSync(sessionId));
+    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now).map(({ sessionId, title }) => {
+      if (!this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
+      return { sessionId, title, startedAt: 0, direct: true, interruptions: [[sessionId, 0]] };
+    });
+  }
+
+  private restoredAwaitingRows(now: number): AgentIslandSessionSnapshot[] {
+    this.ensureManualUnreadHydrated();
+    return [...this.restoredAwaitingQuestions].flatMap(([sessionId, until]) => until <= now ? [] : [{ sessionId, phase: 'needs-interaction',
+      attention: true, lastActivityAt: until, title: this.metadataCache.get(sessionId)?.title ?? '' } as AgentIslandSessionSnapshot]);
+  }
+
+  private scheduleRestoredAwaitingExpiry(): void {
+    clearTimeout(this.restoredAwaitingTimer);
+    const next = Math.min(...this.restoredAwaitingQuestions.values());
+    if (!Number.isFinite(next)) return;
+    this.restoredAwaitingTimer = setTimeout(() => {
+      const expired = [...this.restoredAwaitingQuestions].find(([, until]) => until <= Date.now());
+      if (expired) this.forgetRestoredAwaitingQuestion(expired[0]);
+      else this.scheduleRestoredAwaitingExpiry();
+    }, Math.min(Math.max(0, next - Date.now()), 2_147_483_647));
+    this.restoredAwaitingTimer.unref?.();
+  }
+
+  private dropHandedOffUnread(sessionId: string): void {
+    if (this.handedOffUnreadIds.delete(sessionId)) this.state.remoteUnreadTerminals.delete(sessionId);
   }
 
   private persistManualUnreadStore(): void {
@@ -2000,7 +2120,7 @@ export class AgentIslandService {
     });
     const sidebarChanged = this.syncSidebarVisibilityState();
     if (!patched && !sidebarChanged) {
-      if (this.state.remoteUnreadTerminals.has(sessionId)) this.notifyTaskOverview();
+      if (this.state.remoteUnreadTerminals.has(sessionId) || this.restoredAwaitingQuestions.has(sessionId)) this.notifyTaskOverview();
       return;
     }
     if (companion?.groupId && this.state.sessions.get(sessionId)?.phase === 'completed') {
@@ -2075,6 +2195,7 @@ export class AgentIslandService {
     this.metadataLoading.add(sessionId);
     void getSessionRowSnapshot(sessionId)
       .then(async (row) => {
+        if (!row && this.state.remoteUnreadTerminals.has(sessionId) && !this.state.sessions.has(sessionId)) return;
         const companion = row?.source === 'bot'
           ? await this.readCompanionIdentityFresh(sessionId).catch((err) => {
             log.warn('companion identity load failed', {
@@ -2091,6 +2212,7 @@ export class AgentIslandService {
           projectDir: row?.projectDir ?? null,
           workspaceKind: row?.workspaceKind ?? null,
           source: row?.source ?? null,
+          ...(isDbEngineKind(row?.agentKind) ? { agentKind: dbToMakerEngineKind(row.agentKind) } : {}),
           companion,
         });
       })
@@ -2301,14 +2423,17 @@ export class AgentIslandService {
     return count;
   }
 
-  private startupInterrupted: { scope: string; epoch: number | undefined; tasks: readonly StartupInterruptedTask[] } | undefined;
+  private startupInterrupted: {
+    scope: string; epoch: number | undefined;
+    tasks: readonly StartupInterruptedTask[]; awaitingAnswer: readonly StartupInterruptedTask[];
+  } | undefined;
 
-  setStartupInterruptedTasks(tasks: readonly StartupInterruptedTask[]): void {
+  setStartupInterruptedTasks(tasks: readonly StartupInterruptedTask[], awaitingAnswer: readonly StartupInterruptedTask[] = []): void {
     const scope = activeOwnerScopeKey();
     const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
     if (this.startupInterrupted?.scope === scope && this.startupInterrupted.epoch === epoch
-      && JSON.stringify(this.startupInterrupted.tasks) === JSON.stringify(tasks)) return;
-    this.startupInterrupted = { scope, epoch, tasks };
+      && JSON.stringify([this.startupInterrupted.tasks, this.startupInterrupted.awaitingAnswer]) === JSON.stringify([tasks, awaitingAnswer])) return;
+    this.startupInterrupted = { scope, epoch, tasks, awaitingAnswer };
     this.notifyTaskOverview();
   }
 
@@ -2316,9 +2441,11 @@ export class AgentIslandService {
   private foregroundRevision = 0;
 
   getForegroundTaskActivity() {
-    const interrupted = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
-      && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted.tasks : undefined;
-    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), { includeCompanion: true, interrupted });
+    const startup = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
+      && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted : undefined;
+    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), {
+      includeCompanion: true, interrupted: startup?.tasks, awaitingAnswer: [...startup?.awaitingAnswer ?? [], ...this.restoredAwaitingQuestionTasks()],
+    });
     const key = JSON.stringify(summary);
     if (key !== this.foregroundSummaryKey) {
       this.foregroundSummaryKey = key;
@@ -2340,10 +2467,10 @@ export class AgentIslandService {
       const meta = this.metadataCache.get(row.sessionId);
       if (meta?.companion === undefined) this.ensureMetadata(row.sessionId);
       return meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page'
-        ? [{ ...row, title: meta.title ?? '' }] : [];
+        ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    this.refreshInboxFacts(rows, now);
+    this.refreshInboxFacts([...rows, ...this.restoredAwaitingRows(now).filter(({ sessionId }) => !rows.some((row) => row.sessionId === sessionId))], now);
     return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
       .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
   }
@@ -2357,18 +2484,19 @@ export class AgentIslandService {
       const stamp = row.phase === 'running' ? 'running' : `${row.phase}:${row.lastActivityAt}`;
       const cached = this.inboxFacts.get(row.sessionId);
       if (cached?.facts) wakeAt = Math.min(wakeAt, taskInboxWakeAt(cached.facts, cached.facts.autoRuns, now));
-      if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId) === stamp) continue;
-      this.inboxFactsLoading.set(row.sessionId, stamp);
+      if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId)?.stamp === stamp) continue;
+      const token = ++this.inboxFactsReadSeq;
+      this.inboxFactsLoading.set(row.sessionId, { stamp, token });
       void readSessionInboxFacts(row.sessionId)
         .then((facts) => {
-          if (this.inboxFactsLoading.get(row.sessionId) !== stamp) return;
+          if (this.inboxFactsLoading.get(row.sessionId)?.token !== token) return;
           this.inboxFactsLoading.delete(row.sessionId);
           const previous = this.inboxFacts.get(row.sessionId);
           this.inboxFacts.set(row.sessionId, { stamp, facts });
           if (JSON.stringify(previous?.facts ?? null) !== JSON.stringify(facts)) this.notifyTaskOverview();
         })
         .catch((err) => {
-          if (this.inboxFactsLoading.get(row.sessionId) === stamp) this.inboxFactsLoading.delete(row.sessionId);
+          if (this.inboxFactsLoading.get(row.sessionId)?.token === token) this.inboxFactsLoading.delete(row.sessionId);
           log.warn('session inbox facts load failed', {
             sessionId: row.sessionId,
             error: err instanceof Error ? err.message : String(err),
@@ -2401,10 +2529,11 @@ export class AgentIslandService {
     }
     const cached = this.inboxFacts.get(sessionId);
     if (cached) this.inboxFacts.set(sessionId, { stamp: '', facts: cached.facts });
-    const hadCachedOrLoading = Boolean(cached) || this.inboxFactsLoading.delete(sessionId);
+    const hadLoading = this.inboxFactsLoading.delete(sessionId);
+    const hadCachedOrLoading = Boolean(cached) || hadLoading;
     if (policyChanged) {
       this.publish();
-    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length) {
+    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length) {
       this.notifyTaskOverview();
     }
   }
@@ -2433,7 +2562,20 @@ export class AgentIslandService {
   }
 
   getTaskOverview(): AgentIslandSessionSnapshot[] {
-    return buildAgentIslandTaskOverview(this.state, Date.now(), this.companionChatProjections());
+    return buildAgentIslandTaskOverview(this.state, Date.now(), this.companionChatProjections(), this.listRestoredUnreadRows());
+  }
+
+  listRestoredUnreadRows(): AgentIslandSessionSnapshot[] {
+    return this.getLocalTaskOverview()
+      .filter((row) => !this.state.sessions.has(row.sessionId) && this.state.remoteUnreadTerminals.has(row.sessionId));
+  }
+
+  listRestoredActiveSessions(): Array<{ sessionId: string } & Record<string, unknown>> {
+    return this.listRestoredUnreadRows().map((row) => ({
+      sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
+      activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt, activityLastActivityAtMs: row.lastActivityAt,
+      ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
+    }));
   }
 
   subscribeTaskOverview(listener: () => void): () => void {

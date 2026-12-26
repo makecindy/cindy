@@ -1843,21 +1843,29 @@ describe('createContextOverflowRollover', () => {
   });
 
   const mediaFailure = 'ACP session/prompt failed (-32603): resolving message[340] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+  const unreadable = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
 
-  it.each([false, true])('continues an ACP inline media failure with text and completed work, never replaying images (cold=%s)', async cold => {
+  it.each([
+    { cold: false, failure: mediaFailure },
+    { cold: true, failure: mediaFailure },
+    { cold: false, failure: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: Error0, Message: Request inline media budget exceeded: local model proxy request body exceeds maximum allowed size, Status, Details[]' },
+    { cold: true, failure: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: Error0, Message: Request inline media budget exceeded: local model proxy request body exceeds maximum allowed size, Status, Details[]' },
+  ])('continues an ACP inline media failure with text and completed work, never replaying images (%o)', async ({ cold, failure }) => {
     const source = [
       msg('user', 'Check both pages', 'first'),
       msg('assistant', 'Page one is complete', 'progress'),
       msg('tool_result', { output: [{ type: 'image', data: 'previous-image-bytes' }] }, 'tool'),
       msg('user', { text: 'Finish page two', images: [{ url: 'data:image/jpeg;base64,last-image-bytes' }], files: [] }, 'last'),
-      msg('error', JSON.stringify({ message: mediaFailure, reason: 'acp-request-failed' }), 'failure'),
+      msg('error', JSON.stringify({ message: failure, reason: 'acp-request-failed' }), 'failure'),
     ];
     const deps = makeDeps(source, 'acp');
-    if (cold) deps.getLiveSession.mockReturnValue(undefined);
+    deps.getLiveSession.mockReturnValue(cold ? undefined : { isTurnRunning: () => false });
     const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: deps.getLiveSession });
     expect(await rollover.prepareUnhealthySession('s1')).toBe(false);
     expect(await rollover.prepareUnhealthySession('s1', 'ordinary')).toBe(false);
-    expect(await rollover.prepareUnhealthySession('s1', undefined, false, undefined, true)).toBe(true);
+    expect(await rollover.prepareUnhealthySession('s1', 'ordinary', true, undefined, 'follow-up')).toBe(false);
+    expect(await rollover.prepareUnhealthySession('s1', undefined, true, undefined, { retryUserClientId: 'last' })).toBe(false);
+    expect(await rollover.prepareUnhealthySession('s1', undefined, false, undefined, 'continue')).toBe(true);
     expect(deps.closeSession).toHaveBeenCalledTimes(cold ? 0 : 1);
     expect(deps.commitRebuild).toHaveBeenCalledExactlyOnceWith('s1', expect.any(String), expect.objectContaining({
       reason: 'native-session-recovery', sourceUserClientId: 'last', sourceAgentKind: 'acp',
@@ -1892,9 +1900,65 @@ describe('createContextOverflowRollover', () => {
         getSessionRow: async () => ({ ...await deps.getSessionRow(), agentDeviceId: scenario === 'remote' ? 'peer' : null }),
         listReplayMessages: async () => scenario === 'stale' ? [...source, msg('assistant', 'Done', 'a2')] : source,
       });
-      expect(await rollover.prepareUnhealthySession('s1', undefined, false, undefined, true)).toBe(false);
+      expect(await rollover.prepareUnhealthySession('s1', undefined, false, undefined, 'continue')).toBe(false);
       expect(deps.closeSession).not.toHaveBeenCalled();
       expect(deps.commitRebuild).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ message: unreadable }, { reason: 'acp-request-failed', unreadableMedia: true, errorStatus: 400 }])(
+    'recovers a terminal ACP media rejection only on an explicit desktop action (%o)', async error => {
+      const source = [msg('user', 'Finish report', 'u1'), msg('error', JSON.stringify(error), 'failure')];
+      const deps = makeDeps(source, 'acp');
+      deps.getLiveSession.mockReturnValue(undefined);
+      const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: deps.getLiveSession });
+      expect(await rollover.prepareUnhealthySession('s1')).toBe(false);
+      expect(await rollover.prepareUnhealthySession('s1', 'unmarked', true)).toBe(false);
+      expect(await rollover.prepareUnhealthySession('s1', undefined, false, undefined, 'continue')).toBe(true);
+      expect(deps.commitRebuild).toHaveBeenCalledOnce();
+      expect(deps.setPendingHandoff).toHaveBeenCalledExactlyOnceWith('s1', expect.stringContaining('Finish report'), 3);
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['answered', 'diagnostic', 'nonterminal', 'quota', 'quoted', 'provider changed', 'stale retry', 'stale native id',
+    'already rebuilt', 'handoff started', 'runtime replaced', 'became busy', 'background task', 'remote', 'SSH', 'bot', 'replay changed'] as const)(
+    'keeps native history when unreadable media recovery is ineligible (%s)', async scenario => {
+      const source = [
+        msg('user', 'Finish report', 'u1'),
+        { ...msg('error', {
+          reason: 'acp-request-failed', message: scenario === 'quoted' ? `User quoted: "${unreadable}"` : unreadable,
+          diagnosticOnly: scenario === 'diagnostic', isTerminal: scenario !== 'nonterminal',
+          errorStatus: scenario === 'quota' ? 429 : 400,
+          providerId: scenario === 'provider changed' ? 'prior-provider' : undefined,
+        }, 'rejected', 3), agentMeta: scenario === 'stale native id' ? { sdkSessionId: 'prior' } : null },
+      ];
+      if (scenario === 'answered') source.push(msg('assistant', 'Done', 'newer'));
+      const deps = makeDeps(source, 'acp');
+      if (scenario === 'already rebuilt') deps.findLatestRebuildMeta.mockResolvedValue({ createdAt: 3, rowid: 1 });
+      let busy = false;
+      const runtime = { isTurnRunning: () => busy, listBackgroundTasks: () => scenario === 'background task' ? [{}] : [] };
+      deps.getLiveSession.mockReturnValue(runtime);
+      const rollover = createContextOverflowRollover({
+        ...deps,
+        getRuntimeSession: deps.getLiveSession,
+        getSessionRow: async () => ({
+          ...await deps.getSessionRow(), source: scenario === 'bot' ? 'bot' : 'desktop',
+          agentDeviceId: scenario === 'remote' ? 'device' : null, remoteHostId: scenario === 'SSH' ? 'host' : null,
+        }),
+        listReplayMessages: async () => {
+          if (scenario === 'runtime replaced') deps.getLiveSession.mockReturnValue({ isTurnRunning: () => false });
+          if (scenario === 'handoff started') deps.hasExternalRecoveryOwner.mockReturnValue(true);
+          busy = scenario === 'became busy';
+          return scenario === 'replay changed' ? [...source, msg('error', { message: unreadable }, 'later')] : source;
+        },
+      });
+      expect(await rollover.prepareUnhealthySession('s1', undefined, true, undefined, {
+        retryUserClientId: scenario === 'stale retry' ? 'different' : 'u1',
+      })).toBe(false);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+      expect(deps.setPendingHandoff).not.toHaveBeenCalled();
     },
   );
 
@@ -2680,6 +2744,9 @@ describe('createContextOverflowRollover', () => {
     '400 InvalidParameter: ' + piItemLimitText,
     'OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
     'Azure OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
+    'API Error: 400 Invalid input: Maximum of 256 items allowed in input.',
+    'API Error: 400 Invalid input: maximum of 32 items allowed in input.',
+    JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }),
   ])('hands off a Pi input item limit to the next fresh input once: %s', async sdkError => {
     const source = [
       msg('user', 'Continue the dense tool task', 'failed'),
