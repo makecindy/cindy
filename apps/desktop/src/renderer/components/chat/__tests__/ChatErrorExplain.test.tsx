@@ -92,6 +92,25 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     expect(screen.queryByTestId('notice-explain-trigger')).toBeNull();
   });
 
+  it.each([
+    { code: 402, error: { code: 'rate_limit_exceeded' } },
+    { error: { code: '402', type: 'rate_limit_error' } },
+  ])('keeps the gateway balance action and saved quota notice for payment errors: %j', async (response) => {
+    const i18n = await createZhI18n();
+    const message = JSON.stringify(response);
+    const onViewBalance = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={message} agentKind="pi" errorSourceProviderId="xd" onViewBalance={onViewBalance} onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} providerId="openai" />
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.errorBanner.viewBalance') }));
+    expect(onViewBalance).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(i18n.t('chat.errorBanner.providerQuotaExhaustedWithProvider', { provider: 'OpenAI' }))).toBeTruthy();
+    expect(screen.queryByText(i18n.t('providerError.RATE_LIMITED'))).toBeNull();
+  });
+
   it('uses the supplied retry time for throttling in both views without suggesting account recovery', async () => {
     const i18n = await createZhI18n();
     const message = 'HTTP 429: {"error":{"type":"rate_limit_error"}}';
