@@ -4,7 +4,9 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createOverrideSettingsFile, portableOverrideSettings } from '../override-settings-file.js';
+import {
+  createOverrideSettingsFile, isPreservingUnreadableSettingsFilesByDefault, portableOverrideSettings,
+} from '../override-settings-file.js';
 
 interface Settings {
   enabled: boolean;
@@ -96,5 +98,46 @@ describe('portableOverrideSettings', () => {
     expect(portable.readCustomized()).toEqual({});
     current = second;
     expect(portable.readCustomized()).toEqual({ limit: 7 });
+  });
+
+  it('keeps an initially malformed file on disk under the Desktop default without poisoning cache', () => {
+    expect(isPreservingUnreadableSettingsFilesByDefault()).toBe(false);
+    const { settings, file } = store();
+    fs.writeFileSync(file, '{"limit":', 'utf8');
+    const portable = portableOverrideSettings(settings);
+    expect(() => portable.readCustomized()).toThrow(/unavailable/);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"limit":');
+    fs.writeFileSync(file, JSON.stringify({ limit: 4 }), 'utf8');
+    expect(portable.readCustomized()).toEqual({ limit: 4 });
+  });
+
+  it('keeps a file that becomes malformed after a valid read and preserves Desktop writePatch behavior', () => {
+    expect(isPreservingUnreadableSettingsFilesByDefault()).toBe(false);
+    const { settings, file } = store();
+    settings.writePatch({ limit: 9 });
+    const portable = portableOverrideSettings(settings);
+    expect(portable.readCustomized()).toEqual({ limit: 9 });
+    fs.writeFileSync(file, '{"limit":', 'utf8');
+    expect(() => portable.readCustomized()).toThrow(/unavailable/);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"limit":');
+    settings.writePatch({ limit: 8 });
+    expect(portable.readCustomized()).toEqual({ limit: 8 });
+  });
+
+  it('refreshes on external edits without re-reading unchanged files', () => {
+    const { settings, file } = store();
+    settings.writePatch({ limit: 6 });
+    const portable = portableOverrideSettings(settings);
+    const readSpy = vi.spyOn(fs, 'readFileSync');
+    try {
+      expect(portable.readCustomized()).toEqual({ limit: 6 });
+      expect(portable.readCustomized()).toEqual({ limit: 6 });
+      expect(readSpy).not.toHaveBeenCalled();
+      fs.writeFileSync(file, JSON.stringify({ limit: 11 }), 'utf8');
+      expect(portable.readCustomized()).toEqual({ limit: 11 });
+      expect(readSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });
