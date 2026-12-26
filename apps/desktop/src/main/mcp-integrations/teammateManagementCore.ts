@@ -35,6 +35,7 @@ export interface TeammateProfileRecord {
   canonicalSessionId?: string;
   skills: string[];
   capabilities: Record<string, unknown>;
+  modelConfig?: Record<string, unknown>;
 }
 
 export interface TeammateCapabilityEntry {
@@ -417,8 +418,9 @@ export function createTeammateManagementCore(ports: TeammateManagementCorePorts)
       return runGuarded(params, isWrite, 'MANAGE_PROFILE_FAILED', '读取或修改伙伴资料失败。', async ({ assertCurrent, assertSync }) => {
         const profile = await requireLocalProfile(params.teammateId, assertCurrent);
         if (params.operation.action === 'get') {
-          const explicit = ports.readExplicitModelChain(profile.capabilities);
-          const effective = await ports.readEffectiveModelChain(profile.capabilities);
+          const modelConfig = profile.modelConfig ?? profile.capabilities;
+          const explicit = ports.readExplicitModelChain(modelConfig);
+          const effective = await ports.readEffectiveModelChain(modelConfig);
           await assertCurrent();
           const cloudSnapshot = ports.cloud.snapshot();
           const actor = cloudSnapshot.actors.find((item) => item.externalId === profile.id);
