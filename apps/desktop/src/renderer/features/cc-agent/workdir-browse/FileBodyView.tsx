@@ -905,7 +905,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         />
       ) : null}
       <MermaidLightboxHost />
-      <MermaidSourceEditorHost />
+      <MermaidSourceEditorHost scopeRef={bodyRootRef} />
       <MarkdownImageLightboxHost sessionId={sessionId} />
       <div
         className={cn(
