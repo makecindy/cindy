@@ -357,6 +357,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       return {
         ok: true,
         status: response.deferred ? 'deferred' : 'applied',
+        ...(response.deferred && response.pendingUntilSend ? { effectiveBoundary: 'next_send' as const } : {}),
         generation: response.generation ?? acpControl.generation,
         effectiveProfile,
         pendingMutation: acpControl.pending as SessionRuntimePendingProjection<AgentKind | Kind> | null,
@@ -442,6 +443,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
     return {
       ok: true,
       status: response.deferred ? 'deferred' : 'applied',
+      ...(response.deferred && response.pendingUntilSend ? { effectiveBoundary: 'next_send' as const } : {}),
       generation: response.generation ?? control.generation,
       effectiveProfile: control.effectiveOverride ?? profiles.effective,
       pendingMutation: control.pending as SessionRuntimePendingProjection<AgentKind | Kind> | null,

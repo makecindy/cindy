@@ -425,6 +425,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   onPendingSwitchChanged?(
     sessionId: string,
     intent: PublicAgentSwitchIntent | null,
+    runtimeOptions?: { preserveEffective?: boolean },
   ): void;
   onUserRouteSelectionLanded?(sessionId: string): void | Promise<void>;
   log: {

@@ -133,6 +133,7 @@ export type ApplySessionRuntimeSelection = (
   deferred: boolean;
   superseded: boolean;
   generation?: number;
+  pendingUntilSend?: boolean;
   persistedRoute?: true;
   effectiveProviderId?: string | null;
   effectiveModelId?: string;
@@ -918,7 +919,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (supersededByOwnerBoundary() || agentSwitchPending.get(sessionId) !== intent) {
           return { deferred: false, superseded: true };
         }
-        agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
+        const projectedIntent = projectPendingAgentSwitchIntent(intent);
+        if (stageExplicitAgentSelection) {
+          agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectedIntent, { preserveEffective: true });
+        } else {
+          agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectedIntent);
+        }
         const generation = stageExplicitAgentSelection ? acceptSessionRuntimeMutation({
           sessionId, source: 'agent', deferred: true,
           profile: buildDeferredRuntimeSelectionProfile({

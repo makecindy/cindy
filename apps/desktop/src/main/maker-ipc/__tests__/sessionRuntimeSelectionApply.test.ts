@@ -33,11 +33,13 @@ import {
 } from '../sessionAgentSwitchHandler.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import {
+  acceptSessionRuntimeMutation,
   clearOwnerScopedSessionRuntimeSelection,
   clearSessionRuntimeControlState,
   getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot,
   recordUserSessionRuntimeMutation,
+  projectSessionRuntimeControl,
 } from '../sessionRuntimeControl.js';
 import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
 import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionRuntimeControlSettlement.js';
@@ -315,12 +317,12 @@ describe('Pi model changes under the session lock', () => {
 describe('remembering a local model', () => {
   it.each([
     ...(['explicit', 'model-group', 'fallback'] as const).flatMap(reason =>
-      (['tracker', 'native', 'late-native'] as const).map(busy => ({ reason, busy, axis: undefined as 'effort' | 'fast' | undefined, productionCallback: false, coldAxis: false }))),
+      (['tracker', 'native', 'late-native'] as const).map(busy => ({ reason, busy, axis: undefined as 'effort' | 'fast' | undefined, productionCallback: false, coldAxis: false, activeOverride: false }))),
     ...(['explicit', 'model-group'] as const).flatMap(reason =>
-      (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis => ({ reason, busy: 'tracker' as const, axis, productionCallback: false, coldAxis })))),
-    ...(['explicit', 'model-group'] as const).map(reason => ({ reason, busy: 'tracker' as const, axis: undefined, productionCallback: true, coldAxis: false })),
+      (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis => ({ reason, busy: 'tracker' as const, axis, productionCallback: false, coldAxis, activeOverride: false })))),
+    ...(['explicit', 'model-group'] as const).flatMap(reason => [false, true].map(activeOverride => ({ reason, busy: 'tracker' as const, axis: undefined, productionCallback: true, coldAxis: false, activeOverride }))),
   ])(
-    'restores a busy Codex tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis)', async ({ reason, busy, axis, productionCallback, coldAxis }) => {
+    'restores a busy Codex tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pending-restart-'));
     const file = path.join(directory, 'sessions.db');
     let sqlite = new Database(file);
@@ -357,6 +359,11 @@ describe('remembering a local model', () => {
     provider.models.codex = [{ id: model, name: model, contextWindow: 250_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }];
     f.catalog.providers.push({ ...provider, id: 'codex-target' });
     const pickedKey = ['codex', 'codex-target', model].join('\0');
+    const baseline = { agentKind: 'codex' as const, model, providerId: 'openai', effort: 'high' as const, fastMode: false };
+    const effectiveOverride = { ...baseline, providerId: 'active-override' };
+    const previousGeneration = activeOverride ? acceptSessionRuntimeMutation({
+      sessionId: id, source: 'agent', profile: effectiveOverride, deferred: false,
+    }) : 0;
     const applySessionRuntimeSelection: Parameters<typeof createSessionControlRuntimeWriter>[0]['applySessionRuntimeSelection'] =
       (task, next, providerId, selection, internalOptions) =>
         f.select(task, next, providerId, undefined, selection, internalOptions);
@@ -372,7 +379,7 @@ describe('remembering a local model', () => {
       shouldApplyExclusiveProviderRerouteLive: () => false,
       keepSessionTaskChoice: vi.fn(async () => {}),
       readSessionRuntimeProfiles: async () => ({
-        effective: { agentKind: 'codex', model, providerId: 'openai', effort: 'high', fastMode: false },
+        effective: getSessionRuntimeControlSnapshot(id).effectiveOverride ?? baseline,
         control: getSessionRuntimeControlSnapshot(id),
       }),
       applySessionRuntimeSelection,
@@ -384,15 +391,20 @@ describe('remembering a local model', () => {
         routeChangeAttribution: { by: 'agent', reason: 'fallback' },
       })).resolves.toMatchObject({ deferred: true, generation: 1 });
     } else {
-      const result = await writer({ targetSessionId: id, expectedGeneration: 0,
+      const result = await writer({ targetSessionId: id, expectedGeneration: previousGeneration,
         patch: { model, providerId: 'codex-target', effort: 'high', fastMode: false },
         ...(reason === 'model-group' ? { preserveModelGroupBinding: true, modelGroupPickedKey: pickedKey } : {}),
       });
-      expect(result).toMatchObject({ ok: true, status: 'deferred', generation: productionCallback ? 2 : 1,
+      expect(result).toMatchObject({ ok: true, status: 'deferred', generation: previousGeneration + (productionCallback ? 2 : 1),
         pendingMutation: { profile: { providerId: 'codex-target' } } });
       if (productionCallback && result.ok) {
         expect(result.generation).toBe(getSessionRuntimeControlSnapshot(id).generation);
         expect(getSessionRuntimeControlSnapshot(id).pending).toMatchObject({ profile: { providerId: 'codex-target' } });
+        if (activeOverride) {
+          expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
+          expect(result.effectiveProfile).toEqual(effectiveOverride);
+        }
+        expect(result).toMatchObject({ effectiveBoundary: 'next_send' });
         const followup = await writer({ targetSessionId: id, expectedGeneration: result.generation,
           patch: { effort: 'high' } });
         expect(followup).toMatchObject({ ok: true, status: 'deferred', pendingMutation: { profile: { providerId: 'codex-target' } } });
