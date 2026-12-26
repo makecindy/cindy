@@ -18,6 +18,7 @@ vi.mock('react-native', () => ({
 }));
 
 const { createSevereJsStallMonitor, startSevereJsStallMonitor, SEVERE_JS_STALL_COOLDOWN_MS } = await import('./jsStallWatchdog');
+const { timedStallWork } = await import('./stallWork');
 const foreground = await import('@/platform/appForegroundState');
 
 function setup(active = true) {
@@ -155,6 +156,80 @@ describe('severe JS stall monitor lifecycle', () => {
     expect(report).toHaveBeenCalledWith(8_000);
     stop();
   });
+});
+
+it('reads long tasks only for qualifying stalls and reports the longest one', () => {
+  let now = 0;
+  const reportHealth = vi.fn();
+  const readLongTaskMs = vi.fn((from: number, to: number) => (to - from === 2300 ? undefined : 400));
+  const monitor = createSevereJsStallMonitor({ now: () => now, report: vi.fn(), reportHealth, readLongTaskMs, isActive: () => true });
+  const tick = (stall: number) => { now += 1_000 + stall; monitor.tick(); };
+  tick(0);
+  tick(900);
+  tick(6000);
+  tick(50_000);
+  expect(readLongTaskMs).not.toHaveBeenCalled();
+  monitor.resetBaseline();
+  const base = now;
+  tick(1100);
+  tick(2300);
+  tick(1200);
+  expect(readLongTaskMs.mock.calls.map((range) => range.map((at) => at - base))).toEqual([[1000, 2100], [3100, 5400], [6400, 7600]]);
+  expect(reportHealth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ durationMs: 2300, longTaskMs: undefined }));
+  tick(1100);
+  expect(readLongTaskMs).toHaveBeenCalledTimes(3);
+});
+
+it('samples through one unregistered observer across foreground visits and restarts', () => {
+  let now = 0;
+  let tick!: () => void;
+  let change!: (state: 'active' | 'background') => void;
+  let constructed = 0;
+  let registered = 0;
+  vi.stubGlobal('PerformanceObserver', class {
+    static supportedEntryTypes = ['longtask'];
+    constructor() { constructed += 1; }
+    observe() { registered += 1; }
+    disconnect() { registered -= 1; }
+    takeRecords() { return [{ startTime: now - 2000, duration: 2000 }]; }
+  });
+  const reportHealth = vi.fn();
+  const start = () => startSevereJsStallMonitor(vi.fn(), {
+    now: () => now,
+    getAppState: () => 'active',
+    subscribeAppState(listener) { change = listener; return { remove: vi.fn() }; },
+    setInterval(callback) { tick = callback; return 1; },
+    clearInterval: vi.fn(),
+  }, { reportHealth });
+  const frame = timedStallWork('frameHandleMs', () => { now += 500; });
+  const stallThreeTimes = () => {
+    for (const ms of [3300, 2100, 2200]) {
+      now += ms;
+      tick();
+      expect(registered).toBe(0);
+    }
+  };
+  let stop = start();
+  try {
+    for (let visit = 1; visit <= 3; visit += 1) {
+      stallThreeTimes();
+      expect(reportHealth).toHaveBeenCalledTimes(visit);
+      expect(reportHealth).toHaveBeenLastCalledWith({ code: 'JS_STALL_BURST', durationMs: 2300, stallCount: 3,
+        foregroundElapsedMs: 7600, longTaskMs: 2000, frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 });
+      frame();
+      change('background');
+      now += 120_000;
+      change('active');
+    }
+    stop();
+    stop = start();
+    stallThreeTimes();
+    expect(reportHealth).toHaveBeenCalledTimes(4);
+    expect(constructed).toBe(1);
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
 });
 
 it('detects repeated foreground stalls below five seconds, isolating suspends and limiting reports', () => {

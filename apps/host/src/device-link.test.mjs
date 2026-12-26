@@ -93,7 +93,7 @@ import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
 import { deliverHostPluginPush } from '../../desktop/src/main/hostPluginPushDelivery.ts';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from '../../desktop/src/main/hostComposerDraftPush.ts';
-import { mutateHostComposerDraft, pinHostComposerDraftProfile, resetHostComposerDraftsCacheForTest } from './agent/composer-drafts.ts';
+import { mutateHostComposerDraft, pinHostComposerDraftProfile, publishHostComposerDraftChanges, resetHostComposerDraftsCacheForTest } from './agent/composer-drafts.ts';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
@@ -256,6 +256,7 @@ test('a Host draft edit reaches every desktop window and linked controller only 
   pinHostComposerDraftProfile(profile);
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
   const hub = createEventHub();
+  t.after(publishHostComposerDraftChanges(hub.publish));
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
     getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
@@ -4492,6 +4493,58 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'needs-interaction' && p.payload?.interactionKind === 'permission'));
 
   hub.publish({ type: 'interaction_dismissed', sessionId: 'task-1', requestId: 'perm-1', reason: 'resolved' });
+  const beforeWithdrawn = c1Pushes.length;
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-1',
+    reason: 'question_withdrawn',
+    resolvedAs: 'deny',
+    withdrawalReason: '已从日志确认',
+    decision: { kind: 'ask_user_question', answers: { q1: 'private-draft' } },
+  });
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-empty',
+    reason: 'question_withdrawn',
+    withdrawalReason: '',
+  });
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-nonstring',
+    reason: 'question_withdrawn',
+    withdrawalReason: 123,
+  });
+  await waitFor(() => c1Pushes.slice(beforeWithdrawn).some(
+    p => p.ch === 'maker:interaction-dismissed' && p.payload?.requestId === 'ask-withdrawn-nonstring',
+  ));
+  assert.deepEqual(
+    c1Pushes.slice(beforeWithdrawn)
+      .filter(p => p.ch === 'maker:interaction-dismissed' && p.payload?.requestId?.startsWith('ask-withdrawn-'))
+      .map(p => p.payload),
+    [
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-1',
+        reason: 'question_withdrawn',
+        resolvedAs: 'deny',
+        withdrawalReason: '已从日志确认',
+      },
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-empty',
+        reason: 'question_withdrawn',
+        withdrawalReason: '',
+      },
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-nonstring',
+        reason: 'question_withdrawn',
+      },
+    ],
+  );
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'completed' && p.payload?.attention === true));
 

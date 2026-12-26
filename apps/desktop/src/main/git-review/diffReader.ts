@@ -629,7 +629,7 @@ async function readRawDiff(
     return stdout;
   }
 
-  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw'];
+  const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short'];
   if (includeNumstat) args.push('--numstat');
   args.push('-z', '--no-color', '-M');
   if (source === 'staged') args.push('--cached');
