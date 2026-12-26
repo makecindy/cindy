@@ -2239,6 +2239,56 @@ test('a queued attachment stays accepted when another edit advances the revision
   assert.equal(f.current().headers.subject, 'Other edit');
 });
 
+test('an attachment selection rejects and keeps the conflict banner when an autosave reports a conflict', async () => {
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+    write: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return undefined;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Local conflict' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-conflict',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'conflict.txt', bytes: 9 },
+  });
+  await selectStarted.promise;
+  f.externalEdit({ body: 'Remote conflict' });
+  releaseWrite.resolve();
+  await saving;
+  releaseSelect.resolve();
+  await pending;
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-conflict')?.status, 'rejected');
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+  assert.match(f.cards.at(-1).draft?.status ?? '', /正文/);
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some(a => a.filename === 'conflict.txt'), false);
+});
+
 test('an attachment render does not republish a stale card after a concurrent edit', async () => {
   const held = [];
   let holdAfter = -1;

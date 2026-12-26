@@ -1402,6 +1402,12 @@ var cindyMail = (function () {
         var selected = await adapter.selectAccount(record.account);
         if (!isLiveDraft(key, edit))
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (edit.error?.stale) {
+          const staleError = edit.error;
+          if (selected.ok)
+            await showMailDraft({ callId: record.callId }, selected, edit.readBack, staleError.message, key, edit.fields, true, false, undefined, () => isLiveDraft(key, edit) && edit.error === staleError);
+          return { ok: false, execution: 'not_executed', message: staleError.message };
+        }
         if (!selected.ok) {
           if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
             scheduleMailSave(key, record.callId, copy.failed);
