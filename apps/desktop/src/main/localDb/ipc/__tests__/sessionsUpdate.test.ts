@@ -15,7 +15,8 @@ import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
-import { readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
+import * as projectRoot from '../../../projectDirectoryRoot.js';
+import { projectForUserTask, readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
@@ -3311,6 +3312,30 @@ it('excludes non-sidebar project sessions and non-ready or shared imports from t
   await expect(invokeCreate({
     id: 'from-bot-task-project', workingDir: botTaskDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
   })).resolves.toMatchObject({ workspaceKind: 'project', projectDir: botTaskDir });
+});
+
+it.each([true, false])('preserves Windows non-ASCII project paths (ready import: %s)', async (imported) => {
+  const db = h.sqlite!;
+  const directory = 'C:/École';
+  db.prepare("UPDATE sessions SET working_dir = ?, project_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'")
+    .run(directory, directory);
+  if (imported) {
+    runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
+  }
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const absolute = vi.spyOn(path, 'isAbsolute').mockImplementation(path.win32.isAbsolute);
+  const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
+    .mockResolvedValue({ ok: true, workingDir: directory });
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(await readNewTaskWorkspaceKind(directory)).toBe('project');
+    expect(await projectForUserTask(directory)).toEqual({ workspaceKind: 'project', projectDir: directory });
+    expect(await readNewTaskWorkspaceKind('C:/Ecole')).toBe('dialogue');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    existing.mockRestore();
+    absolute.mockRestore();
+  }
 });
 
 it('only infers visible, ready local imports and respects exact registration and explicit opt-out', async () => {

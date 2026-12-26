@@ -16,7 +16,7 @@ import { botSessionLinks, recentWorkdirs, sessionImports, sessions } from '../lo
 import { ordinaryTaskSourceFilter } from '../localDb/sessionVisibility.js';
 import { inspectSidebarHiddenProjectKeys, loadSidebarSettingsSnapshot, setLocalProjectHidden } from '../sidebarSettingsStoreCore.js';
 import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
-import { isWindowsPathLike, workingDirComparisonKey, workingDirEquals } from '../../shared/workingDir.js';
+import { isWindowsPathLike, normalizeWorkingDirForStorage, workingDirComparisonKey, workingDirEquals } from '../../shared/workingDir.js';
 import type { ProjectsRootState } from '../../shared/projectsRoot.js';
 import { readProjectsRootDirectory } from '../projects-root-settings.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -155,7 +155,8 @@ function workingDirSqlEquals(
   if (/^[a-z]:\/$/.test(key)) {
     return sql`(lower(rtrim(${stripped}, '/')) = ${key.slice(0, 2)} AND substr(${stripped}, 3, 1) = '/')`;
   }
-  return sql`lower(rtrim(${stripped}, '/')) = ${key}`;
+  // SQLite lower() folds only ASCII. Keep the original Unicode spelling alongside the JS key.
+  return sql`lower(rtrim(${stripped}, '/')) IN (${key}, lower(${normalizeWorkingDirForStorage(directory)}))`;
 }
 
 async function hasImportedProject(context: LocalProjectContext, directory: string) {
