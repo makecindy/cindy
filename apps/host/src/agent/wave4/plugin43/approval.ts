@@ -203,7 +203,6 @@ export function createPluginApprovalRuntime(ports: Ports) {
         } catch (error) {
           failure = { error };
         }
-        // The gate remembers false. Only an explicit decline should suppress first use.
         return !declined;
       });
       if (failure) throw failure.error;
