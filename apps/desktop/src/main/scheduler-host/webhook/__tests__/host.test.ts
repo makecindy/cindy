@@ -499,7 +499,7 @@ describe('ScheduleWebhookHost', () => {
     expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
   });
 
-  it.each(['notified', 'silent', 'unverified'] as const)('rearms deferred PR schedules on %s webhook health loss', async (mode) => {
+  it.each(['notified', 'silent', 'unverified'] as const)('rearms deferred PR schedules and reports the uncovered PR on %s webhook health loss', async (mode) => {
     const prUrl = 'https://github.com/example/project/pull/42';
     scheduler.schedules = [{
       id: 'pr-follow-42',
@@ -510,7 +510,9 @@ describe('ScheduleWebhookHost', () => {
       prTrigger: { url: prUrl, change: 'any' },
     } as Schedule];
     await host.stop();
+    const onUncoveredGithubPrs = vi.fn();
     host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, {
+      onUncoveredGithubPrs,
       remote: {
         baseUrl: () => 'https://example.invalid',
         isSignedIn: () => true,
@@ -530,12 +532,14 @@ describe('ScheduleWebhookHost', () => {
         remoteTransport.deps?.onChanged?.();
         await vi.advanceTimersByTimeAsync(30_000);
         expect(host.githubEventsHealthy(prUrl)).toBe(true);
+        expect(onUncoveredGithubPrs).toHaveBeenLastCalledWith([]);
       }
       expect(scheduler.rearmDeferredPrSchedules).not.toHaveBeenCalled();
       remoteTransport.healthyUrls.clear();
       if (mode === 'notified') remoteTransport.deps?.onChanged?.();
       else await vi.advanceTimersByTimeAsync(30_000);
       expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledExactlyOnceWith([prUrl.toLowerCase()]);
+      if (mode !== 'notified') expect(onUncoveredGithubPrs).toHaveBeenLastCalledWith([prUrl.toLowerCase()]);
       await host.stop();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledTimes(1);

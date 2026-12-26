@@ -2,15 +2,20 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Scheduler } from '@cindy/maker-scheduler';
 
 const mocks = vi.hoisted(() => ({
+  syncPrListeners: vi.fn(), stopPrListeners: vi.fn(), notifyPrs: vi.fn(async () => {}),
   construct: vi.fn(), start: vi.fn(async () => {}), stop: vi.fn(async () => {}), unwatch: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: { isPackaged: true }, BrowserWindow: {}, Notification: {} }));
 vi.mock('../index.js', () => ({ ScheduleWebhookHost: class {
-  constructor(scheduler: unknown) { mocks.construct(scheduler); }
+  constructor(...args: unknown[]) { mocks.construct(...args); }
   start = mocks.start;
   stop = mocks.stop;
   receiver = () => 'cloud';
 } }));
+vi.mock('../githubPrEvents.desktop.js', () => ({
+  syncGithubPrListeners: mocks.syncPrListeners, stopGithubPrListeners: mocks.stopPrListeners,
+}));
+vi.mock('../../../git-context/ipc.js', () => ({ notifyGithubPrEvents: mocks.notifyPrs }));
 vi.mock('../../../device-link/deviceName.js', () => ({ deviceName: () => 'fixture' }));
 vi.mock('../../../authManager.js', () => ({
   getAuthState: () => ({ ownerGeneration: 1 }), onAuthStateChange: () => mocks.unwatch,
@@ -97,4 +102,17 @@ it('preserves the startup error if cleanup also fails', async () => {
   expect(scheduleWebhookReceiver()).toBe('unavailable');
   expect(mocks.unwatch).toHaveBeenCalledOnce();
   expect(warn).toHaveBeenCalledWith(expect.any(String), { error: String(stopError) });
+});
+
+it('listens for the PRs the App leaves uncovered, and drops both listeners and late events with the host', async () => {
+  await startScheduleWebhooks({} as Scheduler, {});
+  mocks.construct.mock.calls[0][2].onUncoveredGithubPrs(['pr']);
+  const [urls, , refresh] = mocks.syncPrListeners.mock.calls[0];
+  expect(urls).toEqual(['pr']);
+  await refresh('pr', { reason: 'event', notify: [] });
+  const isCurrent = (mocks.notifyPrs.mock.calls[0] as unknown[])[1] as () => boolean;
+  expect(isCurrent()).toBe(true);
+  await stopScheduleWebhooks();
+  expect(mocks.stopPrListeners).toHaveBeenCalledOnce();
+  expect(isCurrent()).toBe(false);
 });

@@ -2,11 +2,14 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { installedTool } from '../managed-tools/installed.js';
-import { ghArtifact } from './ghArtifact.js';
+import { GH_VERSION, PREVIOUS_GH_VERSION, ghArtifact, type GhVersion } from './ghArtifact.js';
 
 let managedRoot: string | undefined;
 export function configureManagedGhRoot(root: string): void {
   managedRoot = root;
+}
+export function managedGhRoot(): string | undefined {
+  return managedRoot;
 }
 
 export function systemGhBinary(
@@ -51,19 +54,27 @@ export function exposeManagedGhOnPath(
   env[key] = entries.join(paths.delimiter);
 }
 
+async function installedVersion(root: string, version: GhVersion): Promise<string | undefined> {
+  const artifact = ghArtifact(process.platform, process.arch, version);
+  return artifact && installedTool(root, artifact);
+}
+
+async function installedManagedGh(root: string): Promise<string | undefined> {
+  return await installedVersion(root, GH_VERSION) ?? installedVersion(root, PREVIOUS_GH_VERSION);
+}
+
+export async function managedGhNeedsUpgrade(): Promise<boolean> {
+  if (!managedRoot || await installedVersion(managedRoot, GH_VERSION)) return false;
+  return !!await installedVersion(managedRoot, PREVIOUS_GH_VERSION);
+}
+
 export async function exposeInstalledManagedGh(): Promise<void> {
   const root = managedRoot;
-  const artifact = ghArtifact(process.platform, process.arch);
-  if (!root || !artifact) return;
-  const installed = await installedTool(root, artifact);
+  if (!root) return;
+  const installed = await installedManagedGh(root);
   if (installed && managedRoot === root) exposeManagedGhOnPath(root, installed);
 }
 
 export async function resolveGhBinary(): Promise<string> {
-  const artifact = ghArtifact(process.platform, process.arch);
-  if (managedRoot && artifact) {
-    const installed = await installedTool(managedRoot, artifact);
-    if (installed) return installed;
-  }
-  return systemGhBinary();
+  return (managedRoot && await installedManagedGh(managedRoot)) || systemGhBinary();
 }
