@@ -2747,6 +2747,19 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
+      "limitedAppearance": {
+        "label": "Efek antarmuka",
+        "mascot": "Kucing hitam",
+        "options": {
+          "off": "Tidak ada",
+          "christmas": "Salju sepanjang tahun"
+        },
+        "menu": {
+          "hideMascot": "Sembunyikan kucing",
+          "closeAll": "Matikan semua",
+          "openSettings": "Buka pengaturan tampilan"
+        }
+      },
       "appIcon": {
         "label": "Ikon Dock",
         "description": "Pilih ikon yang dipakai aplikasi di Dock",

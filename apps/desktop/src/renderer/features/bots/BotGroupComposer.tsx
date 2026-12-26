@@ -18,6 +18,7 @@ import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
 import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
+import { WinterFieldCap } from '@/components/xmas/WinterLayer';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -942,6 +943,7 @@ export function BotGroupComposer({
         {mention.list}
         <div ref={setPetField} className="relative w-full">
           <ComposerPetSlot scope={thread ? null : groupId} field={petField} activity={running ? 'running' : error ? 'failed' : 'idle'} />
+          <WinterFieldCap field={petField} mascot={!thread} busy={running} />
           <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div

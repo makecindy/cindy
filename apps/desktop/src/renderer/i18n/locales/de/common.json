@@ -2750,6 +2750,19 @@
       },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
+      "limitedAppearance": {
+        "label": "Oberflächeneffekte",
+        "mascot": "Schwarze Katze",
+        "options": {
+          "off": "Keine",
+          "christmas": "Ganzjähriger Schnee"
+        },
+        "menu": {
+          "hideMascot": "Katze ausblenden",
+          "closeAll": "Alles ausschalten",
+          "openSettings": "Zu den Darstellungseinstellungen"
+        }
+      },
       "appIcon": {
         "label": "Dock-Symbol",
         "description": "Wähle das Symbol, das die App im Dock verwendet",
