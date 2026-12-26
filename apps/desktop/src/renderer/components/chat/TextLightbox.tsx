@@ -118,6 +118,10 @@ function hasInitialLineTarget(initialLine?: number): boolean {
   return initialLine != null && Number.isFinite(initialLine) && initialLine >= 1;
 }
 
+function isMermaidDocumentPath(filePath: string): boolean {
+  return /\.(mmd|mermaid)$/i.test(filePath);
+}
+
 export function TextLightbox(props: TextLightboxProps) {
   const collection = useContext(ActivePreviewCollection);
   const disabled = useAutoSidebarPreviewDisabled();
@@ -131,7 +135,8 @@ export function TextLightbox(props: TextLightboxProps) {
     !collection &&
     !hasInitialLineTarget(props.initialLine) &&
     getMediaPreviewOpenPreference() === 'sidebar';
-  const directTarget = isDirectSidebarFileCandidate(props.filePath)
+  const isMermaid = isMermaidDocumentPath(props.filePath);
+  const directTarget = !isMermaid && isDirectSidebarFileCandidate(props.filePath)
     ? resolveSidebarFileTarget({
         target,
         ctx,
@@ -146,7 +151,8 @@ export function TextLightbox(props: TextLightboxProps) {
     onOpened: props.onClose,
     errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
   });
-  const items = useOpeningCollection(props.filePath);
+  const openingItems = useOpeningCollection(props.filePath);
+  const items = wantSidebar && target && isMermaid ? null : openingItems;
   const directMediaRedirect = wantSidebar && isMediaKind && Boolean(target);
   useLightboxLayerPresence(!suppressModal && !directMediaRedirect && !items && props.trackPresence !== false);
   if (suppressModal) return null;
@@ -169,7 +175,7 @@ export function TextLightbox(props: TextLightboxProps) {
   return kind === 'text' ||
     kind === 'markdown' ||
     kind === 'html' ||
-    /\.(mmd|mermaid)$/i.test(props.filePath) ? (
+    isMermaid ? (
     <TextDocumentLightbox {...props} />
   ) : (
     <Suspense
@@ -287,7 +293,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     loadState.phase === 'ready';
   const localActionsReady = !remoteOrigin || remoteCopy !== null;
   const deferredSidebarTarget =
-    loadState.phase === 'ready' && localActionsReady
+    !isMermaidDocumentPath(filePath) && loadState.phase === 'ready' && localActionsReady
       ? resolveSidebarFileTarget({
           target: sidebarTarget,
           ctx: sessionFileCtx,
@@ -945,8 +951,17 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     <FocusScope onUnmountAutoFocus={restorePreviewFocus} trapped loop asChild>
       {overlay}
     </FocusScope>, document.body);
-  if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource && !showingChanges)
-    return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} fullscreenMenu={changesMenu} onClose={handleClose} />;
+  if (isMermaidDocumentPath(filePath) && loadState.phase === 'ready' && !showSource && !showingChanges)
+    return (
+      <MarkdownMermaidBlock
+        raw={loadState.content}
+        fullscreen
+        fullscreenFallback={documentView}
+        fullscreenMenu={changesMenu}
+        forceModal={forceModal || targetLine !== null}
+        onClose={handleClose}
+      />
+    );
   return documentView;
 }
 
