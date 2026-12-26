@@ -2215,12 +2215,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     dropHandlers,
     dropRejections,
     dismissDropRejection,
+    clearDropRejections,
   } = useGroupAttachmentDrop({
     scopeKey: attachmentScope,
     enabled: canDropAttachments,
     attachmentsCount: attachmentState.attachments.length,
     getAttachmentsCount: attachmentState.getAttachmentsCount,
     addFiles: attachmentState.addFiles,
+    clearRejections: attachmentState.clearRejections,
   });
 
   if (state.kind === 'loading') {
@@ -2619,6 +2621,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             dragOver={dragOver}
             extraRejections={dropRejections}
             onDismissExtraRejection={dismissDropRejection}
+            onClearExtraRejections={clearDropRejections}
             quote={quoteDraft ? { view: quoteDraft, display: resolveBotGroupQuote(quoteDraft, quoteSources) } : null}
             onQuoteChange={setQuoteDraft}
             onQuoteAccepted={acceptQuote}

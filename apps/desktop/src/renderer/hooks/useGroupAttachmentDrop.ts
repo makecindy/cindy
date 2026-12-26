@@ -52,6 +52,7 @@ export interface UseGroupAttachmentDropOptions {
   attachmentsCount: number;
   getAttachmentsCount?: () => number;
   addFiles: (files: readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void> | void;
+  clearRejections?: () => void;
 }
 
 export interface UseGroupAttachmentDropReturn {
@@ -59,6 +60,7 @@ export interface UseGroupAttachmentDropReturn {
   dropHandlers: GroupAttachmentDropHandlers;
   dropRejections: AttachmentRejection[];
   dismissDropRejection: (id: string) => void;
+  clearDropRejections: () => void;
 }
 
 const pendingDropSlotsByScope = new Map<string, number>();
@@ -117,6 +119,7 @@ export function useGroupAttachmentDrop({
   attachmentsCount,
   getAttachmentsCount,
   addFiles,
+  clearRejections,
 }: UseGroupAttachmentDropOptions): UseGroupAttachmentDropReturn {
   const { t } = useTranslation();
   const [dragOver, setDragOver] = useState(false);
@@ -129,6 +132,7 @@ export function useGroupAttachmentDrop({
   const attachmentsCountRef = useRef(attachmentsCount);
   const getAttachmentsCountRef = useRef(getAttachmentsCount);
   const addFilesRef = useRef(addFiles);
+  const clearRejectionsRef = useRef(clearRejections);
 
   if (scopeKeyRef.current !== scopeKey) {
     scopeKeyRef.current = scopeKey;
@@ -141,6 +145,7 @@ export function useGroupAttachmentDrop({
   attachmentsCountRef.current = attachmentsCount;
   getAttachmentsCountRef.current = getAttachmentsCount;
   addFilesRef.current = addFiles;
+  clearRejectionsRef.current = clearRejections;
 
   const resetDrag = useCallback(() => {
     dragCounterRef.current = 0;
@@ -183,6 +188,10 @@ export function useGroupAttachmentDrop({
 
   const dismissDropRejection = useCallback((id: string) => {
     setDropRejections((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const clearDropRejections = useCallback(() => {
+    setDropRejections([]);
   }, []);
 
   const onDragEnter: DragEventHandler<HTMLElement> = useCallback((event) => {
@@ -231,6 +240,7 @@ export function useGroupAttachmentDrop({
       && isDataOwnerGenerationCurrent(dropOwner)
       && isDraftDiscardTokenCurrent(dropDraftToken);
 
+    clearRejectionsRef.current?.();
     const ghostMediaUri = getGhostMediaHandoverFromDataTransfer(event.dataTransfer);
     if (ghostMediaUri) {
       setDropRejections([]);
@@ -329,5 +339,6 @@ export function useGroupAttachmentDrop({
     },
     dropRejections,
     dismissDropRejection,
+    clearDropRejections,
   };
 }

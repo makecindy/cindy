@@ -69,7 +69,7 @@ export interface UseAttachmentsReturn {
   updateFile: (id: string, patch: Partial<AttachedFile>) => void;
   discardFiles: () => void;
   restoreFiles: (files: readonly AttachedFile[]) => AttachedFile[];
-  clearFiles: (options?: { keepPending?: boolean }) => void;
+  clearFiles: (options?: { keepPending?: boolean; keepRejections?: boolean }) => void;
 }
 
 export interface PendingImage {
@@ -994,11 +994,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     setRejections([]);
   }, [finishImages]);
 
-  const clearFiles = useCallback((options?: { keepPending?: boolean }) => {
+  const clearFiles = useCallback((options?: { keepPending?: boolean; keepRejections?: boolean }) => {
     if (!options?.keepPending) finishImages();
     setAttachments([]);
     attachmentsRef.current = [];
-    setRejections([]);
+    if (!options?.keepRejections) setRejections([]);
   }, [finishImages]);
 
   const pendingImages = pending.filter(image => getAttachmentDestination(image.scope).liveScope);
