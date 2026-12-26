@@ -1172,6 +1172,7 @@ import { createPluginScreenRelay } from './remote-desktop-viewer/pluginHostRelay
 import { createViewerRelay } from './remote-desktop-viewer/hostRelayCore.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
+import { installCatMini } from './cat-mini/window.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
 import { createResourceUsageWindow } from './resource-usage-window/window.js';
 import { registerResourceUsageWindowIpc } from './resource-usage-window/ipc.js';
@@ -4585,6 +4586,7 @@ const resourceUsageWindowController = new ResourceUsageWindowController({
   },
 });
 registerResourceUsageWindowIpc({ controller: resourceUsageWindowController });
+const catMini = installCatMini(() => mainWindowRef);
 const viewerRelay = hostClientMode
   ? createViewerRelay(() => hostManagementIpcProxy, sender => capturePickerDocument?.(sender))
   : undefined;
@@ -6451,6 +6453,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
   mainWindowRef = mainWindow;
   mainWindowHasLiveProjection = false;
   syncMainWindowBackgroundThrottling();
+  mainWindow.once('ready-to-show', () => catMini.restore());
   trackMainWindow(mainWindow, () => isQuitting);
   applyMainWindowBackgroundThrottling();
   applyPageZoomLevel(mainWindow, getPersistedWindowZoom());
@@ -6467,6 +6470,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
     }
     clearSecondaryWindowPrewarmTimer();
     resourceUsageWindowController.destroyWindow();
+    catMini.destroy();
     windowsQuotaPanel?.destroyWindow();
     linuxQuotaPanelLifecycle.onMainWindowClosed();
     remoteDesktopViewerWindows.reset();
@@ -11752,6 +11756,7 @@ async function initializeReadyDesktop(): Promise<void> {
       }
     },
     onReady: async (userId) => {
+      catMini.restore();
       if (hostClientMode) return;
       const startupHooksStartedAt = performance.now();
       let startupPhaseStartedAt = startupHooksStartedAt;
@@ -12589,6 +12594,7 @@ onQuit(
 );
 onQuit('auth-manager', () => authManager.dispose(), 'sync');
 onQuit('windows-process-scan-workers', disposeWindowsProcessScanWorkers, 'sync');
+onQuit('cat-mini', () => catMini.dispose(), 'sync');
 onQuit('resource-usage-window', () => resourceUsageWindowController.dispose(), 'sync');
 onQuit('rsb-window', () => rsbWindowController.dispose(), 'sync');
 onQuit('sidebar-tab-windows', () => sidebarTabWindowsController.dispose(), 'sync');

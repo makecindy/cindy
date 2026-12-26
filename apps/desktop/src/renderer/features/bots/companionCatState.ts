@@ -1,19 +1,8 @@
 import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { WorkingPhase } from '../../../shared/workingStatus';
 
-export type CompanionCatState =
-  | 'idle'
-  | 'listening'
-  | 'thinking'
-  | 'replying'
-  | 'voice'
-  | 'searching'
-  | 'working'
-  | 'awaiting'
-  | 'error'
-  | 'done'
-  | 'unread'
-  | 'offline';
+import type { CompanionCatState } from '../../../shared/catMini';
+export type { CompanionCatState } from '../../../shared/catMini';
 
 const SEARCHING_PHASES: ReadonlySet<WorkingPhase> = new Set([
   'searching',

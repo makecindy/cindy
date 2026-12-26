@@ -88,6 +88,7 @@ function sourceRevision(source: BotRemoteResourceSource): string {
     source.currentVersion,
     source.invitation?.stage ?? '',
     source.updatedAt,
+    source.lastMessageRole ?? '',
     source.lastMessageAt ?? 0,
     source.lastReplyAt ?? 0,
     source.lastReadAt ?? 0,
@@ -128,6 +129,7 @@ export function botRemoteCollectionItemFromSource(
       pinned: Boolean(source.pinnedAt),
       ...(source.pinnedAt ? { pinnedAt: source.pinnedAt } : {}),
       ...(source.description ? { subtitle: source.description } : {}),
+      ...(source.lastMessagePreview && (source.lastMessageRole === 'assistant' || source.lastMessageRole === 'user') ? { previewRole: source.lastMessageRole } : {}),
       ...(source.lastMessagePreview ? { preview: source.lastMessagePreview } : {}),
       ...(source.activityAt ? { timestamp: source.activityAt } : {}),
       avatar: {
