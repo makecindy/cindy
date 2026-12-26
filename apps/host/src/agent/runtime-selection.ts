@@ -658,6 +658,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     if ((await readSessionSource(sessionId)) === 'review') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
     }
+    assertRequestCurrent();
   };
   const captureSharedTaskSettingGuard: SessionRuntimeSelectionPorts['captureSharedTaskSettingGuard'] =
     sessionId => createSharedTaskSettingGuard(undefined, sessionId, { admitted: false });
@@ -678,13 +679,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     }),
     log: deps.log,
   }));
-  const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = async (sessionId, patch, options) => {
-    assertRequestCurrent();
-    return persistSessionFieldsWith(explicitPorts<Parameters<typeof persistSessionFieldsWith>[0]>({
-      captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
-      applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
-    }), sessionId, patch, options);
-  };
+  const persistSessionFields: SessionRuntimeSelectionPorts['persistSessionFields'] = (sessionId, patch, options) => persistSessionFieldsWith(explicitPorts<Parameters<typeof persistSessionFieldsWith>[0]>({
+    captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
+    applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
+  }), sessionId, patch, options);
   function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
     if (!deps.agentLocation) throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId: deviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
     return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, true);
@@ -1524,7 +1522,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     switchAgent(params: Parameters<typeof performSessionAgentSwitch>[1]) {
       const guard = createSharedTaskSettingGuard(undefined, String(params.sessionId), { admitted: false });
-      const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent: guard.admit });
+      const assertSelectionCurrent = () => { assertRequestCurrent(); guard.admit(); };
+      const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent });
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
     },
     providerGroupSessionSwitch: providerGroupSessionSwitch(params => performSessionAgentSwitch({

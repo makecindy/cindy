@@ -25,6 +25,7 @@ import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHostAtContext } from './ipc-bindings/maker-at-context.js';
 import { createHostDeviceLink } from './device-link.ts';
+import { createHostServer } from './server.mjs';
 import { createHostWriteAdmission } from './agent/profile-hold.ts';
 import { createEventHub } from './events.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
@@ -432,4 +433,33 @@ test('a linked write that waited across a hold is refused and the next one goes 
   assert.equal(h.profileState.committed, 0);
   assert.equal((await h.desktop.invoke('host', request)).ok, true);
   assert.equal(h.profileState.committed, 1);
+});
+
+test('a remote control change that waited for the settings lock across a hold is refused at the control entry', async t => {
+  const h = await harness(t);
+  const entered: Record<string, PromiseWithResolvers<void>> = { enable: Promise.withResolvers<void>() };
+  const server = createHostServer({ token: 'token', instanceId: 'host-a', probe: () => ({}), isOwnerReady: () => true,
+    remoteControl: async (action: string) => {
+      const work = h.host.setEnabled(action === 'enable');
+      entered[action]?.resolve();
+      return work;
+    } });
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const send = async (action: string) => (await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/control/remote`, {
+    method: 'POST', headers: { authorization: 'Bearer token', 'content-type': 'application/json' },
+    body: JSON.stringify({ action, instanceId: 'host-a' }),
+  })).status;
+  assert.equal(await send('disable'), 200);
+  const lock = path.join(h.profile, 'device-link-settings.json.lock');
+  fs.writeFileSync(lock, String(process.pid));
+  const old = send('enable');
+  await entered.enable!.promise;
+  h.queue.holdForDesktop('desktop owns the profile');
+  assert.equal(await h.queue.releaseDesktopHold(), true);
+  fs.rmSync(lock);
+  assert.equal(await old, 409);
+  assert.equal(h.host.state().enabled, false);
+  assert.equal(await send('enable'), 200);
+  assert.equal(h.host.state().enabled, true);
 });
