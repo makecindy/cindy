@@ -189,6 +189,7 @@ import {
 } from '@/device-link/deviceDirectoryCache';
 import {
   clearAllDeviceProviders,
+  clearRemoteProviderAutoRefreshUnsupported,
   evictDeviceProviders,
   getCachedDeviceProviders,
   markDeviceProvidersStale,
@@ -2411,6 +2412,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             minIntervalMs: 30_000,
           });
         }
+        clearRemoteProviderAutoRefreshUnsupported(snap.deviceId);
         resetControlledPluginEnginesBackoff(snap.deviceId);
         if (!getCachedDeviceProviders(snap.deviceId)
           && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
