@@ -230,7 +230,10 @@ export class IssueConfirmBridge {
     clearTimeout(entry.timeoutId);
     entry.resolve(decision);
     try {
-      if (entry.isCurrentOwner?.()) entry.activityService?.handleInteractionDismissed(entry.sessionId, requestId);
+      // The island outlives account changes, but notification retirement uses the active owner.
+      entry.activityService?.handleInteractionDismissed(entry.sessionId, requestId, {
+        localOnly: !entry.isCurrentOwner?.(),
+      });
     } catch {
       this.deps.logger?.warn('issue-confirm: activity dismissal failed');
     }

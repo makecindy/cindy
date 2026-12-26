@@ -10450,7 +10450,7 @@ describe('async questions handed off across a restart', () => {
 });
 
 describe('same-account issue confirmation', () => {
-  async function setup() {
+  async function setup(isCurrentOwner = () => true) {
     const { AgentIslandService } = await import('../service.js');
     const { IssueConfirmBridge } = await import('../../github-issue/issueConfirmBridge.js');
     const service = new AgentIslandService({ getMainWindow: () => null });
@@ -10469,11 +10469,31 @@ describe('same-account issue confirmation', () => {
       const result = bridge.request(sessionId, draft, {
         appVersion: '1', platform: 'darwin', arch: 'arm64', osVersion: '1',
         harness: 'Claude Code', modelId: 'private', region: 'cn',
-      }, { platform: { kind: 'platform', login: 'private' } }, undefined, () => true);
+      }, { platform: { kind: 'platform', login: 'private' } }, undefined, isCurrentOwner);
       return { result, id: bridge.pendingSnapshots(sessionId).at(-1)!.request.requestId };
     };
     return { service, sessionId, send, muted, bridge, draft, request };
   }
+
+  it('clears expired local activity without retiring notifications under a different owner', async () => {
+    let owned = true;
+    const { service, sessionId, send, request } = await setup(() => owned);
+    vi.useFakeTimers();
+    try {
+      const pending = request();
+      await Promise.resolve();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([pending.id]);
+      owned = false;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await pending.result).toEqual({ confirmed: false, reason: 'timeout' });
+      expect(service.getNotificationRequestIds(sessionId)).toEqual([]);
+      expect(service.getSessionActivitySnapshot(sessionId)?.phase).not.toBe('needs-interaction');
+      expect(retireAnsweredMobileNotifications).not.toHaveBeenCalledWith(sessionId, pending.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('tracks each request independently and sends only generic text', async () => {
     const { service, sessionId, send, bridge, draft, request } = await setup();

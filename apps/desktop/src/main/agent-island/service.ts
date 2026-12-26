@@ -1556,8 +1556,8 @@ export class AgentIslandService {
     this.publish();
   }
 
-  handleInteractionDismissed(sessionId: string, requestId: string): void {
-    retireAnsweredMobileNotifications(sessionId, requestId);
+  handleInteractionDismissed(sessionId: string, requestId: string, options?: { localOnly: boolean }): void {
+    if (!options?.localOnly) retireAnsweredMobileNotifications(sessionId, requestId);
     this.permissionRequests.delete(requestId);
     const now = Date.now();
     applyAgentIslandInteractionDismissed(this.state, sessionId, requestId, now);
