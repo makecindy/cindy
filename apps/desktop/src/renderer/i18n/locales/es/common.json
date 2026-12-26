@@ -7369,7 +7369,7 @@
         "description": "Permite que los Agents consulten y controlen un dispositivo Android conectado mediante ADB",
         "toggleAria": "Activar o desactivar la automatización de Android",
         "refresh": "Volver a comprobar",
-        "toggleHint": "Se aplica en toda la máquina a las nuevas sesiones Agent únicamente.",
+        "toggleHint": "Se aplica en todo este ordenador. Las nuevas sesiones de Agent usan el ajuste actual y las sesiones compatibles en ejecución sincronizan los cambios al quedar inactivas o en el siguiente turno.",
         "status": {
           "checking": "Comprobando el estado del ADB…",
           "disabled": "La automatización de Android está desactivada. Actívala para detectar ADB y dispositivos.",
@@ -7507,7 +7507,7 @@
           "windowsHint": "Windows no requiere permisos adicionales del sistema. Mantén visible la aplicación de destino en el escritorio activo mientras trabaja el Agent.",
           "linuxHint": "Linux no usa los permisos TCC de macOS; asegúrate de que la sesión de escritorio actual permita inspeccionar ventanas y automatizar la entrada."
         },
-        "toggleHint": "Esta opción solo se aplica a las sesiones de Agent que se inicien después; no afecta a las sesiones que ya están en ejecución.",
+        "toggleHint": "Las nuevas sesiones de Agent usan el ajuste actual y las sesiones compatibles en ejecución sincronizan los cambios al quedar inactivas o en el siguiente turno. Las sesiones sin actualización automática necesitan una nueva sesión.",
         "noProjectHint": "Abre Configuración desde una tarea de proyecto para activar o desactivar el control directo de la computadora para ese proyecto.",
         "update": {
           "available": "Nueva versión v{{version}} disponible. Es posible que debas volver a conceder los permisos del sistema después de actualizar.",
@@ -15352,7 +15352,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} no tiene ningún Cindy en línea en una computadora ahora mismo.\nAbre y conecta Cindy en tu computadora y vuelve a intentarlo.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} aún no ha elegido una computadora para este grupo.\nElige una computadora y esta solicitud continuará automáticamente.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "La computadora que {{name}} eligió para este grupo está desconectada.\nConecta Cindy en esa computadora o elige otra.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite responder sin herramientas. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo, o cambiar los permisos para los miembros del grupo."
         }
       },
       "settings": {
@@ -25904,6 +25905,8 @@
         "saveChanges": "Guardar cambios",
         "saving": "Guardando…",
         "saved": "Guardado",
+        "openSession": "Ir a la tarea",
+        "openSessionAria": "Ir a la tarea de {{name}}",
         "saveAndContinue": "Guardar y continuar",
         "editingMember": "Editando a {{name}}",
         "remainingChanges": "Se guardaron algunos cambios. Vuelve a intentar guardar los demás.",
@@ -28519,6 +28522,7 @@
       "SETUP_TRANSFER_BUSY": "La otra computadora está atendiendo otra solicitud de configuración. Vuelve a intentarlo en un momento",
       "SETUP_TRANSFER_INVALID": "La respuesta de la otra computadora no se puede leer",
       "SETUP_SOURCE_OUTDATED": "Actualiza Cindy en la otra computadora para copiar esto",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Este equipo no pudo conectarse. Comprueba la conexión de este equipo e inténtalo de nuevo.",
       "SETUP_SOURCE_UNAVAILABLE": "La otra computadora no responde",
       "SSH_AUTHORIZE_FAILED": "La otra computadora no pudo agregar la nueva clave a este servidor",
       "SSH_KEYGEN_FAILED": "Esta computadora no pudo crear una clave SSH (se necesita ssh-keygen)",
@@ -30408,5 +30412,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este equipo ha desactivado el control remoto para el equipo de destino. Vuelve a activarlo en la configuración de Cindy en este dispositivo.",
     "localRevoked": "Este equipo ha revocado el acceso remoto para el equipo de destino. Vuelve a autorizarlo en la configuración de Cindy en este dispositivo."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Cerrar",
+    "message": "La ventana se recuperó automáticamente después de quedarse sin memoria. Las tareas en curso se conservaron.",
+    "return": "Volver a la tarea original"
   }
 }
