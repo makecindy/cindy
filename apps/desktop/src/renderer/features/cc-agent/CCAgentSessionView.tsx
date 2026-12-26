@@ -7691,6 +7691,7 @@ function CCAgentSessionContent({
         <DiffPanelContainer
           className="wallpaper-message-viewport relative min-h-0 flex-1"
           data-plugin-ui-element="messages"
+          data-plugin-ui-selection-task={viewVisible && localTaskComposer ? confirmedSessionId : undefined}
         >
           {import.meta.env.DEV ? (
             <Profiler id="message-stream" onRender={onStreamProfile}>
