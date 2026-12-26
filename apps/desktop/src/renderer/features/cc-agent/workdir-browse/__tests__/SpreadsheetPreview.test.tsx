@@ -98,6 +98,26 @@ describe('spreadsheetExt & csvParser', () => {
     expect(data.totalRows).toBe(3);
   });
 
+  it('uses a leading CSV separator directive without counting it against preview limits', () => {
+    const data = parseDelimitedPreview('\uFEFFSEP=;\r\n地点;数量\r\n"上海;浦东";2\r\n北京;5', { maxRows: 2 });
+    expect(data.rows).toEqual([['地点', '数量'], ['上海;浦东', '2']]);
+    expect(data.totalRows).toBe(3);
+    expect(data.totalColumns).toBe(2);
+    expect(data.truncatedRows).toBe(true);
+    expect(parseDelimitedPreview('sep=|\na|b').rows).toEqual([['a', 'b']]);
+    expect(parseDelimitedPreview('sep=\t\ra\tb').rows).toEqual([['a', 'b']]);
+    expect(parseDelimitedPreview('sep=,\na,b').rows).toEqual([['a', 'b']]);
+  });
+
+  it('keeps ordinary CSV data and explicit TSV delimiters intact', () => {
+    expect(parseDelimitedPreview('sep=;\na\tb', { delimiter: '\t' }).rows).toEqual([['sep=;'], ['a', 'b']]);
+    expect(parseDelimitedPreview('sep=;,\nsep=;\na,b').rows).toEqual([['sep=;', ''], ['sep=;'], ['a', 'b']]);
+    expect(parseDelimitedPreview('"sep=;"\na,b').rows).toEqual([['sep=;'], ['a', 'b']]);
+    expect(parseDelimitedPreview('sep=;\r\n').rows).toEqual([['sep=;']]);
+    expect(parseDelimitedPreview('sep=;\r\n\r\n').rows).toEqual([['sep=;'], ['']]);
+    expect(parseDelimitedPreview('sep=;\n\na;b').rows).toEqual([[''], ['a', 'b']]);
+  });
+
   it('stops retaining rows when their preview text reaches the cumulative budget', () => {
     const field = 'x'.repeat(4096);
     const csv = Array.from({ length: 130 }, () => field).join('\n');
@@ -179,6 +199,20 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(parseDelimitedPreview).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('radio', { name: '表格' }));
     expect(screen.getByRole('cell', { name: '成都' })).toBeTruthy();
+    expect(writeFileMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the separator directive in the editable source only', () => {
+    const content = 'sep=;\n地点;数量\n"上海;浦东";2\n';
+    render(
+      <FileBodyView workdir="/workspace" relPath="sales.csv" content={{
+        kind: 'text', relPath: 'sales.csv', content, size: content.length, mtimeMs: 1, truncated: false,
+      }} />,
+    );
+    expect(screen.getByRole('cell', { name: '上海;浦东' })).toBeTruthy();
+    expect(screen.getByText('2 行 · 2 列')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: '原文' }));
+    expect((screen.getByTestId('mock-plaintext-editor') as HTMLTextAreaElement).value).toBe(content);
     expect(writeFileMock).not.toHaveBeenCalled();
   });
 
