@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { render } from '@testing-library/react';
+import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -79,6 +81,41 @@ it.each([
   const document = apply.mock.calls[0][0];
   expect(composerDocumentProjectedText(document)).toBe(expectedText);
   expect(document.nodes.at(-1)).toEqual(quote);
+});
+
+it('keeps the last @ match inside a keyboard-safe scroller in a short task pane', async () => {
+  const palette = await import('@/session/composerPalette');
+  const items = Array.from({ length: 6 }, (_, i) => ({ type: 'file', name: 'plan' + i, relPath: 'docs/plan' + i }));
+  const selectAtResource = vi.fn();
+  const scroll = vi.fn(({ children }: React.PropsWithChildren) => React.createElement('section', null, children));
+  const source = pageTree.statements.filter(node => ts.isFunctionDeclaration(node)
+    && ['SessionComposerPalette', 'ComposerPaletteFrame'].includes(node.name?.text ?? '')).map(node => node.getText(pageTree)).join('\n');
+  const code = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const Palette = runInNewContext(code + '\nSessionComposerPalette;', {
+    React, ...React, ...palette, useTranslation: () => ({ t: (key: string) => key }),
+    useThemedStyles: () => ({}), makeStyles: {}, useTheme: () => ({ colors: {} }),
+    View: ({ children }: React.PropsWithChildren) => children, Text: 'span', ScrollView: scroll,
+    detectComposerPluginTrigger: () => null, isSharedTaskPeer: () => false, ComposerPluginPalette: () => null,
+    ComposerPaletteRow: ({ primary, onPress }: { primary: string; onPress: () => void }) =>
+      React.createElement('button', { onClick: onPress }, primary),
+    buildComposerPaletteCacheKey: () => 'project',
+    readAtResourceScanCache: () => ({ fresh: true, result: { items, truncated: false } }),
+  });
+  const view = render(React.createElement(Palette, {
+    source: createComposerDraftSource(textComposerDocument('read @plan')), commandsRef: { current: [] },
+    canUseComposer: true, canUseRemoteSessionControls: true, deviceId: 'd1', currentSession: { workingDir: 'project' },
+    nativeShellLayout: { paletteMaxHeight: 96 }, selectAtResource,
+  }));
+  try {
+    expect(view.getAllByRole('button')).toHaveLength(5);
+    expect(scroll.mock.calls.at(-1)?.[0]).toMatchObject({ keyboardShouldPersistTaps: 'handled', nestedScrollEnabled: true });
+    const last = view.getByRole('button', { name: 'plan4' });
+    expect(last.closest('section')).not.toBeNull();
+    last.click();
+    expect(selectAtResource).toHaveBeenCalledExactlyOnceWith(items[4]);
+  } finally {
+    view.unmount();
+  }
 });
 
 it.each([false, true])('stops dictation only on a tap of the overlay, not when a swipe starts there (native=%s)', (nativeComposerAvailable) => {
