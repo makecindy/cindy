@@ -5,6 +5,7 @@ import * as MediaLibrary from 'expo-media-library/legacy';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { i18n } from '@/i18n';
+import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { runMobileImageWork } from './mobileImageWorkQueue';
 import {
   MOBILE_IMAGE_PREPROCESS_MAX_BYTES,
@@ -135,6 +136,7 @@ export function useContextSheetMediaAssets(input: {
   const [readStatus, setReadStatus] = useState<ContextSheetMediaStatus>(cached ? 'ready' : 'idle');
   const [libraryReadable, setLibraryReadable] = useState(false);
   const loadSeqRef = useRef(0);
+  const requestingPermissionRef = useRef(false);
   const first = input.first ?? DEFAULT_FIRST[input.kind];
 
   const load = useCallback(async (requestIfNeeded: boolean) => {
@@ -149,7 +151,12 @@ export function useContextSheetMediaAssets(input: {
       if (seq !== loadSeqRef.current) return;
       let permission = current;
       if (!permission.granted && permission.canAskAgain && requestIfNeeded) {
-        permission = await MediaLibrary.requestPermissionsAsync(false, ['photo']);
+        requestingPermissionRef.current = true;
+        try {
+          permission = await MediaLibrary.requestPermissionsAsync(false, ['photo']);
+        } finally {
+          requestingPermissionRef.current = false;
+        }
         if (seq !== loadSeqRef.current) return;
         readSeq = ++lastReadSeq;
       }
@@ -168,6 +175,12 @@ export function useContextSheetMediaAssets(input: {
       setReadStatus(assetsCache.has(input.kind) ? 'ready' : 'unavailable');
     }
   }, [first, input.kind]);
+
+  const status = cached === undefined && readStatus === 'ready'
+    ? 'denied'
+    : cached && (readStatus === 'idle' || readStatus === 'loading' || readStatus === 'unavailable')
+      ? 'ready'
+      : readStatus;
 
   const enabledLoadRef = useRef<typeof load | null>(null);
   useEffect(() => {
@@ -205,6 +218,14 @@ export function useContextSheetMediaAssets(input: {
     };
   }, [input.enabled, libraryReadable, load]);
 
+  useEffect(() => {
+    if (!input.enabled || status !== 'denied') return;
+    const subscription = subscribeAppForegroundState((state) => {
+      if (state === 'active' && !requestingPermissionRef.current) void load(false);
+    });
+    return () => subscription.remove();
+  }, [input.enabled, status, load]);
+
   const requestPermission = useCallback(() => {
     if (enabledLoadRef.current !== load) return;
     const seq = loadSeqRef.current;
@@ -222,11 +243,6 @@ export function useContextSheetMediaAssets(input: {
     })();
   }, [load]);
 
-  const status = cached === undefined && readStatus === 'ready'
-    ? 'denied'
-    : cached && (readStatus === 'idle' || readStatus === 'loading' || readStatus === 'unavailable')
-      ? 'ready'
-      : readStatus;
   return { assets: cached ?? NO_ASSETS, requestPermission, status };
 }
 
