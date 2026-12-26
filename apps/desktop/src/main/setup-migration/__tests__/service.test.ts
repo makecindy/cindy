@@ -138,7 +138,7 @@ describe('shortcut migration receipts', () => {
     const target = () => open('target.json');
     expect(source.setOverride('toggle-sidebar', combo)).toBeNull();
     expect(target().setOverride('open-terminal', combo)).toBeNull();
-    async function migrate(deviceId = 'dev-old', afterPatch?: () => void, beforeWrite?: () => void, failPatchCall?: number) {
+    async function migrate(deviceId = 'dev-old', afterPatch?: (signOut: () => void) => void, beforeWrite?: () => void, failPatchCall?: number) {
       const state = createOverrideSettingsFile<PersistedSetupMigrationState>({
         filePath: () => path.join(root, 'setup-migration-state.json'),
         defaults: { lastRun: null, suggestionDismissed: false },
@@ -151,7 +151,7 @@ describe('shortcut migration receipts', () => {
         return binding && occupied.has(binding.code) ? { unavailable: binding } : undefined;
       });
       const settings = local.portableSettings();
-      const { service } = harness({
+      const { service, setOwner } = harness({
         executionRoot: () => root,
         readState: () => state.read(),
         updateState: (edit, assertWritable, publishLocked) => state.updateAtomic(
@@ -168,7 +168,7 @@ describe('shortcut migration receipts', () => {
         const apply = settings.applyPatch;
         settings.applyPatch = async (...args) => {
           const written = await apply(...args);
-          afterPatch();
+          afterPatch(() => setOwner(null));
           return written;
         };
       }
@@ -215,6 +215,20 @@ describe('shortcut migration receipts', () => {
     expect(target().getOverrides()).toEqual({ 'save-file': null });
     expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
     expect(target().getOverrides()).toEqual(source.getOverrides());
+  });
+
+  it('does not replay a shortcut reset after a retry published but lost its session before settling', async () => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    target().clearOverride('open-terminal');
+    await expect(migrate('dev-old', signOut => {
+      if (target().getOverrides()['toggle-sidebar']) signOut();
+    })).rejects.toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+    expect(target().getOverrides()).toEqual(source.getOverrides());
+    target().clearOverride('toggle-sidebar');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(target().getOverrides()).toEqual({ 'save-file': null });
   });
 
   it('retries a main window shortcut from the same source after another app releases it', async () => {
