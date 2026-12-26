@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ChatOperationReceipts, createChatRoomOperations, type RoomAuthority } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
-import { createChatGroupProjection, type Member, type Message } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
+import { createChatGroupProjection, type Member, type Message, type Snapshot } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { ChatResponseError } from '../../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { admitHostProfile } from '../handover-admission.js';
 import { createChatServerReadsRuntime, type ChatReadsLease, type ChatReadsSession } from './chatServerReadsRuntime.js';
@@ -142,6 +142,11 @@ async function setup(t: TestContext, options: { legacy?: boolean } = {}) {
   });
   const logs: unknown[] = [];
   const runtime = createChatServerReadsRuntime({
+    reactorSnapshot: (room): Snapshot => ({
+      room: { id: room, kind: 'group', name: 'Room', topic: '', description: '', response_mode: 'all', speaking_mode: 'auto',
+        created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', revision: 1, archived: false },
+      members, messages: [], cursor: '0',
+    }),
     session: () => (state.owner === session.owner ? session : { ...session, owner: state.owner }),
     identity: () => ({
       self: state.self, projection,

@@ -31,6 +31,7 @@ import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostDocumentRegistry } from '../ipc/document-lifetime.js';
 import { createWave4RuntimeOwners, type Wave4OwnerSources, type BatchOnePorts, type BatchTwoPorts } from '../agent/wave4/runtimeOwners.js';
 import { completeProductionOwnerStartup, startHostProductionOwner } from './production-owner-startup.js';
+import { resolveSessionRecordFinalizationPorts } from '../agent/wave4/sessionRecordFinalizationCore.js';
 import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { startHostSharedTasks } from './shared-tasks-stage5.js';
 import { Session, type AgentSessionHandle, type Capabilities, type Logger } from '@cindy/maker-core';
@@ -393,7 +394,7 @@ test('workspace restoration runs through the registered engine and publishes com
       targetMessageClientId: 'q', userMessages: () => [{ clientId: 'q', createdAt: 1 }], assertCurrent: f.live.originalLease.assertCurrent,
     });
     const args = ['source', 'q', { allowFileRestore: true, workspaceRevision: revision }];
-    const run = () => f.page().operation('workerLifecycle', 'maker:rewind:commit')!(args);
+    const run = () => f.page().operation('sessionHistory', 'maker:rewind:commit')!(args);
     const result = await run() as { id: string };
     assert.equal(result.id, 'source');
     assert.deepEqual(await run(), result);
@@ -442,6 +443,8 @@ test('startHostProductionOwner handles missing startup state, encapsulates sessi
   });
   assert.equal(fallback, undefined);
   assert.equal(completed, 1);
+  const finalizationGeneration = { owner: f.live.owner, database: f.live.database, originalLease: f.live.originalLease };
+  assert.equal(resolveSessionRecordFinalizationPorts(finalizationGeneration), null);
 
   const snapshots = [{ sharedTaskId: 'share-start', sessionId: 'unused', ownerAccountId: f.ownerId, hostDeviceId: 'device',
     status: 'active', revision: 1, title: 'Shared', guests: [] }];
@@ -476,10 +479,12 @@ test('startHostProductionOwner handles missing startup state, encapsulates sessi
     };
     let forwardedLocalRooms: unknown;
     const register = f.owners.registerOwnerPorts;
+    let generationLive = true;
+    const ownerOrca = { endTeam: unexpected };
     const handle = startHostProductionOwner(await f.owners.beginStartup(), f.sources, {
       ownerId: f.ownerId, accountEpoch: f.live.owner.ownerGeneration, accountRealm: 'cn', fallbackRegion: () => 'global',
       startupLease: f.live.originalLease, originalDatabase: f.live.database, originalGraph: f.live.graph,
-      readCurrent: () => ({ graph: f.live.graph, lease: f.live.originalLease }),
+      readCurrent: () => ({ graph: f.live.graph, lease: generationLive ? f.live.originalLease : null }),
       queue: f.live.queue, worktrees: () => f.inputs.worktrees, assertWritable: f.inputs.assertWritable,
       registerWave4OwnerPorts(owner, lease, ports) {
         forwardedLocalRooms = ports.localRooms;
@@ -487,7 +492,7 @@ test('startHostProductionOwner handles missing startup state, encapsulates sessi
       },
       captureWave4: f.owners.capture, onCompensationError: unexpected,
       iconPartition: { credentials, outbound: unexpected },
-      orca: { endTeam: unexpected },
+      orca: ownerOrca,
       drainHistories: async () => { steps.push('drain'); },
       closeRuntime: async () => { steps.push('close'); },
       disposeSession: async (id, options) => { assert.equal(options.deleted, true); steps.push('dispose:' + id); },
@@ -505,6 +510,25 @@ test('startHostProductionOwner handles missing startup state, encapsulates sessi
     assert.ok(steps.includes('intent:unused'));
     const history = () => handle.dispatchHistoryQuery!(f.request().req, { tool: 'search_chat_history', args: { query: 'original', context_radius: 1 } });
     assert.match(JSON.stringify(await runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: 'local-db:history:query' }, history)), /original/);
+    const generation = { owner: f.live.owner, database: f.live.database, originalLease: f.live.originalLease };
+    const central = resolveSessionRecordFinalizationPorts(generation);
+    assert.ok(central);
+    assert.deepEqual([central.sharedTasks === shared, central.worktrees === f.inputs.worktrees, central.orca === ownerOrca],
+      [true, true, true]);
+    assert.equal(resolveSessionRecordFinalizationPorts(generation)?.clearSessionIntent, central.clearSessionIntent);
+    for (const other of [
+      { ...generation, owner: { ...generation.owner, dataOwnerId: 'other-owner' } },
+      { ...generation, owner: { ...generation.owner, ownerGeneration: generation.owner.ownerGeneration + 1 } },
+    ]) assert.equal(resolveSessionRecordFinalizationPorts(other), null);
+    central.clearSessionIntent!('kept');
+    await central.acknowledgeSessionRead!('kept', 'explicit');
+    assert.deepEqual(steps.slice(-2), ['intent:kept', 'ack:kept:explicit']);
+    generationLive = false;
+    assert.equal(resolveSessionRecordFinalizationPorts(generation), null);
+    assert.throws(() => central.clearSessionIntent!('retired'), { code: 'PRECONDITION_FAILED' });
+    await assert.rejects(Promise.resolve(central.acknowledgeSessionRead!('retired', 'explicit')), { code: 'PRECONDITION_FAILED' });
+    assert.equal(steps.some(step => step.includes('retired')), false);
+    generationLive = true;
     await handle.dispose();
   } finally { await shared.stop(); }
 });

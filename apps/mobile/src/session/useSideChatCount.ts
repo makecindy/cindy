@@ -3,16 +3,18 @@ import { useFocusEffect } from 'expo-router';
 import { isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore } from './remoteSessionStore';
+import { loadSideChatRows } from './sideChatEntry';
 import {
   captureSideChatsCacheScope,
   getCachedSideChats,
+  isSideChatsCacheScopeCurrent,
   putCachedSideChats,
 } from './sideChatsCache';
 
 export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending }: {
   deviceId: string;
   sessionId: string;
-  maker: Pick<MobileMakerTransport, 'listSideChats'>;
+  maker: Pick<MobileMakerTransport, 'listSideChats'> & Partial<Pick<MobileMakerTransport, 'getSession'>>;
   owner: MobileAuthOwnerGeneration;
   enabled: boolean;
   remoteAvailable: boolean;
@@ -45,16 +47,18 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     let request = 0;
     const refresh = () => {
       const epoch = ++request;
-      const cacheScope = captureSideChatsCacheScope();
+      const cacheScope = captureSideChatsCacheScope(deviceId);
+      const isCurrent = () => active && request === epoch && isMobileAuthOwnerCurrent(owner)
+        && (!owner.accountKey || isSideChatsCacheScopeCurrent(cacheScope));
       const readHostIds = remoteAvailable
         ? maker.listSideChats(sessionId).then(rows => new Set(rows.map(row => row.id))).catch(() => undefined)
         : Promise.resolve(undefined);
       void readHostIds.then(async hostIds => {
-        if (!active || request !== epoch || !isMobileAuthOwnerCurrent(owner)) return;
+        if (!isCurrent()) return;
         const savedIds = readPendingIds
           ? await readPendingIds(hostIds).catch((): readonly string[] => [])
           : [];
-        if (active && request === epoch && isMobileAuthOwnerCurrent(owner)) {
+        if (isCurrent()) {
           const localIds = new Set(savedIds);
           for (const row of remoteSessionStore.getSessions()) {
             if (row.pendingLocalCreation && row.source === 'side-chat' && row.parentSessionId === sessionId
@@ -86,6 +90,9 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             }
             return { deviceId, sessionId, owner, confirmedHostIds, count };
           });
+          if (hostIds?.size && maker.getSession) {
+            void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker: { getSession: maker.getSession } });
+          }
         }
       });
     };

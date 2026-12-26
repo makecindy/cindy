@@ -1,0 +1,76 @@
+appId: ${APP_ID}
+---
+- runFlow:
+    file: open_project_tasks.yaml
+    env:
+      PROJECT_NAME: cindy-demo
+- tapOn:
+    id: "deviceDetail.projectSearchToggleButton"
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSearchInput"
+    timeout: 10000
+- tapOn:
+    id: "deviceDetail.projectSearchInput"
+- inputText: Mac mail
+- hideKeyboard
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionRow.visual-input-handoff"
+    timeout: 10000
+- assertNotVisible:
+    id: "deviceDetail.projectSessionRow.visual-queue"
+- runFlow: project_search_filters.yaml
+- tapOn: "^(Active|活跃)$"
+- runFlow: project_filter_dismiss.yaml
+- swipe:
+    from:
+      id: "deviceDetail.projectSessionRow.visual-input-handoff"
+    direction: RIGHT
+    duration: 500
+- assertVisible:
+    id: "deviceDetail.projectSessionRow.visual-input-handoff.swipe.pinAction"
+- tapOn:
+    id: "deviceDetail.projectSessionRow.visual-input-handoff"
+- assertNotVisible:
+    id: "deviceDetail.projectSessionRow.visual-input-handoff.swipe.pinAction"
+- tapOn:
+    id: "deviceDetail.projectSessionRow.visual-input-handoff"
+- extendedWaitUntil:
+    visible:
+      id: "session.screen"
+    timeout: 10000
+- extendedWaitUntil:
+    visible:
+      id: "message.markdownBody"
+    timeout: 10000
+- longPressOn:
+    id: "message.markdownBody"
+    index: 0
+- extendedWaitUntil:
+    visible:
+      text: "^(Copy|拷贝)$"
+    timeout: 5000
+- tapOn:
+    text: "^(Copy|拷贝)$"
+- assertVisible:
+    id: "session.screen"
+- runFlow: back_to_project.yaml
+- tapOn:
+    id: "deviceDetail.projectSearchCloseButton"
+- scrollUntilVisible:
+    element:
+      id: "deviceDetail.projectSessionRow.visual-queue"
+    direction: DOWN
+    timeout: 20000
+- tapOn:
+    id: "deviceDetail.projectSessionRow.visual-queue"
+- extendedWaitUntil:
+    visible:
+      id: "session.screen"
+    timeout: 10000
+- runFlow:
+    file: queue_cancel_edit.yaml
+    env:
+      QUEUE_CLIENT_ID: visual-queue-1
+      QUEUED_TEXT: 'Review the visual baseline queue item before sending[.]'

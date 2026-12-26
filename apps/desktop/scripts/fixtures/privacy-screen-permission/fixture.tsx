@@ -7,6 +7,7 @@ const state: AwayGuardState = {
   available: true,
   enabled: false,
   delaySeconds: null,
+  appearance: 'default',
   permission: 'missing',
   permissionAppPath: '/Applications/Cindy Personal.app',
 };
@@ -14,13 +15,17 @@ const state: AwayGuardState = {
 subscription('systemGrant')(() => { state.permission = 'granted'; });
 
 void mountPage({
-  cases: ['off', 'default', 'shortcut'],
+  cases: ['off', 'default', 'shortcut', 'battery'],
   host: (ctx) => {
     if (ctx.case === 'shortcut') Object.assign(state, { enabled: true, permission: 'granted' });
     return {
       platform: 'darwin',
       osRelease: '27.3.0',
-      deviceLink: { getState: async () => ({ keepAwake: false }), setKeepAwake: async () => {}, onKeepAwakeChanged: () => () => {} },
+      deviceLink: {
+        getState: async () => ({ keepAwake: ctx.case === 'battery', keepAwakeOnBattery: false, hasBattery: ctx.case === 'battery' }),
+        setKeepAwake: async () => {},
+        onKeepAwakeChanged: () => () => {},
+      },
       windowBehavior: {
         getAwayGuardState: async () => ({ ...state }),
         setAwayGuardEnabled: async (enabled: boolean) => {
@@ -31,13 +36,17 @@ void mountPage({
           state.delaySeconds = delaySeconds;
           return { ...state };
         },
+        setAwayGuardAppearance: async (appearance: AwayGuardState['appearance']) => {
+          state.appearance = appearance;
+          return { ...state };
+        },
         previewAwayGuard: async () => ({ ok: false, reason: 'permission' }),
       },
-      remoteDesktop: {
-        openPermission: async (permission: string) => {
-          document.documentElement.dataset.openedPermission = permission;
-        },
+      openExternal: async (url: string) => {
+        if (url.endsWith('Privacy_Accessibility')) document.documentElement.dataset.openedPermission = 'accessibility';
+        return { success: true };
       },
+      showItemInFolder: async () => ({ success: true }),
     };
   },
   render: () => (

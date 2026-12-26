@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -230,7 +230,11 @@ describe('模型列表里供应商组的标题', () => {
   it('本机建的组：标题与左栏带台数，每行的来源名不带', async () => {
     renderLocalTaskPanel();
     fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
-    expect(list().textContent).not.toContain('供应商组');
+    expect(headings()).toEqual(['A Local · 供应商组 · 2 台电脑', 'A Plain']);
+    const modelRow = within(list()).getByText('A Model').closest('[role="option"]') as HTMLElement;
+    expect(within(modelRow).getByText('A Local', { exact: true })).toBeTruthy();
+    expect(modelRow.textContent).not.toContain('供应商组');
+    expect(modelRow.textContent).not.toContain('2 台电脑');
     await browse('A Local · 供应商组 · 2 台电脑');
     expect(within(list()).getByText('A Model')).toBeTruthy();
     expect(headings()).toEqual(['A Local · 供应商组 · 2 台电脑']);

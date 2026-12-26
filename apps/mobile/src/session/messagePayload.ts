@@ -47,6 +47,7 @@ import type { ResolvedPreviewFile } from './RemoteAttachmentPreview';
 export type AudioAttachmentPhase = 'idle' | 'loading' | 'ready' | 'error';
 
 export type MessagePayload = SharedMessagePayload<NormalizedToolDiff, NormalizedToolMedia> & {
+  galleryMedia?: readonly NormalizedToolMedia[];
   galleryImageKey?: string;
   galleryImageSlot?: number;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
@@ -59,28 +60,44 @@ export function toRemoteAttachmentUrl(source: string): string {
     : source;
 }
 
+type AttachmentPayload = Extract<MessagePayload, { kind: 'file' | 'media' }>;
+
+function attachmentRemoteUrl(payload: AttachmentPayload): string {
+  return toRemoteAttachmentUrl(payload.kind === 'file' ? payload.sourcePath! : payload.media.url);
+}
+
+function attachmentSourceKind(payload: AttachmentPayload): 'audio' | 'video' | 'file' {
+  if (payload.kind === 'media') return payload.media.kind === 'audio' || payload.media.kind === 'video' ? payload.media.kind : 'file';
+  const kinds = [attachmentPreviewKind(payload.title), attachmentPreviewKind(previewSourceName(attachmentRemoteUrl(payload), ''))];
+  return kinds.find(kind => kind === 'audio' || kind === 'video') as 'audio' | 'video' | undefined ?? 'file';
+}
+
+export function attachmentFileForShare(
+  payload: AttachmentPayload,
+  resolve: ResolveRemoteMediaFn | undefined,
+): ((signal: AbortSignal) => ReturnType<ResolveRemoteMediaFn>) | undefined {
+  const url = attachmentRemoteUrl(payload);
+  if (!resolve || attachmentSourceKind(payload) !== 'audio' || isDirectPreviewableMediaUrl(url)) return undefined;
+  return signal => resolve({ kind: 'file', url, previewable: false }, { front: true, signal });
+}
+
 export async function resolveAttachmentPreviewSource(
-  payload: Extract<MessagePayload, { kind: 'file' | 'media' }>,
+  payload: AttachmentPayload,
   resolve: ResolveRemoteMediaFn | undefined,
   signal: AbortSignal,
   forceRefresh = false,
   videoCompat?: FilePeerVideoCompat,
 ) {
-  const audio = payload.kind === 'media' && payload.media.kind === 'audio';
+  const kind = attachmentSourceKind(payload);
+  const audio = kind === 'audio';
   if (payload.kind === 'media' && (audio
     ? isDirectPreviewableMediaUrl(payload.media.url)
     : payload.media.previewable && isPayloadDirectPreviewableUrl(payload.media.url))) {
     return { url: payload.media.url, mimeType: payload.media.mimeType };
   }
   if (!resolve) throw new Error('MEDIA_SOURCE_MISSING');
-  const source = payload.kind === 'file' ? payload.sourcePath! : payload.media.url;
-  const url = toRemoteAttachmentUrl(source);
-  const video = payload.kind === 'media'
-    ? payload.media.kind === 'video'
-    : attachmentPreviewKind(payload.title) === 'video' || attachmentPreviewKind(previewSourceName(url, '')) === 'video';
-  const kind = audio ? 'audio' : video ? 'video' : 'file';
   return resolve(
-    { kind, url, previewable: false, ...(videoCompat ? { videoCompat } : {}) },
+    { kind, url: attachmentRemoteUrl(payload), previewable: false, ...(videoCompat ? { videoCompat } : {}) },
     {
       front: true,
       signal,

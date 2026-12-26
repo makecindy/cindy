@@ -1,3 +1,5 @@
+import { requireNativeView, requireOptionalNativeModule } from 'expo';
+import type { ComposerVoiceShortcutEvent } from './composerKeyboardVoice';
 import type { ScrollViewInstance, ViewInstance } from 'react-native';
 import { ComposerKeyboardScope } from './ComposerKeyboardScope';
 import { ComposerFrame, nativeComposerFrameAvailable } from './ComposerFrame';
@@ -83,11 +85,22 @@ const rnKeyboard: KeyboardEventSource | null =
     ? ((ReactNative as unknown as { Keyboard?: KeyboardEventSource }).Keyboard ?? null)
     : null;
 
+const ComposerKeyboardView = requireOptionalNativeModule('CindyComposerKeyboard')
+  ? requireNativeView<ViewProps & {
+    shortcutEnabled: boolean;
+    onVoiceShortcut(event: { nativeEvent: ComposerVoiceShortcutEvent }): void;
+  }>('CindyComposerKeyboard')
+  : null;
+
 export interface MobileComposerInputRowProps {
+  onKeyboardVoice?(event: ComposerVoiceShortcutEvent): void;
+  keyboardVoiceEnabled?: boolean;
   entryTransitionId?: string;
   onEntryTransitionComplete?(): void;
   collapsedHeight?: number;
   collapsedOverflowText?: string;
+  collapsedOverflowMuted?: boolean;
+  collapsedOpensEditor?: boolean;
   onCollapsedPress?(): void;
   expandToken?: string;
   accessibilityHint?: string;
@@ -114,6 +127,7 @@ export interface MobileComposerInputRowProps {
   inputFrameMinHeight?: number;
   inputElement?: ReactNode;
   inputOverlay?: ReactNode;
+  recordingContent?: ReactNode;
   holdToTalk?: ReactNode;
   inputRef?: unknown;
   inputStyle?: StyleProp<TextStyle>;
@@ -149,10 +163,14 @@ export interface MobileComposerInputRowProps {
 }
 
 export function MobileComposerInputRow({
+  onKeyboardVoice,
+  keyboardVoiceEnabled,
   entryTransitionId,
   onEntryTransitionComplete,
   collapsedHeight,
   collapsedOverflowText,
+  collapsedOverflowMuted = false,
+  collapsedOpensEditor = true,
   onCollapsedPress,
   expandToken,
   accessibilityHint,
@@ -179,6 +197,7 @@ export function MobileComposerInputRow({
   inputFrameMinHeight,
   inputElement,
   inputOverlay,
+  recordingContent,
   holdToTalk,
   inputRef,
   inputStyle,
@@ -217,7 +236,7 @@ export function MobileComposerInputRow({
   const geometricSingleLine = !cardLayout;
   const collapsedPlaceholder = geometricSingleLine && inputElement == null && value.length === 0 && !!placeholder;
   const collapsedPreview = geometricSingleLine && value.length > 0 && !!collapsedOverflowText;
-  const previewOpensEditor = collapsedPreview && inputElement != null;
+  const previewOpensEditor = collapsedPreview && inputElement != null && collapsedOpensEditor;
   const rowSurface = !collapsedPreview || nativeComposerFrameAvailable
     ? null
     : (StyleSheet.flatten(rowStyle)?.backgroundColor ?? styles.row.backgroundColor);
@@ -379,11 +398,19 @@ export function MobileComposerInputRow({
         accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none"
         numberOfLines={1} ellipsizeMode="tail"
         style={[styles.input, previewOpensEditor ? styles.richInputPreview : styles.inputGeometricSingleLine, inputStyle, StyleSheet.absoluteFill,
-          rowSurface != null && { backgroundColor: rowSurface }]}
+          rowSurface != null && { backgroundColor: rowSurface },
+          collapsedOverflowMuted && { color: placeholderTextColor }]}
         testID={`${inputTestID}.collapsedPreview`}
       >{collapsedOverflowText}</Text> : null}
     </>
   );
+  const inputLayerStyle = [styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine];
+  const submitInput = ComposerKeyboardScope ? (
+    <ComposerKeyboardScope
+      style={inputLayerStyle}
+      onHardwareSubmit={() => { if (editable) onHardwareSubmit?.(); }}
+    >{inputContent}</ComposerKeyboardScope>
+  ) : inputContent;
   const inputBody = (
     <>
       {showAccessoryAbove ? (
@@ -394,6 +421,7 @@ export function MobileComposerInputRow({
       <View
         style={[
           styles.mainRow,
+          recordingContent != null && styles.mainRowRecordingHidden,
           geometricSingleLine && styles.mainRowCollapsedTouch,
           !geometricSingleLine && multilineShape && styles.mainRowMultiline,
           !cardLayout && voicePlacement?.inline && styles.mainRowVoiceInset,
@@ -408,27 +436,31 @@ export function MobileComposerInputRow({
             geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine,
             inputFrameMinHeight != null && { minHeight: inputFrameMinHeight },
             rowSurface != null && styles.inputFramePreviewClip,
+            !cardLayout && voicePlacement?.floating && styles.inputFrameVoiceInset,
             resolvedInputFrameHeight != null && { height: resolvedInputFrameHeight },
             inputFrameAnimatedStyle,
           ]}
         >
-          {Platform.OS === 'android' ? (
+          {ComposerKeyboardView && onKeyboardVoice ? (
+            <ComposerKeyboardView
+              shortcutEnabled={editable && keyboardVoiceEnabled === true}
+              onVoiceShortcut={event => onKeyboardVoice(event.nativeEvent)}
+              renderToHardwareTextureAndroid={rowSurface != null}
+              style={inputLayerStyle}>
+              {submitInput}
+            </ComposerKeyboardView>
+          ) : Platform.OS === 'android' ? (
             <View collapsable={false} renderToHardwareTextureAndroid={rowSurface != null}
-              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
+              style={inputLayerStyle}>
               {inputContent}
             </View>
-          ) : ComposerKeyboardScope ? (
-            <ComposerKeyboardScope
-              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}
-              onHardwareSubmit={() => { if (editable) onHardwareSubmit?.(); }}
-            >{inputContent}</ComposerKeyboardScope>
-          ) : inputContent}
+          ) : submitInput}
           {inputOverlay}
           {!cardLayout && (onCollapsedPress || collapsedPreview) ? (
             <Pressable accessible={previewOpensEditor} focusable={previewOpensEditor}
               accessibilityRole={previewOpensEditor ? 'button' : undefined}
               accessibilityLabel={previewOpensEditor ? accessibilityLabel : undefined}
-              accessibilityValue={previewOpensEditor ? { text: value } : undefined}
+              accessibilityValue={previewOpensEditor ? { text: collapsedOverflowMuted ? collapsedOverflowText : value } : undefined}
               importantForAccessibility={previewOpensEditor ? 'yes' : 'no-hide-descendants'}
               onPress={onCollapsedPress ?? focusInputKeepingSelection} style={StyleSheet.absoluteFill} testID={testID ? `${testID}.collapsedOpen` : undefined} />
           ) : null}
@@ -457,6 +489,7 @@ export function MobileComposerInputRow({
         !geometricSingleLine && multilineShape && styles.rowMultiline,
         cardLayout && styles.rowCard,
         Platform.OS === 'ios' && cardLayout && styles.rowNativeCard,
+        recordingContent != null && styles.rowRecording,
         nativeComposerFrameAvailable && { backgroundColor: 'transparent', borderWidth: 0, borderRadius: 0 },
         rowStyle,
       ]}
@@ -473,14 +506,15 @@ export function MobileComposerInputRow({
             contentContainerStyle={[styles.bodyScrollContent, geometricSingleLine && styles.bodyScrollCollapsed]}
             keyboardShouldPersistTaps="handled"
             bounces={false}
-            scrollEnabled={cardLayout && bodyScrollEnabled}
-            showsVerticalScrollIndicator={cardLayout && bodyScrollEnabled}
+            scrollEnabled={cardLayout && bodyScrollEnabled && recordingContent == null}
+            showsVerticalScrollIndicator={cardLayout && bodyScrollEnabled && recordingContent == null}
             testID={bodyScrollTestID ?? (testID ? `${testID}.bodyScroll` : undefined)}
           >
             {inputBody}
           </ScrollView>
         </GestureDetector>
       ) : inputBody}
+      {recordingContent}
       {cardLayout && toolbar != null ? (
         <ComposerFoldingSection progress={collapseProgress}>
         <View
@@ -491,7 +525,7 @@ export function MobileComposerInputRow({
         </View>
         </ComposerFoldingSection>
       ) : null}
-      {voicePlacement?.inline || voicePlacement?.floating ? (
+      {recordingContent == null && (voicePlacement?.inline || voicePlacement?.floating) ? (
         <View
           pointerEvents="box-none"
           style={[
@@ -750,6 +784,7 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     paddingTop: COMPOSER_CARD_PADDING_TOP,
   },
   rowNativeCard: { borderRadius: 30, paddingTop: COMPOSER_CARD_PADDING_TOP_IOS },
+  rowRecording: { paddingTop: COMPOSER_CARD_PADDING_TOP_IOS },
   mainRow: {
     alignItems: 'center',
     flexDirection: 'row',
@@ -758,6 +793,7 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     minWidth: 0,
     overflow: 'visible',
   },
+  mainRowRecordingHidden: { display: 'none' },
   mainRowCollapsedTouch: {
     minHeight: MOBILE_COMPOSER_MIN_TOUCH_TARGET,
   },
@@ -774,6 +810,7 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     minWidth: 0,
     position: 'relative',
   },
+  inputFrameVoiceInset: { marginRight: MOBILE_COMPOSER_CONTROL_SIZE + MOBILE_COMPOSER_TOOL_GAP },
   inputFramePreviewClip: { borderRadius: radius.pill, overflow: 'hidden' as const },
   inputLayer: {
     alignSelf: 'stretch',

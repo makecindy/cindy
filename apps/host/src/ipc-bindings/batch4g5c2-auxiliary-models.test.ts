@@ -866,6 +866,23 @@ test('Host alignment uses a task account override even when the stored pick was 
   assert.deepEqual(pendingPlan.details?.sources.map(source => [source.actual, source.projected]), [[0, 2], [4, 2]]);
 });
 
+test('a native ACP session does not change the task-account alignment plan', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t, { realRoutes: true });
+  assert.ok(h.groups);
+  const native = { agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine', model: 'default', accountId: 'default' };
+  const pinned = { ...native, accountId: 'manual-b' };
+  h.groups.handlers.set({ routes: [{ id: ROUTE_ID, name: 'Accounts', strategy: 'rotate', candidates: [native, pinned] }] });
+  await insertAlignmentTasks('native-alignment', 4, pinned);
+  const sdkSessionId = 'native-alignment-session';
+  const runtime = alignmentRuntime({
+    taskAccount: (_id, _providerId, nativeId?: string | null) => nativeId === sdkSessionId ? native.accountId : pinned.accountId,
+  });
+  const before = await runtime.plan(ROUTE_ID);
+  assert.equal(before.moves.length, 2);
+  await getDbClient().drizzle.update(sessions).set({ sdkSessionId }).where(eq(sessions.id, before.moves[0].sessionId)).run();
+  assert.deepEqual(await runtime.plan(ROUTE_ID), before);
+});
+
 test('Host alignment falls back to a generic provider source and stops when the route or its owner disappears', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t, { realRoutes: true });
   assert.ok(h.groups);
@@ -1017,6 +1034,31 @@ test('Host session reads and binding updates both project the live account for a
   await writeAccountBindings([`task:${sessionId}`], 'openai', 'default');
   assert.equal(h.groups.projectBinding(sessionId, target)?.currentAccountId, 'default');
   assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, 'default');
+
+  const sdkSessionId = 'native-account-projection';
+  await getDbClient().drizzle.update(sessions).set({ sdkSessionId }).where(eq(sessions.id, sessionId)).run();
+  await writeAccountBindings([`native:${sdkSessionId}`], 'openai', recorded);
+  assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, recorded);
+  const resumed = { ...target, sdkSessionId };
+  assert.equal(h.groups.projectBinding(sessionId, resumed)?.currentAccountId, recorded);
+
+  assert.ok(route.parent);
+  const pausedConfig = h.groups.handlers.set({
+    autoSwitchOff: [route.parent.id],
+    autoSources: { [route.parent.id]: [{ providerId: 'openai', off: true }] },
+  });
+  const pausedRoute = pausedConfig.sourceRoutes?.find(item => item.id === route.parent?.id);
+  assert.ok(pausedRoute?.sources.some(source => source.providerId === 'openai' && source.off));
+  const paused = h.groups.projectBinding(sessionId, resumed);
+  assert.equal(paused?.autoSwitch, false);
+  assert.equal(paused?.currentAccountId, recorded);
+
+  const switched = 'cindy-abcdef123456-22345678-1234-1234-1234-123456789abc';
+  await writeAccountBindings([`native:${sdkSessionId}`], 'openai', switched);
+  assert.equal(h.groups.projectBinding(sessionId, resumed)?.currentAccountId, switched);
+  assert.equal((await h.groups.handlers.getSessionBinding({ sessionId }))?.currentAccountId, switched);
+  assert.equal(readAccountBinding(`task:${sessionId}`, 'openai')?.accountId, 'default');
+  assert.equal(readModelGroupSessionBinding(sessionId)?.pickedKey, modelGroupCandidateKey({ ...target, accountId: recorded }));
 });
 
 test('Host serializes a confirmed account bind and a later detach with task sends', { timeout: TEST_TIMEOUT_MS }, async t => {

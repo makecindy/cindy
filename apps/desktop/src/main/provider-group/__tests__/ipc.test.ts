@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 
+vi.mock('../../subscription-accounts/quotaWriterCore.js', () => ({
+  withDesktopSubscriptionWriter: <T>(work: () => Promise<T>) => work(),
+}));
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
 vi.mock('../fastPolicyRuntime.js', () => ({ groupFastPolicyPending: vi.fn(() => false), syncGroupFastPolicy: vi.fn(async () => {}) }));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({ notifyProviderShareCatalogChanged: vi.fn() }));

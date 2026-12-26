@@ -41,6 +41,23 @@ export function findPinnedBetaBackup(dbPath: string, entries: string[]): string 
   return null;
 }
 
+export function hasPinnedBetaBackup(dbPath: string): boolean {
+  try {
+    return findPinnedBetaBackup(dbPath, fs.readdirSync(path.dirname(dbPath))) !== null;
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? String(err.code) : undefined;
+    if (code !== 'ENOENT') {
+      log.warn('[localDb] beta backup pin inspection failed', { code: code ?? 'UNKNOWN' });
+    }
+    return false;
+  }
+}
+
+export function needsBetaBackupPin(dbPath: string): boolean {
+  if (!betaBackupPinEnabled()) return false;
+  return !hasPinnedBetaBackup(dbPath);
+}
+
 export function pinFirstBetaBackup(dbPath: string, backupPath: string): void {
   if (!betaBackupPinEnabled()) return;
   try {

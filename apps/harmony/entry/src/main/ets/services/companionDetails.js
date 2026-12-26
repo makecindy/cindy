@@ -278,7 +278,7 @@ export class CompanionDetailsService {
     };
   }
 
-  async runProfileAction(hostId, resourceId, actionId, input, expectedRevision) {
+  async runProfileAction(hostId, resourceId, actionId, input, expectedRevision, panelId = '') {
     if (!hostId || !resourceId || !actionId) throw feedbackError('action_unavailable');
     const locale = this.ws.locale || 'zh-CN';
     const raw = await this.invoke(hostId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
@@ -294,10 +294,11 @@ export class CompanionDetailsService {
     const toast = Array.isArray(raw?.effects)
       ? raw.effects.find((e) => e && (e.kind === 'toast' || e.type === 'toast'))
       : null;
+    const ok = raw?.ok !== false;
     return {
-      ok: raw?.ok !== false,
+      ok,
       message: textOf(toast?.message || raw?.message, locale),
-      deleted: raw?.deleted === true,
+      deleted: ok && panelId === 'delete',
     };
   }
 

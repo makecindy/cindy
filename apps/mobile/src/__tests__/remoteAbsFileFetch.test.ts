@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { localTextPages } from '@/session/textPreviewPages';
 import {
   adaptTextFilePreviewResult,
   fetchRemoteAbsFileToMedia,
@@ -11,11 +12,15 @@ import {
 } from '@/session/remoteAbsFileFetch';
 import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTransport';
 import { clearPeerMedia, recordPeerMedia } from '@/device-link/peerFileRegistry';
-const textIO = vi.hoisted(() => ({ size: 5, text: 'hello', read: vi.fn() }));
+const textIO = vi.hoisted(() => ({ size: 5, text: 'hello', read: vi.fn(), whole: vi.fn(), close: vi.fn() }));
+vi.mock('expo-file-system', () => ({ FileMode: { ReadOnly: 'r' } }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
   withDownloadedRemoteMediaFile: async (_url: string, _mime: string, _max: number, read: (file: unknown) => unknown) => {
     textIO.read();
-    return read({ size: textIO.size, text: async () => textIO.text });
+    return read({
+      size: textIO.size, text: async () => { textIO.whole(); return textIO.text; },
+      open: () => ({ readBytes: async (length: number) => new Uint8Array(length).fill(97), close: textIO.close }),
+    });
   },
 }));
 
@@ -24,18 +29,34 @@ describe('large text preview', () => {
     const { deps, fetchRemoteMedia, presignGet } = makeDeps();
     const readPreview = vi.fn<() => Promise<RemoteTextFilePreviewResult>>(async () => ({ success: true, transferRequired: true, size: 5 }));
     const deleteOssObject = vi.fn();
-    textIO.size = 5; textIO.text = 'hello'; textIO.read.mockClear();
+    textIO.size = 5; textIO.text = 'hello'; textIO.read.mockClear(); textIO.whole.mockClear(); textIO.close.mockClear();
     fetchRemoteMedia.mockResolvedValue({ ossKey: 'oss/text', size: 5, mimeType: 'text/plain' });
     return { deps: { ...deps, readPreview, deleteOssObject, isCurrent: () => true }, fetchRemoteMedia, presignGet, readPreview, deleteOssObject };
   };
   it.each([false, true])('reads and cleans transferred text, legacy error=%s', async legacy => {
     const h = setup();
     if (legacy) h.readPreview.mockRejectedValue(Object.assign(new Error('too large'), { code: 'PAYLOAD_TOO_LARGE' }));
-    expect(await readRemoteTextFilePreview(h.deps, '/tmp/text.txt')).toEqual({ success: true, data: 'hello', size: 5, limitMb: 10 });
-    expect(h.fetchRemoteMedia.mock.calls[0][0]).toContain('maxBytes=10485760');
+    expect(await readRemoteTextFilePreview(h.deps, '/tmp/text.txt')).toEqual({ success: true, data: 'hello', size: 5 });
+    const fileUrl = new URL(h.fetchRemoteMedia.mock.calls[0][0]);
+    expect(fileUrl.searchParams.get('maxBytes')).toBe(legacy ? null : '5');
     expect(h.deleteOssObject).toHaveBeenCalledExactlyOnceWith('oss/text');
   });
-  it.each(['forbidden', 'not_found', 'oversize'] as const)('does not transfer after host returns %s', async reason => {
+  it('uses a bounded local page when the desktop declines an oversized inline read', async () => {
+    const h = setup();
+    const size = 10 * 1024 * 1024 + 1;
+    textIO.size = size;
+    h.readPreview.mockResolvedValue({ success: false, reason: 'oversize', size, limitMb: 10 });
+    h.fetchRemoteMedia.mockResolvedValue({ ossKey: 'oss/large', size, mimeType: 'text/plain' });
+    const value = await readRemoteTextFilePreview(h.deps, '/report.txt', new AbortController().signal);
+    expect(value.success).toBe(true);
+    expect(value.data).toHaveLength(65536);
+    expect(value[localTextPages]?.count).toBeGreaterThan(1);
+    expect(textIO.whole).not.toHaveBeenCalled();
+    expect(textIO.close).toHaveBeenCalledOnce();
+    expect(h.deleteOssObject).toHaveBeenCalledExactlyOnceWith('oss/large');
+    expect(h.fetchRemoteMedia.mock.calls[0][0]).toContain('maxBytes=' + size);
+  });
+  it.each(['forbidden', 'not_found', 'read_failed'] as const)('does not transfer after host returns %s', async reason => {
     const h = setup();
     const result = { success: false, reason, size: 12 };
     h.readPreview.mockResolvedValue(result);
@@ -348,7 +369,7 @@ describe('readRemoteTextFilePreview (SSH outside-workdir)', () => {
       expect.stringContaining('sessionId=sess-ssh&remoteHostId=host-1'),
       expect.objectContaining({ stream: false, revalidate: true }),
     );
-    expect(res).toEqual({ success: true, data: text, size: raw.byteLength, limitMb: 10 });
+    expect(res).toEqual({ success: true, data: text, size: raw.byteLength });
   });
 
   it('maps [MEDIA_SOURCE_MISSING] to not_found and [PERMISSION_DENIED] to forbidden on SSH', async () => {
@@ -444,5 +465,87 @@ describe('fetchRemoteAbsFileToMedia expired URL refresh vs skipCache', () => {
     expect(forced.url).toBe('https://cdn.example/abs-v3.mp4');
     expect(fetchRemoteMedia).toHaveBeenCalledTimes(3);
     expect(fetchRemoteMedia.mock.calls[2]?.[1]).toMatchObject({ skipCache: true });
+  });
+
+  it('streams pending-upload local Agent-Net audio over loopback HTTP and closes cleanly when cancelled', async () => {
+    const { localAgentNetMediaReceipt } = await import('@/device-link/agentNetLocalMediaReceipt');
+    const fetchRemoteMedia = vi.fn(async () => ({
+      ossKey: 'agent-net/pending-audio',
+      mimeType: 'application/octet-stream',
+      size: 16_384,
+    }));
+    const releaseCache = vi.fn();
+    const presignGet = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary presign timeout'))
+      .mockResolvedValueOnce(localAgentNetMediaReceipt({
+        getUrl: 'file:///cache/agent-net/pending.flac',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        protectLocalFile: () => releaseCache,
+      }));
+    const loopbackUrl = `http://127.0.0.1:41240/${'g'.repeat(43)}`;
+    let open = true;
+    let releaseProtected: (() => void) | null | undefined;
+    const close = vi.fn(async () => {
+      open = false;
+      releaseProtected?.();
+    });
+    const openLocalAudioStream = vi.fn(async (options) => {
+      releaseProtected = options.protectLocalFile?.();
+      return { url: loopbackUrl, size: 16_384, isOpen: () => open, close };
+    });
+    const deps = {
+      maker: { fetchRemoteMedia },
+      deviceId: 'abs-pending-audio',
+      mediaKind: 'audio' as const,
+      openLink: vi.fn().mockResolvedValue(undefined),
+      presignGet,
+      openLocalAudioStream,
+    };
+    const path = '/tmp/pending-audio-retry.flac';
+    await expect(fetchRemoteAbsFileToMedia(deps, path)).rejects.toThrow('temporary presign timeout');
+    const recovered = await fetchRemoteAbsFileToMedia(deps, path);
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+    expect(recovered.url).toBe(loopbackUrl);
+    expect(recovered.mimeType).toBe('audio/flac');
+    const release = recovered.protectLocalFile!();
+    release();
+    expect(close).toHaveBeenCalledOnce();
+    expect(releaseCache).toHaveBeenCalledOnce();
+
+    let cancelled = false;
+    const closeAborted = vi.fn(async () => undefined);
+    const retainAborted = vi.fn(() => { throw new Error('MEDIA_CLOSED'); });
+    const abortedDeps = {
+      maker: {
+        fetchRemoteMedia: vi.fn(async () => ({
+          ossKey: 'agent-net/aborted-audio',
+          mimeType: 'audio/mpeg',
+          size: 4096,
+        })),
+      },
+      deviceId: 'abs-aborted-audio',
+      mediaKind: 'audio' as const,
+      openLink: vi.fn().mockResolvedValue(undefined),
+      isCancelled: () => cancelled,
+      presignGet: vi.fn(async () => localAgentNetMediaReceipt({
+        getUrl: 'file:///cache/agent-net/aborted.mp3',
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        protectLocalFile: () => () => undefined,
+      })),
+      openLocalAudioStream: vi.fn(async () => {
+        cancelled = true;
+        return {
+          url: `http://127.0.0.1:41241/${'h'.repeat(43)}`,
+          size: 4096,
+          isOpen: () => false,
+          retain: retainAborted,
+          close: closeAborted,
+        };
+      }),
+    };
+    await expect(fetchRemoteAbsFileToMedia(abortedDeps, '/tmp/aborted-audio.mp3')).rejects.toThrow('已离开页面，导出中止');
+    expect(retainAborted).not.toHaveBeenCalled();
+    expect(closeAborted).toHaveBeenCalledOnce();
   });
 });

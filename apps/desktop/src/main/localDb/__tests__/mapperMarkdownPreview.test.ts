@@ -24,6 +24,29 @@ describe('sidebar Markdown preview', () => {
     expect(sessionToCamel(row).preview).toBe('Cache regression');
   });
 
+  it('keeps both 1000-row active and archived preview buckets warm across alternating list refreshes', () => {
+    const makeBucket = (prefix: string) =>
+      Array.from({ length: 1000 }, (_, index) => ({
+        createdAt: 1,
+        updatedAt: 1,
+        totalCostUsd: 0,
+        listPreview: `**${prefix}** item ${index}`,
+        listPreviewRole: 'assistant',
+      }) as SessionRowWithCount);
+    const active = makeBucket('ActiveBucketThrash');
+    const archived = makeBucket('ArchivedBucketThrash');
+
+    const firstStart = vi.mocked(markdownPreviewText).mock.calls.length;
+    for (const row of active) expect(sessionToCamel(row).preview).toBeTruthy();
+    for (const row of archived) expect(sessionToCamel(row).preview).toBeTruthy();
+    expect(vi.mocked(markdownPreviewText).mock.calls.length - firstStart).toBe(2000);
+
+    const secondStart = vi.mocked(markdownPreviewText).mock.calls.length;
+    for (const row of active) expect(sessionToCamel(row).preview).toBeTruthy();
+    for (const row of archived) expect(sessionToCamel(row).preview).toBeTruthy();
+    expect(vi.mocked(markdownPreviewText).mock.calls.length - secondStart).toBe(0);
+  });
+
   const markdown =
     '[PR #3943](https://github.com/makecindy/cindy/pull/3943) 已合并，CI 无失败、review 已通过。';
   const plain = 'PR #3943 已合并，CI 无失败、review 已通过。';
@@ -115,4 +138,12 @@ it('uses component prose instead of internal operation JSON in answer previews',
   expect(result).not.toContain('"seq"');
   expect(result).toContain('☐ 附加服务');
   expect(result).not.toContain('false');
+});
+
+it('extracts a 140-character preview from an oversized single-paragraph log without stalling', () => {
+  const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+  const oversized = Array.from({ length: 6_000 }, (_, index) => `${line}_${index}`).join('\n');
+  const expected = `${line}_0 ${line}_1`.slice(0, 140);
+  expect(finalizePlainPreview(oversized, 'user')).toBe(expected);
+  expect(extractMessagePreview(JSON.stringify({ text: oversized }), 'user')).toBe(expected);
 });

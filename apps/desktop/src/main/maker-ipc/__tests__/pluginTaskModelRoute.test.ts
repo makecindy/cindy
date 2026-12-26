@@ -263,6 +263,26 @@ describe('applyPluginTaskModelRoute', () => {
 });
 
 describe('resolvePluginTaskReadRoute', () => {
+  it('accepts the first plugin message after a user switches from shared Claude to local Codex', () => {
+    const previous = {
+      providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'high',
+      fastMode: false, agentDeviceId: 'share:team',
+    } as const;
+    const next = { providerId: 'openai', model: 'gpt-6.3-astra', effort: 'max', fastMode: false } as const;
+    const before = resolvePluginTaskReadRoute({
+      row: { ...previous, agentKind: 'cc' },
+      runtime: { effective: { ...previous, agentKind: 'claude-code' }, pendingMutation: null },
+      pendingSwitch: { ...next, targetAgentKind: 'codex', targetAgentDeviceId: null },
+    });
+    const landed = { ...next, agentKind: 'codex', agentDeviceId: null } as const;
+    const after = resolvePluginTaskReadRoute({
+      row: landed, runtime: { effective: landed, pendingMutation: null }, pendingSwitch: undefined,
+    });
+
+    expect(before).toEqual({ hasPendingRoute: true, resolvedConfig: { ...next, agentKind: 'codex' } });
+    expect(after).toEqual({ hasPendingRoute: false, resolvedConfig: before.resolvedConfig });
+  });
+
   it('projects a staged built-in -> ACP switch so readSession matches the route that lands on send', () => {
     const beforeSend = resolvePluginTaskReadRoute({
       row: {
@@ -526,7 +546,7 @@ describe('resolveSharedImProjectPluginRoute', () => {
           agentDeviceId,
         },
       });
-      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId);
+      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId, { forAdmission: true });
     },
   );
 

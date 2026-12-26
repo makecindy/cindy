@@ -22,6 +22,8 @@ const runtime = vi.hoisted(() => ({
   pickCamera: vi.fn(),
   pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
+  retain: vi.fn(async (_owner: string, id: string) => `file:///stage/${id}`),
+  recordFailure: vi.fn(),
   deleteFile: vi.fn(async () => undefined),
   durablePreviewUri: null as string | null,
 }));
@@ -53,8 +55,9 @@ vi.mock('expo-file-system/legacy', () => ({
   deleteAsync: runtime.deleteFile,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
-  retainComposerAttachmentFile: async (_owner: string, id: string) => `file:///stage/${id}`,
+  retainComposerAttachmentFile: runtime.retain,
 }));
+vi.mock('@/debug/structuredDiagnosticEvents', () => ({ recordMediaUploadFailureDiagnostic: runtime.recordFailure }));
 vi.mock('@/session/sentAttachmentThumbStore', () => ({
   getSentAttachmentThumbUri: () => runtime.durablePreviewUri,
   registerSentAttachmentThumb: async () => undefined,
@@ -88,6 +91,8 @@ beforeEach(() => {
   runtime.pickCamera.mockReset();
   runtime.pickLibrary.mockReset();
   runtime.pickDocument.mockReset();
+  runtime.retain.mockReset();
+  runtime.recordFailure.mockReset();
   runtime.deleteFile.mockReset();
   runtime.deleteFile.mockResolvedValue(undefined);
   runtime.durablePreviewUri = null;
@@ -227,6 +232,63 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.latest().getUploadedAttachmentId(localId)).toBeUndefined();
   });
 
+  it('tells attachments added after a voice recording starts apart from the ones already in the composer', async () => {
+    const harness = mount('session-a');
+    let attachments: RemoteSerializedAttachment[] = [];
+    vi.mocked(harness.options.onUploaded).mockImplementation((attachment) => { attachments = [...attachments, attachment]; });
+    act(() => harness.latest().enqueueUploads([imageCandidate('first.png', vi.fn())], { token: 'token' }));
+    await act(async () => { await flush(); });
+    const watch = () => harness.latest().watchForNewAttachments(() => attachments);
+
+    const duringUpload = watch();
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    expect(attachments.map(({ id }) => id)).toEqual(['att-first.png']);
+    expect(duringUpload()).toBe(false);
+
+    const afterUpload = watch();
+    attachments = attachments.map((item) => ({ ...item, path: '/host/first.png' }));
+    expect(afterUpload()).toBe(false);
+
+    act(() => harness.latest().beginPastePlaceholders(1));
+    expect(afterUpload()).toBe(true);
+    const duringPaste = watch();
+    await act(async () => { await harness.latest().addPastedImages(['file:///cache/paste.png']); });
+    expect(duringPaste()).toBe(true);
+    act(() => harness.latest().enqueueUploads([imageCandidate('next.png', vi.fn())], { token: 'token' }));
+    expect(duringPaste()).toBe(true);
+
+    act(() => harness.latest().discardAllPendingUploads());
+    attachments = [];
+    expect(duringPaste()).toBe(false);
+  });
+
+  it('still sees an attachment added during speech after an earlier paste placeholder fails', async () => {
+    const harness = mount('session-a');
+    act(() => harness.latest().beginPastePlaceholders(1));
+    const watch = harness.latest().watchForNewAttachments(() => []);
+    expect(watch()).toBe(false);
+
+    act(() => harness.latest().enqueueUploads([imageCandidate('late.png', vi.fn())], { token: 'token' }));
+    act(() => harness.latest().failPastePlaceholders());
+    expect(harness.latest().hasPastePlaceholders()).toBe(false);
+    expect(watch()).toBe(true);
+  });
+
+  it('treats a paste that lands during speech as new even when its placeholder already timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = mount('session-a');
+      act(() => harness.latest().beginPastePlaceholders(1));
+      const watch = harness.latest().watchForNewAttachments(() => []);
+      act(() => { vi.advanceTimersByTime(61_000); });
+      expect(harness.latest().hasPastePlaceholders()).toBe(false);
+      await act(async () => { await harness.latest().addPastedImages(['file:///cache/late-paste.png']); });
+      expect(watch()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('puts selected photos in the tray and closes the context panel before their originals load', async () => {
     const harness = mount('session-a');
     runtime.pickPhotos.mockResolvedValue([{
@@ -256,6 +318,33 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
       else await harness.first.addDocument();
     });
     expect(states).toEqual([source === 'selected']);
+  });
+
+  it('maps local picker copy failures to readable copy without exposing sandbox paths', async () => {
+    const harness = mount('session-a');
+    runtime.pickDocument.mockRejectedValue(Object.assign(
+      new Error('[E_FILE_NOT_COPIED] Could not copy file at file:///private/var/mobile/Containers/Data/Application/abc/tmp/report.xlsx to file:///cache/device-link-upload-1'),
+      { code: 'E_FILE_NOT_COPIED' },
+    ));
+    await act(async () => { await harness.first.addDocument(); });
+    const [message] = vi.mocked(harness.options.onError).mock.calls.at(-1)!;
+    expect(message).toBe('composer.upload.copyFailed');
+    expect(message).not.toContain('/private/var');
+  });
+
+  it('maps local upload copy failures to readable copy while keeping the failed upload retryable', async () => {
+    const failingUpload = vi.fn<NonNullable<UseMobileLocalAttachmentsOptions['upload']>>(async () => {
+      throw Object.assign(new Error('OUTBOX_FILE_COPY_FAILED'), { code: 'OUTBOX_FILE_COPY_FAILED' });
+    });
+    const harness = mount('session-a', failingUpload);
+    runtime.pickDocument.mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///file.xlsx', name: 'file.xlsx', size: 120 }] });
+    await act(async () => {
+      await harness.first.addDocument();
+      await harness.latest().waitForPendingUploads();
+    });
+    expect(harness.options.onError).toHaveBeenLastCalledWith(i18n.t('composer.upload.copyFailed'), expect.objectContaining({ uploadLocalId: expect.any(String) }));
+    expect(vi.mocked(harness.options.onError).mock.calls.at(-1)![0]).not.toContain('OUTBOX_FILE_COPY_FAILED');
+    expect(harness.latest().pendingUploads).toEqual([expect.objectContaining({ name: 'file.xlsx', failed: true })]);
   });
 
   it.each(['library', 'camera', 'document', 'fallback-library'] as const)('reports %s input before a slot exists and ignores late selections after scope exit', async source => {
@@ -481,6 +570,95 @@ it('cleans a shared file only after staging takes ownership, retaining failed or
   await act(async () => { await flush(); });
   await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
   expect(cleanup).toHaveBeenCalledExactlyOnceWith(['file:///share/report.pdf']);
+});
+
+it.each(['retry', 'remove'])('keeps a failed document recoverable after a native copy error (%s)', async action => {
+  const harness = mount('session-a');
+  const uri = 'file:///cache/DocumentPicker/sheet.xlsx';
+  const error = new Error(Array(10).fill(`Could not copy ${uri} to file:///outbox-attachment-stage/report`).join('\n'));
+  runtime.pickDocument.mockResolvedValue({ canceled: false, assets: [{ uri, name: 'sheet.xlsx', size: 1000 }] });
+  runtime.retain.mockRejectedValueOnce(error);
+  await act(async () => { await harness.first.addDocument(); await flush(); });
+  expect(harness.options.onPicked).toHaveBeenCalledOnce();
+  await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+  const [failed] = harness.latest().pendingUploads;
+  expect(failed.failed).toBe(true);
+  expect(harness.options.onUploaded).not.toHaveBeenCalled();
+  expect(runtime.discarded).toHaveLength(1);
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error, stage: 'composer' }));
+  expect(harness.options.onError).toHaveBeenLastCalledWith(
+    i18n.t('composer.upload.copyFailed'), { uploadLocalId: failed.localId },
+  );
+  if (action === 'retry') {
+    await act(async () => { harness.latest().retryPendingUpload(failed.localId); await flush(); });
+    expect(harness.options.onError).toHaveBeenLastCalledWith(null);
+    await act(async () => { runtime.uploads[1].resolve(); await harness.latest().waitForPendingUploads(); });
+    expect(harness.options.onUploaded).toHaveBeenCalledOnce();
+    expect(harness.latest().getUploadedSource('att-sheet.xlsx')?.uri).toBe('file:///stage/att-sheet.xlsx');
+  } else {
+    act(() => harness.latest().removePendingUpload(failed.localId));
+    expect(harness.options.onUploaded).not.toHaveBeenCalled();
+  }
+  expect(harness.latest().pendingUploads).toHaveLength(0);
+});
+
+it('does not present a copy error when the document picker is cancelled', async () => {
+  const harness = mount('session-a');
+  runtime.pickDocument.mockResolvedValue({ canceled: true, assets: null });
+  await act(async () => { await harness.first.addDocument(); });
+  expect(harness.options.onPicked).not.toHaveBeenCalled();
+  expect(harness.options.onError).toHaveBeenCalledExactlyOnceWith(null);
+  expect(runtime.uploads).toHaveLength(0);
+  expect(runtime.recordFailure).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['E_FILE_NOT_COPIED', 'composer.upload.copyFailed'],
+  [undefined, 'composer.upload.noFileRead'],
+] as const)('keeps document picker paths out of the composer and reports the original failure (%s)', async (code, message) => {
+  const harness = mount('session-a');
+  const error = Object.assign(new Error('file:///cache/DocumentPicker/private.xlsx'), { code });
+  runtime.pickDocument.mockRejectedValueOnce(error);
+  await act(async () => { await harness.first.addDocument(); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith(message);
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'file', stage: 'composer' });
+  expect(harness.latest().pendingUploads).toHaveLength(0);
+});
+
+it.each(['library', 'camera'] as const)('keeps image picker paths out of the composer and reports the original failure (%s)', async source => {
+  const harness = mount('session-a');
+  const error = Object.assign(
+    new Error("Failed to read a file 'file:///data/user/0/app/cache/ImagePicker/private.jpg'"),
+    { code: 'ERR_FAILED_TO_READ_FILE' },
+  );
+  if (source === 'library') {
+    runtime.pickPhotos.mockResolvedValue(null);
+    runtime.pickLibrary.mockRejectedValueOnce(error);
+  } else {
+    runtime.pickCamera.mockRejectedValueOnce(error);
+  }
+  await act(async () => { await harness.first.addImages(source); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'image', stage: 'composer' });
+  expect(harness.latest().pendingUploads).toHaveLength(0);
+});
+
+it('maps image picker copy failures without dropping localized picker errors', async () => {
+  const harness = mount('session-a');
+  runtime.pickPhotos.mockResolvedValue(null);
+  const copyError = Object.assign(
+    new Error("Failed to write a file 'file:///cache/ImagePicker/private.jpg'"),
+    { code: 'E_FILE_NOT_COPIED' },
+  );
+  runtime.pickLibrary.mockRejectedValueOnce(copyError);
+  await act(async () => { await harness.first.addImages('library'); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.copyFailed');
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error: copyError, uploadKind: 'image', stage: 'composer' });
+  runtime.recordFailure.mockReset();
+  runtime.pickLibrary.mockRejectedValueOnce(new Error(i18n.t('composer.upload.noImageRead')));
+  await act(async () => { await harness.first.addImages('library'); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith(i18n.t('composer.upload.noImageRead'));
+  expect(runtime.recordFailure).not.toHaveBeenCalled();
 });
 
 it('reports an interrupted peer upload with user-facing copy instead of the internal code', async () => {

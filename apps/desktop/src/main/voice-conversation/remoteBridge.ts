@@ -550,6 +550,15 @@ export class RemoteVoiceCallBridge {
       return;
     }
 
+    if (inner.type === 'realtime-model') {
+      this.pushWireEvent(
+        call,
+        { type: 'realtime-model', ...(inner.serverModel ? { serverModel: inner.serverModel } : {}) },
+        event.inputGeneration,
+      );
+      return;
+    }
+
     if (inner.type === 'realtime-audio') {
       const sequence = this.deps.service.realtimeOutputSequence(call.sender, event.callId, inner.itemId);
       void this.pumpAudioStream(call, event.callId, inner.itemId, DOWNLINK_SAMPLE_RATE, sequence);
@@ -1091,7 +1100,7 @@ export class RemoteVoiceCallBridge {
           }
           const selection = resolved.selection;
           if (!selection) throw new Error('model_unavailable');
-          await this.deps.service.start(
+          const started = await this.deps.service.start(
             sender,
             {
               ...selection,
@@ -1126,6 +1135,7 @@ export class RemoteVoiceCallBridge {
             protocol,
             modelName: resolved.modelName ?? selection.modelId,
             voice: selection.voice,
+            ...(started?.serverModel ? { serverModel: started.serverModel } : {}),
             playInteractionSound,
             openingGreeting: resolved.openingGreeting,
             submitRetainedText: true,

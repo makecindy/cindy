@@ -97,6 +97,12 @@ export function resolveMobileDownloadUrl(websiteUrl: string): string | null {
   return website ? new URL('/download/', website).href : null;
 }
 
+async function renderDownloadQr(downloadUrl: string): Promise<string> {
+  const canvas = document.createElement('canvas');
+  canvas.getContext('2d', { willReadFrequently: true });
+  return QRCode.toDataURL(canvas, downloadUrl, { margin: 2, width: 234 });
+}
+
 function getQrDataUrl(downloadUrl: string): Promise<string> {
   const cached = qrDataUrlCache.get(downloadUrl);
   if (cached) return Promise.resolve(cached);
@@ -104,10 +110,7 @@ function getQrDataUrl(downloadUrl: string): Promise<string> {
   const pending = qrDataUrlPromises.get(downloadUrl);
   if (pending) return pending;
 
-  const promise = QRCode.toDataURL(downloadUrl, {
-    margin: 2,
-    width: 234,
-  })
+  const promise = renderDownloadQr(downloadUrl)
     .then((dataUrl) => {
       qrDataUrlCache.set(downloadUrl, dataUrl);
       qrDataUrlPromises.delete(downloadUrl);

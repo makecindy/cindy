@@ -33,7 +33,8 @@ export interface FontSettings {
   codeSize: number;
 }
 
-interface ConfigurableFontSettings extends FontSettings {
+interface ConfigurableFontSettings extends FontSettings,
+  Pick<AppearanceSettings, 'uiFontResource' | 'codeFontResource' | 'terminalFontResource'> {
   customizedKeys?: readonly string[];
   terminalFamily: string;
   terminalSize: number;
@@ -135,20 +136,19 @@ export function applyFontSettings(settings: FontSettings): void {
   }
 }
 
+function configurableFonts(settings: AppearanceSettings): ConfigurableFontSettings {
+  const { uiFamily, codeFamily, terminalFamily, uiSize, codeSize, terminalSize,
+    uiFontResource, codeFontResource, terminalFontResource, customizedKeys } = settings;
+  return {
+    uiFamily, codeFamily, terminalFamily, uiSize, codeSize, terminalSize,
+    uiFontResource, codeFontResource, terminalFontResource, ...(customizedKeys ? { customizedKeys } : {}),
+  };
+}
+
 export function FontSettingsProvider({ children }: { children: ReactNode }) {
   const initial = useMemo(getInitialAppearanceSettings, []);
   const applyPluginSettings = usePluginAppearance(applyFontSettings, initial);
-  const [settings, setSettings] = useState<ConfigurableFontSettings>(() => {
-    return {
-      ...(initial.customizedKeys ? { customizedKeys: initial.customizedKeys } : {}),
-      uiFamily: initial.uiFamily,
-      codeFamily: initial.codeFamily,
-      uiSize: initial.uiSize,
-      codeSize: initial.codeSize,
-      terminalFamily: initial.terminalFamily,
-      terminalSize: initial.terminalSize,
-    };
-  });
+  const [settings, setSettings] = useState(() => configurableFonts(initial));
   const settingsRef = useRef(settings);
   const confirmedSettingsRef = useRef(settings);
   const pendingWritesRef = useRef<Array<{ id: number; patch: Partial<ConfigurableFontSettings> }>>(
@@ -168,15 +168,7 @@ export function FontSettingsProvider({ children }: { children: ReactNode }) {
     return bridge.onChanged((next: AppearanceSettings) => {
       const normalized = normalizeAppearanceSettings(next);
       applyPluginSettings(normalized);
-      const confirmed = {
-        ...(normalized.customizedKeys ? { customizedKeys: normalized.customizedKeys } : {}),
-        uiFamily: normalized.uiFamily,
-        codeFamily: normalized.codeFamily,
-        uiSize: normalized.uiSize,
-        codeSize: normalized.codeSize,
-        terminalFamily: normalized.terminalFamily,
-        terminalSize: normalized.terminalSize,
-      };
+      const confirmed = configurableFonts(normalized);
       confirmedSettingsRef.current = confirmed;
       const optimistic = pendingWritesRef.current.reduce(
         (current, pending) => ({ ...current, ...pending.patch }),
@@ -212,7 +204,7 @@ export function FontSettingsProvider({ children }: { children: ReactNode }) {
             (pending) => pending.id !== requestId,
           );
           if (resetFields && result) {
-            const confirmed = normalizeAppearanceSettings(result);
+            const confirmed = configurableFonts(normalizeAppearanceSettings(result));
             confirmedSettingsRef.current = confirmed;
             const optimistic = pendingWritesRef.current.reduce(
               (current, pending) => ({ ...current, ...pending.patch }), confirmed,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, RefreshControl, ScrollView, Share, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, RefreshControl, ScrollView, Share, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -28,11 +28,12 @@ import type {
   ShareManagementErrorCode,
   ShareManagementMember,
   ShareManagementRequest,
+  ShareManagementUnusedLink,
   ShareQuotaAccount,
   ShareQuotaWindow,
 } from './providerShareManagement';
 import {
-  formatShareCountdown,
+  formatShareExpiry,
   providerHasGroup,
   shareLinkGate,
   shareMemberStatus,
@@ -76,6 +77,14 @@ function noticeText(notice: ShareDecisionNotice, provider: string, t: TFunction)
       return t('providerShare.manage.pending.approved', { name: notice.name, provider });
     case 'rejected':
       return t('providerShare.manage.pending.rejected', { name: notice.name });
+    case 'paused':
+      return t('providerShare.manage.members.paused', { name: notice.name });
+    case 'resumed':
+      return t('providerShare.manage.members.resumed', { name: notice.name });
+    case 'removed':
+      return t('providerShare.manage.members.removed', { name: notice.name });
+    case 'link-revoked':
+      return t('providerShare.manage.link.revoked');
     case 'gone':
       return t('providerShare.manage.pending.gone');
     case 'uncertain':
@@ -145,7 +154,24 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
 
   const requests = detail.share?.requests ?? [];
   const members = detail.share?.members ?? [];
-  const writing = detail.deciding !== null || detail.link.status === 'creating';
+  const unusedLinks = (detail.share?.links ?? []).filter((entry) => entry.expiresAtMs > detail.now);
+  const writing = detail.deciding !== null || detail.link.status === 'creating'
+    || detail.revokingLinkId !== null || detail.updatingMemberId !== null;
+  const confirmRemoveMember = useCallback((member: ShareManagementMember) => {
+    const memberName = member.note || member.displayName;
+    Alert.alert(
+      t('providerShare.manage.members.removeConfirmTitle', { name: memberName }),
+      t('providerShare.manage.members.removeConfirmBody', { name: memberName, provider: providerLabel }),
+      [
+        { text: t('common.cancel'), style: 'cancel' },
+        {
+          text: t('providerShare.manage.members.removeConfirm'),
+          style: 'destructive',
+          onPress: () => detail.setMember(member, 'remove'),
+        },
+      ],
+    );
+  }, [detail, providerLabel, t]);
   const grouped = detail.group !== null ? detail.group.grouped : providerHasGroup(provider);
   const approvalReady = provider !== undefined;
 
@@ -218,7 +244,7 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
             <View style={styles.block}>
               <Text selectable numberOfLines={3} style={styles.linkText} testID="providerShareDetail.linkText">{link.link}</Text>
               <Text style={styles.detailLine} testID="providerShareDetail.countdown">
-                {`${t('providerShare.manage.link.oneTime')} · ${t('providerShare.manage.link.expiresIn', { time: formatShareCountdown(remainingMs) })}`}
+                {`${t('providerShare.manage.link.oneTime')} · ${formatShareExpiry(remainingMs, t)}`}
               </Text>
               <View style={styles.actions}>
                 <MainWindowActionButton
@@ -235,12 +261,6 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
                   grow
                 />
               </View>
-              {detail.watching ? (
-                <View style={styles.waiting}>
-                  <ActivityIndicator color={colors.textSecondary} size="small" />
-                  <Text accessibilityLiveRegion="polite" style={styles.detailLine}>{t('providerShare.manage.link.waiting')}</Text>
-                </View>
-              ) : null}
             </View>
           </SettingsGroup>
         ) : gate === 'ready' ? (
@@ -286,6 +306,24 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
           <Text style={styles.note} testID="providerShareDetail.linkGate">{gateText(gate, t)}</Text>
         )}
 
+        {unusedLinks.length > 0 ? (
+          <SettingsGroup
+            testID="providerShareDetail.unusedLinks"
+            title={t('providerShare.manage.link.unusedTitle')}
+          >
+            {unusedLinks.map((entry) => (
+              <UnusedLinkRow
+                key={entry.linkId}
+                disabled={writing}
+                link={entry}
+                now={detail.now}
+                onRevoke={detail.revokeLink}
+                revoking={detail.revokingLinkId === entry.linkId}
+              />
+            ))}
+          </SettingsGroup>
+        ) : null}
+
         {detail.group !== null ? (
           <SettingsGroup
             footer={t('providerShare.manage.computers.footer')}
@@ -320,7 +358,16 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
             testID="providerShareDetail.members"
             title={t('providerShare.manage.members.title')}
           >
-            {members.map((member) => <MemberRow key={member.memberId} member={member} />)}
+            {members.map((member) => (
+              <MemberRow
+                key={member.memberId}
+                busy={detail.updatingMemberId === member.memberId}
+                disabled={writing}
+                member={member}
+                onRemove={() => confirmRemoveMember(member)}
+                onTogglePause={() => detail.setMember(member, member.status === 'paused' ? 'resume' : 'pause')}
+              />
+            ))}
           </SettingsGroup>
         ) : detail.sharesError ? (
           <Text accessibilityLiveRegion="polite" style={styles.note} testID="providerShareDetail.sharesError">
@@ -520,8 +567,49 @@ function QuotaWindowLine({ now, window }: { now: number; window: ShareQuotaWindo
   );
 }
 
-function MemberRow({ member }: { member: ShareManagementMember }) {
+function UnusedLinkRow({ disabled, link, now, onRevoke, revoking }: {
+  disabled: boolean;
+  link: ShareManagementUnusedLink;
+  now: number;
+  onRevoke: (linkId: string) => void;
+  revoking: boolean;
+}) {
   const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.block} testID={`providerShareDetail.unusedLink.${link.linkId}`}>
+      <View style={styles.unusedLinkLine}>
+        <View style={styles.personText}>
+          <Text style={styles.personName}>
+            {t('providerShare.manage.link.createdAt', { time: relativeTime(link.createdAtMs, now, t) })}
+          </Text>
+          <Text style={styles.detailLine}>
+            {`${t('providerShare.manage.link.oneTime')} · ${formatShareExpiry(link.expiresAtMs - now, t)}`}
+          </Text>
+        </View>
+        <MainWindowActionButton
+          action={{
+            busy: revoking,
+            disabled,
+            label: t('providerShare.manage.link.revoke'),
+            onPress: () => onRevoke(link.linkId),
+            testID: `providerShareDetail.revokeLink.${link.linkId}`,
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+function MemberRow({ busy, disabled, member, onRemove, onTogglePause }: {
+  busy: boolean;
+  disabled: boolean;
+  member: ShareManagementMember;
+  onRemove: () => void;
+  onTogglePause: () => void;
+}) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
   const rowStyles = useSettingsRowStyles();
   const status = member.status === 'paused'
     ? t('providerShare.manage.members.statusPaused')
@@ -529,17 +617,37 @@ function MemberRow({ member }: { member: ShareManagementMember }) {
       ? t('providerShare.manage.members.statusRunning', { count: member.runningTasks })
       : t('providerShare.manage.members.statusActive');
   const name = member.note || member.displayName;
+  const paused = member.status === 'paused';
   return (
     <View
-      accessible
-      accessibilityLabel={`${name}, ${status}`}
-      style={[rowStyles.row, rowStyles.mediaRow]}
+      style={styles.block}
       testID={`providerShareDetail.member.${member.memberId}`}
     >
-      <View style={rowStyles.rowLine}>
+      <View accessible accessibilityLabel={`${name}, ${status}`} style={rowStyles.rowLine}>
         <MobileUserAvatar imageUrl={member.avatarUrl} name={member.displayName} size="compact" />
         <Text style={rowStyles.rowLabel}>{name}</Text>
         <Text numberOfLines={2} style={rowStyles.rowValue}>{status}</Text>
+      </View>
+      <View style={styles.actions}>
+        <MainWindowActionButton
+          action={{
+            busy,
+            disabled,
+            label: t(paused ? 'providerShare.manage.members.resume' : 'providerShare.manage.members.pause'),
+            onPress: onTogglePause,
+            testID: `providerShareDetail.toggleMember.${member.memberId}`,
+          }}
+          grow
+        />
+        <MainWindowActionButton
+          action={{
+            disabled,
+            label: t('providerShare.manage.members.remove'),
+            onPress: onRemove,
+            testID: `providerShareDetail.removeMember.${member.memberId}`,
+          }}
+          grow
+        />
       </View>
     </View>
   );
@@ -610,6 +718,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.bodySmall,
   },
   actions: { flexDirection: 'row', gap: spacing.sm },
+  unusedLinkLine: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
   waiting: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
   quota: { gap: spacing.md },
   quotaAccount: { gap: spacing.sm },

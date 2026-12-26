@@ -83,6 +83,19 @@ describe('subagent nesting render behavior', () => {
     expect(host.textContent).toContain('remembered summary');
   });
 
+  it('refreshes an expanded subagent without inserting a loading row above its content', () => {
+    const show = (loading: boolean, awaitingDetails: boolean) => act(() => root.render(createElement(renderer.SubagentCard, {
+      item: { ...group('refreshed'), deferred: { key: 'subagent-work', expanded: true, loading, awaitingDetails, failed: false,
+        toggle: () => undefined, retry: () => undefined } }, actions: { screenWidth: 402 } })));
+    show(true, true);
+    click('[data-testid="message.subagentToggle"]');
+    expect(host.querySelector('progress')).not.toBeNull();
+    show(false, false);
+    const settled = host.innerHTML;
+    show(true, false);
+    expect(host.innerHTML).toBe(settled);
+  });
+
   it('groups actual parentUuid messages and keeps normal messages while hiding synthetic resume input', () => {
     const messages = [
       message('user', 'user', 'Start'),

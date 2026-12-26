@@ -31,7 +31,8 @@ describe('status bar VC-based migration source contracts', () => {
 
   it('ImageLightbox.tsx: iOS 走宿主屏 statusBarHidden option,Android 保留 Modal 内 StatusBar hidden', () => {
     const source = read('src/session/ImageLightbox.tsx');
-    expect(source).toContain("if (Platform.OS !== 'ios') return;");
+    expect(source).toContain('const reportZoom = embedded?.onZoomChange;');
+    expect(source).toContain("if (Platform.OS !== 'ios' || reportZoom) return;");
     expect(source).toContain(
       'navigation.setOptions({ statusBarHidden: true });',
     );

@@ -43,7 +43,10 @@ function view(overrides: Partial<ProviderHookView> = {}) {
 }
 
 describe('org IM connect intent', () => {
-  afterEach(() => clearOrgImConnectIntent('wecom'));
+  afterEach(() => {
+    clearOrgImConnectIntent('wecom');
+    clearOrgImConnectIntent('dingtalk');
+  });
 
   it('is one-shot, expires after the TTL and notifies subscribers', () => {
     const listener = vi.fn();
@@ -60,6 +63,16 @@ describe('org IM connect intent', () => {
     unsubscribe();
     requestOrgImConnect('wecom', 6_000);
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the WeCom and DingTalk intents apart', () => {
+    requestOrgImConnect('dingtalk', 1_000);
+    expect(hasOrgImConnectIntent('dingtalk', 1_000)).toBe(true);
+    expect(hasOrgImConnectIntent('wecom', 1_000)).toBe(false);
+    clearOrgImConnectIntent('wecom');
+    expect(hasOrgImConnectIntent('dingtalk', 1_000)).toBe(true);
+    clearOrgImConnectIntent('dingtalk');
+    expect(hasOrgImConnectIntent('dingtalk', 1_000)).toBe(false);
   });
 });
 

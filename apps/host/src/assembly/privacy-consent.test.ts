@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
-import { createPublicKey, randomUUID } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,10 +14,11 @@ import { createHostServer } from '../server.mjs';
 import { createEventHub } from '../events.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
+import { createHostWindowKeyBinding } from '../agent/wave4/runtimeOwners.js';
 import { wirePrivacyConsent } from './wiring/privacy-consent.js';
 import { privacyConsentFamily } from './privacy-consent.js';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { standalone?: boolean; dynamicKey?: boolean; pinKey?: boolean } = {}) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(join(os.tmpdir(), 'privacy-authority-')));
   const profile = join(root, 'CindyHost', resolveHostRegion());
   const importSource = join(root, 'source');
@@ -36,19 +37,25 @@ async function fixture(t: TestContext) {
     owner, held: false, epoch: 0, idle: true, retired: false, switching: false,
     before: (_commit: boolean) => {}, after: (_commit: boolean) => {},
   };
-  const occupancy = await admitHostProfile(profile, root, {
+  const occupancy = options.standalone ? null : await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(!state.retired); },
     verifyRetirement: async profile => ({ profile, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' }),
   }, () => state.held);
-  cleanup.push(() => occupancy.release());
-  const lease = occupancy.admission;
-  assert.ok(lease);
+  if (occupancy) cleanup.push(() => occupancy.release());
+  const lease = occupancy?.admission ?? null;
+  if (!options.standalone) assert.ok(lease);
   const readOwnerStamp = () => state.owner;
-  const ports = wirePrivacyConsent({
-    get admission() { return state.retired ? null : lease; },
-    profileDir: profile, taskWriteAdmission: { readOwnerStamp, isOwnerBoundaryPending: () => state.switching,
-      profileHoldGeneration: () => state.epoch, assertWritable: lease.assertCurrent },
-  });
+  const assertWritable = options.standalone
+    ? () => { assert.equal(state.held, false); }
+    : () => lease!.assertCurrent();
+  const taskWriteAdmission = { readOwnerStamp, isOwnerBoundaryPending: () => state.switching,
+    profileHoldGeneration: () => state.epoch, assertWritable };
+  const ports = options.standalone
+    ? wirePrivacyConsent({ admission: null, profileDir: profile, taskWriteAdmission })
+    : wirePrivacyConsent({
+        get admission() { return state.retired ? null : lease; },
+        profileDir: profile, taskWriteAdmission,
+      });
   const steps: string[] = [];
   const bindings = privacyConsentFamily.bind({
     async privacyConsent(ctx, channel, input) {
@@ -64,7 +71,7 @@ async function fixture(t: TestContext) {
   assert.equal(entries.length, 2);
   const instanceId = randomUUID(), token = randomUUID();
   const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp,
-    isOwnerBoundaryPending: () => state.switching, assertWritable: lease.assertCurrent });
+    isOwnerBoundaryPending: () => state.switching, assertWritable });
   const child = fork(new URL('../agent/wave4/privacyNative.fixture.ts', import.meta.url), [], {
     execArgv: ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs'],
   });
@@ -78,8 +85,13 @@ async function fixture(t: TestContext) {
   }
   const { key, pid } = await receive();
   assert.notEqual(pid, process.pid);
+  const expectedKey = createPublicKey(key);
+  const windowKey = createHostWindowKeyBinding(options.pinKey ? expectedKey : undefined);
   const server = createHostServer({
-    instanceId, token, nativeWindowPublicKey: createPublicKey(key), events: createEventHub(), ipcRoute: route,
+    instanceId, token, events: createEventHub(), ipcRoute: route,
+    ...(options.dynamicKey || options.pinKey
+      ? { nativeWindowPublicKey: windowKey.read, bindNativeWindowKey: (next: KeyObject) => windowKey.bind(next) }
+      : { nativeWindowPublicKey: expectedKey }),
     isOwnerReady: () => !!state.owner.dataOwnerId,
     isCleanlySignedOutIdle: () => !state.owner.dataOwnerId && state.idle,
   });
@@ -90,7 +102,8 @@ async function fixture(t: TestContext) {
   });
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  child.send({ baseUrl: 'http://127.0.0.1:' + address.port, token, profile, instanceId });
+  const baseUrl = 'http://127.0.0.1:' + address.port;
+  child.send({ baseUrl, token, profile, instanceId });
   assert.equal(await receive(), 'ready');
   const settings = join(profile, 'analytics-settings.json'), terms = join(profile, 'legal-terms-consent.json');
   const send = async (mode = '', terms = false) => {
@@ -103,7 +116,8 @@ async function fixture(t: TestContext) {
     assert.equal(fs.existsSync(terms), false);
   };
   const login = () => { state.owner = { dataOwnerId: 'synthetic', ownerGeneration: state.owner.ownerGeneration + 1 }; };
-  return { state, send, steps, settings, terms, absent, login,
+  return { state, send, steps, settings, terms, absent, login, baseUrl, token, instanceId,
+    boundKey: windowKey.read, expectedKey: () => expectedKey,
     read: () => JSON.parse(fs.readFileSync(settings, 'utf8')),
     versions: () => [settings, terms].map(file => {
       const stat = fs.statSync(file, { bigint: true });
@@ -111,6 +125,57 @@ async function fixture(t: TestContext) {
     }),
   };
 }
+
+test('standalone Host binds the desktop window key from authenticated requests and writes without a handover lease', async t => {
+  const f = await fixture(t, { standalone: true, dynamicKey: true });
+  assert.equal(f.boundKey(), undefined);
+  const invalid = await fetch(`${f.baseUrl}/control/attachment`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + f.token, 'x-cindy-host-instance': f.instanceId, 'x-cindy-window-key': 'invalid' },
+    body: '{}',
+  });
+  assert.equal(invalid.status, 403);
+  const otherSpki = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
+  const untrusted = await fetch(`${f.baseUrl}/control/attachment`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer wrong', 'x-cindy-host-instance': f.instanceId, 'x-cindy-window-key': otherSpki },
+    body: '{}',
+  });
+  assert.equal(untrusted.status, 401);
+  assert.equal(f.boundKey(), undefined);
+  assert.equal(await f.send('', true), true);
+  assert.equal(JSON.parse(fs.readFileSync(f.terms, 'utf8')).acceptedVersion, LEGAL_TERMS_VERSION);
+  assert.equal(await f.send(), true);
+  assert.deepEqual(f.read(), { privacyConsentAccepted: true });
+  fs.writeFileSync(f.settings, JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: true }));
+  fs.writeFileSync(f.terms, JSON.stringify({ acceptedVersion: '2026-10' }));
+  f.login();
+  assert.equal(await f.send('', true), true);
+  assert.equal(JSON.parse(fs.readFileSync(f.terms, 'utf8')).acceptedVersion, LEGAL_TERMS_VERSION);
+  assert.deepEqual(f.read(), { privacyConsentAccepted: true, analyticsEnabled: true });
+  assert.equal(await f.send('secondary'), true);
+  f.state.held = true;
+  assert.equal(await f.send(), false);
+  f.state.held = false;
+  f.state.switching = true;
+  assert.equal(await f.send(), false);
+  f.state.switching = false;
+  assert.ok(f.boundKey()?.equals(f.expectedKey()));
+});
+
+test('managed window key pin refuses another desktop key while the matching key still writes', async t => {
+  const f = await fixture(t, { pinKey: true });
+  const otherSpki = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
+  const rejected = await fetch(`${f.baseUrl}/control/attachment`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + f.token, 'x-cindy-host-instance': f.instanceId, 'x-cindy-window-key': otherSpki },
+    body: '{}',
+  });
+  assert.equal(rejected.status, 403);
+  assert.ok(f.boundKey()?.equals(f.expectedKey()));
+  assert.equal(await f.send(), true);
+  assert.deepEqual(f.read(), { privacyConsentAccepted: true });
+});
 
 test('signed out native primary can accept terms without reporting, then consent once across retries', async t => {
   const f = await fixture(t);

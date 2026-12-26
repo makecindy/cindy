@@ -12,9 +12,16 @@ import {
   _resetNativePopupTabsForTests,
   registerNativePopupTab,
 } from '../../../lib/nativePopupTabs';
+import {
+  clearAllBrowserTabNavigations,
+  queueBrowserTabNavigation,
+  settleBrowserTabNavigation,
+} from '../../../lib/browserTabNavigation';
 import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import * as sidebarTabs from '../../../store';
 import { BrowserTabBody } from '../BrowserTabBody';
+import { getTabKind, hydrateTabState } from '../../../registry';
+import '../index';
 import { useLocalHtmlAutoReload } from '../useLocalHtmlAutoReload';
 
 const toastMocks = vi.hoisted(() => ({
@@ -129,6 +136,11 @@ function makeBrowserState(
     resourceAlert: null,
     navigate: browserNavigate,
     reload: vi.fn(),
+    reuseNavigation: (url, reloadIfSame) => {
+      if (url !== browserState.url) return false;
+      if (reloadIfSame) browserState.reload();
+      return true;
+    },
     goBack: vi.fn(),
     goForward: vi.fn(),
     stop: vi.fn(),
@@ -1082,6 +1094,56 @@ describe('BrowserTabBody hidden audio', () => {
     expect(browserNavigate).not.toHaveBeenCalled();
   });
 
+  it('keeps a parked page muted across a settings round trip until it is visible again', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const visible = () => renderBrowserTab(browserState.url);
+    const hidden = () => renderBrowserTab(browserState.url, vi.fn(), false);
+    const view = render(visible());
+    view.rerender(hidden());
+    expect(webview.muted).toBe(true);
+    view.unmount();
+    expect(webview.muted).toBe(true);
+
+    const restored = render(hidden());
+    expect(webview.muted).toBe(true);
+    restored.rerender(visible());
+    expect(webview.muted).toBe(false);
+    expect(browserState.reload).not.toHaveBeenCalled();
+    expect(browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('restores the original mute state (%s) after the visible host unmounts', (muted) => {
+    const webview = makeFakeWebview({ muted });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url)).unmount();
+    expect(webview.muted).toBe(true);
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(muted);
+  });
+
+  it('keeps a late-attaching guest muted after its hidden host unmounts', () => {
+    const webview = makeFakeWebview({ attached: false });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url, vi.fn(), false)).unmount();
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(true);
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(false);
+  });
+
+  it('leaves the page audible when a replacement host is already visible', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const first = render(renderBrowserTab(browserState.url));
+    const second = render(renderBrowserTab(browserState.url));
+    first.unmount();
+    expect(webview.muted).toBe(false);
+    second.unmount();
+    expect(webview.muted).toBe(true);
+  });
+
   it('mutes the visible page while the window is minimized', () => {
     const webview = makeFakeWebview();
     browserState = makeBrowserState({ webview });
@@ -1115,5 +1177,210 @@ describe('BrowserTabBody hidden audio', () => {
       webview.dispatchEvent(new Event('dom-ready'));
     });
     expect(webview.muted).toBe(true);
+  });
+
+  it('mutes a parked guest that attaches after unmount and retries restoring on readiness', () => {
+    const webview = makeFakeWebview({ attached: false });
+    browserState = makeBrowserState({ webview });
+    render(renderBrowserTab(browserState.url)).unmount();
+
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(true);
+
+    webview.attached = false;
+    render(renderBrowserTab(browserState.url));
+    expect(webview.muted).toBe(true);
+    webview.attached = true;
+    webview.dispatchEvent(new Event('dom-ready'));
+    expect(webview.muted).toBe(false);
+  });
+
+  it('only mutes when the last visible host leaves and respects a minimized remount', () => {
+    const webview = makeFakeWebview();
+    browserState = makeBrowserState({ webview });
+    const previous = render(renderBrowserTab(browserState.url));
+    const current = render(renderBrowserTab(browserState.url));
+    previous.unmount();
+    expect(webview.muted).toBe(false);
+    current.unmount();
+    expect(webview.muted).toBe(true);
+
+    vi.stubGlobal('__cindyWindowHidden', true);
+    try {
+      render(renderBrowserTab(browserState.url));
+      expect(webview.muted).toBe(true);
+      act(() => emitWindowHidden(false));
+      expect(webview.muted).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('BrowserTabBody queued plugin preview navigation', () => {
+  beforeEach(() => {
+    clearAllBrowserTabNavigations();
+    nativePopupHook.mockReturnValue({
+      ...makeBrowserState({ wrapper: null, webview: null, url: 'about:blank' }),
+      closed: false,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        platform: 'darwin',
+        onRsbBrowserFocusUrlBar: vi.fn(() => vi.fn()),
+        onRsbBrowserCommand: vi.fn(() => vi.fn()),
+        onWindowHiddenChange: vi.fn(() => vi.fn()),
+      },
+    });
+  });
+
+  afterEach(() => {
+    clearAllBrowserTabNavigations();
+    cleanup();
+    vi.clearAllMocks();
+    browserState = makeBrowserState();
+  });
+
+  it('stabilizes live audio after the tab state is hydrated again', () => {
+    const url = 'https://example.com/audio';
+    const plugin = getTabKind('web-browser');
+    const patchState = vi.fn();
+    const hydrate = (isAudible: boolean) =>
+      hydrateTabState(plugin, { url, title: '', favicon: null, isAudible }) as { isAudible: boolean };
+    browserState = makeBrowserState({ url, isAudible: true });
+    const view = render(renderBrowserTab(url, patchState, true, hydrate(false)));
+    expect(patchState).toHaveBeenCalledExactlyOnceWith({ isAudible: true });
+
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    expect(patchState).toHaveBeenCalledTimes(1);
+
+    browserState = makeBrowserState({ url, isAudible: false });
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(true)));
+    view.rerender(renderBrowserTab(url, patchState, true, hydrate(false)));
+    expect(patchState).toHaveBeenCalledTimes(2);
+    expect(patchState).toHaveBeenLastCalledWith({ isAudible: false });
+  });
+
+  it('navigates an already-mounted visible tab in place and reloads when URL matches', () => {
+    const patchState = vi.fn();
+    browserState = makeBrowserState({ url: 'http://localhost:8792/_studio/?view=single' });
+    render(renderBrowserTab('http://localhost:8792/_studio/?view=single', patchState, true));
+    browserNavigate.mockClear();
+    vi.mocked(browserState.reload).mockClear();
+
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith('http://localhost:8794/_studio/?view=wall');
+
+    browserState.url = 'http://localhost:8794/_studio/?view=wall';
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    expect(browserState.reload).toHaveBeenCalledOnce();
+  });
+
+  it('loads the rolled-back address on first reveal when a deferred preview write fails', () => {
+    const previous = 'http://localhost:8792/single';
+    const next = 'http://localhost:8792/wall';
+    const pending = queueBrowserTabNavigation('tab-browser', next, { deferred: true });
+    browserState = makeBrowserState({ wrapper: null, url: '' });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(next, patchState, false));
+    browserState.wrapper = document.createElement('div');
+    view.rerender(renderBrowserTab(next, patchState, true));
+    expect(browserNavigate).not.toHaveBeenCalled();
+
+    view.rerender(renderBrowserTab(previous, patchState, true));
+    act(() => settleBrowserTabNavigation('tab-browser', pending, false));
+
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(previous);
+  });
+
+  it('loads the restored preview on a mounted tab without saving the stale guest address or metadata', () => {
+    const displayed = 'http://localhost:8792/single';
+    const previous = 'http://localhost:8792/wall';
+    const next = 'http://localhost:8792/failed';
+    browserState = makeBrowserState({ url: displayed, title: 'Old preview', isAudible: true });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(displayed, patchState, false));
+    patchState.mockClear();
+
+    queueBrowserTabNavigation('tab-browser', previous);
+    const pending = queueBrowserTabNavigation('tab-browser', next, { deferred: true });
+    view.rerender(renderBrowserTab(next, patchState, false));
+    view.rerender(renderBrowserTab(previous, patchState, false));
+    act(() => settleBrowserTabNavigation('tab-browser', pending, false, previous));
+    expect(patchState).not.toHaveBeenCalled();
+    expect(browserNavigate).not.toHaveBeenCalled();
+
+    view.rerender(renderBrowserTab(previous, patchState, true));
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(previous);
+    expect(patchState).not.toHaveBeenCalled();
+  });
+
+  it('keeps a manual address navigation when the older preview write finishes', async () => {
+    const previous = 'http://localhost:8792/single';
+    const preview = 'http://localhost:8792/wall';
+    const manual = 'http://localhost:8792/manual';
+    browserState = makeBrowserState({ url: previous });
+    const patchState = vi.fn();
+    const view = render(renderBrowserTab(previous, patchState, true));
+    const pending = queueBrowserTabNavigation('tab-browser', preview, { deferred: true });
+    view.rerender(renderBrowserTab(preview, patchState, true));
+
+    fireEvent.click(screen.getByRole('button', { name: preview }));
+    const address = screen.getByRole('textbox');
+    fireEvent.change(address, { target: { value: manual } });
+    fireEvent.keyDown(address, { key: 'Enter' });
+    act(() => settleBrowserTabNavigation('tab-browser', pending, true));
+
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith(manual);
+    expect(patchState).toHaveBeenLastCalledWith(expect.objectContaining({ url: manual }));
+  });
+
+  it.each(['stop', 'goBack', 'goForward'] as const)(
+    'restores the committed address when %s cancels a deferred preview',
+    (command) => {
+      const committed = 'http://localhost:8792/single';
+      const deferred = 'http://localhost:8792/wall';
+      browserState = makeBrowserState({
+        url: committed, isLoading: true, canGoBack: true, canGoForward: true,
+      });
+      const patchState = vi.fn();
+      const view = render(renderBrowserTab(committed, patchState));
+      const pending = queueBrowserTabNavigation('tab-browser', deferred, { deferred: true });
+      view.rerender(renderBrowserTab(deferred, patchState));
+      expect(patchState).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: `rightSidebar.browser.${command}` }));
+      expect(browserState[command]).toHaveBeenCalledOnce();
+      expect(patchState).toHaveBeenCalledExactlyOnceWith({ url: committed });
+
+      view.rerender(renderBrowserTab(committed, patchState));
+      act(() => settleBrowserTabNavigation('tab-browser', pending, true));
+      expect(browserNavigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('defers queued navigation while hidden without letting stale browser.url clobber state.url', () => {
+    const patchState = vi.fn();
+    browserState = makeBrowserState({ url: 'http://localhost:8792/_studio/?view=single' });
+    const view = render(renderBrowserTab('http://localhost:8792/_studio/?view=single', patchState, false));
+    browserNavigate.mockClear();
+    patchState.mockClear();
+
+    act(() => {
+      queueBrowserTabNavigation('tab-browser', 'http://localhost:8794/_studio/?view=wall', { reloadIfSame: true });
+    });
+    view.rerender(renderBrowserTab('http://localhost:8794/_studio/?view=wall', patchState, false));
+    expect(browserNavigate).not.toHaveBeenCalled();
+    expect(patchState).not.toHaveBeenCalledWith({ url: 'http://localhost:8792/_studio/?view=single' });
+
+    view.rerender(renderBrowserTab('http://localhost:8794/_studio/?view=wall', patchState, true));
+    expect(browserNavigate).toHaveBeenCalledExactlyOnceWith('http://localhost:8794/_studio/?view=wall');
   });
 });

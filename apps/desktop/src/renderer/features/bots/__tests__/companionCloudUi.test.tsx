@@ -26,10 +26,14 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ cont
 vi.mock('../BotSessionContentHeader', () => ({ BotSessionContentHeaderRegistration: () => null }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span /> }));
 vi.mock('../BotGroupMessageAttachments', async (original) => {
-  const { BotGroupMessageAttachments } = await original<typeof import('../BotGroupMessageAttachments')>();
-  return { BotGroupMessageAttachments: (props: Parameters<typeof BotGroupMessageAttachments>[0]) => h.realAttachments
-    ? <Tooltip.Provider><BotGroupMessageAttachments {...props} /></Tooltip.Provider>
-    : <StubAttachments {...props} /> };
+  const actual = await original<typeof import('../BotGroupMessageAttachments')>();
+  const { BotGroupMessageAttachments } = actual;
+  return {
+    ...actual,
+    BotGroupMessageAttachments: (props: Parameters<typeof BotGroupMessageAttachments>[0]) => h.realAttachments
+      ? <Tooltip.Provider><BotGroupMessageAttachments {...props} /></Tooltip.Provider>
+      : <StubAttachments {...props} />,
+  };
 });
 
 const StubAttachments = ({ attachments }: { attachments: ReadonlyArray<{ name: string; state?: string; url?: string | null }> }) =>
@@ -976,6 +980,7 @@ describe('BotHomeComputerSetting', () => {
   const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
   it.each([
     { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
+    { target: laptop, code: 'FAILED', key: 'switchFailed' },
     { target: cloud, code: 'TARGET_OUTDATED', key: 'projectMoveRefused' },
     { target: laptop, code: 'TARGET_OUTDATED', key: 'targetOutdated' },
     { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },

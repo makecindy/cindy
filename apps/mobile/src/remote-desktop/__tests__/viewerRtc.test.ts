@@ -1,7 +1,12 @@
 import vm from "node:vm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { REMOTE_DESKTOP_NETWORK as net } from "@cindy/device-link";
+import {
+  REMOTE_DESKTOP_NETWORK as net,
+  RemoteDesktopViewerMedia,
+  type DesktopViewerRequest,
+} from "@cindy/device-link";
 import { DESKTOP_RTC_SCRIPT } from "../viewerRtc";
+import { MobileVideoRoute } from "../videoRoutePreference";
 
 function viewer(
   trickle = true,
@@ -10,6 +15,7 @@ function viewer(
   network: object = net,
   desktop = false,
   userAgent?: string,
+  bridge?: (message: Record<string, any>) => void,
 ) {
   let api: any;
   const messages: any[] = [];
@@ -66,7 +72,9 @@ function viewer(
     cancelVideoFrameCallback: (id: number) => videoFrames.delete(id),
     play: async () => {},
   };
-  const image = { style: { display: "block" }, removeAttribute() {} };
+  const image = { style: { display: "block" }, removeAttribute: vi.fn(), onload: null as null | (() => void) };
+  const clearBackground = vi.fn();
+  const fastVideo = { width: 0 };
   const retained = vi.fn();
   const release = vi.fn();
   const context = vm.createContext({
@@ -98,12 +106,15 @@ function viewer(
     },
     cancelAnimationFrame: (id: number) => paints.delete(id),
     retainFrame: retained,
+    clearBackground,
+    fastVideo,
     release,
     render() {},
     receiveCursor() {},
     networkStats: () => ({ sample: null }),
     post: (message: any) => {
       messages.push(message);
+      bridge?.(message);
       if (message.type === "iceConfig" && autoConfig)
         return api.config({ ...message, iceServers: [] });
     },
@@ -111,9 +122,12 @@ function viewer(
   api = vm.runInContext(
     `
     let pc=null,dc=null,generation=0,epoch='lease';
+    function stopViewer(preserveFrame) {epoch=null;closeRtc(preserveFrame);}
     ${DESKTOP_RTC_SCRIPT}
     trickleIce=${trickle};
     ({start:connect,answer:receiveAnswer,ice:receiveIce,config:receiveIceConfig,fail:failRtc,
+      hidden:(value)=>{statsHidden=value;updateFirstFrameDeadline();},
+      protect:()=>{protectedSession=true;epoch='lease';},
       stop:()=>{epoch=null;closeRtc();}})
   `,
     context,
@@ -140,6 +154,8 @@ function viewer(
       batch.forEach((cb) => cb());
     },
     retained,
+    clearBackground,
+    fastVideo,
     release,
     answer: async (sdp = "answer") => api.answer({ ...latest("offer"), sdp }),
     change: (state: string, peer = peers.at(-1)) => {
@@ -241,6 +257,62 @@ it("sends an early offer, then flushes candidates gathered after the answer", as
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each(["channel", "disconnected", "failed", "closed"])(
+  "removes protected video, cached images and pending callbacks on %s without retrying",
+  async (reason) => {
+    const h = viewer();
+    h.api.protect();
+    await h.api.start();
+    await h.answer();
+    const peer = h.peers[0];
+    peer.ontrack({ track: { kind: "video" }, streams: [{}] });
+    h.video.onplaying!();
+    h.frame();
+    h.paint();
+    h.paint();
+    h.change("connected");
+    expect(h.video.style.display).toBe("block");
+    expect(h.video.srcObject).not.toBeNull();
+    h.image.onload = vi.fn();
+    h.fastVideo.width = 1920;
+    h.image.removeAttribute.mockClear();
+    h.clearBackground.mockClear();
+    if (reason === "channel") peer.channel.onclose();
+    else h.change(reason);
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(h.video.srcObject).toBeNull();
+    expect(h.video.style.display).toBe("none");
+    expect(h.image.onload).toBeNull();
+    expect(h.image.removeAttribute).toHaveBeenCalledWith("src");
+    expect(h.clearBackground).toHaveBeenCalledOnce();
+    expect(h.fastVideo.width).toBe(0);
+    expect(h.retained).not.toHaveBeenCalled();
+    expect(h.latest("channelClosed")).toMatchObject({ attemptId: "1" });
+    peer.channel.onclose();
+    h.change("connected", peer);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(h.messages.filter((m) => m.type === "channelClosed")).toHaveLength(1);
+    expect(h.latest("fallback")).toBeUndefined();
+    expect(h.peers).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+it("cancels the first frame deadline when a protected channel disconnects before video", async () => {
+  const h = viewer();
+  h.api.protect();
+  await h.api.start();
+  await h.answer();
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(4900);
+  h.change("disconnected");
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(h.latest("channelClosed")).toMatchObject({ attemptId: "1" });
+  expect(h.latest("fallback")).toBeUndefined();
+  expect(h.peers).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("retains video on transient disconnection and cancels the grace timeout after recovery", async () => {
   const h = viewer();
   await h.api.start();
@@ -319,6 +391,232 @@ it("accepts a cold-host answer after readiness, Windows probe, sources and offer
   await h.answer();
   expect(h.peers[0].setRemoteDescription).toHaveBeenCalled();
   expect(h.peers).toHaveLength(1);
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+function routedViewer(preference: "preferDirect" | "direct", firstFailure?: "host" | "answer-timeout", delaySecondConfig = false) {
+  const route = new MobileVideoRoute();
+  const offers: string[] = [];
+  const caps = {
+    version: 1 as const, enabled: true, platform: "darwin" as const, canControl: true,
+    displays: [], iceTransportPolicy: true, trickleIce: true, iceRegion: true,
+  };
+  const h = viewer(true, false, true, net, false, undefined, (message) => {
+    const event = { ...message, epoch: "lease" };
+    if (message.type === "fallback") {
+      if (media.fallback(event)) route.attemptEnded(message.reason);
+    } else if (message.type === "iceConfig" || message.type === "offer") {
+      void media.handle(event);
+    }
+  });
+  const media = new RemoteDesktopViewerMedia({
+    request: (async (request: Record<string, any>) => {
+      if (request.retire) return { attemptId: request.attemptId, complete: true, next: 0, candidates: [] };
+      offers.push(request.iceRoute + (request.iceRegion ? "-" + request.iceRegion : ""));
+      if (offers.length === 1 && firstFailure === "host") throw new Error("DESKTOP_VIDEO_TIMEOUT");
+      return { sdp: "answer" };
+    }) as DesktopViewerRequest,
+    send: (raw) => {
+      const message = route.receiverMessage(raw) as Record<string, any>;
+      if (message.type === "iceConfig") {
+        if (delaySecondConfig && offers.length === 1)
+          setTimeout(() => void h.api.config(message), net.iceConfigMs + net.iceConfigBridgeMs + 1);
+        else void h.api.config(message);
+      }
+      if (message.type === "answer" && !(offers.length === 1 && firstFailure === "answer-timeout"))
+        void h.api.answer(message);
+      if (message.type === "fallback") h.api.fail("host", message.retry);
+    },
+    current: () => ({
+      lease: { lease: "lease", controlling: true, display: { id: "screen", name: "Screen", width: 800, height: 600 } },
+      caps,
+      settings: { fps: 30, quality: "auto", audio: false },
+      route: route.route(preference, () => false, caps),
+    }),
+    preferUdpRelay: () => route.preferUdpRelay,
+    loadIce: async () => ({
+      kind: "grouped",
+      expiresAt: Date.now() + 3600_000,
+      groups: ["east", "west"].map((region) => ({
+        region, iceTransportPolicy: "all" as const,
+        iceServers: [{ urls: ["udp", "tcp"].map((p) => "turn:" + region + ".example.test:3478?transport=" + p) }],
+      })),
+    }),
+  });
+  return { ...h, offers };
+}
+
+it.each(["host", "answer-timeout"] as const)("reserves a relay after %s consumed the first retry", async (reason) => {
+  const h = routedViewer("preferDirect", reason);
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync((reason === "answer-timeout" ? net.answerMs : 0) + 1000 + 4000 + 1000);
+  expect(h.offers).toEqual(["direct", "direct", "relay-east"]);
+  expect(h.peers[2].configuration.iceServers[0].urls).toEqual(["turn:east.example.test:3478?transport=udp"]);
+  await vi.advanceTimersByTimeAsync(net.connectMs + net.retryMs[1]);
+  expect(h.offers.at(-1)).toBe("relay-east");
+  expect(h.peers[3].configuration.iceServers[0].urls).toContain("turn:east.example.test:3478?transport=tcp");
+  await vi.advanceTimersByTimeAsync(net.connectMs + net.retryMs[2]);
+  expect(h.offers).toEqual(["direct", "direct", "relay-east", "relay-east", "relay-west"]);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(h.peers).toHaveLength(5);
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("recovers over relay when a retried direct offer starts before the ICE config arrives", async () => {
+  const h = routedViewer("preferDirect", "host", true);
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(1000 + net.iceConfigMs + net.iceConfigBridgeMs + 4000 + 1000);
+  expect(h.offers).toEqual(["direct", "direct", "relay-east"]);
+  expect(h.peers[2].configuration.iceTransportPolicy).toBe("relay");
+  h.api.stop();
+});
+
+it("preserves the remaining relay retries after the primary UDP configuration misses its deadline", async () => {
+  const h = routedViewer("preferDirect", undefined, true);
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(170_000);
+  expect(h.offers).toEqual(["direct", "relay-east", "relay-east", "relay-west"]);
+  expect(h.peers[1].configuration.iceServers.some((server: { urls: string[] }) =>
+    server.urls.some((url) => url.startsWith("turn:")))).toBe(false);
+  expect(h.peers[2].configuration.iceServers[0].urls).toContain("turn:east.example.test:3478?transport=tcp");
+  expect(h.peers[3].configuration.iceTransportPolicy).toBe("relay");
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+function presentFrame(h: ReturnType<typeof viewer>) {
+  h.video.onplaying!();
+  h.frame();
+  h.paint();
+  h.paint();
+  expect(h.latest("streaming")).toBeDefined();
+}
+
+it("rebuilds the connected relay after five seconds without a first frame and keeps the screenshot", async () => {
+  const h = routedViewer("preferDirect");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(4000 + net.retryMs[0]);
+  h.change("connected");
+  h.video.onplaying!();
+  const lateFrame = [...h.videoFrames.values()][0];
+  await vi.advanceTimersByTimeAsync(4999);
+  h.change("connected");
+  expect(h.peers[1].close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.latest("fallback")).toMatchObject({ reason: "first-frame-timeout" });
+  expect(h.peers[1].close).toHaveBeenCalledOnce();
+  expect(h.image.style.display).toBe("block");
+  await vi.advanceTimersByTimeAsync(net.retryMs[1]);
+  expect(h.offers).toEqual(["direct", "relay-east", "relay-east"]);
+  h.change("connected");
+  lateFrame();
+  h.paint();
+  h.paint();
+  expect(h.latest("streaming")).toBeUndefined();
+  presentFrame(h);
+  await vi.advanceTimersByTimeAsync(net.stableMs + 5000);
+  expect(h.peers[2].close).not.toHaveBeenCalled();
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not mark a working automatic direct route as failed on a missing first frame", () => {
+  const route = new MobileVideoRoute();
+  const choose = () => route.route("auto", () => true, { iceTransportPolicy: true });
+  expect(choose()).toBe("direct");
+  expect(route.attemptEnded("first-frame-timeout")).toBe(false);
+  expect(choose()).toBe("direct");
+});
+
+it("bounds Android retries when every peer connects but no video is displayed", async () => {
+  const h = viewer(true, true, true, { ...net, stableMs: 100 }, false, "Android");
+  await h.api.start();
+  for (const delay of [...net.retryMs, 60_000]) {
+    await h.answer();
+    h.change("connected");
+    await vi.advanceTimersByTimeAsync(5000 + delay);
+  }
+  expect(h.peers).toHaveLength(net.retryMs.length + 1);
+  expect(h.peers.every((peer) => peer.close.mock.calls.length === 1)).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("resets the first frame wait after backgrounding or transient disconnection", async () => {
+  const h = viewer();
+  await h.api.start();
+  await h.answer();
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(4900);
+  h.api.hidden(true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  h.api.hidden(false);
+  await vi.advanceTimersByTimeAsync(4900);
+  h.change("disconnected");
+  await vi.advanceTimersByTimeAsync(500);
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.latest("fallback")).toMatchObject({ reason: "first-frame-timeout" });
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not impose the mobile first frame timeout on desktop", async () => {
+  const h = viewer(true, true, true, net, true);
+  await h.api.start();
+  await h.answer();
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  h.api.stop();
+});
+
+it("lets a five-second direct-only path connect on the final attempt without TURN", async () => {
+  const h = routedViewer("direct");
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(4000 + net.retryMs[0] + 5000);
+  expect(h.offers).toEqual(["direct", "direct"]);
+  expect(h.peers[1].close).not.toHaveBeenCalled();
+  h.change("connected");
+  presentFrame(h);
+  await vi.advanceTimersByTimeAsync(net.connectMs);
+  expect(h.peers[1].close).not.toHaveBeenCalled();
+  expect(h.peers[1].configuration.iceServers.every((server: { urls: string[] }) =>
+    server.urls.every((url) => url.startsWith("stun:")))).toBe(true);
+  h.api.stop();
+});
+
+it("shortens only the direct attempt after its answer and restores the usual timeout for the relay", async () => {
+  const h = viewer();
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(5000);
+  await h.api.answer({ ...h.latest("offer"), sdp: "answer", directConnectMs: 4000 });
+  await vi.advanceTimersByTimeAsync(3999);
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.latest("fallback")).toMatchObject({ reason: "connect-timeout" });
+  await vi.advanceTimersByTimeAsync(net.retryMs[0]);
+  await h.answer();
+  await vi.advanceTimersByTimeAsync(net.connectMs - 1);
+  expect(h.peers[1].close).not.toHaveBeenCalled();
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.peers[1].close).not.toHaveBeenCalled();
+  h.api.stop();
+});
+
+it("keeps the full answer budget but releases a stalled automatic direct attempt when relay is ready", async () => {
+  const h = viewer();
+  await h.api.start();
+  await vi.advanceTimersByTimeAsync(net.connectMs);
+  await h.api.answer({ ...h.latest("offer"), sdp: "answer", directFallbackReady: true });
+  await vi.advanceTimersByTimeAsync(net.autoDirectConnectMs - 1);
+  expect(h.peers[0].close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.peers[0].close).toHaveBeenCalledTimes(1);
   h.api.stop();
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -792,6 +1090,7 @@ it("keeps a working direct path and offers parked fallbacks if it disconnects la
   await h.answer();
   await h.reply({ candidates: [candidate, relay], next: 2, complete: true });
   h.change("connected");
+  presentFrame(h);
   await vi.advanceTimersByTimeAsync(net.exchangeMs + 1);
   expect(pc.addIceCandidate.mock.calls).toEqual([[candidate]]);
   expect(h.latest("ice").candidates).toEqual([candidate]);

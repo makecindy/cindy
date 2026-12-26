@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path, { join } from 'node:path';
@@ -8,8 +8,8 @@ import { test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { hostIpcFingerprint, type HostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
-import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { createHostIpcDocumentPolicy, hostIpcFingerprint, type HostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { isAppSessionBoundaryPending, commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
@@ -28,9 +28,33 @@ import { TOKEN_GRANTS_FILE } from '../../../../desktop/src/main/product-token-us
 import { createLegalTermsProcess, createM7LocalSettingsSnapshot, type LocalSettingsSnapshot,
   type RegisteredSettingsWindow } from '../../../../desktop/src/main/host-window-adapters/localSettingsWindowCore.js';
 import { LEGAL_TERMS_VERSION } from '../../../../desktop/src/shared/legalTermsVersion.js';
+import { createAnalyticsWindowReporter } from '../../../../desktop/src/main/product-token-usage/analyticsWindowCore.js';
+import { createReporterHandoverCore, type ProductReporter } from '../../../../desktop/src/main/product-token-usage/reporterHandoverCore.js';
 import { analyticsFamily } from '../../assembly/analytics.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import { createAnalyticsOwner, type AnalyticsOwnerPorts } from './analyticsOwner.js';
+
+
+import { createHostIpcProxy, registerHostIpcProxies } from '../../../../desktop/src/main/host-ipc-proxy.js';
+import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
+import { assembleAnalyticsWindows, analyticsWindowFields } from '../../assembly/analytics-window.js';
+
+const boolean = { type: 'boolean' } as const;
+const write = {
+  audience: ['local'], nativeOnly: true, documentScope: 'connection', access: 'write',
+  contractVersion: 1, sender: 'trusted-app-renderer',
+  result: { type: 'object', properties: {
+    privacyConsentAccepted: boolean, analyticsEnabled: boolean, analyticsEnabledCustomized: boolean,
+    allowed: boolean, legalTermsUpdateRequired: boolean,
+  } },
+} as const;
+
+const ANALYTICS_WRITES = [
+  { ...write, channel: 'analytics:consent-accept', params: [] },
+  { ...write, channel: 'analytics:legal-terms-accept', params: [] },
+  { ...write, channel: 'analytics:settings-set-enabled', params: [boolean] },
+  { ...write, channel: 'analytics:settings-reset-enabled', params: [] },
+] as const satisfies readonly HostIpcEntry[];
 
 const channel = 'analytics:owner-test';
 const entry: HostIpcEntry = {
@@ -41,7 +65,7 @@ const entry: HostIpcEntry = {
 const baseline = 'a'.repeat(64);
 const schemaSQL = fs.readFileSync(new URL('../../../../desktop/drizzle/0155_account_usage_first_day.sql', import.meta.url), 'utf8');
 type Hook = () => void;
-async function fixture(t: TestContext, anonymous = false) {
+async function fixture(t: TestContext, anonymous = false, signed: boolean | 'handover' = false) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'analytics-owner-')));
   const profile = join(root, 'CindyHost', resolveHostRegion());
   const importSource = join(root, 'source');
@@ -80,7 +104,14 @@ async function fixture(t: TestContext, anonymous = false) {
   const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   if (!anonymous) setCurrentDbClient(client, 'A');
   cleanup.push(() => { clearCurrentDbClient(client); db.close(); });
-  const controllers = createHostConfirmations({ current: () => !!getCurrentDbClientSnapshot() });
+  const retired = Promise.withResolvers<void>();
+  const controllers = createHostConfirmations({
+    current: () => !!getCurrentDbClientSnapshot(),
+    onRegistered(registration, proof) {
+      attached?.registered(registration, proof);
+      registration.signal.addEventListener('abort', () => retired.resolve(), { once: true });
+    },
+  });
 
   db.exec(schemaSQL);
   db.exec(`CREATE TABLE daily_token_attribution(day,provider,billing_source,model,harness,input_tokens,output_tokens,cache_read_tokens,cache_create_tokens);
@@ -178,9 +209,72 @@ async function fixture(t: TestContext, anonymous = false) {
       },
     },
   };
-  const api = createAnalyticsOwner(ports);
-  cleanup.push(api.retire);
-  const family = analyticsFamily.bind({ localDbAdmission: ports.authority, analyticsReporter: ports.analyticsReporter, analyticsOwner: api });
+  if (signed === 'handover') {
+    let revoking = false;
+    let saved: string | null = null;
+    const source: ProductReporter = {
+      prepare: () => assert.fail(), interrupt: () => assert.fail(), revokeAll: () => assert.fail(),
+      report: Object.assign(async () => assert.fail('unexpected upload'), {
+        control: {
+          matches: (candidate: ProductReporter) => candidate === source,
+          stop: async () => { commits.push('stop'); },
+          profile: () => profile, identity: () => 'synthetic',
+          matchesAccount: (user: string | null, snapshot: ReturnType<typeof getCurrentDbClientSnapshot>) =>
+            user === 'A' && snapshot?.client === client,
+          clean: () => read() === '{}',
+          revoked: () => revoking, requireRevocation: () => { revoking = true; },
+          completeRevocation: () => { revoking = false; saved = null; },
+          baseline: () => saved,
+          save(_id: string, enrollment: TokenEnrollment, check: Hook) {
+            check();
+            saved = reportingWindowId(enrollment.account.secret);
+          },
+        },
+      }),
+    };
+    const bridge = createAnalyticsWindowReporter({
+      profile, generation: {}, owner: getActiveDataOwnerPushStamp, database: getCurrentDbClientSnapshot,
+      assertExclusive: () => assert.ok(state.exclusive), withPreferenceWriter: async apply => apply(),
+      window(document) {
+        const found = windows.find(item => item.document === document);
+        if (found) return found;
+        const target = {
+          profile, document, owner: owner.dataOwnerId, generation: owner.ownerGeneration,
+          assertCurrent: () => document.signal.throwIfAborted(), send: () => { notifications.push(document); },
+        };
+        windows.push(target);
+        return target;
+      },
+    }, {
+      alreadySaved: terms.ports.alreadySaved,
+      save(check) {
+        const result = terms.ports.persist(LEGAL_TERMS_VERSION, check);
+        settings.legalTermsUpdateRequired = false;
+        return result;
+      },
+      analyticsSettingsPayload: () => ({ ...settings }),
+      connect: authority => createReporterHandoverCore(authority, source, {
+        suspend() { commits.push('park'); },
+        active: () => state.active, settings: () => ({ ...settings }),
+        async apply(action, check) {
+          check();
+          if (action === 'accept') settings.privacyConsentAccepted = true;
+          else {
+            settings.analyticsEnabled = action !== 'disable';
+            settings.analyticsEnabledCustomized = action !== 'reset';
+          }
+          settings.allowed = settings.privacyConsentAccepted && settings.analyticsEnabled;
+        },
+        permission(allowed, _explicit, check) { check(); commits.push(allowed ? 'allow' : 'deny'); },
+      }),
+    });
+    ports.peer = bridge.peer;
+    ports.analyticsReporter = bridge.analyticsReporter;
+  }
+  const attached = signed ? assembleAnalyticsWindows(ports) : null;
+  const api = attached?.owner ?? createAnalyticsOwner(ports);
+  cleanup.push(attached?.retire ?? api.retire);
+  const family = attached?.bindings ?? analyticsFamily.bind({ localDbAdmission: ports.authority, analyticsReporter: ports.analyticsReporter, analyticsOwner: api });
   const methods = { legalTermsAccept: family['analytics:legal-terms-accept'], consentAccept: family['analytics:consent-accept'], resetEnabled: family['analytics:settings-reset-enabled'],
     setEnabled: family['analytics:settings-set-enabled'] };
   function beforeLogin() {
@@ -195,8 +289,8 @@ async function fixture(t: TestContext, anonymous = false) {
   }
   const token = randomUUID(), instanceId = ports.nativeInstance;
   const route = createHostIpcRoute({
-    instanceId, entries: [entry], readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent,
-    bindings: { async [channel](args, ctx) {
+    instanceId, entries: attached ? ANALYTICS_WRITES : [entry], readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent,
+    bindings: attached?.bindings ?? { async [channel](args, ctx) {
       const [name, ...params] = args[0] as [keyof typeof methods, ...unknown[]];
       const invoke = () => methods[name](params, ctx);
       const pending = state.device ? runDeviceLinkInvokeContext({ controllerDeviceId: 'remote', channel }, invoke) : invoke();
@@ -207,7 +301,7 @@ async function fixture(t: TestContext, anonymous = false) {
     } },
   });
   const server = createHostServer({
-    instanceId, token, events: createEventHub(), ipcRoute: route,
+    instanceId, token, ...(signed && { nativeWindowPublicKey }), events: createEventHub(), ipcRoute: route,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => !!getCurrentDbClientSnapshot(),
     connectController(caller: string, send: Parameters<typeof controllers.connect>[1]) {
       const disconnect = controllers.connect(caller, send);
@@ -254,7 +348,84 @@ async function fixture(t: TestContext, anonymous = false) {
       call: (action: keyof typeof methods, ...params: unknown[]) => post(channel, { documentTicket: opened.result, args: [[action, ...params]] }),
     };
   }
-  return { client, api, ports, file, notifications, state, calls, commits, checks, settings, occupancy, login, controllers, window, beforeLogin, read, generation,
+  async function connect() {
+    assert.ok(attached);
+    const entries = ANALYTICS_WRITES;
+    const lifetime = new AbortController();
+    interface MockFrame { parent: MockFrame | null; isDestroyed(): boolean; url: string }
+    interface MockWindow { webContents: EventEmitter & { mainFrame: MockFrame; isDestroyed(): boolean }; kind: string; isDestroyed(): boolean }
+    const windows = new Map<unknown, MockWindow>();
+    const roles = createHostWindowRoles({
+      main: () => ([...windows.values()].find(w => w.kind === 'main') ?? null) as unknown as Electron.BrowserWindow | null,
+      fromSender: sender => (windows.get(sender) ?? null) as unknown as Electron.BrowserWindow | null,
+      secondary: w => (w as unknown as MockWindow).kind === 'secondary',
+      trusted: w => windows.get((w as unknown as MockWindow).webContents) === (w as unknown as MockWindow),
+      shell: address => address === 'file:///index.html',
+    });
+    const owner = getActiveDataOwnerPushStamp();
+    const stream = { instance: instanceId, owner, id: randomUUID(), signal: lifetime.signal };
+    const headers = {
+      authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': stream.id,
+      'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+    };
+    const ready = Promise.withResolvers<void>();
+    const sse = startHostEventStream({
+      confirmations: true,
+      wallpaperProgress: {
+        owner: getActiveDataOwnerPushStamp, connection: () => stream,
+        onReady(port) { roles.ready(port); ready.resolve(); },
+      },
+      onState: () => {},
+      onEvent() {},
+      onError: ready.reject,
+      open: (query, signal) => fetch(base + '/events' + query, { headers, signal }),
+    });
+    cleanup.push(() => { lifetime.abort(); sse.stop(); });
+    await ready.promise;
+    type IpcHandler = (event: { sender: unknown; senderFrame: MockFrame }, ...args: unknown[]) => Promise<unknown>;
+    const handlers = new Map<string, IpcHandler>();
+    const proxy = createHostIpcProxy({
+      windows: roles, baseUrl: base, token, instanceId,
+      modelConnection: () => stream, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+      readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
+      applyAuthState: () => assert.fail('Unexpected authentication change'),
+
+      documentPolicy: createHostIpcDocumentPolicy(entries),
+    });
+    registerHostIpcProxies({
+      proxy, entries,
+      ipcMain: {
+        handle: (key: string, handler: unknown) => { handlers.set(key, handler as IpcHandler); },
+        removeHandler: (key: string) => { handlers.delete(key); },
+      } as unknown as Parameters<typeof registerHostIpcProxies>[0]['ipcMain'],
+      admit: {
+        'trusted-app-renderer': event => assert.ok(windows.has(event.sender)),
+        'trusted-main-shell-renderer': () => assert.fail('Unexpected main-shell sender'),
+        'trusted-main-window-main-frame': () => assert.fail('Unexpected main-window sender'),
+      },
+    });
+
+    function openWindow(kind: string) {
+      let dead = false;
+      const isDestroyed = () => dead;
+      const frame: MockFrame = {
+        parent: null, isDestroyed,
+        url: kind === 'plugin' ? 'file:///plugin.html'
+          : 'file:///index.html' + (kind === 'secondary' || kind === 'pretender' ? '?secondaryWindow=1' : ''),
+      };
+      const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed });
+      windows.set(sender, { webContents: sender, kind: kind === 'plugin' ? 'main' : kind, isDestroyed });
+      return {
+        send: async <T = Record<string, unknown>>(key: string, args: unknown[] = [], senderFrame: MockFrame = frame): Promise<T> =>
+          await handlers.get(key)!({ sender, senderFrame }, ...args) as T,
+
+        close() { dead = true; sender.emit('destroyed'); windows.delete(sender); },
+      };
+    }
+    assert.equal(handlers.size, 4);
+    return { main: openWindow('main'), secondary: openWindow('secondary'), plugin: openWindow('plugin'), disconnect: () => sse.stop() };
+  }
+  return { connect, days, retired: retired.promise, client, api, ports, file, notifications, state, calls, commits, checks, settings, occupancy, login, controllers, window, beforeLogin, read, generation,
     steps: () => calls.map(c => c.step), hold() { state.held = true; state.generation++; } };
 }
 
@@ -600,4 +771,107 @@ test('closed login window cancels takeover without letting another writer overta
     assert.equal(attempts, 2);
     assert.deepEqual(f.steps(), ['drain', 'apply', 'finish']);
   } finally { release.resolve(); }
+});
+
+const [consent, legal, set, reset] = ANALYTICS_WRITES.map(entry => entry.channel);
+
+test('signed statistics writes use four exact contracts, distinct original windows and one writer', async t => {
+  const f = await fixture(t, false, true);
+  const { main, secondary, plugin } = await f.connect();
+  assert.deepEqual(Object.keys(analyticsWindowFields).sort(), Object.keys(f.settings).sort());
+  await assert.rejects(plugin.send(consent));
+  await assert.rejects(main.send(set, [{ enabled: false, ticket: 'forged' }]));
+  await assert.rejects(main.send(consent, ['forged']));
+  assert.deepEqual(f.steps(), []);
+  assert.deepEqual(await main.send(consent), f.settings);
+  assert.deepEqual(await secondary.send(legal), f.settings);
+  assert.equal(f.notifications.length, 1);
+  assert.deepEqual(await secondary.send(set, [false]), f.settings);
+  assert.equal(f.settings.allowed, false);
+  assert.deepEqual([f.read(), f.generation(), f.days()], ['{}', undefined, 0]);
+  assert.notEqual(f.calls[0].peer, f.calls[3].peer);
+  f.state.baseline = 'new';
+  assert.deepEqual(await main.send(reset), f.settings);
+  assert.equal(f.settings.analyticsEnabledCustomized, false);
+  assert.equal(f.calls[0].peer, f.calls[6].peer);
+  assert.deepEqual(f.steps(), Array(3).fill(['drain', 'apply', 'finish']).flat());
+});
+
+test('two endorsed windows cannot share the same reporter endpoint or rotate it on demand', async t => {
+  const f = await fixture(t, false, true);
+  const { main, secondary } = await f.connect();
+  f.state.peer = 'same-native-peer';
+  await main.send(legal);
+  await assert.rejects(secondary.send(consent));
+  f.state.peer = 'replacement';
+  await assert.rejects(main.send(reset));
+  assert.deepEqual(f.steps(), []);
+});
+
+for (const fault of ['hold', 'release', 'account', 'epoch', 'peer']) {
+  test('signed withdrawal stops before publication on ' + fault, async t => {
+    const f = await fixture(t, false, true);
+    const { main } = await f.connect();
+    f.state.step = step => {
+      if (step !== 'apply') return;
+      if (fault === 'hold') f.hold();
+      if (fault === 'release') f.occupancy.release();
+      if (fault === 'account') commitVolatileAppSession('cloud', 'B', true);
+      if (fault === 'epoch') f.state.generation++;
+      if (fault === 'peer') f.state.peer = 'replacement';
+    };
+    await assert.rejects(main.send(set, [false]));
+    assert.deepEqual(f.steps(), ['drain', 'apply']);
+    assert.deepEqual([f.read(), f.generation(), f.days()], ['{"old":true}', baseline, 1]);
+    assert.deepEqual(f.commits, []);
+  });
+}
+
+test('signed completed withdrawal survives a later hold but holds the next attempt', async t => {
+  const f = await fixture(t, false, true);
+  const { main } = await f.connect();
+  f.state.finished = f.hold;
+  assert.deepEqual(await main.send(set, [false]), f.settings);
+  await assert.rejects(main.send(set, [true]));
+  assert.deepEqual(f.steps(), ['drain', 'apply', 'finish']);
+  assert.equal(f.read(), '{}');
+});
+
+test('retiring a signed window during the old writer drain blocks late consent', { timeout: 15_000 }, async t => {
+  const f = await fixture(t, false, true);
+  const { main, secondary } = await f.connect();
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  f.state.claim = async ticket => { entered.resolve(); await release.promise; return ticket; };
+  const rejected = assert.rejects(main.send(consent));
+  await entered.promise;
+  main.close();
+  try {
+    await Promise.all([rejected, f.retired]);
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await secondary.send(legal), f.settings);
+  assert.deepEqual(f.steps(), []);
+});
+
+test('native handover pairs the window reporter with committed SQLite and token receipts over signed routes', async t => {
+  const f = await fixture(t, false, 'handover');
+  const { main, secondary } = await f.connect();
+  f.settings.privacyConsentAccepted = false;
+  f.settings.legalTermsUpdateRequired = true;
+  f.settings.allowed = false;
+  assert.deepEqual(await main.send(consent), f.settings);
+  assert.equal(f.settings.allowed, true);
+  assert.notEqual(f.generation(), baseline);
+  assert.deepEqual(f.commits, ['park', 'stop', 'allow']);
+  assert.deepEqual(await secondary.send(legal), f.settings);
+  assert.equal(f.notifications.length, 3);
+  assert.deepEqual(await secondary.send(set, [false]), f.settings);
+  assert.deepEqual([f.read(), f.generation(), f.days()], ['{}', undefined, 0]);
+  assert.equal(f.notifications.length, 5);
+  assert.deepEqual(await main.send(reset), f.settings);
+  assert.equal(f.settings.analyticsEnabledCustomized, false);
+  assert.equal(typeof f.generation(), 'string');
+  assert.deepEqual(f.commits, ['park', 'stop', 'allow', 'deny', 'allow']);
+  assert.equal(f.notifications.length, 7);
 });

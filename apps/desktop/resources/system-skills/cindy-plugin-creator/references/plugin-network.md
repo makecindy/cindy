@@ -19,6 +19,13 @@ origin 只含协议、主机和端口，不带尾斜杠、路径、查询、片�
 不能免除这些声明，重定向每一跳也必须满足同样约束。
 
 自备 `source:'user'` 密钥的 `inject.hosts` 可精确引用完整 origin；旧域名注入不会扩到新端口。
+
+同一凭证要以不同请求头进入不同服务（例如 MCP 网关要 `Authorization: Bearer` 加
+`X-User-Token`，开放接口要 `X-Api-Token`）时，`inject` 写成 1–4 项的数组，每项仍是
+`{ header, format, hosts? }`。请求命中哪几项的范围就注入哪几项，同一凭证内头名不得重复
+（大小写不敏感）；插件自己设置的这些头一律先被剥除。更新时每一项都必须落在已批准的
+某一项之内（同头名、同模板、域名不扩大），新增请求头或扩大域名需要重新确认。
+`oidc-token` 与 `gh-cli` 只能写单个对象。旧版 Cindy 不认数组写法会拒装，单对象写法保持不变。
 凭证只通过 HTTPS/WSS 注入，HTTP/WS 没有例外。明文请求只能访问字面量私网/回环 IP、
 localhost 及其子域，且不得注入托管凭证；普通内网主机名和公网明文地址一律拒绝。
 宿主在安装/更新和随包批准时提前拒绝不合规声明；零运行依赖的 manifest 解析只检查格式，
@@ -150,8 +157,7 @@ Auth 的企业服务。主机只在当前登录账号属于组织 Membership，�
 audience 与组织身份由主机推导,插件清单和运行时代码都不能选择、读取或保存
 audience/token；audience 固定为 `${orgSlug}:${ghostId}`,总长不得超过 64 字符。
 个人身份与手动导入不签发。临时例外，只对 root 实例生效：`ghostId` 精确等于 `mivo-canvas`、namespace 为 null 或尚未确认的旧 root 安装，且已装清单声明的精确 oidc-token host 仅为 `mivo-canvas.dsworks.cn` 时可解析 audience；企业 namespace 下的同名插件、其它本地插件、其它精确 host 仍不签发。已有市场
-organization 记录（含 installed:false）时必须仍走 digest，不得借例外跳过。市场账本损坏、schema 不认或该 ghostId 记录校验失败时 fail-closed，不得当成无记录。企业身份的 Forge 安装前会展示插件名、id 与精确域名，并要求手输相同 id
-确认。市场与 Forge 两条组织基座提供 Broker 与 oidc-token 的资格，通用能力仍按各自声明和实例批准处理。
+organization 记录（含 installed:false）时必须仍走 digest，不得借例外跳过。市场账本损坏、schema 不认或该 ghostId 记录校验失败时 fail-closed，不得当成无记录。企业身份的 Forge 安装前会展示插件名、id 与精确域名，需经用户确认。市场与 Forge 两条组织基座提供 Broker 与 oidc-token 的资格，通用能力仍按各自声明和实例批准处理。
 该凭证必须固定声明
 `"inject": { "header": "Authorization", "format": "Bearer {value}", "hosts": [...] }`,
 且 `hosts` 必须是非空的显式子集,只允许把断言发给列出的企业服务域名。
@@ -344,51 +350,6 @@ const r = await cindy.fetch({
 
 文件名由主机消毒(只留文件名本体、剥路径与控制字符),你从头到尾拿不到
 绝对路径与文件字节;伪造/过期/写满的票据统一"票据无效"。
-
-**多连接(connections,可选)**:对接**自建实例**类服务(GitLab 私服、自托管
-API 等"每个用户地址都不一样"的场景)时用——静态 hosts 白名单写不出用户的
-域名,改声明"连接类型",地址与凭证由用户在你的 settingsHtml 里**成对多条**
-添加。声明形态见 §2 样例(`network.connections`,0–2 条声明;每条 1–64 字
-label + inject 注入形态 + 可选 maxConnections);声明了 connections 时 hosts
-可缺省(静态域名与动态连接至少有其一),声明 connections 必须同时声明
-settingsHtml。语义要点:
-
-- **动态白名单**:用户添加的每条地址并入本插件的放行域(精确匹配裸域,
-  不吃通配;https + 默认端口限制照旧)。**每次新增地址,主机都会弹一个
-  受信确认弹窗**(系统模态,不是你的页面)向用户摊牌"该插件请求添加连接
-  地址 xxx"——用户拒绝则添加失败(CONFIRM_DENIED),你的设置页如实提示即可;
-  同一地址更新 token/label 不再弹(放行面没变)。
-- **凭证只注入对应地址**:每条连接的 token 只会注入到那条连接自己的域名
-  请求(按声明的 inject.header/format);跳转到另一个连接地址时注入的是
-  那个地址自己的 token。inject 不允许声明 hosts(校验拒装)。
-- **cindy.fetch 无新参数**:照常发请求即可,URL 命中哪个连接就注入哪个
-  连接的凭证;地址没添加过 → 结构化"白名单外"错误(message 带"去设置页
-  添加连接"指引),token 缺失 → 结构化"凭证未配置"错误,原样转告用户。
-
-settingsHtml 里经 `/connections` 协议通道完成收单(token 只写不读,与
-/secrets 同纪律;tail = 主机截存的尾 4 位指纹,仅够用户回忆):
-
-```js
-// 状态回查(每条声明:上限 + 已添加的连接;零 token 字节):
-const list = await (await fetch('/connections')).json();
-// → [{ key:'gitlab', label:'GitLab 实例', maxConnections:4,
-//      connections:[{ id, host:'gitlab.example.com', label, isDefault, tail }] }]
-// 添加/更新一条连接(host = 小写裸域;新地址会触发主机受信确认弹窗,给用户等待提示):
-const r = await (await fetch('/connections/gitlab', {
-  method: 'POST',
-  body: JSON.stringify({ host: 'gitlab.example.com', token: 'glpat-xxx', label: '公司主库' }),
-})).json();
-// → { ok:true, connection } 或 { ok:false, error:
-//    'INVALID_HOST'|'INVALID_TOKEN'|'CONFIRM_DENIED'|'LIMIT'|'VAULT_WRITE_FAILED' }
-// 同 host 再 POST = 更新语义:只换 token/label,连接 id 稳定不变。
-// 删除 / 设默认连接:
-await fetch('/connections/gitlab/<connectionId>', { method: 'DELETE' });      // 204(幂等)
-await fetch('/connections/gitlab/default', { method: 'POST', body: JSON.stringify({ connectionId }) });  // 204
-```
-
-上限:connections 声明 ≤2 条;每条声明下用户可添加 ≤8 条连接(作者可用
-maxConnections 收紧到 1–8);token ≤4096 字符。新连接添加成功时主机会自动
-弹「连接地址已添加」的系统提示(带你的身份头,无需声明 notify)。
 
 其它硬边界:每个插件同时在途 4 个请求;媒体取件/上传共用全局串行闸,同时只
 处理一单(忙时返回结构化"正忙",稍后重试即可);重定向最多 3 跳且逐跳重验
@@ -612,7 +573,7 @@ Grant(飞书、GitHub、微软等,常见于「扫码 / 命令行登录」)时,�
 - **更换接收域名**:Cindy 只向"用户已装版本"和"当前版本"都声明过的域名签发。换域名请分两步:先发一个同时声明新旧
   域名的版本;等用户都更新后,再发一个去掉旧域名的版本。一次直接换掉的话,还没更新的用户会一直拿不到令牌
   (新域名不在原 `network.hosts` 里时,用户自己装的插件会因新增网络域名暂停自动更新,等用户确认)。
-- **Forge 调试令牌**:用 Forge 安装 `local` 开发副本并手输插件 id 确认后,个人身份会签发调试令牌:
+- **Forge 调试令牌**:用 Forge 安装 `local` 开发副本并确认使用调试身份后,个人身份会签发调试令牌:
   `aud` 为 `cindy:dev:<插件id>`,`sub` 以 `pdev1_` 开头,`ctx` 恒为 `personal`,不带 `rel`,同样只有插件专属 ID,不含联系方式或企业信息。
   确认只对这一次安装的包、清单和接收域名有效:重新安装、更新或改了接收域名都要再次确认。取消或跳过确认时副本照常安装,
   只是不签发调试令牌;企业身份下不签发调试令牌。
@@ -726,3 +687,50 @@ func Verify(token string) (userKey, release, kind string, err error) {
 ```
 
 示例里的插件 id 是占位符,换成你自己的;国内区把签发方换成 `https://auth.cindy.com.cn/api/auth/plugin-identity`,并分别配置。
+
+## 4.7.5 多连接(connections)
+
+**多连接(connections,可选)**:对接**自建实例**类服务(GitLab 私服、自托管
+API 等"每个用户地址都不一样"的场景)时用——静态 hosts 白名单写不出用户的
+域名,改声明"连接类型",地址与凭证由用户在你的 settingsHtml 里**成对多条**
+添加。声明形态见 §2 样例(`network.connections`,0–2 条声明;每条 1–64 字
+label + inject 注入形态 + 可选 maxConnections);声明了 connections 时 hosts
+可缺省(静态域名与动态连接至少有其一),声明 connections 必须同时声明
+settingsHtml。语义要点:
+
+- **动态白名单**:用户添加的每条地址并入本插件的放行域(精确匹配裸域,
+  不吃通配;https + 默认端口限制照旧)。**每次新增地址,主机都会弹一个
+  受信确认弹窗**(系统模态,不是你的页面)向用户摊牌"该插件请求添加连接
+  地址 xxx"——用户拒绝则添加失败(CONFIRM_DENIED),你的设置页如实提示即可;
+  同一地址更新 token/label 不再弹(放行面没变)。
+- **凭证只注入对应地址**:每条连接的 token 只会注入到那条连接自己的域名
+  请求(按声明的 inject.header/format);跳转到另一个连接地址时注入的是
+  那个地址自己的 token。inject 不允许声明 hosts(校验拒装)。
+- **cindy.fetch 无新参数**:照常发请求即可,URL 命中哪个连接就注入哪个
+  连接的凭证;地址没添加过 → 结构化"白名单外"错误(message 带"去设置页
+  添加连接"指引),token 缺失 → 结构化"凭证未配置"错误,原样转告用户。
+
+settingsHtml 里经 `/connections` 协议通道完成收单(token 只写不读,与
+/secrets 同纪律;tail = 主机截存的尾 4 位指纹,仅够用户回忆):
+
+```js
+// 状态回查(每条声明:上限 + 已添加的连接;零 token 字节):
+const list = await (await fetch('/connections')).json();
+// → [{ key:'gitlab', label:'GitLab 实例', maxConnections:4,
+//      connections:[{ id, host:'gitlab.example.com', label, isDefault, tail }] }]
+// 添加/更新一条连接(host = 小写裸域;新地址会触发主机受信确认弹窗,给用户等待提示):
+const r = await (await fetch('/connections/gitlab', {
+  method: 'POST',
+  body: JSON.stringify({ host: 'gitlab.example.com', token: 'glpat-xxx', label: '公司主库' }),
+})).json();
+// → { ok:true, connection } 或 { ok:false, error:
+//    'INVALID_HOST'|'INVALID_TOKEN'|'CONFIRM_DENIED'|'LIMIT'|'VAULT_WRITE_FAILED' }
+// 同 host 再 POST = 更新语义:只换 token/label,连接 id 稳定不变。
+// 删除 / 设默认连接:
+await fetch('/connections/gitlab/<connectionId>', { method: 'DELETE' });      // 204(幂等)
+await fetch('/connections/gitlab/default', { method: 'POST', body: JSON.stringify({ connectionId }) });  // 204
+```
+
+上限:connections 声明 ≤2 条;每条声明下用户可添加 ≤8 条连接(作者可用
+maxConnections 收紧到 1–8);token ≤4096 字符。新连接添加成功时主机会自动
+弹「连接地址已添加」的系统提示(带你的身份头,无需声明 notify)。

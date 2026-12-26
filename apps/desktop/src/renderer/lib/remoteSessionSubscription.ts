@@ -1,5 +1,11 @@
+import { isScopedPeer } from '@cindy/device-link';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { extractIpcError } from '@/utils/ipcError';
 import type { IpcErrorCode } from '../../shared/ipc-errors';
+
+function isOrdinaryPeerRevoked(deviceId: string): boolean {
+  return !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId);
+}
 
 interface Subscription {
   owners: Set<symbol>;
@@ -94,6 +100,11 @@ export function createRemoteSessionSubscription(deviceId: string, sessionId: str
   return {
     subscribe({ reuse = false }: { reuse?: boolean } = {}) {
       if (released) return Promise.resolve();
+      if (isOrdinaryPeerRevoked(deviceId)) {
+        const existing = subscriptions.get(key);
+        if (existing) existing.ack = undefined;
+        return Promise.reject(new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked by target device'));
+      }
       cancelPendingUnsubscribeRetry(key);
       const entry: Subscription = subscriptions.get(key) ?? { owners: new Set<symbol>(), pending: 0 };
       if (!subscriptions.has(key)) {
@@ -103,7 +114,18 @@ export function createRemoteSessionSubscription(deviceId: string, sessionId: str
         const offControl = window.electronAPI.deviceLink.onControlTargetChanged?.((payload) => {
           if (payload.deviceId === deviceId && !payload.enabled) entry.ack = undefined;
         });
-        entry.offStatus = () => { offStatus?.(); offControl?.(); };
+        const offRevokedPush = window.electronAPI.deviceLink.onAccessRevoked?.((payload) => {
+          if (!isScopedPeer(deviceId) && payload.deviceId === deviceId) entry.ack = undefined;
+        });
+        const offRevokedStore = revokedDevicesStore.subscribe(() => {
+          if (isOrdinaryPeerRevoked(deviceId)) entry.ack = undefined;
+        });
+        entry.offStatus = () => {
+          offStatus?.();
+          offControl?.();
+          offRevokedPush?.();
+          offRevokedStore();
+        };
       }
       subscriptions.set(key, entry);
       const recovering = !reuse && entry.owners.has(token);

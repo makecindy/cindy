@@ -1,5 +1,6 @@
+import { createDeviceFileOperations, isScopedPeer } from '@cindy/device-link';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { createLogger } from '@/lib/logger';
-import { createDeviceFileOperations } from '@cindy/device-link';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 
 import { gzipTextToBase64, gunzipBase64ToText } from './gzipBase64';
@@ -77,7 +78,7 @@ export function deviceSupportsRevealIgnoredDirs(
     })
     .catch((err: unknown) => {
       evictRevealCapsIfCurrent(deviceId, probeGeneration);
-      if (isDeviceTooOldError(err)) return false;
+      if (isChannelNotAllowedError(err)) return false;
       return null;
     });
   deviceRevealCaps.set(deviceId, { generation: probeGeneration, probe });
@@ -109,7 +110,9 @@ function invokeOp<T>(deviceId: string, op: string, params: Record<string, unknow
   ]) as Promise<T>;
 }
 
-export function isDeviceTooOldError(err: unknown): boolean {
+export function isChannelNotAllowedError(err: unknown): boolean {
+  const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
   const msg = err instanceof Error ? err.message : String(err);
   return msg.includes('DEVICE_LINK_CHANNEL_NOT_ALLOWED') || msg.includes('CHANNEL_NOT_ALLOWED');
 }
@@ -217,6 +220,9 @@ export async function startWatchFor(
   if (!deviceId) {
     await window.electronAPI.fileBrowser.startWatch(params);
     return;
+  }
+  if (!isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId)) {
+    throw new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked by target device');
   }
   await window.electronAPI.deviceLink.subscribe(deviceId, [`fs-watch:${params.workdir}`]);
 }

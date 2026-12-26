@@ -298,7 +298,45 @@ describe('LocalSherpaAsrProvider', () => {
     }
   });
 
-  it('still returns what was said when a recording passes the memory bound', async () => {
+  it('transcribes every second of a two-hour recording', async () => {
+    vi.useFakeTimers();
+    try {
+      const provider = new LocalSherpaAsrProvider({
+        engine: {
+          warm: vi.fn(async () => undefined),
+          transcribe: vi.fn(async (samples: Float32Array) =>
+            `${Math.round(samples[0]! * 32_768)}+${samples.length}`),
+        },
+        sampleRate: 1,
+        minPartialAudioMs: 0,
+        partialIntervalMs: 700,
+      });
+      const events: AsrEvent[] = [];
+      provider.onEvent((event) => events.push(event));
+      await provider.start();
+      const total = 2 * 60 * 60;
+      for (let second = 0; second < total; second += 5) {
+        provider.appendAudio(Int16Array.from({ length: 5 }, (_, index) => second + index).buffer);
+        await vi.advanceTimersByTimeAsync(700);
+      }
+      await provider.flushAudio();
+
+      const stable = events.find((event) => event.type === 'stable');
+      const pieces = (stable && 'text' in stable ? stable.text : '').match(/\d+\+\d+/g) ?? [];
+      let next = 0;
+      for (const piece of pieces) {
+        const [from, length] = piece.split('+').map(Number);
+        expect(from).toBe(next);
+        next += length!;
+      }
+      expect(next).toBe(total);
+      await provider.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still returns what was said when undecoded audio passes the memory bound', async () => {
     const provider = new LocalSherpaAsrProvider({
       engine: { warm: vi.fn(async () => undefined), transcribe: vi.fn(async () => '前三十分钟') },
       sampleRate: 1,

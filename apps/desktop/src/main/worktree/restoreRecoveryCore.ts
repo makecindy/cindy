@@ -18,7 +18,7 @@ import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import type { WorktreeMeta } from './types';
 import { hasRecordedRecovery } from './recycleRecordCore';
-import { sameWorktreeFiles } from './recoveryArchiveIO';
+import { sameRestoredWorktreeFiles } from './recoveryArchiveIO';
 import type * as archive from './recoveryArchive';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
@@ -261,7 +261,7 @@ export async function restoreRecordedWorktreeWith(
     if (registered && worktreeGeneration(registered) !== record.generation) return false;
     for (const entry of store.getAll()) {
       if (await physicalWorktreeKey(entry.path) === await physicalWorktreeKey(worktreePath)
-        && worktreeGeneration(entry) !== record.generation) return false;
+        && worktreeGeneration(entry) !== record.generation) return 'in-use';
     }
     await assertManagedResourceLocation(record.meta, [worktreePath]);
     let identity: string | null = null;
@@ -293,7 +293,7 @@ export async function restoreRecordedWorktreeWith(
       if (record.phase === 'snapshotted') {
         await assertWorktreeGitIdentity(record.meta);
         const sameContent = record.archive
-          ? sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
+          ? sameRestoredWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
           : await worktreeContentMatches(worktreePath, record.snapshot);
         if (!sameContent) return false;
         return finishRestore(record, legacyGuardHeld);
@@ -304,7 +304,7 @@ export async function restoreRecordedWorktreeWith(
       }
       await assertManagedResourcePath(record.meta, [worktreePath]);
       if (record.archive) {
-        if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
+        if (!sameRestoredWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
       } else if (await gitMetadataUsable(worktreePath)
         && !(await recordedFilesMatch(record, worktreePath))) {
         return false;

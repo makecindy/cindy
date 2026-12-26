@@ -43,6 +43,7 @@ import {
 import {
   countUnreadRuns,
   displayRunsForMobile,
+  showsExpiredScheduleRetention,
   summarizeRun,
   summarizeSchedule,
 } from '@cindy/maker-shared/schedule-model';
@@ -56,6 +57,7 @@ import { iconSize, spacing, useTheme, type ThemeColors } from '@/theme';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import { automationStatusTone } from './automationsModel';
 import type { AutomationDetailProps } from './AutomationDetailSheet';
+import { MAX_RUNS_LIMIT } from './useAutomationsData';
 
 export type { AutomationDetailProps } from './AutomationDetailSheet';
 
@@ -281,6 +283,7 @@ function AutomationDetailNativeSections({
   const promptCollapsible = Boolean(schedule.prompt && isPromptCollapsible(schedule.prompt));
   const unreadLabel = t('automations.detail.unread');
   const deleteFallbackLabel = t('automations.actions.delete');
+  const runsCapped = !hasMoreRuns && runs.length >= MAX_RUNS_LIMIT;
   const sectionBg = listRowBackground(rowBackground);
 
   const actionRow = ({
@@ -341,9 +344,9 @@ function AutomationDetailNativeSections({
     <>
       <Section
         footer={
-          isProjectManaged ? (
+          isProjectManaged || showsExpiredScheduleRetention(schedule) ? (
             <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>
-              {t('automations.projectManagedHint')}
+              {isProjectManaged ? t('automations.projectManagedHint') : t('automations.expiredRetention')}
             </Text>
           ) : undefined
         }
@@ -664,6 +667,16 @@ function AutomationDetailNativeSections({
               </Button>
             ) : null}
           </HStack>
+        }
+        footer={
+          runsCapped ? (
+            <Text
+              testID="automations.detail.runsCapped"
+              modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}
+            >
+              {t('automations.detail.runsCapped', { count: runs.length })}
+            </Text>
+          ) : undefined
         }
         modifiers={[sectionBg]}
       >

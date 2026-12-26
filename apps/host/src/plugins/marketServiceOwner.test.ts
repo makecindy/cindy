@@ -90,6 +90,7 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   cleanup.after(() => manager.disposeNotificationIndex());
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId: owner, manager, log,
+    chromium: { available: false, code: 'CHROMIUM_START_FAILED', message: 'Chromium disabled in marketServiceOwner test' },
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
     credentials: { read: () => null, write() { assert.fail('credential write'); }, remove() { return assert.fail('credential delete'); } },
     getLoginEmail: () => null, getUser: () => null, getSession: () => undefined,
@@ -153,7 +154,9 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
     const override = await state.after?.(hop);
     if (override) return override;
     if (hop.path === mine) return Response.json(hop.method === 'PUT' ? reviews.created : reviews.unrated);
-    if (hop.path.endsWith('/reviews')) return Response.json(reviews.page);
+    if (hop.path.endsWith('/reviews')) return Response.json({
+      ...reviews.page, items: reviews.page.items.map((item: object, index: number) => index ? item : { ...item, isMine: true }),
+    });
     if (hop.path.endsWith('/resolve')) {
       const targets = (hop.body as { targets: { key: string }[] }).targets;
       return Response.json({ schemaVersion: 2, results: targets.map(({ key }) => ({ key, status: 'available', plugin, matchesQuery: true })) });
@@ -203,15 +206,18 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
     hostWriteRefusal: createHostWriteAdmission(reason, () => state.drain).reason,
   };
   const commands = createHostMarketServiceOwner(ports);
+  cleanup.after(() => commands.close());
   const target = () => commands['plugin-market:review-target'](open().request, { pluginId: id });
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
 }
 
-test('the nine market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the twelve market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
-  assert.equal(Object.keys(market).length, 9);
+  const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
+  assert.equal(ipcKeys.length, 12);
+  assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
     const root = runtime.root();
     const paths = await fs.readdir(root, { recursive: true });
@@ -235,7 +241,15 @@ test('the nine market commands read an admitted profile without ledger recovery 
   const review = await target();
   assert.equal(review.installedVersion, null);
   assert.deepEqual(await commands['plugin-market:my-review'](open().request, review), reviews.unrated);
-  assert.equal((await commands['plugin-market:reviews'](open().request, review)).summary.count, 5);
+  const legacy = await commands['plugin-market:reviews'](open().request, review);
+  assert.equal(legacy.summary.count, 5);
+  assert.equal('isMine' in legacy.items[0], false);
+  const filtered = await commands['plugin-market:reviews:v2'](open().request, review, null, true);
+  assert.equal(filtered.summary.count, 5);
+  assert.equal('isMine' in filtered.items[0], false);
+  const page = await commands['plugin-market:reviews:v3'](open().request, review, null, false);
+  assert.equal(page.items[0].isMine, true);
+  assert.deepEqual(page.items.slice(1), legacy.items.slice(1));
   await assert.rejects(commands['plugin-market:put-my-review'](open().request, review, draft), { code: 'PLUGIN_NOT_INSTALLED' });
   assert.equal(sent.filter(h => h.method === 'PUT').length, 0);
   assert.ok(sent.every(h => h.version === '1.2.3'));
@@ -899,4 +913,80 @@ test('the original document and its market must survive the last await even unde
     f.state.active = true;
     f.state.held = false;
   }
+});
+
+for (const change of ['same', 'endpoint', 'organization'] as const) {
+  test(`one market writer stays exclusive when the catalog identity is ${change}`, async t => {
+    const { commands, endpoint, ports } = await fixture(t);
+    const entered = Promise.withResolvers<void>();
+    const unblock = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const first = commands.withWriteLock(async () => {
+      order.push('first-enter');
+      entered.resolve();
+      await unblock.promise;
+      order.push('first-leave');
+    });
+    await entered.promise;
+    const original = ports.accountUser;
+    let second: Promise<void> | undefined;
+    try {
+      if (change === 'endpoint') await endpoint('https://replacement.invalid');
+      if (change === 'organization') {
+        Object.defineProperty(ports, 'accountUser', {
+          configurable: true,
+          get: () => ({ ...original, membershipKind: 'organization', orgId: 'other', orgSlug: 'other' }),
+        });
+      }
+      second = commands.withWriteLock(async () => { order.push('second-enter'); });
+      await new Promise<void>(done => setImmediate(done));
+    } finally {
+      unblock.resolve();
+      await Promise.all([first, second]);
+    }
+    assert.deepEqual(order, ['first-enter', 'first-leave', 'second-enter']);
+  });
+}
+
+test('a replaced catalog drops its queued writes and the replacement waits for the failing writer', async t => {
+  const { commands, endpoint } = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const running = commands.withWriteLock(async () => {
+    order.push('first-enter');
+    entered.resolve();
+    await unblock.promise;
+    order.push('first-leave');
+    throw new Error('expected failure');
+  });
+  const runningRejected = assert.rejects(running, /expected failure/);
+  await entered.promise;
+  const stale = commands.withWriteLock(async () => { order.push('stale'); }).then(() => false, () => true);
+  await endpoint('https://replacement.invalid');
+  const next = commands.withWriteLock(async () => { order.push('new'); });
+  await new Promise<void>(done => setImmediate(done));
+  unblock.resolve();
+  await Promise.all([runningRejected, next]);
+  assert.equal(await stale, true);
+  assert.deepEqual(order, ['first-enter', 'first-leave', 'new']);
+});
+
+test('closing the market waits for the previous catalog writer and refuses new catalogs', async t => {
+  const { commands, endpoint } = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const first = commands.withWriteLock(async () => { entered.resolve(); await unblock.promise; });
+  await entered.promise;
+  await endpoint('https://replacement.invalid');
+  const second = commands.withWriteLock(async () => {}).catch(() => {});
+  let closed = false;
+  const closing = commands.close().then(() => { closed = true; });
+  await new Promise<void>(done => setImmediate(done));
+  const early = closed;
+  unblock.resolve();
+  await Promise.all([first, second, closing]);
+  assert.equal(early, false);
+  assert.equal(closed, true);
+  await assert.rejects(async () => commands.withWriteLock(async () => {}));
 });

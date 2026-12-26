@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest';
 import type { TerminalBridge, TerminalDataEvent, TerminalExitEvent } from '@/../shared/terminal-bridge';
 import { TerminalTabBody } from '../../TerminalTabBody';
-import { __resetPoolForTesting, disposeXterm, getOrCreateXterm, getXtermExit } from '../xtermPool';
+import { __resetPoolForTesting, disposeXterm, getOrCreateXterm, getXtermExit, setXtermExit } from '../xtermPool';
 import { markPtyDetached, xtermEntries, xtermSnapshots } from '../xtermEntries';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -462,4 +462,168 @@ it('replays output in order after a live frame crosses an unmount during the fir
   expect(entry.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe('AB');
   expect(read.mock.calls.map(([, cursor]) => cursor)).toEqual([0, 0]);
   expect(entry.output?.cursor).toBe(2);
+});
+
+const hostError = (code: string) => new Error(`Error invoking remote method 'terminal:request': Error: [${code}] The Host request failed`);
+const capacityText = 'ipcError.TERMINAL_JOB_LIMIT';
+const missingText = 'rightSidebar.terminal.restoreFailed';
+
+function mountLostTerminal(restored: boolean, exited = false) {
+  const tabId = 'capacity';
+  const entry = getOrCreateXterm(tabId);
+  entry.output = { generation: 'G1', cursor: 1 };
+  entry.ptyAttached = !restored;
+  entry.needsHostRestore = restored;
+  if (exited) setXtermExit(tabId, { code: 7, signal: null }, 'G1');
+  vi.spyOn(Object.getPrototypeOf(entry.terminal), 'open').mockImplementation(() => {});
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const recoverListeners = new Set<(event: { id: string }) => void>();
+  const read = vi.fn<TerminalBridge['read']>().mockRejectedValue(hostError('TERMINAL_NOT_FOUND'));
+  const restart = vi.fn<TerminalBridge['restart']>().mockRejectedValue(hostError('TERMINAL_NOT_FOUND'));
+  const create = vi.fn<TerminalBridge['create']>().mockRejectedValue(hostError('TERMINAL_JOB_LIMIT'));
+  vi.stubGlobal('electronAPI', { terminal: {
+    create, read, restart, resize: async () => {}, onData: () => () => {}, onExit: () => () => {},
+    onRecover: (listener: (event: { id: string }) => void) => {
+      recoverListeners.add(listener);
+      return () => { recoverListeners.delete(listener); };
+    },
+  } });
+  const ctx = {
+    tabId, sessionId: 'session', workdir: '/workspace', remoteHostId: null, deviceLinkDeviceId: null,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
+  };
+  const body = (active: boolean) => <TerminalTabBody active={active} ctx={ctx} state={{
+    created: true, exited: null, title: '', shellId: 'zsh', shellDisplayName: 'G1',
+  }} />;
+  const view = render(body(true));
+  return {
+    create, read, restart, tabId,
+    show: (active: boolean) => act(async () => view.rerender(body(active))),
+    reconnect: () => act(async () => { for (const listener of recoverListeners) listener({ id: tabId }); }),
+    press: () => act(async () => { fireEvent.click(screen.getByRole('button')); }),
+    freeSlot: () => {
+      create.mockResolvedValue(shell('G2'));
+      read.mockResolvedValue(page('G2', 'ready'));
+    },
+  };
+}
+
+it.each([
+  { reconnecting: false, failure: 'missing' },
+  { reconnecting: true, failure: 'missing' },
+  { reconnecting: false, failure: 'disconnected' },
+])('keeps the capacity error after a restored tab rereads and recovers once a slot is free ($reconnecting, $failure)', async ({ reconnecting, failure }) => {
+  const terminal = mountLostTerminal(true);
+  await act(async () => {});
+  expect(screen.getByText(missingText)).toBeTruthy();
+  const creating = Promise.withResolvers<ReturnType<typeof shell>>();
+  terminal.create.mockReturnValueOnce(creating.promise);
+  await terminal.press();
+  if (reconnecting) await terminal.reconnect();
+  if (failure === 'disconnected') terminal.read.mockRejectedValueOnce(new Error('connection lost'));
+  await act(async () => creating.reject(hostError('TERMINAL_JOB_LIMIT')));
+
+  expect(screen.getByText(capacityText)).toBeTruthy();
+  expect(terminal.create).toHaveBeenCalledOnce();
+  expect(terminal.read).toHaveBeenCalledTimes(reconnecting ? 3 : 2);
+  if (failure === 'disconnected') {
+    await terminal.press();
+    expect(terminal.read).toHaveBeenCalledTimes(3);
+    expect(terminal.create).toHaveBeenCalledOnce();
+    expect(screen.getByText(capacityText)).toBeTruthy();
+  }
+  terminal.freeSlot();
+  await terminal.press();
+  expect(terminal.create).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('button')).toBeNull();
+
+  terminal.read.mockRejectedValue(new Error('connection lost'));
+  await terminal.reconnect();
+  expect(screen.getByText('rightSidebar.terminal.restoreFailed')).toBeTruthy();
+});
+
+it.each([
+  { settled: 'after', failure: 'missing' },
+  { settled: 'after', failure: 'disconnected' },
+  { settled: 'before', failure: 'missing' },
+])('ignores a read failing $settled the start it overlapped ($failure)', async ({ settled, failure }) => {
+  const terminal = mountLostTerminal(false);
+  await terminal.reconnect();
+  expect(screen.getByText(missingText)).toBeTruthy();
+  const restarting = Promise.withResolvers<ReturnType<typeof shell>>();
+  const reading = Promise.withResolvers<Page>();
+  terminal.restart.mockReturnValueOnce(restarting.promise);
+  terminal.read.mockReturnValueOnce(reading.promise);
+  await terminal.press();
+  await terminal.reconnect();
+  expect(terminal.read).toHaveBeenCalledTimes(2);
+  const failRead = () => act(async () => reading.reject(
+    failure === 'missing' ? hostError('TERMINAL_NOT_FOUND') : new Error('connection lost'),
+  ));
+
+  if (settled === 'before') {
+    await failRead();
+    terminal.freeSlot();
+    await act(async () => restarting.reject(hostError('TERMINAL_NOT_FOUND')));
+    expect(terminal.create).toHaveBeenCalledOnce();
+  } else {
+    await act(async () => restarting.reject(hostError('TERMINAL_NOT_FOUND')));
+    await failRead();
+    expect(screen.getByText(capacityText)).toBeTruthy();
+    expect(terminal.create).toHaveBeenCalledTimes(2);
+    terminal.freeSlot();
+    await terminal.press();
+    expect(terminal.create).toHaveBeenCalledTimes(3);
+  }
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('keeps the capacity action usable after an exited tab is hidden and shown again', async () => {
+  const terminal = mountLostTerminal(false, true);
+  await act(async () => {});
+  await terminal.press();
+  expect(screen.getByText(capacityText)).toBeTruthy();
+  expect(terminal.create).toHaveBeenCalledTimes(2);
+  await terminal.show(false);
+  await waitFor(() => expect(xtermSnapshots.has(terminal.tabId)).toBe(true));
+  await terminal.show(true);
+  expect(terminal.read).toHaveBeenCalledOnce();
+  expect(screen.getByText(capacityText)).toBeTruthy();
+  terminal.freeSlot();
+  await terminal.press();
+  expect(terminal.create).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
+it.each(['missing', 'disconnected'])('keeps a direct restart rejection when an overlapping read fails later (%s)', async failure => {
+  const terminal = mountLostTerminal(false, true);
+  await act(async () => {});
+  const restarting = Promise.withResolvers<ReturnType<typeof shell>>();
+  const reading = Promise.withResolvers<Page>();
+  const readError = failure === 'missing' ? hostError('TERMINAL_NOT_FOUND') : new Error('connection lost');
+  terminal.restart.mockReturnValueOnce(restarting.promise);
+  terminal.read.mockReturnValueOnce(reading.promise);
+  await terminal.press();
+  await terminal.reconnect();
+  expect(terminal.read).toHaveBeenCalledOnce();
+  await act(async () => restarting.reject(hostError('TERMINAL_JOB_LIMIT')));
+  expect(screen.getByText(capacityText)).toBeTruthy();
+  await act(async () => reading.reject(readError));
+  expect(screen.getByText(capacityText)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' }).hasAttribute('disabled')).toBe(false);
+
+  terminal.read.mockRejectedValueOnce(readError);
+  await terminal.reconnect();
+  expect(screen.getByText(missingText)).toBeTruthy();
+  if (failure === 'disconnected') {
+    terminal.read.mockResolvedValueOnce(page('G1', '', { code: 7, signal: null }));
+    await terminal.press();
+  }
+  terminal.restart.mockResolvedValueOnce(shell('G2'));
+  terminal.read.mockResolvedValueOnce(page('G2', 'ready'));
+  await terminal.press();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(terminal.restart).toHaveBeenCalledTimes(2);
+  expect(terminal.create).not.toHaveBeenCalled();
+  expect(terminal.read).toHaveBeenCalledTimes(failure === 'disconnected' ? 4 : 3);
 });

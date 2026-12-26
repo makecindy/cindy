@@ -276,6 +276,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       let fastMode = !executorRejectsFast && (input.options.fastMode ?? false);
       return {
         ...handle,
+        id: input.options.resumeSessionId ?? handle.id,
         get model() { return model; },
         get appliedHostedStartupSelection() {
           return runtimeCase === 'native tier unconfirmed' ? undefined : { model, effort: effort ?? null, fastMode };
@@ -525,6 +526,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return hold ?? queue?.profileHoldReason() ?? null;
     }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code', 'codex', 'pi'],
     quietArchive: {
+      getLiveSession: id => maker?.getSession(id),
       lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => queue.schedulerQueue().isSessionBusy(id),
       hasPendingInput: id => queue.schedulerQueue().hasPendingInput(id),
@@ -587,12 +589,31 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
   const hostBroker = createHostSchedulerScriptBroker({ plugins: () => null,
-    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {} });
-  const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
-    new Set(['sessions.dispatch', 'settings.read', 'usage.read']), { schedule: input });
-  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members', 'usage.get_subscription_usage']) {
-    assert.equal(advertised.methods.find(entry => entry.method === method)?.available, false);
+    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {},
+    usage: { deviceLink: () => null, held: () => false, holdGeneration: () => 0, selfDeviceId: () => null } });
+  const availability = async granted => {
+    const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
+      new Set(granted), { schedule: input });
+    return new Map(advertised.methods.map(entry => [entry.method, entry.available]));
+  };
+  const withUsage = await availability(['sessions.dispatch', 'settings.read', 'usage.read']);
+  assert.equal(withUsage.get('usage.get_subscription_usage'), true);
+  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members',
+    'usage.get_provider_usage_history', 'usage.get_provider_group']) {
+    assert.equal(withUsage.get(method), false, method);
   }
+  const withoutUsage = await availability(['sessions.dispatch', 'settings.read']);
+  for (const method of ['usage.get_subscription_usage', 'usage.get_provider_usage_history', 'usage.get_provider_group']) {
+    assert.equal(withoutUsage.get(method), false, method);
+  }
+  await assert.rejects(
+    hostBroker.call({ method: 'usage.get_provider_usage_history', params: { providerId: 'p' } },
+      new Set(['usage.read']), { schedule: input }),
+    error => error.code === 'UNSUPPORTED_CAPABILITY');
+  await assert.rejects(
+    hostBroker.call({ method: 'usage.get_subscription_usage', params: {} },
+      new Set(['settings.read']), { schedule: input }),
+    error => error.code === 'CAPABILITY_DENIED');
   const hookFile = path.join(profile, 'schedule-hook.mjs');
   await fs.writeFile(hookFile, `console.log(JSON.stringify({ hostToken: process.env.CINDY_HOST_OWNER_TOKEN ?? null,
     keyring: process.env.GNOME_KEYRING_CONTROL ?? null, path: process.env.PATH ? 'present' : 'missing',
@@ -988,6 +1009,10 @@ setInterval(() => {}, 1000);
     intervalMs: 250, kind: 'interval' });
   for (let remaining = 125; remaining > 0; remaining--) {
     [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    if (remoteRun?.status === 'running') {
+      await waitForRunSettled(remoteRun.id);
+      [remoteRun] = await invoke('list-runs', automaticRemote.id, 1);
+    }
     if (remoteRun?.status === 'success') break;
     assert.notEqual(remoteRun?.status, 'failed', JSON.stringify(remoteRun));
     await delay(80);
@@ -1027,6 +1052,8 @@ setInterval(() => {}, 1000);
   selectionTasks.add(selectionId);
   const readRoute = (id = selectionId) => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(id);
   const readAxes = (id = selectionId) => opened.db.prepare('SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?').get(id);
+  const readPendingChoice = () => opened.db.prepare('SELECT pending_model_choice IS NOT NULL AS saved FROM sessions WHERE id = ?').get(selectionId).saved;
+  const readNativeId = id => opened.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id;
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
   const createWebSocket = (address, headers) => new WebSocket(address, { headers });
   let selectionLink;
@@ -1089,6 +1116,7 @@ setInterval(() => {}, 1000);
     assert.equal(accepted.ok, true, JSON.stringify(accepted));
     assert.equal(accepted.result.pendingUntilSend, true);
     assert.deepEqual(readRoute(), before, 'the picker only stages the change');
+    assert.equal(readPendingChoice(), 0, 'Host must keep remote selections in memory');
     const axesBefore = readAxes();
     await call('maker:set-effort', selectionId, 'high');
     await call('maker:set-fast-mode', selectionId, true);
@@ -1099,6 +1127,7 @@ setInterval(() => {}, 1000);
     }
     assert.deepEqual(readRoute(), before);
     assert.deepEqual(readAxes(), axesBefore);
+    assert.equal(readPendingChoice(), 0, 'editing remote axes must not persist a local choice');
     const sendsBeforeSwitch = remoteSends.length;
     await queue.enqueue(selectionId, { clientId: 'remote-model-picked', text: 'Use the selected model' }, undefined, {});
     await waitFor(() => Boolean(queue.projection(selectionId).error) ||
@@ -1139,6 +1168,7 @@ setInterval(() => {}, 1000);
       selectionTasks.add(raceId);
       const originalRoute = readRoute(raceId);
       const originalAxes = readAxes(raceId);
+      const originalNativeId = readNativeId(raceId);
       assert.ok(maker.getSession(raceId));
       if (boundary === 'cold') await maker.closeSession(raceId);
       const requested = { effort: removed === 'effort' ? 'high' : 'low', fastMode: removed?.startsWith('Fast') ?? false };
@@ -1178,6 +1208,10 @@ setInterval(() => {}, 1000);
         assert.deepEqual(remoteSendSettings.at(-1), { model: 'fixture-next-model', ...requested });
         assert.deepEqual(readRoute(raceId), { ...originalRoute, model: 'fixture-next-model' });
         assert.deepEqual(readAxes(raceId), { effort: requested.effort, fastMode: Number(requested.fastMode) });
+        assert.ok(originalNativeId);
+        assert.equal(hostedRuns.at(-1).options.requireNativeResume, true);
+        assert.equal(hostedRuns.at(-1).options.resumeSessionId, originalNativeId);
+        assert.equal(readNativeId(raceId), originalNativeId);
       }
       withdrawnProvider = withdrawnModel = withdrawnAxis = undefined;
       executorRejectsFast = false;
@@ -1455,7 +1489,7 @@ setInterval(() => {}, 1000);
   const priorArchivedAt = quietRun.firedAt - 1_000;
   let lastUserActionAt = null;
   const archive = createHostQuietRunArchive({
-    assertOwner() {}, lastUserActionAt: () => lastUserActionAt,
+    assertOwner() {}, getLiveSession: () => undefined, lastUserActionAt: () => lastUserActionAt,
     isBusy: () => false, hasPendingInput: () => false, hasInflightScheduledRun: () => false, publish() {},
   });
   const readOne = database.queryOne;

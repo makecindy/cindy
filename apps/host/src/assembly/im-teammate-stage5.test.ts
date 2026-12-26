@@ -67,10 +67,16 @@ async function fixture(t: TestContext, options: { opener?: boolean } = {}) {
     removeConnection: async (id: string) => { removals.push(id); }, onStatus: () => undefined, log: { warn: () => undefined },
   });
   const wecom = { original: wecomPort(state.removals.original), successor: wecomPort(state.removals.successor) };
+  const activations: Array<{ input: unknown; guard: () => void }> = [];
   const ports: ImTeammateStage5Ports = {
     admission: () => admission,
     holder: () => ({ ownerId: state.ownerId, holdGeneration: state.holdGeneration }),
     connections: () => state.successor ?? connections,
+    groupActivation: () => async (input, guard) => {
+      activations.push({ input, guard });
+      guard();
+      return { connectionId: input.id, groups: [{ chatId: input.chatId, chatName: null, activation: input.mode }] };
+    },
     adoption: () => ({ listAdoptable: async () => ({ bots: [] }), adopt: async (_payload, guard, assertCommittedOwner) => {
       guard();
       state.onAdopt();
@@ -93,7 +99,7 @@ async function fixture(t: TestContext, options: { opener?: boolean } = {}) {
   const call = (channel: (typeof IM_TEAMMATE_STAGE5_CHANNELS)[number], payload?: unknown) =>
     Promise.resolve().then(() => surface.bindings[channel]([payload], {} as never));
   return {
-    state, records, file, live, surface, call, ports,
+    state, records, file, live, surface, call, ports, activations,
     on(next: (stage: string) => void) { hook = next; },
     deliver: (url: string) => surface.deliverOfficialUrl('telegram', url, opened => { state.opened.push(opened); }),
     setSelectReply(next: Promise<void>) { selectReply = next; },
@@ -104,8 +110,8 @@ async function fixture(t: TestContext, options: { opener?: boolean } = {}) {
 const telegramInput = { botId: 'bot-1', channel: 'telegram', token: '123456:AAAAAAAAAAAAAAAAAAAAAAAA', ownerUserId: '42' };
 const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-test('exposes exactly the 20 teammate keys and stays closed without a writer admission or runtime holder', async t => {
-  assert.equal(new Set(IM_TEAMMATE_STAGE5_CHANNELS).size, 20);
+test('exposes exactly the 21 teammate keys and stays closed without a writer admission or runtime holder', async t => {
+  assert.equal(new Set(IM_TEAMMATE_STAGE5_CHANNELS).size, 21);
   const f = await fixture(t);
   const closed = createImTeammateStage5({ ...f.ports, admission: () => null });
   for (const channel of IM_TEAMMATE_STAGE5_CHANNELS)
@@ -147,6 +153,22 @@ test('T3: the Feishu QR registration carries the original write lease into the b
   assert.doesNotThrow(() => f.state.feishuPayload?.assertWritable?.());
   f.state.holdGeneration += 1;
   assert.throws(() => f.state.feishuPayload?.assertWritable?.(), /IM writer changed/);
+});
+
+test('group activation validates its target, needs the teammate writer and hands the live guard to the commit', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.call('botImConnection:set-group-activation', { id: 'bad', chatId: '-100', mode: 'always' }), { code: 'INVALID_PARAMS' });
+  await assert.rejects(f.call('botImConnection:set-group-activation', { id: '000000000001', chatId: 'not a chat', mode: 'always' }), { code: 'INVALID_PARAMS' });
+  assert.equal(f.activations.length, 0);
+  assert.deepEqual(await f.call('botImConnection:set-group-activation', { id: '000000000001', chatId: '-100', mode: 'always' }),
+    { connectionId: '000000000001', groups: [{ chatId: '-100', chatName: null, activation: 'always' }] });
+  assert.deepEqual(f.activations[0]!.input, { id: '000000000001', chatId: '-100', mode: 'always' });
+  f.state.holdGeneration += 1;
+  assert.throws(() => f.activations[0]!.guard(), /IM writer changed/);
+  const closed = createImTeammateStage5({ ...f.ports, groupActivation: () => null });
+  await assert.rejects(Promise.resolve().then(() => closed.bindings['botImConnection:set-group-activation']([
+    { id: '000000000001', chatId: '-100', mode: 'always' }], {} as never)), /UNSUPPORTED_CAPABILITY/);
+  assert.equal(f.activations.length, 1);
 });
 
 test('T4: Host refuses an iMessage update when it does not hold the listener', async t => {

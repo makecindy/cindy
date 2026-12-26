@@ -557,4 +557,68 @@ describe('plugin engine turn tracking', () => {
     await standalone.close();
     expect(onActivity).toHaveBeenCalledWith('_root__cindy-antigravity-acp:agy', undefined);
   });
+
+  it('forwards workingDir to spawnHarness only for local tasks', async () => {
+    const child = {
+      pid: 4242,
+      stdout: { on: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), off: vi.fn() },
+      send: vi.fn(),
+      once: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+      kill: vi.fn(() => true),
+      killed: false,
+      exitCode: null,
+    };
+    const spawnHarness = vi.fn(async () => child as never);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: spawnHarness as never,
+    });
+    const endpoints = capturedDeps[0]!.endpoints;
+
+    await endpoints.connect('agy-plugin:agy', { workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { workingDir: '/local/project' });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, guestWorkspace: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true, guestWorkspace: true });
+
+    await endpoints.connect('agy-plugin:agy', { remoteWorkspace: true, hostToolsOnly: true, workingDir: '/local/project' });
+    expect(spawnHarness).toHaveBeenLastCalledWith('agy-plugin:agy', { remoteWorkspace: true, hostToolsOnly: true });
+  });
+
+  it('applies the 16 MiB image prompt guard to every Antigravity plugin and harness alias', () => {
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+    });
+    const limit = capturedDeps[0]!.endpoints.imagePromptByteLimit;
+    expect(limit).toBeTypeOf('function');
+    for (const key of [
+      '_root__cindy-antigravity-acp:agy',
+      'agy-acp:agy',
+      '_root__agy-acp:agy',
+      '_root__cindy-antigravity-plugin:agy',
+      '_ns__local__agy-acp:agy',
+      '_root__antigravity:antigravity',
+    ]) {
+      expect(limit!(key), key).toBe(16 * 1024 * 1024);
+    }
+    for (const key of [
+      '_root__agy-plugin-preview:agy',
+      '_root__cindy-antigravity-acp:other',
+      '_root__other-plugin:agy',
+      'agy-acp',
+    ]) {
+      expect(limit!(key), key).toBeUndefined();
+    }
+  });
 });

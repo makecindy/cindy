@@ -1,6 +1,6 @@
 import { isScopedPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { isModelCatalogTargetDisconnected } from '@/lib/invokeModelCatalog';
+import { isModelCatalogTargetDisconnected, isModelCatalogTargetRevoked } from '@/lib/invokeModelCatalog';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -58,7 +58,8 @@ export async function requestRemoteDeviceProviderModelsAutoRefresh(
     parseModelCatalogKey(deviceId) ||
     isScopedPeer(deviceId) ||
     deviceId.startsWith('share:') ||
-    isModelCatalogTargetDisconnected(deviceId)
+    isModelCatalogTargetDisconnected(deviceId) ||
+    isModelCatalogTargetRevoked(deviceId)
   ) {
     return false;
   }

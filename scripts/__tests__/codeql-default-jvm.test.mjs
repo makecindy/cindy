@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { compilationPlan } from '../../codeql/build-jvm.mjs';
+import { compilationPlan, compileKotlinFixtures, kotlinCompiler, kotlinCompilerUrl, verifyKotlinCompiler } from '../../codeql/build-jvm.mjs';
 
 const sources = [
   'apps/mobile/tests/native/reanimated-exit/SubtreeRemovalTest.java',
@@ -30,4 +34,38 @@ test('CodeQL rejects unmapped sources and incomplete checkouts', () => {
   assert.throws(() => compilationPlan([...sources, 'new/Unmapped.kt']), /Unmapped\.kt/);
   assert.throws(() => compilationPlan(sources.slice(1)), /Incomplete JVM/);
   assert.throws(() => compilationPlan(sources.slice(0, -1)), /Incomplete JVM/);
+});
+
+test('CodeQL compiles Kotlin fixtures with the pinned compiler release', () => {
+  assert.match(kotlinCompiler.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(
+    kotlinCompilerUrl(),
+    `https://github.com/JetBrains/kotlin/releases/download/v${kotlinCompiler.version}/kotlin-compiler-${kotlinCompiler.version}.zip`,
+  );
+  const archive = Buffer.from('kotlin');
+  const sha256 = createHash('sha256').update(archive).digest('hex');
+  assert.doesNotThrow(() => verifyKotlinCompiler(archive, { sha256 }));
+  assert.throws(() => verifyKotlinCompiler(Buffer.from('tampered'), { sha256 }), /checksum mismatch/);
+});
+
+test('CodeQL rejects a corrupt Kotlin compiler before extraction without falling back to PATH', t => {
+  const output = mkdtempSync(join(tmpdir(), 'codeql-compiler-test-'));
+  t.after(() => rmSync(output, { recursive: true, force: true }));
+  const { fixtures } = compilationPlan(sources);
+  const commands = [];
+  function run(command, args) {
+    commands.push(command);
+    if (command === 'curl') {
+      assert.equal(args[0], '--disable');
+      assert.equal(args[args.indexOf('--proto') + 1], '=https');
+      assert.equal(args.at(-1), kotlinCompilerUrl());
+      assert.match(args.at(-1), /^https:\/\/github\.com\/JetBrains\/kotlin\/releases\/download\/v(\d+\.\d+\.\d+)\/kotlin-compiler-\1\.zip$/);
+      writeFileSync(args[args.indexOf('--output') + 1], 'invalid archive');
+    }
+  }
+  const digest = createHash('sha256').update('invalid archive').digest('hex');
+  assert.throws(() => compileKotlinFixtures({ fixtures, androidJar: 'android.jar', output, run }), {
+    message: `Kotlin compiler checksum mismatch: ${digest}`,
+  });
+  assert.deepEqual(commands, ['curl']);
 });

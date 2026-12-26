@@ -118,6 +118,8 @@ import { handleGhostConnectionsRequest } from '../ghostConnectionsEndpoint.js';
 import { handleGhostOauthRequest } from '../ghostOauthEndpoint.js';
 import { handleGhostSecretsRequest } from '../ghostSecretsEndpoint.js';
 import { ownerScopedGhostPartitionForInstalledGhost } from '../../ghostWebviewPartition.js';
+import { setHostClientMode } from '../../../host-client-mode.js';
+import { EMBEDDED_PLUGIN_RUNTIME_OWNED_BY_HOST_REASON } from '../../pluginPipeOwnershipCore.js';
 import {
   electronSandboxAdapter,
   sendToCurrentGhostLogic,
@@ -137,6 +139,8 @@ import {
   setGhostMediaModelsProvider,
 } from '../electronSandboxAdapter';
 import { createGhostAgentModelsCache } from '../../ghostAgentModels.js';
+import { resolveHashRef } from '../../../cindy-media/blobStore.desktop';
+import { ghostCanRead } from '../../../cindy-media/ledger';
 import { createGhostModelPreferencesProvider } from '../../ghostModelPreferences.js';
 import { agentDeviceFavoriteSource, providerShareFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
@@ -211,6 +215,21 @@ describe('electronSandboxAdapter owner partition', () => {
     await expect(invokeGhostMobileRelay(installed, { op: 'poll', pageId: 'phone', after: 0 })).rejects.toThrow('PLUGIN_PAGE_UNAVAILABLE');
     expect(contents.executeJavaScript).toHaveBeenCalledOnce();
   });
+  it('hands an SVG original to a plugin page without scripts or network access', async () => {
+    const installed = ghost('svg-reader');
+    ensureGhostProtocolRegistered(installed);
+    const handler = harness.sessions.get(ownerScopedGhostPartitionForInstalledGhost(installed, harness.activeOwner)!)!.protocolHandler!;
+    const read = (ext: string, mimeType: string) => {
+      vi.mocked(resolveHashRef).mockReturnValueOnce({ absPath: `/media/original${ext}`, mimeType, hash: 'b'.repeat(64) });
+      vi.mocked(ghostCanRead).mockResolvedValueOnce(true);
+      return handler(new Request(`cindy-ghost://${installed.manifest.id}/media/${'b'.repeat(64)}${ext}`));
+    };
+    const svg = await read('.svg', 'image/svg+xml');
+    expect(svg.status).toBe(200);
+    expect(svg.headers.get('Content-Security-Policy')).toMatch(/^sandbox; default-src 'none';/);
+    expect((await read('.png', 'image/png')).headers.has('Content-Security-Policy')).toBe(false);
+  });
+
   it('rejects stale registration before reading the request URL or body', async () => {
     let target = 'original';
     setGhostKvStore({ read: () => ({}), write: vi.fn(), captureTarget: () => target, isTargetCurrent: (_id, expected) => expected === target });
@@ -788,10 +807,17 @@ describe('electronSandboxAdapter owner partition', () => {
     ).toThrow('ghost protocol partition already belongs to a different data owner');
   });
 
-  it('逻辑沙箱也使用当前 owner 的同一非持久 partition', () => {
+  it('逻辑沙箱使用当前 owner 的非持久 partition 和保留初始绘制的最小隐藏窗口', () => {
     harness.activeOwner = { mode: 'local', dataOwnerId: 'local-owner', generation: 4 };
     const handle = electronSandboxAdapter.create(ghost('panel-owner'));
 
+    expect(harness.browserWindowOptions[0]).toMatchObject({
+      show: false,
+      frame: false,
+      width: 1,
+      height: 1,
+    });
+    expect(harness.browserWindowOptions[0]?.paintWhenInitiallyHidden).not.toBe(false);
     expect(harness.browserWindowOptions[0]?.webPreferences).toMatchObject({
       partition: approvedPartition('cindy-ghost-owner:local:opaque-local-owner:panel-owner', 4),
     });
@@ -821,6 +847,24 @@ describe('electronSandboxAdapter owner partition', () => {
     expect(() => handle.destroy()).not.toThrow();
     expect(win.destroy).not.toHaveBeenCalled();
     expect(ghostIdForLogicWebContents(logicId)).toBeNull();
+  });
+
+  it('附着模式下拒绝新建 Electron 逻辑沙箱且屏蔽 logicWebContents 验身映射', () => {
+    const existing = electronSandboxAdapter.create(ghost('before-attach'));
+    const existingWin = harness.BrowserWindow.mock.results[0]!.value as { webContents: { id: number } };
+    const existingId = existingWin.webContents.id;
+    expect(ghostIdForLogicWebContents(existingId)).not.toBeNull();
+    setHostClientMode(true);
+    try {
+      expect(ghostIdForLogicWebContents(existingId)).toBeNull();
+      expect(() => electronSandboxAdapter.create(ghost('during-attach'))).toThrow(
+        EMBEDDED_PLUGIN_RUNTIME_OWNED_BY_HOST_REASON,
+      );
+      expect(harness.BrowserWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      setHostClientMode(false);
+      existing.destroy();
+    }
   });
 });
 

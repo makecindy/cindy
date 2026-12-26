@@ -1,5 +1,5 @@
 import type { AgentKind } from '@cindy/maker-core';
-import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { AUTO_TITLE_MAX_CHARS, normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
@@ -32,7 +32,7 @@ export interface SessionAutoTitleDeps {
     synthesizedPlaceholder?: string,
   ) => Promise<OverwritableAutoTitleTarget | null>;
   generateTitle: (message: string, agentKind: AgentKind | null, sessionId?: string) => Promise<string | null>;
-  persistTitle: (sessionId: string, title: string, expectedTitle?: string) => Promise<boolean>;
+  persistTitle: (sessionId: string, title: string, expectedTitle?: string, repeatsInput?: boolean) => Promise<boolean>;
 }
 
 export type TitleOwner = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>;
@@ -44,6 +44,29 @@ export interface SessionAutoTitleCorePorts {
     synthesizedPlaceholder?: string | null,
   ) => Promise<boolean>;
   canWrite?: () => boolean;
+}
+
+function endsWithInputOpening(cleanTitle: string, input: string, atLimit: boolean): boolean {
+  const opening = input.replace(/\s+/g, ' ').toLowerCase().replace(/^[^\p{L}\p{N}\p{M}]+/u, '');
+  const title = cleanTitle.replace(/[^\p{L}\p{N}\p{M}]+$/u, '');
+  return [...title.matchAll(/^[^\p{L}\p{N}\p{M}]*|[^\p{L}\p{N}\p{M}]+/gu)].some(({ 0: separator, index }) => {
+    if (index > 0 && (!separator.trim() || /^['’._/&@+#-]$/.test(separator))) return false;
+    const excerpt = title.slice(index + separator.length);
+    if (!excerpt || !opening.startsWith(excerpt)) return false;
+    if (excerpt.includes(' ') || !/^[a-z0-9]{2}/.test(opening.slice(excerpt.length - 1))) return true;
+    return atLimit && title === cleanTitle && separator.length > 0 &&
+      /^[\p{L}\p{N}\p{M}]+$/u.test(excerpt) && Array.from(excerpt).length > AUTO_TITLE_MAX_CHARS / 2;
+  });
+}
+
+function titleRepeatsInput(title: string, input: string): boolean {
+  const normalizedTitle = normalizeAutoTitle(title);
+  const cleanTitle = normalizedTitle.toLowerCase();
+  const cleanInput = normalizeAutoTitle(input).toLowerCase();
+  const atLimit = Array.from(normalizedTitle).length === AUTO_TITLE_MAX_CHARS;
+  if (cleanInput.startsWith(cleanTitle) || endsWithInputOpening(cleanTitle, input, atLimit)) return true;
+  if (/^[a-z]+$/.test(cleanInput)) return new RegExp(`(?<![a-z])${cleanInput}(?![a-z])`).test(cleanTitle);
+  return cleanTitle.includes(cleanInput);
 }
 
 function newTitleWork() {
@@ -169,7 +192,7 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
 
     let placeholderPersisted = false;
     try {
-      placeholderPersisted = await deps.persistTitle(request.sessionId, placeholder, target.title);
+      placeholderPersisted = await deps.persistTitle(request.sessionId, placeholder, target.title, true);
     } catch (err) {
       log.warn('auto-title placeholder write failed (continuing)', {
         sessionId: request.sessionId,
@@ -222,7 +245,9 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
 
     let smartPersisted = false;
     try {
-      smartPersisted = await deps.persistTitle(request.sessionId, generated, expectedForSmart);
+      smartPersisted = await deps.persistTitle(
+        request.sessionId, generated, expectedForSmart, titleRepeatsInput(generated, seedText),
+      );
     } catch (err) {
       log.warn('auto-title smart write failed', {
         sessionId: request.sessionId,
@@ -251,6 +276,7 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
     awaitingTopicText.delete(sessionId);
     const { initialTitle, format = normalizeAutoTitle, compose } = naming;
     let applied: string | null = null;
+    let topicRepeatsInput = false;
     const baseDeps = ports.getDefaultDeps();
     try {
       await enqueuePerSession(owner, sessionId, () =>
@@ -267,11 +293,12 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
               if (!current()) return null;
               const topic = await baseDeps.generateTitle(seed, kind, id);
               if (!topic || !current()) return null;
+              topicRepeatsInput = titleRepeatsInput(topic, seed);
               return (await compose?.(topic)) || format(topic);
             },
-            persistTitle: async (id, title, expected) => {
+            persistTitle: async (id, title, expected, repeatsInput) => {
               if (!current() || wasManuallyRenamed(owner, id)) return false;
-              const saved = await baseDeps.persistTitle(id, title, expected);
+              const saved = await baseDeps.persistTitle(id, title, expected, repeatsInput || topicRepeatsInput);
               if (saved && current()) applied = normalizeAutoTitle(title);
               return saved;
             },

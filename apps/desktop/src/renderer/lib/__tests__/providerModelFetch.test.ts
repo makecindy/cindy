@@ -33,6 +33,11 @@ it('excludes exact public speech identities from chat probes without guessing un
   expect(firstProviderChatModel([speech, unknown])).toBe(unknown);
   expect(firstProviderChatModel([{ ...unknown, mode: 'audio_speech' }])).toBeUndefined();
   expect(firstProviderChatModel([{ ...speech, mode: 'chat' }])?.id).toBe(speech.id);
+  const mimoSpeech = ['mimo-v2.5-tts', 'mimo-v2.5-tts-voiceclone', 'mimo-v2.5-tts-voicedesign']
+    .map(id => ({ id }));
+  expect(firstProviderChatModel(mimoSpeech)).toBeUndefined();
+  expect(firstProviderChatModel([...mimoSpeech, { id: 'mimo-v2.5-tts-v2' }])?.id)
+    .toBe('mimo-v2.5-tts-v2');
 });
 
 describe('active catalog modes in connection probes', () => {
@@ -591,12 +596,13 @@ it.each(['claude-code', 'codex', 'pi'] as const)('projects ID-only template mode
   const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
   const preset = (BUNDLED_CATALOG.presets ?? []).find(p => p.id === 'google-gemini-api')!;
   const runtime = preset.runtimes[agent]!;
-  for (const id of [runtime.models[0].id, 'gemini-future-deployment']) {
+  for (const id of ['gemini-helium', 'gemini-4-hydrogen', 'gemini-future-deployment']) {
     expect(resolveProviderConnectionProbeRoute(agent, {
       catalogPresetId: preset.id, baseUrl: runtime.baseUrl,
       wireProtocol: runtime.wireProtocol!, requestPath: runtime.requestPath ?? '', models: [{ id }],
-    }, BUNDLED_CATALOG.presets)).toMatchObject({
-      api: 'google-generative-ai', wireProtocol: 'google-generative-ai',
+    }, BUNDLED_CATALOG.presets), id).toEqual({
+      api: 'google-generative-ai',
+      wireProtocol: 'google-generative-ai',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     });
   }

@@ -193,7 +193,7 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 [§4.12.4 childSpawn](plugin-node-worker.md#4124-宿主代启子进程childspawn) 同一通道,但由 Cindy 发起,
 不需要声明 `childSpawn`)。一个任务一个进程:
 
-- 工作目录是系统临时目录,环境与插件 Node 进程相同：默认保留原有基础环境；声明
+- 本机普通任务的工作目录是该任务的 `workingDir`（目录缺失、不可访问或落入插件目录内时回退到隔离临时目录）；只读审查、远程工作区（`--cindy-remote-workspace`）、访客分享（`--cindy-guest-workspace`）、应用工具限制模式（`--cindy-host-tools-only`）以及普通插件 worker / `childSpawn` 子进程的工作目录固定为隔离临时目录。环境与插件 Node 进程相同：默认保留原有基础环境；声明
   `node.inheritEnv: true` 时全量继承执行宿主已有环境，可能包含密钥，见
   [§4.12 继承宿主环境](plugin-node-worker.md#继承宿主环境);
 - `process.stdin` / `process.stdout` 只承载 ACP JSON-RPC,每条消息一行;日志写 `process.stderr`,
@@ -357,13 +357,14 @@ Cindy 默认会根据 `agent_message_chunk`、`agent_thought_chunk`、工具暂�
 3. 主 worker 处理下面的方法(不带 `accountDir` 都指原有登录)：
    - `accountStatus({ harnessId, accountDir? })` → `null` 或 `{ state: "signed-in" | "signed-out", identity?: { email?, name?, detail? }, plan?, fingerprint?, models? }`。
      身份只给能显示的：邮箱、用户名，或「API Key ····abcd」这类说明；`fingerprint` 是同一账号的稳定摘要(例如 Key 的 sha256 前缀)，只用来识别重复登录；
-     `models` 只在这个账号的模型和引擎清单不同时给。
+     `models` 只在这个账号的模型和引擎清单不同时给。没给时，所选模型在引擎清单里、却不在该账号新会话的 `model` 配置项里，Cindy 会关掉这个会话改用下一个账号；
+     所有账号都不提供时报告没有可用账号，不会改用别的模型。
    - `accountLogin({ harnessId, accountDir?, methodId, secret? })` → `{ ok: true }` 或 `{ ok: false, error: "cancelled" | "timeout" | "busy" | "unsupported" | "invalid-secret" | "failed", message? }`。
      浏览器登录最长等 11 分钟，等待期间至少每 20 秒发一次进度 notification 或写一行 stderr，否则 60 秒没有动静就会超时。`secret` 只用来写进
      这个账号目录里 Agent 自己的凭据存储，不要写日志、不要回传。
    - `accountLoginCancel({ harnessId, accountDir? })` → `{ ok: true }`，结束正在等待的登录。
    - `usage` 多一个可选参数 `accountDir`，返回那个账号的用量。窗口可以加 `windowMinutes`(窗口长度，例如 5 小时为 300)和 `models`(这个窗口只限这些模型)，
-     Cindy 据此优先用快要作废的额度。
+     Cindy 据此优先用快要作废的额度。账号报告 `usage-limit` 后，Cindy 会立即重新读取它的用量。
 4. 让 Cindy 能换号与识别连接故障：Agent 在 `session/new`、`session/load`、`session/resume`、`session/prompt` 因账号或网络/代理原因失败时，入口在 JSON-RPC 错误里加
    `error.data._meta.cindy = { kind: "usage-limit" | "auth-required" | "overloaded" | "network-error", resetsAt?: <毫秒>, model?, proxy? }`：额度用完(有周期重置的给 `resetsAt`，
    余额不足这类没有重置时刻的不给)、需要重新登录、服务繁忙或限流、上游或出站代理不可达(`proxy` 可选，只放脱敏后的 `host:port` 或不含凭证的代理地址，避免把断网/代理拒连误判为账号故障或无法恢复历史会话；注意旧版 Cindy 会把 `session/load`/`session/resume` 的非账号错误视作无法恢复历史会话，需兼容旧端时优先在 `session/new` 和 `session/prompt` 上报 `network-error`)。若引擎向 `PUT /harnesses` 发布了具体模型列表，`session/new` 须返回对应 `model` 配置项，否则新建会话在缺少可用模型时会快速失败而不是继续发送 `session/prompt`（仅默认模型的引擎保持不发 `models` 列表即可）。其余消息原样转发。没有分类时 Cindy 只能识别启动失败和 `-32000` 登录失效。

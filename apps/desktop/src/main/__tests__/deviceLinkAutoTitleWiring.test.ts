@@ -175,6 +175,17 @@ describe('device-link auto-title wiring', () => {
     expect(body).toContain('await materialized.cleanupBeforeAcceptance?.()');
   });
 
+  it('本机插话与排队编辑物化附件时透传 reportMissingSource，远控保持 peerDeviceId', () => {
+    const steerBody = handlerBody('INPUT_STEER', 'INPUT_STOP');
+    expect(steerBody).toMatch(
+      /await materializeQueuedOssAttachmentsDeferred\(\s*sid,\s*parsed,\s*deviceLinkInvoke\s*\?\s*\{\s*peerDeviceId:\s*getDeviceLinkInvokeContext\(\)\?\.controllerDeviceId\s*\}\s*:\s*\{\s*reportMissingSource:\s*true\s*\},?\s*\)/,
+    );
+    const updateBody = handlerBody('INPUT_UPDATE_CONTENT', 'INPUT_MOVE');
+    expect(updateBody).toMatch(
+      /await materializeQueuedOssAttachmentsDeferred\(\s*sid,\s*parsed,\s*remote\s*\?\s*\{\s*peerDeviceId:\s*getDeviceLinkInvokeContext\(\)\?\.controllerDeviceId\s*\}\s*:\s*\{\s*reportMissingSource:\s*true\s*\},?\s*\)/,
+    );
+  });
+
   it('只对远控调用生效:本机 renderer 走 maker:auto-title,不在这里重复起名', () => {
     const start = registerSource.indexOf('const prepareDeviceLinkAutoTitle =');
     expect(start).toBeGreaterThan(-1);

@@ -1,4 +1,4 @@
-import { readQueueMoveAnchor, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { readQueueHoldReleaseTarget, readQueueMoveAnchor, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export function requireQueueMoveIndex(index: unknown): number {
@@ -10,6 +10,12 @@ export function requireQueueMoveAnchor(opts: unknown): QueueMoveAnchor | undefin
   const anchor = readQueueMoveAnchor(opts);
   if (anchor === 'invalid') throwIpcError('INVALID_PARAMS', 'beforeClientId or afterClientId must be a single clientId');
   return anchor;
+}
+
+export function requireQueueHoldReleaseClientId(opts: unknown): string | undefined {
+  const target = readQueueHoldReleaseTarget(opts);
+  if (target === 'invalid') throwIpcError('INVALID_PARAMS', 'releaseClientId must be a single clientId');
+  return target?.releaseClientId;
 }
 
 export function readQueueMove(session: unknown, client: unknown, targetIndex: unknown) {

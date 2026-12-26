@@ -16,6 +16,7 @@ export default {
   real: 'ErrorBanner, ErrorTailErrorBanner, ErrorMessageCard, account usage-limit summary, automatic continuation notice and raw error disclosure',
   notCovered: 'Real account limits, reset-time resolution on the computer, the automatic continuation itself and cancelling it',
   cases: {
+    'context-usage-unknown': { about: 'An unsent Pi message offers localized model reselection when usage cannot be verified' },
     default: { about: 'Waiting for the reset: the summary names the usage limit without expanding details' },
     cancelled: { about: 'No automatic continuation: the summary still names the limit and its expected reset' },
     tail: { about: 'Persisted error uses the same summary' },
@@ -26,6 +27,12 @@ export default {
     'acp-host-routed-history': { about: 'The historical quota card names Antigravity for a host-routed plugin source' },
   },
   async check(page, ui) {
+    if (ui.case === 'context-usage-unknown') {
+      await page.getByText(await ui.t('ipcError.MODEL_CONTEXT_USAGE_UNKNOWN')).waitFor();
+      await page.getByRole('button', { name: await ui.t('chat.forkRecovery.selectModel') }).waitFor();
+      await page.getByTitle(await ui.t('chat.errorBanner.retryTitle')).waitFor();
+      return;
+    }
     if (ui.case === 'acp-host-routed-history') {
       assert.ok(await page.getByText(/Antigravity.*2030/).isVisible());
       assert.equal(await page.getByText(/synthetic-host-source/).count(), 0);

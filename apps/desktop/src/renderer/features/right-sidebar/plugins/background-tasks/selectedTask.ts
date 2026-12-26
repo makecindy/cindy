@@ -28,5 +28,7 @@ export function resolveSelectedTaskItem(input: {
   if (listed) return listed;
   const update = taskUpdates.get(selectedKey);
   if (update?.taskType === 'local_bash') return bashTaskItemFromUpdate(update);
+  const launched = [...running, ...completed].filter((it) => it.kind === 'bash' && it.toolUseId === selectedKey);
+  if (launched.length === 1) return launched[0];
   return synthetic?.key === selectedKey ? synthetic : null;
 }

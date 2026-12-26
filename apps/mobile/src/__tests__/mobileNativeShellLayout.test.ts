@@ -111,6 +111,31 @@ describe('mobileNativeShellLayout', () => {
     expect(layout.sheetMaxHeight).toBeLessThanOrEqual(Math.round(393 * 0.84));
   });
 
+  it('grows the reading width continuously through the split view breakpoint', () => {
+    const widthAt = (screenWidth: number) =>
+      buildMobileReadableViewportLayout({ screenWidth, screenHeight: 1024 }).contentWidth;
+
+    expect(widthAt(699)).toBe(699);
+    expect(widthAt(700)).toBe(700);
+    expect(widthAt(768)).toBeGreaterThan(700);
+    expect(widthAt(768)).toBeLessThan(760);
+    expect(widthAt(856)).toBe(760);
+    for (let width = 699; width <= 857; width++) {
+      const growth = widthAt(width) - widthAt(width - 1);
+      expect(growth).toBeGreaterThanOrEqual(0);
+      expect(growth).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('keeps the same content width when only the window height crosses the landscape boundary', () => {
+    const portrait = buildMobileReadableViewportLayout({ screenWidth: 660, screenHeight: 661 });
+    const landscape = buildMobileReadableViewportLayout({ screenWidth: 660, screenHeight: 659 });
+    expect(portrait.landscape).toBe(false);
+    expect(landscape.landscape).toBe(true);
+    expect(landscape.contentMaxWidth).toBe(portrait.contentMaxWidth);
+    expect(landscape.contentWidth).toBe(portrait.contentWidth);
+  });
+
   it('caps iPad readable content width instead of stretching message UI edge to edge', () => {
     const layout = buildSessionNativeShellLayout({
       attachmentPickerOpen: false,

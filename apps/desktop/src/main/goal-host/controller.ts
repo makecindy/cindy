@@ -1057,6 +1057,41 @@ export class GoalController {
     this.turns.delete(sessionId);
   }
 
+  async settleMovedGoal(
+    sessionId: string, decide: (state: GoalState | null) => 'pause' | 'keep', reason: string,
+  ): Promise<'paused' | 'kept'> {
+    this.assertActive();
+    const updateIf = this.deps.storage.updateIf?.bind(this.deps.storage);
+    if (!updateIf) throw new Error('MIGRATION_HOST_NOT_READY');
+    const observed = await this.deps.storage.get(sessionId);
+    this.assertActive();
+    if (decide(observed) === 'keep' || !observed) return 'kept';
+    this.cancelDeferredManualResume(sessionId);
+    this.cancelUsageResume(sessionId);
+    const previousBoundary = this.turns.get(sessionId);
+    this.stopSession(sessionId);
+    const pauseBoundary = freshTurn(
+      true,
+      previousBoundary?.pendingPersistence ?? null,
+      previousBoundary?.pendingCompletion ?? null,
+    );
+    this.turns.set(sessionId, pauseBoundary);
+    await this.awaitPendingPersistence(pauseBoundary);
+    if (this.turns.get(sessionId) !== pauseBoundary) throw new Error('MIGRATION_TASK_CHANGED');
+    const state = await this.deps.storage.get(sessionId);
+    if (this.turns.get(sessionId) !== pauseBoundary) throw new Error('MIGRATION_TASK_CHANGED');
+    if (decide(state) === 'keep' || !state) return 'kept';
+    const updated = await this.trackPersistence(pauseBoundary, updateIf(state, {
+      status: 'paused',
+      ...(state.status === 'usageLimited' && { usageResetAt: null, networkFirstFailedAt: null, networkOnlineAttempts: 0 }),
+      lastReason: reason,
+      updatedAt: this.now(),
+    }));
+    if (!updated) throw new Error('MIGRATION_TASK_CHANGED');
+    if (this.turns.get(sessionId) === pauseBoundary) this.emit(updated, state.status);
+    return 'paused';
+  }
+
   async pauseGoal(sessionId: string, reason?: string): Promise<void> {
     if (this.disposed || this.disposing) return;
     this.cancelDeferredManualResume(sessionId);

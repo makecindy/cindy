@@ -29,6 +29,7 @@ export default {
     'app-page': { about: '新结构: 飞书子页只有「谁来回复」与「项目」下拉, 不嵌项目表', storage, data: { kind: 'all-bots', show: 'feishu' } },
     'app-page-chat': { about: '新结构: 飞书子页, 默认项目是「对话」(完全访问时下方有提示)', storage, data: { kind: 'default-chat', show: 'feishu' } },
     'projects-page': { about: '新结构: 「项目与模型」页只管每个项目的模型与权限, 没有默认项目单选', storage, data: { kind: 'all-bots', show: 'projects' } },
+    'projects-existing': { about: '「项目与模型」页: 某个项目有不跟随它模型的已有任务时, 那一行提示并可一键换掉', storage, data: { kind: 'all-bots', show: 'projects', existingTasks: [{ sessionId: 's1', title: '修登录页', channel: 'slack', personal: false, workspace: 'orbit-garden', followsDefault: false }] } },
     'plugin-only': { about: '没开官方机器人，只装了声明 imEntrance 的 IM 插件：插件卡片与「项目与模型」都显示', viewport: { width: 860, height: 1300 }, storage, data: { kind: 'plugin-only' } },
   },
   async ready(page) {
@@ -46,6 +47,12 @@ export default {
       await page.locator('[data-im-projects]').waitFor();
       assert.equal(await page.locator('#cindy-im-projects-heading').count(), 0);
       assert.equal(await page.getByRole('radio').count(), 0);
+      if (ui.data.existingTasks) {
+        await page.getByText(await ui.t('settings.imBot.existing.notFollowing', { count: 1 }), { exact: true }).waitFor();
+        await ui.capture('apart');
+        await page.getByRole('button', { name: await ui.t('settings.imBot.existing.follow'), exact: true }).click();
+        await page.locator('[data-im-existing-tasks]').waitFor({ state: 'hidden' });
+      }
       return;
     }
     if (ui.case.startsWith('model-layout')) {

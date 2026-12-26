@@ -725,5 +725,42 @@ describe('session model switch reconciliation and superseded guards', () => {
       isCurrent: () => false,
     });
     expect(staleOwnerApplied).toEqual([]);
+
+    const extraApplied: Array<Partial<RemoteSession>> = [];
+    const extraInflightSession = new Promise<RemoteSession>((resolve) => { resolveGetSession = resolve; });
+    const extraRun = refreshAuthoritativeSessionModelState({
+      deviceId: 'dev-1',
+      sessionId: 's1',
+      maker: {
+        getSession: () => extraInflightSession,
+        getSessionAgentSwitchIntent: async () => null,
+      },
+      store: {
+        applySessionPatch: (_deviceId, _sessionId, patch) => { extraApplied.push(patch); },
+      },
+      guard,
+      pendingWrites,
+      extraFields: ['permissionMode', 'planModeEnabled'],
+      isCurrent: () => true,
+    });
+    const newerPerm = guard.begin('s1', ['permissionMode']);
+    newerPerm.markSettled();
+    resolveGetSession(baseSession({
+      model: 'gpt-5.4',
+      effort: 'high',
+      fastMode: false,
+      runtimeGeneration: 10,
+      modelGroupBinding: null,
+      permissionMode: 'bypassPermissions',
+      planModeEnabled: true,
+    }));
+    await extraRun;
+    expect(extraApplied).toHaveLength(1);
+    expect(extraApplied[0]).toMatchObject({
+      model: 'gpt-5.4',
+      runtimeGeneration: 10,
+      planModeEnabled: true,
+    });
+    expect(extraApplied[0]).not.toHaveProperty('permissionMode');
   });
 });

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:im-existing-tasks:follow-default",
+  "row": "| `maker:im-existing-tasks:follow-default` | invoke | contract | — | 0 | `im/shared/existingTasksIpc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

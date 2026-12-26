@@ -281,3 +281,30 @@ it('ends a stalled transfer without reclaiming a buffer that may still be in use
   released[0]();
   expect(source.release).toHaveBeenCalledOnce();
 });
+
+it('forwards native onUserStopped while open and ignores late callbacks after stop', () => {
+  const session = {};
+  let nativeUserStopped: (() => void) | undefined;
+  const source = {
+    open: vi.fn((_d: number, _f: number, _e: number, _o: boolean, _ex: number[], onStop?: () => void) => {
+      nativeUserStopped = onStop;
+      return session;
+    }),
+    close: vi.fn(),
+    next: vi.fn(),
+    release: vi.fn(),
+  };
+  const onUserStopped = vi.fn();
+  const target = { isDestroyed: vi.fn(() => false), mainFrame: {} } as unknown as Electron.WebContents;
+  const owner = new MacGpuCapture(
+    { target, current: () => true, display: '42', excluded: [], fps: 60, edge: 2560, onUserStopped },
+    source,
+    { importSharedTexture: vi.fn(), sendSharedTexture: vi.fn() } as unknown as Electron.SharedTexture,
+  );
+  expect(nativeUserStopped).toBeTypeOf('function');
+  nativeUserStopped?.();
+  expect(onUserStopped).toHaveBeenCalledOnce();
+  owner.stop();
+  nativeUserStopped?.();
+  expect(onUserStopped).toHaveBeenCalledOnce();
+});

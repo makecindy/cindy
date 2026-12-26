@@ -1,4 +1,5 @@
 import { isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
+import { queueDispatchRow } from '../../shared/agentInputQueue';
 import type { ChatMessage, QueuedMessage, SessionChatState } from './makerChatStore';
 
 export type QueueStopOptions = { keepQueue?: boolean; pauseQueue?: boolean };
@@ -124,7 +125,7 @@ export function getDrainableQueueHead(state: SessionChatState): QueuedMessage | 
   if (state.queuePaused) return null;
   if (state.queueAbortPending) return null;
   if (state.queueInteractionLocks.length > 0) return null;
-  const head = state.pendingQueue[0];
+  const head = queueDispatchRow(state.pendingQueue, state.queueHoldPerMessage);
   if (!head) return null;
   if (head.held === true) return null;
   if (state.queueEditLocks.includes(head.clientId)) return null;

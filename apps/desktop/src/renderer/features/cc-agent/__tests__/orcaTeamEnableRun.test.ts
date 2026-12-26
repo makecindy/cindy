@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { clearStickySessionOrigin } from '@/features/device-link/stickySessionOrigin';
 import { i18n } from '@/i18n';
 import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
@@ -7,9 +9,10 @@ import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { createOrcaMemberCreationQueue, type OrcaActiveTeamCreationState, type OrcaMemberCreationQueueSnapshot } from '../orcaMemberCreationQueue';
-import { getTeamEnableDisplay, isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import { createdTeamWorkerIds, getTeamEnableDisplay, isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
 import type { WorkerInfo } from '../hooks/workerProjectionStore';
+import { shouldRevealOrcaWorkersAfterPaint, shouldRevealOrcaWorkersBeforeFirstPaint } from '../lib/orcaPassiveReveal';
 import { getWorkerDisplayOrder, parseWorkerOrder, workerOrderKey, writeWorkerOrder } from '../lib/workerOrderStore';
 import { startNewTaskTeam } from '../startNewTaskTeam';
 import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
@@ -114,6 +117,75 @@ describe('Team member display effort', () => {
 });
 
 describe('Orca team enable progress', () => {
+  it.each(['close', 'continue'] as const)('keeps passive reveal intent scoped to the remote first run after %s', async action => {
+    hostCreation();
+    setDataOwnerGeneration('first-owner');
+    const leadSessionId = 'remote-first-lead';
+    const leadDeviceId = 'remote-first-device';
+    remoteProjectsStore.pinSessionOrigin(leadDeviceId, leadSessionId);
+    onTestFinished(() => {
+      remoteProjectsStore.__resetPinnedOriginsForTest();
+      clearStickySessionOrigin(leadSessionId);
+    });
+    const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+    const enableFirst = vi.fn(() => receipt.promise);
+    const input = {
+      translate: (key: string) => key,
+      leadSessionId, leadDeviceId, remoteFirstTeam: true,
+      members: members.slice(0, 1), enableFirst,
+      append: async () => firstCreated(leadSessionId),
+      readActiveTeamState: async () => noTeam,
+    };
+    const run = orcaTeamEnableRuns.start(input, draft, undefined, { viewId })!;
+    await vi.waitFor(() => expect(enableFirst).toHaveBeenCalledOnce());
+
+    orcaTeamEnableRuns.continueInBackground(run, 'another-view');
+    orcaTeamEnableRuns.continueInBackground({ ...run, id: 'another-run' }, viewId);
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(false);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+    if (action === 'continue') orcaTeamEnableRuns.continueInBackground(run, viewId);
+    else orcaTeamEnableRuns.background(viewId);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(action === 'continue');
+
+    receipt.resolve(firstCreated(leadSessionId));
+    await run.queue.start();
+    orcaTeamEnableRuns.view(run, 'chat');
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId: 'chat' });
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(action === 'continue');
+    orcaTeamEnableRuns.confirmTeamEnd(leadSessionId, 'another-device');
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(action === 'continue');
+    const acknowledgeStop = orcaTeamEnableRuns.captureTeamEnd(leadSessionId, leadDeviceId);
+    acknowledgeStop();
+    expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(leadSessionId, leadDeviceId)).toBe(false);
+    const staleLead = {
+      collabEnabled: true,
+      suppressPassiveReveal: orcaTeamEnableRuns.suppressesPassiveReveal(run),
+      ownsRoute: true,
+      isCompactRail: false,
+      hasExplicitReveal: false,
+      collapsedRecord: null,
+    };
+    expect(shouldRevealOrcaWorkersBeforeFirstPaint({
+      ...staleLead, hasSynchronousSessionIdentity: true,
+    })).toBe(action === 'close');
+    expect(shouldRevealOrcaWorkersAfterPaint(staleLead)).toBe(action === 'close');
+
+    orcaTeamEnableRuns.acknowledgeRemoteTeamEndProjection('other-lead', leadDeviceId);
+    orcaTeamEnableRuns.acknowledgeRemoteTeamEndProjection(leadSessionId, 'another-device');
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(action === 'continue');
+    orcaTeamEnableRuns.acknowledgeRemoteTeamEndProjection(leadSessionId, leadDeviceId);
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(false);
+
+    const next = orcaTeamEnableRuns.start(input, draft, undefined, { viewId })!;
+    await next.queue.start();
+    acknowledgeStop();
+    expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(leadSessionId, leadDeviceId)).toBe(true);
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(next)).toBe(false);
+    setDataOwnerGeneration('second-owner');
+    expect(orcaTeamEnableRuns.getSnapshot().runs).toEqual([]);
+  });
+
   it.each([true, false])('attempts to save a new team in panel order once when storage succeeds: %s', async storageAvailable => {
     hostCreation();
     const leadSessionId = 'new-team-order';
@@ -631,6 +703,35 @@ describe('Orca team enable progress', () => {
     },
   );
 
+  it.each(['leave', 'reopen', 'switch view', 'switch owner', 'stay'] as const)(
+    'only completes the original progress view after the team check (%s)', async (action) => {
+      hostCreation();
+      const leadSessionId = 'completion-check';
+      const run = orcaTeamEnableRuns.start({
+        translate: key => key, leadSessionId, members: members.slice(0, 1),
+        enableFirst: async () => ({ status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Lost reply') } }),
+        append: requestCreateOrcaMember, readActiveTeamState: async () => noTeam,
+      }, draft, undefined, { viewId })!;
+      await run.queue.start();
+      expect(isTeamEnableRunBlocking(run)).toBe(true);
+      const receipt = Promise.withResolvers<boolean>();
+      const confirm = vi.spyOn(run.queue, 'confirmTeamEnded').mockReturnValue(receipt.promise);
+      const closing = orcaTeamEnableRuns.complete(run, viewId);
+      expect(confirm).toHaveBeenCalledOnce();
+
+      if (action === 'switch owner') setDataOwnerGeneration('other-completion-owner');
+      if (action === 'leave' || action === 'reopen') orcaTeamEnableRuns.background(viewId);
+      if (action === 'reopen') orcaTeamEnableRuns.view(run, viewId);
+      if (action === 'switch view') orcaTeamEnableRuns.view(run, 'another-view');
+      const viewing = orcaTeamEnableRuns.getSnapshot().viewing;
+      receipt.resolve(true);
+
+      expect(await closing).toBe(action === 'stay');
+      expect(orcaTeamEnableRuns.getSnapshot().viewing).toBe(action === 'stay' ? null : viewing);
+      if (action === 'reopen' || action === 'switch view') expect(isTeamEnableRunBlocking(run)).toBe(true);
+    },
+  );
+
   it.each([
     { scope: 'actual Lead', lead: 'actual', endedLead: 'actual', device: undefined, released: true },
     { scope: 'another device', lead: 'actual', endedLead: 'actual', device: 'other-device', released: false },
@@ -660,5 +761,59 @@ describe('Orca team enable progress', () => {
     expect(run.queue.getSnapshot().members[0].progress).toMatchObject({ status: 'uncertain', leadSessionId: lead });
     expect(enableFirst).toHaveBeenCalledOnce();
     expect(createWorker).not.toHaveBeenCalled();
+  });
+});
+
+describe('Cleanly finished team runs', () => {
+  const leadSessionId = 'settled-lead';
+  const nextCreated: Extract<OrcaMemberCreationResult, { status: 'created' }> = {
+    status: 'created', leadSessionId, workerId: 'next-worker', workerSessionId: 'next-session', label: 'reviewer-2', dispatched: false,
+  };
+
+  function startSettledRun(
+    first: OrcaMemberCreationResult,
+    next: OrcaMemberCreationResult,
+    { firstTask = '', viewed = true }: { firstTask?: string; viewed?: boolean } = {},
+  ) {
+    hostCreation();
+    const enableFirst = vi.fn(async () => first);
+    const run = orcaTeamEnableRuns.start({
+      translate: key => key,
+      leadSessionId,
+      members: [{ ...members[0], form: { ...form, initialTask: firstTask } }, members[1]],
+      enableFirst,
+      append: async () => next,
+      readActiveTeamState: async () => enableFirst.mock.calls.length ? teamWithFirst() : noTeam,
+    }, draft, vi.fn(), viewed ? { viewId } : {})!;
+    return { run, finishing: run.queue.start() };
+  }
+
+  it('reports a run as settled only after every member is created and every first task is confirmed', async () => {
+    const { run, finishing } = startSettledRun({ ...firstCreated(leadSessionId), dispatched: false }, nextCreated, {
+      firstTask: 'Review the change', viewed: false,
+    });
+    expect(orcaTeamEnableRuns.isCleanlyFinished(run)).toBe(false);
+    await finishing;
+    expect(createdTeamWorkerIds(run)).toEqual(['first-worker', 'next-worker']);
+    expect(isTeamEnableRunBlocking(run)).toBe(false);
+    expect(orcaTeamEnableRuns.isCleanlyFinished(run)).toBe(false);
+
+    orcaTeamEnableRuns.confirmFirstAssignment(leadSessionId, 'first-session', true);
+    expect(orcaTeamEnableRuns.isCleanlyFinished(run)).toBe(true);
+  });
+
+  it('keeps a partly created or ended team out of the settled state', async () => {
+    const partial = startSettledRun(firstCreated(leadSessionId), {
+      status: 'not-created', leadSessionId, error: { code: 'OTHER', cause: new Error('Prepare failed') },
+    });
+    await partial.finishing;
+    expect(createdTeamWorkerIds(partial.run)).toEqual(['first-worker']);
+    expect(orcaTeamEnableRuns.isCleanlyFinished(partial.run)).toBe(false);
+
+    const settled = startSettledRun(firstCreated(leadSessionId), nextCreated);
+    await settled.finishing;
+    expect(orcaTeamEnableRuns.isCleanlyFinished(settled.run)).toBe(true);
+    orcaTeamEnableRuns.confirmTeamEnd(leadSessionId);
+    expect(orcaTeamEnableRuns.isCleanlyFinished(settled.run)).toBe(false);
   });
 });

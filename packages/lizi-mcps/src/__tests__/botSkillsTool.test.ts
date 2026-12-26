@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { registerBotSkillTools } from '../xdt-helper/bot_skills.js';
+import { TEAMMATE_CORE_TOPICS } from '../xdt-helper/teammate_skills.js';
 
 function parse(result: { content: Array<{ type: string; text?: string }> }) {
   const block = result.content[0];
@@ -143,5 +144,17 @@ describe('Bot skill tools', () => {
     });
     expect(result.isError).toBe(true);
     expect(parse(result)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  });
+
+  it('does not promise automatic skill creation in skill tool descriptions', () => {
+    const reg = registry();
+    expect(reg.get('save_teammate_skill')?.description).not.toMatch(/每天的回顾自动化|nightly learning/i);
+    expect(reg.get('save_teammate_skill')?.description).toContain('定期的记忆整理只会合并记忆');
+    const memory = TEAMMATE_CORE_TOPICS.memory!;
+    expect(memory.description).not.toMatch(/nightly learning/i);
+    const body = memory.body;
+    expect(body).not.toMatch(/nightly learning|turns approaches that recur across conversations into Skills/i);
+    expect(body).toContain('does not become a new Skill on its own');
+    expect(body).toContain('the scheduled memory tidy');
   });
 });

@@ -12,11 +12,13 @@ import {
   isSecondaryWindow,
   useIsSecondaryWindowWaitingForAssignment,
 } from '@/lib/secondaryWindow';
+import { closeLiveView } from '@/lib/liveView';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { AppBadgeAttentionSync } from './AppBadgeAttentionSync';
 
 function ReadyAppWindowSync() {
   const owner = getDataOwnerGeneration();
+  useEffect(() => closeLiveView, [owner]);
   useEffect(() => startBotReadStateSync(), [owner]);
   useBotUnreadSync();
   useRemoteBotSync();

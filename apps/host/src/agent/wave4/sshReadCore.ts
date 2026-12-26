@@ -5,7 +5,7 @@ import { comparableSshPath } from '../../../../desktop/src/main/remote-ssh/sshLo
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { Wave4Scope } from './runtimeOwners.js';
-import { createSshCodexStatus } from './sshCodexStatus.js';
+import { createSshCodexStatus, SSH_CODEX_SYNC_CHANNEL } from './sshCodexStatus.js';
 import { createSshKeyReadOwner } from './sshKeyReadOwner.js';
 
 export const sshReads = {
@@ -15,7 +15,8 @@ export const sshReads = {
   status: 'maker:remote-ssh:check-codex-auth',
 } as const;
 
-export type SshReadChannel = (typeof sshReads)[keyof typeof sshReads];
+export const sshCodexSync = SSH_CODEX_SYNC_CHANNEL;
+export type SshReadChannel = (typeof sshReads)[keyof typeof sshReads] | typeof sshCodexSync;
 type Ports = Omit<Parameters<typeof createSshCodexStatus>[0], 'homeDir' | 'accountInfo'>;
 
 function unavailable(): never {
@@ -54,7 +55,7 @@ export function createSshReadCore(ports: Ports) {
     const source = documents.get(document) ?? documentReads(ports);
     source.accountInfo();
     documents.set(document, source);
-    const run = channel === sshReads.status
+    const run = channel === sshReads.status || channel === sshCodexSync
       ? source.status(channel, request, scope)
       : source.keys(channel, request, scope);
     if (!run) unavailable();

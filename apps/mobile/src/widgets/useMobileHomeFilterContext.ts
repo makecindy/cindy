@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { AppState } from 'react-native';
 import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getActiveMobileSessionRealm } from '@/config/env';
+import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   peekCachedCloudHome,
   subscribeRemoteResourceCache,
@@ -37,14 +39,17 @@ export function useMobileHomeFilterContext(input: {
   accountGeneration: number;
 }): MobileHomeFilterContext {
   const { enabled, accountId, preferenceOwner, accountGeneration } = input;
+  const routeGeneration = useSyncExternalStore(subscribeSelfHostedRelayRoute, getSelfHostedRelayRouteGeneration);
   const [prefState, setPrefState] = useState<{
     owner: string;
     generation: number;
+    routeGeneration: number;
     hydrated: boolean;
     preferences: HomeViewPreferences;
   }>(() => ({
     owner: preferenceOwner,
     generation: accountGeneration,
+    routeGeneration,
     hydrated: false,
     preferences: defaultHomeViewPreferences(),
   }));
@@ -54,11 +59,14 @@ export function useMobileHomeFilterContext(input: {
       setPrefState({
         owner: preferenceOwner,
         generation: accountGeneration,
+        routeGeneration,
         hydrated: false,
         preferences: defaultHomeViewPreferences(),
       });
       return;
     }
+    const owner = getMobileAuthOwner();
+    const deviceOwnerKey = owner.accountId === accountId ? owner.accountKey : '';
     let cancelled = false;
     let requestSeq = 0;
     let retryOnActive = false;
@@ -68,6 +76,7 @@ export function useMobileHomeFilterContext(input: {
       setPrefState({
         owner: preferenceOwner,
         generation: accountGeneration,
+        routeGeneration,
         hydrated: true,
         preferences,
       });
@@ -75,7 +84,7 @@ export function useMobileHomeFilterContext(input: {
     const load = () => {
       const seq = ++requestSeq;
       retryOnActive = false;
-      void readHomeViewPreferences(preferenceOwner).then(
+      void readHomeViewPreferences(preferenceOwner, deviceOwnerKey).then(
         (preferences) => {
           if (seq === requestSeq) apply(preferences);
         },
@@ -89,7 +98,7 @@ export function useMobileHomeFilterContext(input: {
     const unsubscribe = subscribeHomeViewPreferences(preferenceOwner, (preferences) => {
       requestSeq++;
       apply(preferences);
-    });
+    }, deviceOwnerKey);
     const appStateListener = AppState.addEventListener('change', (state) => {
       if (state === 'active' && retryOnActive) load();
     });
@@ -98,11 +107,12 @@ export function useMobileHomeFilterContext(input: {
       unsubscribe();
       appStateListener.remove();
     };
-  }, [enabled, accountId, preferenceOwner, accountGeneration]);
+  }, [enabled, accountId, preferenceOwner, accountGeneration, routeGeneration]);
 
   const preferencesHydrated =
     prefState.hydrated
     && prefState.owner === preferenceOwner
+    && prefState.routeGeneration === routeGeneration
     && prefState.generation === accountGeneration;
   const preferences = preferencesHydrated
     ? prefState.preferences

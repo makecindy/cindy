@@ -66,6 +66,29 @@ describe('provider party usage store', () => {
     expect(reloaded.query('openai', 'all').local?.models[0]).toMatchObject({ model: 'gpt' });
   });
 
+  it('counts only positive own usage, collapses login clones and never exposes provider or member names', async () => {
+    let now = new Date(2025, 11, 31, 12).getTime();
+    const file = path.join(dir, 'summary.json');
+    const store = createProviderPartyUsageStore(file, { now: () => now });
+    const usage = (providerId: string, input = 1) => ({
+      providerId, kind: 'pi', memberKey: 'secret', samples: [sample('model', input, 0)],
+    });
+    store.record({ kind: 'local' }, usage('xai'));
+    now = new Date(2026, 0, 1, 12).getTime();
+    store.record({ kind: 'local' }, usage('xai-01234567'));
+    store.record({ kind: 'device', deviceId: 'other' }, usage('xai-89abcdef'));
+    store.record({ kind: 'relay', deviceId: 'someone' }, usage('other-provider'));
+    store.record({ kind: 'group', deviceId: 'group' }, usage('external'));
+    store.record({ kind: 'local' }, usage('empty', 0));
+    expect(store.providerYears()[2026]).toHaveLength(1);
+    expect(store.providerYears()[2026]).not.toEqual(store.providerYears()[2025]);
+    store.record({ kind: 'local' }, usage('acp-plugin:cindy-antigravity-acp:agy'));
+    expect(store.providerYears()[2026]).toHaveLength(2);
+    expect(JSON.stringify(store.providerYears())).not.toMatch(/xai|acp|secret/);
+    await store.flush();
+    expect(createProviderPartyUsageStore(file, { now: () => now }).providerYears()).toEqual(store.providerYears());
+  });
+
   it('reads rows written before parties and group computers were recorded', () => {
     const file = path.join(dir, 'usage.json');
     const old = (deviceId: string | null) => ({
@@ -153,6 +176,51 @@ describe('provider party usage store', () => {
     row.lastAt = new Date(2026, 9, 11, 0, 30).getTime();
     store.replaceReported('laptop', null, [row]);
     expect(store.history('anthropic').self.days[0]?.day).toBe('2026-10-11');
+  });
+
+  it('with a transaction check it writes only on flush, checks right before the replace and keeps a refused write pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const file = path.join(dir, 'checked.json');
+      const seen: boolean[] = [];
+      let revokeAtReplace = false;
+      const store = createProviderPartyUsageStore(file, {
+        transactionCheck: () => {
+          const staged = fs.readdirSync(dir).some((name) => name.endsWith('.tmp'));
+          seen.push(staged);
+          if (staged && revokeAtReplace) throw new Error('write revoked');
+        },
+      });
+      const usage = (input: number) => ({ kind: 'pi', providerId: 'anthropic', memberKey: 'local', samples: [sample('m', input, 1)] });
+      store.record({ kind: 'local' }, usage(1));
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fs.existsSync(file)).toBe(false);
+      await store.flush();
+      expect(seen).toEqual([false, false, true]);
+      const saved = fs.readFileSync(file, 'utf8');
+      await store.flush();
+      expect(seen).toHaveLength(3);
+      store.record({ kind: 'local' }, usage(2));
+      revokeAtReplace = true;
+      await expect(store.flush()).rejects.toThrow('write revoked');
+      expect(fs.readFileSync(file, 'utf8')).toBe(saved);
+      expect(fs.readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+      revokeAtReplace = false;
+      await store.flush();
+      expect(createProviderPartyUsageStore(file).query('anthropic', 'all').local?.models[0]?.inputTokens).toBe(3);
+      fs.rmSync(file);
+      fs.mkdirSync(path.join(file, 'blocker'), { recursive: true });
+      store.record({ kind: 'local' }, usage(4));
+      await expect(store.flush()).rejects.toThrow();
+      const plain = createProviderPartyUsageStore(path.join(dir, 'plain.json'));
+      plain.record({ kind: 'local' }, usage(1));
+      expect(vi.getTimerCount()).toBe(1);
+      await plain.flush();
+      expect(fs.existsSync(path.join(dir, 'plain.json'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps one ledger per account', async () => {

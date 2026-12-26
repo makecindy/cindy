@@ -1,4 +1,4 @@
-import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
+import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskInboxWakeAt, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
   sessionTaskProjectIconDirectory, automationGroupKey, deviceDisplayName } from './protocol.generated';
 import { managementText } from './homeManagement';
 
@@ -70,6 +70,10 @@ export function activityFields(signal, interrupted, schedule) {
   };
 }
 
+export function isHomeTaskListSession(row) {
+  return row.orcaRole !== 'worker' && row.orcaRemoteLead == null;
+}
+
 export function homeTask(row, signal, schedule) {
   const interrupted = hasPendingSessionInterruption(row);
   const money = resolveSessionTotalMoney(row);
@@ -95,6 +99,7 @@ export function homeTask(row, signal, schedule) {
     ...(schedule?.latestRunAt ? { scheduleLatestRunAt: schedule.latestRunAt } : {}),
     ...(schedule?.unreadRunIds?.length ? { scheduleUnreadRunIds: schedule.unreadRunIds } : {}),
     ...(schedule?.allStopped ? { scheduleStopped: true } : {}),
+    ...(schedule?.autoRuns?.length ? { autoRuns: schedule.autoRuns } : {}),
     snoozedAt: row.snoozedAt, snoozedUntil: row.snoozedUntil, userSendAt: row.userSendAt,
     ...('inboxHandledAt' in row ? { inboxHandledAt: row.inboxHandledAt } : {}),
     ...(row.lastTurnInboxPolicy === 'silent' || row.lastTurnInboxPolicy === 'notify' ? { lastTurnInboxPolicy: row.lastTurnInboxPolicy } : {}),
@@ -102,6 +107,7 @@ export function homeTask(row, signal, schedule) {
     ...(row.archivedAt ? { archivedAt: row.archivedAt } : {}),
     remoteHostId: row.remoteHostId || '',
     project: sessionTaskProjectIconDirectory(row) || '', summary: row.preview || row.summary || '',
+    inboxActivityAt: getSessionInboxActivityAt(row) || '',
     created: row.createdAt || '', updated: row.lastActivityAt || row.userSendAt || row.updatedAt || row.createdAt || '',
     agentKind: row.agentKind || '', lead: row.orcaRole === 'lead', attached: row.attached === true || row.deviceLinkAttached === true,
     remote: !!row.agentDeviceId, hasDraft: row.hasDraft === true || row.hasPausedQueue === true || row.composerDraft === true,
@@ -372,6 +378,12 @@ const archivedActivity = row => getSessionArchivedActivityAt({
   userSendAt: row.userSendAt,
   updatedAt: row.updated || '',
 }) || row.updated || '';
+export function scheduleInboxRefresh(rows, now, refresh) {
+  let next = Infinity;
+  for (const row of rows) next = Math.min(next, taskInboxWakeAt(row, row.autoRuns, now));
+  if (!Number.isFinite(next)) return -1;
+  return setTimeout(refresh, Math.min(0x7fffffff, Math.max(0, next - Date.now())));
+}
 export function inboxGroups(rows, now) {
   const sections = new Map(['inbox', 'working', 'snoozed', 'archived'].map(kind =>
     [kind, { key: 'inbox-' + kind, kind: 'inbox', head: { id: kind, title: '' }, rows: [], total: 0 }]));
@@ -382,11 +394,12 @@ export function inboxGroups(rows, now) {
       waiting: waiting(row), running: row.running === true, unread: unread(row),
       following: row.followingSchedule === true, teammate: row.teammate,
       projectMuted: row.projectMuted === true, turnInboxPolicy: row.turnInboxPolicy,
+      autoRuns: row.autoRuns,
     }, now);
     if (kind) sections.get(kind).rows.push(row);
   }
   for (const [kind, section] of sections) {
-    const activityAt = kind === 'archived' ? archivedActivity : row => row.updated || '';
+    const activityAt = kind === 'archived' ? archivedActivity : row => row.inboxActivityAt || row.updated || '';
     section.rows.sort((a, b) => (kind === 'snoozed' ? taskSnoozeUntil(a) - taskSnoozeUntil(b) : 0)
       || (Date.parse(activityAt(b)) || 0) - (Date.parse(activityAt(a)) || 0) || a.id.localeCompare(b.id));
     section.total = section.rows.length;

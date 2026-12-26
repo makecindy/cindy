@@ -3,7 +3,15 @@ import { AppState, Platform } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { remotePresentation } from '../../modules/cindy-remote-presentation/src';
 import { isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
+import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
 import { getChatInviteIntent, getChatInviteSequence, parseChatInviteLink, receiveChatInviteLink, subscribeChatInviteIntent } from './chatInviteIntent';
+
+function isCindyShareLink(text: string): boolean {
+  if (!/^https?:\/\//i.test(text)) return true;
+  return [getActiveMobileSessionRealm(), BUILD_AUTH_REGION].some(realm => {
+    try { return new URL(text).origin === new URL(getMobileEndpointForRealm(realm, 'shareBaseUrl')).origin; } catch { return false; }
+  });
+}
 
 export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerGeneration): void {
   const lastVersion = useRef<string | undefined>(undefined);
@@ -55,7 +63,8 @@ export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerG
         if (!current()) return;
         if (started !== background) { lastVersion.current = undefined; return; }
         if (before !== undefined && after !== undefined && before !== after) return;
-        const link = text.length <= 8192 ? parseChatInviteLink(text.trim()) : null;
+        const copied = text.length <= 8192 ? text.trim() : '';
+        const link = isCindyShareLink(copied) ? parseChatInviteLink(copied) : null;
         if (link) pending = { link, sequence, background: started };
         present();
       } catch {

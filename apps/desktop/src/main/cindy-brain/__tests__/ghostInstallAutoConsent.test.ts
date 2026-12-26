@@ -108,6 +108,30 @@ describe('createForgeInstallAutoConsentStore', () => {
     expect(store.has('_ns__local__demo', '/work/dir-a')).toBe(false);
   });
 
+  it('revokes both installation keys together and leaves other grants intact', async () => {
+    const { store, filePath } = createTempStore();
+    const source = { ghostId: 'demo', namespace: null, sourceDir: '/work/demo' };
+    const reopen = () => createForgeInstallAutoConsentStore(() => filePath);
+    await store.revokeForUninstall('_root__demo', 'demo', () => {});
+    expect(fs.existsSync(filePath)).toBe(false);
+    await store.grant('_root__demo', source);
+    await store.grant('demo', source);
+    await store.grant('other', { ...source, ghostId: 'other' });
+    const before = fs.readFileSync(filePath, 'utf8');
+    let current = true;
+    const pending = store.revokeForUninstall('_root__demo', 'demo', () => {
+      if (!current) throw new Error('owner changed');
+    });
+    current = false;
+    await expect(pending).rejects.toThrow('owner changed');
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(before);
+    await reopen().revokeForUninstall('_root__demo', 'demo', () => {});
+    const check = reopen();
+    expect(check.has('_root__demo', source.sourceDir)).toBe(false);
+    expect(check.has('demo', source.sourceDir)).toBe(false);
+    expect(check.has('other', source.sourceDir)).toBe(true);
+  });
+
   it('preserves leading and trailing whitespace in canonical sourceDir identities', async () => {
     const { store, filePath } = createTempStore();
     const onTrimmedGranted = vi.fn();

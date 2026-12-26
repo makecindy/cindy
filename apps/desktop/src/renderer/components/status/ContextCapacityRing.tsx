@@ -1,12 +1,14 @@
-import { useState, type ComponentProps } from 'react';
+import { useMemo, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
 import { useCodexContextWindow } from '@/hooks/useCodexContextWindow';
 import { getModelsForVendor } from '@/lib/modelDefinitions';
 import { resolveDisplayContextWindow } from '@/lib/contextWindow';
+import { CODEX_MAX_COMPACTION_PCT, codexAutoCompactCeiling } from '../../../shared/modelContextLimit';
+import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
 import { ContextWindowBudgetChip } from './ContextWindowBudgetChip';
 import { ContextBreakdownSection } from './ContextBreakdownSection';
-import appI18n from 'i18next';
+import appI18n, { type TFunction } from 'i18next';
 
 export function formatTokenCount(n: number): string {
   if (n >= 1_000_000) {
@@ -29,23 +31,7 @@ export function getModelContextWindow(
   return found?.contextWindow;
 }
 
-export function ContextCapacityRing({
-  isRunning,
-  visible = true,
-  sessionId,
-  providerId,
-  contextTokens,
-  model,
-  vendorKey,
-  sdkContextWindow,
-  reportedOnly = false,
-  verifiedContextWindow,
-  deviceId,
-  remoteHostId,
-  onCompact,
-  providers,
-  disabled,
-}: {
+interface ContextCapacityRingProps {
   isRunning?: boolean;
   visible?: boolean;
   sessionId?: string;
@@ -57,11 +43,18 @@ export function ContextCapacityRing({
   reportedOnly?: boolean;
   verifiedContextWindow?: number | null;
   deviceId?: string;
+  agentDeviceId?: string;
   remoteHostId?: string | null;
   onCompact?: () => void;
   providers?: ComponentProps<typeof ContextWindowBudgetChip>['providers'];
   disabled?: boolean;
-}) {
+}
+
+export function ContextCapacityRing(props: ContextCapacityRingProps) {
+  const {
+    isRunning, visible = true, sessionId, providerId, contextTokens, model, vendorKey, sdkContextWindow,
+    reportedOnly = false, verifiedContextWindow, deviceId, agentDeviceId, onCompact, providers, disabled,
+  } = props;
   const { t } = useTranslation();
   const [contextInspection, setContextInspection] = useState(0);
   const codexContext = useCodexContextWindow({
@@ -71,16 +64,81 @@ export function ContextCapacityRing({
     sessionId,
     deviceId,
     reportedWindow: sdkContextWindow,
-    refreshKey: `${isRunning}:${contextInspection}`,
+    refreshKey: `${agentDeviceId ?? ''}:${isRunning}:${contextInspection}`,
   });
-  const contextWindow = reportedOnly ? sdkContextWindow : resolveDisplayContextWindow({
-    sdkContextWindow,
-    verifiedContextWindow,
-    runtimeWindowAuthoritative: vendorKey === 'codex',
-    nativeContextWindow: codexContext?.contextWindow,
-    nativeContextPending: codexContext?.pendingApply,
-    modelContextWindow: getModelContextWindow(model, vendorKey, deviceId),
-  });
+  const executionModelWindow = useMemo(() => {
+    if (!agentDeviceId || !providers || reportedOnly || vendorKey === 'codex') return undefined;
+    return resolveRouteContextWindowBounds(
+      providers, vendorKey === 'cc' ? 'claude-code' : vendorKey, providerId, model, 'remote',
+    )?.defaultWindow;
+  }, [agentDeviceId, providers, reportedOnly, vendorKey, providerId, model]);
+  const renderContent = (sharedWindow: number | null) => {
+    const contextWindow = reportedOnly ? sdkContextWindow : resolveDisplayContextWindow({
+      sdkContextWindow,
+      verifiedContextWindow: agentDeviceId ? undefined : verifiedContextWindow,
+      runtimeWindowAuthoritative: vendorKey === 'codex',
+      nativeContextWindow: codexContext?.contextWindow,
+      nativeContextPending: codexContext?.pendingApply,
+      modelContextWindow: agentDeviceId
+        ? sharedWindow ?? executionModelWindow
+        : getModelContextWindow(model, vendorKey, deviceId),
+    });
+    return renderCapacityContent(props, contextWindow, codexContext, contextInspection, t);
+  };
+
+  if (sessionId && !reportedOnly) {
+    return (
+      <ContextWindowBudgetChip
+        sessionId={sessionId}
+        contextTokens={contextTokens}
+        model={model}
+        providerId={providerId}
+        agentKind={vendorKey}
+        providers={providers}
+        deviceId={deviceId}
+        agentDeviceId={agentDeviceId}
+        disabled={disabled}
+        onInspect={() => setContextInspection((n) => n + 1)}
+        onCompact={onCompact}
+      >
+        {renderContent}
+      </ContextWindowBudgetChip>
+    );
+  }
+
+  const { ringContent, tooltipText } = renderContent(null);
+  return (
+    <Tip text={tooltipText}>
+      {onCompact ? (
+        <button
+          type="button"
+          onClick={onCompact}
+          aria-label={t('ccAgent.layout.contextRing.compactHint')}
+          className="flex shrink-0 cursor-pointer items-center gap-1 transition-opacity hover:opacity-75 active:opacity-60"
+        >
+          {ringContent}
+        </button>
+      ) : (
+        <div
+          className="flex shrink-0 items-center gap-1"
+          onMouseEnter={() => {
+            if (!reportedOnly && vendorKey === 'codex') setContextInspection((n) => n + 1);
+          }}
+        >
+          {ringContent}
+        </div>
+      )}
+    </Tip>
+  );
+}
+
+function renderCapacityContent(
+  { contextTokens, reportedOnly, vendorKey, sessionId, deviceId, remoteHostId }: ContextCapacityRingProps,
+  contextWindow: number,
+  codexContext: ReturnType<typeof useCodexContextWindow>,
+  contextInspection: number,
+  t: TFunction,
+) {
   const hasUsage = contextWindow > 0 && Number.isFinite(contextTokens)
     && (contextTokens > 0 || (reportedOnly && contextTokens === 0));
   const pct =
@@ -226,6 +284,11 @@ export function ContextCapacityRing({
                   })
                 : t('settings.providers.models.advanced.codexContextUnknown')}
             </p>
+            {codexContext && codexContext.autoCompactTokenLimit === codexAutoCompactCeiling(codexContext.contextWindow) && (
+              <p className="mt-1 leading-relaxed">
+                {t('settings.providers.models.advanced.compaction.codexCeiling', { max: CODEX_MAX_COMPACTION_PCT })}
+              </p>
+            )}
           </details>
         </div>
       )}
@@ -241,48 +304,5 @@ export function ContextCapacityRing({
       )}
     </div>
   );
-
-  if (sessionId && !reportedOnly) {
-    return (
-      <ContextWindowBudgetChip
-        sessionId={sessionId}
-        contextTokens={contextTokens}
-        model={model}
-        providerId={providerId}
-        agentKind={vendorKey}
-        providers={providers}
-        deviceId={deviceId}
-        disabled={disabled}
-        details={details}
-        onInspect={() => setContextInspection((n) => n + 1)}
-        onCompact={onCompact}
-      >
-        {ringContent}
-      </ContextWindowBudgetChip>
-    );
-  }
-
-  return (
-    <Tip text={tooltipText}>
-      {onCompact ? (
-        <button
-          type="button"
-          onClick={onCompact}
-          aria-label={t('ccAgent.layout.contextRing.compactHint')}
-          className="flex shrink-0 cursor-pointer items-center gap-1 transition-opacity hover:opacity-75 active:opacity-60"
-        >
-          {ringContent}
-        </button>
-      ) : (
-        <div
-          className="flex shrink-0 items-center gap-1"
-          onMouseEnter={() => {
-            if (!reportedOnly && vendorKey === 'codex') setContextInspection((n) => n + 1);
-          }}
-        >
-          {ringContent}
-        </div>
-      )}
-    </Tip>
-  );
+  return { ringContent, details, tooltipText };
 }

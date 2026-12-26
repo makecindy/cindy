@@ -1,6 +1,8 @@
 import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
+import { DeviceLinkError, providerShareGuestPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cindy-scheduler-test' } }));
 vi.mock('electron-store', () => ({ default: class {
@@ -200,6 +202,7 @@ interface RunnerHarness {
   logger: Logger;
   createSession: ReturnType<typeof vi.fn>;
   closeSession: ReturnType<typeof vi.fn>;
+  notifier: Notifier;
 }
 
 const schedulerImageGenerationRoutes: readonly CodexCustomProviderRoute[] = [
@@ -279,7 +282,10 @@ function createRunnerHarness(
     resolveBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup'];
     commitBoundModelGroupDecision?: ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision'];
     recoverBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['recoverBoundModelGroup'];
+    remoteSourceName?: ConstructorParameters<typeof MakerScheduleRunner>[0]['remoteSourceName'];
     schedulerQueue?: ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue'];
+    resolvePluginSkillProjection?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolvePluginSkillProjection'];
+    hookEnv?: ConstructorParameters<typeof MakerScheduleRunner>[0]['hookEnv'];
   } = {},
 ): RunnerHarness {
   const createSession = vi.fn(async () => h.session);
@@ -324,9 +330,12 @@ function createRunnerHarness(
     ...(opts.resolveBoundModelGroup ? { resolveBoundModelGroup: opts.resolveBoundModelGroup } : {}),
     ...(opts.commitBoundModelGroupDecision ? { commitBoundModelGroupDecision: opts.commitBoundModelGroupDecision } : {}),
     ...(opts.recoverBoundModelGroup ? { recoverBoundModelGroup: opts.recoverBoundModelGroup } : {}),
+    ...(opts.remoteSourceName ? { remoteSourceName: opts.remoteSourceName } : {}),
     ...(opts.schedulerQueue ? { schedulerQueue: opts.schedulerQueue } : {}),
+    resolvePluginSkillProjection: opts.resolvePluginSkillProjection,
+    hookEnv: opts.hookEnv,
   });
-  return { runner, logger, createSession, closeSession };
+  return { runner, logger, createSession, closeSession, notifier };
 }
 
 async function fireToCompletion(
@@ -391,6 +400,94 @@ describe('MakerScheduleRunner model selection', () => {
       })) as { model: string; modelGroupStart?: string };
       expect(opts.model).toBe('gpt-saved');
       expect(opts.modelGroupStart).toBe('tok-kept');
+    });
+
+    it('retries the next smart-route candidate when createSession fails with an unreachable source error', async () => {
+      const h = createSessionHarness();
+      const retryNext = vi.fn(async () => ({
+        route: {
+          agentKind: 'codex' as const,
+          model: 'gpt-6.2-sol',
+          providerId: 'openai',
+          agentDeviceId: 'company-studio',
+        },
+        token: 'tok-retry',
+      }));
+      const modelGroupStart = {
+        prepare: vi.fn(async () => ({
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai',
+            accountId: 'local-1',
+            agentDeviceId: null,
+          },
+          token: 'tok-retry',
+        })),
+        retryNext,
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+      };
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-6.2-sol', workDir: '/work' }, {
+        modelGroupStart,
+        resolveModelSelection: async (choice) => choice,
+      });
+      harness.createSession.mockRejectedValueOnce(new Error('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] account/rateLimits/read timed out'));
+      await fireToCompletion(
+        harness,
+        h,
+        baseSchedule({ agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-6.2-sol', modelGroup: 'sol-group' }),
+      );
+      expect(harness.createSession).toHaveBeenCalledTimes(2);
+      expect(retryNext).toHaveBeenCalledWith(
+        'tok-retry',
+        expect.any(Set),
+        expect.objectContaining({ accountUnavailable: true, connectionUnreachable: true }),
+      );
+      expect(harness.createSession.mock.calls[1]?.[0]).toMatchObject({
+        providerId: 'openai',
+        agentDeviceId: 'company-studio',
+        model: 'gpt-6.2-sol',
+        modelGroupStart: 'tok-retry',
+      });
+    });
+
+    it('logs a warning when smart-route startup retryNext throws a non-abort error', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = {
+        prepare: vi.fn(async () => ({
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai',
+            agentDeviceId: null,
+          },
+          token: 'tok-retry-err',
+        })),
+        retryNext: vi.fn(async () => {
+          throw new Error('catalog resolution exploded');
+        }),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+      };
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-6.2-sol', workDir: '/work' }, {
+        modelGroupStart,
+        resolveModelSelection: async (choice) => choice,
+      });
+      harness.createSession.mockRejectedValueOnce(new Error('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] timed out'));
+      await expect(harness.runner.fire(
+        baseSchedule({ agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-6.2-sol', modelGroup: 'sol-group' }),
+        createFireContext(),
+      )).rejects.toThrow('CODEX_ACCOUNT_SERVICE_UNREACHABLE');
+      expect(harness.logger.warn).toHaveBeenCalledWith(
+        '[runner] model group startup retry resolution failed',
+        expect.objectContaining({
+          stage: 'retryNext',
+          failedProviderId: 'openai',
+          failedModel: 'gpt-6.2-sol',
+          error: 'catalog resolution exploded',
+        }),
+      );
     });
 
     async function fireBound(exists: boolean) {
@@ -647,6 +744,126 @@ describe('MakerScheduleRunner model selection', () => {
         agentDeviceId: null,
       }));
       expect(commitBoundModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-bound-1');
+    });
+
+    describe('bound task whose source refuses the run', () => {
+      const REFUSED = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer';
+      const shared = {
+        agentKind: 'cc' as const, model: 'claude-sonnet-5-5', providerId: 'anthropic', agentDeviceId: 'share:refusing',
+      };
+      const mini = {
+        agentKind: 'cc' as const, model: 'claude-sonnet-5-5', providerId: 'anthropic', agentDeviceId: 'mac-mini',
+      };
+      type BoundRequest = Parameters<NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup']>>[0];
+      const setup = (resolveRetry: (request: BoundRequest) => Awaited<ReturnType<NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup']>>>) => {
+        const h = createSessionHarness();
+        const row = {
+          status: 'active', source: 'user', agentKind: 'cc', providerId: 'anthropic',
+          model: 'claude-sonnet-5-5', agentDeviceId: 'share:refusing' as string | null,
+        };
+        mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...row }));
+        const requests: BoundRequest[] = [];
+        const resolveBoundModelGroup = vi.fn(async (request: BoundRequest) => {
+          requests.push(request);
+          return request.retry
+            ? resolveRetry(request)
+            : { kind: 'route' as const, route: shared, decisionId: 'dec-shared' };
+        });
+        const commitBoundModelGroupDecision = vi.fn();
+        const release = vi.fn();
+        const acquire = vi.fn(async (
+          _id: string, _signal?: AbortSignal, selection?: { agentDeviceId?: string | null },
+        ) => {
+          if (selection) row.agentDeviceId = selection.agentDeviceId ?? null;
+          return selection ? { release, selection } : release;
+        });
+        const harness = createRunnerHarness(h, { agentKind: 'claude-code', model: 'claude-sonnet-5-5', workDir: '/work' }, {
+          modelGroupStart: picked(),
+          resolveBoundModelGroup,
+          commitBoundModelGroupDecision,
+          getSession: () => undefined,
+          activeSessions: [],
+          resolveModelSelection: async (choice) => choice,
+          acquirePendingAgentSwitch: acquire as never,
+          remoteSourceName: (id) => id === 'share:refusing' ? 'Shared by Alex' : null,
+        });
+        const schedule = baseSchedule({ modelGroup: 'worker', targetSessionId: h.session.id });
+        return { h, harness, schedule, requests, acquire, release, commitBoundModelGroupDecision };
+      };
+
+      it('moves to the next source in the same run when switching to the refused source fails', async () => {
+        const t = setup(() => ({ kind: 'route', route: mini, decisionId: 'dec-mini' }));
+        t.acquire.mockRejectedValueOnce(new Error(REFUSED));
+
+        const opts = await fireToCompletion(t.harness, t.h, t.schedule);
+
+        expect(t.acquire.mock.calls.map(call => call[2]?.agentDeviceId)).toEqual(['share:refusing', 'mac-mini']);
+        expect(t.requests[1]?.retry).toMatchObject({ failed: shared, accountUnavailable: false, connectionUnreachable: false });
+        expect(t.harness.createSession).toHaveBeenCalledTimes(1);
+        expect(opts).toMatchObject({ agentDeviceId: 'mac-mini', providerId: 'anthropic' });
+        expect(t.commitBoundModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-mini');
+        expect(t.harness.notifier.notify).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ status: 'failed' }));
+      });
+
+      it('moves to the next source in the same run when opening the task is refused', async () => {
+        const t = setup(() => ({ kind: 'route', route: mini, decisionId: 'dec-mini' }));
+        t.harness.createSession.mockRejectedValueOnce(new Error(REFUSED));
+
+        await fireToCompletion(t.harness, t.h, t.schedule);
+
+        expect(t.harness.createSession.mock.calls.map(call => (call[0] as { agentDeviceId?: string }).agentDeviceId))
+          .toEqual(['share:refusing', 'mac-mini']);
+        expect(t.requests[1]?.retry).toMatchObject({ failed: shared, builtinOnly: true });
+        expect(t.h.send).toHaveBeenCalledTimes(1);
+        expect(t.release).toHaveBeenCalledTimes(2);
+        expect(t.commitBoundModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-mini');
+      });
+
+      it.each(['switch', 'open'] as const)('fails once and names the refusing source when nothing else is available (%s)', async (stage) => {
+        const t = setup(() => ({ kind: 'unavailable', groupName: 'Worker', message: 'none left' }));
+        if (stage === 'switch') t.acquire.mockRejectedValue(new Error(REFUSED));
+        else t.harness.createSession.mockRejectedValue(new Error(REFUSED));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext()))
+          .rejects.toThrow(`${REFUSED}\nSource: Shared by Alex`);
+
+        expect(t.requests).toHaveLength(2);
+        expect(t.h.send).not.toHaveBeenCalled();
+        expect(t.commitBoundModelGroupDecision).not.toHaveBeenCalled();
+      });
+
+      it('stops when routing keeps offering a source that already failed in this run', async () => {
+        const t = setup(() => ({ kind: 'route', route: shared, decisionId: 'dec-again' }));
+        t.acquire.mockRejectedValue(new Error(REFUSED));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext())).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+
+        expect(t.acquire).toHaveBeenCalledTimes(1);
+      });
+
+      it('still reports the last refused source for cooling when the attempt limit stops further tries', async () => {
+        const sources = Array.from({ length: 7 }, (_, index) => ({ ...mini, agentDeviceId: `computer-${index}` }));
+        let served = 0;
+        const t = setup(() => ({ kind: 'route', route: sources[served++]!, decisionId: `dec-${served}` }));
+        t.acquire.mockRejectedValue(new Error(REFUSED));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext())).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+
+        expect(t.acquire).toHaveBeenCalledTimes(6);
+        const retries = t.requests.filter(request => request.retry);
+        expect(retries).toHaveLength(6);
+        expect(retries.at(-1)?.retry?.failed.agentDeviceId).toBe('computer-4');
+        expect(retries.at(-1)?.retry?.attemptedKeys.size).toBe(6);
+      });
+
+      it('does not try other sources for an error that is not about the source', async () => {
+        const t = setup(() => ({ kind: 'route', route: mini, decisionId: 'dec-mini' }));
+        t.acquire.mockRejectedValue(new Error('disk is full'));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext())).rejects.toThrow('disk is full');
+
+        expect(t.requests).toHaveLength(1);
+      });
     });
 
     it('does not resolve bound modelGroup when preRunHook skips the run', async () => {
@@ -1153,6 +1370,78 @@ describe('MakerScheduleRunner model selection', () => {
       for (const [target, nextKind, nextDevice] of refusedCases) {
         expect(() => assertScheduledHarnessSupported(target, nextKind, nextDevice)).toThrow();
       }
+    });
+
+    it.each([
+      ['admission', new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch'), true],
+      ['socket write', new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 10000ms'), true],
+      ['offline', new DeviceLinkError('DEVICE_OFFLINE', 'DEVICE_OFFLINE'), false],
+      ['written', new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 30000ms after first socket write'), false],
+      ['unrelated busy', new DeviceLinkError('BACKPRESSURE', 'request limit'), false],
+      ['same text', new Error('remote invoke expired before dispatch'), false],
+      ['any script with marker', new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch'), true],
+      ['installed gate without marker', new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch'), false],
+    ] as const)('only offers a quiet notification before dispatch for %s', async (scenario, error, eligible) => {
+      const h = createSessionHarness();
+      const fixture = await mkdtemp(path.join(tmpdir(), 'cindy-pr-dispatch-'));
+      try {
+        const skillsRoot = path.join(fixture, 'owners', 'test-owner', 'ghost-install-state', 'agent-skills', 'skills');
+        const scripts = scenario === 'any script with marker' ? fixture
+          : path.join(skillsRoot, '_root__cindy-github--pr', 'scripts');
+        await mkdir(scripts, { recursive: true });
+        const script = path.join(scripts, scenario === 'any script with marker' ? 'check.mjs' : 'pr-heartbeat-gate.mjs');
+        await writeFile(script, scenario === 'installed gate without marker'
+          ? "console.log('CINDY_PRECHECK_OK');"
+          : "import { readFileSync } from 'node:fs'; const input = JSON.parse(readFileSync(0, 'utf8')); console.log('CINDY_RECHECK_PENDING=' + input.runId);");
+        mocks.getSessionRowSnapshot.mockResolvedValue({
+          status: 'active', source: 'desktop', agentKind: 'acp',
+          providerId: ENGINE, userSendAt: null, agentDeviceId: 'remote-test-device', remoteHostId: null,
+        });
+        const recover = vi.fn(async () => false);
+        const quiet = vi.fn(async () => {
+          expect(recover).toHaveBeenCalledTimes(1);
+          return true;
+        });
+        const harness = createRunnerHarness(h, { agentKind: 'acp', model: 'default', workDir: fixture }, {
+          admitPluginEngine: async () => { throw error; },
+          schedulerQueue: {
+            getLastUserActionAt: () => 0,
+            isSessionBusy: () => false,
+            hasQueuedPrompt: () => false,
+            enqueuePrompt: vi.fn(),
+            isPromptTracked: () => false,
+            removeQueuedPrompt: vi.fn(),
+          } as never,
+          recoverBoundModelGroup: recover,
+          resolvePluginSkillProjection: () => ({ skillsRoot, resolveStoragePart: () => '_root__cindy-github' }),
+          hookEnv: () => ({ ...process.env, NODE_OPTIONS: undefined, PR_SNAPSHOT_SCRIPT: undefined, CINDY_PR_STATE_DIR: undefined }),
+        });
+        const fire = harness.runner.fire(baseSchedule({
+          targetSessionId: h.session.id, modelGroup: 'route-group', workingDir: fixture,
+          preRunHook: { command: `node "${script}"${scenario === 'any script with marker' ? '' : ' https://github.com/o/r/pull/1'}` },
+        }), { ...createFireContext(), tryQuietRecheckDispatchFailure: quiet });
+        await expect(fire).rejects.toThrow(`schedule route unavailable: ${error.message}`);
+        expect(quiet).toHaveBeenCalledTimes(eligible ? 1 : 0);
+        expect(harness.notifier.notify).toHaveBeenCalledTimes(eligible ? 0 : 1);
+        expect(h.send).not.toHaveBeenCalled();
+      } finally {
+        await rm(fixture, { recursive: true, force: true });
+      }
+    });
+
+    it('passes the check report to the model without the recheck declaration', async () => {
+      const h = createSessionHarness();
+      mocks.resolveWorkingDir.mockResolvedValue({ ok: true, path: tmpdir() });
+      const admitPluginEngine = vi.fn((route: { model: string }) => ({ model: route.model, effort: '' }));
+      const harness = createRunnerHarness(h, null, { admitPluginEngine });
+      await fireToCompletion(harness, h, {
+        ...pluginSchedule(),
+        workingDir: tmpdir(),
+        preRunHook: { command: `node -e "const input=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log('check report'); console.log('CINDY_RECHECK_PENDING='+input.runId)"` },
+      });
+      const message = h.send.mock.calls[0]?.[0];
+      expect(message).toMatchObject({ type: 'user', content: expect.stringContaining('check report') });
+      expect(message).toMatchObject({ content: expect.not.stringContaining('CINDY_RECHECK_PENDING') });
     });
 
     it('recovers a bound offline ACP task via schedule.modelGroup onto a built-in engine, and fails closed when recovery declines', async () => {

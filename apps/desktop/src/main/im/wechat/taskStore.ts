@@ -84,6 +84,7 @@ export interface WechatOutboxRecord {
   receivedAt: number;
   taskPayloadJson: string;
   attempts: number;
+  contextNonce: string;
 }
 
 export interface WechatActiveBinding {
@@ -459,6 +460,7 @@ export class WechatTaskStore {
          o.text,
          o.media_json AS mediaJson,
          o.attempts,
+         i.context_nonce AS contextNonce,
          o.created_at AS createdAt,
          CASE WHEN i.platform_created_at > 0
            THEN i.platform_created_at ELSE i.received_at END AS receivedAt,
@@ -483,12 +485,12 @@ export class WechatTaskStore {
     return { peerId: row.peerId, contextToken: decryptWechatContextToken(row, this.#dataKey, bindingEpoch, taskId) };
   }
 
-  async claimOutbox(bindingEpoch: string, outboxId: string): Promise<boolean> {
+  async claimOutbox(bindingEpoch: string, outboxId: string, expectedAttempts: number): Promise<boolean> {
     const result = await this.#db.exec(
       `UPDATE wechat_outbox
        SET status = 'sending', attempts = attempts + 1
-       WHERE binding_epoch = ? AND id = ? AND status = 'pending'`,
-      [bindingEpoch, outboxId], bindingEpoch,
+       WHERE binding_epoch = ? AND id = ? AND status = 'pending' AND attempts = ?`,
+      [bindingEpoch, outboxId, expectedAttempts], bindingEpoch,
     );
     return result.changes === 1;
   }
@@ -505,13 +507,7 @@ export class WechatTaskStore {
     });
   }
 
-  recordOutboxFailure(args: {
-    bindingEpoch: string;
-    outboxId: string;
-    nextRetryAt: number;
-    terminal: boolean;
-    errorCode: string;
-  }): Promise<WechatRecordOutboxFailureResult> {
+  recordOutboxFailure(args: DbTxArgsByName['wechatRecordOutboxFailure']): Promise<WechatRecordOutboxFailureResult> {
     return this.#db.tx('wechatRecordOutboxFailure', args);
   }
 

@@ -1,3 +1,4 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -53,6 +54,15 @@ import {
 } from '../model-route-guard-live.js';
 
 describe('scheduled remote model catalog', () => {
+  it.each(['codex', 'claude-code'] as const)('reports remote %s catalog timeouts as route unavailability', async agentKind => {
+    const error = new DeviceLinkError('BACKPRESSURE', 'remote invoke expired before dispatch');
+    const readProviders = vi.fn().mockRejectedValue(error);
+    await expect(resolveScheduledModelSelectionLive({
+      agentKind, agentDeviceId: 'other-device', model: 'remote-model', providerId: null, effort: null, fastMode: false,
+    }, readProviders)).rejects.toThrow('Scheduled remote model route unavailable: unreachable');
+    expect(readProviders).toHaveBeenCalledOnce();
+  });
+
   it('resolves only the selected computer catalog and preserves its axes', async () => {
     vi.clearAllMocks();
     h.readDeviceProviderViews.mockResolvedValue([{ id: 'shared-provider', connected: true, agents: ['pi'], routing: { pi: {} },

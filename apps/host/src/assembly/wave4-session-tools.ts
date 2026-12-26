@@ -135,8 +135,19 @@ export const wave4SessionToolsAssembly = {
       guard.deliver();
       return result;
     };
+    const spread = (name: string): HostIpcBinding => async (args, req) => {
+      const guard = capture(ctx, req);
+      const run = guard.owner.operation('sessionTools', name);
+      if (!run) throwIpcError('UNSUPPORTED_CAPABILITY', 'Session tool unavailable');
+      const result = await run([...args]);
+      guard.deliver();
+      return result;
+    };
     return {
       'maker:apply-new-maker-worktree-branch-pref': operation('maker:apply-new-maker-worktree-branch-pref'),
+      'maker:get-session-tree': spread('maker:get-session-tree'),
+      'maker:rewind:preview': spread('maker:rewind:preview'),
+      'maker:set-writable-dirs': spread('maker:set-writable-dirs'),
       'maker:help:ask': operation('maker:help:ask'),
       'maker:issues:list-mine': operation('maker:issues:list-mine'),
       'worktree:checkout': operation('worktree:checkout'),

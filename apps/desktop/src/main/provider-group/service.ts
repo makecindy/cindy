@@ -1,4 +1,4 @@
-import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
+import { formatUnavailableModelGroup, isAcpSourceUnavailableError } from '@cindy/maker-shared/error-redaction';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupReserveForDispatch, readModelGroupReservePolicyForDispatch } from '../model-groups/sessionBindings.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
@@ -12,6 +12,7 @@ import {
 } from '../../shared/agentInputQueue.js';
 import type {
   ProviderGroupConfig,
+  ProviderGroupCoolingInfo,
   ProviderGroupMember,
   ProviderGroupMemberQuota,
   ProviderGroupRebalanceSuggestion,
@@ -289,7 +290,7 @@ function errorText(error: unknown): string {
 
 type SourcePick =
   | { kind: 'none' }
-  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; full?: true }
+  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; cooling?: ProviderGroupCoolingInfo; full?: true }
   | { kind: 'member'; member: ProviderGroupMember; label: string; labelOf(memberKey: string): string | undefined };
 
 interface RebalanceTarget {
@@ -1598,6 +1599,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
   }): Promise<{ kind: 'exhausted' | 'accounts-exhausted'; groupResetAtMs?: number } | void> {
     const { sessionId, signals, decision, binding, source, config, row, current, lease, isCurrent, handBack, hooks } = input;
     const { cause } = decision;
+    const switchCardCause: ProviderGroupFailureCause = cause === 'auth'
+      && isAcpSourceUnavailableError(signals.message ?? '', signals.reason) ? 'source-unavailable' : cause;
     const askAccounts = (cause === 'usage-limit' || cause === 'auth' || cause === 'overload') && deps.readAccountSwitch !== undefined;
     const accountSwitch = askAccounts ? await readAccountSwitch(sessionId) : null;
     if (askAccounts && !isCurrent()) return;
@@ -1711,7 +1714,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         attempt: 1,
         maxAttempts: 1,
         sessionTotal: 0,
-        agentSwitch: { from: fromLabel, to: pick.label, cause },
+        agentSwitch: { from: fromLabel, to: pick.label, cause: switchCardCause },
       });
       if (outcome === 'resumed') hooks?.resumed?.();
       else deps.cancelContinue(sessionId, continueToken);

@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { RemoteResourceBlock, RemoteResourceChangedPayload } from '@cindy/device-link';
+import { clearSpawnCallIds, forgetSpawnCallIds } from '@/session/pluginSpawnCardCache';
 
 export const PLUGIN_RESOURCE_PR_REFRESH_MS = 60_000;
 
@@ -536,6 +537,7 @@ export function invalidatePluginResourceCache(
 }
 
 export function markPluginResultCardCacheStaleForDevice(deviceId?: string): void {
+  forgetSpawnCallIds(deviceId);
   for (const [binding, entry] of [...entries]) {
     if (deviceId !== undefined && entry.deviceId !== deviceId) continue;
     bumpVersion(binding);
@@ -558,6 +560,7 @@ export function markPluginResultCardCacheStaleForReleasedTopics(
 
 export function evictPluginResultCardCacheForDevice(deviceId: string): void {
   deviceEvictionEpochs.set(deviceId, deviceEpochOf(deviceId) + 1);
+  forgetSpawnCallIds(deviceId);
   const removed = new Set<string>();
   for (const [binding, entry] of [...entries]) {
     if (entry.deviceId !== deviceId) continue;
@@ -797,6 +800,7 @@ export async function clearPluginResultCardCache(): Promise<void> {
   clearEpoch += 1;
   storageEpoch += 1;
   highestAccountGeneration = 0;
+  clearSpawnCallIds();
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = null;
   pendingPersist = null;
@@ -827,6 +831,7 @@ export const __testing = {
   resetMemoryOnly(): void {
     clearEpoch += 1;
     highestAccountGeneration = 0;
+    clearSpawnCallIds();
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = null;
     pendingPersist = null;

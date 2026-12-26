@@ -1,4 +1,6 @@
-import type { BotGroupFailure, ChatServerApi } from '@cindy/maker-shared/botGroupChat';
+import type {
+  BotGroupCreateResult, BotGroupFailure, BotGroupMutationResult, ChatServerApi,
+} from '@cindy/maker-shared/botGroupChat';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { ChatReadDeferred } from '../agent/wave4/chatServerReadsRuntime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
@@ -8,18 +10,36 @@ type Success<K extends keyof ChatServerApi> = ResultFields<Extract<Awaited<Retur
 const failure = {
   ok: 'required', errorCode: 'required', retryAt: 'optional', retryAfterMs: 'optional', slowmodeScope: 'optional', message: 'optional',
 } as const;
+const groupFailure = {
+  ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional', retryAfterMs: 'optional', slowmodeScope: 'optional',
+} as const satisfies ResultFields<BotGroupFailure>;
 const planResult = {
   'result|0': { ok: 'required' },
-  'result|1': {
-    ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional', retryAfterMs: 'optional', slowmodeScope: 'optional',
-  } satisfies ResultFields<BotGroupFailure>,
+  'result|1': groupFailure,
+} as const;
+const groupMutation = {
+  'result|0': { ok: 'required', folderRepository: 'optional' } satisfies ResultFields<Extract<BotGroupMutationResult, { ok: true }>>,
+  'result|0.folderRepository': { repo: 'required', filled: 'required' },
+  'result|1': groupFailure,
 } as const;
 const fields = {
+  'maker:bot-group:continue': groupMutation,
+  'maker:bot-group:create': {
+    'result|0': { ok: 'required', groupId: 'required' } satisfies ResultFields<Extract<BotGroupCreateResult, { ok: true }>>,
+    'result|1': groupFailure,
+  },
+  'maker:bot-group:delete': groupMutation,
+  'maker:bot-group:get': {
+    'result|0': { ok: 'required', group: 'required' }, 'result|1': failure,
+  },
   'maker:bot-group:plan-continue': planResult,
   'maker:bot-group:plan-dismiss': planResult,
   'maker:bot-group:plan-edit': planResult,
   'maker:bot-group:plan-retry': planResult,
   'maker:bot-group:plan-start': planResult,
+  'maker:bot-group:set-members': groupMutation,
+  'maker:bot-group:stop': groupMutation,
+  'maker:bot-group:update': groupMutation,
   'maker:chat-server:followThread': {
     'result|0': { ok: 'required', following: 'required' } satisfies Success<'followThread'>, 'result|1': failure,
   },
@@ -29,11 +49,19 @@ const fields = {
   },
   'maker:chat-server:previewInvite': {
     'result|0': { ok: 'required', groupId: 'required', name: 'required', expiresAt: 'required', joined: 'required',
-      inviterName: 'optional', reusable: 'optional', publicAddress: 'optional' } satisfies Success<'previewInvite'>,
+      inviterName: 'optional', reusable: 'optional', publicAddress: 'optional',
+      joinScope: 'optional', joinVerification: 'optional', requiresApproval: 'optional',
+      orgName: 'optional', externalNotice: 'optional', pendingRequest: 'optional' } satisfies Success<'previewInvite'>,
+    'result|0.pendingRequest': { id: 'required', status: 'required', note: 'optional', createdAt: 'required', expiresAt: 'required' },
     'result|1': failure,
   },
   'maker:chat-server:reactors': {
     'result|0': { ok: 'required', reactors: 'required' } satisfies Success<'reactors'>,
+    'result|0.reactors[]': { actorId: 'required', name: 'required', isSelf: 'required', formerMember: 'required' },
+    'result|1': failure,
+  },
+  'maker:chat-server:reactors-page': {
+    'result|0': { ok: 'required', reactors: 'required' } satisfies Success<'reactorsPage'>,
     'result|0.reactors[]': { actorId: 'required', name: 'required', isSelf: 'required', formerMember: 'required' },
     'result|1': failure,
   },
@@ -70,9 +98,12 @@ export const wave4GroupRoomsFamily = {
   ports: { captureGroupRoom: 'lazy' },
   resultFields: fields,
   bind(ctx) {
-    const bind = (channel: Channel): HostIpcBinding => async ([input], request) => {
+    const bind = (channel: Channel): HostIpcBinding => async (args, request) => {
       const operation = ctx.captureGroupRoom(request, channel);
       if (!operation) throwIpcError('PERMISSION_DENIED', 'Original group document required');
+      const input = channel === 'maker:bot-group:get'
+        ? { groupId: args[0], ...(args[1] === undefined ? {} : { options: args[1] }) }
+        : channel === 'maker:bot-group:stop' && args.length > 1 ? args : args[0];
       try { return await operation(input); }
       catch (error) {
         if (error instanceof ChatReadDeferred) return { ok: false, errorCode: 'RATE_LIMITED', retryAt: error.retryAt };

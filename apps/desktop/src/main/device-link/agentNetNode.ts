@@ -1,9 +1,10 @@
 import { createHash, createPrivateKey, randomBytes } from 'node:crypto';
-import { AgentNetWorkerSocket, type AgentNetAppSocket, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
+import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOptions, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
 import { identityFromSeed, publicBytes, verifyCertificate, type DeviceCertificate, type Identity } from '@cindy/agent-net-relay';
-import { AgentNetClient, acceptEnrollment, createEnrollmentRequest, createTransportModeProof } from '@cindy/agent-net-relay/client';
+import { AgentNetClient, acceptEnrollment, createDelegationApprover, createEnrollmentRequest, createTransportModeProof } from '@cindy/agent-net-relay/client';
+import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { evaluateTransportStatement } from './agentNetTransportStatement.js';
-import { DirectMediaRouteState, agentNetStunServer, stripTrailingSlashes } from '@cindy/agent-net-protocol';
+import { DirectMediaRouteState, agentNetStunServer, extractDateHeader, stripTrailingSlashes } from '@cindy/agent-net-protocol';
 import { AgentNetMembership } from '@cindy/agent-net';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
 import { readAgentNetDirectoryCache, writeAgentNetDirectoryCache } from './agentNetDirectoryCache.js';
@@ -37,6 +38,7 @@ export interface AgentNetNodePorts {
   deviceLinkDeviceIds?(): Promise<readonly string[] | null>;
   directoryCacheFile?(): string | null;
   bindPort?(): number | undefined;
+  authorizeDelegation?(request: DelegationRequest): Promise<boolean>;
   log: { info(message: string): void; warn(message: string): void };
 }
 
@@ -48,6 +50,15 @@ function slotFor(base: string, subject: string): string {
 }
 
 const lastUdpServer = new Map<string, string>();
+const lastRelayMode = new Map<string, unknown>();
+const lastNoUdpInfoAt = new Map<string, number>();
+const scopedInfoInFlight = new Map<string, Promise<void>>();
+const SCOPED_NO_UDP_CACHE_TTL_MS = 60_000;
+export function resetAgentNetNodeRelayCacheForTest(): void {
+  lastUdpServer.clear(); lastRelayMode.clear(); lastNoUdpInfoAt.clear(); scopedInfoInFlight.clear();
+}
+type DelegationApprover = ReturnType<typeof createDelegationApprover>;
+type RelayClosed = AgentNetSocketOptions['onRelayClosed'];
 
 export function createAgentNetNode(ports: AgentNetNodePorts) {
   let socket: AgentNetAppSocket | null = null;
@@ -59,6 +70,18 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
   let statement: { identity: Identity; certificate: DeviceCertificate } | null = null;
   let loading: { slot: string; done: Promise<void> } | null = null;
   let openAttempt = 0;
+  const delegationListeners = new Set<(socket: AgentNetAppSocket | null) => void>();
+  const delegationsChanged = (changed: AgentNetAppSocket | null): void => {
+    for (const listener of [...delegationListeners]) {
+      try { listener(changed); } catch (error) { ports.log.warn(`agent-net delegation listener threw: ${String(error)}`); }
+    }
+  };
+  const approverFor = (api: AgentNetClient, guard: () => void): DelegationApprover | null => {
+    const authorize = ports.authorizeDelegation;
+    return authorize && !api.delegation ? createDelegationApprover(api, guard, request => authorize(request),
+      (code, _request, _error, phase) => ports.log.warn(`agent-net delegation ${phase} failed: ${code}`)) : null;
+  };
+  let primaryApprover: DelegationApprover | null = null;
   const connectedAt = new Map<string, number>();
   const attestationLogAt = new Map<string, number>();
   const mediaRoutes = new Map<string, DirectMediaRouteState>();
@@ -223,11 +246,13 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     let relayUdpServer: string | undefined;
     let answered = false;
     try {
-      const response = await ports.fetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(5000) });
+      const response = await ports.fetch(api.base + '/api/agent-net/info', { redirect: 'error', signal: AbortSignal.timeout(5000) });
+      if (!response.redirected) api.syncClockOffsetFromDate(extractDateHeader(response.headers));
       const info: unknown = response.ok ? await response.json() : null;
       const server = response.ok ? agentNetStunServer(api.base, info) : null;
       answered = response.ok;
       if (answered && info && typeof info === 'object') primaryMode = (info as { mode?: unknown }).mode;
+      if (answered) lastRelayMode.set(api.base, primaryMode);
       if (server) { primaryStun = server; relayUdpServer = server; lastUdpServer.set(api.base, server); }
       else if (answered) lastUdpServer.delete(api.base);
     } catch { }
@@ -239,17 +264,26 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     const initialPeerStun = allowPeerStun ? getCachedPeerOfficialStunServer(peerOfficialBase) : null;
     const stunServers = mergeStunServers(primaryStun, initialPeerStun);
     const bindPort = ports.bindPort?.();
-    const opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent: assertLatest, module, userId, stunServers, relayUdpServer,
+    let approver = approverFor(api, assertLatest);
+    let requested: DelegationRequest[] = [];
+    let opened: AgentNetAppSocket;
+    try { opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent: assertLatest, module, userId, stunServers, relayUdpServer,
       ...(bindPort !== undefined ? { bindPort } : {}),
+      ...(approver ? { scoped: true, onDelegationRequests: (requests: DelegationRequest[]) => { requested = requests; approver?.update(requests); } } : {}),
       cachedDirectory: cache.devices, directoryExpiresAt: cache.expiresAt, verifyUpgradeRefusal: true,
       ...(members ? { peerRule: members.rule() } : {}),
       onDirectory(directory) {
         liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));
         if (cacheFile && ports.current()) writeAgentNetDirectoryCache(cacheFile, directory);
       },
-      log: ports.log, onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); } });
+      log: ports.log, onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); } }); }
+    catch (error) { approver?.close(); throw error; }
+    if (approver) opened.once('close', () => approver?.close());
     try { assertLatest(); } catch (error) { opened.close(); throw error; }
     const previous = socket; socket = opened; client = api; previous?.close();
+    primaryApprover = approver;
+    opened.on('delegations', () => { if (socket === opened) delegationsChanged(opened); });
+    delegationsChanged(opened);
     if (allowPeerStun && peerStunLookup?.pending) {
       void peerStunLookup.pending.then((peerStun) => {
         if (socket !== opened) return;
@@ -269,19 +303,98 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
         if (socket !== opened) return;
         void ensureClient().then(async (next) => {
           assertCurrent(); if (socket !== opened) return;
-          if (next.certificate.signature !== client?.certificate.signature) { await opened.replaceClient(next); client = next; }
+          if (next.certificate.signature !== client?.certificate.signature) {
+            await opened.replaceClient(next);
+            if (socket !== opened) return;
+            client = next;
+            if (approver) {
+              approver.close(); approver = approverFor(next, assertLatest);
+              if (socket === opened) primaryApprover = approver;
+              try { approver?.update(requested); } catch (error) { ports.log.warn(`agent-net delegation handoff skipped: ${String(error)}`); }
+            }
+          }
           scheduleRenewal(next.certificate.expiresAt);
         }).catch(() => { if (socket === opened) scheduleRenewal(expiresAt, true); });
       }, retry ? 60_000 : Math.max(60_000, expiresAt - Date.now() - RENEWAL_MARGIN_MS));
       (renewal as { unref?: () => void }).unref?.();
     };
     scheduleRenewal(api.certificate.expiresAt);
-    opened.once('close', () => { if (renewal) clearTimeout(renewal); if (socket === opened) { socket = null; connectedAt.clear(); } });
+    opened.once('close', () => {
+      if (renewal) clearTimeout(renewal);
+      if (socket === opened) { socket = null; connectedAt.clear(); delegationsChanged(null); }
+    });
+    return opened;
+  }
+
+  async function openScopedSocket(api: AgentNetClient, assertScope: () => void,
+    options: { onRelayClosed?: RelayClosed } = {}): Promise<AgentNetAppSocket> {
+    const guard = () => { assertScope(); assertCurrent(); };
+    guard();
+    const module = await ports.coreModule(); guard();
+    let primaryStun: string | null = lastUdpServer.get(api.base) ?? null;
+    let mode: unknown = lastRelayMode.get(api.base);
+    const lastNoUdpAt = lastNoUdpInfoAt.get(api.base);
+    const known = primaryStun !== null && lastRelayMode.has(api.base);
+    if (!known && !(lastNoUdpAt !== undefined && Date.now() - lastNoUdpAt < SCOPED_NO_UDP_CACHE_TTL_MS)) {
+      let probe = scopedInfoInFlight.get(api.base);
+      if (!probe) {
+        const running: { probe?: Promise<void> } = {};
+        running.probe = (async () => {
+          await Promise.resolve();
+          try {
+            const response = await ports.fetch(api.base + '/api/agent-net/info', { redirect: 'error', signal: AbortSignal.timeout(3_000) });
+            if (!response.redirected) api.syncClockOffsetFromDate(extractDateHeader(response.headers));
+            const info: unknown = await response.json();
+            if (!response.ok) { lastNoUdpInfoAt.set(api.base, Date.now()); return; }
+            if (info && typeof info === 'object') lastRelayMode.set(api.base, (info as { mode?: unknown }).mode);
+            const server = agentNetStunServer(api.base, info);
+            if (server) { lastUdpServer.set(api.base, server); lastNoUdpInfoAt.delete(api.base); }
+            else { lastUdpServer.delete(api.base); lastNoUdpInfoAt.set(api.base, Date.now()); }
+          } catch {
+            if (!lastUdpServer.has(api.base)) lastNoUdpInfoAt.set(api.base, Date.now());
+          } finally {
+            if (scopedInfoInFlight.get(api.base) === running.probe) scopedInfoInFlight.delete(api.base);
+          }
+        })();
+        probe = running.probe;
+        scopedInfoInFlight.set(api.base, probe);
+      }
+      await probe; guard();
+      primaryStun = lastUdpServer.get(api.base) ?? null;
+      mode = lastRelayMode.get(api.base);
+    }
+    const base = ports.base();
+    const official = !!base && api.base === stripTrailingSlashes(base.trim()) && mode !== undefined && mode !== 'self-hosted';
+    const peerOfficialBase = official ? getOfficialAgentNetPeerBase(api.base) : null;
+    const stunServers = mergeStunServers(primaryStun, peerOfficialBase ? getCachedPeerOfficialStunServer(peerOfficialBase) : null);
+    const workerFile = ports.workerFile();
+    if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
+    const approver = approverFor(api, guard);
+    let opened: AgentNetAppSocket;
+    try {
+      opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent: guard, module, log: ports.log,
+        ...(stunServers.length ? { stunServers } : {}),
+        ...(primaryStun ? { relayUdpServer: primaryStun } : {}),
+        userId: ports.subject() ?? '', scoped: true,
+        ...(options.onRelayClosed ? { onRelayClosed: options.onRelayClosed } : {}),
+        onDelegationRequests: (requests: DelegationRequest[]) => approver?.update(requests) });
+    } catch (error) { approver?.close(); throw error; }
+    try { guard(); } catch (error) { approver?.close(); opened.close(); throw error; }
+    opened.on('delegations', () => delegationsChanged(opened));
+    opened.once('close', () => { approver?.close(); delegationsChanged(opened); });
+    delegationsChanged(opened);
     return opened;
   }
 
   return {
     active,
+    currentMember(): AgentNetClient | null {
+      if (!active()) return null;
+      const api = client ?? member;
+      if (!api || api.certificate.subject !== ports.subject() || api.certificate.deviceId !== ports.deviceId()
+        || api.certificate.expiresAt <= Date.now()) return null;
+      return api;
+    },
     member: (): Promise<AgentNetClient> => ensureClient(),
     async rejoin(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
       const base = ports.base(), subject = ports.subject();
@@ -410,7 +523,45 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
         transportPrivateKey: enrolled.transportPrivateKey,
       };
     },
-    close() { socket?.close(); socket = null; client = null; connectedAt.clear(); attestationLogAt.clear(); membership?.reset(); },
+    close() {
+      const closing = socket;
+      primaryApprover?.close(); primaryApprover = null;
+      socket?.close(); socket = null; client = null; connectedAt.clear(); attestationLogAt.clear(); membership?.reset();
+      if (closing) delegationsChanged(null);
+    },
+    scopedPeerTarget(peer: string): ReturnType<AgentNetAppSocket['scopedPeerTarget']> {
+      if (!active() || !socket) return null;
+      try { return socket.scopedPeerTarget(peer); } catch { return null; }
+    },
+    certificateFor(deviceId: string): DeviceCertificate | null {
+      if (!active() || !socket?.supports(deviceId)) return null;
+      const certificate = socket.certificateFor(deviceId), api = client;
+      return certificate && api && !api.delegation && certificate.deviceId === deviceId
+        && certificate.deviceId !== api.identity.deviceId && certificate.networkId === api.certificate.networkId
+        && certificate.subject === api.certificate.subject && verifyCertificate(api.rootPublicKey, certificate)
+        ? certificate : null;
+    },
+    relayConnected(): boolean { return active() && !!socket && socket.relayConnected?.() !== false; },
+    onDelegationsChange(listener: (socket: AgentNetAppSocket | null) => void): () => void {
+      delegationListeners.add(listener);
+      return () => { delegationListeners.delete(listener); };
+    },
+    refreshDirectory(): void { socket?.refreshDirectory?.(); },
+    openScopedSocket,
   };
 }
 export type AgentNetNode = ReturnType<typeof createAgentNetNode>;
+export type AgentNetNodeSharingView = Pick<AgentNetNode, 'active' | 'currentMember' | 'scopedPeerTarget' | 'certificateFor'
+  | 'relayConnected' | 'onDelegationsChange' | 'refreshDirectory' | 'openScopedSocket'>;
+export function agentNetNodeSharingView(node: AgentNetNode): AgentNetNodeSharingView {
+  return Object.freeze({
+    active: () => node.active(),
+    currentMember: () => node.currentMember(),
+    scopedPeerTarget: (peer: string) => node.scopedPeerTarget(peer),
+    certificateFor: (deviceId: string) => node.certificateFor(deviceId),
+    relayConnected: () => node.relayConnected(),
+    onDelegationsChange: (listener: (socket: AgentNetAppSocket | null) => void) => node.onDelegationsChange(listener),
+    refreshDirectory: () => node.refreshDirectory(),
+    openScopedSocket: (...args: Parameters<AgentNetNode['openScopedSocket']>) => node.openScopedSocket(...args),
+  });
+}

@@ -8,8 +8,10 @@ import {
 
 let cache: Schedule[] | null = null;
 type SkippedEvent = Extract<SchedulerEvent, { type: 'skipped' }>;
+type FireTiming = { firedAt: number; lastFiredAt?: number };
 interface ScheduleReadState {
   skips: Map<string, SkippedEvent>;
+  fires: Map<string, FireTiming>;
   refreshAfterRead: boolean;
 }
 let inflight: { promise: Promise<Schedule[]>; state: ScheduleReadState } | null = null;
@@ -21,6 +23,25 @@ const subs = new Set<() => void>();
 
 function notify(): void {
   subs.forEach((fn) => fn());
+}
+
+function readFireTiming(event: Extract<SchedulerEvent, { type: 'fired' | 'deferred' }>): FireTiming | undefined {
+  if (event.type === 'fired') {
+    const firedAt = event.lastFiredAt;
+    if (firedAt === undefined || !Number.isFinite(firedAt)) return;
+    return { firedAt, lastFiredAt: firedAt };
+  }
+  const timing = event.revertedFire;
+  if (!timing || !Number.isFinite(timing.firedAt)) return;
+  if (timing.lastFiredAt !== undefined && !Number.isFinite(timing.lastFiredAt)) return;
+  return timing;
+}
+
+function applyFireTiming(schedule: Schedule, timing: FireTiming): Schedule {
+  if (schedule.lastFiredAt === timing.lastFiredAt || (schedule.lastFiredAt ?? -Infinity) > timing.firedAt) {
+    return schedule;
+  }
+  return { ...schedule, lastFiredAt: timing.lastFiredAt };
 }
 
 function applySkippedTiming(schedule: Schedule, event: SkippedEvent): Schedule {
@@ -38,18 +59,20 @@ async function fetchAndStore(): Promise<Schedule[]> {
   if (inflight) return inflight.promise;
   const myEpoch = epoch;
   const owner = getDataOwnerGeneration();
-  const state: ScheduleReadState = { skips: new Map(), refreshAfterRead: false };
-  const { skips } = state;
+  const state: ScheduleReadState = { skips: new Map(), fires: new Map(), refreshAfterRead: false };
+  const { skips, fires } = state;
   const promise = (async (): Promise<Schedule[]> => {
     try {
       const listApi = window.electronAPI?.maker?.schedule?.list;
       const list = listApi ? ((await listApi()) as Schedule[]) : [];
       if (myEpoch === epoch) {
-        const next = skips.size === 0 ? list : list.map((schedule) => {
+        const next = skips.size === 0 && fires.size === 0 ? list : list.map((schedule) => {
           const skip = skips.get(schedule.id);
-          return skip && (skip.lastFinishedAt ?? -Infinity) > (schedule.lastFinishedAt ?? -Infinity)
+          const row = skip && (skip.lastFinishedAt ?? -Infinity) > (schedule.lastFinishedAt ?? -Infinity)
             ? applySkippedTiming(schedule, skip)
             : schedule;
+          const timing = fires.get(schedule.id);
+          return timing ? applyFireTiming(row, timing) : row;
         });
         cache = next;
         lastError = null;
@@ -103,6 +126,28 @@ export function handleSchedulerEvent(raw: unknown): void {
     }
     void forceRefresh().catch(() => {
     });
+    return;
+  }
+  if (ev.type === 'fired' || ev.type === 'deferred') {
+    const patch = readFireTiming(ev);
+    if (!patch) return;
+    if (inflight) {
+      const { fires } = inflight.state;
+      const pending = fires.get(ev.scheduleId);
+      if (!pending || pending.firedAt <= patch.firedAt) {
+        fires.set(ev.scheduleId, patch);
+      } else if (ev.type === 'deferred' && pending.lastFiredAt === patch.firedAt) {
+        fires.set(ev.scheduleId, { firedAt: pending.firedAt, lastFiredAt: patch.lastFiredAt });
+      }
+    }
+    const index = cache?.findIndex((item) => item.id === ev.scheduleId) ?? -1;
+    if (cache && index >= 0) {
+      const row = applyFireTiming(cache[index], patch);
+      if (row !== cache[index]) {
+        cache = cache.with(index, row);
+        notify();
+      }
+    }
     return;
   }
   if (ev.type === 'skipped') {

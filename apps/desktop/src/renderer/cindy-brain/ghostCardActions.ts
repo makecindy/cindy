@@ -16,8 +16,9 @@ import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { toast } from '@/lib/toast';
 import { classifyRemotePluginPreviewUrl } from '../../shared/remotePluginPreview';
 import type { GhostCardModelSelection } from '../../shared/ghost';
+import { extractIpcError } from '../../shared/ipcError';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity';
-import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
+import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshGhostCardPending, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
 import {
   __resetRemoteCardIdentityForTest,
   readRemoteCardIdentity,
@@ -25,6 +26,7 @@ import {
 } from './useRemoteCardIdentity';
 
 export interface GhostCardActionInput {
+  recoverPending?: boolean;
   prompt?: string;
   formValues?: Record<string, string>;
   formChange?: boolean;
@@ -36,8 +38,9 @@ export async function dispatchGhostCardAction(
   callId: string,
   actionId: string,
   input: GhostCardActionInput = {},
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; pending?: true; retryAfter?: Promise<boolean> }> {
   const entry = getGhostCardEntry(callId);
+  const owner = getDataOwnerGeneration();
   try {
     if (entry?.status === 'ready' && entry.remote) {
       return await dispatchRemote(callId, entry.ghostId, entry.html, entry.remote, actionId, input);
@@ -48,8 +51,15 @@ export async function dispatchGhostCardAction(
     if (!api?.dispatchCardAction) return { ok: false };
     const args: unknown[] = [input.prompt, input.formValues, input.formChange, input.modelSelection];
     while (args.length && args[args.length - 1] === undefined) args.pop();
-    return await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
-  } catch {
+    const result = await (api.dispatchCardAction as (...values: unknown[]) => Promise<{ ok: boolean }>)(callId, actionId, ...args);
+    if (result.ok === false && input.recoverPending && isDataOwnerGenerationCurrent(owner) && await refreshGhostCardPending(callId))
+      return { ok: false, pending: true };
+    return result;
+  } catch (error) {
+    if (input.recoverPending && !(entry?.status === 'ready' && entry.remote)
+        && isDataOwnerGenerationCurrent(owner) && extractIpcError(error)?.code === 'DELIVERY_FAILED') {
+      return { ok: false, retryAfter: refreshGhostCardPending(callId) };
+    }
     return { ok: false };
   }
 }
@@ -76,7 +86,9 @@ interface Lease {
 const leaseIdle = (lease: Lease) => Date.now() - lease.lastRemoteTouchAt >= LEASE_IDLE_MS;
 
 const leases = new Map<string, Promise<Lease>>();
-const leaseKey = (remote: GhostRemoteCardSource, pluginId: string) =>
+type RemoteCardTarget = Pick<GhostRemoteCardSource, 'deviceId' | 'sessionId' | 'revision'>;
+
+const leaseKey = (remote: RemoteCardTarget, pluginId: string) =>
   JSON.stringify([remote.deviceId, pluginId, remote.sessionId]);
 
 async function invokePlugin<T>(deviceId: string, pluginId: string, actionId: string, input: Record<string, unknown> = {}): Promise<T> {
@@ -97,7 +109,7 @@ function dropLease(key: string, lease?: Lease): void {
     void invokePlugin(lease.deviceId, lease.pluginId, 'close', { pageId: lease.pageId }).catch(() => {});
 }
 
-async function acquireLease(key: string, remote: GhostRemoteCardSource, pluginId: string): Promise<Lease> {
+async function acquireLease(key: string, remote: RemoteCardTarget, pluginId: string): Promise<Lease> {
   const { deviceId, sessionId } = remote;
   const owner = getDataOwnerGeneration();
   for (const [otherKey, pending] of leases) {
@@ -129,18 +141,31 @@ async function acquireLease(key: string, remote: GhostRemoteCardSource, pluginId
   return opening;
 }
 
+export async function dispatchRemoteTaskShortcut(
+  shortcut: RemoteCardTarget & { callId: string; pluginId: string; actionId: string },
+  isCurrent: () => boolean,
+): Promise<{ ok: boolean }> {
+  if (!isCurrent()) return { ok: false };
+  try {
+    return await dispatchRemote(shortcut.callId, shortcut.pluginId, '', shortcut, shortcut.actionId, {}, isCurrent);
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function dispatchRemote(
   callId: string,
   pluginId: string,
   html: string,
-  remote: GhostRemoteCardSource,
+  remote: RemoteCardTarget,
   actionId: string,
   input: GhostCardActionInput,
+  isCurrent?: () => boolean,
 ): Promise<{ ok: boolean }> {
   const modelSelection = input.modelSelection;
   const key = leaseKey(remote, pluginId);
   const lease = await acquireLease(key, remote, pluginId);
-  if (!lease.isCurrent()) return { ok: false };
+  if (!lease.isCurrent() || (isCurrent && !isCurrent())) return { ok: false };
   const formKey = input.formValues && !input.formChange ? readGhostCardFormChange(html) : null;
   const requestedAt = Date.now();
   try {

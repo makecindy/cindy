@@ -25,6 +25,7 @@ const ownerId = 'fixture-official-companion-routing';
 const bot = 'fixture-companion';
 const route = { harness: 'claude' as const, model: 'fixture-model', providerId: null as string | null, effort: '', fastMode: false };
 const wecomKey = 'wecom:dm:aib-fixture-bot:member-1:g0';
+const dingtalkKey = 'dingtalk:dm:dingrobotfixture:staff-1:g0';
 const unused = (): never => assert.fail('unexpected companion port');
 
 function tempDir(t: TestContext, prefix: string) {
@@ -65,17 +66,23 @@ async function routesFixture(t: TestContext) {
   return { client, routes, homes, created, link };
 }
 
-test('a Host companion runs canonical, Feishu and WeCom official lanes but no other official or personal WeCom lane', () => {
+test('a Host companion runs canonical, Feishu, WeCom and DingTalk official lanes but no other official or personal lane', () => {
   const wecom = officialCompanionLane('wecom', wecomKey).routeKey;
+  const dingtalk = officialCompanionLane('dingtalk', dingtalkKey).routeKey;
   for (const link of [
     { role: 'canonical', routeKey: null },
     { role: 'channel', routeKey: officialCompanionLane('feishu', 'feishu:dm:cli_fixture:ou_1:g0').routeKey },
     { role: 'channel', routeKey: 'im:feishu:cli_fixture:g:oc_fixture' },
     { role: 'channel', routeKey: wecom },
+    { role: 'channel', routeKey: dingtalk },
   ]) assert.equal(isHostRunnableCompanionLane(link), true, JSON.stringify(link));
   for (const link of [
     { role: 'channel', routeKey: 'im:wecom:aib-fixture-bot:g:wrchat-1' },
     { role: 'channel', routeKey: 'im:wecom:official:' },
+    { role: 'channel', routeKey: 'im:dingtalk:official:' },
+    { role: 'channel', routeKey: 'im:dingtalk:dingrobotfixture:g:cid-1' },
+    { role: 'channel', routeKey: dingtalk + ':t:topic' },
+    { role: 'group', routeKey: dingtalk },
     { role: 'channel', routeKey: wecom + ':t:topic' },
     { role: 'channel', routeKey: officialCompanionLane('telegram', wecomKey).routeKey },
     { role: 'channel', routeKey: officialCompanionLane('discord', wecomKey).routeKey },
@@ -87,21 +94,26 @@ test('a Host companion runs canonical, Feishu and WeCom official lanes but no ot
   ]) assert.equal(isHostRunnableCompanionLane(link), false, JSON.stringify(link));
 });
 
-test('the Host official connection carries the chosen companion for Feishu and WeCom only', t => {
+test('the Host official connection carries the chosen companion for Feishu, WeCom and DingTalk only', t => {
   const store = createSlackHookStore({ filePath: path.join(tempDir(t, 'cindy-official-connection-'), 'slack-hook.json'),
     defaultUrl: () => '', getAccountFingerprint: () => 'fixture-account', log: { info() {}, warn() {} } });
-  for (const provider of ['telegram', 'feishu', 'discord', 'wecom'] as const) {
+  for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
     store.setProviderEnabled(provider, true);
     store.setCompanionBotId(provider, `${provider}-companion`);
   }
   const urls = {
     getTelegramUrl: () => 'wss://telegram.invalid/hook', getFeishuUrl: () => 'wss://feishu.invalid/hook',
     getDiscordUrl: () => 'wss://discord.invalid/hook', getWecomUrl: () => 'wss://wecom.invalid/hook',
+    getDingtalkUrl: () => 'wss://dingtalk.invalid/hook',
   };
   const connection = (provider: string) => hostOfficialHookConnection(`slack:fixture-account:${provider}`, store.get(), urls);
   assert.deepEqual(
     (({ url, enabled, companionBotId }) => ({ url, enabled, companionBotId }))(connection('wecom')!),
     { url: 'wss://wecom.invalid/hook', enabled: true, companionBotId: 'wecom-companion' },
+  );
+  assert.deepEqual(
+    (({ url, enabled, companionBotId }) => ({ url, enabled, companionBotId }))(connection('dingtalk')!),
+    { url: 'wss://dingtalk.invalid/hook', enabled: true, companionBotId: 'dingtalk-companion' },
   );
   assert.equal(connection('feishu')?.companionBotId, 'feishu-companion');
   assert.equal(Object.hasOwn(connection('telegram')!, 'companionBotId'), false);
@@ -109,6 +121,7 @@ test('the Host official connection carries the chosen companion for Feishu and W
   assert.equal(connection('slack'), null);
   store.setCompanionBotId('wecom', null);
   assert.equal(connection('wecom')?.companionBotId, null);
+  assert.equal(connection('dingtalk')?.companionBotId, 'dingtalk-companion');
 });
 
 test('a WeCom official companion reply resolves to its own Host channel lane', { timeout: 20_000 }, async t => {
@@ -132,6 +145,18 @@ test('a WeCom official companion reply resolves to its own Host channel lane', {
   await f.client.drizzle.update(botSessionLinks).set({ routeKey: 'im:wecom:aib-fixture-bot:g:wrchat-1' })
     .where(eq(botSessionLinks.sessionId, first.sessionId)).run();
   assert.equal((await read(first.sessionId))?.companionReady, false);
+});
+
+test('a DingTalk official companion reply resolves to its own Host channel lane', { timeout: 20_000 }, async t => {
+  const f = await routesFixture(t);
+  const first = await f.routes.official(bot, dingtalkKey, 'Plan the launch', 'dingtalk');
+  assert.deepEqual(await f.link(first.sessionId),
+    { role: 'channel', routeKey: officialCompanionLane('dingtalk', dingtalkKey).routeKey });
+  assert.equal(isHostRunnableCompanionLane((await f.link(first.sessionId))!), true);
+  const again = await f.routes.official(bot, dingtalkKey, 'Follow up', 'dingtalk');
+  assert.deepEqual(again, { sessionId: first.sessionId, workingDir: first.workingDir });
+  const wecomTurn = await f.routes.official(bot, wecomKey, 'Plan the launch', 'wecom');
+  assert.notEqual(wecomTurn.sessionId, first.sessionId);
 });
 
 test('official companion replies for Telegram and Discord stay unavailable on the Host', { timeout: 20_000 }, async t => {

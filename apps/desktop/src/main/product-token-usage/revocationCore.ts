@@ -2,12 +2,24 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DbClient } from '../localDb/client/DbClient.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
 import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
 
 export const TOKEN_GRANTS_FILE = 'product-token-grants-v1.json';
+
+export function resolveRevocationDbOwner(
+  currentUserId: string | null,
+  localMode: boolean,
+  boundaryPending: boolean,
+): string | null {
+  if (boundaryPending || (localMode && currentUserId !== null)) {
+    throw new Error('Statistics account changed');
+  }
+  return localMode ? LOCAL_PROFILE_DATA_OWNER_ID : currentUserId;
+}
 
 export function clearTokenGrants(file: string, check: () => void = () => {}): void {
   check();

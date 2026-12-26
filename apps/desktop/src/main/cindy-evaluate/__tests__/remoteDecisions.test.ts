@@ -815,3 +815,18 @@ describe('end-to-end client to remote agent host decisions', () => {
     }
   });
 });
+
+it('does not expose or run a desktop-only System One model for remote devices', async () => {
+  const model = { id: 'system-one-local', provider_id: 'local-system-one', name: 'System One · Local System One',
+    modelName: 'System One', source: 'own', subscription: false, agentKind: 'codex', nativeAuth: 'systemone',
+    nativeAuthMode: 'api_key', nativeEndpoint: 'http://127.0.0.1/v1/systemone', ...OPENAI_DECISION_EXECUTION } satisfies OwnDecisionModel;
+  mocks.own = [model];
+  expect(listHostedDecisionModels({ isGuest: false, isAllowed: () => true })).toEqual([]);
+  const result = await runHostedDecision({
+    providerId: model.provider_id, model: model.id, questions, state: 'x',
+    assertAllowed: () => {}, signal: new AbortController().signal,
+  });
+  expect(result).toMatchObject({ ok: false, errorCode: 'MODEL_NOT_AUTHORIZED', outcomeKnown: true });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(mocks.utility).not.toHaveBeenCalled();
+});

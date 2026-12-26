@@ -548,6 +548,10 @@ test('maintenance checks a window PTY at spawn, preserves existing PTYs and perm
   await call('stop', 'old');
   assert.equal(term.service.maintenanceActiveCount(), 0);
   await assert.rejects(call('restart', 'old'), /maintenance/);
+  await assert.rejects(
+    term.invoke('/api/terminal/set-default-shell-pref', { value: 'auto', owner: stamp('owner') }),
+    /maintenance/,
+  );
   closed = false;
   await call('create', 'dying');
   const retiring = [...fake.sessions.values()].at(-1)!;
@@ -555,7 +559,21 @@ test('maintenance checks a window PTY at spawn, preserves existing PTYs and perm
   retiring.kill = () => { kills++; };
   term.service.disposeScoped();
   assert.equal(kills, 1);
+  assert.equal(term.service.maintenanceActiveCount(), 1);
+  assert.equal(hostMaintenanceSources({ ...idleMaintenanceSources(),
+    terminal: () => term.service.maintenanceActiveCount() }).terminal(), 1);
+  assert.equal(hostMaintenanceSources(
+    idleMaintenanceSources(),
+    undefined,
+    { terminal: () => term.service.maintenanceActiveCount() },
+  ).terminal(), 1);
+  retiring.exit(0);
+  assert.equal(term.service.maintenanceActiveCount(), 0);
   assert.equal(hostMaintenanceSources({ ...idleMaintenanceSources(),
     terminal: () => term.service.maintenanceActiveCount() }).terminal(), null);
-  retiring.exit(0);
+  assert.equal(hostMaintenanceSources(
+    idleMaintenanceSources(),
+    undefined,
+    { terminal: () => term.service.maintenanceActiveCount() },
+  ).terminal(), 0);
 });

@@ -1,10 +1,12 @@
-import type { DeviceThermalState, JsHeapSnapshot, RuntimeHealthMetrics } from "./jankMetrics";
+import type { DeviceThermalState, GcTotals, JsHeapSnapshot, RuntimeHealthMetrics } from "./jankMetrics";
 
 interface HermesStats {
   js_allocatedBytes?: unknown;
   js_heapSize?: unknown;
   js_numGCs?: unknown;
   js_externalBytes?: unknown;
+  js_gcTime?: unknown;
+  js_totalAllocatedBytes?: unknown;
 }
 
 export interface RuntimeHealthGlobals {
@@ -99,6 +101,22 @@ export function readJsHeapSnapshot(
   } catch {
   }
   return null;
+}
+
+export function readGcTotals(
+  runtime: RuntimeHealthGlobals = globalThis as RuntimeHealthGlobals,
+): GcTotals | null {
+  try {
+    const stats = runtime.HermesInternal?.getInstrumentedStats?.();
+    const count = Number(stats?.js_numGCs);
+    const time = Number(stats?.js_gcTime);
+    const allocated = Number(stats?.js_totalAllocatedBytes);
+    return [count, time, allocated].every(Number.isFinite)
+      ? { count, time, allocatedMb: allocated / BYTES_PER_MB }
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function readRuntimeHealthMetrics(

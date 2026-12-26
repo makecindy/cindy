@@ -157,6 +157,15 @@ export interface PendingWriteTracker {
   noteMaskedValue(key: string, field: string, incoming: unknown, local: unknown): void;
 }
 
+function sameTrackedValue(incoming: unknown, local: unknown): boolean {
+  if (Object.is(incoming, local)) return true;
+  if (Array.isArray(incoming) && Array.isArray(local)) {
+    return incoming.length === local.length
+      && incoming.every((item, index) => Object.is(item, local[index]));
+  }
+  return false;
+}
+
 export function createPendingWriteTracker(): PendingWriteTracker {
   const counts = new Map<string, number>();
   const masked = new Set<string>();
@@ -188,7 +197,7 @@ export function createPendingWriteTracker(): PendingWriteTracker {
       for (const [field, value] of Object.entries(patch)) {
         const slot = `${key} ${field}`;
         if (counts.has(slot)) {
-          if (!localRow || value !== localRow[field]) masked.add(slot);
+          if (!localRow || !sameTrackedValue(value, localRow[field])) masked.add(slot);
         } else {
           out[field] = value;
         }
@@ -212,7 +221,7 @@ export function createPendingWriteTracker(): PendingWriteTracker {
       return fields;
     },
     noteMaskedValue(key, field, incoming, local) {
-      if (incoming !== local) masked.add(`${key} ${field}`);
+      if (!sameTrackedValue(incoming, local)) masked.add(`${key} ${field}`);
     },
   };
 }

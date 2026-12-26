@@ -2,7 +2,7 @@ import { isProviderShareInvitation } from './providerShareApi.js';
 import { sharedTaskInvitationServer, type SharedTaskInvitationApp } from './sharedTaskInvitation.js';
 
 export const PROVIDER_SHARE_INVITATION_PATH = '/provider-share/join';
-export const PROVIDER_SHARE_LINK_TTL_MS = 5 * 60_000;
+export const PROVIDER_SHARE_LINK_TTL_MS = 24 * 60 * 60_000;
 const APPS = new Set(['cindy', 'cindycn', 'cindydev']);
 
 export function buildProviderShareLink(invitation: string, server: string, app: SharedTaskInvitationApp = 'cindy'): string {

@@ -12,6 +12,10 @@ import {
 } from '../../shared/providerErrors.js';
 import type { OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
 import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../provider-group/cooling.js';
+import { isZhipuQuotaError } from './zhipuQuotaError.js';
+import { createMakerLogger } from './logger-adapter.js';
+
+const log = createMakerLogger('provider-upstream');
 
 export interface ProviderUpstreamErrorEvent {
   agent: AgentKind;
@@ -103,21 +107,29 @@ export function reportProviderUpstreamError(params: {
   sessionId?: string;
   status: number;
   bodyText: string;
+  upstreamUrl?: string;
   now?: () => number;
 }): void {
   const now = params.now ?? Date.now;
   const cls = classifyProviderError({ status: params.status, bodyText: params.bodyText });
   const sessionId = params.sessionId?.trim() || undefined;
-  const bucket = isRetryableUpstream5xx({ retryable: cls.retryable, status: params.status }) ? '5xx' : 'non5xx';
-  const key = `${params.agent}:${sessionId ?? ''}:${params.providerId}:${cls.code}:${bucket}`;
+  const zhipuQuota = isZhipuQuotaError(params.status, params.upstreamUrl ?? '', params.bodyText);
+  const notice = zhipuQuota
+    ? { code: 'QUOTA_EXCEEDED' as const, retryable: false } : cls;
+  const bucket = isRetryableUpstream5xx({ retryable: notice.retryable, status: params.status }) ? '5xx' : 'non5xx';
+  const key = `${params.agent}:${sessionId ?? ''}:${params.providerId}:${notice.code}:${bucket}`;
   if (!tryAcquireThrottleSlot(bridgeLastEmit, key, now())) return;
+  log.warn('provider upstream failure', {
+    stage: 'upstream-response',
+    reason: zhipuQuota ? 'ZHIPU_QUOTA_1113' : cls.code,
+  });
   _broadcast({
     agent: params.agent,
     providerId: params.providerId,
     providerName: params.providerName ?? params.providerId,
     ...(sessionId ? { sessionId } : {}),
-    code: cls.code,
-    retryable: cls.retryable,
+    code: notice.code,
+    retryable: notice.retryable,
     status: params.status,
     detail: cls.detail,
     errorType: extractErrorTypeFromBody(params.bodyText),
@@ -236,16 +248,22 @@ export function createProviderUpstreamErrorObserver(
             retryAt).catch(() => {});
         }
         if (opts.healthOnly) return;
-        const bucket = isRetryableUpstream5xx({ retryable: cls.retryable, status: ctx.status }) ? '5xx' : 'non5xx';
-        const key = `${sessionId ?? ''}:${providerId}:${cls.code}:${bucket}`;
+        const zhipuQuota = isZhipuQuotaError(ctx.status, ctx.upstreamBase, bodyText);
+        const notice = zhipuQuota ? { code: 'QUOTA_EXCEEDED' as const, retryable: false } : cls;
+        const bucket = isRetryableUpstream5xx({ retryable: notice.retryable, status: ctx.status }) ? '5xx' : 'non5xx';
+        const key = `${sessionId ?? ''}:${providerId}:${notice.code}:${bucket}`;
         if (!tryAcquireThrottleSlot(lastEmit, key, now())) return;
+        log.warn('provider upstream failure', {
+          stage: 'upstream-response',
+          reason: zhipuQuota ? 'ZHIPU_QUOTA_1113' : cls.code,
+        });
         _broadcast({
           agent: opts.agent,
           providerId,
           providerName: opts.resolveUserProviderName?.(providerId) ?? providerId,
           ...(sessionId ? { sessionId } : {}),
-          code: cls.code,
-          retryable: cls.retryable,
+          code: notice.code,
+          retryable: notice.retryable,
           status: ctx.status,
           detail: !observeHealth && cls.detail ? redactSensitiveText(cls.detail) : undefined,
           errorType: extractErrorTypeFromBody(bodyText),

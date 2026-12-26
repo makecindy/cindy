@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { setMainLocale } from '../../../i18n.desktop';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import {
@@ -20,6 +21,7 @@ import {
   requiresAcpTransientRuntimeRebuild,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
+import { ProviderGroupCoolingError } from '../../../provider-group/failurePolicy';
 
 describe('overloadAutoRetry decision matrix', () => {
   it('stops retries and account changes for plugin action-required even if its prose describes quota or overload', () => {
@@ -237,9 +239,12 @@ describe('overloadAutoRetry decision matrix', () => {
     });
 
     it('keeps a network failure recoverable and an ordinary invalid request terminal', () => {
-      const network = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const unreachable = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const transient = { reason: 'acp-request-failed', message: 'Network error: upstream connection reset (ECONNRESET)' };
       const invalid = { ...fields, message: 'invalid argument' };
-      expect(decideChannelFallbackRecovery({ ...recovery, errorData: network, modelGroupAutoSwitch: true }))
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: unreachable, modelGroupAutoSwitch: true }))
+        .toMatchObject({ action: 'switch-model-group', accountUnavailable: true, cause: 'unavailable' });
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: transient, modelGroupAutoSwitch: true }))
         .toMatchObject({ action: 'retry-same-source' });
       expect(isChannelFallbackCandidateError(invalid)).toBe(false);
     });
@@ -425,7 +430,7 @@ describe('createChannelModelGroupOverloadFallback', () => {
       forceContinuation: false,
     });
 
-    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost']) {
+    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost', 'remote_agent_restarted']) {
       const decision = decideChannelFallbackRecovery({
         errorData: { reason, message: 'stalled after accept' },
         sameSourceAttempt: 0,
@@ -438,6 +443,21 @@ describe('createChannelModelGroupOverloadFallback', () => {
       if (decision.action !== 'stop') {
         expect(decision.forceContinuation).toBe(true);
       }
+    }
+
+    for (const [reason, modelGroupAutoSwitch] of [
+      [REMOTE_RUN_MANUAL_RECOVERY_REASON, true],
+      [REMOTE_RUN_ENDED_REASON, true],
+      ['remote_agent_restarted', false],
+    ] as const) {
+      expect(decideChannelFallbackRecovery({
+        errorData: { reason, message: '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended.' },
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch,
+      })).toEqual({ action: 'stop' });
     }
 
     const unconfirmedErr = Object.assign(new Error('Pi prompt acceptance timed out'), {
@@ -616,7 +636,16 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
-  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+  it('stops gateway budget exhaustion even with model and account failover enabled', () => {
+    const errorData = { errorStatus: 429, sdkError: 'rate_limit', message: '{"error":{"type":"budget_exceeded","code":"429"}}' };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false,
+      canSwitchAccount: true, modelGroupAutoSwitch: true, botFallback: true,
+    })).toEqual({ action: 'stop' });
+  });
+
+  it('requires an available replacement account to recover a legacy request budget signal', () => {
     const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
     expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);
@@ -732,6 +761,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
     ['subscription limited', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'), true, true],
     ['subscription login required', new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login'), true, true],
     ['remote provider group exhausted', new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] group exhausted'), true, false],
+    ['remote provider group cooling', new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 }), true, false],
+    ['remote provider group cooling with usageLimit flag', Object.assign(new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 }), { usageLimit: true }), true, false],
     ['plain unknown internal error', new Error('sqlite busy /private/path'), false, false],
     ['IPC PRECONDITION_FAILED', Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }), false, false],
     ['SESSION_CLOSED', Object.assign(new Error('session closed during prepare'), { code: 'SESSION_CLOSED' }), false, false],
@@ -741,6 +772,45 @@ describe('createChannelModelGroupOverloadFallback', () => {
   ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
     expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
     expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
+  });
+
+  it('recovers cold IM startup via Smart Routing or bot fallback when a provider group is cooling', () => {
+    const cooling = new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 });
+    expect(decideChannelFallbackRecovery({
+      errorData: cooling,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      fromStartupFailure: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      accountUnavailable: false,
+      locationUnavailable: false,
+      providerGroupExhausted: false,
+      cause: 'unavailable',
+    });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: cooling,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      accountUnavailable: false,
+      locationUnavailable: false,
+      providerGroupExhausted: false,
+      cause: 'unavailable',
+      allowBotFallback: true,
+    });
   });
 
   it('recovers Antigravity transient 404 and 400 with continuation-only bounded retries and blocks non-Antigravity or fresh first beats', () => {

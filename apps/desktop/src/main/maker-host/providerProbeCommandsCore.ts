@@ -78,7 +78,7 @@ export async function probeProviderDeployment(
   if (catalog.models && candidates.length === 1) catalog.models = enrichDetectedModels(catalog.models, candidates[0], evidence);
   return { candidates, reason: candidates.length > 1 ? 'conflict' : candidates.length === 1 ? 'matched'
     : deadline.aborted ? 'budget_exhausted' : 'insufficient_evidence',
-    catalog: signal.aborted ? undefined : { ok: catalog.ok, models: catalog.models, code: catalog.code, status: catalog.status } };
+    catalog: signal.aborted ? undefined : { ok: catalog.ok, complete: catalog.complete, models: catalog.models, code: catalog.code, status: catalog.status } };
 }
 
 export function captureProviderDiscovery(requests: Map<string, symbol>, key: string, ownerCurrent: () => boolean,

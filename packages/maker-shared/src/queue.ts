@@ -104,6 +104,14 @@ export function readQueueMoveAnchor(opts: unknown): QueueMoveAnchor | 'invalid' 
   return hasBefore ? { beforeClientId: id } : { afterClientId: id };
 }
 
+export function readQueueHoldReleaseTarget(opts: unknown): { releaseClientId: string } | 'invalid' | undefined {
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'releaseClientId')) return undefined;
+  const value = (opts as { releaseClientId?: unknown }).releaseClientId;
+  if (value === undefined) return undefined;
+  const id = validQueueMoveAnchorId(value);
+  return id ? { releaseClientId: id } : 'invalid';
+}
+
 export interface QueueProjectionLike {
   error: string | null;
   errorRetryText: string | null;
@@ -127,6 +135,7 @@ export interface QueueRowProjectionLike {
   queueEditLocks: readonly string[];
   queueInteractionLocks: readonly string[];
   steerUnsupported?: boolean;
+  queueHoldPerMessage?: boolean;
 }
 
 export type QueueRowActionId = 'moveUp' | 'moveDown' | 'steer' | 'edit' | 'remove';
@@ -137,8 +146,14 @@ export interface QueueRowActionPresentation {
   targetIndex?: number | null;
 }
 
+export interface QueueRowHoldPresentation extends QueueRowActionPresentation {
+  kind: 'hold' | 'release';
+}
+
 export interface QueueRowPresentation {
   actions: Record<QueueRowActionId, QueueRowActionPresentation>;
+  held: boolean;
+  holdAction: QueueRowHoldPresentation | null;
   editLocked: boolean;
   hint: string | null;
   interactionLocked: boolean;
@@ -215,7 +230,7 @@ export function buildQueuePanelSummary(
 
 export function buildQueueRowPresentation(input: {
   busy?: boolean;
-  item: { clientId: string; origin?: unknown; text?: string; sourcePlugin?: unknown };
+  item: { clientId: string; origin?: unknown; text?: string; sourcePlugin?: unknown; held?: unknown };
   originalIndex: number;
   projection: QueueRowProjectionLike;
   queueLength: number;
@@ -253,21 +268,30 @@ export function buildQueueRowPresentation(input: {
   const steerUnsupportedReason = input.projection.steerUnsupported === true
     ? presentationText(localizer, 'message.queue.steerUnsupportedNotice', '当前引擎不支持插话，排队的消息会在当前这一轮结束后发送。')
     : null;
+  const held = input.item.held === true;
+  const heldSteerReason = held
+    ? presentationText(localizer, 'message.queuePresentation.row.heldSteerDisabled', '这条已暂停，先继续发送再插话。')
+    : null;
+  const removeDisabledReason = queueRowBaseDisabledReason({
+    busy: input.busy === true,
+    editLocked: false,
+    interactionLocked,
+    readOnlyReason: input.readOnlyReason,
+    steering,
+  }, localizer);
 
   return {
     actions: {
       moveUp: queueRowAction(baseDisabledReason, moveUpTarget, presentationText(localizer, 'message.queuePresentation.row.first', '已经是队列第一条。')),
       moveDown: queueRowAction(baseDisabledReason, moveDownTarget, presentationText(localizer, 'message.queuePresentation.row.last', '已经是队列最后一条。')),
-      steer: queueRowAction(baseDisabledReason ?? executionPausedSteerReason ?? steerUnsupportedReason ?? syntheticEditReason ?? autoSentReason),
+      steer: queueRowAction(baseDisabledReason ?? heldSteerReason ?? executionPausedSteerReason ?? steerUnsupportedReason ?? syntheticEditReason ?? autoSentReason),
       edit: queueRowAction(baseDisabledReason ?? syntheticEditReason ?? autoSentReason ?? orcaEditReason),
-      remove: queueRowAction(queueRowBaseDisabledReason({
-        busy: input.busy === true,
-        editLocked: false,
-        interactionLocked,
-        readOnlyReason: input.readOnlyReason,
-        steering,
-      }, localizer)),
+      remove: queueRowAction(removeDisabledReason),
     },
+    held,
+    holdAction: input.projection.queueHoldPerMessage === true
+      ? { kind: held ? 'release' : 'hold', ...queueRowAction(removeDisabledReason) }
+      : null,
     editLocked,
     hint: queueRowHint({
       editLocked,

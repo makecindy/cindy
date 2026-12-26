@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { DownloadProgress } from '../../shared/downloadProgress';
+import { subscribeUpdateStatusSync } from './updateStatusSync';
+
+const CHECKING_SYNC_INTERVAL_MS = 1000;
 
 export function useUpdateStatus() {
   const [status, setStatus] = useState<UpdateStatusPayload['status']>('idle');
@@ -11,19 +14,67 @@ export function useUpdateStatus() {
   useEffect(() => {
     const api = window.electronAPI;
     if (!api?.getUpdateStatus || !api.onUpdateStatus) return undefined;
-    api.getUpdateStatus().then((initial) => {
-      if (initial && typeof initial.status === 'string') {
-        setStatus(initial.status as UpdateStatusPayload['status']);
-        if (initial.version) setVersion(initial.version);
-        setErrorCode(initial.errorCode);
+    let cancelled = false;
+    let liveEventSeq = 0;
+    let syncGen = 0;
+    let checkingPollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const stopCheckingPoll = () => {
+      if (checkingPollTimer !== null) {
+        clearInterval(checkingPollTimer);
+        checkingPollTimer = null;
       }
-    }).catch(() => {});
+    };
+
+    const ensureCheckingPoll = () => {
+      if (cancelled || checkingPollTimer !== null) return;
+      checkingPollTimer = setInterval(syncStatus, CHECKING_SYNC_INTERVAL_MS);
+    };
+
+    const syncStatus = () => {
+      const seqAtStart = liveEventSeq;
+      const gen = ++syncGen;
+      api.getUpdateStatus().then((snapshot) => {
+        if (cancelled || liveEventSeq !== seqAtStart || gen !== syncGen) return;
+        if (snapshot && typeof snapshot.status === 'string') {
+          const nextStatus = snapshot.status as UpdateStatusPayload['status'];
+          if (nextStatus === 'checking') {
+            ensureCheckingPoll();
+          } else {
+            stopCheckingPoll();
+          }
+          setStatus(nextStatus);
+          if (snapshot.version) {
+            setVersion(snapshot.version);
+          } else if (nextStatus === 'idle' || nextStatus === 'checking' || nextStatus === 'error') {
+            setVersion(undefined);
+          }
+          setErrorCode(snapshot.errorCode);
+          if (nextStatus !== 'downloading' && nextStatus !== 'superseding') {
+            setProgress(undefined);
+            setDownload(undefined);
+          }
+        }
+      }).catch(() => {});
+    };
+
+    syncStatus();
+    const unsubscribeSync = subscribeUpdateStatusSync(syncStatus);
 
     const unsubscribe = api.onUpdateStatus((payload) => {
+      if (cancelled) return;
       if (payload && typeof payload.status === 'string') {
+        liveEventSeq += 1;
+        if (payload.status === 'checking') {
+          ensureCheckingPoll();
+        } else {
+          stopCheckingPoll();
+        }
         setStatus(payload.status);
         if (payload.version) {
           setVersion(payload.version);
+        } else if (payload.status === 'idle' || payload.status === 'error') {
+          setVersion(undefined);
         }
         setErrorCode(payload.errorCode);
         setProgress(typeof payload.progress === 'number' ? payload.progress : undefined);
@@ -32,10 +83,17 @@ export function useUpdateStatus() {
       }
     });
     const unsubscribeProgress = api.onAppUpdateProgress?.((payload) => {
+      if (cancelled) return;
       if (payload?.download) setDownload(payload.download);
+      if (payload?.failed || payload?.download?.phase === 'failed') {
+        syncStatus();
+      }
     });
 
     return () => {
+      cancelled = true;
+      stopCheckingPoll();
+      unsubscribeSync();
       unsubscribe();
       unsubscribeProgress?.();
     };

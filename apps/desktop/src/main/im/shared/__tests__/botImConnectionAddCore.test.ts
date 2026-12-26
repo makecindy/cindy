@@ -1,9 +1,12 @@
+import { AsyncResource } from 'node:async_hooks';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BotImConnectionRecord } from '../../../../shared/botImConnection';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../../device-link/invoke-context.js';
+import { admitTaskAction, assertTaskActionCurrent, TaskActionAuthorizationError } from '../../../maker-ipc/taskActionAuthorization.js';
 import { createBotImConnectionAdd, type BotImConnectionAddPorts } from '../botImConnectionAddCore';
 
 const h = vi.hoisted(() => ({
@@ -270,6 +273,82 @@ describe('iMessage config update (T4)', () => {
     await createBotImConnectionAdd(f.ports).updateIMessageConfig('bic_im', next, () => {});
     expect(f.updates).toHaveLength(1);
     expect(f.updates[0]).toMatchObject({ ownerAddress: 'b@example.com', listenPort: 4321 });
+  });
+
+  async function guardedUpdate(f: Awaited<ReturnType<typeof fixture>>, current: () => boolean) {
+    const assertCurrentSync = () => { if (!current()) throw new TaskActionAuthorizationError(); };
+    const call = {
+      sessionId: 'setup', server: 'cindy_helper' as const, tool: 'manage_teammate_channels',
+      args: { teammate_id: 'companion', operation: { action: 'update_imessage', channel: 'imessage' } },
+    };
+    const authorization = {
+      key: 'imessage-update', ownerInput: true, delegated: true,
+      assertCurrent: async () => assertCurrentSync(), assertCurrentSync,
+    };
+    const decision = await admitTaskAction(call, authorization);
+    if (!decision.ok || !decision.run) throw new Error('expected guarded update');
+    return { call, authorization, assertCurrentSync, run: <T>(operation: () => Promise<T>) =>
+      runDeviceLinkInvokeContext({ controllerDeviceId: 'test', channel: 'update' }, () => decision.run!(operation)) };
+  }
+
+  it('keeps iMessage credential updates, init and reconnect timers outside protected action contexts', async () => {
+    const f = await fixture();
+    withLiveIMessage(f);
+    let current = true;
+    const guarded = await guardedUpdate(f, () => current);
+    const resources: AsyncResource[] = [];
+    vi.useFakeTimers();
+    try {
+      f.bluebubbles.init.mockImplementation(async () => {
+        resources.push(new AsyncResource('synthetic-imessage-init'));
+        setTimeout(() => { resources.push(new AsyncResource('synthetic-imessage-reconnect')); }, 30_000);
+      });
+      f.bluebubbles.updateCredentials.mockImplementationOnce(async () => { await f.bluebubbles.init(); });
+      await guarded.run(() => createBotImConnectionAdd(f.ports).updateIMessageConfig('bic_im', next, guarded.assertCurrentSync));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(resources).toHaveLength(2);
+      current = false;
+      for (const resource of resources) {
+        expect(resource.runInAsyncScope(() => getDeviceLinkInvokeContext())).toBeNull();
+        await expect(resource.runInAsyncScope(() => assertTaskActionCurrent())).resolves.toBeUndefined();
+      }
+      expect(await admitTaskAction(guarded.call, guarded.authorization)).toMatchObject({
+        ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+      });
+    } finally {
+      for (const resource of resources) resource.emitDestroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps init during iMessage credential rollback outside protected action contexts', async () => {
+    const f = await fixture();
+    withLiveIMessage(f);
+    let current = true;
+    const guarded = await guardedUpdate(f, () => current);
+    let rollback!: AsyncResource;
+    f.bluebubbles.init.mockImplementationOnce(async () => {
+      rollback = new AsyncResource('synthetic-imessage-rollback');
+    });
+    f.bluebubbles.updateCredentials.mockImplementationOnce(async () => {
+      await f.bluebubbles.init();
+      throw new Error('BLUEBUBBLES_UPDATE_FAILED');
+    });
+    await expect(guarded.run(() =>
+      createBotImConnectionAdd(f.ports).updateIMessageConfig('bic_im', next, guarded.assertCurrentSync)))
+      .rejects.toThrow('BLUEBUBBLES_UPDATE_FAILED');
+    try {
+      current = false;
+      expect(f.bluebubbles.init).toHaveBeenCalledTimes(1);
+      expect(rollback).toBeDefined();
+      expect(rollback.runInAsyncScope(() => getDeviceLinkInvokeContext())).toBeNull();
+      await expect(rollback.runInAsyncScope(() => assertTaskActionCurrent())).resolves.toBeUndefined();
+      expect(await admitTaskAction(guarded.call, guarded.authorization)).toMatchObject({
+        ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+      });
+    } finally {
+      rollback?.emitDestroy();
+    }
   });
 });
 

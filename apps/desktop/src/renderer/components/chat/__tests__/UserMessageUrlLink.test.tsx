@@ -27,6 +27,7 @@ vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({
     invalidateRemotePrRefs: prState.invalidate,
     statusSource: {
+      getRawRefs: () => prState.refs,
       getSuccessfulStatusesForSession: (id: string) =>
         id === 'session-a' ? prState.statuses : new Map(),
       subscribe: (listener: () => void) => {
@@ -76,7 +77,7 @@ vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({
 }));
 
 vi.mock('@/lib/toast', () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(() => 'feedback'), update: vi.fn() },
 }));
 
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -383,26 +384,25 @@ describe('UserMessageUrlLink', () => {
       fireEvent.contextMenu(screen.getByRole('link'));
       fireEvent.click(screen.getByText('chat.markdownRenderer.addPrToHeader'));
       await act(async () => confirmStatus(rows[0], 'merged'));
-      expect(toast.info).toHaveBeenCalledWith('chat.markdownRenderer.prSavedNotInHeader');
+      expect(toast.update).toHaveBeenCalledExactlyOnceWith(
+        'feedback', 'chat.markdownRenderer.prSavedNotInHeader', { variant: 'info', duration: 2000 },
+      );
       expect(source === 'remote' ? prState.remote : prState.manage).toHaveBeenCalledTimes(1);
       expect(prState.listeners.size).toBe(0);
     });
   });
 
-  it('confirms only the save if statuses stay unknown, then ignores late updates', async () => {
-    vi.useFakeTimers();
-    try {
-      const rows = [7, 3, 2, 1].map(prRef);
-      addFromMenu('local', rows);
-      await act(async () => vi.runAllTimersAsync());
-      expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prSaved');
-      expect(prState.listeners.size).toBe(0);
-      confirmStatus(rows[0], 'merged');
-      expect(toast.success).toHaveBeenCalledTimes(1);
-      expect(toast.info).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+  it('ignores late statuses after the save confirmation closes', async () => {
+    const rows = [7, 3, 2, 1].map(prRef);
+    addFromMenu('local', rows);
+    await waitFor(() => expect(prState.listeners.size).toBe(1));
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      'chat.markdownRenderer.prAssociated', { onClose: expect.any(Function) },
+    );
+    await act(async () => vi.mocked(toast.info).mock.calls[0]?.[1]?.onClose?.());
+    expect(prState.listeners.size).toBe(0);
+    confirmStatus(rows[0], 'merged');
+    expect(toast.update).not.toHaveBeenCalled();
   });
 
   it('waits when another unresolved PR could free a slot for the newly closed PR', async () => {
@@ -410,9 +410,10 @@ describe('UserMessageUrlLink', () => {
     addFromMenu('local', rows, 'closed');
     prState.statuses.delete(prStatusKey(rows[1]));
     await waitFor(() => expect(prState.listeners.size).toBe(1));
-    expect(toast.info).not.toHaveBeenCalled();
     await act(async () => confirmStatus(rows[1], 'merged'));
-    expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader');
+    expect(toast.update).toHaveBeenCalledExactlyOnceWith(
+      'feedback', 'chat.markdownRenderer.prAddedToHeader', { variant: 'success', duration: 2000 },
+    );
   });
 
   it('respects explicit order and excludes removed and legacy associations', async () => {
@@ -442,7 +443,7 @@ describe('UserMessageUrlLink', () => {
       else view.rerender(<UserMessageUrlLink url={rows[0].url} sessionId="session-b" />);
       await act(async () => confirmStatus(rows[0], 'closed'));
       expect(toast.success).not.toHaveBeenCalled();
-      expect(toast.info).not.toHaveBeenCalled();
+      expect(toast.update).not.toHaveBeenCalled();
       expect(prState.listeners.size).toBe(0);
     } finally {
       owner.reset();

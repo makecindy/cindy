@@ -7,7 +7,9 @@ import type { SubscriptionPoolScheduling } from '../../shared/subscriptionAccoun
 
 import {
   effectiveConcurrencyLimit,
+  readProviderGroupCoolingInfo,
   type ProviderGroupConfig,
+  type ProviderGroupCoolingInfo,
   type ProviderGroupMember,
   type ProviderGroupMemberQuota,
   type ProviderGroupDisplayRead,
@@ -83,7 +85,7 @@ export const PROVIDER_GROUP_LOCAL_PROVISIONAL_MS = 30_000;
 export type ProviderGroupPickResult =
   | { kind: 'none' }
   | { kind: 'member'; member: ProviderGroupMember; label: string; resolved: ResolvedProviderGroupMember[]; facts?: SchedulableMember }
-  | { kind: 'unavailable'; resolved: ResolvedProviderGroupMember[]; usageLimit?: ProviderGroupUsageLimit; full?: true };
+  | { kind: 'unavailable'; resolved: ResolvedProviderGroupMember[]; usageLimit?: ProviderGroupUsageLimit; cooling?: ProviderGroupCoolingInfo; full?: true };
 
 export interface ProviderGroupRouter {
   pick(input: ProviderGroupPickInput): Promise<ProviderGroupPickResult>;
@@ -428,8 +430,9 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
         if (!input.quotaRebalance && routeMembersFull(schedulable, { exclude: input.exclude })) {
           return { kind: 'unavailable', resolved, full: true };
         }
-        const limited = resolved.filter((r) => !paused(r) && !input.exclude?.has(r.member.key)
-          && offersModel(r, input))
+        const eligible = resolved.filter((r) => !paused(r) && !input.exclude?.has(r.member.key)
+          && offersModel(r, input));
+        const limited = eligible
           .map((r) => {
             const quota = usageState(r, input.model, now, input.agentKind);
             return { ...quota, resetAtMs: quota.resetAtMs === null ? null
@@ -437,9 +440,25 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           })
           .filter((quota) => quota.limited);
         const resets = limited.flatMap((quota) => quota.resetAtMs === null ? [] : [quota.resetAtMs]);
+        if (limited.length > 0) {
+          return {
+            kind: 'unavailable', resolved,
+            usageLimit: { resetAtMs: resets.length > 0 ? Math.min(...resets) : null },
+          };
+        }
+        const cooled = !input.quotaRebalance
+          ? eligible.flatMap((r) => {
+              if (r.providerContinuity !== undefined && r.providerContinuity.remainingMs <= 0) return [];
+              const until = cooledUntil(r.member.key);
+              return until !== null && Number.isFinite(until) && until > now ? [Math.ceil(until)] : [];
+            })
+          : [];
+        const cooling = cooled.length > 0
+          ? readProviderGroupCoolingInfo({ model: input.model, resetAtMs: Math.min(...cooled) })
+          : undefined;
         return {
           kind: 'unavailable', resolved,
-          ...(limited.length > 0 ? { usageLimit: { resetAtMs: resets.length > 0 ? Math.min(...resets) : null } } : {}),
+          ...(cooling ? { cooling } : {}),
         };
       }
       if (input.quotaRebalance) {

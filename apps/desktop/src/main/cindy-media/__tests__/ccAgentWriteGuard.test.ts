@@ -8,10 +8,9 @@ const ALLOWED_FILES = new Set([
   'cindy-media/legacyDeadDirs.ts',
   'im/host.ts',
   'imageCacheStore.ts',
-  'modelCacheStore.ts',
+  'reservedMediaUrlCore.ts',
   'session-share/sessionShareExport.ts',
   'session-share/sessionShareImport.ts',
-  'videoCacheStore.ts',
 ]);
 
 function* walkTsFiles(dir: string): Generator<string> {

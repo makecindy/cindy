@@ -381,6 +381,7 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       (item) => item.role === 'AXTextArea' && item.label === 'Smoke message',
     );
     check(freshInput?.element_token, 'fresh input token available for native typing');
+    if (process.platform === 'win32') window.focus();
     const typedValue = '原生输入测试🙂\n第二行内容';
     const typed = await call('type_text', {
       ...targetArgs,
@@ -419,6 +420,17 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
         mode: 'default', screenshot: path.join(root, 'drag-background.png'),
       });
       check('refused' in refused && refused.refused, 'macOS refuses a host drag without changing the selection');
+      await waitForIdle();
+    } else if (process.platform === 'win32') {
+      currentStep = 'background window drag';
+      const background = await verifyWindowDrag(window, targetArgs, call, screen, process.platform, {
+        mode: 'default', screenshot: path.join(root, 'drag-background.png'),
+      });
+      report.backgroundDrag = background;
+      check(
+        ('passed' in background && background.passed) || ('advised' in background && background.advised),
+        'background drag selects text or directs the agent to foreground delivery',
+      );
       await waitForIdle();
     }
     currentStep = 'window drag';

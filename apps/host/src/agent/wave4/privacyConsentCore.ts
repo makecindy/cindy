@@ -81,7 +81,7 @@ export function createConsentWriter(ports: PrivacyConsentServices) {
   return async (ctx: HostIpcHandlerContext, channel: ConsentChannel, raw: unknown) => {
     const { signal, owner, callerDocument } = ctx;
     const transport = transports.get(signal) ?? deny();
-    const lease = ports.admission ?? deny();
+    const lease = ports.admission;
     if (ctx.caller !== 'local' || !callerDocument || !ctx.registerReplyCheck || getDeviceLinkInvokeContext() ||
         !transport.active() || !transport.instance || transport.key.asymmetricKeyType !== 'ed25519' ||
         transport.signedOut !== (owner.dataOwnerId === null)) deny();
@@ -100,19 +100,21 @@ export function createConsentWriter(ports: PrivacyConsentServices) {
       assertHostTaskOwner(authority, owner);
       if (!transport.active() || ports.admission !== lease || ports.profileDir !== root ||
           authority !== ports.taskWriteAdmission || captureProfileDirectory(root).identity !== profile ||
-          captureProfileDirectory(lease.profile).identity !== profile) deny();
+          (lease && captureProfileDirectory(lease.profile).identity !== profile)) deny();
     };
     const check = () => {
       current();
-      lease.assertCurrent();
+      lease?.assertCurrent();
       writable();
     };
     check();
     ctx.registerReplyCheck(() => {
       try {
         current();
-        if ('assertDeliveryCurrent' in lease && typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
-        else lease.assertCurrent();
+        if (lease) {
+          if ('assertDeliveryCurrent' in lease && typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+          else lease.assertCurrent();
+        }
         return true;
       } catch { return false; }
     });

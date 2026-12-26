@@ -9,6 +9,7 @@ import type { ProviderConnectionProbeSpec, ProviderConnectionTestResult, Protoco
 import { classifyProviderError, providerNetworkErrorCode } from '../../shared/providerErrors.js';
 import { invocationModelRecord, probePiProvider, readBoundedResponseText } from './pi-provider-transport.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
+import { isZhipuQuotaError } from './zhipuQuotaError.js';
 
 type ProbeSpec = ProviderConnectionProbeSpec & { nativeModel?: ProviderModelRecord; providerId?: string };
 
@@ -18,7 +19,7 @@ const API: Record<ProviderProtocolCandidate['wireProtocol'], PiModelApi> = {
 };
 const BLOCKED = new Set(['AUTH_INVALID', 'AUTH_FORBIDDEN', 'QUOTA_EXCEEDED', 'RATE_LIMITED', 'MODEL_NOT_FOUND']);
 
-function failure(status: number | undefined, bodyText: string, accepted: boolean): ProviderConnectionTestResult {
+function failure(status: number | undefined, bodyText: string, accepted: boolean, upstreamUrl = ''): ProviderConnectionTestResult {
   if (accepted && bodyText) {
     try {
       const error = JSON.parse(bodyText);
@@ -28,7 +29,10 @@ function failure(status: number | undefined, bodyText: string, accepted: boolean
           : /rate_limit/.test(type) ? 429 : /model_not_found/.test(type) ? 404 : 400;
     } catch { }
   }
-  const cls = classifyProviderError({ status, bodyText });
+  const classified = classifyProviderError({ status, bodyText });
+  const cls = status !== undefined && isZhipuQuotaError(status, upstreamUrl, bodyText)
+    ? { ...classified, code: 'QUOTA_EXCEEDED' as const, retryable: false }
+    : classified;
   let decision: ProtocolProbeDecision = BLOCKED.has(cls.code) ? 'blocked' : 'inconclusive';
   if (!accepted && [400, 404, 405, 415, 422].includes(status ?? 0)
     && !BLOCKED.has(cls.code)
@@ -136,7 +140,7 @@ async function attempt(
     if (!response.ok) {
       const text = await readBoundedResponseText(response);
       try { observe(JSON.parse(text)); } catch { }
-      rejected = failure(response.status, text, accepted);
+      rejected = failure(response.status, text, accepted, response.url || candidate.baseUrl);
       return new Response(text, { status: response.status, headers: response.headers });
     }
     accepted = true;

@@ -8,9 +8,19 @@
   },
   "link": {
     "title": "供方分享",
-    "heading": "請於機上啟此連結",
-    "body": "供方分享唯可於機上之 {{appName}} 中申請與使用。將連結遣至君之機後點開，或貼於「規制 → 模型供方 → 分享予吾之供方」。",
-    "note": "分享連結生後 5 分鐘內有效，唯可用一次。",
+    "heading": "{{owner}} 邀君用 {{provider}}",
+    "body": "由「{{device}}」受之。用時，對話與所讀檔案之文皆經彼機，用量歸彼帳號。",
+    "accept": "接受分享",
+    "choose": "擇接收之電腦",
+    "login": "請先登入，再啟此連結。",
+    "offline": "請使同帳號電腦在線，允遠控後再試。",
+    "update": "請更新接收之電腦上之 Cindy，或錄連結至電腦啟之。",
+    "invalid": "連結無效，請另索新連結。",
+    "self": "此乃己有之供方，無須接受。",
+    "approved": "已加入，可於「{{device}}」之模型列中擇此供方。",
+    "pending": "待彼允之。若須核驗，配對碼為 {{code}}。",
+    "uncertain": "未能確認，請先查電腦之模型列。",
+    "note": "分享連結生後二十四時內有效，僅可用一次。",
     "copy": "錄分享連結",
     "copied": "分享連結已錄",
     "copyFailed": "分享連結未能錄，請稍後再試"
@@ -29,11 +39,13 @@
       "pendingCount_other": "{{count}} 件分享之請待理",
       "shareOther": "分享他供方",
       "emptyTitle": "無可理之機",
-      "emptyCopy": "使機上之 Cindy 在線，且許遠端控制，即可於此察限額、生分享連結、理來請。",
+      "emptyCopy": "使電腦上之 Cindy 保持在線並許遠端控制，即可於此覽配額、生連結並理已享成員。",
       "unreachable": "不在線或未許遠端控制：{{devices}}。可連之後，自見於此。",
       "needsUpdate": "須先更新 {{devices}} 上之 Cindy，方可於手機理分享。",
       "failed": "{{devices}} 之分享資訊未載，下拉可再試。",
-      "note": "分享存於供方所在之機，理之時彼機須在線。"
+      "note": "分享存於供方所在之機，理之時彼機須在線。",
+      "unusedLinksCount_one": "{{count}} 條未用連結",
+      "unusedLinksCount_other": "{{count}} 條未用連結"
     },
     "pick": {
       "title": "擇欲分享之供方",
@@ -54,11 +66,17 @@
       "expired": "已逾期",
       "waiting": "候彼來請…",
       "checking": "方核此供方之狀…",
-      "footer": "連結唯可用一次，生後 5 分鐘內有效。遣予彼後請留於此頁，待彼來請，於上方核對合符碼而後許之。",
+      "footer": "連結僅可用一次，生後二十四時內有效。傳予彼後即可離此頁，彼啟之即入。",
       "gateInvocation": "此供方尚未啟「允許遠端呼叫」，既有分享暫不可用，亦不能生新連結。",
       "gateMissing": "彼機上尋不得此供方，或已移除。",
       "failed": "分享連結未能生，請稍後再試。",
-      "needsUpdate": "須先更新供方所在之機的 Cindy 或分享服務，方可於手機生連結。"
+      "needsUpdate": "須先更新供方所在之機的 Cindy 或分享服務，方可於手機生連結。",
+      "expiresInHours": "{{hours}} 時後失效",
+      "expiresInHoursMinutes": "{{hours}} 時 {{minutes}} 分後失效",
+      "unusedTitle": "未用之分享連結",
+      "createdAt": "{{time}}所生",
+      "revoke": "撤銷",
+      "revoked": "已撤銷分享連結，此連結已廢"
     },
     "pending": {
       "title": "待理",
@@ -68,7 +86,7 @@
       "pairingAria": "合符碼 {{digits}}",
       "pairingHint": "許之前，可經遣連結之管道問彼一句：「君所見之配對碼為何？」相符乃許。",
       "callout": "許之，則 {{name}} 可於己之差事中用 {{provider}} 之模型。Agent 於供方所在之機執行，耗用計入君之 {{provider}}。君可隨時於「{{provider}} · 遠端與分享」中閉之或刪之。",
-      "calloutGroup": "許之，則 {{name}} 可於己之差事中用 {{provider}} 之模型。由供方組擇一機執行 Agent，耗用計入君之 {{provider}}。君可隨時於「{{provider}} · 遠端與分享」中閉之或刪之。",
+      "calloutGroup": "許之，則 {{name}} 可於己之差事中用 {{provider}} 之模型。由機組擇一機執行 Agent，耗用計入君之 {{provider}}。君可隨時於「{{provider}} · 遠端與分享」中閉之或刪之。",
       "calloutClaudeEmail": "{{name}} 用之時，Agent 可見君登入 Claude 所用之電子郵件地址。",
       "calloutUnknown": "若君不識申請之人，請拒之；拒後此連結即廢。",
       "approve": "許分享",
@@ -121,8 +139,17 @@
       "statusRunning_one": "無恙 · {{count}} 件差事方行",
       "statusRunning_other": "無恙 · {{count}} 件差事方行",
       "statusPaused": "已暫止",
-      "empty": "尚未與人分享。生分享連結遣之，待彼來請、君頷首許之，其名自見於此。",
-      "footer": "欲暫停或刪除分享、調整供方組，請於機上之「規制 → 模型供方」行之。"
+      "empty": "尚未分享予人。生連結傳之，彼啟之即入，汝可隨時暫止或除名。",
+      "footer": "汝可隨時於此暫止、復啟或除名；若欲調機組或用量限額，請於電腦「規制 → 模型供方」行之。",
+      "pause": "暫止",
+      "resume": "復啟",
+      "remove": "除名",
+      "paused": "已暫止對 {{name}} 之分享",
+      "resumed": "已復啟對 {{name}} 之分享",
+      "removed": "已除 {{name}} 之分享",
+      "removeConfirmTitle": "除 {{name}} 之分享？",
+      "removeConfirmBody": "{{name}} 將即刻不得用 {{provider}}，進行中之任務亦止。他日再享，須另生新連結。",
+      "removeConfirm": "除名"
     }
   }
 }

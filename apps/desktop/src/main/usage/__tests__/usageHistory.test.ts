@@ -457,6 +457,29 @@ describe('readUsageHistoryWith', () => {
     expect(cnyChosen.totals.last30Days.amount).toBeCloseTo(3 + 2 * 7.25);
   });
 
+  it('ignores model rows outside the model window when choosing the display currency', async () => {
+    setActiveLedgerCurrency('CNY');
+    applyUsdCnyRate({ rate: 7.25, publishedAt: '2026-12-05T00:00:00Z' });
+    const cny: RegionalMoney = { amount: 3, currency: 'CNY', approximate: false, kind: 'actual-cost' };
+    const oldUsdEstimate: RegionalMoney = {
+      amount: 2,
+      currency: 'USD',
+      approximate: true,
+      kind: 'value-estimate',
+      estimateReasons: ['subscription-value', 'reference-price'],
+    };
+    const result = await readUsageHistoryWith(makeDeps({
+      getAllSpendDays: async () => [{ day: TODAY, monies: [cny] }],
+      getModelUsageSince: async () => [
+        modelRow('2026-04-01', 'claude-code', claudeSubscriptionUsageModelKey('claude-opus-4-8'), oldUsdEstimate, { inputTokens: 10 }),
+        modelRow(TODAY, 'pi', 'recent-model', cny, { inputTokens: 20 }),
+      ],
+    }));
+    expect(result.currencies).toEqual(['CNY']);
+    expect(result.totals.today).toEqual(cny);
+    expect(result.modelDaily.map((row) => row.money.currency)).toEqual(['CNY']);
+  });
+
   it.each(['CNY', 'USD'] as const)('projects %s account and subscription presentation without dropping foreign rows', async (currency) => {
     setActiveLedgerCurrency(currency);
     const rate = usdToCnyRate();
@@ -1099,7 +1122,7 @@ describe('readUsageHistoryWith', () => {
 });
 
 describe('production cache and empty payload', () => {
-  it.each([5, 6, 7, 8, 9, 10, 11, 12])('recomputes old caches and reuses v12 cache (version %i)', async (version) => {
+  it.each([5, 6, 7, 8, 9, 10, 11, 12, 13])('recomputes old caches and reuses v13 cache (version %i)', async (version) => {
     setActiveLedgerCurrency('CNY');
     const usd: RegionalMoney = { amount: 10, currency: 'USD', approximate: false, kind: 'actual-cost' };
     const cached = emptyUsageHistoryPayload();
@@ -1111,8 +1134,8 @@ describe('production cache and empty payload', () => {
     await writeFile(file, JSON.stringify({ version, optsKey: 'user=user-a|days=30', payload: cached }));
     vi.mocked(getAllSpendDays).mockResolvedValue([{ day: TODAY, monies: [usd] }]);
     const result = await readUsageHistory({ days: 30 });
-    expect(result.totals.today.amount).toBe(version === 12 ? 67 : 10);
-    expect(result.stale).toBe(version === 12);
+    expect(result.totals.today.amount).toBe(version === 13 ? 67 : 10);
+    expect(result.stale).toBe(version === 13);
     await readUsageHistory({ days: 30, forceRefresh: true });
   });
 
@@ -1182,7 +1205,7 @@ describe('production cache and empty payload', () => {
         ),
       );
       expect(raw).toMatchObject({
-        version: 12,
+        version: 13,
         optsKey: 'user=user-a|days=30',
         payload: {
           totals: {
@@ -1279,6 +1302,22 @@ describe('multi-device scope', () => {
     });
   });
 
+  it('unions providers only for active years and the chosen computers, keeping legacy peers partial', async () => {
+    const year = TODAY.slice(0, 4);
+    const shared = 'a'.repeat(24);
+    const base = makeDeps({
+      getProviderYears: () => ({ [year]: [shared, 'b'.repeat(24)] }),
+      getModelUsageSince: async () => [modelRow(TODAY, 'codex', 'gpt-5.5', actual(0), { inputTokens: 10 })],
+    });
+    const remote = { ...peerRows, providerYears: { [year]: [shared, 'c'.repeat(24)], 2019: [shared] } };
+    const snapshot = { peerRows: new Map([['one', remote], ['legacy', peerRows]]) };
+    const read = (id: string) => readUsageHistoryWith(usageHistoryDepsForScope(base, id, snapshot), { modelDays: 'all' });
+    expect((await read('all')).providersByYear).toEqual({ [year]: { count: 3, partial: true } });
+    expect((await read('one')).providersByYear).toEqual({ [year]: { count: 2, partial: false } });
+    expect((await read('local')).providersByYear).toEqual({ [year]: { count: 2, partial: false } });
+    expect((await readUsageHistoryWith(base)).providersByYear).toBeUndefined();
+  });
+
   it('aggregates local plus peer rows for all devices, and only the peer for a device scope', async () => {
     const base = makeDeps({
       getAllSpendDays: async () => [{ day: TODAY, monies: [actual(2)] }],
@@ -1294,6 +1333,7 @@ describe('multi-device scope', () => {
     });
     expect(all.totals.today).toEqual(actual(5));
     expect(all.totals.todayTokens).toBe(140);
+    expect(all.activeComputersByYear?.[TODAY.slice(0, 4)]).toBe(2);
     expect(all.modelDaily.filter((row) => row.day === TODAY)).toHaveLength(1);
     expect(all.streak.current).toBe(2);
 
@@ -1378,7 +1418,7 @@ todayKey: () => TODAY,
         return { ok: true, result: response };
       },
       readCache: async () => null,
-      writeCache: async () => undefined,
+      writeCache: async () => true,
       now: () => Date.now(),
     };
     configurePeerUsageSync(deps);
@@ -1445,7 +1485,7 @@ todayKey: () => TODAY,
         return { ok: true, result: response };
       },
       readCache: async () => null,
-      writeCache: async () => undefined,
+      writeCache: async () => true,
       now: () => Date.now(),
     });
 
@@ -1483,7 +1523,7 @@ todayKey: () => TODAY,
       }),
       invoke: async () => ({ ok: false, error: { code: 'TIMEOUT', message: 'unused' } }),
       readCache: async () => null,
-      writeCache: async () => undefined,
+      writeCache: async () => true,
       now: () => now,
     });
     const opts = { days: 'all' as const, modelDays: 'all' as const, device: 'all' };
@@ -1534,7 +1574,7 @@ todayKey: () => TODAY,
         ),
       }),
       readCache: async () => null,
-      writeCache: async () => undefined,
+      writeCache: async () => true,
       now: () => now,
     });
     const opts = { days: 'all' as const, modelDays: 'all' as const, device: 'all' };

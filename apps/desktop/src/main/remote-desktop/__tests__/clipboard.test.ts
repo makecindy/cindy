@@ -43,7 +43,7 @@ beforeEach(() => {
   mocks.clipboard.readHTML.mockReturnValue('<p>caption</p>');
   mocks.clipboard.readRTF.mockReturnValue('rtf caption');
 });
-it.each(['CF_HDROP', 'public.file-url', 'text/uri-list'])(
+it.each(['CF_HDROP', 'public.file-url', 'text/uri-list', 'FileNameW', 'FileName', 'Shell IDList Array', 'FileDrop'])(
   'copies inline image without %s metadata or paths',
   async (format) => {
     mocks.clipboard.availableFormats.mockReturnValue([format, 'image/png', 'text/plain']);

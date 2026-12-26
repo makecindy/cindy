@@ -11,6 +11,7 @@ const native = vi.hoisted(() => ({
   listeners: new Set<(value: string) => void>(),
   invoke: vi.fn(),
   postMessage: vi.fn<(value: string) => void>(),
+  gone: vi.fn<(event: { nativeEvent: { didCrash: boolean } }) => void>(),
   onMessage: undefined as ((event: { nativeEvent: { data: string } }) => void) | undefined,
 }));
 
@@ -33,8 +34,9 @@ vi.mock("react-native", () => ({
   },
 }));
 vi.mock("react-native-webview", () => ({
-  default: ({ ref, onMessage }: { ref: Ref<{ postMessage(value: string): void }>; onMessage: typeof native.onMessage }) => {
+  default: ({ ref, onMessage, onRenderProcessGone }: { onRenderProcessGone: typeof native.gone; ref: Ref<{ postMessage(value: string): void }>; onMessage: typeof native.onMessage }) => {
     native.onMessage = onMessage;
+    native.gone = onRenderProcessGone;
     useImperativeHandle(ref, () => ({ postMessage: native.postMessage }), []);
     return <div data-testid="legacy-webview" />;
   },
@@ -52,11 +54,14 @@ vi.mock("@/theme", () => ({
   fontWeight: {}, lineHeight: {}, radius: {}, spacing: {}, typeScale: {},
 }));
 vi.mock("../plugins/PluginNativeIntent", () => ({ PluginNativeIntent: () => null }));
+vi.mock("../../modules/cindy-html-preview/src/CindyHtmlPreviewModule", () => ({ default: null }));
 vi.mock("../plugins/PluginDirectoryPicker", () => ({ PluginDirectoryPicker: () => null }));
 vi.mock("../plugins/PluginModelPicker", () => ({ PluginModelPicker: () => null }));
 
 afterEach(() => {
   cleanup();
+  native.invoke.mockReset();
+  native.postMessage.mockClear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -119,4 +124,49 @@ it("suspends the released page flow and resumes a failed poll after reconnect wi
     .filter(value => value.type === "lifecycle").map(value => value.active)).toEqual([true, false, true]);
   view.unmount();
   expect(actions().at(-1)).toEqual(["close", { pageId: page.pageId }]);
+});
+
+it.each([true, false])("closes a lost plugin renderer once and ignores late polls and messages after reopen (didCrash=%s)", async didCrash => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const html = "<p>Practice</p>", mime = "text/html";
+  const page = { ...legacyDocument, files: [{ path: legacyDocument.entry, size: html.length, mime }] };
+  const pending = Promise.withResolvers<unknown>();
+  const actions: string[] = [];
+  native.invoke.mockImplementation(async (_device, _channel, [request], options) => {
+    options?.preSend?.();
+    actions.push(request.actionId);
+    if (request.actionId === "open:panel") return { result: page };
+    if (request.actionId === "asset") return { result: { mime, base64: btoa(html) } };
+    if (request.actionId === "poll") return pending.promise;
+    return { result: {} };
+  });
+  const registerBack = vi.fn();
+  const view = render(<PluginPage deviceId="device" pluginId={page.pluginId} surface="panel" onTask={vi.fn()} registerBack={registerBack} />);
+  await act(async () => {});
+  const oldNode = view.getByTestId("legacy-webview");
+  const gone = native.gone, message = native.onMessage!;
+  const event = (type: string) => ({ nativeEvent: { data: JSON.stringify({ pageId: page.pageId, type, canGoBack: true, channel: "practice-ui" }) } });
+  await act(async () => { message(event("ready")); message(event("navigation")); });
+  expect(registerBack).toHaveBeenLastCalledWith(expect.any(Function));
+  await act(async () => { gone({ nativeEvent: { didCrash } }); gone({ nativeEvent: { didCrash } }); });
+  expect(registerBack).toHaveBeenLastCalledWith(null);
+  expect(view.queryByTestId("legacy-webview")).toBeNull();
+  await act(async () => pending.resolve({ result: { events: [], confirms: [] } }));
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(actions).toEqual(["open:panel", "asset", "poll", "close"]);
+  await act(async () => view.getByText("plugins.reopen").click());
+  const fresh = view.getByTestId("legacy-webview");
+  expect(fresh).not.toBe(oldNode);
+  await act(async () => {
+    gone({ nativeEvent: { didCrash } });
+    message(event("post"));
+    message(event("ready"));
+    native.onMessage!(event("ready"));
+  });
+  expect(view.getByTestId("legacy-webview")).toBe(fresh);
+  expect(view.queryByText("plugins.pageUnconfirmed")).toBeNull();
+  expect(actions).toEqual(["open:panel", "asset", "poll", "close", "open:panel", "asset", "poll"]);
+  view.unmount();
+  expect(actions.filter(action => action === "close")).toHaveLength(2);
 });

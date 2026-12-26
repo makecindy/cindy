@@ -66,6 +66,8 @@ export interface RemoteSession {
   agentDeviceId?: string | null;
   agentSwitchIntent?: RemoteSessionAgentSwitchIntent | null;
   pluginEngineSwitchIntent?: import('./pluginEngines').MobilePluginEngineSwitchIntent | null;
+  pluginEngineDisplay?: import('@cindy/maker-shared').SessionPluginEngineDisplay | null;
+  remoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   modelGroupBinding?: RemoteSessionModelGroupBinding | null;
   source?: string | null;
   imChannel?: string | null;
@@ -118,7 +120,12 @@ export interface RemoteSession {
   cacheSeeded?: boolean;
   pendingLocalCreation?: boolean;
   creationPreviewOnly?: boolean;
-  sideChatCreationError?: 'session.sideChat.unsupported' | 'session.sideChat.waitForReply' | 'session.sideChat.createFailed';
+  sideChatCreationError?:
+    | 'session.sideChat.unsupported'
+    | 'session.sideChat.waitForReply'
+    | 'session.sideChat.unavailable'
+    | 'message.queue.codexResumeNotReady'
+    | 'session.sideChat.createFailed';
 }
 
 export interface RemoteSessionModelGroupBinding {
@@ -222,6 +229,7 @@ export interface RemoteSerializedAttachment {
 export interface QueuedRemoteMessage {
   waitingForRemoteAccount?: true;
   durableDelivery?: true;
+  held?: true;
   clientId: string;
   text: string;
   persistedContent: string;
@@ -287,6 +295,7 @@ export interface InputProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: boolean;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];

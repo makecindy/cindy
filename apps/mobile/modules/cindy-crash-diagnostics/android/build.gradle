@@ -1,0 +1,15 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'app.cindy.crashdiagnostics'
+version = '0.1.0'
+dependencies {
+  implementation 'androidx.annotation:annotation:1.9.1'
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.json:json:20240303'
+}
+android {
+  namespace 'app.cindy.crashdiagnostics'
+  defaultConfig { minSdkVersion 24 }
+}

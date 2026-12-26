@@ -199,7 +199,11 @@ async function readCallerBotChain(callerSessionId: string) {
 
 async function unwrap(invoke: Invoke, deviceId: string, channel: string, args: unknown[]): Promise<unknown> {
   const response = await invoke(deviceId, channel, args);
-  if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`);
+  if (!response.ok) {
+    const error = new Error(`${response.error.code}: ${response.error.message}`);
+    if (channel === 'maker:list-active') throw Object.assign(error, { code: response.error.code });
+    throw error;
+  }
   return response.result;
 }
 
@@ -419,10 +423,15 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         }
       },
       readActivity: async (deviceId, sessionId) => {
-        const list = parseActiveSessionList(await unwrap(host.invokeRemote, deviceId, 'maker:list-active', [
+        const response = await unwrap(host.invokeRemote, deviceId, 'maker:list-active', [
           { summary: true, snapshotVersion: 2 },
-        ]));
-        if (!list) throw Object.assign(new Error('Unexpected active session list'), { code: 'REMOTE_SHAPE' });
+        ]);
+        const list = parseActiveSessionList(response);
+        if (!list) {
+          const missing = response == null || (typeof response === 'object'
+            && 'format' in response && response.format === 'active-sessions-v2' && Object.keys(response).length === 1);
+          throw Object.assign(new Error('Unexpected active session list'), { code: missing ? 'REMOTE_SHAPE' : 'REMOTE_REJECTED' });
+        }
         const row = (list as Array<{
           sessionId?: unknown;
           isTurnRunning?: unknown;

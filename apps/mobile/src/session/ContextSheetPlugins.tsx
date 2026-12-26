@@ -131,7 +131,18 @@ export function ComposerPluginPalette({ deviceId, workingDir, draft, disabled, h
   const icon = <Plug color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />;
   let status: ReactNode = null;
   if (!deviceId) status = <TextStatus text={t('session.common.pluginsChooseDevice')} styles={styles} />;
-  else if (current?.failed) status = <Pressable onPress={reload} style={styles.statusRow} testID={testID + '.retry'}><RotateCcw color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} /><TextStatus text={t('session.common.pluginsReload')} styles={styles} /></Pressable>;
+  else if (current?.failed) status = (
+    <Pressable
+      accessibilityLabel={t('session.common.pluginsReload')}
+      accessibilityRole="button"
+      onPress={reload}
+      style={({ pressed }) => [styles.statusRow, pressed && styles.rowPressed]}
+      testID={testID + '.retry'}
+    >
+      <RotateCcw color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+      <TextStatus text={t('session.common.pluginsReload')} styles={styles} />
+    </Pressable>
+  );
   else if (!current || current.loading) status = <View style={styles.statusRow}><ActivityIndicator color={colors.textSecondary} /><TextStatus text={t('session.common.pluginsLoading')} styles={styles} /></View>;
   else if (current.plugins.length === 0) status = <TextStatus text={t('session.common.pluginsEmpty')} styles={styles} />;
   else if (visiblePlugins.length === 0) status = <TextStatus text={t('session.common.noMatchingCommands')} styles={styles} />;

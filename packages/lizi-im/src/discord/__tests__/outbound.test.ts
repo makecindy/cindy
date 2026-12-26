@@ -59,8 +59,47 @@ describe('DiscordIM outbound', () => {
     expect(result).toEqual({ messageId: 'dm-1|m1' });
   });
 
-  it('allows files exactly at the 8MiB boundary', async () => {
-    const file = tempFile(8 * 1024 * 1024);
+  it('keeps an indented code fence closed and reopened when splitting a long answer', async () => {
+    const channel = makeChannel('dm-1');
+    const im = makeIm(channel);
+    const codeLines = Array.from(
+      { length: 90 },
+      (_, index) => `   const **value${index}** = "保持代码原样";`,
+    );
+    const markdown = [
+      '1. 运行下面的脚本：',
+      '',
+      '   ```ts',
+      ...codeLines,
+      '   ```',
+      '',
+      '2. 完成后查看输出。',
+    ].join('\n');
+
+    await im.sendMarkdownText('user-1', markdown);
+
+    const chunks = channel.send.mock.calls.map(([payload]) => String(payload));
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      let inCode = false;
+      for (const line of chunk.split('\n')) {
+        if (/^[ \t]*```/.test(line)) {
+          inCode = !inCode;
+          continue;
+        }
+        if (line.includes('const **value')) {
+          expect(inCode, `code line rendered outside a fence:\n${chunk}`).toBe(true);
+        }
+        if (line.includes('2. 完成后查看输出。')) {
+          expect(inCode, `prose rendered inside a fence:\n${chunk}`).toBe(false);
+        }
+      }
+      expect(inCode, `chunk ends with an unclosed code fence:\n${chunk}`).toBe(false);
+    }
+  });
+
+  it('lets Discord decide the target limit above 20 MiB', async () => {
+    const file = tempFile(24 * 1024 * 1024 + 1);
     const channel = makeChannel('dm-1');
     const im = makeIm(channel);
 
@@ -72,8 +111,8 @@ describe('DiscordIM outbound', () => {
     });
   });
 
-  it('rejects files over 8MiB before upload', async () => {
-    const file = tempFile(8 * 1024 * 1024 + 1);
+  it('rejects files occupying the entire 25 MiB request before upload', async () => {
+    const file = tempFile(25 * 1024 * 1024);
     const channel = makeChannel('dm-1');
     const im = makeIm(channel);
 

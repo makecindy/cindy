@@ -1,6 +1,7 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import {
   commitDesktopBoundScheduleModelGroupDecision,
+  findDesktopModelGroupLocationName,
   modelGroupSessionStart,
   resolveDesktopBoundScheduleModelGroup,
 } from '../model-groups/sessionStart.desktop.js';
@@ -59,7 +60,7 @@ import { withoutScheduleReplyOrigin } from './replyOrigin';
 import { scheduledReplyRequest, shouldSendScheduleOwnerNotification } from './replyOrigin.desktop';
 import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission, pluginEngineSettingsOf } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
@@ -160,6 +161,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         resolveDesktopBoundScheduleModelGroup(request, (sessionId, permanentTarget) =>
           readSessionPermanentModelGroupSelection(sessionId, permanentTarget)),
       commitBoundModelGroupDecision: (decisionId) => commitDesktopBoundScheduleModelGroupDecision(decisionId),
+      remoteSourceName: findDesktopModelGroupLocationName,
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
       maker: deps.maker,
       bootstrapSession: bootstrapScheduledSession,
@@ -217,9 +219,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         const target = { providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
-          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
+          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        return admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
+        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
+          pluginEngineSettingsOf);
       },
       schedulerQueue: {
         getLastUserActionAt: getSessionLastUserActionAt,

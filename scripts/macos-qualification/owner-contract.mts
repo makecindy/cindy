@@ -94,7 +94,7 @@ if (role === 'contend' || role === 'takeover') {
     let onStop!: () => void;
     const stopped = new Promise<void>(resolve => { onStop = resolve; });
     const server = createHostServer({ token:'synthetic',instanceId:'fixture',createSession:({id}:{id:string})=>append(id),
-      requestStop:onStop, readSessionOwnerStamp:()=>({dataOwnerId:owner,ownerGeneration:1}) });
+      claimStop:()=>({status:'accepted',start:onStop,withdraw(){}}), readSessionOwnerStamp:()=>({dataOwnerId:owner,ownerGeneration:1}) });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     let unpublish;
     try {

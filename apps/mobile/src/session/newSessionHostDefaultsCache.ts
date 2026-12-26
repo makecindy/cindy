@@ -1,6 +1,6 @@
 import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
-import { getColdStartValue, putColdStartValue } from './mobileColdStartCache';
+import { flushColdStartCache, getColdStartValue, putColdStartValue } from './mobileColdStartCache';
 import { hostDraftModelGroupFromDefaults, type NewSessionAgentKind, type NewSessionRuntime } from './newSession';
 
 export interface NewSessionHostDefaults {
@@ -36,15 +36,18 @@ subscribeSelfHostedRelayRoute(clearNewSessionHostDefaults);
 
 export function getNewSessionHostDefaults(deviceId: string): NewSessionHostDefaults | null {
   const cached = cache.get(deviceId);
-  if (cached) return cached;
-  const saved = getColdStartValue('defaults', deviceId);
-  if (!saved) return null;
+  const saved = getColdStartValue('defaults', deviceId, { allowRetainedDisplay: true });
+  if (!saved) return cached ?? null;
   const { selectedModelGroup, ...byAgent } = saved;
-  return {
+  if (cached && (selectedModelGroup === undefined || cached.selectedModelGroup !== undefined)
+    && Object.keys(byAgent).every(agent => Object.hasOwn(cached.byAgent, agent))) return cached;
+  const merged = {
     deviceId,
-    byAgent,
+    byAgent: { ...byAgent, ...cached?.byAgent },
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
+    ...(cached?.selectedModelGroup !== undefined ? { selectedModelGroup: cached.selectedModelGroup } : {}),
   };
+  return merged;
 }
 
 export function cacheNewSessionHostDefaults(
@@ -52,7 +55,8 @@ export function cacheNewSessionHostDefaults(
   expected: NewSessionHostDefaults | null,
 ): NewSessionHostDefaults {
   const current = cache.get(next.deviceId);
-  const byAgent = { ...next.byAgent };
+  const saved = getNewSessionHostDefaults(next.deviceId);
+  const byAgent = { ...saved?.byAgent, ...next.byAgent };
   if (current && current !== expected) {
     for (const agent of Object.keys(current.byAgent) as NewSessionAgentKind[]) {
       if (current.byAgent[agent] !== expected?.byAgent[agent]) {
@@ -60,13 +64,14 @@ export function cacheNewSessionHostDefaults(
       }
     }
   }
-  const modelGroupChangedDuringRead =
-    current && current !== expected && current.selectedModelGroup !== expected?.selectedModelGroup;
+  const modelGroupChangedDuringRead = current && current !== expected
+    && current.selectedModelGroup !== undefined
+    && current.selectedModelGroup !== expected?.selectedModelGroup;
   const selectedModelGroup = modelGroupChangedDuringRead
     ? current.selectedModelGroup
     : next.selectedModelGroup !== undefined
       ? next.selectedModelGroup
-      : current?.selectedModelGroup;
+      : saved?.selectedModelGroup;
   const merged: NewSessionHostDefaults = {
     ...next,
     byAgent,
@@ -94,6 +99,7 @@ export function rememberNewSessionHostRuntime(
     byAgent: { ...current?.byAgent, [runtime.agentKind]: runtime },
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
   }, current);
+  void flushColdStartCache();
 }
 
 export function rememberNewSessionHostModelGroup(
@@ -106,6 +112,7 @@ export function rememberNewSessionHostModelGroup(
     ...byAgent,
     selectedModelGroup: selection,
   });
+  void flushColdStartCache();
   cache.set(deviceId, {
     deviceId,
     byAgent,

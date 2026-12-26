@@ -529,6 +529,41 @@ describe('GhostPluginCard', () => {
     expect(screen.queryByText('M')).toBeNull();
   });
 
+  it('clears the retained local icon when an installed plugin updates to a version without an icon', () => {
+    const localDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    const { container, rerender } = render(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.0.0',
+          iconDataUrl: localDataUrl,
+          localIconDataUrl: localDataUrl,
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(localDataUrl);
+
+    rerender(
+      <GhostPluginCard
+        item={{
+          ...commandPlugin,
+          id: 'e2e-icon-removal',
+          name: 'E2E 图标移除验收',
+          version: '1.1.0',
+        }}
+        onPrimary={vi.fn()}
+        onManage={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('svg')).not.toBeNull();
+  });
+
   it('renders the Mermaid fallback symbol on the theme elevated surface', () => {
     const { container } = render(
       <GhostPluginCard
@@ -1014,6 +1049,42 @@ describe('installed Plugin disclosure', () => {
         .getAttribute('aria-expanded'),
     ).toBe('true');
     expect(container.querySelector('.plugin-installed-preview-stack')).toBeNull();
+  });
+
+  it('clears the retained preview icon when an installed plugin icon is removed', () => {
+    const iconUrl = 'https://plugins.example.invalid/preview-v1.png';
+    const item = {
+      ...commandPlugin,
+      id: 'preview-removal',
+      name: 'Preview Removal',
+      origin: 'public' as const,
+      marketUpdate: null,
+      iconDataUrl: iconUrl,
+    };
+    const { container, rerender } = render(
+      <InstalledPluginDisclosure
+        expanded={false}
+        controlsId="installed-overflow"
+        totalCount={4}
+        previewItems={[item]}
+        onToggle={vi.fn()}
+      />,
+    );
+    const previewImg = container.querySelector('.plugin-installed-preview-card img');
+    expect(previewImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(previewImg!);
+
+    rerender(
+      <InstalledPluginDisclosure
+        expanded={false}
+        controlsId="installed-overflow"
+        totalCount={4}
+        previewItems={[{ ...item, iconDataUrl: undefined }]}
+        onToggle={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('.plugin-installed-preview-card img')).toBeNull();
+    expect(container.querySelector('.plugin-installed-preview-card svg')).not.toBeNull();
   });
 
   it('keeps collapsed overflow hidden and inert until expanded', () => {

@@ -139,9 +139,10 @@ export function createRemoteAttachmentCore(ports: AttachmentPorts) {
   return async function materializeRemoteAttachment(
     ref: RemoteAttachment, destination: string, integrity?: AttachmentIntegrity,
     request?: DestinationGuard & { peer: string },
+    peerDeviceId?: string,
   ) {
     if (!request) {
-      if (ref.peer) await ports.copyPeerAttachment(ref.peer, destination);
+      if (ref.peer) await ports.copyPeerAttachment(ref.peer, destination, peerDeviceId);
       else await ports.downloadToFile(ref.ossKey, destination, integrity);
       return;
     }

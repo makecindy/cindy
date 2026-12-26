@@ -1,10 +1,18 @@
-import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import {
   createSessionRecordFinalizationExecutor,
   type SessionRecordFinalizationChannel,
   type SessionRecordFinalizationServices,
 } from '../agent/wave4/sessionRecordFinalizationCore.js';
 import type { HostIpcBinding, HostIpcHandlerContext } from '../ipc-bindings/index.js';
+import type { HostFamilyAssembly } from './context.js';
+
+declare module './family-ports.js' {
+  interface HostFamilySources {
+    readonly sessionRecordFinalization?: SessionRecordFinalizationExecute;
+  }
+}
 
 export type SessionRecordFinalizationExecute = (
   request: HostIpcHandlerContext,
@@ -12,38 +20,7 @@ export type SessionRecordFinalizationExecute = (
   args: readonly unknown[],
 ) => Promise<unknown>;
 
-const writer = {
-  access: 'write',
-  nativeOnly: true,
-  documentScope: 'connection',
-  audience: ['local'],
-  sender: 'trusted-app-renderer',
-  contractVersion: 1,
-  awaitsAcceptedWork: 'write',
-} as const;
-
-const id = { type: 'string', nonBlank: true } as const;
-
-export const SESSION_RECORD_FINALIZATION_STAGING_ENTRIES = [
-  {
-    ...writer,
-    channel: 'local-db:sessions:discard-unused',
-    params: [id],
-    result: { type: 'json' },
-  },
-  {
-    ...writer,
-    channel: 'local-db:sessions:patch-meta',
-    params: [id, { type: 'json' }],
-    result: { type: 'json' },
-  },
-  {
-    ...writer,
-    channel: 'local-db:sessions:project-archive',
-    params: [{ type: 'json' }],
-    result: { type: 'json' },
-  },
-] as const satisfies readonly HostIpcEntry[];
+export const SESSION_RECORD_FINALIZATION_ENTRIES = HOST_IPC_FAMILIES['session-record-finalization'];
 
 export function wireSessionRecordFinalization(ports: SessionRecordFinalizationServices): {
   readonly sessionRecordFinalization: SessionRecordFinalizationExecute;
@@ -65,3 +42,16 @@ export function createSessionRecordFinalizationBindings(
     'local-db:sessions:project-archive': bind('local-db:sessions:project-archive'),
   };
 }
+
+export const sessionRecordFinalization = {
+  family: 'session-record-finalization',
+  ports: { sessionRecordFinalization: 'lazy' },
+  resultFields: {},
+  bind(ctx) {
+    return createSessionRecordFinalizationBindings((request, channel, args) => {
+      const execute = ctx.sessionRecordFinalization;
+      if (!execute) throwIpcError('PRECONDITION_FAILED', 'Original session record writer unavailable');
+      return execute(request, channel, args);
+    });
+  },
+} satisfies HostFamilyAssembly;

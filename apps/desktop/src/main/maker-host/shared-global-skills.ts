@@ -66,8 +66,6 @@ const PROJECT_LINKS_CACHE_TTL_MS = 60_000;
 const PROJECT_LINKS_CACHE_MAX_ENTRIES = 64;
 const MAX_WATCHED_SUBDIRS = 256;
 
-let uncacheableFingerprintSeq = 0;
-
 type RealPathCache = Map<string, Promise<string | null>>;
 
 async function mapWithConcurrency<T, R>(
@@ -952,7 +950,7 @@ async function skillRootTreeFingerprint(
 
 export async function sharedGlobalSkillLinksFingerprint(
   opts: Pick<PrepareOptions, 'homeDir' | 'isCrossAgentSyncEnabled'> = {},
-): Promise<string> {
+): Promise<string | null> {
   const paths = sharedGlobalSkillsPaths(opts.homeDir);
   let crossAgentSyncEnabled: boolean | null;
   try {
@@ -974,10 +972,7 @@ export async function sharedGlobalSkillLinksFingerprint(
   const rootFingerprints: RootTreeFingerprint[] = [];
   for (const dir of [paths.sharedSkillsDir, paths.claudeSkillsDir, paths.codexSkillsDir]) {
     const fp = await skillRootTreeFingerprint(dir, budget);
-    if (fp === null) {
-      uncacheableFingerprintSeq += 1;
-      return JSON.stringify(['uncacheable', uncacheableFingerprintSeq]);
-    }
+    if (fp === null) return null;
     rootFingerprints.push(fp);
   }
   return JSON.stringify([crossAgentSyncEnabled, claudeProjectionAllowed, ...rootFingerprints]);

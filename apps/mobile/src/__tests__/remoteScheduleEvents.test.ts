@@ -400,7 +400,7 @@ describe('remote schedule event store', () => {
     }
 
     expect(modernSessionsListCalls).toBe(0);
-    expect(modernScheduleListCalls).toBe(2);
+    expect(modernScheduleListCalls).toBe(0);
     expect(modernIndexRunsCalls).toBe(2);
     expect(modernEffectiveIndex().get('sess-1')?.nextFireAt).toBe(180_000);
     expect(legacyChangedReconciles).toBe(2);
@@ -455,4 +455,118 @@ describe('remote schedule event store', () => {
     expect(modernEffectiveIndex().get('sess-1')?.latestFailedRun).toBeUndefined();
     expect(modernEffectiveIndex().get('sess-1')?.nextFireAt).toBe(360_000);
   });
+
+  it('reloads and updates timing for a non-primary failed schedule on a multi-schedule session', async () => {
+    let failedActive = true;
+    let failedNextFireAt = 100_000;
+    let indexReads = 0;
+    const maker = {
+      schedule: {
+        list: vi.fn(async () => [
+          { id: 'sched-fail', name: 'Gate A', status: 'active', targetSessionId: 'sess-multi', nextFireAt: failedNextFireAt },
+          { id: 'sched-ok', name: 'Watch B', status: 'active', targetSessionId: 'sess-multi', nextFireAt: 200_000 },
+        ] as never),
+        listSidebarIndexRuns: vi.fn(async () => {
+          indexReads += 1;
+          const runs: Array<Record<string, unknown>> = [
+            ...(failedActive ? [{
+              runId: 'r-fail-a',
+              scheduleId: 'sched-fail',
+              scheduleName: 'Gate A',
+              scheduleStatus: 'active',
+              sessionId: 'sess-multi',
+              status: 'failed',
+              firedAt: 10_000,
+              finishedAt: 10_050,
+              nextFireAt: failedNextFireAt,
+              errorMsg: 'pre-run hook failed',
+            }] : []),
+            {
+              runId: 'r-ok-b',
+              scheduleId: 'sched-ok',
+              scheduleName: 'Watch B',
+              scheduleStatus: 'active',
+              sessionId: 'sess-multi',
+              status: 'success',
+              firedAt: 20_000,
+              finishedAt: 20_050,
+              readAt: 20_050,
+              nextFireAt: 200_000,
+            },
+          ];
+          return { runs } as never;
+        }),
+        listRuns: vi.fn(async () => []),
+      },
+    } as unknown as Parameters<typeof loadSharedSessionScheduleIndex>[1];
+
+    let rawIndex = await loadSharedSessionScheduleIndex('multi-dev', maker);
+    expect(rawIndex.get('sess-multi')?.scheduleId).toBe('sched-ok');
+    expect(rawIndex.get('sess-multi')?.failedScheduleIds).toEqual(['sched-fail']);
+    let prevSnap = remoteScheduleEventStore.getSnapshot('multi-dev');
+
+    failedNextFireAt = 160_000;
+    remoteScheduleEventStore.apply('multi-dev', {
+      type: 'skipped',
+      scheduleId: 'sched-fail',
+      runId: 'r-backoff',
+      sessionId: '',
+      lastFiredAt: 100_000,
+      lastFinishedAt: 100_020,
+      nextFireAt: failedNextFireAt,
+    });
+    const afterBackoffSnap = remoteScheduleEventStore.getSnapshot('multi-dev');
+    expect(afterBackoffSnap.sessionIndexVersion).toBe(prevSnap.sessionIndexVersion);
+    const patched = applyRemoteScheduleTimingsToIndex(rawIndex, afterBackoffSnap.scheduleTimings);
+    expect(patched.get('sess-multi')?.latestFailedRun?.nextFireAt).toBe(160_000);
+
+    const refreshedInfo = rawIndex.get('sess-multi')!;
+    const newerFailure = {
+      ...refreshedInfo.latestFailedRun!,
+      runId: 'r-new-fail-a',
+      firedAt: 120_000,
+      finishedAt: 120_050,
+      nextFireAt: 210_000,
+    };
+    const refreshed = new Map([['sess-multi', {
+      ...refreshedInfo, latestRunAt: 140_000, latestFailedRun: newerFailure,
+      autoRuns: refreshedInfo.autoRuns!.map(run => run.scheduleId === 'sched-fail' ? { ...run, nextFireAt: 210_000 } : run),
+    }]]);
+    expect(applyRemoteScheduleTimingsToIndex(refreshed, afterBackoffSnap.scheduleTimings)).toBe(refreshed);
+    expect(refreshed.get('sess-multi')?.latestFailedRun.nextFireAt).toBe(210_000);
+    prevSnap = afterBackoffSnap;
+
+    failedActive = false;
+    failedNextFireAt = 220_000;
+    const readsBeforeRecovery = indexReads;
+    remoteScheduleEventStore.apply('multi-dev', {
+      type: 'skipped',
+      scheduleId: 'sched-fail',
+      runId: 'r-recover',
+      sessionId: '',
+      lastFiredAt: 160_000,
+      lastFinishedAt: 160_020,
+      nextFireAt: failedNextFireAt,
+      preRunCheckSucceeded: true,
+    });
+    const afterRecoverySnap = remoteScheduleEventStore.getSnapshot('multi-dev');
+    expect(afterRecoverySnap.sessionIndexVersion).toBeGreaterThan(prevSnap.sessionIndexVersion);
+    rawIndex = await loadSharedSessionScheduleIndex('multi-dev', maker);
+    expect(indexReads).toBe(readsBeforeRecovery + 1);
+    expect(rawIndex.get('sess-multi')?.latestFailedRun).toBeUndefined();
+  });
+});
+
+it('moves the next automatic run forward for a schedule that is not the latest one on the task', () => {
+  const info = {
+    scheduleId: 'daily', running: false, nextFireAt: 90_000, latestRunAt: 1_000,
+    autoRuns: [{ scheduleId: 'daily', nextFireAt: 90_000 }, { scheduleId: 'watch', nextFireAt: 5_000 }],
+  };
+  const index = new Map([['task', info]]);
+  const skipped = applyRemoteScheduleTimingsToIndex(index, new Map([['watch', { scheduleId: 'watch', nextFireAt: 8_000 }]]));
+  expect(skipped.get('task')).toMatchObject({
+    scheduleId: 'daily', nextFireAt: 90_000,
+    autoRuns: [{ scheduleId: 'daily', nextFireAt: 90_000 }, { scheduleId: 'watch', nextFireAt: 8_000 }],
+  });
+  expect(applyRemoteScheduleTimingsToIndex(index, new Map([['watch', { scheduleId: 'watch', nextFireAt: 4_000 }]]))).toBe(index);
 });

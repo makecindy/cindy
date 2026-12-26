@@ -271,6 +271,10 @@
     "providerGroupMemberPaused": "O computador atribuído a esta tarefa está pausado no grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
     "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
     "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está pausado ou não está mais disponível no grupo de computadores. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
+    "providerGroupModelCoolingUntil": "O modelo {{model}} está em período de espera no grupo de computadores até {{resetAt}}. Troque de modelo ou tente novamente quando ele terminar.",
+    "providerGroupModelCooling": "O modelo {{model}} está em período de espera no grupo de computadores. Troque de modelo ou tente novamente quando ele terminar.",
+    "providerGroupCoolingUntil": "Os computadores do grupo de computadores estão em período de espera até {{resetAt}}. Troque de modelo ou tente novamente quando ele terminar.",
+    "providerGroupCooling": "Os computadores do grupo de computadores estão em período de espera. Troque de modelo ou tente novamente quando ele terminar.",
     "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
   }
 }

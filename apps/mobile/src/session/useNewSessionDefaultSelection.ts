@@ -1,7 +1,7 @@
 import { useEffect, useRef, type MutableRefObject, type Dispatch, type SetStateAction } from 'react';
 import type { UseDeviceProvidersResult } from '@/device-link/useDeviceProviders';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { isStoredAgentRestorePending, nextStoredAgentRestoreStep, canResolveStoredAgentRuntime, pickAgentDefaultRuntime, defaultPermissionModeForNewSessionAgent, resolvePermissionModeForNewSessionAgent, resolveNewSessionAutoDefault, type NewSessionStoredPreferences, type StoredAgentRestoreState, type NewSessionAgentKind, type NewSessionRuntime, type NewSessionDraft } from './newSession';
+import { isStoredAgentRestorePending, nextStoredAgentRestoreStep, canResolveStoredAgentRuntime, pickAgentDefaultRuntime, defaultPermissionModeForNewSessionAgent, resolvePermissionModeForNewSessionAgent, resolveNewSessionAutoDefault, type NewSessionStoredPreferences, type StoredAgentRestoreState, type NewSessionAgentKind, type NewSessionRuntime, type NewSessionDraft, type RememberedEffortLookup } from './newSession';
 import { buildMobileModelSections, flattenProviderSections, isFastRestorable, type ProviderModelRow } from './providerModelSections';
 import type { MobileAgentCapabilities, MobileModelOption } from './agentCapabilities';
 import type { MobileModelMemoryAccessors } from './draftModelMemory';
@@ -61,6 +61,7 @@ export function useNewSessionDefaultSelection({
   flatModelsForUnsupportedHost,
   targetAgentHasFast,
   draftMemory,
+  getRememberedEffort,
   autoDefaultDeviceRef,
   setDraft,
   settleRuntime,
@@ -86,6 +87,7 @@ export function useNewSessionDefaultSelection({
   flatModelsForUnsupportedHost: (deviceId: string, agent: NewSessionAgentKind, unsupported: boolean) => readonly MobileModelOption[] | undefined;
   targetAgentHasFast: (deviceId: string, agent: NewSessionAgentKind) => boolean;
   draftMemory: MobileModelMemoryAccessors;
+  getRememberedEffort?: RememberedEffortLookup;
   autoDefaultDeviceRef: MutableRefObject<string | null>;
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
   settleRuntime: (source: string, deviceId: string) => void;
@@ -222,6 +224,7 @@ export function useNewSessionDefaultSelection({
         catalogReady: catalogReadyRef.current,
         visibilityOverrides: deviceProvidersRef.current.modelVisibilityOverrides,
         flatModels: flatModelsForUnsupportedHost(selectedDeviceId, storedAgentKind, deviceProvidersRef.current.unsupported),
+        getRememberedEffort,
       });
       const rememberedFast = next.providerId
         ? draftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false
@@ -322,7 +325,11 @@ export function useNewSessionDefaultSelection({
         pendingEntry.settled = true;
         setDraft((current) => ({
           ...current,
-          ...resolveStoredRuntime(current.effort),
+          ...(pendingEntry.step === 'full'
+            ? resolveStoredRuntime(current.effort)
+            : current.agentKind === storedAgentKind
+              ? {}
+              : { model: '', providerId: null, effort: '', fastMode: false }),
           agentKind: storedAgentKind,
           permissionMode: confirmed ? nextPermissionMode : current.permissionMode,
         }));
@@ -346,6 +353,7 @@ export function useNewSessionDefaultSelection({
     newSessionPreferencesLoaded,
     preferredDefaultDevice?.deviceId,
     selectedDeviceId,
+    getRememberedEffort,
   ]);
 
   useEffect(() => {
@@ -402,6 +410,7 @@ export function useNewSessionDefaultSelection({
         ? capabilities?.availableModels
         : undefined,
       currentEffort: draft.effort,
+      getRememberedEffort,
     });
     const cancelPendingAutoDefault = () => {
       const pending = pendingAutoDefaultRef.current;
@@ -502,6 +511,6 @@ export function useNewSessionDefaultSelection({
         cancelPendingAutoDefault();
       }
     });
-  }, [capabilities?.availableModels, currentDefaultSignature, deviceProviders.providers, deviceProviders.loading, draft.effort, draft.permissionMode, draft.agentKind, modelRows, deviceProviders.ready, deviceProviders.modelVisibilityOverrides, deviceProviders.unsupported, modelSections.connected.length, newSessionPreferences, newSessionPreferencesLoaded, selectedDeviceId, hostDefaultsSettled]);
+  }, [capabilities?.availableModels, currentDefaultSignature, deviceProviders.providers, deviceProviders.loading, draft.effort, draft.permissionMode, draft.agentKind, modelRows, deviceProviders.ready, deviceProviders.modelVisibilityOverrides, deviceProviders.unsupported, modelSections.connected.length, newSessionPreferences, newSessionPreferencesLoaded, selectedDeviceId, hostDefaultsSettled, getRememberedEffort]);
 
 }

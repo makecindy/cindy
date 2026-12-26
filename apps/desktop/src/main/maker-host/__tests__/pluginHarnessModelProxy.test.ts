@@ -1,7 +1,9 @@
+import { request as httpRequest } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
-import { BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, mergeWithBundled, parseCatalog, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
+import { isAcpInlineMediaLimit } from '../../../shared/inputError.js';
 
 import {
   pluginEngineHostProviderIdFromProviderId,
@@ -17,6 +19,241 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
+    const outboundFetch = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'));
+    const proxy = await openPluginHarnessModelProxy({
+      providerId: 'fixture-google', protocol: 'google-generative-ai',
+      upstreamBaseUrl: 'https://fixture.example/v1beta', upstreamModelId: 'gemini-fixture',
+      resolveUpstreamHeaders: async () => ({}),
+    }, { outboundFetch });
+    const media = { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
+    const request = (contents: unknown[], chunked = false) => new Promise<Response>((resolve, reject) => {
+      const body = JSON.stringify({ contents });
+      const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
+        method: 'POST', agent: false,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': proxy.token,
+          ...(chunked ? { 'transfer-encoding': 'chunked' } : { 'content-length': Buffer.byteLength(body) }) },
+      }, res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode })));
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+    try {
+      const response = await request([...Array.from({ length: 33 }, () => media), { role: 'user', parts: [{ text: 'continue' }] }]);
+      expect(response.status).toBe(413);
+      const body = await response.json() as { error: { message: string } };
+      expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
+      expect(outboundFetch).not.toHaveBeenCalled();
+
+      for (const contents of [
+        [{ role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
+        [media, { role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
+        [{ role: 'user', parts: [{ text: JSON.stringify(media).repeat(33) }] }],
+      ]) {
+        const rejected = await request(contents);
+        expect(rejected.status).toBe(413);
+        expect(await rejected.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      }
+      expect(outboundFetch).not.toHaveBeenCalled();
+      const unknownLength = await request(Array.from({ length: 33 }, () => media), true);
+      expect(unknownLength.status).toBe(413);
+      expect(await unknownLength.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      const resumed = await request([{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }]);
+      expect(resumed.status).toBe(200);
+      await resumed.text();
+      expect(JSON.parse(String(outboundFetch.mock.calls[0]?.[1]?.body))).toEqual({
+        contents: [{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }],
+      });
+      const belowLimit = await request(Array.from({ length: 31 }, () => media));
+      expect(belowLimit.status).toBe(200);
+      await belowLimit.text();
+      expect(JSON.parse(String(outboundFetch.mock.calls[1]?.[1]?.body)).contents).toHaveLength(31);
+      outboundFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Request body exceeds maximum allowed size' } }), { status: 413 }));
+      const upstreamRejection = await request([media]);
+      expect(upstreamRejection.status).toBe(413);
+      expect(await upstreamRejection.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).toHaveBeenCalledTimes(3);
+      let finishUpload!: () => void;
+      const rejectedBodyClosed = new Promise<void>(resolve => { finishUpload = resolve; });
+      const unfinishedResponse = new Promise<number | undefined>((resolve, reject) => {
+        const req = httpRequest(`${proxy.url}/v1beta/models/gemini-fixture:generateContent`, {
+          method: 'POST', agent: false,
+          headers: { 'x-goog-api-key': proxy.token, 'transfer-encoding': 'chunked' },
+        }, res => { res.resume(); res.once('end', () => resolve(res.statusCode)); });
+        req.once('error', reject);
+        req.once('close', finishUpload);
+        req.write('x'.repeat(32 * 1024 * 1024 + 1));
+      });
+      expect(await unfinishedResponse).toBe(413);
+      await proxy.close();
+      await rejectedBodyClosed;
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it('reports published MiniMax plan limits to the harness and restores the offline fallback', async () => {
+    const previous = getBaseOfficialCatalog();
+    const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'minimax-cn')!;
+    const modelId = 'MiniMax-M2.7';
+    const agent = 'claude-code';
+    const provider: CustomProviderConfig = {
+      id: 'test-minimax-plan', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: {
+        ...providerPresetOAuthRuntimes(preset)[agent]!,
+        models: [{ id: modelId, name: modelId }],
+      } },
+    };
+    const published = { ...BUNDLED_CATALOG, presets: [{ ...preset, runtimes: { [agent]: {
+      ...preset.runtimes[agent]!,
+      models: [{ id: modelId, name: modelId, maxOutputTokens: 131_072 }],
+    } } }] };
+    const resolve = (
+      config = provider, protocol: 'anthropic-messages' | 'openai-responses' = 'anthropic-messages',
+    ) => resolveHostModelProxyRoute({
+      hostProviderId: config.id, modelId, supportedProtocols: [protocol],
+    }, {
+      isXaiSubscriptionProviderId: () => false, hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '', getCustomProvider: async () => config,
+      readCustomProviderKey: () => undefined,
+    });
+    try {
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      const registry = BUNDLED_CATALOG.modelRegistry!;
+      const nextRegistryRevision = (offset: number) => new Date(Date.parse(registry.updatedAt) + offset).toISOString();
+      const registryOnly = {
+        ...BUNDLED_CATALOG,
+        presets: [],
+        modelRegistry: { ...registry, updatedAt: nextRegistryRevision(1), interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+          profile.id === 'minimax-cn-anthropic-messages'
+            ? { ...profile, defaults: { ...profile.defaults, maxOutputTokens: 131_072 } }
+            : profile,
+        ) },
+      };
+      setActiveCatalog(mergeWithBundled(registryOnly), { authorityCatalog: registryOnly });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      const responsesPreferred = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile => {
+            if (profile.id === 'minimax-cn-anthropic-messages') return { ...profile, defaultFor: [] };
+            if (profile.id === 'minimax-cn-openai-responses') return {
+              ...profile, defaultFor: ['claude-code' as const],
+              defaults: { ...profile.defaults, maxOutputTokens: 65_536 },
+            };
+            return profile;
+          }),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(responsesPreferred), { authorityCatalog: responsesPreferred });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', upstreamBaseUrl: 'https://api.minimaxi.com/anthropic',
+        maxOutputTokens: 131_072,
+      });
+      const codex = providerPresetOAuthRuntimes(preset).codex!;
+      expect(codex.models.find(model => model.id === modelId)?.api).toBe('anthropic-messages');
+      await expect(resolve({ ...provider, runtimes: { codex } }, 'openai-responses'))
+        .resolves.toMatchObject({
+          protocol: 'openai-responses', upstreamBaseUrl: 'https://api.minimaxi.com/v1',
+          maxOutputTokens: 65_536,
+        });
+      const legacySeeded = {
+        ...provider,
+        runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
+          id: modelId, name: modelId, api: 'anthropic-messages' as const,
+          contextWindow: 204_800, supportsImageInput: false,
+        }] } },
+      };
+      await expect(resolve(legacySeeded)).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      for (const extra of [{}, { interfaceId: 'auto' }] as const) {
+        const manual = {
+          ...provider,
+          runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
+            id: modelId, name: modelId, contextWindow: 204_800, supportsImageInput: false, ...extra,
+          }] } },
+        };
+        await expect(resolve(manual)).resolves.toMatchObject({
+          protocol: 'anthropic-messages', contextWindow: 204_800, maxOutputTokens: 131_072,
+        });
+      }
+      const explicitDefaultPath = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(2),
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
+            profile.id === 'minimax-cn-anthropic-messages'
+              ? { ...profile, baseUrl: 'https://api.minimaxi.com/anthropic/', requestPath: '/v1/messages' }
+              : profile,
+          ),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(explicitDefaultPath), { authorityCatalog: explicitDefaultPath });
+      const liveRoute = await resolve();
+      expect(liveRoute.requestPath).toBeUndefined();
+      expect(liveRoute.maxOutputTokens).toBe(131_072);
+      const differentRoute = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(3),
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
+            profile.id === 'minimax-cn-anthropic-messages'
+              ? { ...profile, requestPath: '/v1/alternate-messages' }
+              : profile,
+          ),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(differentRoute), { authorityCatalog: differentRoute });
+      expect(getBaseOfficialCatalog().modelRegistry?.interfaceProfiles?.find(
+        profile => profile.id === 'minimax-cn-anthropic-messages',
+      )?.requestPath).toBe('/v1/alternate-messages');
+      const existingRoute = await resolve();
+      expect(existingRoute).toMatchObject({
+        protocol: liveRoute.protocol,
+        upstreamBaseUrl: liveRoute.upstreamBaseUrl,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
+      });
+      expect(existingRoute.requestPath).toBe(liveRoute.requestPath);
+      await expect(liveRoute.assertAuthorized?.()).resolves.toBeUndefined();
+      const entryLimits = parseCatalog({
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(4),
+          models: registry.models.map(entry =>
+            entry.routes.some(route => route.providerId === 'minimax-cn' && route.modelId === modelId)
+              ? { ...entry, maxOutputTokens: 262_144 }
+              : entry,
+          ),
+          interfaceProfiles: registry.interfaceProfiles,
+        },
+      });
+      setActiveCatalog(mergeWithBundled(entryLimits), { authorityCatalog: entryLimits });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', maxOutputTokens: 262_144,
+      });
+      setActiveCatalog(BUNDLED_CATALOG);
+      await expect(resolve()).resolves.toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 524_288 });
+    } finally {
+      setActiveCatalog(previous);
+    }
+  });
+
   it.each([
     { basePath: 'api', apiVersion: 'v1' },
     { basePath: 'api/v1beta', apiVersion: 'v1beta' },

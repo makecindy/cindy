@@ -136,6 +136,51 @@ describe('RunMarkerStore state machine', () => {
     expect(readMarker(43).shutdownReason).toBe('before-quit');
   });
 
+  it('queues a heartbeat that arrives while an async marker write is in flight', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    let releaseSync!: () => void;
+    let resolveSyncEntered!: () => void;
+    let syncEntered = false;
+    const syncStarted = new Promise<void>((resolve) => {
+      resolveSyncEntered = resolve;
+    });
+    const syncReleased = new Promise<void>((resolve) => {
+      releaseSync = resolve;
+    });
+    const store = makeStore({ pid: 47, now: () => t, platform: 'win32' });
+    store.begin();
+
+    const originalOpen = fs.promises.open;
+    try {
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const file = await originalOpen(...args);
+        const originalSync = file.sync.bind(file);
+        file.sync = async () => {
+          if (!syncEntered) {
+            syncEntered = true;
+            resolveSyncEntered();
+          }
+          await syncReleased;
+          return originalSync();
+        };
+        return file;
+      });
+
+      t = new Date('2026-07-07T12:00:30.000Z');
+      const first = store.heartbeatAsync();
+      await syncStarted;
+
+      t = new Date('2026-07-07T12:01:00.000Z');
+      await store.heartbeatAsync();
+      releaseSync();
+      await first;
+
+      expect(readMarker(47).heartbeatAt).toBe('2026-07-07T12:01:00.000Z');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('markShutdownBegin records first reason only; markDisposed + markExited finalize', () => {
     const store = makeStore({ pid: 42 });
     store.begin();
@@ -381,6 +426,108 @@ describe('RunMarkerStore state machine', () => {
       }
     },
   );
+
+  it.each(['EPERM', 'EBUSY', 'EACCES'] as const)(
+    'persist() retries transient Windows rename %s so the exit record is not lost',
+    (code) => {
+      const warnings: string[] = [];
+      const sleepCalls: number[] = [];
+      const store = makeStore({
+        pid: 48,
+        platform: 'win32',
+        sleepSync: (ms) => sleepCalls.push(ms),
+        warn: (msg) => warnings.push(msg),
+      });
+      store.begin();
+      const origRename = fs.renameSync;
+      let failedOnce = false;
+      try {
+        vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+          if (!failedOnce) {
+            failedOnce = true;
+            throw Object.assign(new Error(`busy marker ${tmpDir}`), { code, path: tmpDir });
+          }
+          return origRename(from, to);
+        });
+
+        store.markExited(0);
+
+        expect(readMarker(48)).toMatchObject({ state: 'exited', exitCode: 0 });
+        expect(fs.readdirSync(tmpDir)).toEqual(['run-48.json']);
+        expect(sleepCalls).toEqual([20]);
+        expect(warnings).toEqual([]);
+        expect(makeStore({ pid: 148 }).analyzePreviousRuns()).toEqual([
+          expect.objectContaining({ kind: 'clean' }),
+        ]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it('persist() bounds Windows rename retries and keeps the previous marker when the lock persists', () => {
+    const warnings: string[] = [];
+    const sleeps: number[] = [];
+    const store = makeStore({
+      pid: 50,
+      platform: 'win32',
+      sleepSync: (ms) => sleeps.push(ms),
+      warn: (msg) => warnings.push(msg),
+    });
+    store.begin();
+    const before = readMarker(50);
+    try {
+      vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw Object.assign(new Error(`locked marker ${tmpDir}`), { code: 'EBUSY', path: tmpDir });
+      });
+
+      store.markExited(0);
+
+      expect(readMarker(50)).toEqual(before);
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-50.json']);
+      expect(sleeps).toEqual([20, 50, 100]);
+      expect(warnings).toEqual(['failed to persist run marker (code=EBUSY; will not repeat)']);
+      expect(warnings[0]).not.toContain(tmpDir);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('heartbeatAsync() retries a transient Windows rename failure before dropping the heartbeat', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    const warnings: string[] = [];
+    const store = makeStore({
+      pid: 49,
+      now: () => t,
+      platform: 'win32',
+      sleepSync: () => {},
+      warn: (msg) => warnings.push(msg),
+    });
+    store.begin();
+    const origRename = fs.renameSync;
+    let failedOnce = false;
+    let renameCalls = 0;
+    try {
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        renameCalls += 1;
+        if (!failedOnce) {
+          failedOnce = true;
+          throw Object.assign(new Error(`busy marker ${tmpDir}`), { code: 'EBUSY', path: tmpDir });
+        }
+        return origRename(from, to);
+      });
+
+      t = new Date('2026-07-07T12:00:30.000Z');
+      await store.heartbeatAsync();
+
+      expect(readMarker(49).heartbeatAt).toBe('2026-07-07T12:00:30.000Z');
+      expect(renameCalls).toBe(2);
+      expect(warnings).toEqual([]);
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-49.json']);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe('analyzePreviousRuns classification', () => {

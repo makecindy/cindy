@@ -30,7 +30,24 @@ mountPage({
       } : {}),
       onChanged: subscription('connections'),
       add: forbid('botImConnection.add'),
-      remove: forbid('botImConnection.remove'),
+      listAdoptable: async () => ({
+        bots: ctx.data.adoptableFeishu
+          ? [{ channel: 'feishu', identity: 'cli_personal1234', service: 'feishu' }]
+          : [],
+      }),
+      adopt: forbid('botImConnection.adopt'),
+      feishuRegistrationBegin: async () => ({
+        ok: true,
+        userCode: 'FEISHU-DEMO',
+        verificationUrl: 'https://open.feishu.cn/page/cli?user_code=FEISHU-DEMO',
+        expiresIn: 300,
+        runId: 1,
+      }),
+      feishuRegistrationCancel: async () => ({ ok: true }),
+      onFeishuRegistrationStatus: subscription('feishuRegistration'),
+      remove: ctx.data.removeFailure
+        ? async () => { throw new Error('Simulated connection removal failure'); }
+        : forbid('botImConnection.remove'),
     },
     openExternal: async () => undefined,
     maker: {

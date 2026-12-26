@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { normalizeClaudeSessionJsonlToolIds } from '../jsonl-tool-id-normalize.js';
 import { sanitizeClaudeProjectKey } from '../claude-projects-fs.js';
 import {
   ensureClaudeTranscriptInWorkingDir,
@@ -34,6 +35,26 @@ async function seedTranscript(projectsRoot: string, cwd: string, sdkSessionId: s
 }
 
 describe('relocateClaudeSessionTranscripts', () => {
+  it('preserves provider call IDs when resuming in a new worktree', async () => {
+    const projectsRoot = await makeTempDir();
+    const oldWorkingDir = path.join(projectsRoot, 'repo');
+    const newWorkingDir = path.join(oldWorkingDir, '.cindy-worktrees', 'feature');
+    const transcript = [
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'call_42', name: 'Read', input: {} }] } },
+      { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_42', content: 'ok' }] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+    const source = await seedTranscript(projectsRoot, oldWorkingDir, SESSION_A, transcript);
+    const result = await relocateClaudeSessionTranscripts({
+      sdkSessionIds: [SESSION_A], oldWorkingDir, newWorkingDir, projectsRoot,
+    });
+    expect(result.copied).toEqual([SESSION_A]);
+    const target = path.join(projectsRoot, sanitizeClaudeProjectKey(newWorkingDir), SESSION_A + '.jsonl');
+    const resumed = await normalizeClaudeSessionJsonlToolIds(target);
+    expect(await fs.readFile(target, 'utf8')).toBe(transcript);
+    expect(await fs.readFile(source, 'utf8')).toBe(transcript);
+    expect(resumed.backupPath).toBeUndefined();
+  });
+
   it('copies transcripts from the old cwd project dir to the new one (space-containing path)', async () => {
     const projectsRoot = await makeTempDir();
     const oldCwd = '/Users/alice/Library/Application Support/xdt-maker/dialogues/2026-07-02/ef3b0a81';

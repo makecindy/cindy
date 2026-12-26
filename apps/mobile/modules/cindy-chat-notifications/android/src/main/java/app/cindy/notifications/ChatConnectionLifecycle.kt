@@ -1,0 +1,140 @@
+package app.cindy.notifications
+
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicLong
+
+internal data class ChatConnection(
+  val owner: String,
+  val actor: String,
+  val base: String,
+  val token: String,
+  val title: String,
+  val stopLabel: String,
+  val preview: Boolean,
+  val language: String = "en",
+  val taskBase: String = "",
+  val taskUser: String = "",
+) {
+  fun sameTransport(other: ChatConnection) =
+    owner == other.owner && base == other.base && actor == other.actor && token == other.token
+}
+
+internal fun submitIfActive(
+  executor: ExecutorService,
+  isClosed: () -> Boolean,
+  task: () -> Unit,
+): Boolean {
+  if (isClosed() || executor.isShutdown) return false
+  return try {
+    executor.execute {
+      if (!isClosed()) task()
+    }
+    true
+  } catch (_: RejectedExecutionException) {
+    false
+  }
+}
+
+internal class ChatConnectionServiceState {
+  @Volatile var configuration: ChatConnection? = null
+    private set
+  @Volatile var running: Boolean = false
+    private set
+  @Volatile var authParked: Boolean = false
+    private set
+  private val startGeneration = AtomicLong(0L)
+
+  internal var onConfigurationChanged: (() -> Unit)? = null
+
+  fun configure(value: ChatConnection) {
+    if (configuration == value) return
+    if (configuration?.token != value.token) authParked = false
+    configuration = value
+    onConfigurationChanged?.invoke()
+  }
+
+  fun markAuthParked() {
+    authParked = true
+  }
+
+  fun onServiceCreated(onChanged: () -> Unit) {
+    running = true
+    onConfigurationChanged = onChanged
+  }
+
+  fun onServiceDestroyed() {
+    running = false
+    onConfigurationChanged = null
+  }
+
+  fun clear() {
+    configuration = null
+    running = false
+    authParked = false
+    startGeneration.incrementAndGet()
+  }
+
+  fun startForegroundServiceIfNeeded(
+    isPaused: Boolean,
+    hasWindowFocus: Boolean,
+    startService: (Long) -> Unit,
+    onStartFailure: (Exception) -> Unit,
+  ): Boolean {
+    if (isPaused || running) return false
+    check(hasWindowFocus) { "CHAT_OPEN_APP_REQUIRED" }
+    val generation = startGeneration.incrementAndGet()
+    return try {
+      startService(generation)
+      true
+    } catch (error: IllegalStateException) {
+      onStartFailure(error)
+      clearAfterStartFailure(generation)
+      false
+    } catch (error: SecurityException) {
+      onStartFailure(error)
+      clearAfterStartFailure(generation)
+      false
+    }
+  }
+
+  fun handleStartCommand(
+    isStopAction: Boolean,
+    intentGeneration: Long,
+    isPaused: Boolean,
+    promoteForeground: (ChatConnection?) -> Boolean,
+    markPaused: () -> Unit,
+    stopCleanly: () -> Unit,
+    startRefresh: () -> Unit,
+  ) {
+    val config = configuration
+    if (isStopAction) {
+      promoteForeground(config)
+      markPaused()
+      clear()
+      stopCleanly()
+      return
+    }
+    val promoted = promoteForeground(config)
+    if (!promoted || config == null || isPaused) {
+      if (!promoted) {
+        clearAfterStartFailure(intentGeneration)
+      } else {
+        running = false
+      }
+      stopCleanly()
+      return
+    }
+    running = true
+    startRefresh()
+  }
+
+  private fun clearAfterStartFailure(intentGeneration: Long) {
+    val supersededByQueuedStart = intentGeneration > 0L && startGeneration.get() > intentGeneration
+    if (supersededByQueuedStart) {
+      running = false
+    } else {
+      clear()
+    }
+  }
+}

@@ -60,11 +60,33 @@ function extractXdtImageLines(segment: string, imageUrls: string[]): string {
   return kept.join('\n');
 }
 
+function inlineCodeEnd(text: string, start: number, width: number): number {
+  for (let i = start + width; i < text.length; ) {
+    const next = text.indexOf('`', i);
+    if (next === -1) break;
+    i = next + 1;
+    while (text[i] === '`') i++;
+    if (i - next === width) return i;
+  }
+  return -1;
+}
+
 function stripHtmlTags(text: string): string {
   const len = text.length;
   let out = '';
   let i = 0;
   while (i < len) {
+    if (text[i] === '`') {
+      let end = i + 1;
+      while (text[end] === '`') end++;
+      let escapes = 0;
+      while (text[i - escapes - 1] === '\\') escapes++;
+      const close = escapes % 2 === 0 ? inlineCodeEnd(text, i, end - i) : -1;
+      const next = close === -1 ? end : close;
+      out += text.slice(i, next);
+      i = next;
+      continue;
+    }
     if (text.charCodeAt(i) !== 0x3c ) {
       out += text[i];
       i += 1;

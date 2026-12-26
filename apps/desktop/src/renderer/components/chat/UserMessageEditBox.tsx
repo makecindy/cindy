@@ -19,6 +19,8 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import { toast } from '@/lib/toast';
 import { ApiError } from '@/lib/httpClient';
 import { rewindPreview } from '@/lib/sessionService';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { readUserMessageEditDraft, writeUserMessageEditDraft } from '@/lib/userMessageEditDrafts';
 import {
   readSendFollowCancelGeneration,
   tryRequestFollowLatest,
@@ -53,6 +55,8 @@ interface UserMessageEditBoxProps {
   sessionRunning?: boolean;
   isPendingPersist?: boolean;
   ownBubble?: boolean;
+  focusOnMount?: boolean;
+  sendBlockedReason?: string;
   onRequestStop: () => void;
   onCancel: () => void;
   onSent: () => void;
@@ -81,16 +85,24 @@ export function UserMessageEditBox({
   sessionRunning,
   isPendingPersist,
   ownBubble = false,
+  focusOnMount = true,
+  sendBlockedReason,
   onRequestStop,
   onCancel,
   onSent,
   onCommitOverride,
 }: UserMessageEditBoxProps) {
   const { t } = useTranslation();
-  const [text, setText] = useState(initialText);
+  const [draftOwner] = useState(getDataOwnerGeneration);
+  const [text, setText] = useState(
+    () => readUserMessageEditDraft(sessionId, messageClientId) ?? initialText,
+  );
+  const draftSessionIdRef = useRef(sessionId);
   const [submitting, setSubmitting] = useState(false);
   const [stoppingVoice, setStoppingVoice] = useState(false);
   const submittingRef = useRef(false);
+  const sendBlockedReasonRef = useRef(sendBlockedReason);
+  sendBlockedReasonRef.current = sendBlockedReason;
   const pendingSendRef = useRef(false);
   const pendingCommitTextRef = useRef<string | null>(null);
   const pendingStopRequestedRef = useRef(false);
@@ -144,6 +156,28 @@ export function UserMessageEditBox({
   });
 
   useEffect(() => {
+    if (draftSessionIdRef.current !== sessionId) {
+      writeUserMessageEditDraft(draftSessionIdRef.current, messageClientId, null, draftOwner);
+      draftSessionIdRef.current = sessionId;
+    }
+    writeUserMessageEditDraft(
+      sessionId,
+      messageClientId,
+      text === initialText ? null : text,
+      draftOwner,
+    );
+  }, [sessionId, messageClientId, text, initialText, draftOwner]);
+
+  const discardDraft = useCallback(() => {
+    writeUserMessageEditDraft(sessionId, messageClientId, null, draftOwner);
+  }, [sessionId, messageClientId, draftOwner]);
+
+  const handleCancel = useCallback(() => {
+    discardDraft();
+    onCancel();
+  }, [discardDraft, onCancel]);
+
+  useEffect(() => {
     if (sessionRunning || isPendingPersist) return;
     let cancelled = false;
     rewindPreview(sessionId, messageClientId)
@@ -165,10 +199,10 @@ export function UserMessageEditBox({
 
   useEffect(() => {
     const el = textareaRef.current;
-    if (!el) return;
+    if (!el || !focusOnMount) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
+  }, [focusOnMount]);
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -264,6 +298,7 @@ export function UserMessageEditBox({
       }
       submittingRef.current = false;
       setSubmitting(false);
+      discardDraft();
       onSent();
     } catch (err) {
       const code = err instanceof ApiError ? err.code : 'UNKNOWN';
@@ -285,10 +320,14 @@ export function UserMessageEditBox({
       submittingRef.current = false;
       setSubmitting(false);
     }
-  }, [sessionId, messageClientId, text, initialText, initialSubmitText, attachments, workingDir, quotesEncoded, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onRequestStop, onSent, onCommitOverride, t]);
+  }, [sessionId, messageClientId, text, initialText, initialSubmitText, attachments, workingDir, quotesEncoded, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onRequestStop, onSent, onCommitOverride, discardDraft, t]);
 
   const handleSend = useCallback(async () => {
     if (!canSend || submittingRef.current) return;
+    if (sendBlockedReason) {
+      toast.error(sendBlockedReason);
+      return;
+    }
     submittingRef.current = true;
     let finalText = text;
     if (voice.isBusy) {
@@ -305,6 +344,11 @@ export function UserMessageEditBox({
       }
       if (!finalText.trim() && !hasAttachments) {
         submittingRef.current = false;
+        return;
+      }
+      if (sendBlockedReasonRef.current) {
+        submittingRef.current = false;
+        toast.error(sendBlockedReasonRef.current);
         return;
       }
     }
@@ -325,10 +369,24 @@ export function UserMessageEditBox({
       return;
     }
     void doCommit(finalText, false);
-  }, [canSend, text, voice.isBusy, voice.stop, hasAttachments, isPendingPersist, onCommitOverride, sessionRunning, onRequestStop, startWaitTimeout, doCommit]);
+  }, [canSend, sendBlockedReason, text, voice.isBusy, voice.stop, hasAttachments, isPendingPersist, onCommitOverride, sessionRunning, onRequestStop, startWaitTimeout, doCommit]);
 
   useEffect(() => {
     if (!pendingSendRef.current) return;
+    if (sendBlockedReason) {
+      pendingSendRef.current = false;
+      pendingCommitTextRef.current = null;
+      pendingStopRequestedRef.current = false;
+      pendingWaitKindRef.current = null;
+      if (waitTimeoutRef.current) {
+        clearTimeout(waitTimeoutRef.current);
+        waitTimeoutRef.current = null;
+      }
+      submittingRef.current = false;
+      setSubmitting(false);
+      toast.error(sendBlockedReason);
+      return;
+    }
     if (isPendingPersist && !onCommitOverride) return;
     if (sessionRunning) {
       if (!pendingStopRequestedRef.current) {
@@ -349,7 +407,7 @@ export function UserMessageEditBox({
       waitTimeoutRef.current = null;
     }
     void doCommit(queuedText, stopAlreadyRequested);
-  }, [isPendingPersist, onCommitOverride, sessionRunning, onRequestStop, startWaitTimeout, doCommit]);
+  }, [sendBlockedReason, isPendingPersist, onCommitOverride, sessionRunning, onRequestStop, startWaitTimeout, doCommit]);
 
   useEffect(
     () => () => {
@@ -363,7 +421,7 @@ export function UserMessageEditBox({
       if (e.key === 'Escape') {
         if (voice.isBusy) return;
         e.preventDefault();
-        if (!busy) onCancel();
+        if (!busy) handleCancel();
         return;
       }
       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -371,7 +429,7 @@ export function UserMessageEditBox({
         void handleSend();
       }
     },
-    [voice.isBusy, busy, onCancel, handleSend],
+    [voice.isBusy, busy, handleCancel, handleSend],
   );
 
   const handlePaste = useCallback(
@@ -443,7 +501,7 @@ export function UserMessageEditBox({
           size="sm"
           compact
           type="button"
-          onClick={onCancel}
+          onClick={handleCancel}
           disabled={busy}
           className="shrink-0"
         >

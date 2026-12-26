@@ -21,7 +21,19 @@ vi.mock('../../maker-ipc/schedule', () => ({
   scheduleHostAccess: {
     list: async () => [...h.schedules],
     restoreMoved: h.restoreSchedule,
-    delete: h.deleteSchedule,
+    settleMoved: async (id: string, decide: (current: Record<string, unknown> | null) => string) => {
+      const current = h.schedules.find((entry) => entry.id === id) ?? null;
+      const action = decide(current && current.source !== 'bot' ? current : null);
+      if (!current || action === 'keep') return 'kept';
+      if (action === 'delete') {
+        await h.deleteSchedule(id);
+        h.schedules = h.schedules.filter((entry) => entry !== current);
+        return 'deleted';
+      }
+      await h.pauseSchedule(id);
+      h.schedules = h.schedules.map((entry) => (entry === current ? { ...entry, status: 'paused' } : entry));
+      return 'paused';
+    },
   },
   pauseScheduleClearingUnread: h.pauseSchedule,
 }));
@@ -29,6 +41,13 @@ vi.mock('../../goal-host', () => ({
   getGoalController: () => ({
     getStatus: async (id: string) => h.goals.get(id) ?? null,
     pauseGoal: h.pauseGoal,
+    settleMovedGoal: async (id: string, decide: (state: Record<string, unknown> | null) => string, reason: string) => {
+      const current = h.goals.get(id);
+      if (decide(current ? { sessionId: id, ...current } : null) !== 'pause') return 'kept';
+      await h.pauseGoal(id, reason);
+      h.goals.set(id, { ...current, status: 'paused', lastReason: reason });
+      return 'paused';
+    },
     importMovedGoal: h.importGoal,
     resumeGoal: h.resumeGoal,
   }),
@@ -156,7 +175,7 @@ it('carries only pending automatic one-shot times from the source to the target'
     schedule({ id: 'recurring', name: 'Recurring', targetSessionId: 'lead', nextFireAt: pendingFireAt }),
     schedule({ id: 'expired', name: 'Expired', targetSessionId: 'lead', status: 'expired', recurring: false }),
   ];
-  const bundle = await packTaskMoveBindings(['lead']);
+  const { bundle } = await packTaskMoveBindings(['lead']);
   expect(bundle.schedules.map((entry) => [entry.id, entry.pendingFireAt])).toEqual([
     ['once', pendingFireAt], ['paused', undefined], ['manual', undefined], ['recurring', undefined],
   ]);
@@ -169,7 +188,7 @@ it('carries only pending automatic one-shot times from the source to the target'
 });
 
 it('packs the automations and goals that go along, without this computer\'s Webhook address', async () => {
-  const bundle = await packTaskMoveBindings(['lead', 'worker']);
+  const { bundle, basis } = await packTaskMoveBindings(['lead', 'worker']);
   expect(bundle.schedules.map((entry) => [entry.id, entry.sessionId, entry.paused])).toEqual([
     ['s1', 'lead', false],
     ['s2', 'lead', true],
@@ -181,6 +200,15 @@ it('packs the automations and goals that go along, without this computer\'s Webh
   expect(bundle.goals).toEqual([{ sessionId: 'lead', ...goal }]);
   expect(readTaskMoveBindings(bundle, new Set(['lead', 'worker']))).toBe(bundle);
   expect(() => readTaskMoveBindings(bundle, new Set(['lead']))).toThrow('MIGRATION_INVALID_MANIFEST');
+  expect(basis.schedules.map(({ id, status, binding }) => [id, status, binding])).toEqual([
+    ['s1', 'active', { kind: 'schedule', name: 'Nightly', moves: true }],
+    ['s2', 'paused', { kind: 'schedule', name: 'Paused', moves: true }],
+    ['s5', 'active', { kind: 'schedule', name: 'Hook', reason: 'webhook' }],
+    ['s6', 'active', { kind: 'schedule', name: 'PR events', moves: true }],
+    ['s7', 'active', { kind: 'schedule', name: 'Script', reason: 'script' }],
+  ]);
+  expect(basis.goals.map(({ sessionId }) => sessionId)).toEqual(['lead']);
+  expect(JSON.stringify(bundle)).not.toContain(basis.schedules[0].digest);
 });
 
 it('uses the live goal pause reason for packing without exporting that reason', async () => {
@@ -190,7 +218,7 @@ it('uses the live goal pause reason for packing without exporting that reason', 
     status: 'paused',
     lastReason: 'paused: stopped by user',
   });
-  const bundle = await packTaskMoveBindings(['lead'], (current) =>
+  const { bundle } = await packTaskMoveBindings(['lead'], (current) =>
     current.lastReason === 'paused: stopped by user' ? 'active' : current.status,
   );
   expect(bundle.goals).toEqual([{ sessionId: 'lead', ...goal }]);
@@ -289,7 +317,7 @@ it('keeps hooks and explicit group delivery intact on the source rather than res
     { kind: 'schedule', name: 'Group report' },
     { kind: 'share' },
   ]);
-  const bundle = await packTaskMoveBindings(['lead']);
+  const { bundle, basis } = await packTaskMoveBindings(['lead']);
   expect(bundle.schedules.map(({ id }) => id)).toEqual(['plain']);
   const previousBundle = { ...bundle, schedules: [
     ...bundle.schedules,
@@ -298,7 +326,7 @@ it('keeps hooks and explicit group delivery intact on the source rather than res
   const members = new Map([['lead', { sessionId: 'lead-new', folders: { from: '/src/proj', to: '/dst/proj 2' } }]]);
   expect(await restoreTaskMoveBindings(previousBundle, members)).toEqual({ schedules: ['plain'], goals: [] });
   expect(h.restoreSchedule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Nightly' }), expect.anything());
-  const settled = await settleTaskMoveBindings(['lead'], { schedules: ['plain', 'hook', 'delivery'], goals: [] });
+  const settled = await settleTaskMoveBindings(['lead'], { schedules: ['plain', 'hook', 'delivery'], goals: [] }, basis);
   expect(h.deleteSchedule).toHaveBeenCalledExactlyOnceWith('plain');
   expect(h.pauseSchedule.mock.calls).toEqual([['hook'], ['delivery']]);
   expect(settled.paused).toEqual(expect.arrayContaining([
@@ -343,10 +371,11 @@ it('leaves automations on the source when an older package lacks the member fold
 });
 
 it('removes what the new computer took over and pauses what stays, with why', async () => {
+  const { basis } = await packTaskMoveBindings(['lead', 'worker']);
   const { moved, paused } = await settleTaskMoveBindings(['lead', 'worker'], {
     schedules: ['s1', 's2'],
     goals: ['lead'],
-  });
+  }, basis);
   expect(h.deleteSchedule.mock.calls.map(([id]) => id)).toEqual(['s1', 's2']);
   expect(h.pauseSchedule.mock.calls.map(([id]) => id)).toEqual(['s5', 's6', 's7']);
   expect(h.pauseGoal).toHaveBeenCalledWith('lead', 'paused: task moved to another computer');
@@ -370,10 +399,11 @@ it('removes what the new computer took over and pauses what stays, with why', as
 it('keeps going past a failure', async () => {
   h.deleteSchedule.mockRejectedValueOnce(new Error('store busy'));
   h.closeShare.mockRejectedValueOnce(new Error('offline'));
+  const { basis } = await packTaskMoveBindings(['lead']);
   const { moved, paused } = await settleTaskMoveBindings(['lead'], {
     schedules: ['s1'],
     goals: [],
-  });
+  }, basis);
   expect(h.pauseSchedule).toHaveBeenCalledWith('s1');
   expect(moved).toContainEqual({ kind: 'schedule', name: 'Nightly', moves: true });
   expect(paused).not.toContainEqual({ kind: 'share' });
@@ -381,6 +411,59 @@ it('keeps going past a failure', async () => {
     'task move could not settle a binding',
     expect.objectContaining({ kind: 'share' }),
   );
+});
+
+it('leaves automations and goals changed after packing where they are and does not report them as moved', async () => {
+  const { basis } = await packTaskMoveBindings(['lead']);
+  h.schedules = h.schedules.map((entry) => entry.id === 's1' ? { ...entry, name: 'Nightly edited' }
+    : entry.id === 's7' ? { ...entry, prompt: 'run the new script' } : entry);
+  h.schedules.push(schedule({ id: 's8', name: 'Added later', targetSessionId: 'lead' }));
+  h.goals.set('lead', { ...goal, startedAt: 2000, objective: 'A new goal' });
+  const before = structuredClone(h.schedules);
+  const { moved, paused } = await settleTaskMoveBindings(['lead'], { schedules: ['s1', 's2'], goals: ['lead'] }, basis);
+  expect(h.deleteSchedule.mock.calls).toEqual([['s2']]);
+  expect(h.pauseSchedule.mock.calls).toEqual([['s5']]);
+  expect(h.pauseGoal).not.toHaveBeenCalled();
+  expect(h.schedules).toEqual(before.filter(({ id }) => id !== 's2').map((entry) =>
+    entry.id === 's5' ? { ...entry, status: 'paused' } : entry));
+  expect(moved).toEqual([{ kind: 'schedule', name: 'Paused', moves: true }]);
+  expect(paused).toEqual([{ kind: 'schedule', name: 'Hook', reason: 'webhook' }, { kind: 'share' }]);
+});
+
+it('finishes a partly settled move from what was packed without repeating finished steps', async () => {
+  const { basis } = await packTaskMoveBindings(['lead']);
+  h.schedules = h.schedules.filter(({ id }) => id !== 's1')
+    .map((entry) => (entry.id === 's5' ? { ...entry, status: 'paused' } : entry));
+  h.goals.set('lead', { ...goal, status: 'paused', lastReason: 'paused: task moved to another computer' });
+  const { moved, paused } = await settleTaskMoveBindings(['lead'], { schedules: ['s1', 's2'], goals: ['lead'] }, basis);
+  expect(h.deleteSchedule.mock.calls).toEqual([['s2']]);
+  expect(h.pauseSchedule.mock.calls).toEqual([['s7']]);
+  expect(h.pauseGoal).not.toHaveBeenCalled();
+  expect(moved).toEqual([
+    { kind: 'schedule', name: 'Nightly', moves: true },
+    { kind: 'schedule', name: 'Paused', moves: true },
+    { kind: 'goal', moves: true },
+  ]);
+  expect(paused).toEqual([
+    { kind: 'schedule', name: 'Hook', reason: 'webhook' },
+    { kind: 'schedule', name: 'Script', reason: 'script' },
+    { kind: 'share' },
+  ]);
+});
+
+it.each([
+  ['an older move without a basis', undefined],
+  ['a damaged basis', { schedules: [{ id: 's1', digest: 'not-a-digest', status: 'active', binding: { kind: 'schedule' } }], goals: [] }],
+])('does not remove or pause automations and goals for %s', async (_label, basis) => {
+  const before = structuredClone(h.schedules);
+  const { moved, paused } = await settleTaskMoveBindings(['lead'], { schedules: ['s1', 's2'], goals: ['lead'] }, basis as never);
+  expect(h.deleteSchedule).not.toHaveBeenCalled();
+  expect(h.pauseSchedule).not.toHaveBeenCalled();
+  expect(h.pauseGoal).not.toHaveBeenCalled();
+  expect(h.schedules).toEqual(before);
+  expect(moved).toEqual([]);
+  expect(paused).toEqual([{ kind: 'share' }]);
+  expect(h.closeShare).toHaveBeenCalledOnce();
 });
 
 it('resumes the goals of a moved task that continues by itself', async () => {

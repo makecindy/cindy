@@ -42,6 +42,7 @@ export class LibrarySqlService {
     if (this.core) throw new Error('in-process mode has no worker');
     if (!this.worker) {
       const worker = new Worker(this.deps.workerScriptPath(), {
+        name: 'cindy-libraryDb',
         workerData: {
           betterSqliteModulePath: this.deps.betterSqliteModulePath(),
           betterSqliteNativeBinding: this.deps.betterSqliteNativeBinding?.(),

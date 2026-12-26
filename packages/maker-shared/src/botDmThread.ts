@@ -1,3 +1,5 @@
+export const BOT_DM_THREAD_ANCHOR_PREFIX = 'bot-topic-anchor:';
+
 export interface BotDmThreadSummary {
   sessionId: string;
   rootSessionId: string;

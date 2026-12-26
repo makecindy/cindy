@@ -59,6 +59,27 @@ const callsFor = (device: string | undefined) =>
   getHistory.mock.calls.filter(([opts]) => opts?.device === device).length;
 
 describe('useUsageHistory peer refresh', () => {
+  it('finishes the initial peer sync even when periodic polling is paused', async () => {
+    getHistory.mockImplementationOnce(async () => ({ ...payload, stale: false, devicesSyncing: true }));
+    const view = renderHook(() =>
+      useUsageHistory({ userId: 'recap-sync', device: 'all', paused: true, days: 'all', modelDays: 'all' }),
+    );
+    await act(async () => {});
+    expect(view.result.current.refreshing).toBe(true);
+    expect(view.result.current.history?.devicesSyncing).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(callsFor('all')).toBe(2);
+    expect(view.result.current.refreshing).toBe(false);
+    expect(view.result.current.history?.devicesSyncing).toBeFalsy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(callsFor('all')).toBe(2);
+  });
+
+
   it('re-reads a multi-device scope periodically while mounted and stops on unmount', async () => {
     const view = renderHook(() => useUsageHistory({ userId: 'peer-refresh', device: 'all' }));
     await act(async () => {});

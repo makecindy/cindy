@@ -18,7 +18,7 @@ export {
 } from './render_pdf.js';
 export { registerInspectPdfTool, INSPECT_PDF_TIMEOUT_MS } from './inspect_pdf.js';
 
-export { markdownToDocxBuffer, type MarkdownToDocxOptions } from './markdownToDocx.js';
+export { markdownToDocxBuffer, type MarkdownToDocxOptions } from './loadMarkdownToDocx.js';
 export {
   applyReportTemplate,
   htmlLooksUnstyled,

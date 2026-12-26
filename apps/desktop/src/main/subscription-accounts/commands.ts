@@ -1,8 +1,10 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   isAccountProviderIdShape,
   isPluginEngineProviderIdShape,
   isSubscriptionPoolProviderIdShape,
+  isSwitchableAccountIdentity,
   isSubscriptionProvider,
   type PluginEngineSessionAccountQuery,
   type SubscriptionAccountCommand,
@@ -25,6 +27,7 @@ function pluginLoginFields(value: Record<string, unknown>, providerId: string): 
 
 export function parseSubscriptionSessionAccountQuery(
   raw: unknown,
+  local = false,
 ): SubscriptionSessionAccountQuery | PluginEngineSessionAccountQuery | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
@@ -71,6 +74,8 @@ export function parseSubscriptionSessionAccountQuery(
   return {
     action: 'session',
     providerId: value.providerId as 'anthropic' | 'openai',
+    ...(local && value.providerId === 'anthropic' && value.bindingOnly === true
+      && !routeProviderId && !legacyProviderId && !model ? { bindingOnly: true as const } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(nativeSessionId ? { nativeSessionId } : {}),
     ...(typeof model === 'string' ? { model } : {}),
@@ -93,7 +98,12 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (value.action === 'read' && value.taskId !== undefined) {
     if (typeof value.taskId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(value.taskId))
       throwIpcError('INVALID_PARAMS', 'Invalid task');
-    return { action: 'read', providerId, taskId: value.taskId };
+    return {
+      action: 'read',
+      providerId,
+      taskId: value.taskId,
+      ...(value.forceRefresh === true ? { forceRefresh: true } : {}),
+    };
   }
   if (value.action === 'read') {
     if (value.refreshUsageAccountId !== undefined) {
@@ -105,7 +115,11 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
       return { action: 'read', providerId, retryStatus: value.retryStatus };
     }
-    return { action: 'read', providerId };
+    return {
+      action: 'read',
+      providerId,
+      ...(value.forceRefresh === true ? { forceRefresh: true } : {}),
+    };
   }
   if (value.action === 'preview' && isSubscriptionProvider(providerId)) return { action: 'preview', providerId };
   if (
@@ -118,7 +132,6 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (value.action === 'create' && (isSubscriptionProvider(providerId) || isPluginEngineProviderIdShape(providerId)) && validLoginKey)
     return { action: 'create', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'place' && accountIdValid(accountId)
-    && (accountId !== 'default' || isPluginEngineProviderIdShape(providerId))
     && (value.target === null || isAccountProviderIdShape(value.target)))
     return { action: 'place', providerId, accountId, target: value.target };
   if (value.action === 'merge' && isAccountProviderIdShape(value.target) && value.target !== providerId)
@@ -129,6 +142,14 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     return { action: 'add', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'cancel' && validLoginKey)
     return { action: 'cancel', providerId, loginKey };
+  if (value.action === 'accept-sign-in' && localSettings && isPluginEngineProviderIdShape(providerId)
+    && isAntigravityProviderId(providerId) && accountIdValid(accountId)) {
+    const { previousIdentity, signedInIdentity } = value;
+    if (!isSwitchableAccountIdentity(previousIdentity) || !isSwitchableAccountIdentity(signedInIdentity)
+      || previousIdentity.toLowerCase() === signedInIdentity.toLowerCase())
+      throwIpcError('INVALID_PARAMS', 'Invalid account switch');
+    return { action: 'accept-sign-in', providerId, accountId, previousIdentity, signedInIdentity };
+  }
   if (value.action === 'login' && accountIdValid(accountId) && validLoginKey)
     return { action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'token-login' && accountIdValid(accountId) && validLoginKey)

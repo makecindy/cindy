@@ -1,3 +1,4 @@
+import type { ProviderModelDiscoveryFailure } from '@cindy/model-providers';
 import type { Maker } from '@cindy/maker-core';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { createHostAssemblyContext } from '../assembly/context.js';
@@ -19,6 +20,12 @@ interface OwnerModelExecution {
   refresh: Omit<ProviderModelRefreshExecution, 'assertCurrent'>;
   maker: Pick<Maker, 'refreshAgentLocalModels'>;
   subscription(providerId: string): 'anthropic' | 'openai' | null;
+  prepareCodexRediscovery?(id: string, admit: () => void): Promise<ProviderModelDiscoveryFailure | {
+    assertCurrent(): void;
+    onModelsListed: NonNullable<RefreshOptions['onModelsListed']>;
+  }>;
+  claimStandaloneCodex?(id: string): AbortSignal;
+  assertStandaloneCodexEligible?(id: string): void;
   onCodexModels: (id: string, models: Parameters<NonNullable<RefreshOptions['onModelsListed']>>[0]) => Promise<void>;
   onClaudeModels: (id: string, models: unknown[]) => void;
   offers: Pick<ApplyModelGroupSwitchOfferCorePorts, 'readOffer' | 'readRecovery'>;
@@ -32,21 +39,30 @@ export function createHostModelRefreshSources(
   log: Parameters<typeof createProviderModelRefreshCore>[1],
 ) {
   return function capture(command: ModelCommand, input: unknown, caller: {
-    owner: HostIpcOwnerStamp; signal: AbortSignal; remote: boolean; assertAuthorized(): void;
+    owner: HostIpcOwnerStamp; signal: AbortSignal; remote: boolean; assertAuthorized(): void; assertStandaloneAuthorized?(): void;
   }) {
     const owner = { ...caller.owner };
     const lease: typeof context.admission & { assertDeliveryCurrent?(): void } = context.admission;
     const admit = captureHostTaskWriteAdmission(context.localDbAdmission, { owner, signal: caller.signal });
-    const assertCurrent = () => {
+    const assertStandaloneAuthorized = () => (caller.assertStandaloneAuthorized ?? caller.assertAuthorized)();
+    const assertStandaloneCurrent = () => {
       admit();
       lease.assertCurrent();
+      assertStandaloneAuthorized();
+    };
+    const assertCurrent = () => {
+      assertStandaloneCurrent();
       caller.assertAuthorized();
     };
-    const assertDeliveryCurrent = () => {
+    const assertStandaloneDelivery = () => {
       caller.signal.throwIfAborted();
       assertHostTaskOwner(context.localDbAdmission, owner);
       if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
       else lease.assertCurrent();
+      assertStandaloneAuthorized();
+    };
+    const assertDeliveryCurrent = () => {
+      assertStandaloneDelivery();
       caller.assertAuthorized();
     };
     assertCurrent();
@@ -58,33 +74,48 @@ export function createHostModelRefreshSources(
       const source = resolveOwner(owner, assertCurrent);
       const execution: ProviderModelRefreshExecution = {
         assertCurrent,
+        assertStandaloneCurrent,
         listProviders: options => source.refresh.listProviders(options),
         refreshProvider: id => source.refresh.refreshProvider(id),
         refreshCatalog: source.refresh.refreshCatalog?.bind(source.refresh),
+        refreshStandaloneCodex: source.claimStandaloneCodex && source.prepareCodexRediscovery && (async (id, assertRefreshCurrent) => {
+          const signal = source.claimStandaloneCodex!(id);
+          return !await rediscover(id, () => {
+            signal.throwIfAborted();
+            assertRefreshCurrent();
+            source.assertStandaloneCodexEligible?.(id);
+          }, signal, assertStandaloneDelivery);
+        }),
       };
+      async function rediscover(id: string, admitRefresh = assertCurrent, signal = caller.signal,
+        assertDelivery = assertDeliveryCurrent) {
+        const kind = source.subscription(id);
+        if (kind) {
+          const prepared = kind === 'openai' && id !== 'openai'
+            ? await source.prepareCodexRediscovery?.(id, admitRefresh) : undefined;
+          if (prepared && 'kind' in prepared) return prepared;
+          const options = {
+            providerId: id, credentialMode: 'oauth-bearer' as const, assertDeliveryCurrent: assertDelivery, signal,
+            assertCurrent: prepared?.assertCurrent ?? admitRefresh,
+            onModelsListed: prepared?.onModelsListed ?? ((models: Parameters<OwnerModelExecution['onCodexModels']>[1]) => {
+              admitRefresh();
+              return source.onCodexModels(id, models);
+            }),
+            onSupportedModels: (models: unknown[]) => {
+              admitRefresh();
+              source.onClaudeModels(id, models);
+            },
+          };
+          options.assertCurrent();
+          if (!await source.maker.refreshAgentLocalModels(kind === 'anthropic' ? 'claude-code' : 'codex', options))
+            throw new Error('Subscription model discovery did not produce a current snapshot');
+        }
+        return null;
+      }
       const models = createProviderModelRefreshCore({
         refreshBuiltinModels: id => source.coordinator.refreshManually(id, execution),
         requestModelsAutoRefresh: trigger => source.coordinator.requestAutoRefresh(trigger, undefined, execution),
-        rediscoverModels: async id => {
-          const kind = source.subscription(id);
-          if (kind) {
-            const options = {
-              providerId: id, credentialMode: 'oauth-bearer' as const, assertCurrent, assertDeliveryCurrent, signal: caller.signal,
-              onModelsListed: (models: Parameters<OwnerModelExecution['onCodexModels']>[1]) => {
-                assertCurrent();
-                return source.onCodexModels(id, models);
-              },
-              onSupportedModels: (models: unknown[]) => {
-                assertCurrent();
-                source.onClaudeModels(id, models);
-              },
-            };
-            assertCurrent();
-            if (!await source.maker.refreshAgentLocalModels(kind === 'anthropic' ? 'claude-code' : 'codex', options))
-              throw new Error('Subscription model discovery did not produce a current snapshot');
-          }
-          return null;
-        },
+        rediscoverModels: id => rediscover(id),
       }, log);
       switch (command) {
         case 'maker:provider:models-refresh': return models.refresh(payload);

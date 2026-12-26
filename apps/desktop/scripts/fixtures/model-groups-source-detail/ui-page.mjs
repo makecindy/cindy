@@ -30,8 +30,11 @@ export default {
     'alignment-retiring': { about: 'Tasks on a disabled source use the same entry and confirmation', data: { mode: 'alignment', alignmentState: 'retiring' } },
     'alignment-activity-pool': { about: 'The 1, 3 and 7-day ratios exclude all disabled-source tasks', data: { mode: 'alignment', alignmentState: 'activity-pool' } },
     'alignment-activity-pool-short': { about: 'The separate activity and disabled-source groups in a short window', viewport: { width: 760, height: 440 }, data: { mode: 'alignment', alignmentState: 'activity-pool' } },
+    'alignment-source-label': { about: 'Source names and device subtitles in mixed and reopened alignment', data: { mode: 'alignment', labelDemo: 'mixed' } },
+    'alignment-source-label-edge': { about: 'Two sources on the same device and a long source name', viewport: { width: 640, height: 840 }, data: { mode: 'alignment', labelDemo: 'edge' } },
     'alignment-ui-polish': { about: 'Stable range switching and applied state with local, remote and two disabled sources', data: { mode: 'alignment', alignmentState: 'ui-polish' } },
     'alignment-note': { about: 'Conversation system card explains which source was changed', data: { mode: 'alignment-note' } },
+    'remote-task-source-name': { about: 'Remote task route note uses the renamed local source', viewport: { width: 660, height: 180 }, data: { mode: 'remote-task-source-name' } },
     'alignment-blocked': { about: 'Alignment cannot move enough tasks', data: { mode: 'alignment', alignmentState: 'blocked' } },
     'alignment-all-closed': { about: 'The entry explains why tasks cannot move when all sources are disabled', data: { mode: 'alignment', alignmentState: 'all-closed' } },
     'alignment-running': { about: 'Remote and shared destinations, including a running task', data: { mode: 'alignment', alignmentState: 'remote-running' } },
@@ -43,6 +46,17 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'remote-task-source-name') {
+      const card = page.getByRole('main').getByText(/GPT-5\.4/);
+      await card.waitFor();
+      await ui.capture('source-name');
+      if (ui.role === 'after') {
+        const label = await card.innerText();
+        assert.match(label, /OpenAI.*剪辑室/);
+        assert.doesNotMatch(label, /STUDIO-PC|渲染室/);
+      }
+      return;
+    }
     if (ui.case === 'alignment-note') {
       await page.getByText(/按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅/).waitFor();
       await ui.capture('switch-note');
@@ -64,11 +78,75 @@ export default {
       const expectEntry = (state, count) => t(state, { count }).then(text => entry.getByText(text, { exact: true }).waitFor());
       const open = async () => { await entry.click(); await ready(); };
       const capture = name => ui.capture(name, { locator: dialog });
+      if (ui.data.labelDemo) {
+        const device = 'MBP-DemoUser (9)';
+        const edge = ui.data.labelDemo === 'edge';
+        const measure = () => bar.getByRole('radiogroup').evaluate(element => element.getBoundingClientRect().left);
+        await entry.waitFor();
+        const left = await measure();
+        await chooseDays(bar, 7);
+        await bar.locator('[data-model-group-alignment-entry]:disabled').waitFor();
+        const during = await measure();
+        assert.equal(during - left, 0);
+        console.log(`alignment source labels ${ui.theme}: left before=${left}px during=${during}px delta=${during - left}px`);
+        await open();
+        const cards = changes.locator('li');
+        assert.equal(await cards.count(), 3);
+        const numberBottoms = await changes.locator('[data-alignment-source-target]').evaluateAll(nodes =>
+          nodes.map(node => node.getBoundingClientRect().bottom));
+        assert.equal(new Set(numberBottoms).size, 1);
+        const nextTarget = pending.locator('[data-provider-task-next-turn]');
+        const sameModelTarget = edge ? 'OpenAI API · 团队测试专用的超长来源显示名称示例' : 'OpenAI';
+        assert.match(await nextTarget.getAttribute('title'), /^GPT-6\.2[- ]Sol · /);
+        assert.ok((await nextTarget.getAttribute('title')).includes(`${sameModelTarget} · ${device}`));
+        assert.equal(await nextTarget.getByText(device, { exact: true }).count(), 1);
+        const label = proposed.locator('[data-provider-task-planned-target]');
+        if (edge) {
+          assert.match(await label.first().getAttribute('title'), /GPT-6\.2[- ]Astra · OpenAI API/);
+          assert.equal(await cards.nth(0).getByText('OpenAI', { exact: true }).count(), 1);
+          assert.equal(await cards.nth(1).getByText('OpenAI API', { exact: true }).count(), 1);
+          assert.equal(await cards.nth(2).locator('span[title]').first().evaluate(node => node.scrollWidth > node.clientWidth), true);
+          await capture('same-device-edge');
+          return;
+        }
+        assert.equal(await cards.nth(0).getByText('user@example.com', { exact: true }).count(), 1);
+        assert.equal(await cards.nth(1).getByText('OpenAI API', { exact: true }).count(), 1);
+        assert.equal(await cards.nth(2).getByText(device, { exact: true }).count(), 1);
+        await capture('ratio-mixed');
+        await tab('retiringTab');
+        const summary = inner.locator('[data-alignment-retiring-summary]');
+        assert.ok((await summary.textContent()).includes(`OpenAI · ${device}（2\u00a0个）`));
+        const countStaysTogether = () => summary.evaluate(element => {
+          const text = element.firstChild;
+          const count = '（2\u00a0个）';
+          const start = text.textContent.indexOf(count);
+          const range = document.createRange();
+          range.setStart(text, start);
+          range.setEnd(text, start + count.length);
+          return range.getClientRects().length === 1 && element.scrollWidth <= element.clientWidth;
+        });
+        await page.setViewportSize({ width: 400, height: 850 });
+        assert.equal(await countStaysTogether(), true);
+        await page.setViewportSize({ width: 820, height: 1080 });
+        assert.equal(await proposed.getByText(device, { exact: true }).count(), 2);
+        await capture('retiring');
+        await dialog.getByRole('button', { name: await t('applyAll', { count: 3 }), exact: true }).click();
+        await dialog.locator('[data-alignment-applied]').waitFor();
+        await (await action('close')).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await open();
+        await tab('ratioTab');
+        assert.equal(await changes.locator('[data-alignment-source-queue]').count(), 3);
+        await capture('reopened-applied');
+        return;
+      }
       if (ui.case === 'alignment-model-route') {
         await page.locator('[data-model-group-route="fixture-model-alignment"]').click();
         await open();
-        assert.deepEqual(await changes.locator('li [title]').allTextContents(), ['演示订阅 · 本机回环', 'OpenAI · 演示 MBP (9)']);
-        assert.match(await proposed.locator('[data-provider-task-planned-target]').textContent(), /演示 MBP/);
+        assert.deepEqual(await changes.locator('li span[title]').filter({ hasText: /演示订阅|OpenAI/ }).evaluateAll(nodes => nodes.map(node => node.title)), ['演示订阅 · 本机回环', 'OpenAI · 演示 MBP (9)']);
+        const targetLabel = proposed.locator('[data-provider-task-planned-target]');
+        assert.equal(await targetLabel.getByText('演示 MBP (9)', { exact: true }).count(), 1);
+        assert.equal(await targetLabel.getByText('GPT-6-Luna · OpenAI', { exact: true }).count(), 1);
         assert.equal(await dialog.getByRole('tablist').count(), 0);
         await capture('model-route-alignment');
         await (await action('apply')).click();

@@ -104,19 +104,19 @@ export async function removeConnection(deps: ConnectionRemovalDeps, id: string):
   if (deps.assertCommittedOwner) {
     deps.assertCurrent?.();
     await deps.removeRecord(id);
-    deps.assertCommittedOwner();
   }
   let archivedSessionIds: string[] = [];
-  if (record.botContextId) {
-    try {
-      archivedSessionIds = await deps.archiveLanes(companionConnectionRouteKeyPrefix(record.channel, record.botContextId));
-    } catch (err) {
-      deps.log.warn(`bot im connection ${id}: archive lanes failed: ${String(err)}`);
+  try {
+    deps.assertCommittedOwner?.();
+    if (record.botContextId) {
+      try {
+        archivedSessionIds = await deps.archiveLanes(companionConnectionRouteKeyPrefix(record.channel, record.botContextId));
+      } catch (err) {
+        deps.log.warn(`bot im connection ${id}: archive lanes failed: ${String(err)}`);
+      }
     }
-  }
-  if (live) {
-    const transport = live.transport;
-    try {
+    if (live) {
+      const transport = live.transport;
       for (const sessionId of archivedSessionIds) {
         settle?.();
         try {
@@ -138,9 +138,9 @@ export async function removeConnection(deps: ConnectionRemovalDeps, id: string):
       } catch (err) {
         deps.log.warn(`bot im connection ${id}: disconnect failed: ${String(err)}`);
       }
-    } finally {
-      await live.release();
     }
+  } finally {
+    if (live) await live.release();
   }
   settle?.();
   if (deliveryDirectory) deps.clearDirectDeliveries(deliveryDirectory);

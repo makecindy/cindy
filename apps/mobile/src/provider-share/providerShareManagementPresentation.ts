@@ -1,11 +1,10 @@
-import { PROVIDER_SHARE_LINK_TTL_MS } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 
 import { PLUGIN_ENGINE_PROVIDER_PREFIX } from '@/session/pluginEngines';
 
 import type { ShareGroupMember, ShareManagementShare } from './providerShareManagement';
 
-export const SHARE_LINK_WATCH_MS = PROVIDER_SHARE_LINK_TTL_MS + 2 * 60_000;
+export const SHARE_LINK_WATCH_MS = 7 * 60_000;
 
 export function isPhoneManageableProvider(providerId: string): boolean {
   return !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX);
@@ -14,7 +13,7 @@ export function isPhoneManageableProvider(providerId: string): boolean {
 export function sharedProviderRows(shares: readonly ShareManagementShare[]): ShareManagementShare[] {
   return shares
     .filter((share) => isPhoneManageableProvider(share.providerId)
-      && (share.members.length > 0 || share.requests.length > 0))
+      && (share.members.length > 0 || share.requests.length > 0 || (share.links?.length ?? 0) > 0))
     .sort((a, b) => Number(b.requests.length > 0) - Number(a.requests.length > 0)
       || a.providerLabel.localeCompare(b.providerLabel)
       || a.providerId.localeCompare(b.providerId));
@@ -50,7 +49,29 @@ export function providerHasGroup(provider: ProviderView | undefined): boolean {
 
 export function formatShareCountdown(remainingMs: number): string {
   const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
-  return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, '0')}`;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function formatShareExpiry(
+  remainingMs: number,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  if (remainingMs <= 0) return t('providerShare.manage.link.expired');
+  if (remainingMs >= 60 * 60_000) {
+    const totalMinutes = Math.ceil(remainingMs / 60_000);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes === 0
+      ? t('providerShare.manage.link.expiresInHours', { hours })
+      : t('providerShare.manage.link.expiresInHoursMinutes', { hours, minutes });
+  }
+  return t('providerShare.manage.link.expiresIn', { time: formatShareCountdown(remainingMs) });
 }
 
 export type ShareMemberStatusTone = 'ready' | 'busy' | 'muted' | 'off';

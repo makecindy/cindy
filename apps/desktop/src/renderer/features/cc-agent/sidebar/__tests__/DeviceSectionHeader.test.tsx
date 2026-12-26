@@ -409,6 +409,6 @@ it('explains how to grant screen recording on the remote Mac when clicked', asyn
   render(header());
   await act(async () => {});
   const action = unavailable();
-  expect(action.getAttribute('aria-label')).toContain('On the remote Mac, open System Settings');
+  expect(action.getAttribute('aria-label')).toContain('On the remote Mac, allow screen recording for the app named in the remote desktop guide');
   expect(action.getAttribute('aria-label')).not.toContain('accessibility');
 });

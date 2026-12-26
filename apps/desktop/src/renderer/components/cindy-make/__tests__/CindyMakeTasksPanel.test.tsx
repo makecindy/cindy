@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
@@ -58,10 +59,33 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('Cindy Make settings task list', () => {
+  it('suspends polling for a hidden native window and resumes without replaying missed ticks', async () => {
+    vi.useFakeTimers();
+    expect(document.visibilityState).toBe('visible');
+    const read = h.refresh;
+    const panel = render(<CindyMakeTasksPanel reports={[report(1)]} />);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalled();
+    read.mockClear();
+    await act(async () => document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true'));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(read).not.toHaveBeenCalled();
+    fireEvent(window, new Event('focus'));
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalledTimes(2);
+    panel.unmount();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
   it('shows one detail for many tasks, with search and no completed preparation steps', () => {
     render(<CindyMakeTasksPanel reports={Array.from({ length: 100 }, (_, i) => report(i))} />);
     expect(screen.getByText('Request 0')).toBeTruthy();

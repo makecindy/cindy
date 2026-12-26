@@ -12,14 +12,16 @@ export default {
     letters: { about: 'Three task reports arrive during a companion turn, alongside a user message' },
     'hold-none': { about: 'Queue with nothing paused: no standing marker, no dimmed rows', viewport: { width: 880, height: 620 } },
     'hold-menu': { about: 'Same queue without pausing: the status menu carries 暂停发送 and no standing row mark', viewport: { width: 880, height: 620 } },
-    hold: { about: 'Queue after pausing from the menu: mark on the paused row, hover hint, dimmed tail and 继续发送 back in the menu', viewport: { width: 880, height: 620 } },
+    hold: { about: 'Pausing single messages: only the paused rows dim and read 已暂停, the rest stay movable and 继续发送 resumes just that row', viewport: { width: 880, height: 620 } },
+    unconfirmed: { about: 'Retry checks an unconfirmed delivery and resends if needed in one action' },
     unsent: { about: 'The earlier message stays visible as Not sent, with Retry and Delete' },
   },
   async check(page, ui) {
     const row = (id) => page.locator(`[data-pending-queue-message="${id}"]`);
-    if (ui.case === 'unsent') {
+    if (ui.case === 'unsent' || ui.case === 'unconfirmed') {
       const retained = row('unsent-first');
-      await retained.getByText(await ui.t('newChat.remoteOutbox.notSent'), { exact: true }).waitFor();
+      const status = ui.case === 'unsent' ? 'newChat.remoteOutbox.notSent' : 'newChat.remoteOutbox.deliveryUnconfirmed';
+      await retained.getByText(await ui.t(status), { exact: true }).waitFor();
       await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.retry'), exact: true }).waitFor();
       await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.delete'), exact: true }).waitFor();
       return;
@@ -104,50 +106,46 @@ export default {
       return;
     }
     if (ui.case === 'hold') {
-      assert.equal(await holdAttr('before-a'), null);
+      const heldTrigger = async (id) =>
+        row(id).getByRole('button', { name: await ui.t('newChat.pendingQueue.heldStatus'), exact: true });
       assert.equal(await holdAttr('stop'), null);
-      assert.equal(await holdAttr('after-a'), null);
       await openMenu('stop');
       await (await action('holdAction')).click();
       assert.equal(await holdAttr('before-a'), null);
-      assert.equal(await holdAttr('stop'), 'stop');
-      assert.equal(await holdAttr('after-a'), 'after-stop');
-      const label = row('stop').getByText(await ui.t('newChat.pendingQueue.heldRowLabel'), { exact: true });
-      await label.waitFor();
-      const bounds = await label.evaluate((el) => {
+      assert.equal(await holdAttr('stop'), 'held');
+      assert.equal(await holdAttr('after-a'), null);
+      const status = await heldTrigger('stop');
+      await status.waitFor();
+      const bounds = await status.evaluate((el) => {
         const b = el.getBoundingClientRect();
         return { left: b.left, right: b.right, documentWidth: document.documentElement.clientWidth };
       });
-      assert.ok(bounds.left >= 0, 'held label starts inside the column');
+      assert.ok(bounds.left >= 0, 'paused status starts inside the column');
       assert.ok(
         bounds.right <= bounds.documentWidth,
-        `held label ends inside the column (${bounds.right} > ${bounds.documentWidth})`,
+        `paused status ends inside the column (${bounds.right} > ${bounds.documentWidth})`,
       );
+      assert.equal(await status.getAttribute('title'), await ui.t('newChat.pendingQueue.heldMessageHint'));
       await ui.capture('hold-held');
-      await label.hover();
-      await page.getByRole('tooltip').waitFor();
-      assert.equal(
-        await page.getByRole('tooltip').innerText(),
-        await ui.t('newChat.pendingQueue.heldHint'),
-      );
-      await ui.capture('hold-hint');
-      await ui.capture('hold-resume');
-      await openMenu('stop');
+      await openMenu('after-a');
+      await (await action('holdAction')).click();
+      assert.equal(await holdAttr('after-a'), 'held');
+      assert.equal(await holdAttr('before-b'), null);
+      await ui.capture('hold-two');
+      await status.click();
+      await menu().waitFor();
       assert.equal(await (await action('releaseHoldAction')).count(), 1);
       assert.equal(await (await action('holdAction')).count(), 0);
+      assert.equal(await (await action('steerAction')).count(), 0);
+      assert.equal(await (await action('moveUp')).count(), 1);
       await ui.capture('hold-resume-menu');
       await (await action('releaseHoldAction')).click();
-      assert.equal(await holdAttr('before-a'), null);
       assert.equal(await holdAttr('stop'), null);
-      assert.equal(await holdAttr('after-a'), null);
+      assert.equal(await holdAttr('after-a'), 'held');
       await openMenu('stop');
       assert.equal(await (await action('steerAction')).count(), 1);
       assert.equal(await (await action('releaseHoldAction')).count(), 0);
       await page.keyboard.press('Escape');
-      await openMenu('stop');
-      await (await action('holdAction')).click();
-      assert.equal(await holdAttr('stop'), 'stop');
-      assert.equal(await holdAttr('after-a'), 'after-stop');
       await ui.capture('hold-final');
       return;
     }

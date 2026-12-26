@@ -1,6 +1,7 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { useWebViewLifetime } from './useWebViewLifetime';
 import { Copy, Download, Grid2x2, Moon, Scan, Sun } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import type { RichNode } from '@cindy/maker-shared/rich-answer';
@@ -158,6 +159,12 @@ function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: str
       }),
     [text, backdrop, size, info.width, info.height],
   );
+  const renderer = useWebViewLifetime(html, recoveryCount);
+  const recoverRenderer = () => {
+    if (!renderer.finish()) return;
+    if (recoveryCount === 0) setRecoveryCount(1);
+    else onClose();
+  };
   const backdropLabel = t(
     backdrop === 'light' ? 'message.svg.backgroundLight' : backdrop === 'dark' ? 'message.svg.backgroundDark' : 'message.svg.backgroundChecker',
   );
@@ -206,9 +213,8 @@ function SvgOriginalViewer({ text, title, onClose }: { text: string; title?: str
           source={{ html }}
           originWhitelist={['about:*']}
           onShouldStartLoadWithRequest={(request) => request.url === 'about:blank'}
-          onRenderProcessGone={() => {
-            setRecoveryCount((value) => (value < 1 ? value + 1 : value));
-          }}
+          onRenderProcessGone={recoverRenderer}
+          onContentProcessDidTerminate={recoverRenderer}
           javaScriptEnabled={false}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}

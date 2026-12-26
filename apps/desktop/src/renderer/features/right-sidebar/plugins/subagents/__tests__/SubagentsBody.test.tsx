@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { act } from 'react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   SubagentRunDetail,
@@ -41,11 +41,14 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({
 vi.mock('@/components/chat/UserMessage', () => ({
   UserMessage: ({ content, allowPrivilegedLinks = true }: {
     content: string; allowPrivilegedLinks?: boolean;
-  }) => (
-    <div data-testid="session-user-message" data-privileged={String(allowPrivilegedLinks)}>
-      {content}
-    </div>
-  ),
+  }) => {
+    useNavigate();
+    return (
+      <div data-testid="session-user-message" data-privileged={String(allowPrivilegedLinks)}>
+        {content}
+      </div>
+    );
+  },
 }));
 
 vi.mock('@/components/chat/AssistantMessage', () => ({
@@ -200,6 +203,29 @@ describe('SubagentsBody', () => {
     cleanup();
     dataOwnerTesting.reset();
     Reflect.deleteProperty(window, 'electronAPI');
+  });
+
+  it('renders an ACP conversation in a detached window without a parent router', async () => {
+    currentDetail = {
+      ...detail(''), provider: 'acp', status: 'completed',
+      capabilities: { ...detail('').capabilities, viewFullTranscript: true },
+    };
+    loadTranscript.mockResolvedValue({
+      supported: true,
+      entries: [
+        entry({ id: 'task', role: 'parent', content: 'Count the records' }),
+        entry({ id: 'reply', content: '17 records' }),
+      ],
+    });
+    render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'acp' }}
+      ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: null, patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+    expect(await screen.findByText('Count the records')).toBeTruthy();
+    expect(screen.getByText('17 records')).toBeTruthy();
+    expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
   });
 
   it('opens a diagnosis draft for a failed child without retrying or controlling it', async () => {

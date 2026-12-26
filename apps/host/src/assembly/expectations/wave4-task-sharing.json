@@ -1,0 +1,8 @@
+{
+  "replyChannels": [
+    "create-project-from-task:create",
+    "maker:session:enable-orca",
+    "maker:shared-task",
+    "shared-task:account"
+  ]
+}

@@ -5,6 +5,7 @@ import { getDbClient } from '../../localDb/client/current';
 import { botProfiles, botSessionLinks, imNotificationOrigins, sessions } from '../../localDb/schema';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
+import { isOfficialCompanionRouteKey } from '../../hook-control/officialCompanionLane';
 import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
 import {
   captureImAccountGeneration,
@@ -29,7 +30,9 @@ export async function hasFeishuOutputAssociation(
   const links = await db.drizzle.select({ routeKey: botSessionLinks.routeKey }).from(botSessionLinks)
     .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, 'channel'), isNull(botSessionLinks.archivedAt))).limit(8);
   if (!isImAccountGenerationCurrent(generation)) throw new ImAccountScopeClosedError();
-  return row?.source === 'feishu' || !!notification || links.some(link => link.routeKey?.startsWith('im:feishu:'));
+  return row?.source === 'feishu' || !!notification || links.some(
+    link => link.routeKey?.startsWith('im:feishu:') && !isOfficialCompanionRouteKey(link.routeKey, 'feishu'),
+  );
 }
 
 export async function readFeishuReplyInput(sessionId: string, clientId: string): Promise<ImMessageSource | null> {

@@ -166,6 +166,7 @@ export function parseAgentMetaRecord(agentMeta: string | null): Record<string, u
 export interface VisibleToolUseMessageLink {
   clientId: string;
   toolUseId: string;
+  backgroundBash?: boolean;
 }
 
 export interface MessageAgentMetaPatchResult {
@@ -173,9 +174,22 @@ export interface MessageAgentMetaPatchResult {
   next: Record<string, unknown>;
 }
 
+function isBackgroundBashResult(value: unknown): value is { taskId: string; summary?: unknown } {
+  return !!value && typeof value === 'object' && 'taskId' in value && typeof value.taskId === 'string';
+}
+
 function mergeAgentMetaPatch(agentMeta: string | null, patch: Record<string, unknown>) {
   const previous = parseAgentMetaRecord(agentMeta) ?? {};
   const next = { ...previous, ...patch };
+  const incoming = patch.backgroundBashResult;
+  const stored = previous.backgroundBashResult;
+  if (
+    isBackgroundBashResult(incoming) && incoming.summary === undefined &&
+    isBackgroundBashResult(stored) && stored.taskId === incoming.taskId &&
+    typeof stored.summary === 'string' && /^exit code -?[0-9]{1,4}$/.test(stored.summary)
+  ) {
+    next.backgroundBashResult = { ...incoming, summary: stored.summary };
+  }
   return { previous, next, serialized: serializePersistedAgentMeta(next) };
 }
 
@@ -237,6 +251,10 @@ export async function findVisibleToolUseMessageByAliasesRow(
     .select({
       clientId: messages.clientId,
       toolUseId: messages.toolUseId,
+      backgroundBash: sql<number>`CASE WHEN json_valid(${messages.content}) THEN
+        json_extract(${messages.content}, '$.toolName') = 'Bash'
+        AND json_type(${messages.content}, '$.input.run_in_background') = 'true'
+        ELSE 0 END`,
     })
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
@@ -252,7 +270,7 @@ export async function findVisibleToolUseMessageByAliasesRow(
     .orderBy(desc(messages.createdAt))
     .limit(1);
   return row?.clientId && row.toolUseId
-    ? { clientId: row.clientId, toolUseId: row.toolUseId }
+    ? { clientId: row.clientId, toolUseId: row.toolUseId, ...(row.backgroundBash === 1 ? { backgroundBash: true } : {}) }
     : null;
 }
 

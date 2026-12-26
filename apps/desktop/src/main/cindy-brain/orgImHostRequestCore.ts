@@ -12,6 +12,7 @@ export type OrgImLaneSnapshot = Pick<ProviderHookView, 'url' | 'enabled'> & {
 
 export const ORG_IM_SETTINGS_SECTION: Readonly<Record<GhostOrgImProvider, string>> = {
   wecom: 'imBot.cindy.wecom',
+  dingtalk: 'imBot.cindy.dingtalk',
 };
 
 const ORG_IM_BOT_NAME_MAX = 64;
@@ -86,6 +87,7 @@ export function readOrgImStatus(
 
 export const ORG_IM_PLUGIN_ID: Readonly<Record<GhostOrgImProvider, string>> = {
   wecom: 'wecom',
+  dingtalk: 'dingtalk',
 };
 
 export interface OrgImRequestingGhost {

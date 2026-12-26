@@ -58,6 +58,7 @@ describe('buildAgentIslandQuota', () => {
   it('标出菜单栏「最低余量」对应的套餐;同为最低时只标顺序靠前的一个,没有最低时都不标', () => {
     const sources = [
       cell({ id: 'claude', value: '72', valueUnit: '%' }),
+      cell({ id: 'offline', value: '18', valueUnit: '%', level: 'warn', stale: true }),
       cell({ id: 'codex-a', value: '18', valueUnit: '%', level: 'warn' }),
       cell({ id: 'codex-b', value: '18', valueUnit: '%', level: 'warn' }),
     ];

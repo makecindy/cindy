@@ -13,6 +13,7 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
+import { queueRowAtFront } from '../../shared/agentInputQueue.js';
 import type { HistoryCursor, HistoryMessage, HistoryPage } from '../localDb/chatHistoryReader.js';
 import { isVisibleSenderAnchorRow } from './senderMessageAnchor.js';
 
@@ -358,7 +359,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       ref.remoteSessionId,
       { deliveryClientIds: clientIds },
     ])) as Partial<Pick<AgentInputProjection,
-      'turnInProgress' | 'autoResumePending' | 'usageLimitWait' | 'pendingQueue' | 'recovery' | 'error'
+      'turnInProgress' | 'autoResumePending' | 'usageLimitWait' | 'pendingQueue' | 'recovery' | 'error' | 'queueHoldPerMessage'
     >> & InputDeliveryProjection;
     const receipts = Array.isArray(projection?.deliveryReceipts) ? projection.deliveryReceipts : [];
     const states = clientIds.map((id) => {
@@ -381,7 +382,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     const pendingResume = pendingQueue.some(item => item?.autoResume === true && ownsInput(item));
     return {
       states,
-      blockedHead: recovery?.kind === 'queue-head' && pendingQueue[0]?.clientId === recovery.clientId
+      blockedHead: recovery?.kind === 'queue-head' && queueRowAtFront(pendingQueue, recovery.clientId, projection?.queueHoldPerMessage === true)
         && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): \[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\]/.test(projection?.error ?? '')
         && states[clientIds.indexOf(recovery.clientId)] === 'pending' ? recovery.clientId : undefined,
       dispatchedInput: projection?.dispatchedInput,
@@ -845,8 +846,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     },
 
     untrack(proxySessionId: string): void {
+      const state = workers.get(proxySessionId);
       workers.delete(proxySessionId);
       if (workers.size === 0) schedule();
+      if (state?.inTurn) deps.onWorkerStateChanged(state.ref.leadSessionId);
     },
 
     isRemote(proxySessionId: string): boolean {
@@ -871,6 +874,11 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
 
     workingDir(proxySessionId: string): string | null {
       return workers.get(proxySessionId)?.workingDir ?? null;
+    },
+
+    runningLeadSessionIds(): string[] {
+      return [...workers.values()].flatMap(({ inTurn, ref }) =>
+        inTurn && !unreachableDevices.has(ref.deviceId) ? [ref.leadSessionId] : []);
     },
 
     isReachable(proxySessionId: string): boolean {

@@ -72,8 +72,8 @@ import {
 import { shouldShowMachineSwitcher, useSwitcherDevices } from '@/features/device-link/useMachineSwitcher';
 import { MACHINE_ALL, MACHINE_LOCAL } from '@/features/device-link/selectedMachineStore';
 import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
-import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
+import { isTaskListSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
@@ -108,7 +108,8 @@ interface PaletteEntry {
   section: 'projects' | 'tasks' | 'commands';
   label: string;
   subtitle?: string;
-  meta?: string;
+  activityAt?: string;
+  relativeTimeBase?: Date;
   keywords?: string;
   icon: LucideIcon;
   shortcutId?: AppShortcutId;
@@ -137,7 +138,7 @@ const PALETTE_STATUS_LABEL_KEYS: Record<PaletteStatusTab, string> = {
 };
 
 function isPaletteArchived(session: Session, inboxMode: boolean): boolean {
-  return session.status === 'archived' || (inboxMode && isHandledImTask(session));
+  return session.status === 'archived' || (inboxMode && isHandledCompletedTask(session));
 }
 
 function directoryLeaf(workingDir?: string | null): string {
@@ -687,16 +688,19 @@ function CommandPaletteContent({
   }, [activeSessionId, location.pathname, navigate, t, taskListMode]);
 
   const allSessions = useMemo(() => {
+    if (commandsOnly) return [];
     const merged = new Map<string, Session>();
     const add = (session: Session) => {
-      if (session.status === 'deleted' || isOrcaWorkerSession(session)) return;
+      if (session.status === 'deleted' || !isTaskListSession(session)) return;
       if (!merged.has(session.id)) merged.set(session.id, session);
     };
     for (const session of localSessions) add(session);
     for (const session of localArchivedSessions) add(session);
     for (const session of remoteSessions) add(session);
-    return [...merged.values()].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
-  }, [localSessions, localArchivedSessions, remoteSessions]);
+    return Array.from(merged.values(), (session) => ({ session, time: sessionActivityTime(session) }))
+      .sort((a, b) => b.time - a.time)
+      .map(({ session }) => session);
+  }, [commandsOnly, localSessions, localArchivedSessions, remoteSessions]);
 
   const paletteSessions = useMemo(
     () => allSessions.filter((session) => !isPaletteArchived(session, taskListMode === 'inbox')),
@@ -718,8 +722,8 @@ function CommandPaletteContent({
   const { aliases: projectAliases } = useProjectAliases();
   const { entries: recentWorkdirs } = useRecentWorkdirs();
   const persistentLocalProjects = useMemo(
-    () => buildPersistentLocalProjects(recentWorkdirs, localSessions, window.electronAPI.platform),
-    [recentWorkdirs, localSessions],
+    () => commandsOnly ? [] : buildPersistentLocalProjects(recentWorkdirs, localSessions, window.electronAPI.platform),
+    [commandsOnly, recentWorkdirs, localSessions],
   );
   const projectGroups = useProjectGroups(
     paletteSessions,
@@ -765,6 +769,7 @@ function CommandPaletteContent({
 
   const projectEntries = useMemo<PaletteEntry[]>(() => {
     if (commandsOnly || projectScope) return [];
+    const now = new Date();
     return [...projectGroups.projects]
       .sort((a, b) => (Date.parse(b.latestActivityAt) || 0) - (Date.parse(a.latestActivityAt) || 0))
       .map((project) => {
@@ -775,7 +780,8 @@ function CommandPaletteContent({
           section: 'projects',
           label: project.displayName,
           subtitle: machine ? `${machine} · ${taskCount}` : taskCount,
-          meta: project.latestActivityAt ? formatSidebarTime(project.latestActivityAt, t) : undefined,
+          activityAt: project.latestActivityAt,
+          relativeTimeBase: now,
           keywords: project.workingDir,
           icon: Folder,
           projectKey: project.projectKey,
@@ -790,6 +796,7 @@ function CommandPaletteContent({
   }, [commandsOnly, projectGroups.projects, projectScope, t]);
 
   const sessionEntries = useMemo<PaletteEntry[]>(() => {
+    if (projectsOnly || commandsOnly) return [];
     const sessions = projectScope
       ? allSessions.filter((session) => {
           const projectKey = projectScope.projectKey;
@@ -800,6 +807,7 @@ function CommandPaletteContent({
         })
       : allSessions;
     const unnamed = t('ccAgent.common.unnamedSession');
+    const now = new Date();
     return sessions.map((session) => {
       const archived = isPaletteArchived(session, taskListMode === 'inbox');
       const title = getSessionDisplayTitle(session, unnamed, t)?.trim() || unnamed;
@@ -814,7 +822,8 @@ function CommandPaletteContent({
         subtitle: projectScope
           ? undefined
           : project?.label || directoryLeaf(session.projectDir ?? session.workingDir) || undefined,
-        meta: session.updatedAt ? formatSidebarTime(session.updatedAt, t) : undefined,
+        activityAt: session.updatedAt,
+        relativeTimeBase: now,
         keywords: `${tags} ${session.workingDir ?? ''}`,
         deviceId: session.deviceLinkDeviceId ?? MACHINE_LOCAL,
         deviceName: session.deviceLinkDeviceName ?? undefined,
@@ -839,9 +848,11 @@ function CommandPaletteContent({
     activeProjectKeys,
     allProjectBySessionId,
     allSessions,
+    commandsOnly,
     navigate,
     projectBySessionId,
     projectScope,
+    projectsOnly,
     t,
     taskListMode,
   ]);
@@ -863,7 +874,7 @@ function CommandPaletteContent({
       if (deviceFilterId !== MACHINE_ALL && deviceFilterId !== entryDevice) continue;
       statusCounts[entryStatus] += 1;
       statusCounts.all += 1;
-      if (matchesStatus) matchedTasks.push(entry);
+      if (matchesStatus && matchedTasks.length < MAX_LISTED_ENTRIES) matchedTasks.push(entry);
     }
     return { statusCounts, deviceCounts, matchedTasks };
   }, [deviceFilterId, queryTerms, sessionEntries, statusTab]);
@@ -922,6 +933,12 @@ function CommandPaletteContent({
     statusTab,
   ]);
 
+  const listedTimes = useMemo(
+    () => filteredItems.map(({ activityAt, relativeTimeBase }) =>
+      activityAt ? formatSidebarTime(activityAt, t, relativeTimeBase) : undefined,
+    ),
+    [filteredItems, t],
+  );
   const filteredItemsRef = useRef(filteredItems);
   filteredItemsRef.current = filteredItems;
   useEffect(() => {
@@ -1391,9 +1408,9 @@ function CommandPaletteContent({
                               highlightClassName: MATCH_MARK_CLASS,
                             })}
                           </span>
-                          {(item.subtitle || deviceName || item.meta) && (
+                          {(item.subtitle || deviceName || listedTimes[index]) && (
                             <span className="truncate text-12 text-[var(--cmd-palette-item-meta)]">
-                              {[item.subtitle, deviceName, item.meta].filter(Boolean).join(' · ')}
+                              {[item.subtitle, deviceName, listedTimes[index]].filter(Boolean).join(' · ')}
                             </span>
                           )}
                         </span>

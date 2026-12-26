@@ -240,9 +240,11 @@ test('a linked team keeps the lead until its SQLite settlement succeeds and two 
 test('a writer held immediately after commit leaves the new provider binding intact', async t => {
   const f = await fixture(t);
   let broadcasts = 0;
+  let quietArchiveCancellations = 0;
   const unbind = bindHostSessionRuntimeHooks({
     sessionRuntimeProjector: () => ({}),
     sessionRuntimeCleanup: createSessionRuntimeCleanup({
+      cancelDeferredQuietArchive: () => { quietArchiveCancellations++; },
       cancelPendingRemoteStart() {}, discardWorkingDirectoryRecovery() {}, clearDeferredCredentialSelection() {},
       broadcastSessionRuntimeProjection: async () => { broadcasts++; }, log: { debug() {} },
     }),
@@ -261,6 +263,7 @@ test('a writer held immediately after commit leaves the new provider binding int
     assert.equal(f.replies.at(-1)!(), true);
     assert.equal(signal?.aborted, false);
     assert.equal(broadcasts, 0);
+    assert.equal(quietArchiveCancellations, 0);
   } finally { unbind(); binding?.release(); }
 });
 

@@ -36,11 +36,11 @@ function fixture(t) {
 }
 
 test('confirmed consent creates the account baseline and returns only after reporter application', async t => {
-  assert.equal(findHostIpcEntry('analytics:settings-reset-enabled'), undefined);
-  for (const channel of ['analytics:consent-accept', 'analytics:legal-terms-accept']) {
+  for (const channel of ['analytics:consent-accept', 'analytics:legal-terms-accept', 'analytics:settings-reset-enabled', 'analytics:settings-set-enabled']) {
     const entry = findHostIpcEntry(channel);
     assert.equal(entry?.nativeOnly, true);
     assert.deepEqual(entry.audience, ['local']);
+    if (channel.startsWith('analytics:settings-')) assert.equal(entry.documentScope, 'connection');
     assert.equal(entry.sender, 'trusted-app-renderer');
     assert.equal(entry.access, 'write');
   }

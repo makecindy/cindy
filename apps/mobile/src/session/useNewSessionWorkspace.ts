@@ -525,6 +525,7 @@ interface RegisteredProjectsState {
 }
 
 interface RegisteredProjectsSnapshot {
+  stale?: boolean;
   rows: RegisteredProjectRow[];
   allRows: RemoteRecentWorkdirRow[];
 }
@@ -604,7 +605,7 @@ export function useRegisteredProjects(
     }
     const lastComplete = lastCompleteRef.current.get(id) ?? getCachedRegisteredProjects(id);
     return lastComplete
-      ? { scopeStamp, deviceId: id, ...lastComplete, authoritative: true, settled: true, lastReadFailed, unsupported: false }
+      ? { scopeStamp, deviceId: id, ...lastComplete, authoritative: !lastComplete.stale, settled: true, lastReadFailed, unsupported: false }
       : { scopeStamp, deviceId: id, rows: [], allRows: [], authoritative: false, settled: true, lastReadFailed, unsupported: false };
   }, [scopeStamp]);
   const refresh = useCallback(() => {
@@ -689,7 +690,7 @@ export function useRegisteredProjects(
         previous?.deviceId === deviceId && previous.scopeStamp === scopeStamp
           ? (previous.settled ? { ...previous, settled: false } : previous)
           : (cachedAtStart
-              ? { scopeStamp, deviceId, ...cachedAtStart, authoritative: true, settled: false, lastReadFailed: false, unsupported: false }
+              ? { scopeStamp, deviceId, ...cachedAtStart, authoritative: !cachedAtStart.stale, settled: false, lastReadFailed: false, unsupported: false }
               : (previous?.scopeStamp === scopeStamp ? previous : null))
       ));
       const created: RegisteredProjectsRead = {
@@ -798,7 +799,7 @@ export function useRegisteredProjects(
       return {
         rows: cached.rows,
         allRows: cached.allRows,
-        authoritative: true,
+        authoritative: !cached.stale,
         settled: true,
         incomplete: false,
         refreshing: reachable,

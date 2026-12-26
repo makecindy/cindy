@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildUserProvider } from '../user-provider.js';
-import { alignModelApiRoute, modelWithInterface, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
+import { alignModelApiRoute, modelWithInterface, providerBaseUrlForApi, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
 import { bindDetectedProvider } from '../providerDetection.js';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
 import type { CatalogModel, ModelInterfaceSnapshot } from '../types.js';
@@ -405,4 +405,33 @@ describe('V6 remote interface bindings', () => {
     const custom = connection({ route: { baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat', requestPath: '/private/chat' } });
     expect(buildUserProvider(custom).models.codex![0].route?.requestPath).toBe('/private/chat');
   });
+});
+
+it('checks declarations once per call and sees in-place route changes', () => {
+  const profile = BUNDLED_CATALOG.modelRegistry!.interfaceProfiles![0];
+  const model = { id: 'local', name: 'Local' };
+  const route = { providerId: profile.providerId, modelId: model.id, agents: [], interfaces: [] };
+  let reads = 0;
+  const routes = [route];
+  const entry = { id: 'entry', name: 'Entry', get routes() { reads += 1; return routes; } };
+  const registry = { ...BUNDLED_CATALOG.modelRegistry!, models: [entry], interfaceProfiles: [{ ...profile, retired: true }] };
+  const resolve = () => providerInterfaceModelRoute(model, 'pi', profile.providerId, profile.baseUrl, false, registry);
+  expect(resolve()).toMatchObject({ interfaceUnavailable: true });
+  expect(reads).toBe(1);
+  routes.pop();
+  expect(resolve()).toBe(model);
+  routes.length = 1;
+  expect(resolve()).toBe(model);
+  routes.push(route);
+  expect(resolve()).toMatchObject({ interfaceUnavailable: true });
+});
+
+it('normalizes Google origins with case, whitespace and percent escapes only after URL parsing', () => {
+  const target = 'https://generativelanguage.googleapis.com/v1/openai?q=1';
+  for (const input of [' HTTPS://GENERATIVELANGUAGE.GOOGLEAPIS.COM/v1/?q=1', 'https://generativelanguage.%67oogleapis.com/v1?q=1']) {
+    expect(providerBaseUrlForApi(input, 'openai-completions')).toBe(target);
+  }
+  for (const input of ['invalid', 'https://example.org/v1/', 'https://generativelanguage.googleapis.com.invalid/v1']) {
+    expect(providerBaseUrlForApi(input, 'openai-completions')).toBe(input);
+  }
 });

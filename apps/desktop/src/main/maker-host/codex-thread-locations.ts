@@ -1,13 +1,20 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { renameSync } from 'node:fs';
+import { lstatSync, readFileSync, renameSync } from 'node:fs';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 
-interface ThreadLocation {
+export interface ThreadLocation {
   threadId: string;
   path: string;
   sqliteHome?: string;
+}
+
+export interface CodexHistoryAncestorIndex {
+  root: ThreadLocation;
+  read(threadId: string): ThreadLocation | undefined;
+  verify(location: ThreadLocation): void;
+  checkHome(home: string): void;
 }
 
 class DamagedLocation extends Error {
@@ -19,18 +26,36 @@ class DamagedLocation extends Error {
 export class CodexThreadLocations {
   constructor(
     private readonly directory: string,
-    private readonly repairRollout?: (threadId: string, rolloutPath: string, sqliteHome: string) => string | Promise<string>,
+    private readonly repairRollout?: (
+      threadId: string, rolloutPath: string, sqliteHome: string,
+      verifyExternalSource?: boolean, sourceHome?: string, ancestors?: CodexHistoryAncestorIndex,
+    ) => string | Promise<string>,
     private readonly recovery?: {
       locate(threadId: string): Promise<ThreadLocation | undefined>;
       check(): void;
       checkDirectory(): void;
+      checkHistoryHome?(home: string): void;
     },
   ) {}
 
   private async prepareLocation(value: ThreadLocation): Promise<ThreadLocation> {
     if (!this.repairRollout) return value;
     const sqliteHome = value.sqliteHome ?? historyHomeForRollout(value.path);
-    const repaired = await this.repairRollout(value.threadId, value.path, sqliteHome);
+    const recovery = this.recovery;
+    const ancestors: CodexHistoryAncestorIndex | undefined = recovery?.checkHistoryHome ? {
+      root: value,
+      read: id => this.readIndexedLocation(id),
+      verify: location => {
+        const current = this.readIndexedLocation(location.threadId);
+        if (current?.path !== location.path || current.sqliteHome !== location.sqliteHome) {
+          throw new Error('Codex history location changed during ancestor import');
+        }
+      },
+      checkHome: home => recovery.checkHistoryHome!(home),
+    } : undefined;
+    const repaired = ancestors
+      ? await this.repairRollout(value.threadId, value.path, sqliteHome, false, undefined, ancestors)
+      : await this.repairRollout(value.threadId, value.path, sqliteHome);
     const current = await this.readLocation(value.threadId);
     if (current?.path !== value.path || current.sqliteHome !== value.sqliteHome) {
       throw new Error('Codex thread location changed during history repair');
@@ -51,6 +76,10 @@ export class CodexThreadLocations {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
     }
+    return this.parseLocation(threadId, raw);
+  }
+
+  private parseLocation(threadId: string, raw: Buffer): ThreadLocation {
     let value;
     try { value = JSON.parse(raw.toString('utf8')); }
     catch (cause) { throw new DamagedLocation(raw, { cause }); }
@@ -67,6 +96,26 @@ export class CodexThreadLocations {
       throw new DamagedLocation(raw);
     }
     return value;
+  }
+
+  private readIndexedLocation(threadId: string): ThreadLocation | undefined {
+    this.recovery!.checkDirectory();
+    const file = this.file(threadId);
+    let before;
+    try { before = lstatSync(file, { bigint: true }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+    if (!before.isFile()) throw new Error('Unsafe Codex history index entry');
+    const location = this.parseLocation(threadId, readFileSync(file));
+    const after = lstatSync(file, { bigint: true });
+    this.recovery!.checkDirectory();
+    if (!after.isFile() || before.dev !== after.dev || before.ino !== after.ino ||
+        before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
+      throw new Error('Codex history location changed during ancestor import');
+    }
+    return location;
   }
 
   private async readForResume(threadId: string): Promise<ThreadLocation | undefined> {
@@ -89,7 +138,7 @@ export class CodexThreadLocations {
 
   private async rolloutExists(rollout: string): Promise<boolean> {
     try {
-      const stat = await fs.lstat(rollout);
+      const stat = await fs.lstat(rollout, { bigint: true });
       if (!stat.isFile()) throw new Error('Codex thread history is unavailable');
       return true;
     } catch (error) {
@@ -143,19 +192,37 @@ export class CodexThreadLocations {
     await this.writeLocation({ threadId, path: rolloutPath, sqliteHome });
   }
 
+  private async matchesExistingLocation(file: string, serialized: string): Promise<boolean> {
+    try {
+      const stat = await fs.lstat(file, { bigint: true });
+      if (!stat.isFile()) return false;
+      return (await fs.readFile(file, 'utf8')) === serialized;
+    } catch {
+      return false;
+    }
+  }
+
   private async writeLocation(value: ThreadLocation, expected?: DamagedLocation): Promise<void> {
     const file = this.file(value.threadId);
+    const serialized = JSON.stringify(value);
+    if (!expected) {
+      this.recovery?.check();
+      if (await this.matchesExistingLocation(file, serialized)) {
+        this.recovery?.check();
+        return;
+      }
+    }
     if (expected) this.recovery?.checkDirectory();
     await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {
-      await fs.writeFile(temporary, JSON.stringify(value), { mode: 0o600, flag: 'wx', flush: true });
+      await fs.writeFile(temporary, serialized, { mode: 0o600, flag: 'wx', flush: true });
       await withCrossProcessLock(file + '.lock', { label: 'codex-thread-location' }, async lock => {
         if (!lock.held) throw new Error('Codex history location is busy');
         if (expected) {
           const verified = await this.recovery?.locate(value.threadId);
           if (verified?.path !== value.path || verified.sqliteHome !== value.sqliteHome ||
-              !(await fs.lstat(file)).isFile() || !(await fs.readFile(file)).equals(expected.contents)) {
+              !(await fs.lstat(file, { bigint: true })).isFile() || !(await fs.readFile(file)).equals(expected.contents)) {
             throw new Error('Codex thread location changed during history repair');
           }
         }

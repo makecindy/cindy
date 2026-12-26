@@ -1,0 +1,5 @@
+{
+  "replyChannels": [
+    "local-db:bots:workspace-migration:choose-target"
+  ]
+}

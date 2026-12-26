@@ -145,7 +145,9 @@ export function forgetProvisionalSession(sessionId: string): boolean {
 export async function deleteUnsentSessionRow(
   sessionId: string,
   db = getDbClient().drizzle,
+  assertCurrent?: () => void,
 ): Promise<{ workspaceKind: string | null; workingDir: string | null } | null> {
+  assertCurrent?.();
   const [row] = await db
     .select({
       workspaceKind: sessions.workspaceKind,
@@ -156,6 +158,7 @@ export async function deleteUnsentSessionRow(
     .where(eq(sessions.id, sessionId))
     .limit(1);
   if (!row || row.userSendAt != null) return null;
+  assertCurrent?.();
   const deleted = await db.delete(sessions).where(and(
     eq(sessions.id, sessionId),
     isNull(sessions.userSendAt),

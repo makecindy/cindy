@@ -15,7 +15,7 @@ import type { RemoteHistoryMessagesRequest } from '../localDb/ipc/history.js';
 
 export interface ChatHistoryReaderDeps {
   readLocal(args: GetMessagesArgs): Promise<HistoryPage<HistoryMessage>>;
-  invokeRemote(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
+  invokeRemote?: (deviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
 }
 
 type ChatHistoryReadResult = ControlResult<
@@ -143,6 +143,10 @@ export async function readChatHistoryMessages(
       'remote history requires exactly one deviceId::sessionId and cannot be mixed with local or other remote sessions',
     );
   }
+  const invokeRemote = deps.invokeRemote;
+  if (!invokeRemote) {
+    return errorResult('REMOTE_UNSUPPORTED', '当前宿主尚不支持作为发起端跨设备读取聊天记录（目标电脑在线也一样）；重连或升级目标电脑均无效。');
+  }
   const target = qualified[0];
   const request: RemoteHistoryMessagesRequest = {
     sessionId: target.sessionId,
@@ -162,7 +166,7 @@ export async function readChatHistoryMessages(
 
   let response: InvokeResultPayload;
   try {
-    response = await deps.invokeRemote(target.deviceId, DL_HISTORY_MESSAGES_CHANNEL, [request]);
+    response = await invokeRemote(target.deviceId, DL_HISTORY_MESSAGES_CHANNEL, [request]);
   } catch (err) {
     if (err instanceof DeviceLinkError) {
       const classified = classifyRemoteHistoryError(err.code, err.message);

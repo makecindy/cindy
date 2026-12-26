@@ -74,6 +74,10 @@ export function createLearnPorts(
       return createPluginEngineLearnSession({
         maker: { createSession: options => { scope.assertWrite(); return maker.createSession(options, signal); } },
         admitPluginEngine: deps.admitPluginEngine, setSessionProvider,
+        assertCurrent() {
+          signal.throwIfAborted();
+          scope.assertWrite();
+        },
       }, opts, origin, providerId);
     }
     const agentKind = origin?.agentKind ?? 'claude-code';

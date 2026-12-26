@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { botGroupAttachmentsPath } from './botGroupWorkDir.js';
-import { safeAttachmentFileName } from './chatAttachmentName.js';
+import { foregroundAttachmentName, safeAttachmentFileName } from './chatAttachmentName.js';
 import type { BotGroupAttachment } from '../../shared/botGroupChat.js';
 import type { ChatApi, ChatContentBlock } from './chatServerMigration.js';
 
@@ -14,6 +14,7 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   sourceOffset?: number;
   sourcePaths?: string[];
   sourceUrl?: string;
+  inlineRefKeys?: string[];
   readBytes?: () => Promise<Buffer>;
   assertCurrent?: () => void;
   omitIfUnavailable?: boolean;
@@ -101,7 +102,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         return Buffer.concat(chunks);
       },
     },
-    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void): Promise<ChatContentBlock[]> {
+    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void, onUploaded?: (attachment: ChatUploadAttachment, block: ChatContentBlock) => void): Promise<ChatContentBlock[]> {
       const assertCacheCurrent = ports.captureCacheValidity();
       const checkUpload = async () => { check(); await assertCurrent?.(); check(); };
       const results: Array<PromiseSettledResult<ChatContentBlock | null>> = new Array(attachments.length);
@@ -125,7 +126,15 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
         throw failed.reason;
       }
-      return results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+      const blocks: ChatContentBlock[] = [];
+      for (let index = 0; index < results.length; index += 1) {
+        const result = results[index]!;
+        if (result.status === 'fulfilled' && result.value) {
+          onUploaded?.(attachments[index]!, result.value);
+          blocks.push(result.value);
+        }
+      }
+      return blocks;
 
       async function uploadOne(attachment: ChatUploadAttachment): Promise<ChatContentBlock | null> {
         let stage = 'read';
@@ -313,7 +322,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           const verified = isImage && sniffMediaMime(buffer, media.type);
           if (isImage && (typeof verified !== 'string' || !verified.startsWith('image/'))) throw new Error('INVALID_MEDIA_IMAGE');
           const mimeType = verified || mediaType || 'application/octet-stream';
-          const name = safeAttachmentFileName(media.name);
+          const name = foregroundAttachmentName(media.name);
           return ports.persistForegroundFile(roomId, mediaId, name, mimeType, buffer, checkDownload);
         }
         if (isImage) {
