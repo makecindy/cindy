@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import * as logger from '../../logger.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,25 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('preserves the conflict and throttles safe route persistence diagnostics', async () => {
+    const { read, apply } = harness();
+    const conflict = Object.assign(new Error('conflict'), { code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION' });
+    apply.mockRejectedValue(conflict);
+    const warn = vi.fn();
+    const spy = vi.spyOn(logger, 'createLogger').mockReturnValue({ ...logger.createLogger('test'), warn });
+    try {
+      const set = vi.fn().mockRejectedValueOnce(Object.assign(new Error('retired'), { code: 'OWNER_CHANGED' }))
+        .mockRejectedValue(Object.assign(new Error('private path'), { code: 'ENOSPC' }));
+      const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner', read, apply,
+        applied: { get: async () => undefined, set } });
+      for (const id of ['retired', 'first', 'second']) await expect(reconcile(id)).rejects.toBe(conflict);
+      expect(set).toHaveBeenCalledTimes(3);
+      expect(warn.mock.calls).toEqual([['bot route marker write failed', { code: 'ENOSPC' }]]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('reapplies the persisted lane override if saving the companion default fails', async () => {
     const h = harness();
     const override = { ...h.state.chain[0]!, model: 'plugin-override' };

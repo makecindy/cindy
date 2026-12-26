@@ -5,6 +5,7 @@ import { clearCodexSourceReselection } from '../subscription-accounts/codexSourc
 import { parseScheduledModelBaseline, type ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 import type { AgentInputProjection } from '../../shared/agentInputQueue.js';
 
+import { conflictsWithBoundCodexSubscription } from '../subscription-accounts/taskAccount.js';
 import { CredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { PROVIDER_GROUP_SUPERSEDED_ERROR } from '../provider-group/failurePolicy.js';
 import { lookupContextCapability, type AgentKind, type ContextSessionType, type EngineKind } from '@cindy/maker-core';
@@ -16,7 +17,7 @@ import {
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
 import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
-import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -2541,6 +2542,20 @@ export function applyPendingAgentSwitchIfIdle(
           throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
             ? 'The target context window cannot be verified; choose the model again'
             : 'Select an available model before sending');
+        }
+        if (intent.configStaged && intent.targetAgentKind === 'codex' && !intent.targetAgentDeviceId &&
+            !intent.runtimeSource && !intent.localAutomationSwitch && !intent.preserveModelGroupBinding && !intent.modelGroupPickedKey &&
+            intent.providerId && intent.providerId !== 'openai') {
+          const row = await deps.getSessionRow(sessionId);
+          assertSelectionCurrent();
+          throwIfAgentSwitchAborted(signal);
+          if (row?.status === 'active' && row.agentKind === 'codex' && !row.agentDeviceId && !row.remoteHostId &&
+              row.sdkSessionId && row.model === intent.model && row.providerId === 'openai' &&
+              conflictsWithBoundCodexSubscription(sessionId, row.sdkSessionId, intent.providerId)) {
+            throw Object.assign(createIpcError('MODEL_SELECTION_UNAVAILABLE', ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE), {
+              reason: 'BOUND_CODEX_SUBSCRIPTION',
+            });
+          }
         }
         const applyIntent = { ...intent, preserveModelGroupBinding, modelChoiceCommit: intent.modelChoiceCommit ?? modelChoiceCommit };
         const applySelection = () => deps.selectSameAgentModel!(

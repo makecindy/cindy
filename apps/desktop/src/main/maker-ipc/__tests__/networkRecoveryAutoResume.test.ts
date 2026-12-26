@@ -1,6 +1,7 @@
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { parseProviderSharePeer, parseRemoteAgentRequest, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity, type RecoveredRemoteEvent, type RemoteRunReadCheckpoint } from '../../remote-agent/controller/readRecovery.js';
+import { ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { EventEmitter } from 'node:events';
 import { StartupInterruptedAutoResumeRunner } from '../startupInterruptedAutoResume.js';
 import { StartupAutoContinuePending } from '../startupAutoContinuePending.js';
@@ -299,6 +300,20 @@ describe('classifyNetworkRecoveryReason', () => {
 });
 
 describe('NetworkRecoveryAutoResume', () => {
+  it.each([
+    { reason: 'BOUND_CODEX_SUBSCRIPTION', isOffline: true },
+    { message: '[MODEL_SELECTION_UNAVAILABLE] ' + ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE, isOffline: false },
+  ])('keeps subscription conflicts out of automatic recovery %j', async details => {
+    const { deps, service } = createHarness();
+    const signals = { code: 'MODEL_SELECTION_UNAVAILABLE', ...details };
+    expect(classifyNetworkRecoveryReason({ ...signals, isOffline: true })).toBeNull();
+    expect(await service.onRecoverableError('conflict', signals, 1)).toBe(false);
+    expect(await service.onRecoverableError('conflict', signals, 2, true)).toBe(false);
+    expect(deps.probeConnectivity).not.toHaveBeenCalled();
+    expect(deps.arm).not.toHaveBeenCalled();
+    expect(deps.cancel).toHaveBeenCalledTimes(2);
+  });
+
   it('shares completed probe results across staggered Goal and ordinary waits', async () => {
     let online = false;
     const probeConnectivity = vi.fn(async () => online);
@@ -1368,6 +1383,22 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it('keeps the bound subscription queue head for explicit retry even during sleep', async () => {
+    const onNetworkRecoverableError = vi.fn();
+    const error = Object.assign(new Error('[MODEL_SELECTION_UNAVAILABLE] Subscription conflict'), {
+      code: 'MODEL_SELECTION_UNAVAILABLE', reason: 'BOUND_CODEX_SUBSCRIPTION',
+    });
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      sendToAgent: async () => { throw error; },
+      shouldHoldTurnForSleep: () => true,
+      onNetworkRecoverableError,
+    }));
+    await coordinator.enqueue('conflict', makeQueuedItem('original'));
+    await vi.waitFor(() => expect(coordinator.getProjection('conflict').error).toBe(error.message));
+    expect(coordinator.getProjection('conflict').pendingQueue.map(item => item.clientId)).toEqual(['original']);
+    expect(onNetworkRecoverableError).not.toHaveBeenCalled();
+  });
+
   it('settles a classified network failure that expired while Desktop was closed without restarting the turn', async () => {
     const sessionId = 'expired-model-recovery';
     const coordinator = new AgentInputCoordinator(createCoordinatorDeps());

@@ -1,3 +1,5 @@
+import { createLogger } from '../logger.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { BotRouteWaitingForIdleError, ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import { getSessionRuntimeControlSnapshot } from './sessionRuntimeControl';
@@ -150,6 +152,23 @@ export function createBotModelRouteReconciler(deps: {
 }) {
   let owner: string | undefined;
   const configured = new Map<string, string>();
+  const log = createLogger('bot-model-route');
+  let nextWriteWarningAt = 0;
+  const saveAppliedRoute = async (sessionId: string, key: string) => {
+    try {
+      await deps.applied?.set(sessionId, key);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'OWNER_CHANGED' || code === 'ABORT_ERR' || code === 'ECANCELED' ||
+          (error instanceof Error && error.name === 'AbortError')) return;
+      const now = Date.now();
+      if (now < nextWriteWarningAt) return;
+      nextWriteWarningAt = now + 60_000;
+      log.warn('bot route marker write failed', {
+        code: ['ENOSPC', 'EACCES', 'EPERM', 'EIO', 'EROFS', 'EAGAIN', 'EDQUOT'].includes(code ?? '') ? code : 'UNKNOWN',
+      });
+    }
+  };
   const revisions = new Map<string, number>();
   const inFlight = new Map<string, Promise<void>>();
   const withModelGroupPick = async (
@@ -266,7 +285,7 @@ export function createBotModelRouteReconciler(deps: {
         if (state.isReadOnlyCopy?.()) return;
         if (!route) {
           configured.set(sessionId, persistKey);
-          await deps.applied?.set(sessionId, persistKey).catch(() => {});
+          await saveAppliedRoute(sessionId, persistKey);
           return;
         }
         const current = state.current;
@@ -282,13 +301,20 @@ export function createBotModelRouteReconciler(deps: {
         } catch (error) {
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+          if (!modelGroupPick && !state.hasTaskChoice && !state.chain[0]?.modelGroup &&
+              !pendingBaseline &&
+              isIpcError(error) && error.code === 'MODEL_SELECTION_UNAVAILABLE' &&
+              'reason' in error && error.reason === 'BOUND_CODEX_SUBSCRIPTION') {
+            configured.set(sessionId, persistKey);
+            await saveAppliedRoute(sessionId, persistKey);
+          }
           throw error;
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
         modelGroupPick?.commit();
         configured.set(sessionId, persistKey);
-        await deps.applied?.set(sessionId, persistKey).catch(() => {});
+        await saveAppliedRoute(sessionId, persistKey);
         if (previousKey && !previousKey.startsWith(pendingEffortPrefix) && previousKey !== key && !sameRoute(route, current)
           && deps.ownerEpoch() === epoch && (revisions.get(sessionId) ?? 0) === revision) {
           await modelGroupPick?.reportSwitch?.(sessionId, current);
@@ -341,7 +367,7 @@ export function createBotModelRouteReconciler(deps: {
           modelGroupPick?.commit();
           const key = configuredKey(state);
           configured.set(sessionId, key);
-          await deps.applied?.set(sessionId, key).catch(() => {});
+          await saveAppliedRoute(sessionId, key);
           return updated;
         } catch (error) {
           if (deps.ownerEpoch() === epoch) invalidate(sessionId);
@@ -372,7 +398,7 @@ export function createBotModelRouteReconciler(deps: {
       if (!state.chain.length && state.hasTaskChoice && state.next && !sameRoute(state.next, state.current)) return;
       const key = configuredKey(state);
       configured.set(sessionId, key);
-      await deps.applied?.set(sessionId, key).catch(() => {});
+      await saveAppliedRoute(sessionId, key);
     },
     async recoverUnavailableBaseline(sessionId: string, expectedBaseline: string): Promise<boolean> {
       const epoch = syncOwner();
