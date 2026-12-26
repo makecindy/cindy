@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, SlidersHorizontal, Users } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { PeerInboxArrival, PeerInboxMessage, PeerInboxSnapshot, PeerInboxThread } from '@/../shared/peerInbox';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useIsContentHeaderHidden } from '@/components/layout/ContentHeader';
 import { InvisibleWindowDragStrip, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -268,23 +269,113 @@ function DetailHeader({ entry, trailing }: { entry: PeerInboxEntry; trailing?: R
   );
 }
 
-function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): PeerInboxMessage[] {
-  const [thread, setThread] = useState<PeerInboxMessage[]>([message]);
-  useEffect(() => {
-    let active = true;
-    void window.electronAPI.getPeerInboxThread(message.threadId)
+function comparePeerInboxMessages(a: PeerInboxMessage, b: PeerInboxMessage): number {
+  const createdAt = a.createdAt.localeCompare(b.createdAt);
+  if (createdAt !== 0) return createdAt;
+  try {
+    const aSeq = BigInt(a.seq);
+    const bSeq = BigInt(b.seq);
+    if (aSeq !== bSeq) return aSeq < bSeq ? -1 : 1;
+  } catch {
+    const seq = a.seq.localeCompare(b.seq);
+    if (seq !== 0) return seq;
+  }
+  return a.id.localeCompare(b.id);
+}
+
+function peerInboxThreadSnapshotKey(snapshot: PeerInboxSnapshot, threadId: string): string {
+  return snapshot.messages
+    .filter(item => item.threadId === threadId)
+    .map(item => [item.id, item.seq, item.fromId, item.toId, item.createdAt, item.recalled, item.text ?? ''].join('\u0000'))
+    .sort()
+    .join('\u0001');
+}
+
+function useThread(message: PeerInboxMessage, snapshot: PeerInboxSnapshot): PeerInboxThread {
+  const [thread, setThread] = useState<PeerInboxThread>({ messages: [message], people: {} });
+  const owner = getDataOwnerGeneration();
+  const ownerKey = `${owner.dataOwnerId ?? ''}:${owner.generation}`;
+  const threadId = message.threadId;
+  const currentMessage = useRef(message);
+  currentMessage.current = message;
+  const snapshotKey = peerInboxThreadSnapshotKey(snapshot, message.threadId);
+  const latestSnapshotKey = useRef(snapshotKey);
+  latestSnapshotKey.current = snapshotKey;
+  const latestSnapshot = useRef(snapshot);
+  latestSnapshot.current = snapshot;
+  const mounted = useRef(true);
+  const inFlightOwnerKey = useRef<string | null>(null);
+  const failed = useRef(false);
+  const lastSnapshot = useRef(snapshot);
+  const lastOwnerKey = useRef(ownerKey);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  const load = useCallback(() => {
+    if (inFlightOwnerKey.current === ownerKey) return;
+    if (lastOwnerKey.current !== ownerKey) {
+      lastOwnerKey.current = ownerKey;
+      setThread({ messages: [currentMessage.current], people: {} });
+    }
+    inFlightOwnerKey.current = ownerKey;
+    failed.current = false;
+    const requestOwner = getDataOwnerGeneration();
+    const requestSnapshotKey = latestSnapshotKey.current;
+    const requestSnapshot = latestSnapshot.current;
+    let loadedThread: PeerInboxThread | null = null;
+    void window.electronAPI.getPeerInboxThread(threadId)
       .then((result) => {
-        if (!active || !result.ok) return;
-        const messages = (result.data as PeerInboxThread).messages;
-        if (messages.length > 0) setThread([...messages].sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1)));
+        if (!mounted.current || getDataOwnerGeneration() !== requestOwner) return;
+        if (!result.ok) {
+          failed.current = true;
+          return;
+        }
+        const data = result.data as PeerInboxThread;
+        loadedThread = data;
+        if (data.messages.length > 0) {
+          setThread({ messages: [...data.messages].sort(comparePeerInboxMessages), people: data.people ?? {} });
+        }
       })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, [message.threadId, snapshot]);
-  if (!thread.some(item => item.id === message.id)) return [message];
+      .catch(() => {
+        if (mounted.current && getDataOwnerGeneration() === requestOwner) failed.current = true;
+      })
+      .finally(() => {
+        if (inFlightOwnerKey.current === ownerKey) inFlightOwnerKey.current = null;
+        const hasUnlistedLoadedMessage = loadedThread?.messages.some(item => item.threadId === threadId
+          && !latestSnapshot.current.messages.some(snapshotItem => snapshotItem.id === item.id)) ?? false;
+        if (
+          mounted.current
+          && getDataOwnerGeneration() === requestOwner
+          && latestSnapshot.current !== requestSnapshot
+          && (latestSnapshotKey.current !== requestSnapshotKey || hasUnlistedLoadedMessage)
+        ) {
+          setRefreshTick((value) => value + 1);
+        }
+      });
+  }, [ownerKey, threadId]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    const changed = lastSnapshot.current !== snapshot;
+    const settingsChanged = lastSnapshot.current?.settings?.revision !== snapshot.settings?.revision;
+    lastSnapshot.current = snapshot;
+    const hasUnlistedThreadMessage = thread.messages.some(item => item.threadId === threadId
+      && !snapshot.messages.some(snapshotItem => snapshotItem.id === item.id));
+    if (changed && (failed.current || (hasUnlistedThreadMessage && !settingsChanged))) load();
+  }, [load, snapshot, refreshTick, thread, threadId]);
+
+  useEffect(() => { load(); }, [load, snapshotKey]);
+  useEffect(() => {
+    if (refreshTick > 0) load();
+  }, [load, refreshTick]);
+
+  if (!thread.messages.some(item => item.id === message.id)) return { messages: [message], people: thread.people };
   const recalled = new Map(snapshot.messages.filter(item => item.threadId === message.threadId && item.recalled)
     .map(item => [item.id, item]));
-  return thread.map(item => recalled.get(item.id) ?? item);
+  return { messages: thread.messages.map(item => recalled.get(item.id) ?? item), people: thread.people };
 }
 
 function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { kind: 'message' }>; snapshot: PeerInboxSnapshot }) {
@@ -294,7 +385,7 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
   const devices = useDeviceLinkDeviceList();
   const [busy, setBusy] = useState<'handle' | 'handleHere' | 'mark' | null>(null);
   const { message, status, person } = entry;
-  const thread = useThread(message, snapshot);
+  const { messages: threadMessages, people: threadPeople } = useThread(message, snapshot);
   const own = snapshot.preferences.people[person.id]?.arrival ?? 'default';
   const routing = resolveMessageDevice(message, snapshot, t, devices);
   const taskId = snapshot.sessions[message.id];
@@ -325,9 +416,11 @@ function MessageDetail({ entry, snapshot }: { entry: Extract<PeerInboxEntry, { k
       />
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <div className="flex max-w-[680px] flex-col gap-5">
-          {thread.map((item) => {
+          {threadMessages.map((item) => {
             const mine = item.fromId !== person.id;
-            const author = mine ? t('peerInbox.detail.mine') : peerInboxDisplayName(peerInboxPerson(snapshot, item.fromId));
+            const author = mine
+              ? t('peerInbox.detail.mine')
+              : peerInboxDisplayName(threadPeople[item.fromId] ?? peerInboxPerson(snapshot, item.fromId));
             return (
               <article key={item.id} className="flex flex-col gap-1">
                 <div className="flex items-baseline gap-2 text-12 text-[var(--text-secondary)]">
