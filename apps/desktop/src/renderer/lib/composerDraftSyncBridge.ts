@@ -423,7 +423,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const restoredHostFallbacks = new Map<string, PersistedComposerDraft>();
   const displayedRecoveryByKey = new Map<string, PersistedComposerDraft>();
   const failedLocalImports = new Map<string, PersistedComposerDraft>();
-  const pendingLegacySessions = new Set<string>();
+  const pendingLegacySessions = new Map<string, number>();
   const pendingReplaySessions = new Map<string, number>();
   const pendingRemoteSnapshots = new Map<
     string,
@@ -756,11 +756,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const doc = text ?? { type: 'doc', content: [] };
     const pendingSnapshot = pendingRemoteSnapshots.get(localKey);
     const replayAt = pendingReplaySessions.get(localKey);
-    const updatedAt = nextReplayTimestamp(Date.now(), pendingSnapshot?.updatedAt, replayAt);
+    const legacyAt = pendingLegacySessions.get(localKey);
+    const updatedAt = nextReplayTimestamp(Date.now(), pendingSnapshot?.updatedAt, Math.max(replayAt ?? 0, legacyAt ?? 0));
     if (replayAt !== undefined) pendingReplaySessions.set(localKey, updatedAt);
     if (pendingSnapshot) pendingSnapshot.updatedAt = updatedAt;
     let legacyWritten = true;
-    if (pendingLegacySessions.has(localKey)) {
+    if (legacyAt !== undefined) {
+      pendingLegacySessions.set(localKey, updatedAt);
       legacyWritten = writePersistedComposerDraft(key, doc, updatedAt, !!composerDocumentToPlainText(doc).trim());
     }
     const missingHostHandler = Boolean(
@@ -1702,7 +1704,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const current = () => localProjectionConnection !== null &&
       (connection === undefined || connection === localProjectionConnection) &&
       isRequestOwnerCurrent(ownerId, generation, localOwner);
-    const pendingSessionIds = new Set(pendingLegacySessions);
+    const pendingSessionIds = new Set(pendingLegacySessions.keys());
     for (const id of pendingReplaySessions.keys()) {
       if (adapter.isKnownLocalSession?.(id) === false) pendingSessionIds.add(id);
     }
@@ -1780,7 +1782,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       resolvedDeferred.set(sessionId, { deviceId: remoteDeviceId, state });
     };
-    for (const sessionId of pendingLegacySessions) {
+    for (const sessionId of pendingLegacySessions.keys()) {
       const key = `${prefix}${sessionId}`;
       const remote = adapter.resolveRemoteSessionDeviceId?.(sessionId);
       if (
@@ -1865,7 +1867,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (resumed && !resumed.has(sessionId)) continue;
       if (!resumed && sessionId !== NEW_MAKER_DRAFT_KEY && !parseRemoteNewMakerDraftKey(sessionId) &&
           !adapter.resolveRemoteSessionDeviceId?.(sessionId) && adapter.isKnownLocalSession?.(sessionId) === false) {
-        pendingLegacySessions.add(sessionId);
+        pendingLegacySessions.set(sessionId, item.updatedAt);
         continue;
       }
       legacy.set(sessionId, item);
@@ -1876,7 +1878,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const sessionId = item.sessionId;
       missingHostBySession.set(sessionId, item);
       if (resumed && !resumed.has(sessionId)) continue;
-      if (pendingLegacySessions.has(sessionId)) continue;
+      const legacyAt = pendingLegacySessions.get(sessionId);
+      if (legacyAt !== undefined) {
+        pendingLegacySessions.set(sessionId, Math.max(legacyAt, item.updatedAt, item.pendingClear?.clearedAt ?? 0));
+        continue;
+      }
       if (sessionId === NEW_MAKER_DRAFT_KEY || parseRemoteNewMakerDraftKey(sessionId)) continue;
       const remoteDeviceId = adapter.resolveRemoteSessionDeviceId?.(sessionId);
       if (!window.electronAPI?.hostClientMode && !remoteDeviceId) continue;
@@ -2195,7 +2201,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const surviving = remaining.get(item.sessionId);
         if (!surviving) continue;
         if (missing) failedLocalImports.set(prefix + item.sessionId, surviving);
-        else pendingLegacySessions.add(item.sessionId);
+        else pendingLegacySessions.set(item.sessionId, surviving.updatedAt);
       }
       if (staleImport && pendingLegacySessions.size && captureLocalDraftOwner(ownerId)) {
         return refreshOwnerDrafts(ownerId, prefix, 'reconnect');
@@ -2265,7 +2271,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         );
         if (!surviving) return;
         if (kind === 'missing-handler') failedLocalImports.set(prefix + item.sessionId, surviving);
-        else pendingLegacySessions.add(item.sessionId);
+        else pendingLegacySessions.set(item.sessionId, surviving.updatedAt);
       },
     };
   }
@@ -3454,8 +3460,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     const baseRevision = lastRevisionByKey.get(revKey);
     const clearedAt = Date.now();
+    const legacyAt = pendingLegacySessions.get(localKey);
     const deferred = pendingLegacySessions.delete(localKey);
     const replayAt = pendingReplaySessions.get(localKey);
+    const recoveryAt = Math.max(legacyAt ?? 0, replayAt ?? 0);
     pendingReplaySessions.delete(localKey);
     let pendingSnapshot = pendingRemoteSnapshots.get(localKey);
     if (target.kind === 'local' && !pendingSnapshot && (deferred || replayAt !== undefined)) {
@@ -3481,12 +3489,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
     const pendingClearAt = target.kind === 'local' && pendingSnapshot
-      ? nextReplayTimestamp(clearedAt, pendingSnapshot.updatedAt, replayAt)
+      ? nextReplayTimestamp(clearedAt, pendingSnapshot.updatedAt, recoveryAt)
       : undefined;
     const retireThrough = Math.max(
       clearedAt,
       pendingClearAt ?? pendingSnapshot?.updatedAt ?? 0,
-      replayAt ?? 0,
+      recoveryAt,
       restoredHostFallbacks.get(key)?.updatedAt ?? 0,
       displayedRecoveryByKey.get(key)?.updatedAt ?? 0,
     );

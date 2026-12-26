@@ -3735,7 +3735,7 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['host-client-edit-clear', 'embedded-edit-clear', 'host-client-direct-clear'] as const)(
+  it.each(['host-client-edit-clear', 'embedded-edit-clear', 'host-client-direct-clear', 'legacy-rollback-clear'] as const)(
     'carries explicit clears through pending remote snapshot ownership: %s',
     async (mode) => {
       setDataOwnerGeneration(ownerId, 1);
@@ -3754,17 +3754,25 @@ describe('composerDraftSyncBridge', () => {
         updatedAt: savedAt,
       })).toBe(true);
 
+      const legacyRollback = mode === 'legacy-rollback-clear';
+      if (legacyRollback) {
+        expect(writePersistedComposerDraft(key, savedDoc, savedAt + 60_000)).toBe(true);
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1, text: savedDoc, updatedAt: savedAt + 60_001, missingHostHandler: true,
+        })).toBe(true);
+      }
+
       localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
       let resolvedRemoteDevice: string | null = null;
       const bridge = createBridge({
-        isKnownLocalSession: (sid) => sid === sessionKey,
+        isKnownLocalSession: (sid) => !legacyRollback && sid === sessionKey,
         resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
       });
 
       await bridge.hydrateOwner(ownerId, ownerPrefix);
-      expect(activeText.get(sessionKey) ?? null).toBeNull();
+      expect(activeText.get(sessionKey) ?? null).toEqual(legacyRollback ? savedDoc : null);
 
-      if (mode !== 'host-client-direct-clear') {
+      if (!legacyRollback && mode !== 'host-client-direct-clear') {
         const edited = plainTextToComposerDocument('edited before clear');
         activeText.set(sessionKey, edited);
         bridge.stageLocalTextEdit(sessionKey, edited);
@@ -4662,12 +4670,22 @@ describe('composerDraftSyncBridge', () => {
     else expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ snapshot: { text, dirtyText: true } }]);
   });
 
-  it.each(['remote', 'remote-empty', 'remote-rollback', 'before-push', 'local'] as const)('retains replay-only edits until ownership resolves: %s', async mode => {
+  it.each(['remote', 'remote-empty', 'remote-rollback', 'legacy-newer', 'replay-newer', 'before-push', 'local'] as const)('retains staged edits until ownership resolves: %s', async mode => {
     const sessionKey = 'pending-replay-edit';
     const initial = await seedMissingHandlerDraft(sessionKey);
-    if (mode === 'remote-rollback') {
+    const withLegacy = mode === 'legacy-newer' || mode === 'replay-newer';
+    const futureAt = Date.now() + 60_000;
+    const legacyAt = futureAt + (mode === 'legacy-newer' ? 1 : -1);
+    if (mode === 'remote-rollback' || withLegacy) {
       expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
-        v: 1, text: initial, updatedAt: Date.now() + 60_000, missingHostHandler: true,
+        v: 1, text: initial, updatedAt: futureAt, missingHostHandler: true,
+      })).toBe(true);
+    }
+    if (withLegacy) {
+      expect(writePersistedComposerDraft(ownerPrefix + sessionKey, initial, legacyAt)).toBe(true);
+      expect(writePersistedRemoteComposerDraft(ownerPrefix + sessionKey, {
+        v: 1, deviceId: 'mac-mini', sessionKey, text: plainTextToComposerDocument('old snapshot'),
+        dirtyText: true, revision: 1, updatedAt: Date.now() - 5000,
       })).toBe(true);
     }
     let local = false;
@@ -4694,7 +4712,13 @@ describe('composerDraftSyncBridge', () => {
       });
       await bridge.pushText(sessionKey, edited);
     }
-    expect(readMissingHostDrafts(ownerPrefix)).toHaveLength(1);
+    if (withLegacy) {
+      const [saved] = readPersistedComposerDrafts(ownerPrefix);
+      expect(saved.text).toEqual(edited);
+      expect(saved.updatedAt).toBeGreaterThan(Math.max(futureAt, legacyAt));
+    } else {
+      expect(readMissingHostDrafts(ownerPrefix)).toHaveLength(1);
+    }
     if (mode === 'local') {
       local = true;
       bridge.resumeLegacyDrafts();
