@@ -29846,6 +29846,7 @@
       "deleteMergedRouteConfirmDescription": "Sessions already started are not affected.",
       "delete": "Delete",
       "cancel": "Cancel",
+      "saveConflict": "Smart routing changed elsewhere. Your changes weren’t saved. Review the latest settings and try again.",
       "saveFailed": "Could not save. Try again.",
       "exceptions": {
         "title": "Exceptions",

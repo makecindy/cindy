@@ -29641,6 +29641,7 @@
       "deleteMergedRouteConfirmDescription": "已起之差事不受影響。",
       "delete": "刪除",
       "cancel": "罷",
+      "saveConflict": "他處已改路由，此次未存。請核新設，再試。",
       "saveFailed": "未能存之，請再試。",
       "exceptions": {
         "title": "例外",

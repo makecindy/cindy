@@ -29641,6 +29641,7 @@
       "deleteMergedRouteConfirmDescription": "이미 시작한 작업에는 영향이 없습니다.",
       "delete": "삭제",
       "cancel": "취소",
+      "saveConflict": "다른 곳에서 라우팅 설정이 변경되어 저장하지 못했습니다. 최신 설정을 확인한 후 다시 시도하세요.",
       "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요.",
       "exceptions": {
         "title": "예외",

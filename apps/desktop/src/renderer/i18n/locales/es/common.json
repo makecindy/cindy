@@ -30227,6 +30227,7 @@
       "deleteMergedRouteConfirmDescription": "Las tareas ya iniciadas no se ven afectadas.",
       "delete": "Eliminar",
       "cancel": "Cancelar",
+      "saveConflict": "Las rutas cambiaron en otro lugar. No se guardaron tus cambios. Revisa los ajustes actuales e inténtalo de nuevo.",
       "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
       "exceptions": {
         "title": "Excepciones",

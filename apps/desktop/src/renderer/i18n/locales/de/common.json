@@ -29848,6 +29848,7 @@
       "deleteMergedRouteConfirmDescription": "Bereits gestartete Aufgaben sind nicht betroffen.",
       "delete": "Löschen",
       "cancel": "Abbrechen",
+      "saveConflict": "Die Einstellungen für das Routing wurden andernorts geändert. Deine Änderungen wurden nicht gespeichert. Prüfe die aktuellen Einstellungen und versuche es erneut.",
       "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
       "exceptions": {
         "title": "Ausnahmen",

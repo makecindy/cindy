@@ -30227,6 +30227,7 @@
       "deleteMergedRouteConfirmDescription": "As tarefas já iniciadas não são afetadas.",
       "delete": "Eliminar",
       "cancel": "Cancelar",
+      "saveConflict": "O encaminhamento mudou noutro local. As alterações não foram guardadas. Verifique as definições atuais e tente novamente.",
       "saveFailed": "Não foi possível guardar. Tente novamente.",
       "exceptions": {
         "title": "Exceções",

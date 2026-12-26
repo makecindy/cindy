@@ -29641,6 +29641,7 @@
       "deleteMergedRouteConfirmDescription": "開始済みのタスクには影響しません。",
       "delete": "削除",
       "cancel": "キャンセル",
+      "saveConflict": "別の場所でルーティングが変更されたため、保存できませんでした。最新の設定を確認してから、もう一度お試しください。",
       "saveFailed": "保存できませんでした。もう一度お試しください。",
       "exceptions": {
         "title": "例外",

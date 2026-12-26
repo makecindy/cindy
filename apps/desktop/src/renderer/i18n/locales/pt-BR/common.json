@@ -30228,6 +30228,7 @@
       "deleteMergedRouteConfirmDescription": "As tarefas já iniciadas não são afetadas.",
       "delete": "Excluir",
       "cancel": "Cancelar",
+      "saveConflict": "O roteamento mudou em outro lugar. Suas alterações não foram salvas. Confira as configurações atuais e tente novamente.",
       "saveFailed": "Não foi possível salvar. Tente novamente.",
       "exceptions": {
         "title": "Exceções",

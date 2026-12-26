@@ -29643,6 +29643,7 @@
       "deleteMergedRouteConfirmDescription": "已经开始的任务不受影响。",
       "delete": "删除",
       "cancel": "取消",
+      "saveConflict": "智能路由已在别处更改，本次未保存。请核对最新设置后重试。",
       "saveFailed": "没有保存成功，请重试。",
       "exceptions": {
         "title": "例外",
