@@ -431,6 +431,7 @@ import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuot
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import {
   mergeCloudPrependMessages,
+  resolveCompanionCloudScrollbackBotId,
   useCompanionCloudScrollback,
 } from '@/features/bots/useCompanionCloudScrollback';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -973,6 +974,7 @@ export function SessionMessageStream({
         wallpaperViewport
         prioritizeViewport={prioritizeViewport}
         messages={liveTimelineMessages}
+        includeCloudScrollback={!!prependMessages?.length || restProps.simplifiedBotConversation}
         taskUpdates={liveTaskUpdates}
       />
     );
@@ -7227,9 +7229,17 @@ function CCAgentSessionContent({
     readingLocation?.sessionId !== sessionId;
   const embeddedWorker = navigationMode === 'sidebar-embedded' && isOrcaMode && !remoteDeviceId;
   const historyClearedAtMs = session?.clearedAt ? Date.parse(session.clearedAt) : null;
+  const cloudScrollbackBotId = resolveCompanionCloudScrollbackBotId({
+    botChatIdentity,
+    session,
+    companionStatus: leadCompanion?.status,
+    remoteDeviceId,
+    readOnly,
+    sideChatCreatedAt,
+  });
   const cloudScrollback = useCompanionCloudScrollback({
-    enabled: Boolean(botChatIdentity?.canonicalChat && !botChatIdentity.deviceId && !readOnly && !sideChatCreatedAt),
-    botId: botChatIdentity?.id ?? null,
+    enabled: cloudScrollbackBotId !== null,
+    botId: cloudScrollbackBotId,
     sessionId: confirmedSessionId,
     localHasMore: hasMoreMessages,
     clearedAtMs: historyClearedAtMs !== null && Number.isFinite(historyClearedAtMs) ? historyClearedAtMs : null,
@@ -7391,6 +7401,7 @@ function CCAgentSessionContent({
     onLoadMore: handleLoadMoreMessages,
     isLoadingMore: effectiveIsLoadingMore,
     hasMoreMessages: effectiveHasMoreMessages,
+    hasMoreLocalMessages: hasMoreMessages,
     historyWindowHasIsland,
     bottomPadding: overlayHeight,
     bottomCenterClearanceOffset,

@@ -13,6 +13,7 @@ import type { HistoryChatMessage } from '../lib/makerChatStore';
 import type { VoiceCallRecord } from '@cindy/maker-core';
 import { BOT_MESSAGE_TIME_GROUP_MS, collectBotMessageTimeGroups } from '../features/bots/botConversationTimeline';
 import { confirmRemoteUsers, projectRemoteUsers, reserveRemoteUser } from '../lib/remoteUserHandoff';
+import { mergeCloudPrependMessages, resolveCompanionCloudScrollbackBotId } from '../features/bots/useCompanionCloudScrollback';
 
 const row = (clientId: string, isStreaming = false): HistoryChatMessage => ({
   id: clientId, clientId, role: clientId === 'user' ? 'user' : 'assistant',
@@ -417,6 +418,31 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     replacement.view.setActive(false);
     view.setActive(false);
   });
+});
+
+it.each(['paused', 'error'])('shows a %s companion cloud search hit in the regular session history', async companionStatus => {
+  const botId = resolveCompanionCloudScrollbackBotId({
+    botChatIdentity: null, companionStatus, remoteDeviceId: null, readOnly: false, sideChatCreatedAt: null,
+    session: { status: 'active', companion: { role: 'canonical', id: 'companion' } },
+  });
+  const { view, setSource } = fixture();
+  const local = [row('user')];
+  const prependMessages = botId ? [{ ...row('cloud-history:old'), id: 'cloud:old' }] : [];
+  setSource(local);
+  try {
+    await view.refresh();
+    const historyLiveMessages = mergeCloudPrependMessages(prependMessages, local, null)
+      .map(message => ({ ...message, id: message.id ?? message.clientId, createdAt: message.createdAt ?? '' }));
+    const { items } = buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages,
+      includeCloudScrollback: prependMessages.length > 0,
+      isSessionStreaming: false, generatedFilesItemCache: new Map(),
+      buildRaw: () => { throw new Error('Expected a ready history view'); },
+    });
+    expect(items.flatMap(item => item.type === 'message' ? [item.message.id] : [])).toEqual(['cloud:old', 'user']);
+  } finally {
+    view.setActive(false);
+  }
 });
 
 it('keeps older companion questions and replies before the local outline without reviving raw history', async () => {

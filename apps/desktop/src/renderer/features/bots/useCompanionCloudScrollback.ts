@@ -31,6 +31,31 @@ export function isCompanionCloudScrollbackEligible(snapshot: CompanionCloudSnaps
   return Boolean(actor && actor.homeDeviceId === snapshot.selfDeviceId && actor.localPrunedBefore !== undefined);
 }
 
+export function resolveCompanionCloudScrollbackBotId(input: {
+  botChatIdentity: { id: string; canonicalChat?: boolean; deviceId?: string | null } | null | undefined;
+  session: {
+    status?: string | null;
+    remoteHostId?: string | null;
+    companion?: { id?: string | null; role?: string | null } | null;
+  } | null | undefined;
+  companionStatus: string | null | undefined;
+  remoteDeviceId: string | null | undefined;
+  readOnly: boolean;
+  sideChatCreatedAt: string | null | undefined;
+}): string | null {
+  if (input.readOnly || input.sideChatCreatedAt) return null;
+  if (input.botChatIdentity) {
+    return input.botChatIdentity.canonicalChat && !input.botChatIdentity.deviceId
+      ? input.botChatIdentity.id
+      : null;
+  }
+  if (input.remoteDeviceId || input.session?.remoteHostId) return null;
+  if (input.session?.status !== 'active') return null;
+  if (input.session.companion?.role !== 'canonical' || !input.session.companion.id) return null;
+  if (input.companionStatus === 'deleting') return null;
+  return input.session.companion.id;
+}
+
 export function cloudTranscriptMessageToChatMessage(message: CompanionTranscriptMessage): ChatMessage {
   const attachments = (message.attachments ?? []).map((file) => `[附件: ${file.name}]`);
   return {
