@@ -1347,4 +1347,95 @@ describe('attached client privacy, revocation, legal terms, and log-upload conse
     expect(flipDb.db.prepare('SELECT count(*) AS n FROM token_reporting_first_day').get()).toEqual({ n: 1 });
     expect(flipCase.reporting.reportTokenUsage.control?.revoked()).toBe(true);
   });
+
+  it('refreshes analytics settings from disk on auth state change in attached mode', async () => {
+    const { root, profileDir } = createTempProfile('analytics-attached-auth-refresh-');
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    setElectronPaths(profileDir);
+
+    const analyticsFile = path.join(profileDir, 'analytics-settings.json');
+    fs.writeFileSync(
+      analyticsFile,
+      JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: true }),
+    );
+
+    const m = await loadModules();
+    m.analyticsService.initAnalyticsSettingsService(
+      {
+        prepare: m.reporting.prepareTokenReporting,
+        interrupt: m.reporting.interruptTokenReporting,
+        revokeAll: m.reporting.revokeAllTokenReporting,
+        report: m.reporting.reportTokenUsage,
+      },
+      true,
+    );
+
+    const listenerValues: boolean[] = [];
+    m.analyticsService.onAnalyticsPermissionChange((allowed) => {
+      listenerValues.push(allowed);
+    });
+    expect(m.analyticsService.analyticsSettingsPayload()).toMatchObject({
+      analyticsEnabled: true,
+      allowed: true,
+    });
+
+    fs.writeFileSync(
+      analyticsFile,
+      JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: false }),
+    );
+    harness.broadcasts.length = 0;
+    for (const fn of harness.authListeners) fn();
+
+    expect(m.analyticsService.analyticsSettingsPayload()).toMatchObject({
+      analyticsEnabled: false,
+      allowed: false,
+    });
+    expect(listenerValues).toEqual([false]);
+    expect(harness.broadcasts.at(-1)).toMatchObject({
+      channel: 'analytics:settings-change',
+      payload: expect.objectContaining({ analyticsEnabled: false, allowed: false }),
+    });
+
+    fs.writeFileSync(
+      analyticsFile,
+      JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: 'false' }),
+    );
+    harness.broadcasts.length = 0;
+    listenerValues.length = 0;
+    for (const fn of harness.authListeners) fn();
+
+    expect(m.analyticsStore.isAnalyticsAllowed()).toBe(false);
+    expect(m.analyticsService.analyticsSettingsPayload()).toMatchObject({ allowed: false });
+    expect(listenerValues).toEqual([false]);
+    expect(harness.broadcasts.at(-1)).toMatchObject({
+      channel: 'analytics:settings-change',
+      payload: expect.objectContaining({ allowed: false }),
+    });
+    const settingsGet = harness.handlers.get('analytics:settings-get')!;
+    expect(settingsGet({})).toMatchObject({ allowed: false });
+
+    fs.writeFileSync(
+      analyticsFile,
+      JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: true }),
+    );
+    for (const fn of harness.authListeners) fn();
+    expect(m.analyticsStore.isAnalyticsAllowed()).toBe(true);
+    expect(settingsGet({})).toMatchObject({ analyticsEnabled: true, allowed: true });
+
+    fs.writeFileSync(
+      analyticsFile,
+      JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: 'false' }),
+    );
+    harness.broadcasts.length = 0;
+    listenerValues.length = 0;
+    for (const fn of harness.authListeners) fn();
+    expect(m.analyticsStore.isAnalyticsAllowed()).toBe(false);
+    expect(m.analyticsService.analyticsSettingsPayload()).toMatchObject({ allowed: false });
+    expect(settingsGet({})).toMatchObject({ allowed: false });
+    expect(listenerValues).toEqual([false]);
+    expect(harness.broadcasts.at(-1)).toMatchObject({
+      channel: 'analytics:settings-change',
+      payload: expect.objectContaining({ allowed: false }),
+    });
+  });
 });
