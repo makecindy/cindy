@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Image, Pressable, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import Svg, { Circle, Line, Polyline, Rect } from "react-native-svg";
+import Svg, { Circle, Path, Polyline, Rect } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import {
   ArrowUpRight, Crosshair, Hand, Maximize, Minus, MousePointer2, Pencil, Plus, Redo2, Square, Trash2, Undo2,
@@ -213,6 +213,10 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
 }
 
 function Shape({ mark, w, h, scale, color, halo }: { mark: RichMark; w: number; h: number; scale: number; color: string; halo: string }) {
+  const brushPath = useMemo(
+    () => mark.points?.length ? `M${mark.points.map(([x, y]) => `${x * w} ${y * h}`).join(" ")}` : "",
+    [mark.points, w, h],
+  );
   const passes = [{ stroke: halo, width: 4 / scale }, { stroke: color, width: 2 / scale }];
   if (mark.type === "point")
     return <>{passes.map((p, i) => <Circle key={i} cx={mark.x * w} cy={mark.y * h} r={5 / scale} fill={color} stroke={p.stroke} strokeWidth={p.width} />)}</>;
@@ -220,8 +224,7 @@ function Shape({ mark, w, h, scale, color, halo }: { mark: RichMark; w: number; 
     return <>{passes.map((p, i) => <Rect key={i} x={mark.x * w} y={mark.y * h} width={(mark.w ?? 0) * w} height={(mark.h ?? 0) * h}
       fill="none" stroke={p.stroke} strokeWidth={p.width} />)}</>;
   if (mark.type === "brush") {
-    const points = (mark.points ?? []).map(([x, y]) => `${x * w},${y * h}`).join(" ");
-    return <>{passes.map((p, i) => <Polyline key={i} points={points} fill="none" stroke={p.stroke} strokeWidth={p.width}
+    return <>{passes.map((p, i) => <Path key={i} d={brushPath} fill="none" stroke={p.stroke} strokeWidth={p.width}
       strokeLinecap="round" strokeLinejoin="round" />)}</>;
   }
   const x1 = mark.x * w, y1 = mark.y * h, x2 = (mark.x2 ?? mark.x) * w, y2 = (mark.y2 ?? mark.y) * h;
