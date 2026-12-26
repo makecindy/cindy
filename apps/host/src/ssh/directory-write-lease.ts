@@ -163,7 +163,8 @@ export async function checkSshDirectoryLocation(
         }
         const current = capture();
         verify(current);
-        if (missingNow && sameDirectory(current[0][0], ssh[0]) && sameDirectory(current[1][0], profile[0])
+        if (missingNow && (sshDirExists || current[0][0].path === ssh[0].path)
+            && sameDirectory(current[0][0], ssh[0]) && sameDirectory(current[1][0], profile[0])
             && sameDirectory(current[2][0], state[0]) && current[2][0].path === state[0].path) return;
       } catch {
         throw new SshDirectoryWriteUnavailableError('unavailable');

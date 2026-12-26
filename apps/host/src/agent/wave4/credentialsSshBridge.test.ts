@@ -727,7 +727,7 @@ test('Host SSH add fails closed without creating the SSH directory or home direc
   }
 
   if (process.platform !== 'win32') {
-    for (const kind of ['home', 'ancestor'] as const) {
+    for (const kind of ['home', 'ancestor', 'renamed'] as const) {
       const f = await sshFixture(t);
       const accountHome = path.join(f.h.dir, 'account-home');
       const oldBase = path.join(f.h.dir, `old-${kind}`);
@@ -739,7 +739,7 @@ test('Host SSH add fails closed without creating the SSH directory or home direc
       await Promise.all([
         fsp.mkdir(path.join(accountHome, '.cindy', '.locks'), { recursive: true }),
         fsp.mkdir(oldHome, { recursive: true }),
-        fsp.mkdir(newHome, { recursive: true }),
+        fsp.mkdir(kind === 'renamed' ? newBase : newHome, { recursive: true }),
       ]);
       await fsp.symlink(oldBase, linkPath);
       const baseFence = createReleasedSshLaunchFence(() => packagedRelease);
@@ -762,6 +762,10 @@ test('Host SSH add fails closed without creating the SSH directory or home direc
                   if (!retargeted) {
                     retargeted = true;
                     fs.unlinkSync(linkPath);
+                    if (kind === 'renamed') {
+                      fs.renameSync(oldHome, newHome);
+                      fs.mkdirSync(oldHome);
+                    }
                     fs.symlinkSync(newBase, linkPath);
                   }
                 },
