@@ -49,6 +49,9 @@ export {
   type ContextBlockFootprint,
   type ContextFootprintEngine,
   type ContextFootprintSessionMode,
+  type ContextSnapshotFallbackReason,
+  type ContextSnapshotFootprint,
+  type ContextSnapshotFootprintInput,
   type McpToolSchemaFootprint,
   type StartupContextFootprint,
 } from './agents/shared/context-footprint.js';
@@ -115,6 +118,7 @@ export {
   memoryScopeDirName,
   buildFilename,
   parseFilename,
+  findCoreHeading,
   isSafeMemoryMarkdownFilename,
   validateSlug,
   SSH_SCOPE_KEY_PREFIX,

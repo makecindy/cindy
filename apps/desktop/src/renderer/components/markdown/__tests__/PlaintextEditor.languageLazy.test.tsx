@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRef } from 'react';
 import type { Extension } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 
@@ -24,7 +25,7 @@ vi.mock('../codemirrorLanguages', () => ({
   resolveCodeMirrorLanguageKey: (alias: string | undefined) => mocks.resolveKey(alias),
 }));
 
-import { PlaintextEditor } from '../PlaintextEditor';
+import { PlaintextEditor, type PlaintextEditorHandle } from '../PlaintextEditor';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -108,5 +109,33 @@ describe('PlaintextEditor async language Compartment loading', () => {
         await rustGate.promise;
       }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('PlaintextEditor plain text search case folding', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('finds an uppercase Greek word when query and document use final sigma', () => {
+    const editorRef = createRef<PlaintextEditorHandle>();
+    render(<PlaintextEditor ref={editorRef} initialValue="ΟΣ" />);
+
+    expect(editorRef.current?.search.findAll('ΟΣ')).toBe(1);
+  });
+
+  it('treats σ, ς, and Σ as equivalent', () => {
+    const editorRef = createRef<PlaintextEditorHandle>();
+    render(<PlaintextEditor ref={editorRef} initialValue="σ ς Σ" />);
+
+    expect(editorRef.current?.search.findAll('Σ')).toBe(3);
+  });
+
+  it('keeps ASCII case-insensitive matches and empty-query clearing', () => {
+    const editorRef = createRef<PlaintextEditorHandle>();
+    render(<PlaintextEditor ref={editorRef} initialValue="Cindy" />);
+
+    expect(editorRef.current?.search.findAll('cInDy')).toBe(1);
+    expect(editorRef.current?.search.findAll('')).toBe(0);
   });
 });

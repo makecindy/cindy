@@ -20,7 +20,6 @@ if (typeof app.once === 'function') app.once('before-quit', () => idleReader.clo
 
 const computerRuntime = createComputerRuntime({
   downloadEdition: CURRENT_CINDY_REGION,
-  separateWindowsMcpProbeTimeout: true,
   isSecureTarget: async target => (await import('../input-handoff/macDriver.js')).isSecureInputTarget(target),
   getPath: name => app.getPath(name),
   prepareIdleSample: (options) => {
