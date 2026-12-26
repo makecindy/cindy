@@ -5,9 +5,14 @@ import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '../
 import type { RemoteMessage } from '../session/types';
 import { reconcileMobileMessageRenderItems } from '../session/messageRenderReconcile';
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
-import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  CONTINUE_AFTER_ERROR_PROMPT,
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
+  UI_ACTION_TRIGGER_PREFIX,
+} from '@cindy/maker-shared/synthetic-trigger';
 import { shouldRestoreMobileReadingPosition } from '../session/messageReadingPosition';
 import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
+import { insertMobileTurnChanges, type MobileTurnChanges } from '../session/mobileTurnChanges';
 
 function row(index: number, role: RemoteMessage['role'], content: unknown, toolUseId: string | null = null): RemoteMessage {
   return { id: `id-${index}`, clientId: `client-${index}`, sessionId: 'session', role, content, toolUseId,
@@ -67,6 +72,145 @@ it('keeps a hidden wake-up as a timing boundary in live and reloaded companion h
 });
 
 describe('remote history preserves original folding', () => {
+  it.each([false, true])('keeps the file summary after the whole dispatch (history=%s)', async (ready) => {
+    const queued = (index: number, head: number, kind: 'orca' | 'session') => ({
+      ...row(index, 'user', kind === 'orca' ? { orcaSource: 'worker', content: `Report ${index}` } : `Task ${index}`),
+      agentMeta: { origin: { kind, senderSessionId: kind === 'orca' ? `worker-${index}` : 'same-task' },
+        delivery: 'turn', queuedBatchHeadClientId: `client-${head}` },
+    });
+    const rows = [
+      queued(0, 0, 'orca'), queued(1, 0, 'orca'), row(2, 'assistant', 'Reports processed'),
+      queued(3, 3, 'session'), queued(4, 3, 'session'), row(5, 'assistant', 'Tasks processed'),
+      row(6, 'user', 'Next question'), row(7, 'assistant', 'Next answer'),
+    ];
+    const { view } = harness(rows);
+    try {
+      if (ready) await view.refresh();
+      const { items } = buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session' },
+        raw: { cacheKey: 'en', messages: rows, options: { sessionId: 'session' } },
+      });
+      const summaries = [0, 3].map(index => ({
+        id: String(index), anchorClientId: `client-${index}`, fileCount: 1,
+        additions: 1, deletions: 0, fileNames: ['file.ts'], partial: false,
+      }));
+      expect(insertMobileTurnChanges(items, summaries).map(item => item.key)).toEqual([
+        'message-client-0', 'message-client-1', 'message-client-2', 'turnchanges-0',
+        'message-client-3', 'message-client-4', 'message-client-5', 'turnchanges-3',
+        'message-client-6', 'message-client-7',
+      ]);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it('keeps separate turns, steering and a mid-answer question at their original boundaries', () => {
+    const turn = (index: number) => ({ ...row(index, 'user', 'Question'), agentMeta: { delivery: 'turn' } });
+    const items = buildMobileMessageRenderItems([
+      turn(0), row(1, 'assistant', 'First'),
+      turn(2), { ...row(3, 'user', 'Also'), agentMeta: { delivery: 'steer' } }, row(4, 'assistant', 'Second'),
+      turn(5), turn(6), row(7, 'assistant', 'Follow-up'),
+    ]);
+    const summaries = [0, 2, 5].map(index => ({
+      id: String(index), anchorClientId: `client-${index}`, fileCount: 1,
+      additions: 1, deletions: 0, fileNames: ['file.ts'], partial: false,
+    }));
+    expect(insertMobileTurnChanges(items, summaries).map(item => item.key)).toEqual([
+      'message-client-0', 'message-client-1', 'turnchanges-0',
+      'message-client-2', 'message-client-3', 'message-client-4', 'turnchanges-2',
+      'message-client-5', 'turnchanges-5', 'message-client-6', 'message-client-7',
+    ]);
+  });
+
+  it.each([false, true])('places file summaries after their own recovery attempts (history=%s)', async (ready) => {
+    const answer = (index: number) => ({
+      ...row(index, 'assistant', `Answer ${index}`),
+      agentMeta: { turnCompleted: true, assistantPhase: 'final_answer' as const },
+    });
+    const rows = [row(0, 'user', 'First task'), answer(1),
+      { ...row(2, 'user', CONTINUE_AFTER_ERROR_PROMPT), agentMeta: { autoResume: true } },
+      answer(3), row(4, 'user', CONTINUE_AFTER_ERROR_PROMPT), answer(5),
+      row(6, 'user', 'Next task'), answer(7)];
+    const { view } = harness(rows);
+    if (ready) await view.refresh();
+    const { items } = buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session', retainSyntheticTriggers: true },
+      raw: { cacheKey: 'en', messages: rows, options: { retainSyntheticTriggers: true } },
+    });
+    const summary = (index: number): MobileTurnChanges => ({
+      id: String(index), anchorClientId: `client-${index}`, fileCount: 1,
+      additions: 1, deletions: 0, fileNames: [`${index}.txt`], partial: false,
+    });
+    const result = insertMobileTurnChanges(items, [summary(0), summary(2), summary(4), summary(99)]);
+    expect(result.map((item) => item.key)).toEqual([
+      'message-client-0', 'work-summary-client-1', 'turnchanges-0',
+      'message-client-2', 'work-summary-client-3', 'turnchanges-2',
+      'message-client-5', 'turnchanges-4', 'message-client-6', 'message-client-7',
+    ]);
+    expect(insertMobileTurnChanges(items, [summary(0)]).map((item) => item.key)).toEqual([
+      'message-client-0', 'work-summary-client-1', 'turnchanges-0',
+      'message-client-2', 'work-summary-client-3', 'message-client-5',
+      'message-client-6', 'message-client-7',
+    ]);
+    view.setActive(false);
+  });
+
+  it.each([false, true])('flushes pending file summaries at independent hidden wake-up boundaries (history=%s)', async (ready) => {
+    const wake = (index: number, delivery?: 'turn' | 'steer'): RemoteMessage => ({
+      ...row(index, 'user', `${UI_ACTION_TRIGGER_PREFIX} Background job ${index} finished`),
+      clientId: `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}job-${index}`,
+      agentMeta: delivery ? { delivery } : null,
+    });
+    const summary = (id: string, anchorClientId: string): MobileTurnChanges => ({
+      id, anchorClientId, fileCount: 1, additions: 1, deletions: 0, fileNames: [`${id}.ts`], partial: false,
+    });
+    const render = async (rows: RemoteMessage[], summaries: MobileTurnChanges[]) => {
+      const { view } = harness(rows);
+      try {
+        if (ready) await view.refresh();
+        const { items } = buildMobileSessionRenderWindow({
+          history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session', retainSyntheticTriggers: true },
+          raw: { cacheKey: 'en', messages: rows, options: { sessionId: 'session', retainSyntheticTriggers: true } },
+        });
+        return insertMobileTurnChanges(items, summaries).map((item) => item.key);
+      } finally {
+        view.setActive(false);
+      }
+    };
+
+    const wake1 = wake(2, 'turn');
+    const wake2 = wake(4);
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake1, row(3, 'assistant', 'Wake reply')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-3']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake2, row(5, 'assistant', 'Wake reply')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-5']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake1, row(3, 'assistant', 'Wake 1'), wake2, row(5, 'assistant', 'Wake 2')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-3', 'message-client-5']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake1, wake2, row(5, 'assistant', 'Wake 2')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-5']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake1, row(3, 'assistant', 'Wake 1 edited'), wake2, row(5, 'assistant', 'Wake 2')],
+      [summary('1', 'client-0'), summary('2', wake1.clientId)],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-3', 'turnchanges-2', 'message-client-5']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake(2, 'steer'), row(3, 'assistant', 'Steered reply')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'work-summary-client-1', 'message-client-3', 'turnchanges-1']);
+  });
+
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
     'proves cold history advancement from a %s', async (start) => {
       const question = row(0, 'user', 'Work');

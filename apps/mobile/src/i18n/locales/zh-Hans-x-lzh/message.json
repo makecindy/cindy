@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "{{name}} 之 Cindy 所致",
     "sourcePeerUnnamed": "Cindy 之讯一则",
+    "turnChanges": {
+      "title": "已改 {{count}} 卷",
+      "partial": "仅录可精确捕获之部分变更"
+    },
     "sourceLocalApp": "此机应用程序「{{name}}」所遣",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此答未竟，所言仅供参酌。",
