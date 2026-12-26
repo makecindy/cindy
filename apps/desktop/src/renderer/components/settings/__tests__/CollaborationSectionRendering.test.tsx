@@ -165,6 +165,28 @@ describe('CollaborationSection', () => {
     expect(api.setCollaborationSetting).not.toHaveBeenCalled();
   });
 
+  it('keeps a rotation draft for retry when a save started during reset fails', async () => {
+    const api = installElectronApi({ ...DEFAULT_WIRE, workerHardLimit: 12, isCustomized: true });
+    const reset = Promise.withResolvers<Wire>();
+    const save = Promise.withResolvers<Wire>();
+    api.resetCollaborationSettings.mockReturnValueOnce(reset.promise);
+    api.setCollaborationSetting.mockReturnValueOnce(save.promise);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByText('settings.collaboration.rotation.title'));
+    const idle = screen.getByLabelText('settings.collaboration.rotation.idleMinutes') as HTMLInputElement;
+    fireEvent.change(idle, { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+    const button = screen.getByText('pluginUi.save') as HTMLButtonElement;
+    fireEvent.click(button);
+    expect(api.setCollaborationSetting).toHaveBeenCalledWith('botRotation', expect.objectContaining({ idleMinutes: 15 }));
+    await act(async () => reset.resolve(DEFAULT_WIRE));
+    expect(idle.value).toBe('15');
+    api.getCollaborationSettings.mockResolvedValueOnce(DEFAULT_WIRE);
+    await act(async () => save.reject(new Error('save failed')));
+    expect(idle.value).toBe('15');
+    expect(button.disabled).toBe(false);
+  });
+
   it('renders the three worker limits', async () => {
     installElectronApi(DEFAULT_WIRE);
     render(<CollaborationSection />);

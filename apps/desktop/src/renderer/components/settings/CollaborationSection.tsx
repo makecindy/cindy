@@ -227,6 +227,7 @@ export function CollaborationSection() {
           .then((next) => {
             if (!isDataOwnerGenerationCurrent(owner)) return;
             confirm(request, next as CollaborationSettings);
+            if ((latestKeyRequest.current.botRotation ?? 0) > request) return;
             setRotationDraft(current => {
               const remaining = { ...current };
               for (const key of Object.keys(rotationDraft) as (keyof RotationDraft)[]) {
