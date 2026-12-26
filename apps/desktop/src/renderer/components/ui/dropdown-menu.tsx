@@ -4,6 +4,7 @@ import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu';
 
 import { cn } from '@/lib/utils';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { deferMenuFocusToConfirmation } from './confirm-dialog-focus';
 
 import {
   MENU_OWN_HIGHLIGHT_ATTR,
@@ -310,6 +311,7 @@ const DropdownMenuContent = React.forwardRef<
       onPointerDownOutside,
       onFocusOutside,
       onInteractOutside,
+      onCloseAutoFocus,
       ...props
     },
     ref,
@@ -383,6 +385,13 @@ const DropdownMenuContent = React.forwardRef<
           ref={mergedRef}
           {...{ [MENU_PANEL_ATTR]: '' }}
           sideOffset={sideOffset}
+          inert={!outsideGuard.open}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (!event.defaultPrevented && deferMenuFocusToConfirmation(outsideGuard.triggerRef.current)) {
+              event.preventDefault();
+            }
+          }}
           onPointerDownOutside={(event) => {
             onPointerDownOutside?.(event);
             const { button, ctrlKey, target } = event.detail.originalEvent;

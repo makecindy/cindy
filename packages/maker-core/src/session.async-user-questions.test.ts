@@ -96,6 +96,31 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
     } finally { await s.session.close(); }
   });
 
+  it('tracks pending async questions across answers, withdrawal and close', async () => {
+    const s = await setup(agentKind);
+    try {
+      expect(s.session.hasPendingAsyncQuestions()).toBe(false);
+      s.ask([{ question: 'One?' }, { question: 'Two?' }]);
+      expect(s.session.hasPendingAsyncQuestions()).toBe(true);
+      s.end();
+      await flush();
+      s.resolvers[0]({ kind: 'ask_user_question', answers: { 'One?': 'yes' } });
+      await vi.waitFor(() => expect(s.session.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(1));
+      expect(s.session.hasPendingAsyncQuestions()).toBe(true);
+      const [remaining] = s.session.manageAsyncUserQuestions({ action: 'list' }).questions!;
+      s.session.manageAsyncUserQuestions({ action: 'withdraw', request_ids: [remaining.request_id], reason: 'Resolved here' });
+      expect(s.session.hasPendingAsyncQuestions()).toBe(false);
+    } finally { await s.session.close(); }
+
+    const closed = await setup(agentKind);
+    try {
+      closed.ask();
+      expect(closed.session.hasPendingAsyncQuestions()).toBe(true);
+      await closed.session.close();
+      expect(closed.session.hasPendingAsyncQuestions()).toBe(false);
+    } finally { await closed.session.close(); }
+  });
+
   it('delivers a late answer with the originating turn identity', async () => {
     const origin = { kind: 'user', surface: 'im' } as const;
     const s = await setup(agentKind, origin);

@@ -18,7 +18,11 @@ vi.mock('@expo/ui/swift-ui', () => {
   return {
     BottomSheet: Container, Group: Container, HStack: Container, VStack: Container, ZStack: Container,
     RNHostView: Container, ScrollView: Container, Text: Container, Image: () => null,
-    Spacer: () => null, ProgressView: () => null, Toggle: () => null, Picker: Container, TextField: () => null,
+    Spacer: () => null, ProgressView: () => <div data-testid="native-progress" />,
+    Toggle: ({ children, isOn, onIsOnChange, testID, modifiers = [] }: any) => <label>
+      <input type="checkbox" data-testid={testID} checked={isOn} disabled={modifiers.some((m: any) => m.disabled)} onChange={e => onIsOnChange(e.currentTarget.checked)} />{children}
+    </label>,
+    Picker: Container, TextField: () => null,
     Form: ({ children }: any) => <form>{children}</form>, List: Container,
     Button: ({ children, onPress, modifiers = [], testID }: any) => <button type="button"
       data-testid={testID} data-button-style={modifiers.find((m: any) => m.buttonStyle)?.buttonStyle}
@@ -133,6 +137,34 @@ it.each([
   expect(props.onSubmit).toHaveBeenCalledExactlyOnceWith(target);
   render({ panel: { ...target, action: { ...target.action, disabled: true } } });
   expect(container.querySelector<HTMLButtonElement>(`[data-testid="companionProfile.${id}.save"]`)!.disabled).toBe(true);
+});
+
+it('shows an automation read failure with retry instead of the spinner, and keeps rows when error is set', () => {
+  const retry = vi.fn();
+  const automationsPanel = { ...panel, id: 'automations', title: 'Automations' };
+  const failed = mount({
+    page: 'editor', panel: automationsPanel, loading: false,
+    automations: { title: 'Automations', rows: null, emptyText: null, pending: null, error: true, toggle: vi.fn(), retry },
+  });
+  expect(failed.container.querySelector('[data-testid="native-progress"]')).toBeNull();
+  expect(failed.container.textContent).toContain('devices.resources.loadFailed');
+  expect(failed.container.textContent).not.toContain('Automation row');
+  const retryButton = [...failed.container.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent === 'devices.resources.retry');
+  expect(retryButton).toBeTruthy();
+  act(() => retryButton!.click());
+  expect(retry).toHaveBeenCalledOnce();
+  expect(failed.props.onRetry).not.toHaveBeenCalled();
+
+  failed.render({
+    automations: {
+      title: 'Automations', rows: [{ id: 'auto-1', title: 'Morning', on: true }], emptyText: null, pending: null, error: true, toggle: vi.fn(), retry,
+    },
+  });
+  const toggle = failed.container.querySelector<HTMLInputElement>('[data-testid="companionProfile.automation.auto-1"]');
+  expect(toggle).not.toBeNull();
+  expect(failed.container.textContent).not.toContain('devices.resources.loadFailed');
+  expect(failed.container.querySelector('[data-testid="native-progress"]')).toBeNull();
 });
 
 it('sections a host editor list by block title and shows entry subtitles', () => {

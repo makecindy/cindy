@@ -3,7 +3,7 @@ import { PROVIDER_SHARE_LINK_TTL_MS, parseProviderShareInvitationIntent, parsePr
 import { PROVIDER_SHARE_IPC } from '../../shared/providerShare.js';
 
 export const PROVIDER_SHARE_WINDOW_PUSH_NOTES = {
-  dormant: '7b 前置：客户端模式下 Host 分享事件进窗口的接收壳，不接 bootstrap、不注册通道；第 7 单切换时由 onPluginPush 分派到这里。',
+  wiring: '客户端模式下 Host 分享事件进窗口的接收壳，不注册通道；bootstrap 的 onPluginPush 经窗口分派的 route 交到这里，开关关闭时不认领。',
   owner: '每条推送先核 plugin_push 的属主戳与当前属主（边界期为 null 一律丢），逐窗发送前再核一次；换号即清去重状态。',
   envelope: 'Host 推送外包 { v, epoch, seq, event, notice? }，同 epoch 内 seq 只进不退，旧 epoch 一旦被新 epoch 取代就丢；窗口只收 event 本体，与独立桌面 emit 的载荷一致。',
   roles: '主窗类（preload.ts）收全部分享事件；侧栏只收 RECEIVED_CHANGED 和 NOTES_CHANGED（sidebarWindowPreload 只订这两个）；OPEN_JOIN、OPEN_MANAGE 只由本机深链或通知点击产生，只发给聚焦后的主窗，Host 推送不得携带。',

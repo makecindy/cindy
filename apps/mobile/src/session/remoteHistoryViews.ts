@@ -268,6 +268,13 @@ export function mountRemoteHistoryView(
     clearTimers();
     parkHistoryDiskWrite(writeAuthority, pendingSnapshot);
   };
+  const parkGapWindow = () => {
+    const snapshot = entry.view.getSnapshot();
+    if (!snapshot.ready || isHistoryViewUnavailable(snapshot.error) || !authority.ownerCurrent()) return;
+    pendingSnapshot = { ...snapshot, loading: false, error: null };
+    writeAuthority = historyDiskAuthority(entry.deviceId, entry.sessionId);
+    park();
+  };
   const onSnapshot = () => {
     if (timer) clearTimeout(timer);
     timer = undefined;
@@ -288,6 +295,7 @@ export function mountRemoteHistoryView(
     if (!snapshot.ready || snapshot.loading) return;
     if (entry.view.isBridgingGap()) {
       clearTimers();
+      if (!entry.view.isActive()) parkGapWindow();
       return;
     }
     if (!entry.view.isActive() && snapshot.stale && dirtySince !== null
@@ -327,7 +335,8 @@ export function mountRemoteHistoryView(
   });
   return () => {
     unsubscribe();
-    if (timer || maxWaitTimer) park();
+    if (entry.view.isBridgingGap()) parkGapWindow();
+    else if (timer || maxWaitTimer) park();
     else clearTimers();
     if (--entry.consumers > 0) return;
     entry.view.setActive(false);

@@ -8,6 +8,7 @@ export interface PluginHarnessUsageRead {
   result: Promise<GhostHarnessUsage | null>;
   freshUntil: number;
   value: GhostHarnessUsage | null;
+  lastReadFailed?: boolean;
 }
 
 export function createPluginHarnessUsageReader() {
@@ -45,6 +46,7 @@ export function createPluginHarnessUsageReader() {
       const read: PluginHarnessUsageRead = {
         freshUntil: Infinity,
         value: previousValue,
+        lastReadFailed: false,
         result: Promise.resolve()
           .then(async () => {
             if (scope.get(engine) !== read) return null;
@@ -52,6 +54,7 @@ export function createPluginHarnessUsageReader() {
             if (scope.get(engine) !== read) return null;
             const parsed = parseGhostHarnessUsage(raw) ?? null;
             if (!parsed) {
+              read.lastReadFailed = true;
               read.freshUntil = Date.now() + PLUGIN_USAGE_ERROR_RETRY_MS;
               return read.value;
             }
@@ -61,6 +64,7 @@ export function createPluginHarnessUsageReader() {
           })
           .catch(() => {
             if (scope.get(engine) === read) {
+              read.lastReadFailed = true;
               read.freshUntil = Date.now() + PLUGIN_USAGE_ERROR_RETRY_MS;
             }
             return scope.get(engine) === read ? read.value : null;

@@ -95,6 +95,7 @@ export interface BotGroupLaneTerminal {
   resultMessageClientId?: string | null;
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
+  capabilityNotice?: import('../../shared/botGroupChat.js').BotGroupCapabilityNoticeCode;
   undispatched?: boolean;
   workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
@@ -149,6 +150,7 @@ export interface BotGroupChatServiceDeps {
   }) => Promise<DispatchResult>;
   ensureGroupAssistantSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
     Promise<{ ok: true; sessionId: string; created: boolean; modelFallback?: { name?: string } } | { ok: false; errorCode: string; message: string }>;
+  onGroupAssistantReplyDelivered?: (sessionId: string) => void | Promise<void>;
   prepareAttachments?: (input: {
     groupId: string;
     attachments: readonly unknown[];
@@ -184,6 +186,12 @@ export interface BotGroupChatServiceDeps {
   onAccountPreferenceChanged?: (key: string) => void;
   onPeerInboxChanged?: () => void;
   onAccountChangesResumed?: (missed: boolean) => void;
+  onGroupMessagesCreated?: (
+    groupId: string,
+    messages: ReadonlyArray<import('./groupReplyFollows.js').GroupMessageHint>,
+    current: () => boolean,
+  ) => void;
+  onGroupConnectionReady?: (current: () => boolean) => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -2130,6 +2138,8 @@ export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => crea
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
+  hasTaskReturnAuthorization?(taskId: string): boolean;
+  taskReturnTarget?(taskId: string, openerTaskId: string): import('./groupTaskReturn.js').GroupTaskReturnTarget | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

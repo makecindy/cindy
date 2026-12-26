@@ -279,16 +279,17 @@ it.each([
   } finally { stop(); }
 });
 it('only retains an unlisted guest peer while its own origin is incomplete and has not confirmed removal', async () => {
-  let incomplete = true;
-  fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted()
-    : Response.json({ sharedTasks: [], authorityIncomplete: incomplete, unavailableSharedTaskIds: [] }));
+  let page: Record<string, unknown> = { sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] };
+  fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted() : Response.json(page));
   await joinMobileAgentNetSharedTask(link(), 'Guest', context);
   const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
   const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [], pendingGuestPeers: new Set([peer]), authorityIncomplete: true });
+  page = { sharedTasks: [], authorityIncomplete: true };
   await expect(list()).resolves.toMatchObject({ sharedTasks: [], pendingGuestPeers: new Set([peer]) });
-  incomplete = false;
+  page = { sharedTasks: [], unavailableSharedTaskIds: ['another-task'] };
   await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
-  incomplete = true;
+  page = { sharedTasks: [], authorityIncomplete: true };
   await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
 });
 
@@ -308,6 +309,10 @@ it('keeps a joined guest task listed as unavailable while its origin returns an 
       Promise<{ sharedTasks: unknown[]; unavailableSharedTaskIds: string[]; authorityIncomplete?: true }>;
     await expect(list()).resolves.toMatchObject({ sharedTasks: [row], unavailableSharedTaskIds: [] });
     const halt = vi.spyOn(primary.connectionFor(peer), 'stop');
+
+    page = { sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [row], unavailableSharedTaskIds: [receipt.resourceId] });
+    expect(halt).not.toHaveBeenCalled();
 
     page = { sharedTasks: [], unavailableSharedTaskIds: ['elsewhere-task'], authorityIncomplete: true };
     const partial = await list();
@@ -1048,4 +1053,45 @@ it('blocks concurrent Mobile parked detail responses from bypassing 30m cooldown
     primary?.stop();
     stop?.();
   }
+});
+it('keeps joined guest tasks listed while one origin list request fails and falls back to the pending peer after restart', async () => {
+  const row = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: receipt.hostDeviceId,
+    ownerAccountId: 'remote-owner', title: 'Rejected origin', revision: 1 };
+  const secondReceipt = { ...receipt, resourceId: 'other-origin-task', networkId: 'private:other',
+    rootPublicKey: createPrivateNetwork('Other fixture', generateIdentity('other-host')).bootstrap.rootPublicKey };
+  const otherRow = { sharedTaskId: secondReceipt.resourceId, sessionId: 'other-session', hostDeviceId: secondReceipt.hostDeviceId,
+    ownerAccountId: 'other-owner', title: 'Other origin', revision: 1 };
+  let fail = false;
+  fake.http.mockImplementation(async (url: string) => {
+    if (url.endsWith('/join')) {
+      return Response.json({ sharedTaskId: url.startsWith('https://other.example.test') ? secondReceipt.resourceId : receipt.resourceId,
+        memberId: 'guest-member', status: 'joined', created: true });
+    }
+    if (url.startsWith('https://friend.example.test') && url.endsWith('/sharing/shared-tasks')) {
+      if (fail) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+      return Response.json({ sharedTasks: [row] });
+    }
+    if (url.startsWith('https://other.example.test') && url.endsWith('/sharing/shared-tasks')) {
+      return Response.json({ sharedTasks: [otherRow] });
+    }
+    return Response.json({ sharedTasks: [] });
+  });
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  await joinMobileAgentNetSharedTask(buildAgentNetSharingInvitation(secondReceipt, 'https://other.example.test'), 'Guest', context);
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn()) as
+    Promise<{ sharedTasks: { sharedTaskId: string }[]; unavailableSharedTaskIds: string[]; authorityIncomplete?: true; pendingGuestPeers?: Set<string> }>;
+  const first = await list();
+  expect(new Set(first.sharedTasks.map(task => task.sharedTaskId))).toEqual(new Set([receipt.resourceId, secondReceipt.resourceId]));
+  fail = true;
+  const retained = await list();
+  expect(retained.authorityIncomplete).toBe(true);
+  expect(new Set(retained.sharedTasks.map(task => task.sharedTaskId))).toEqual(new Set([receipt.resourceId, secondReceipt.resourceId]));
+  expect(retained.unavailableSharedTaskIds).toContain(receipt.resourceId);
+  expect(retained.pendingGuestPeers).toBeUndefined();
+  expect(book().routes.find((r: { resourceId: string }) => r.resourceId === receipt.resourceId)?.retired).toBe(false);
+  stopMobileAgentNetSharing();
+  const pending = await list();
+  expect(pending.authorityIncomplete).toBe(true);
+  expect(pending.sharedTasks.map(task => task.sharedTaskId)).toEqual([secondReceipt.resourceId]);
+  expect(pending.pendingGuestPeers).toEqual(new Set([sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId)]));
 });

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
+import { fastModeToStorage } from '@cindy/maker-shared';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
   chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
@@ -103,6 +104,7 @@ export async function ensureBotGroupLane(
   const priorProject = existing?.projectDir ?? (existing?.workspaceKind === 'project' ? existing.workingDir : null);
   const legacyHome = !wantedProject && existing?.workingDir === path.join(botProfileDir(owner.userDataDir, input.botId), 'workspace');
   const overrideRoute = input.modelRoute ? groupBotModelRoute(input.modelRoute) : null;
+  const overrideEffortChosen = input.modelRoute?.effort != null;
 
   let loadedConfig: Record<string, unknown> | null = null;
   let loadedPrimaryRoute: BotModelRoute | null = null;
@@ -131,7 +133,7 @@ export async function ensureBotGroupLane(
     const primaryRoute = overrideRoute
       ? (overrideRoute.modelGroup
           ? (await ports.readPrimaryRoute({ ...config, modelChainOverride: [overrideRoute] }, undefined, {
-              localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
+              localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting && !overrideEffortChosen,
             })) ?? overrideRoute
           : overrideRoute)
       : await ports.readPrimaryRoute(config, undefined, {
@@ -155,8 +157,8 @@ export async function ensureBotGroupLane(
       || existing.agentKind !== botSessionAgentKind(resolvedOverride)
       || (existing.agentDeviceId ?? null) !== (resolvedOverride.agentDeviceId ?? null)
       || (resolvedOverride.providerId !== null && existing.providerId !== resolvedOverride.providerId)
-      || (input.modelRoute?.effort != null && existing.effort !== resolvedOverride.effort)
-      || existing.fastMode !== Boolean(resolvedOverride.fastMode)
+      || (overrideEffortChosen && (!resolvedOverride.modelGroup || !!resolvedOverride.effort) && existing.effort !== resolvedOverride.effort)
+      || fastModeToStorage(existing.fastMode) !== fastModeToStorage(resolvedOverride.fastMode)
     );
   } else if (existing && input.modelRoute === null) {
     const loaded = await loadProfileRoute(true);
@@ -169,7 +171,7 @@ export async function ensureBotGroupLane(
         || (existing.agentDeviceId ?? null) !== (expected.agentDeviceId ?? null)
         || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
         || (expected.effort !== undefined && existing.effort !== expected.effort)
-        || existing.fastMode !== Boolean(expected.fastMode)
+        || fastModeToStorage(existing.fastMode) !== fastModeToStorage(expected.fastMode)
       );
     }
   }

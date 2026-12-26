@@ -4,9 +4,12 @@ import { toDeviceListItems } from '@/device-link/devices';
 import { probeDeviceListLive } from '@/device-link/deviceListLiveProbe';
 import type { MachineStatusInvoker } from '@/device-link/machineStatusStore';
 import {
+  clearMobileWolTimeout,
+  deriveMobileRemotePowerActions,
   deriveMobileWolTargets,
   mobileWolStore,
   probeMobileWolProxies,
+  requestMobileRemotePower,
   syncMobileWolOnlineDevices,
   wakeMobileOfflineDevice,
   type MobileWolPeerReader,
@@ -299,5 +302,133 @@ describe('Mobile wolStore', () => {
     await round();
     await round();
     expect(probes).toBe(8);
+  });
+
+  it('derives supported remote power actions with legacy fallback and invokes shutdown', async () => {
+    const invoke = vi.fn(async (deviceId: string, channel: string, args?: unknown[]) => {
+      expect(channel).toBe(WOL_WAKE_CHANNEL);
+      const req = args?.[0] as { op?: string; action?: string };
+      if (req.op === 'probe') {
+        if (deviceId === 'legacy-power-mac') {
+          return {
+            version: 1,
+            selfSubnets: ['192.168.1.0/24'],
+            wakeableTargets: [],
+            remotePowerEnabled: true,
+          };
+        }
+        return {
+          version: 1,
+          selfSubnets: ['192.168.1.0/24'],
+          wakeableTargets: [],
+          remotePowerEnabled: true,
+          supportedPowerActions: ['sleep', 'restart', 'shutdown'],
+        };
+      }
+      if (req.op === 'power' && req.action === 'shutdown') {
+        return { version: 1, action: 'shutdown', accepted: true, requestedAt: 100 };
+      }
+      throw new DeviceLinkError('INTERNAL', '[WOL_POWER_CONTROL_DISABLED] disabled');
+    }) as unknown as MachineStatusInvoker;
+
+    await probeMobileWolProxies(invoke, ['legacy-power-mac', 'modern-power-mac'], { force: true });
+    const entries = mobileWolStore.getSnapshot().proxyEntries;
+    expect(deriveMobileRemotePowerActions('legacy-power-mac', entries)).toEqual(['sleep', 'restart']);
+    expect(deriveMobileRemotePowerActions('modern-power-mac', entries)).toEqual(['sleep', 'restart', 'shutdown']);
+
+    expect(await requestMobileRemotePower(invoke, 'modern-power-mac', 'shutdown')).toEqual({
+      ok: true,
+      action: 'shutdown',
+    });
+    expect(await requestMobileRemotePower(invoke, 'modern-power-mac', 'restart')).toEqual({
+      ok: false,
+      errorCode: 'WOL_POWER_CONTROL_DISABLED',
+    });
+  });
+
+  it('marks target timedOut and fires onTimeout after 60 seconds, then clears on retry or online', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args?: unknown[]) => {
+      expect(channel).toBe(WOL_WAKE_CHANNEL);
+      const req = args?.[0] as { op?: string };
+      if (req.op === 'probe') {
+        return {
+          version: 1,
+          selfSubnets: ['192.168.1.0/24'],
+          wakeableTargets: [{ deviceId: 'offline-pc', subnetCidrs: ['192.168.1.0/24'], updatedAt: 100 }],
+          remotePowerEnabled: false,
+        };
+      }
+      return {
+        version: 1,
+        targetDeviceId: 'offline-pc',
+        proxyDeviceId: 'online-mac',
+        alreadyOnline: false,
+        packetsSent: 1,
+        port: 9,
+        subnetCidrs: ['192.168.1.0/24'],
+        sentAt: 200,
+      };
+    }) as unknown as MachineStatusInvoker;
+
+    await probeMobileWolProxies(invoke, ['online-mac'], { force: true });
+    const rows = toDeviceListItems(
+      [
+        makeDevice({ deviceId: 'online-mac', online: true, platform: 'darwin' }),
+        makeDevice({ deviceId: 'offline-pc', online: false, platform: 'win32' }),
+      ],
+      1_700_000_000_000,
+    );
+
+    const onTimeout = vi.fn();
+    await wakeMobileOfflineDevice(invoke, 'offline-pc', ['online-mac'], { onTimeout });
+    expect(mobileWolStore.getSnapshot().wakePhases.get('offline-pc')).toBe('waiting');
+    expect(mobileWolStore.getSnapshot().wakeTimedOutIds.has('offline-pc')).toBe(false);
+
+    vi.advanceTimersByTime(60_000);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    expect(mobileWolStore.getSnapshot().wakePhases.has('offline-pc')).toBe(false);
+    expect(mobileWolStore.getSnapshot().wakeTimedOutIds.has('offline-pc')).toBe(true);
+
+    const snapAfterTimeout = mobileWolStore.getSnapshot();
+    const timedOutTarget = deriveMobileWolTargets(
+      rows,
+      snapAfterTimeout.proxyEntries,
+      snapAfterTimeout.wakePhases,
+      snapAfterTimeout.wakeTimedOutIds,
+    ).get('offline-pc');
+    expect(timedOutTarget).toMatchObject({ phase: 'idle', timedOut: true, canWake: true });
+
+    await wakeMobileOfflineDevice(invoke, 'offline-pc', ['online-mac'], { onTimeout });
+    expect(mobileWolStore.getSnapshot().wakeTimedOutIds.has('offline-pc')).toBe(false);
+    vi.advanceTimersByTime(60_000);
+    expect(mobileWolStore.getSnapshot().wakeTimedOutIds.has('offline-pc')).toBe(true);
+    clearMobileWolTimeout('offline-pc');
+    expect(mobileWolStore.getSnapshot().wakeTimedOutIds.has('offline-pc')).toBe(false);
+
+    let releaseSlowWake!: (value: unknown) => void;
+    const slowInvoke = vi.fn(async () => new Promise((resolve) => {
+      releaseSlowWake = resolve;
+    })) as unknown as MachineStatusInvoker;
+    const pendingWake = wakeMobileOfflineDevice(slowInvoke, 'offline-pc', ['online-mac'], { onTimeout });
+    syncMobileWolOnlineDevices(
+      [{ deviceId: 'online-mac', online: true }, { deviceId: 'offline-pc', online: true }],
+      { loaded: true },
+    );
+    releaseSlowWake({
+      version: 1,
+      targetDeviceId: 'offline-pc',
+      proxyDeviceId: 'online-mac',
+      alreadyOnline: false,
+      packetsSent: 1,
+      port: 9,
+      subnetCidrs: ['192.168.1.0/24'],
+      sentAt: 300,
+    });
+    await pendingWake;
+    vi.advanceTimersByTime(60_000);
+    expect(mobileWolStore.getSnapshot().wakePhases.has('offline-pc')).toBe(false);
+    expect(mobileWolStore.getSnapshot().wakeTimedOutIds.has('offline-pc')).toBe(false);
+    expect(onTimeout).toHaveBeenCalledTimes(2);
   });
 });

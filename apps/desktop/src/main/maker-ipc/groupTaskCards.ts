@@ -75,13 +75,14 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   }
 
   function trackPending(taskId: string, openerTaskId: string, deviceId: string | null, target: GroupTaskReturnTarget | null,
-    reply?: ChatPendingTaskCardRecord['reply']) {
+    reply?: ChatPendingTaskCardRecord['reply'], options?: { allowsTaskReturn?: boolean }) {
     if (!deps.current()) return;
     try {
       const pending = pendingCards();
       const key = pendingKey(taskId, openerTaskId, reply);
       if (pending[key]) return;
-      pending[key] = { taskId, openerTaskId, deviceId, target, createdAt: Date.now(), ...(reply ? { reply } : {}), turns: [], answers: [] };
+      pending[key] = { taskId, openerTaskId, deviceId, target, createdAt: Date.now(), ...(reply ? { reply } : {}),
+        ...(options?.allowsTaskReturn === false ? { allowsTaskReturn: false } : {}), turns: [], answers: [] };
       deps.store().savePendingCards(pending);
     } catch (error) {
       deps.log?.warn('Pending group task card could not be saved', chatErrorDiagnostic(error));
@@ -135,7 +136,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         ...view,
         messageId: params.messageId,
         embedded: true,
-        allowsTaskReturn: !!entry?.target,
+        allowsTaskReturn: entry ? entry.allowsTaskReturn !== false && !!entry.target : false,
+        ...(entry?.target && entry.allowsTaskReturn === false ? { returnAuthorized: true } : {}),
         roomId: params.roomId,
         botId: params.botId,
         threadRootId: params.threadRootId,
@@ -196,7 +198,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const next: ChatLiveTaskCardRecord = { ...card, lastLine: line || undefined };
       if (!turn) return next;
       next.turns = [...(card.turns ?? []), turn].slice(-TURNS_KEPT);
-      if (!fromThread && text) {
+      const returnAuthorizedResume = card.allowsTaskReturn === false && card.returnAuthorized === true;
+      if (!fromThread && text && (!returnAuthorizedResume || sender === card.openerTaskId)) {
         const op = opOf('task-reply', key, turn);
         if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
           next.resultMentionOp = op;
@@ -225,7 +228,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!text) return;
     const turn = turnOf(terminal);
     for (const key of keys) update(key, card => {
-      if (card.allowsTaskReturn === false) return card;
+      if (card.allowsTaskReturn === false && card.returnAuthorized !== true) return card;
       const op = opOf('task-result', key, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
         : { ...card, resultMentionOp: card.embedded ? resultMentionOf(card) ?? op : undefined,
@@ -448,7 +451,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (pending?.target) return pending.target;
     const store = deps.store();
     const card = Object.values(store.read()).find(card => card.taskId === taskId && card.openerTaskId === openerTaskId
-      && local(card.deviceId) && isRecent(card) && (card.allowsTaskReturn === true || !card.embedded));
+      && local(card.deviceId) && isRecent(card) && (card.allowsTaskReturn === true || card.returnAuthorized === true || !card.embedded));
     if (card) return card;
     try {
       const opener = store.readPrivateOpeners()[taskId];
@@ -459,12 +462,24 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     }
   }
 
+  function hasTaskReturnAuthorization(taskId: string): boolean {
+    if (Object.values(pendingCards()).some(card => card.taskId === taskId && card.target)) return true;
+    if (Object.values(deps.store().read()).some(card => card.taskId === taskId && isRecent(card)
+      && (card.allowsTaskReturn === true || card.returnAuthorized === true || !card.embedded))) return true;
+    try {
+      return Object.entries(deps.store().readPrivateOpeners()).some(([id, opener]) => id === taskId && isRecent(opener));
+    } catch {
+      return false;
+    }
+  }
+
   return {
     attach, pendingCards, trackPending, trackPrivateOpener, cardBlock, noteTurn, sync, update,
     hasFollowedCards(): boolean {
       return deps.current() && (Object.values(deps.store().read()).some(card => mine(card) && isRecent(card))
         || Object.values(pendingCards()).some(card => card.reply));
     },
+    hasTaskReturnAuthorization,
     hasRecentCard(roomId: string, taskId: string): boolean {
       return deps.current() && Object.values(deps.store().read()).some(card =>
         card.roomId === roomId && card.taskId === taskId && isRecent(card));

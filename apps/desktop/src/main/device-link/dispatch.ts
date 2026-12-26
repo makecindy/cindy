@@ -164,6 +164,7 @@ import {
 } from '@cindy/device-link';
 import { projectDaemonWorkerCatalog, workerCatalogReferencesShare } from '@cindy/device-link';
 import { isMemberLinkInvoke, MEMBER_LINK_NOT_OPEN_MESSAGE } from './linkRecovery';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -272,6 +273,7 @@ type RemoteReviewInputGuard = (sessionId: string) => void | Promise<void>;
 export interface ProviderShareAccessPort {
   remoteModels?(providerId: string): string[] | null;
   modelAllowed?(controller: string, providerId: string, model: string): boolean;
+  hasExplicitModelSelection?(controller: string, providerId: string): boolean;
   refreshPluginEngine?(providerId: string): void;
   insights?(controller: string, request: unknown): Promise<unknown>;
   insightsCurrent?(controller: string, result: unknown): boolean;
@@ -1129,6 +1131,24 @@ function projectVisibleModelList(
   });
 }
 
+function projectModelListForShareSource(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  return value.flatMap((model) => {
+    if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
+    const { availability, upstreamGuide: _guide, ...legacyModel } = model as Record<string, unknown>;
+    return availability === 'requires_payment' || legacyModel.disabled === true ? [] : [legacyModel];
+  });
+}
+
+function projectModelsForShareSource(models: unknown): unknown {
+  if (!models || typeof models !== 'object' || Array.isArray(models)) return models;
+  return Object.fromEntries(
+    Object.entries(models as Record<string, unknown>).map(([agent, value]) => [
+      agent, projectModelListForShareSource(value),
+    ]),
+  );
+}
+
 const COMPACT_SCHEDULE_INDEX_ERROR_MSG_MAX_CHARS = 512;
 
 function projectCompactScheduleSidebarIndexRun(item: unknown): unknown {
@@ -1220,6 +1240,7 @@ function projectInvokeResultForTunnel(
   supportsFullLogoKinds = false,
   args: readonly unknown[] = [],
   sameAccountController = false,
+  ignoreOwnerModelVisibility = false,
 ): unknown {
   result = encodeModelSpeedPayload(channel, result);
   const options = args[0];
@@ -1248,6 +1269,7 @@ function projectInvokeResultForTunnel(
         ...(typeof row.activityCompletionToken === 'string' && row.activityCompletionToken.length > 0 && row.activityCompletionToken.length <= 128
           ? { activityCompletionToken: row.activityCompletionToken } : {}),
         ...(typeof row.activityStartedAtMs === 'number' ? { activityStartedAtMs: row.activityStartedAtMs } : {}),
+        ...(typeof row.activityAutoRunStartedAtMs === 'number' ? { activityAutoRunStartedAtMs: row.activityAutoRunStartedAtMs } : {}),
         ...(typeof row.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: row.activityLastActivityAtMs } : {}),
         ...(typeof row.activityCurrentActionSummary === 'string' && row.activityCurrentActionSummary.trim()
           ? { activityCurrentActionSummary: row.activityCurrentActionSummary.trim().slice(0, 120) } : {}),
@@ -1385,8 +1407,10 @@ function projectInvokeResultForTunnel(
     delete rest.remoteModelIds;
     const remoteModels = providerShareAccess?.remoteModels?.(providerId);
     if (remoteModels != null) rest.remoteModelIds = remoteModels;
-    const visibility = modelVisibilityOverrides ?? {};
-    rest.models = projectModelsForController(p.models, providerId, visibility);
+    const visibility = ignoreOwnerModelVisibility ? {} : (modelVisibilityOverrides ?? {});
+    rest.models = ignoreOwnerModelVisibility
+      ? projectModelsForShareSource(p.models)
+      : projectModelsForController(p.models, providerId, visibility);
     if (Array.isArray(p.byokPluginModels)) {
       rest.byokPluginModels = p.byokPluginModels.flatMap(model => {
         if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
@@ -1398,7 +1422,11 @@ function projectInvokeResultForTunnel(
     const mediaAgent = Array.isArray(p.agents) && typeof p.agents[0] === 'string'
       ? p.agents[0] : 'claude-code';
     for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels'] as const) {
-      if (Array.isArray(p[field])) rest[field] = projectVisibleModelList(p[field], providerId, mediaAgent, visibility);
+      if (Array.isArray(p[field])) {
+        rest[field] = ignoreOwnerModelVisibility
+          ? projectModelListForShareSource(p[field])
+          : projectVisibleModelList(p[field], providerId, mediaAgent, visibility);
+      }
     }
     delete rest.zhipuCodingPlanUsage;
     delete rest.zhipuCodingPlanUsageAgents;
@@ -1425,7 +1453,9 @@ function projectInvokeResultForTunnel(
   return {
     providers,
     ...(sameAccountController && Array.isArray(r.deferredProviderIds) ? { deferredProviderIds: r.deferredProviderIds } : {}),
-    ...(modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),
+    ...(ignoreOwnerModelVisibility
+      ? { modelVisibilityOverrides: {} }
+      : modelVisibilityOverrides !== undefined ? { modelVisibilityOverrides } : {}),
     ...(Array.isArray(r.providerOrder) ? { providerOrder: normalizeProviderOrder(r.providerOrder) } : {}),
     providerContinuity: continuity ?? { stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS },
   };
@@ -6550,6 +6580,35 @@ function isSubscriptionChannel(channel: string): boolean {
   return channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
 }
 
+const DEVICE_LINK_OPERATION_TAG_PREFIX = 'device-link:';
+const MAX_MAIN_LOOP_TAG_LENGTH = 48;
+const DEVICE_LINK_CHANNEL_TAG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/;
+const DEVICE_LINK_CHANNEL_HASH_LENGTH = 8;
+
+function hashDeviceLinkChannel(channel: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < channel.length; i += 1) {
+    hash ^= channel.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(DEVICE_LINK_CHANNEL_HASH_LENGTH, '0');
+}
+
+function formatDeviceLinkOperationTag(channel: string): string {
+  const full = `${DEVICE_LINK_OPERATION_TAG_PREFIX}${channel}`;
+  if (full.length <= MAX_MAIN_LOOP_TAG_LENGTH) return full;
+  const suffix = `-${hashDeviceLinkChannel(channel)}`;
+  const channelBudget = MAX_MAIN_LOOP_TAG_LENGTH - DEVICE_LINK_OPERATION_TAG_PREFIX.length - suffix.length;
+  return `${DEVICE_LINK_OPERATION_TAG_PREFIX}${channel.slice(0, channelBudget)}${suffix}`;
+}
+
+function markDeviceLinkInvokeOperation(channel: unknown): void {
+  if (typeof channel !== 'string' || !channel) return;
+  if (!DEVICE_LINK_CHANNEL_TAG_RE.test(channel)) return;
+  if (channel.includes('..') || /^[a-zA-Z]:/.test(channel)) return;
+  markMainLoopOperation(formatDeviceLinkOperationTag(channel));
+}
+
 function dispatchSubscriptionInvoke(
   src: string,
   payload: InvokePayload,
@@ -6630,6 +6689,7 @@ function handleSubscriptionFrame(
     const admissionFailure = admitOrdinaryController(src, client);
     if (admissionFailure) return admissionFailure;
   }
+  if (isSubscriptionChannel(payload.channel)) markDeviceLinkInvokeOperation(payload.channel);
   const arg = (payload.args ?? [])[0];
   const o =
     arg && typeof arg === 'object'
@@ -6641,11 +6701,10 @@ function handleSubscriptionFrame(
   const name = resolveControllerName(src, o.controllerName);
   const isSub = payload.channel === DL_SUBSCRIBE_CHANNEL;
   if (isSub) {
-    const hadLegacyTopic = subscriptions.controllerHasTopic(src, LEGACY_TOPIC);
     subscriptions.subscribe(src, topics, name, optionalControllerCapabilities(o));
     if (topics.length > 0) {
       topicSubscriptionControllers.add(src);
-      if (hadLegacyTopic) subscriptions.unsubscribe(src, [LEGACY_TOPIC]);
+      subscriptions.unsubscribeLegacyTopic(src);
       const listStage = listMessagePushStages.get(src);
       if (listStage) {
         for (const topic of topics) {
@@ -7158,6 +7217,7 @@ async function readSharedProviderCatalogSnapshot(src: string): Promise<InvokeRes
         false,
         [],
         false,
+        true,
       );
       if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) {
         return { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Session does not exist' } };
@@ -7325,27 +7385,40 @@ function projectProviderListForShare(
   const providers = Array.isArray(value.providers)
     ? (value.providers as Array<Record<string, unknown>>).filter((provider) => provider?.id === providerId && provider.remoteInvocationEnabled === true)
     : [];
-  const overrides = value.modelVisibilityOverrides && typeof value.modelVisibilityOverrides === 'object' && !Array.isArray(value.modelVisibilityOverrides)
-    ? Object.fromEntries(Object.entries(value.modelVisibilityOverrides).filter(([key]) => key.slice(key.indexOf(':') + 1).startsWith(`${providerId}:`)))
-    : {};
+  const explicitSelection = Boolean(controller && providerShareAccess?.hasExplicitModelSelection?.(controller, providerId));
+  const overrides: Record<string, boolean> = {};
+  const filterModels = (models: unknown, agent: string): unknown[] => {
+    if (!Array.isArray(models)) return [];
+    return models.filter((model) => {
+      if (!model || typeof model !== 'object' || Array.isArray(model)) return false;
+      const entry = model as { id?: unknown; disabled?: unknown; availability?: unknown; defaultEnabled?: unknown };
+      if (typeof entry.id !== 'string' || !entry.id) return false;
+      if (entry.disabled === true || entry.availability === 'requires_payment') return false;
+      if (controller && providerShareAccess?.modelAllowed && !providerShareAccess.modelAllowed(controller, providerId, entry.id)) {
+        return false;
+      }
+      if (!explicitSelection && entry.defaultEnabled === false) return false;
+      if (explicitSelection && entry.defaultEnabled === false) {
+        overrides[`${agent}:${providerId}:${entry.id}`] = true;
+      }
+      return true;
+    });
+  };
   const rest = Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'dataOwnerId' && key !== 'ownerGeneration'));
   const groupSize = providerGroupRemoteHandler?.sharedGroupSize(providerId) ?? null;
   return {
     ...rest,
     providers: providers.map((provider) => {
       const scrubbed: Record<string, unknown> = { ...scrubSharedProvider(provider) };
-      if (controller && providerShareAccess?.modelAllowed) {
-        const allowed = (model: unknown) => Boolean(model) && typeof model === 'object'
-          && typeof (model as { id?: unknown }).id === 'string'
-          && providerShareAccess!.modelAllowed!(controller, providerId, (model as { id: string }).id);
-        if (scrubbed.models && typeof scrubbed.models === 'object') {
-          scrubbed.models = Object.fromEntries(Object.entries(scrubbed.models as Record<string, unknown>).map(([agent, models]) => [
-            agent, Array.isArray(models) ? models.filter(allowed) : [],
-          ]));
-        }
-        for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels', 'evaluationModels']) {
-          if (Array.isArray(scrubbed[field])) scrubbed[field] = (scrubbed[field] as unknown[]).filter(allowed);
-        }
+      if (scrubbed.models && typeof scrubbed.models === 'object') {
+        scrubbed.models = Object.fromEntries(Object.entries(scrubbed.models as Record<string, unknown>).map(([agent, models]) => [
+          agent, filterModels(models, agent),
+        ]));
+      }
+      const mediaAgent = Array.isArray(provider.agents) && typeof provider.agents[0] === 'string'
+        ? provider.agents[0] : 'claude-code';
+      for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels', 'evaluationModels']) {
+        if (Array.isArray(scrubbed[field])) scrubbed[field] = filterModels(scrubbed[field], mediaAgent);
       }
       delete scrubbed[PROVIDER_SHARE_GROUP_SIZE_FIELD];
       delete scrubbed[PROVIDER_SHARE_GROUP_STATUS_FIELD];
@@ -7375,6 +7448,7 @@ async function runProviderShareInvoke(
     log.warn(`blocked provider-share channel from ${shortId(src)}: ${payload.channel}`);
     return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed for shared providers` } };
   }
+  markDeviceLinkInvokeOperation(payload.channel);
   const args = Array.isArray(payload.args) ? payload.args : [];
   if (payload.channel === PROVIDER_SHARE_INSIGHTS_CHANNEL) {
     if (!providerShareAccess?.insights) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Provider share insights are not supported' } };
@@ -7500,6 +7574,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     if (!isSameAccountController(src)) {
       return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
     }
+    markDeviceLinkInvokeOperation(payload.channel);
     try {
       return {
         ok: true,
@@ -7517,6 +7592,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     log.warn(`blocked non-allowlisted channel from ${shortId(src)}: ${payload.channel}`);
     return channelNotAllowed(payload.channel);
   }
+  markDeviceLinkInvokeOperation(payload.channel);
 
   if (payload.channel === FILE_PEER_CHANNEL) {
     try { return { ok: true, result: await requestFilePeer(src, payload.args?.[0], (channel, args) => runInvoke(src, { channel, args })) }; }
@@ -8274,6 +8350,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         || listingCapabilities.includes(CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2),
         args,
         isSameAccountController(src),
+        isProviderSharePeer(src),
       ));
     const ownList = payload.channel === 'maker:provider:list' && isSameAccountController(src);
     const decorated = ownList && providerGroupRemoteHandler

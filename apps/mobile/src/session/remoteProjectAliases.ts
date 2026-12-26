@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   createProjectAliasMirror,
+  parseHostProjectAliasesSnapshot,
   type CachedProjectAliases,
   type HostProjectAliasesSnapshot,
   type ProjectAliasesByDevice,
@@ -18,6 +19,15 @@ const ownerStamps = new Map<string, SyncedProjectOrderOwnerStamp>();
 const removedDevices = new Set<string>();
 const knownDevices = new Set<string>();
 const deviceGenerations = new Map<string, number>();
+const appliedWriteSequences = new Map<string, number>();
+let writeSequence = 0;
+
+export type ApplyRemoteProjectAliasesResult = 'applied' | 'refresh' | 'ignored';
+
+export function nextRemoteProjectAliasesWriteSequence(): number {
+  writeSequence += 1;
+  return writeSequence;
+}
 
 export function setRemoteProjectAliasesAccount(ownerId: string | null, generation: number): void {
   if (account.ownerId === ownerId && account.generation === generation) return;
@@ -26,6 +36,7 @@ export function setRemoteProjectAliasesAccount(ownerId: string | null, generatio
   removedDevices.clear();
   knownDevices.clear();
   deviceGenerations.clear();
+  appliedWriteSequences.clear();
   mirror.clear();
 }
 
@@ -44,6 +55,30 @@ export function useRemoteDeviceProjectAliasSnapshot(
 }
 
 export const REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS = 30_000;
+
+export function applyRemoteProjectAliases(
+  deviceId: string,
+  raw: unknown,
+  isCurrent: () => boolean = () => true,
+  sequence?: number,
+): ApplyRemoteProjectAliasesResult {
+  const scope = account;
+  if (scope.ownerId === null || !isCurrent()) return 'ignored';
+  const snapshot = parseHostProjectAliasesSnapshot(raw);
+  const stamp = snapshot?.ownerStamp;
+  if (!snapshot || !stamp) return 'refresh';
+  if (stamp.dataOwnerId !== scope.ownerId) return 'ignored';
+  const previous = ownerStamps.get(deviceId);
+  if (previous && stamp.ownerGeneration < previous.ownerGeneration) return 'refresh';
+  if (sequence !== undefined && sequence <= (appliedWriteSequences.get(deviceId) ?? 0)) return 'refresh';
+  knownDevices.add(deviceId);
+  ownerStamps.set(deviceId, stamp);
+  if (sequence !== undefined) appliedWriteSequences.set(deviceId, sequence);
+  deviceGenerations.set(deviceId, (deviceGenerations.get(deviceId) ?? 0) + 1);
+  mirror.remove(deviceId);
+  mirror.hydrate(deviceId, snapshot);
+  return 'applied';
+}
 
 export function refreshRemoteProjectAliases(
   deviceId: string,
@@ -112,6 +147,7 @@ export function removeRemoteProjectAliases(deviceId: string): void {
   ownerStamps.delete(deviceId);
   removedDevices.add(deviceId);
   knownDevices.delete(deviceId);
+  appliedWriteSequences.set(deviceId, writeSequence);
   deviceGenerations.set(deviceId, (deviceGenerations.get(deviceId) ?? 0) + 1);
   mirror.remove(deviceId);
   void evictMobileProjectIconDiskCacheForDevice(deviceId);

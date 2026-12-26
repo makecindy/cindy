@@ -3,7 +3,7 @@ import { File } from "expo-file-system";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
 import {
-  documentChunkScript,
+  documentBlobScript,
   readDocumentPreview,
   useDocumentPreviewTransfer,
   type DocumentPreviewData,
@@ -38,7 +38,7 @@ export function ModelDocumentPreview({
     setFailed(false);
     void Promise.all([
       Promise.resolve().then(() => {
-        return readDocumentPreview(new File(uri), Platform.OS, 50 * 1024 * 1024);
+        return readDocumentPreview(new File(uri), Platform.OS);
       }),
       loadModelViewerRuntime(),
     ])
@@ -59,8 +59,8 @@ export function ModelDocumentPreview({
     if (!data || modelJs === null) return null;
     const mime = name.toLowerCase().endsWith(".gltf") ? "model/gltf+json" : "model/gltf-binary";
     const source = typeof data === "string" ? ` src="data:${mime};base64,${data}"` : "";
-    const load = typeof data === "string" ? "" : `${documentChunkScript(data.size)}.then(bytes=>{
-      const url=URL.createObjectURL(new Blob([bytes],{type:'${mime}'}));
+    const load = typeof data === "string" ? "" : `${documentBlobScript(data.size, mime)}.then(blob=>{
+      const url=URL.createObjectURL(blob);
       addEventListener('pagehide',()=>URL.revokeObjectURL(url),{once:true});
       model.src=url;
     }).catch(modelError);`;
@@ -73,9 +73,7 @@ window.__cindyModelReset=()=>{model.cameraOrbit='0deg 75deg auto';model.cameraTa
 ${load}
 </script></body></html>`;
   }, [data, modelJs, name, colors.surface]);
-  const webViewKey = Platform.OS === "android"
-    ? JSON.stringify([uri, retry, name, colors.surface])
-    : `${uri}:${retry}`;
+  const webViewKey = JSON.stringify([uri, retry, name, colors.surface]);
   return (
     <ModelRenderer
       key={webViewKey}

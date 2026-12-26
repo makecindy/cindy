@@ -371,8 +371,13 @@ export class RemoteDaemonServer {
     channel: string,
     payload: unknown,
     ownerStamp?: PushOwnerStamp,
+    id?: string,
   ): void {
-    this.sendToUpstream({ type: 'remote-push', srcDeviceId, channel, payload, ...(ownerStamp ? { ownerStamp } : {}) });
+    this.sendToUpstream({
+      type: 'remote-push', srcDeviceId, channel, payload,
+      ...(ownerStamp ? { ownerStamp } : {}),
+      ...(typeof id === 'string' && id ? { id } : {}),
+    });
   }
 
   emitRemoteLinkClose(srcDeviceId: string, reason?: LinkClosePayload['reason']): void {

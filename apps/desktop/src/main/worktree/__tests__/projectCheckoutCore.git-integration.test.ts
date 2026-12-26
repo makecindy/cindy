@@ -19,6 +19,8 @@ import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSess
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
+import { isPersistedOrcaWorkerSessionSync, notePersistedOrcaWorkerSession, resetSessionFlagRegistryForTesting } from '../../localDb/sessionFlagRegistry';
+import { clearOrcaManualInterruptTestingState, isKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt';
 import { createOwnedWorkerLedger, ownedWorkerRecoveryKey } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import * as schema from '../../localDb/schema';
@@ -121,7 +123,7 @@ async function initProject() {
   return { id, repo };
 }
 
-async function reserve() {
+async function reserve(onCheckout?: (sessionId: string) => void) {
   const { id, repo } = await initProject();
   const head = git(repo, 'rev-parse', 'HEAD');
   const request = {
@@ -137,7 +139,7 @@ async function reserve() {
   expect(await fs.readdir(meta.path)).toEqual(['.git']);
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
   const opts = { workingDir: meta.path, agentKind: request.agentKind } as CreateSessionOptions;
-  await prepareProjectCheckout(id, opts, guard);
+  await prepareProjectCheckout(id, opts, guard, onCheckout);
   expect(opts.readOnlyTools).toBe(true);
   const snapshot = opts.imProjectQuery?.snapshot;
   if (!snapshot) throw new Error('Missing project snapshot');
@@ -155,7 +157,8 @@ it('withdraws access to the owner permission mode during a guest turn', async ()
 }, 30_000);
 
 it('reads the pinned project without a Git checkout until activation, even when the source moved', async () => {
-  const { id, repo, meta, head, snapshot, request, options } = await reserve();
+  const onCheckout = vi.fn((id: string) => expect(getForRead(id)?.pendingCommit).toBeUndefined());
+  const { id, repo, meta, head, snapshot, request, options } = await reserve(onCheckout);
   expect(await createWorktree(request, options)).toMatchObject({ ok: true, meta: { generation: meta.generation } });
   await fs.writeFile(path.join(repo, 'project.txt'), 'new contents');
   git(repo, 'commit', '-qam', 'moved');
@@ -163,7 +166,9 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(result.items[0].text).toBe('original');
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
   expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+  expect(onCheckout).not.toHaveBeenCalled();
   await snapshot.activate(new AbortController().signal);
+  expect(onCheckout).toHaveBeenCalledExactlyOnceWith(id);
   expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
   expect(git(meta.path, 'branch', '--show-current')).toBe(meta.branch);
   expect(await fs.readFile(path.join(meta.path, 'project.txt'), 'utf8')).toBe('original');
@@ -916,6 +921,8 @@ async function withOwnedWorkerReceiver<T>(
       else running.delete(id);
     });
   } finally {
+    resetSessionFlagRegistryForTesting();
+    clearOrcaManualInterruptTestingState();
     clearCurrentDbClient(client);
     sqlite.close();
   }
@@ -1123,6 +1130,44 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
   } finally {
     load.mockRestore();
     trusted.mockRestore();
+  }
+}, 30_000);
+
+it('reports sanitized git summary and hint when remote worker full checkout fails', async () => {
+  const source = await reserve();
+  const open: OpenOwnedWorker = {
+    sessionId: 'remote-checkout-fails', workerId: 'worker-checkout-fails', teamId: 'team', leadSessionId: 'lead',
+    action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo, title: 'Worker',
+    lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+  };
+  const secretPath = path.join(source.repo, 'private', 'secret.txt');
+  failure.createWorktreeOverride = async (...args: unknown[]) => {
+    const options = args[1] as { onRollbackConfirmed?: () => void } | undefined;
+    options?.onRollbackConfirmed?.();
+    return {
+      ok: false,
+      error: {
+        kind: 'unknown',
+        message: '操作失败',
+        rawStderr: `fatal: unable to read sha1 file of ${secretPath} token=ghp_remote_secret`,
+        hint: '请检查仓库完整性或部分克隆远端连接后重试',
+      },
+    };
+  };
+  try {
+    await withOwnedWorkerReceiver(async (receive) => {
+      const receipt = await receive(open);
+      expect(receipt).toMatchObject({
+        state: 'abandoned',
+        creationFailure: expect.stringContaining('fatal: unable to read sha1 file of <path>'),
+      });
+      const failureText = (receipt as { creationFailure?: string }).creationFailure ?? '';
+      expect(failureText).toContain('请检查仓库完整性或部分克隆远端连接后重试');
+      expect(failureText).not.toContain(secretPath);
+      expect(failureText).not.toContain('ghp_remote_secret');
+    });
+  } finally {
+    failure.createWorktreeOverride = null;
   }
 }, 30_000);
 
@@ -1551,4 +1596,27 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
     expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
   }, undefined, archive);
+}, 30_000);
+
+it('clears remote Worker identity after an owned Worker is archived and detached from its Lead', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite) => {
+    const identity = { sessionId: 'detached-owned-worker', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const reply = await receiver({
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    });
+    expect(reply.state).toBe('ready');
+    const account = captureDesktopOwnedWorkerAccount();
+    markKnownOrcaWorkerSession(identity.sessionId);
+    notePersistedOrcaWorkerSession(identity.sessionId, true, account.client);
+    expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(true);
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(true);
+
+    expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead, orca_role AS role FROM sessions WHERE id=?').get(identity.sessionId))
+      .toEqual({ status: 'archived', lead: null, role: null });
+    expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(false);
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(false);
+  });
 }, 30_000);

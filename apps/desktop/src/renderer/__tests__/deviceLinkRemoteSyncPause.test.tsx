@@ -39,7 +39,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
-import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionActivityReplay, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createRemoteReadBridge } from '../../preload/remoteReadBridge';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
@@ -419,6 +419,21 @@ describe('archived session retries follow the observing window', () => {
 });
 
 describe('untrusted transport pauses background session sync', () => {
+  it('replays activity via the sessions subscription without reloading lists or resuming a paused peer', async () => {
+    getState.mockResolvedValue({ linkStatus: 'online', disabledControlDeviceIds: [], untrustedTransportDeviceIds: ['old'] });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    const before = traffic('healthy');
+    act(() => {
+      requestRemoteSessionActivityReplay('old');
+      requestRemoteSessionActivityReplay('healthy');
+    });
+    await settle();
+    expect(traffic('old')[SUBSCRIBE]).toBe(0);
+    expect(traffic('healthy')).toEqual({ ...before, [SUBSCRIBE]: before[SUBSCRIBE] + 1 });
+    expect(subscribe).toHaveBeenLastCalledWith('healthy', ['sessions']);
+  });
+
   it.each(['trust', 'control'])('waits for both local control and trust when %s returns first', async (first) => {
     const settings = Promise.withResolvers<object>();
     getState.mockReturnValueOnce(settings.promise);

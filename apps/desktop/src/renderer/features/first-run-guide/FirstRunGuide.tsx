@@ -502,7 +502,7 @@ function FirstRunGuideBody({
           <p className="text-14 leading-relaxed text-[var(--confirm-desc)]">
             {detectedSource
               ? t('firstRunGuide.migration.readyBody', { name: detectedSource.name })
-              : hasUnavailableDesktops
+              : hasUnavailableDesktops && otherDesktops.every(desktop => desktop.unavailable)
                 ? t('firstRunGuide.migration.unavailableBody')
                 : t(context.migration ? 'firstRunGuide.migration.body' : 'firstRunGuide.migration.manualBody')}
           </p>

@@ -468,6 +468,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const projection = createChatGroupProjection({
       selfId: () => self, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistant,
       canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
+      supportsTopicLock: () => capabilities.supportsTopicLock === true,
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
@@ -710,11 +711,13 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const page = summaryOnly ? [] : roomCache ? await roomCache.page<Message>(id, query) : await readChatMessages(request, id, query);
     if (!Array.isArray(page)) throw new Error('INVALID_CHAT_RESPONSE');
     const visible = projection.shownMessages(page, s.members, assistantDevice);
-    const messages = projection.messageViews(id, visible, s.members, direct ? [] : s.members, assistantDevice)
+    const messages = projection.messageViews(id, visible, s.members, direct ? [] : s.members, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode)
       .filter(message => !message.threadRootId).sort((a, b) => a.sequence - b.sequence);
     const sourceRead = !summaryOnly && roomCache ? await roomCache.projection<Message>(id, [...window.sourceMessageIds ?? []]) : undefined;
     const sourceVisible = sourceRead ? projection.shownMessages(sourceRead.messages, s.members, assistantDevice) : [];
-    const messageUpdates = sourceRead ? projection.messageViews(id, sourceVisible, s.members, direct ? [] : s.members, assistantDevice) : undefined;
+    const messageUpdates = sourceRead ? projection.messageViews(id, sourceVisible, s.members, direct ? [] : s.members, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode) : undefined;
     if (!summaryOnly) receipts.mark([...messages, ...messageUpdates ?? []],
       receipts.positions(person.self, chatGroupCapabilities(person.me).supportsMessageReaders, id, s, [...visible, ...sourceRead?.messages ?? []]));
     const g2 = includeExecution && !direct ? activeExecution() : undefined;
@@ -1029,7 +1032,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const previous = saved?.historyRevision === live.cacheGeneration ? saved : null;
     const assistantDevice = s.room.assistant_device_id ?? null;
     const visible = projection.shownMessages(s.messages, s.members, assistantDevice);
-    const projected = projection.messageViews(id, visible, s.members, s.members, assistantDevice);
+    const projected = projection.messageViews(id, visible, s.members, s.members, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode);
     const messages = projected.filter(message => !message.threadRootId).sort((a, b) => a.sequence - b.sequence);
     receipts.mark(messages, receipts.positions(person.self, chatGroupCapabilities(person.me).supportsMessageReaders, id, s));
     const reads = s.reads
@@ -1205,14 +1209,14 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       },
       publicMemberName: person.projection.publicMemberName,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
-      async resolveReply(room, selection, rootId, info, quoteId) {
+      async resolveReply(room, selection, rootId, info, quoteId, skipRootAuthorInference) {
         const { members, messages } = await roomSnapshot(room);
         if (quoteId) {
           const quote = await createChatGroupQuote(request, person.projection)(room, quoteId, Promise.resolve(members), false, rootId);
           const recipients = mentions.resolveMentions(members, mentions.withReplyRecipient(members, selection, quote.recipientActorId));
           return { recipients, quote };
         }
-        const infer = mentions.namesNobody(selection);
+        const infer = !skipRootAuthorInference && mentions.namesNobody(selection);
         if (infer && info?.chat_mode === 'topic') return { recipients: [] };
         const root = infer ? messages.find(row => row.id === rootId) ?? await readMessage(room, rootId) : undefined;
         const recipient = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
@@ -1360,6 +1364,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           }
           case 'update':
             activeExecution();
+            await operations.manage(id, action);
+            emitChanged(id);
+            break;
+          case 'lockTopic':
             await operations.manage(id, action);
             emitChanged(id);
             break;
@@ -1549,6 +1557,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
+    topicLockManagement: true,
   });
   const sendMessage = (input: unknown, origin?: { controllerDeviceId?: string }) => {
     if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');

@@ -5,10 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
 import { consumeRenderErrorBoundary, RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 
-const mock = vi.hoisted(() => ({ settled: true, record: vi.fn() }));
+const mock = vi.hoisted(() => ({ settled: true, record: vi.fn(), recordLaunch: vi.fn() }));
 vi.mock('@/debug/jsErrorGuard', () => ({
   launchSettled: () => mock.settled,
   recordJsError: mock.record,
+  recordLaunchJsError: mock.recordLaunch,
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -99,7 +100,7 @@ it('tags passive effect throws with the enclosing diagnostic boundary', async ()
   await act(async () => { root.unmount(); });
 });
 
-it('lets a render error stay uncaught inside the launch window while still tagging its boundary', async () => {
+it('persists launch-window render crashes before rethrowing uncaught while preserving the boundary tag', async () => {
   mock.settled = false;
   const uncaught = vi.fn();
   const root = createRoot(container, { onUncaughtError: uncaught });
@@ -115,5 +116,6 @@ it('lets a render error stay uncaught inside the launch window while still taggi
   expect(thrown ?? uncaught.mock.calls[0]?.[0]).toBe(boom);
   expect(container.textContent).toBe('');
   expect(mock.record).not.toHaveBeenCalled();
+  expect(mock.recordLaunch).toHaveBeenCalledExactlyOnceWith('render', boom);
   expect(consumeRenderErrorBoundary(boom)).toBe('session-messages');
 });

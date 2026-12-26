@@ -115,7 +115,7 @@ vi.mock('../messagePersistBroadcaster.desktop', () => ({
   drainPersistQueue: () => drainPersistQueue(),
 }));
 const drainSessionActiveTurnWrites = vi.fn((_sessionId: string): Promise<void> => Promise.resolve());
-const getSessionNotificationTurnSignal = vi.fn((_sessionId: string): { id: string; fallbackEventId: string; ended: boolean } | undefined => undefined);
+const getSessionNotificationTurnSignal = vi.fn<typeof import('../localDb/sessionActiveTurn').getSessionNotificationTurnSignal>();
 const getSilentContinuationTiming = vi.fn<typeof import('../localDb/sessionActiveTurn').getSilentContinuationTiming>();
 const startSilentMarker = vi.fn<typeof import('../localDb/sessionActiveTurn').markSessionSilentContinuationStarted>();
 const forgetSilentProjection = vi.fn<typeof import('../localDb/sessionActiveTurn').forgetSilentContinuationProjection>();
@@ -166,7 +166,9 @@ it.each(['parent', 'two continuations'] as const)('keeps the original mobile pre
     marker.markSessionTurnEnded(task);
     await marker.drainSessionActiveTurnWrites(task);
     const originalSignal = marker.getSessionNotificationTurnSignal(task);
-    expect(originalSignal).toMatchObject({ ended: true, fallbackEventId: expect.stringContaining('turn:1000:1100:') });
+    expect(originalSignal).toMatchObject({
+      ended: true, persistedEventId: 'turn:1000:1100', fallbackEventId: expect.stringContaining('turn:1000:1100:'),
+    });
     const warn = vi.fn();
     if (scenario === 'two continuations') {
       time.mockReturnValue(1200);
@@ -2126,6 +2128,91 @@ describe('macOS latest session reply notification', () => {
     deliver('Next reply');
     expect(previous.close).not.toHaveBeenCalled();
     expect(bodies()).toEqual(['Next reply']);
+  });
+
+  it.each([
+    'persisted', 'slow preview', 'early click', 'missing reply', 'stale preview', 'failed preview',
+    'new turn', 'new owner', 'remote', 'no signal',
+  ] as const)('targets only the original reply after the desktop timeout (%s)', async scenario => {
+    const { openMainWindowSession } = await import('../deepLink');
+    vi.mocked(openMainWindowSession).mockClear();
+    vi.useFakeTimers();
+    const sessionId = `late-${scenario}`;
+    const signal = { id: 'signal:1', ended: true, persistedEventId: 'turn:100:200', fallbackEventId: 'turn:100:200:signal-1' };
+    if (scenario !== 'no signal') getSessionNotificationTurnSignal.mockReturnValue(signal);
+    const barrier = Promise.withResolvers<void>();
+    if (scenario !== 'slow preview' && scenario !== 'new turn') drainPersistQueue.mockReturnValueOnce(barrier.promise);
+    readSessionNotificationPreview.mockImplementation(async (id, includeReply = true) => {
+      if (!includeReply || id !== sessionId) return {};
+      await barrier.promise;
+      if (scenario === 'failed preview') throw new Error('Preview unavailable');
+      return {
+        eventId: scenario === 'stale preview' ? 'turn:10:20' : signal.persistedEventId,
+        reply: scenario === 'missing reply' ? undefined : { clientId: 'original', text: 'Answer' },
+      };
+    });
+    await registeredHandlers.get('notification:show-session-event')!({}, {
+      sessionId, title: 'Task', kind: 'done',
+      ...(scenario === 'remote' ? { remoteDeviceId: 'studio', markAttention: false } : {}),
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(notificationInstances).toHaveLength(1);
+    const notification = notificationInstances[0]!;
+    if (scenario === 'early click') {
+      notification.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledExactlyOnceWith(sessionId, {});
+    }
+    if (scenario === 'new turn') getSessionNotificationTurnSignal.mockReturnValue({ ...signal, id: 'signal:2' });
+    if (scenario === 'new owner') ownerScopeCurrent = false;
+    barrier.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notificationInstances).toHaveLength(1);
+    if (scenario !== 'early click') notification.emit('click');
+    if (scenario === 'new owner') {
+      expect(openMainWindowSession).not.toHaveBeenCalled();
+    } else {
+      const target = scenario === 'persisted' || scenario === 'slow preview' ? { messageClientId: 'original' }
+        : scenario === 'remote' ? { deviceId: 'studio' } : {};
+      expect(openMainWindowSession).toHaveBeenCalledExactlyOnceWith(sessionId, target);
+    }
+  });
+
+  it.each(['same turn', 'changed during message read'] as const)('checks the Host turn around a late reply (%s)', async scenario => {
+    const { openMainWindowSession } = await import('../deepLink');
+    vi.mocked(openMainWindowSession).mockClear();
+    const host = await vi.importActual<typeof import('../localDb/sessionNotificationPreview')>('../localDb/sessionNotificationPreview');
+    vi.useFakeTimers();
+    const sessionId = `host-late-${scenario}`;
+    const barrier = Promise.withResolvers<void>();
+    let start = 100;
+    const listMessages = vi.fn(async () => {
+      await barrier.promise;
+      return [{
+        clientId: 'host-reply', role: 'assistant', content: 'Answer', createdAt: start + 50, agentMeta: { turnCompleted: true },
+      }];
+    });
+    host.configureSessionNotificationPreviewHostReader({
+      readSession: async id => ({ id, activeTurnStartedAt: start, lastTurnEndedAt: start + 100 }),
+      listBots: async () => [],
+      listMessages,
+    });
+    try {
+      readSessionNotificationPreview.mockImplementation(host.readSessionNotificationPreview);
+      await registeredHandlers.get('notification:show-session-event')!({}, { sessionId, title: 'Task', kind: 'done' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(notificationInstances).toHaveLength(1);
+      expect(listMessages).toHaveBeenCalledExactlyOnceWith(sessionId, 100);
+      if (scenario === 'changed during message read') start = 300;
+      barrier.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      notificationInstances[0]!.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledExactlyOnceWith(sessionId,
+        scenario === 'same turn' ? { messageClientId: 'host-reply' } : {});
+      expect(notificationInstances).toHaveLength(1);
+      expect(listMessages).toHaveBeenCalledTimes(1);
+    } finally {
+      host.configureSessionNotificationPreviewHostReader(null);
+    }
   });
 
   it('routes the latest IPC reply to its source device and does not replace another device', async () => {

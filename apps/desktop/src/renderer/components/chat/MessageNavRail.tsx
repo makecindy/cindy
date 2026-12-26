@@ -208,6 +208,8 @@ export const MessageNavRail = memo(function MessageNavRail({
   const [availHeight, setAvailHeight] = useState(0);
   const [awake, setAwake] = useState(true);
   const [listScrollTop, setListScrollTop] = useState(0);
+  const listScrollTopRef = useRef(0);
+  listScrollTopRef.current = listScrollTop;
   const [edgeFade, setEdgeFade] = useState<{ top: boolean; bottom: boolean }>({
     top: false,
     bottom: false,
@@ -528,6 +530,8 @@ export const MessageNavRail = memo(function MessageNavRail({
     const activeTargetId = activeIndex !== null ? (entries[activeIndex]?.id ?? null) : null;
     const activeTargetChanged =
       activeTargetId !== null && activeTargetId !== lastFollowedActiveIdRef.current;
+    const viewHeight = layout.maxHeightPx;
+    let currentScrollTop = listScrollTopRef.current;
     if (
       activeIndex !== null &&
       (!initialScrollDoneRef.current ||
@@ -535,31 +539,34 @@ export const MessageNavRail = memo(function MessageNavRail({
     ) {
       const itemTop = activeIndex * layout.pitchPx;
       const itemBottom = itemTop + layout.pitchPx;
-      const viewHeight = list.clientHeight || layout.maxHeightPx;
       const maxScrollTop = Math.max(0, layout.totalHeightPx - viewHeight);
-      let nextScrollTop = list.scrollTop;
+      let nextScrollTop = currentScrollTop;
       if (!initialScrollDoneRef.current) {
         nextScrollTop = Math.min(
           maxScrollTop,
           Math.max(0, itemTop - (viewHeight - layout.pitchPx) / 2),
         );
         initialScrollDoneRef.current = true;
-      } else if (itemTop < list.scrollTop + ACTIVE_SCROLL_MARGIN_PX) {
+      } else if (itemTop < currentScrollTop + ACTIVE_SCROLL_MARGIN_PX) {
         nextScrollTop = Math.max(0, itemTop - ACTIVE_SCROLL_MARGIN_PX);
-      } else if (itemBottom > list.scrollTop + viewHeight - ACTIVE_SCROLL_MARGIN_PX) {
+      } else if (itemBottom > currentScrollTop + viewHeight - ACTIVE_SCROLL_MARGIN_PX) {
         nextScrollTop = Math.min(
           maxScrollTop,
           Math.max(0, itemBottom - viewHeight + ACTIVE_SCROLL_MARGIN_PX),
         );
       }
       lastFollowedActiveIdRef.current = activeTargetId;
-      if (nextScrollTop !== list.scrollTop) {
+      if (nextScrollTop !== currentScrollTop) {
         list.scrollTop = nextScrollTop;
+        listScrollTopRef.current = nextScrollTop;
         setListScrollTop(nextScrollTop);
+        currentScrollTop = nextScrollTop;
       }
       maybeLoadOlderNearTop(nextScrollTop);
     }
-    syncEdgeFade();
+    const top = currentScrollTop > 1 || hasMoreOlderRef.current;
+    const bottom = currentScrollTop + viewHeight < layout.totalHeightPx - 1;
+    setEdgeFade((cur) => (cur.top === top && cur.bottom === bottom ? cur : { top, bottom }));
   }, [
     eligible,
     layout.scrollable,
@@ -930,7 +937,7 @@ export const MessageNavRail = memo(function MessageNavRail({
       : '');
 
   const viewHeight = layout.scrollable
-    ? listRef.current?.clientHeight || layout.maxHeightPx
+    ? layout.maxHeightPx
     : layout.totalHeightPx;
   const visibleStartIdx = layout.scrollable
     ? Math.max(0, Math.floor(listScrollTop / layout.pitchPx) - NAV_RAIL_OVERSCAN_TICKS)

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CSP_DIAGNOSTIC_REPEAT_MS,
   RENDERER_DIAGNOSTIC_LOCAL_LIMIT,
+  classifyCspBlockedUri,
   crashDiagnosticInput,
   installStructuredDiagnosticsCapture,
   reportRendererDiagnostic,
@@ -62,15 +64,26 @@ describe('renderer diagnostic summaries', () => {
     });
   });
 
-  it('keeps only the CSP directive and disposition, never the blocked URI', () => {
+  it('keeps only the CSP directive, disposition and closed-set blocked URI category, never the raw URI', () => {
     const event = securityPolicyViolationDiagnostic({
       effectiveDirective: 'connect-src',
       violatedDirective: 'connect-src https://example.com',
       disposition: 'enforce',
       blockedURI: 'https://evil.example.com/steal?token=abc',
     } as unknown as SecurityPolicyViolationEvent);
-    expect(event).toMatchObject({ code: 'CSP_VIOLATION', meta: { kind: 'connect-src', disposition: 'enforce', source: 'csp' } });
+    expect(event).toMatchObject({
+      code: 'CSP_VIOLATION',
+      meta: { kind: 'connect-src', disposition: 'enforce', reason: 'https', source: 'csp' },
+    });
     expect(JSON.stringify(event)).not.toContain('evil.example.com');
+    expect(JSON.stringify(event)).not.toContain('steal');
+    expect(JSON.stringify(event)).not.toContain('token');
+    const sanitized = sanitizeStructuredDiagnosticEvent(event, { fallbackTs: 1_000 });
+    expect(sanitized?.meta).toMatchObject({
+      kind: 'connect-src',
+      disposition: 'enforce',
+      reason: 'https',
+    });
     expect(
       securityPolicyViolationDiagnostic({
         effectiveDirective: 'https://not-a-directive',
@@ -78,6 +91,73 @@ describe('renderer diagnostic summaries', () => {
         disposition: 'report',
       } as SecurityPolicyViolationEvent),
     ).toBeNull();
+  });
+
+  it('classifies blockedURI values into a fixed enum without echoing paths, hosts or unknown schemes', () => {
+    const cases: Array<[unknown, string]> = [
+      ['file:///Users/alice/secret.png', 'file'],
+      ['file', 'file'],
+      ['FILE:///C:/Users/bob/a.png', 'file'],
+      ['xdt-audio://local/?path=%2Ftmp%2Fa.mp3', 'xdt_audio'],
+      ['xdt-audio', 'xdt_audio'],
+      ['cindy-ghost://demo/media/abc.png', 'cindy_ghost'],
+      ['cindy-ghost', 'cindy_ghost'],
+      ['cindy://session/123', 'cindy_deeplink'],
+      ['xdt-maker://open', 'cindy_deeplink'],
+      ['xdt-maker', 'cindy_deeplink'],
+      ['cindy', 'cindy_deeplink'],
+      ['cindy-mcp-app://view/index.html', 'cindy_mcp_app'],
+      ['cindy-desktop-capture://capture/index.html', 'cindy_desktop_capture'],
+      ['xdt-image://sess/pic.png', 'app_media_scheme'],
+      ['xdt-file://local/?path=/a', 'app_media_scheme'],
+      ['cindy-media://blobs/abc.png', 'app_media_scheme'],
+      ['cindy-remote-media://m/dev/a', 'app_media_scheme'],
+      ['https://cdn.example.com/a.png', 'https'],
+      ['http://127.0.0.1:8080/a.png', 'http'],
+      ['ws://127.0.0.1:9222/ws', 'ws'],
+      ['wss://relay.example.com/ws', 'wss'],
+      ['data:image/png;base64,AAAA', 'data'],
+      ['data', 'data'],
+      ['blob:https://example.com/uuid', 'blob'],
+      ['blob', 'blob'],
+      ['about:blank', 'about'],
+      ['about', 'about'],
+      ['filesystem:https://example.com/temp/a.png', 'filesystem'],
+      ['inline', 'inline'],
+      ['eval', 'eval'],
+      ['wasm-eval', 'eval'],
+      ['ftp://secret.example.com/img.png', 'other_scheme'],
+      ['vscode-file://vscode-app/private.png', 'other_scheme'],
+      ['weixin://private/path', 'other_scheme'],
+      ['cid:attachment-42', 'other_scheme'],
+      ['chrome-extension', 'other_scheme'],
+      ['constructor:payload', 'other_scheme'],
+      ['constructor', 'other_scheme'],
+      ['toString', 'other_scheme'],
+      ['C:\\Users\\bob\\secret.png', 'unknown'],
+      ['C:/Users/bob/secret.png', 'unknown'],
+      ['c', 'unknown'],
+      ['__proto__', 'unknown'],
+      ['', 'unknown'],
+      ['   ', 'unknown'],
+      [undefined, 'unknown'],
+      [null, 'unknown'],
+      ['self', 'unknown'],
+      ['none', 'unknown'],
+      ['trusted-types-policy', 'unknown'],
+      ['trusted-types-sink', 'unknown'],
+      ['/relative/path/secret.png', 'unknown'],
+      ['//host.example.com/img.png', 'unknown'],
+    ];
+
+    for (const [input, expected] of cases) {
+      const reason = classifyCspBlockedUri(input);
+      expect(reason).toBe(expected);
+      expect(reason).not.toContain('alice');
+      expect(reason).not.toContain('secret');
+      expect(reason).not.toContain('vscode');
+      expect(reason).not.toContain('weixin');
+    }
   });
 
   it('builds React crash events with the current route', () => {
@@ -127,15 +207,21 @@ describe('installStructuredDiagnosticsCapture', () => {
     Object.defineProperty(rejection, 'reason', { value: new Error('rejected') });
     target.dispatchEvent(rejection);
 
-    const csp = () => {
+    const csp = (blockedURI: string) => {
       const event = new Event('securitypolicyviolation') as SecurityPolicyViolationEvent;
-      Object.assign(event, { effectiveDirective: 'img-src', violatedDirective: 'img-src', disposition: 'report' });
+      Object.assign(event, {
+        effectiveDirective: 'img-src',
+        violatedDirective: 'img-src',
+        disposition: 'report',
+        blockedURI,
+      });
       document.dispatchEvent(event);
     };
-    csp();
-    csp();
+    csp('file:///Users/a/1.png');
+    csp('file:///Users/a/2.png');
+    csp('ftp://example.com/1.png');
     now += CSP_DIAGNOSTIC_REPEAT_MS;
-    csp();
+    csp('file:///Users/a/3.png');
 
     target.dispatchEvent(new Event('online'));
 
@@ -144,13 +230,19 @@ describe('installStructuredDiagnosticsCapture', () => {
       'RENDERER_UNHANDLED_REJECTION',
       'CSP_VIOLATION',
       'CSP_VIOLATION',
+      'CSP_VIOLATION',
     ]);
+    expect(
+      record.mock.calls
+        .filter(([input]) => input.code === 'CSP_VIOLATION')
+        .map(([input]) => input.meta?.reason),
+    ).toEqual(['file', 'other_scheme', 'file']);
     expect(notifyOnline).toHaveBeenCalledTimes(1);
 
     dispose();
     const after = new Event('error') as ErrorEvent;
     Object.assign(after, { error: new Error('after'), message: 'after' });
     target.dispatchEvent(after);
-    expect(record).toHaveBeenCalledTimes(4);
+    expect(record).toHaveBeenCalledTimes(5);
   });
 });

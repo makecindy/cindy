@@ -22,6 +22,7 @@ const log = createLogger('model-groups:session-start');
 
 export interface ModelGroupSessionStartPorts {
   resolve(request: ModelGroupResolveRequest, limits?: ModelGroupResolveLimits): Promise<ModelGroupResolveResult>;
+  resolveForStart?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
   discardDecision?(decisionId: string): void;
   commit(decisionId: string): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
@@ -36,6 +37,7 @@ export interface ModelGroupSessionStartPorts {
   t: ModelGroupTranslate;
   locale(): string;
   locationName: ModelGroupLocationName;
+  harnessName?(route: { agentKind: ModelGroupAgentKind; providerId: string }): string | undefined;
   now(): number;
   createToken(): string;
   innerChoice?(sessionId: string, route: { providerId: string; model: string }): Promise<string | null>;
@@ -144,11 +146,11 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
   };
 
   return {
-    async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; sshHostId?: string; throwOnResolveError?: boolean }): Promise<ModelGroupStartPrepared | null> {
+    async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; sshHostId?: string; throwOnResolveError?: boolean; onResolveError?: () => void }): Promise<ModelGroupStartPrepared | null> {
       const selection: ModelGroupSelection = { type: 'route', id: groupId };
       let result: ModelGroupResolveResult;
       try {
-        result = await ports.resolve({
+        result = await (ports.resolveForStart ?? ports.resolve)({
           selection,
           ...(options.context || options.scheduled ? { context: { ...options.context, ...(options.scheduled ? { scheduled: true } : {}) } } : {}),
           ...(options.localOnly ? { location: { agentDeviceId: null } } : {}),
@@ -157,6 +159,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       } catch (error) {
         if (options.throwOnResolveError) throw error;
         log.warn('model group prepare failed; creating the task on its saved model', { error: error instanceof Error ? error.message : String(error) });
+        options.onResolveError?.();
         return null;
       }
       if (result.outcome === 'missing') return null;
@@ -339,7 +342,14 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
           }
         }
         if (item.result.decisionId) ports.commit(item.result.decisionId);
-        const note = buildModelGroupRouteNote(item.result, item.keptModelName, ports.t, ports.locale(), ports.locationName);
+        const note = buildModelGroupRouteNote(
+          item.result,
+          item.keptModelName,
+          ports.t,
+          ports.locale(),
+          ports.locationName,
+          ports.harnessName,
+        );
         if (note) {
           const write = (body: ModelGroupRouteNoteBody) => ports.writeNote(sessionId, body, {
             clientId: `model-group-route:${sessionId}:${item.result.decisionId ?? item.at}`,

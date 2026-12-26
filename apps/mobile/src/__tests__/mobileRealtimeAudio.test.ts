@@ -1,6 +1,8 @@
 import { requireNativeModule } from 'expo-modules-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
+import { startMobileRealtimeAudio } from '@/session/mobileRealtimeAudio';
+import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
 import { logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 
 vi.mock('@/session/mobileVoiceDiagnostics', async importOriginal => ({
@@ -55,7 +57,6 @@ describe('mobileRealtimeAudio', () => {
       stopAndDrain: vi.fn(async () => [packet]),
     };
     vi.mocked(requireNativeModule).mockReturnValue(native);
-    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
     const onChunk = vi.fn((chunk: { drained?: boolean }) => chunk.drained === true);
     const opening = startMobileRealtimeAudio({ onChunk });
     await vi.waitFor(() => expect(finishStart).toBeTypeOf('function'));
@@ -230,7 +231,6 @@ describe('mobileRealtimeAudio', () => {
       stop: vi.fn(async () => undefined),
     };
     vi.mocked(requireNativeModule).mockReturnValue(native);
-    const { createMobileVoiceControllerSession } = await import('@/session/mobileVoiceController');
     let emit!: Parameters<import('@cindy/voice-input-core').AsrProvider['onEvent']>[0];
     const appendAudio = vi.fn();
     const session = createMobileVoiceControllerSession({

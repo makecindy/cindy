@@ -283,7 +283,7 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
   updateRouteEffort: ((sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>) | undefined;
-  rememberTaskEffort?: (sessionId: string, effort: string) => void;
+  rememberTaskEffort?: (sessionId: string, effort: string) => void | Promise<void>;
   log: Logger;
 }) {
   const {
@@ -363,17 +363,17 @@ export function createSetSessionEffort(ports: {
       if (runtimeStatus.status === 'archived') {
         await persistEffort();
         assertOwnerCurrent();
-        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
+        if (taskChoice) await rememberTaskEffort?.(sessionId, effort);
         return remoteResponse;
       }
       const livePatch: SessionRuntimeAxisPatch = {
         effort: effort as SessionRuntimeProfile['effort'],
       };
       const pendingPatch = await resolvePendingRuntimeAxisPatch(sessionId, livePatch);
-      const commitEffort = () => {
+      const commitEffort = async () => {
         recordUserSessionRuntimeAxisMutation(sessionId, livePatch, pendingPatch);
         setSessionEffort(sessionId, effort);
-        if (taskChoice) rememberTaskEffort?.(sessionId, effort);
+        if (taskChoice) await rememberTaskEffort?.(sessionId, effort);
       };
       const sess = maker.getSession(sessionId);
       if (!sess) {

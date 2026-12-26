@@ -41,6 +41,29 @@ export interface ToolResultDiagnostics {
   total?: number;
 }
 
+export const COMPUTER_TOOL_ERROR_CODES = [
+  'INVALID_ARGS', 'UNKNOWN_TOOL', 'COMPUTER_DRIVER_ERROR', 'CUA_UNAVAILABLE',
+  'COMPUTER_DRIVER_INCOMPATIBLE', 'STALE_SNAPSHOT', 'SECURE_FIELD',
+  'PATH_NOT_ALLOWED', 'REQUEST_CANCELLED', 'ACTION_OUTCOME_UNKNOWN',
+  'POSTCONDITION_NOT_SATISFIED', 'POSTCONDITION_UNVERIFIABLE', 'DESKTOP_INPUT_BUSY', 'DESKTOP_INPUT_YIELDED',
+  'APP_NOT_INSTALLED', 'USER_INPUT_ACTIVE', 'HOTKEY_BLOCKED', 'COMPUTER_USE_DISABLED',
+  'SECURE_FIELD_CHECK_UNAVAILABLE', 'COMPUTER_DRIVER_UPDATING', 'DRIVER_OUTPUT_SCHEMA_MISMATCH',
+  'RECOVERY_FAILED', 'RECOVERY_TIMEOUT', 'REPLAY_BUDGET_EXCEEDED', 'TRAJECTORY_VALIDATION_FAILED',
+  'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SYSTEM_DIALOG_REQUIRES_PERSON',
+  'window_id_not_found', 'window_not_found', 'stale_element_token',
+  'screenshot_context_missing', 'zoom_context_missing', 'capture_expired', 'typed_output_mismatch',
+  'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'window_owner_pid_mismatch',
+  'invalid_arguments', 'element_bounds_unavailable', 'element_not_visible', 'px_capture_unavailable', 'ax_app_launching', 'user_busy',
+  'background_unavailable', 'foreground_unavailable', 'browser_consent_required',
+  'minimized_or_hidden_window', 'target_focus_unconfirmed', 'off_space_or_ax_unresolved', 'tool_invocation_failed',
+  'element_outside_target_window', 'type_text_incomplete', 'select_menu_would_raise_window',
+  'window_not_key', 'no_focused_text_input', 'delivery_failed', 'target_occluded', 'target_changed',
+  'px_frame_mismatch', 'app_unresponsive', 'ax_window_unresolved', 'popup_keyboard_grab', 'write_not_applied',
+  'screen_locked', 'internal_error',
+] as const;
+
+export type ComputerToolErrorCode = typeof COMPUTER_TOOL_ERROR_CODES[number];
+
 export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnostics | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const source = value as Record<string, unknown>;
@@ -70,9 +93,11 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
       'APP_NOT_INSTALLED', 'USER_INPUT_ACTIVE', 'HOTKEY_BLOCKED', 'COMPUTER_USE_DISABLED',
       'SECURE_FIELD_CHECK_UNAVAILABLE', 'COMPUTER_DRIVER_UPDATING', 'DRIVER_OUTPUT_SCHEMA_MISMATCH',
       'RECOVERY_FAILED', 'RECOVERY_TIMEOUT', 'REPLAY_BUDGET_EXCEEDED', 'TRAJECTORY_VALIDATION_FAILED',
-      'SCREEN_SHARING_REQUIRES_FOREGROUND_HID',
+      'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SYSTEM_DIALOG_REQUIRES_PERSON',
       'window_id_not_found', 'window_not_found', 'stale_element_token',
-      'screenshot_context_missing', 'capture_expired', 'typed_output_mismatch',
+      'screenshot_context_missing', 'zoom_context_missing', 'capture_expired', 'typed_output_mismatch',
+      'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'window_owner_pid_mismatch',
+      'invalid_arguments', 'element_bounds_unavailable', 'element_not_visible', 'px_capture_unavailable', 'ax_app_launching', 'user_busy',
       'background_unavailable', 'foreground_unavailable', 'browser_consent_required',
       'minimized_or_hidden_window', 'target_focus_unconfirmed', 'off_space_or_ax_unresolved', 'tool_invocation_failed',
       'element_outside_target_window', 'type_text_incomplete', 'select_menu_would_raise_window',

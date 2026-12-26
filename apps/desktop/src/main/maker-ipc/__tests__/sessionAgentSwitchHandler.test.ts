@@ -1944,7 +1944,7 @@ describe('same-engine selection at send', () => {
       sameAgentSelection: true, targetAgentKind: 'pi', model: 'a', providerId: 'B',
     });
     h.apply.mockRejectedValueOnce(Object.assign(
-      new Error('current context usage is unknown'),
+      new Error('private detail models=["Current","Pool target"]'),
       { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
     ));
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
@@ -1954,7 +1954,10 @@ describe('same-engine selection at send', () => {
       reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
     });
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
-      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+      .rejects.toMatchObject({
+        code: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+        message: expect.stringMatching(/^(?!.*private detail).* models=\["Current","Pool target"\]$/),
+      });
     expect(h.apply).toHaveBeenCalledTimes(1);
   });
 
@@ -2225,6 +2228,22 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
     await applyPendingAgentSwitchIfIdle(h.deps, 's1');
     expect(h.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a rejected cross-engine automatic selection once and clears it', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const readRow = vi.fn(async () => makeRow());
+    const { deps } = makeDeps({ pendingSwitches: pending, getSessionRow: readRow });
+    await pending.set('s1', {
+      targetAgentKind: 'codex', model: validParams.model, providerId: null, configStaged: true,
+    });
+    readRow.mockRejectedValueOnce(Object.assign(new Error('context usage is unknown'), {
+      code: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+    }));
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+    expect(pending.get('s1')).toBeUndefined();
+    await applyPendingAgentSwitchIfIdle(deps, 's1');
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
   it('does not clear a newer config-staged selection after a stale context failure', async () => {
@@ -3147,7 +3166,9 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
   });
 
   it('有停泊绑定:DB 落停泊 id、交接为增量模式、边界行标 resumed', async () => {
-    const { deps } = makeResumeDeps();
+    const { deps } = makeResumeDeps({
+      findParkedEngineSession: vi.fn(async () => ({ ...parked, parkedContextTokens: 12_000 })),
+    });
     const result = await performSessionAgentSwitch(deps, validParams);
     expect(result).toMatchObject({ switched: true, engineReady: true });
     expect(deps.findParkedEngineSession).toHaveBeenCalledWith('s1', 'codex', null);
@@ -3156,6 +3177,7 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
       model: 'gpt-5.5',
       providerId: null,
       sdkSessionId: 'sdk-parked-codex',
+      contextTokens: 12_000,
     });
     expect(deps.listMessagesForHandoff).toHaveBeenCalledTimes(1);
     expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1');

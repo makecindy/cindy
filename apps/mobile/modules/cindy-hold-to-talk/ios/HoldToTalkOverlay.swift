@@ -57,17 +57,20 @@ final class HoldToTalkPresenter {
     return UIImage(cgImage: cgImage)
   }
 
-  func dismiss(animated: Bool = true) {
+  func dismiss(animated: Bool = true, completion: (() -> Void)? = nil) {
     guard let window else { return }
     self.window = nil
+    window.isUserInteractionEnabled = false
     guard animated, !UIAccessibility.isReduceMotionEnabled else {
       window.isHidden = true
       window.rootViewController = nil
+      completion?()
       return
     }
     UIView.animate(withDuration: 0.18, animations: { window.alpha = 0 }, completion: { _ in
       window.isHidden = true
       window.rootViewController = nil
+      completion?()
     })
   }
 }
@@ -108,6 +111,14 @@ enum HoldToTalkLayout {
   static let rowMaxWidth: CGFloat = 520
   static let bubbleMaxWidth: CGFloat = 640
   static let bubbleMaxHeight: CGFloat = 240
+  static let bubbleOverlap: CGFloat = 24
+  static let minimizeDistance: CGFloat = 20
+
+  static func swipeMinimizes(from start: CGPoint, by translation: CGSize, panelTop: CGFloat?, bubble: CGRect) -> Bool {
+    if bubble.height >= bubbleMaxHeight, bubble.contains(start) { return false }
+    guard let panelTop, start.y >= panelTop else { return true }
+    return translation.height > abs(translation.width)
+  }
 }
 
 @available(iOS 18.0, *)
@@ -119,6 +130,23 @@ struct HoldToTalkOverlay: View {
   @ScaledMetric(relativeTo: .body) private var zoneSide: CGFloat = HoldToTalkLayout.zoneSide
   @State private var shown = false
   @State private var panelTop: CGFloat?
+  @State private var bubbleFrame = CGRect.zero
+
+  private var canMinimize: Bool { controller.minimizeSupported && !controller.closing }
+
+  private func solidTop(empty: Bool) -> CGFloat? {
+    guard let panelTop, controller.minimizeSupported, !empty, bubbleFrame.height > 0 else { return panelTop }
+    return min(panelTop, bubbleFrame.minY + HoldToTalkLayout.bubbleOverlap)
+  }
+
+  private var minimizeSwipe: some Gesture {
+    DragGesture(minimumDistance: HoldToTalkLayout.minimizeDistance, coordinateSpace: .global)
+      .onChanged { drag in
+        guard canMinimize, HoldToTalkLayout.swipeMinimizes(from: drag.startLocation, by: drag.translation,
+                                                           panelTop: panelTop, bubble: bubbleFrame) else { return }
+        controller.minimize()
+      }
+  }
 
   var body: some View {
     let zone = controller.zone
@@ -129,55 +157,44 @@ struct HoldToTalkOverlay: View {
     let empty = controller.displaySettled.isEmpty && controller.displayPending.isEmpty
     ZStack(alignment: .bottom) {
       HoldToTalkBackdrop(colors: colors, image: reduceTransparency ? nil : backdrop,
-                         solid: reduceTransparency, panelTop: panelTop)
+                         solid: reduceTransparency, solidTop: solidTop(empty: empty))
         .ignoresSafeArea()
         .accessibilityHidden(true)
       VStack(spacing: 0) {
-        Color.clear
-          .frame(maxWidth: .infinity, minHeight: 80, maxHeight: .infinity)
-          .contentShape(Rectangle())
-          .onTapGesture {
-            if interactiveTap && controller.minimizeSupported {
-              controller.minimize()
-            }
-          }
-          .allowsHitTesting(interactiveTap && controller.minimizeSupported)
-          .accessibilityHidden(true)
-        if interactiveTap && controller.minimizeSupported {
-          ZStack {
-            Color.clear
-              .contentShape(Rectangle())
-              .onTapGesture { controller.minimize() }
-              .accessibilityHidden(true)
+        VStack(spacing: 0) {
+          Color.clear
+            .frame(maxWidth: .infinity, minHeight: 80, maxHeight: .infinity)
+            .accessibilityHidden(true)
+          if canMinimize {
             Button {
               controller.minimize()
             } label: {
-              Label(strings.minimize, systemImage: "chevron.down")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(colors.text)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .frame(minHeight: 34)
-                .modifier(HoldToTalkSurface(shape: Capsule(), colors: colors))
+              Image(systemName: "chevron.compact.down")
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(colors.tertiary.opacity(0.6))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 10)
+            .accessibilityLabel(strings.minimize)
             .accessibilityIdentifier("holdToTalk.minimize")
-          }
-          .frame(maxWidth: .infinity)
-          .fixedSize(horizontal: false, vertical: true)
-        }
-        if !empty {
-          HoldToTalkBubble(settled: controller.displaySettled,
-                           pending: controller.displayPending,
-                           cancelling: zone == .cancel,
-                           closing: controller.closing,
-                           colors: colors)
-            .frame(maxWidth: HoldToTalkLayout.bubbleMaxWidth)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 6)
             .transition(.opacity)
+          }
+          if !empty {
+            HoldToTalkBubble(settled: controller.displaySettled,
+                             pending: controller.displayPending,
+                             cancelling: zone == .cancel,
+                             closing: controller.closing,
+                             colors: colors)
+              .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bubbleFrame = $0 }
+              .frame(maxWidth: HoldToTalkLayout.bubbleMaxWidth)
+              .padding(.horizontal, 16)
+              .padding(.bottom, 6)
+              .transition(.opacity)
+          }
         }
+        .contentShape(Rectangle())
+        .onTapGesture { if canMinimize { controller.minimize() } }
         VStack(spacing: 0) {
           HStack(alignment: .top, spacing: 8) {
             HoldToTalkZoneButton(title: strings.cancel, symbol: "xmark", side: side, active: zone == .cancel,
@@ -217,6 +234,7 @@ struct HoldToTalkOverlay: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { panelTop = $0 }
       }
+      .simultaneousGesture(minimizeSwipe, including: canMinimize ? .all : .subviews)
       .offset(y: shown || reduceMotion ? 0 : 24)
     }
     .animation(.snappy(duration: 0.2), value: zone)
@@ -235,7 +253,7 @@ private struct HoldToTalkBackdrop: View {
   let colors: HoldToTalkColors
   let image: UIImage?
   let solid: Bool
-  let panelTop: CGFloat?
+  let solidTop: CGFloat?
 
   var body: some View {
     if solid {
@@ -244,7 +262,7 @@ private struct HoldToTalkBackdrop: View {
       GeometryReader { proxy in
         let height = max(proxy.size.height, 1)
         let origin = proxy.frame(in: .global).minY
-        let solidY = min(max(panelTop.map { $0 - origin } ?? height * 0.75, 0), height)
+        let solidY = min(max(solidTop.map { $0 - origin } ?? height * 0.75, 0), height)
         let fadeY = max(solidY - HoldToTalkLayout.fade, 0)
         let span = solidY - fadeY
         let at = { (y: CGFloat) in min(max(y / height, 0), 1) }

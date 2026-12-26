@@ -8,6 +8,7 @@ import { MAX_ROOM_SCOPES, type createHostGroupChanges, type HostGroupExecutionFe
 
 const WAKE_COALESCE_MS = 250;
 const LEASE_HEARTBEAT_MS = 15_000;
+const AVAILABILITY_HEARTBEAT_MS = 30_000;
 const SETTLEMENT_RETRY_MS = 2_000;
 const MAX_PARALLEL_ACTIONS = 4;
 const MAX_ROOM_SCANS_PER_PASS = 4;
@@ -48,6 +49,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   let checking: ReturnType<typeof setInterval> | undefined;
   let retrying: ReturnType<typeof setInterval> | undefined;
   let followingCards: ReturnType<typeof setInterval> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
   let checkingPlan = false;
   let planTimer: ReturnType<typeof setTimeout> | undefined;
   const current = () => !disposed && ports.current();
@@ -402,6 +404,14 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     },
   };
   const stopListening = ports.feed.watchExecutor(ports.selfId, listener);
+  heartbeat = setInterval(() => {
+    try {
+      if (!current() || reconciling || needsReconcile) return;
+      needsReconcile = true;
+      schedule();
+    } catch (error) { report(error, 'availability', !disposed); }
+  }, AVAILABILITY_HEARTBEAT_MS);
+  heartbeat.unref();
   scheduleCardSync();
   try {
     for (const id of ports.autoContinueRooms.read()) {
@@ -423,7 +433,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     dispose() {
       disposed = true;
       stopListening();
-      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); stopCardSync();
+      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); stopCardSync(); clearInterval(heartbeat);
       for (const id of roomWatches.keys()) releaseRoom(id);
       core.dispose();
     },

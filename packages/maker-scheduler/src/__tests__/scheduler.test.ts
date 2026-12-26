@@ -4522,6 +4522,54 @@ describe('Scheduler', () => {
     }
   });
 
+  it('keeps event filters when a partial webhook edit omits events', async () => {
+    const source = { preset: 'github-app' as const, repositories: ['example/project'] };
+    const app = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source, events: ['issue_comment.created'], maxRuns: 3 } });
+    const endpointId = app.webhookTrigger!.endpointId;
+    const capped = await h.scheduler.update(app.id, { webhookTrigger: { maxRuns: 5 } });
+    expect(capped.webhookTrigger).toEqual({ endpointId, source, events: ['issue_comment.created'], maxRuns: 5 });
+    const uncapped = await h.scheduler.update(app.id, { webhookTrigger: { maxRuns: null } });
+    expect(uncapped.webhookTrigger).toEqual({ endpointId, source, events: ['issue_comment.created'] });
+    const moved = await h.scheduler.update(app.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['example/other'] } } });
+    expect(moved.webhookTrigger).toEqual({
+      endpointId: expect.any(String),
+      source: { preset: 'github-app', repositories: ['example/other'] },
+      events: ['issue_comment.created'],
+    });
+    expect(moved.webhookTrigger?.endpointId).not.toBe(endpointId);
+
+    const manual = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { events: ['issues.opened'], source: { preset: 'github' } } });
+    const manualEndpointId = manual.webhookTrigger!.endpointId;
+    const unsigned = await h.scheduler.update(manual.id, { webhookTrigger: { source: { preset: 'github', signed: false } } });
+    expect(unsigned.webhookTrigger).toEqual({ endpointId: manualEndpointId, events: ['issues.opened'], source: { preset: 'github', signed: false } });
+    const cleared = await h.scheduler.update(manual.id, { webhookTrigger: { events: [] } });
+    expect(cleared.webhookTrigger).toEqual({ endpointId: manualEndpointId, source: { preset: 'github', signed: false } });
+  });
+
+  it('drops event filters when a webhook edit switches sender type without events', async () => {
+    const github = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github' }, events: ['issues.opened'] } });
+    const pluginSource = { preset: 'plugin' as const, sources: [{ plugin: 'public/feishu', events: ['message.received'] }] };
+    const plugin = await h.scheduler.update(github.id, { webhookTrigger: { source: pluginSource } });
+    expect(plugin.webhookTrigger).toEqual({ endpointId: expect.any(String), source: pluginSource });
+
+    const stripe = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'stripe' }, events: ['invoice.paid'] } });
+    const swapped = await h.scheduler.update(stripe.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['example/project'] } } });
+    expect(swapped.webhookTrigger).toEqual({
+      endpointId: expect.any(String),
+      source: { preset: 'github-app', repositories: ['example/project'] },
+    });
+
+    const plain = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github' }, events: ['issues.opened'] } });
+    const plainEndpointId = plain.webhookTrigger!.endpointId;
+    const switched = await h.scheduler.update(plain.id, { webhookTrigger: { source: { preset: 'stripe' } } });
+    expect(switched.webhookTrigger).toEqual({ endpointId: plainEndpointId, source: { preset: 'stripe' } });
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });
@@ -8587,7 +8635,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(sawAbort).toBe(false);
       expect(logger.warn).toHaveBeenCalledWith(
         'scheduler: absorbed event-loop stall gap into stall accounting',
-        expect.objectContaining({ cause: 'event-loop-stall', shiftedRuns: 1 }),
+        { stage: 'stall-accounting', reason: 'event-loop-stall' },
       );
       expect(logger.info).not.toHaveBeenCalledWith(
         'scheduler: absorbed system-suspend gap into stall accounting',
@@ -8663,11 +8711,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(gapLogs).toEqual([{
         level,
         message,
-        meta: expect.objectContaining({
-          cause,
-          gapMs: 49 * 60_000 - RUN_HEARTBEAT_INTERVAL_MS,
-          shiftedRuns: 1,
-        }),
+        meta: { stage: 'stall-accounting', reason: cause },
       }]);
       if (probe) expect(probe.mock.calls).toEqual([[lastHeartbeatAt]]);
       expect(sawAbort).toBe(false);
@@ -9886,7 +9930,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     aborted: false,
   };
 
-  it('only silences the first automatic PR dispatch failure across a skip and restart, then resets on success', async () => {
+  it('only silences the first automatic dispatch failure with a recheck declaration across a skip and restart, then resets on success', async () => {
     const storage = new InMemoryStorage();
     storage.hasFailureSinceSuccess = async (scheduleId, firedAt) => {
       const rows = await storage.listRuns(scheduleId);
@@ -9899,7 +9943,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     const sessionId = 'pr-task';
     const notify = vi.fn();
     const failed = vi.fn();
-    const hook = { ...baseHook, decision: 'run' as const, status: 'passed' as const, exitCode: 0, checkSucceeded: true as const };
+    const hook = { ...baseHook, decision: 'run' as const, status: 'passed' as const, exitCode: 0, checkSucceeded: true as const, recheckPending: true as const };
     let mode: 'fail' | 'skip' | 'success' = 'fail';
     const runnerImpl = async (_schedule: Schedule, ctx: FireContext) => {
       if (mode === 'skip') {
@@ -9908,7 +9952,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       }
       await ctx.onPreRunHookCompleted?.(hook);
       if (mode === 'success') return { sessionId };
-      const quiet = await ctx.tryQuietPrGateDispatchFailure?.(sessionId, error);
+      const quiet = await ctx.tryQuietRecheckDispatchFailure?.(sessionId, error);
       if (quiet) {
         expect(storage.runs.get(ctx.runId)).toMatchObject({
           status: 'failed', errorMsg: error, readAt: clock.now(), sessionId,
@@ -9921,7 +9965,6 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     clock.setTo(Date.UTC(2026, 11, 21, 3));
     const schedule = await h.scheduler.create({
       ...baseInput, intervalMs: 300_000, targetSessionId: sessionId,
-      prTrigger: { url: 'https://github.com/o/r/pull/1', change: 'any' },
       preRunHook: { command: 'gate' },
     });
     const due = async () => {
@@ -9961,7 +10004,7 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
   });
 
   it.each(['immediate', 'one-shot', 'low-frequency', 'expiry', 'history-error', 'save-error'] as const)(
-    'keeps the first PR dispatch failure audible for %s', async mode => {
+    'keeps the first recheck dispatch failure audible for %s', async mode => {
       const storage = new InMemoryStorage();
       storage.hasFailureSinceSuccess = async () => {
         if (mode === 'history-error') throw new Error('history unavailable');
@@ -9976,8 +10019,8 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
       const h = makeHarness({
         storage,
         runnerImpl: async (_schedule, ctx) => {
-          await ctx.onPreRunHookCompleted?.({ ...baseHook, decision: 'run', status: 'passed', exitCode: 0, checkSucceeded: true });
-          if (!await ctx.tryQuietPrGateDispatchFailure?.('pr-task', 'route timeout')) notify(ctx.runId);
+          await ctx.onPreRunHookCompleted?.({ ...baseHook, decision: 'run', status: 'passed', exitCode: 0, checkSucceeded: true, recheckPending: true });
+          if (!await ctx.tryQuietRecheckDispatchFailure?.('pr-task', 'route timeout')) notify(ctx.runId);
           throw new Error('route timeout');
         },
       });

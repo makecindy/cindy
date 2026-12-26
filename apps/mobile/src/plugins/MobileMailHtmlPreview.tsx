@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
 import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import { interceptHtmlNavigation } from '@/session/htmlNavigationPolicy';
+import { useAndroidLargeHtmlSource } from '@/session/androidLargeHtmlSource';
 import { useBotGroupRemoteMedia } from '@/session/useBotGroupRemoteMedia';
 import { MessageListRevealContext } from '@/session/messageListReveal';
 import { useTheme } from '@/theme';
@@ -134,9 +135,30 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     const hide = Keyboard.addListener('keyboardDidHide', () => { caret.current = undefined; });
     return () => { sub.remove(); hide.remove(); };
   }, [editable]);
-  const source = useMemo(() => ({ baseUrl: 'about:blank', html: (editable ? mailInlineDocument : mailReadingDocument)(model.current.source, images) }), [revision, editable, attempt]);
-  const settled = useRef(false), lastSource = useRef(source);
-  if (lastSource.current !== source) { lastSource.current = source; settled.current = false; }
+  const documentHtml = useMemo(
+    () => (editable ? mailInlineDocument : mailReadingDocument)(model.current.source, images),
+    [revision, editable, attempt],
+  );
+  const failMailRecovery = (allowAutomaticRetry: boolean) => {
+    if (!renderer.finish()) return;
+    caret.current = undefined;
+    setHeight(undefined);
+    model.current.source = model.current.emitted;
+    model.current.edits = {};
+    setRecovery(allowAutomaticRetry && attempt === 0 ? { revision, attempt: 1, failed: false } : { revision, attempt, failed: true });
+  };
+  const largeHtml = useAndroidLargeHtmlSource(
+    currentRecovery?.failed ? '' : documentHtml,
+    {
+      csp: MAIL_PREVIEW_CSP,
+      baseUrl: 'about:blank',
+      reloadKey: `${revision}:${attempt}`,
+      isCurrent: renderer.isCurrent,
+      onFailure: () => failMailRecovery(false),
+    },
+  );
+  const settled = useRef(false), lastSource = useRef(largeHtml.source);
+  if (lastSource.current !== largeHtml.source) { lastSource.current = largeHtml.source; settled.current = false; }
   const appearance = editable ? '' : mailReadingThemeScript(mode === 'dark', { surface: colors.surface, text: colors.textPrimary });
   const refresh = mailInlineRefreshScript(Boolean(onChange) && !disabled, images) + appearance + MAIL_FIT_SCRIPT + (editable ? MAIL_CARET_SCRIPT : '');
   useEffect(() => { web.current?.injectJavaScript(refresh); }, [refresh]);
@@ -149,21 +171,21 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
       onPress: () => setRecovery(current => current === currentRecovery ? { revision, attempt: attempt + 1, failed: false } : current),
     }]}
   />;
-  return <View ref={frame} collapsable={false} style={{ width: '100%' }}><WebView key={`${revision}:${attempt}`} ref={web} source={source} javaScriptEnabled
-    originWhitelist={['*']} onShouldStartLoadWithRequest={request => interceptHtmlNavigation(request, settled.current)}
+  return <View ref={frame} collapsable={false} style={{ width: '100%' }}>{largeHtml.source ? <WebView key={`${revision}:${attempt}`} ref={web} source={largeHtml.source} javaScriptEnabled
+    originWhitelist={['*']} onShouldStartLoadWithRequest={request => interceptHtmlNavigation(request, settled.current, largeHtml.bootstrapUrl)}
     setSupportMultipleWindows={false} allowFileAccess={false} mediaCapturePermissionGrantType="deny"
     keyboardDisplayRequiresUserAction scrollEnabled={false} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
-    onRenderProcessGone={() => {
-      if (!renderer.finish()) return;
-      caret.current = undefined;
-      setHeight(undefined);
-      model.current.source = model.current.emitted;
-      model.current.edits = {};
-      setRecovery(attempt === 0 ? { revision, attempt: 1, failed: false } : { revision, attempt, failed: true });
+    onRenderProcessGone={() => failMailRecovery(true)}
+    onLoadEnd={event => {
+      largeHtml.handleLoadEnd(event, () => {
+        settled.current = true;
+        web.current?.injectJavaScript(mailInlineBindingScript(revision) + refresh);
+      });
     }}
-    onLoadEnd={() => { if (!renderer.isCurrent()) return; settled.current = true; web.current?.injectJavaScript(mailInlineBindingScript(revision) + refresh); }}
+    onError={largeHtml.bootstrapUrl ? largeHtml.handleError : undefined}
+    onHttpError={largeHtml.bootstrapUrl ? largeHtml.handleHttpError : undefined}
     onMessage={event => {
       if (!renderer.isCurrent() || event.nativeEvent.data.length > 100000) return;
       try {
@@ -190,6 +212,7 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
         model.current.edits = edits; model.current.emitted = next.html;
         onChange(next.html, next.text);
       } catch { }
-    }} containerStyle={{ flex: 0, width: '100%', height: height ?? MAIL_FIT_INITIAL_HEIGHT }} style={{ flex: 1 }} /></View>;
+    }} containerStyle={{ flex: 0, width: '100%', height: height ?? MAIL_FIT_INITIAL_HEIGHT }} style={{ flex: 1 }} /> : <View style={{ width: '100%', height: height ?? MAIL_FIT_INITIAL_HEIGHT }} />}</View>;
 }
 const MAIL_FIT_INITIAL_HEIGHT = 160;
+const MAIL_PREVIEW_CSP = "default-src 'none'; script-src 'none'; img-src data: cindy-media:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";

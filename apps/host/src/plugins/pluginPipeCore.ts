@@ -432,7 +432,9 @@ export function createHostPluginPipeCore(ports: HostPluginPipePorts): HostPlugin
       }
       if ((type === 'cindy-request' || type === 'model-request') && ports.cindyRequests?.handles(payload)) {
         if (!canWrite()) throw new Error(rejectionMessage());
-        return await ports.cindyRequests.handle(id, payload, canWrite, signal);
+        const wait = ports.queries?.mediaWaitSignal(id);
+        return await ports.cindyRequests.handle(id, payload, canWrite, signal,
+          wait ? AbortSignal.any([signal, wait]) : undefined);
       }
       if ((type === 'change-checks-request' || type === 'change-check-result') && ports.changeChecks) {
         if (!isLive()) throw new Error(rejectionMessage());

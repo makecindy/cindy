@@ -123,12 +123,12 @@ describe('projectLiveView', () => {
   });
 });
 
-function webviewFixture() {
-  const { host, view } = createDocuments(
-    '<div data-browser-tab-slot="b"></div><div data-browser-tab-slot="a"></div>' +
-      '<div data-pool-tab-id="a" data-pool-presentation="visible">' +
-      '<webview src="https://example.invalid/live"></webview></div>',
-  );
+function webviewFixture(
+  content = '<div data-browser-tab-slot="b"></div><div data-browser-tab-slot="a"></div>' +
+    '<div data-pool-tab-id="a" data-pool-presentation="visible">' +
+    '<webview src="https://example.invalid/live"></webview></div>',
+) {
+  const { host, view } = createDocuments(content);
   const source = host.querySelector('webview')!;
   const capturePage = vi.fn(async () => ({ ok: true, data: new Uint8Array([137, 80, 78, 71]) }));
   Object.assign(host.defaultView!, {
@@ -193,5 +193,103 @@ describe('webview projection', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(drawImage).not.toHaveBeenCalled();
     expect(bitmap.close).toHaveBeenCalled();
+  });
+
+  const poolContent =
+    '<div data-browser-tab-slot="a"></div><div data-browser-tab-slot="b"></div>' +
+    '<div id="browser-webview-pool">' +
+    '<div data-pool-tab-id="a" data-pool-presentation="visible" ' +
+    'style="position:fixed;background-color:var(--surface);opacity:1;z-index:1">' +
+    '<webview src="https://example.invalid/a"></webview></div></div>';
+
+  it('excludes the browser pool container and pooled wrappers on initial and later updates', async () => {
+    const { host, view, capturePage } = webviewFixture(poolContent);
+    stop = projectLiveView(host, view);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(view.querySelector('#browser-webview-pool')).toBeNull();
+    expect(view.querySelector('[data-pool-tab-id]')).toBeNull();
+    expect(view.querySelector('[data-browser-tab-slot="a"] canvas')).not.toBeNull();
+    expect(host.querySelector('#browser-webview-pool [data-pool-tab-id="a"]')).not.toBeNull();
+
+    host.querySelector('#browser-webview-pool')!.insertAdjacentHTML(
+      'beforeend',
+      '<div data-pool-tab-id="b" data-pool-presentation="visible" ' +
+        'style="position:fixed;background-color:var(--surface);opacity:1;z-index:1">' +
+        '<webview src="https://example.invalid/b"></webview></div>',
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(view.querySelector('#browser-webview-pool')).toBeNull();
+    expect(view.querySelector('[data-pool-tab-id]')).toBeNull();
+    expect(view.querySelector('[data-browser-tab-slot="b"] canvas')).not.toBeNull();
+    expect(capturePage).toHaveBeenCalledWith({ tabId: 'b' });
+  });
+
+  it('removes and restores the canvas when a pooled tab is parked, shown or closed', async () => {
+    const { host, view, drawImage } = webviewFixture(poolContent);
+    stop = projectLiveView(host, view);
+    await vi.advanceTimersByTimeAsync(500);
+    const wrapper = host.querySelector<HTMLElement>('[data-pool-tab-id="a"]')!;
+    const slot = view.querySelector('[data-browser-tab-slot="a"]')!;
+    const canvas = slot.querySelector('canvas');
+    expect(canvas).not.toBeNull();
+    expect(canvas!.hasAttribute('data-live-projection-browser-canvas')).toBe(true);
+    expect(drawImage).toHaveBeenCalled();
+
+    wrapper.dataset.poolPresentation = 'parked';
+    await vi.advanceTimersByTimeAsync(500);
+    expect(slot.querySelector('canvas')).toBeNull();
+
+    wrapper.dataset.poolPresentation = 'visible';
+    await vi.advanceTimersByTimeAsync(500);
+    expect(slot.querySelector('canvas')).not.toBeNull();
+    expect(slot.querySelector('canvas')).not.toBe(canvas);
+
+    const drawsBeforeClose = drawImage.mock.calls.length;
+    wrapper.remove();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(slot.querySelector('canvas')).toBeNull();
+
+    host.querySelector('#browser-webview-pool')!.insertAdjacentHTML(
+      'beforeend',
+      '<div data-pool-tab-id="a" data-pool-presentation="visible" ' +
+        'style="position:fixed;background-color:var(--surface);opacity:1;z-index:1">' +
+        '<webview src="https://example.invalid/reopened"></webview></div>',
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(slot.querySelector('canvas')).not.toBeNull();
+    expect(drawImage.mock.calls.length).toBeGreaterThan(drawsBeforeClose);
+  });
+
+  it('keeps the projected canvas when host slot children change and keeps painting', async () => {
+    const { host, view, drawImage } = webviewFixture(
+      '<div data-browser-tab-slot="a"><span>overlay</span></div>' +
+        '<div id="browser-webview-pool">' +
+        '<div data-pool-tab-id="a" data-pool-presentation="visible">' +
+        '<webview src="https://example.invalid/live"></webview></div></div>',
+    );
+    stop = projectLiveView(host, view);
+    await vi.advanceTimersByTimeAsync(500);
+    const slot = host.querySelector<HTMLElement>('[data-browser-tab-slot="a"]')!;
+    const projectedSlot = view.querySelector<HTMLElement>('[data-browser-tab-slot="a"]')!;
+    const canvas = projectedSlot.querySelector('canvas');
+    expect(canvas).not.toBeNull();
+
+    slot.insertAdjacentHTML('beforeend', '<span>notice</span>');
+    await flushProjection();
+    expect(projectedSlot.querySelector('canvas')).toBe(canvas);
+    expect(canvas!.isConnected).toBe(true);
+    expect(projectedSlot.textContent).toContain('overlay');
+    expect(projectedSlot.textContent).toContain('notice');
+
+    const drawsBefore = drawImage.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(projectedSlot.querySelector('canvas')).toBe(canvas);
+    expect(drawImage.mock.calls.length).toBeGreaterThan(drawsBefore);
+
+    slot.querySelector('span')!.remove();
+    await flushProjection();
+    expect(projectedSlot.querySelector('canvas')).toBe(canvas);
+    expect(projectedSlot.textContent).toContain('notice');
+    expect(projectedSlot.textContent).not.toContain('overlay');
   });
 });

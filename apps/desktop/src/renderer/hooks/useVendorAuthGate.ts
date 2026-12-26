@@ -21,6 +21,9 @@ import {
   isDeviceProvidersUnsupportedError,
   parseDeviceProvidersPayload,
 } from '@/hooks/useDeviceProviders';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getCachedDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getReceivedProviderShare } from '@/features/provider-share/providerShareStore';
 import type { AgentKind } from '@/lib/ccAgent.types';
@@ -205,6 +208,7 @@ interface VendorAuthGateOptions {
   purpose?: GatePurpose;
   deviceId?: string;
   existingSessionRoute?: boolean;
+  checkRestoredModel?: boolean;
   remoteHostId?: string | null;
   allowRemoteRestartWait?: boolean;
 }
@@ -214,6 +218,14 @@ interface UseVendorAuthGateReturn {
     vendor: AgentKind,
     options?: VendorAuthGateOptions,
   ) => Promise<GateResult>;
+}
+
+function canCheckRestoredModel(id: string) {
+  if (id === 'local' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || revokedDevicesStore.has(id)) return false;
+  const directory = getCachedDeviceLinkDeviceList();
+  if (!directory?.authoritative) return false;
+  const old = directory.devices.find(device => device.deviceId === id);
+  return !old || (!old.isSelf && !old.online && old.controlEnabled && old.remoteControlEnabled);
 }
 
 export function useVendorAuthGate(): UseVendorAuthGateReturn {
@@ -249,7 +261,19 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         return { proceed: false };
       }
 
-      const deviceId = options?.deviceId;
+      let deviceId = options?.deviceId;
+      if (deviceId && options?.checkRestoredModel && options.existingSessionRoute && !options.remoteHostId &&
+          window.electronAPI?.deviceLink?.cloudComputerRestoredModel && canCheckRestoredModel(deviceId)) {
+        const owner = getDataOwnerGeneration();
+        const receipt = await window.electronAPI.deviceLink.cloudComputerRestoredModel(deviceId).catch(() => null);
+        if (!isDataOwnerGenerationCurrent(owner)) return { proceed: false };
+        const target = receipt?.deviceId;
+        const peer = target && getCachedDeviceLinkDeviceList()?.devices.find(d => d.deviceId === target);
+        if (peer && peer.online && !peer.isSelf && peer.controlEnabled && peer.remoteControlEnabled &&
+            !revokedDevicesStore.has(peer.deviceId) && canCheckRestoredModel(deviceId)) {
+          deviceId = peer.deviceId;
+        }
+      }
       if (deviceId) {
         const catalogRoute = parseModelCatalogKey(deviceId);
         const sourceDeviceId = catalogRoute?.agentDeviceId ?? deviceId;

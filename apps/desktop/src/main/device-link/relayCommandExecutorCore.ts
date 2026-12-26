@@ -28,6 +28,7 @@ export interface RelayOperations {
   joinAccount(deviceId: string, relayId: string): Result;
   cancelJoin(): void;
   deploy(command: Input<'deploy'>): Result;
+  exportBootstrap?(id: string): Result;
   upgrade(id: string): Result;
   uninstall(id: string, removeData: boolean): Result;
   forget(id: string): Result;
@@ -58,6 +59,7 @@ export function createRelayActions(p: RelayOperations): RelayActions {
     'join-account-relay': c => p.joinAccount(c.ownerDeviceId, c.relayId),
     'cancel-join': () => { p.cancelJoin(); return { state: p.state() }; },
     deploy: c => p.deploy(c),
+    'export-agent-net-bootstrap': c => p.exportBootstrap?.(c.relayId) ?? { state: p.state(), error: 'NOT_OWNER' },
     'upgrade-deployment': c => p.upgrade(c.relayId),
     'uninstall-deployment': c => p.uninstall(c.relayId, c.removeData),
     'forget-deployment': c => p.forget(c.relayId),

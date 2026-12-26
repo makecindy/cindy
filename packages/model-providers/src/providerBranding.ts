@@ -367,6 +367,8 @@ export function resolveProviderLogoKind(
 }
 
 const MEDIA_PROTOCOL_LOGO_KINDS: ReadonlyArray<readonly [prefix: string, kind: ProviderLogoKind]> = [
+  ['tokenhub-minimax-', 'minimax'],
+  ['tokenhub-si-', 'volcengine'],
   ['tokenhub-', 'tencentcloud'],
 ];
 

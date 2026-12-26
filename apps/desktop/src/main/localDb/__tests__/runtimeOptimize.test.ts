@@ -400,4 +400,64 @@ describe('main native connection startup and quarantine', () => {
     } finally { db.close(); }
   });
 
+  it('reconciles stale async ask_user rows before releasing the writer lease', async () => {
+    const owner = 'synthetic-owner';
+    const file = path.join(fixture.root, `${owner}.db`);
+    const insertRow = (target: Database.Database, id: string, requestId: string, createdAt: number) => {
+      target.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run(
+        id,
+        id,
+        's1',
+        'ask_user',
+        JSON.stringify({ requestId, delivery: 'async', status: 'pending', answers: null }),
+        createdAt,
+      );
+    };
+    const seed = new Database(file);
+    try {
+      seed.exec(`
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          client_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          tool_use_id TEXT,
+          agent_meta TEXT,
+          agent_kind TEXT,
+          created_at INTEGER NOT NULL,
+          rewind_at INTEGER
+        );
+      `);
+      insertRow(seed, 'stale-before-open', 'async-stale-1', 1000);
+    } finally {
+      seed.close();
+    }
+
+    const release = vi.fn(() => {
+      const peer = new Database(file);
+      try {
+        insertRow(peer, 'live-after-release', 'async-live-1', 2000);
+      } finally {
+        peer.close();
+      }
+    });
+    vi.mocked(acquireSchemaStartupLease).mockResolvedValueOnce({
+      acquired: true,
+      kind: 'writer',
+      newlyAcquired: true,
+      lease: { kind: 'writer', release },
+    });
+
+    await expect(runtime.ensureReady(owner)).resolves.toEqual({ ready: true });
+    expect(release).toHaveBeenCalledOnce();
+    const db = runtime.getRawDb();
+    const statusOf = (id: string) =>
+      (JSON.parse((db.prepare('SELECT content FROM messages WHERE id = ?').get(id) as { content: string }).content) as { status: string }).status;
+    expect(statusOf('stale-before-open')).toBe('cancelled');
+    expect(statusOf('live-after-release')).toBe('pending');
+  });
+
 });

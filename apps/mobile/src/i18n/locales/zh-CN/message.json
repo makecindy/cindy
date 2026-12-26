@@ -235,7 +235,10 @@
     "statusCompleted": "已完成",
     "statusFailed": "失败",
     "statusStopped": "已停止",
+    "statusBackgroundTaskFailed": "后台任务失败",
     "toolUseCount": "{{n}} 次工具调用",
+    "backgroundCommand": "后台命令",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Subagent 任务",
     "subagentRequestedCount_one": "请求 {{count}} 项",
     "subagentRequestedCount_other": "请求 {{count}} 项",
@@ -431,6 +434,7 @@
     "attachmentMessage": "附件消息",
     "steeringLabel": "插话发送中：{{text}}",
     "queuedMessageLabel": "排队消息 {{index}}：{{text}}",
+    "letterSending": "正在发送…",
     "editingInComposer": "正在下方输入框编辑…",
     "cancel": "取消",
     "edit": "编辑",
@@ -751,6 +755,8 @@
     "redo": "重做",
     "wrap": "自动换行",
     "lineNumbers": "行号",
+    "copyCurrentPage": "复制当前页",
+    "copyCurrentPageDone": "已复制当前页（第 {{page}} / {{count}} 页）",
     "rendered": "查看文稿"
   },
   "modelMismatch": {
