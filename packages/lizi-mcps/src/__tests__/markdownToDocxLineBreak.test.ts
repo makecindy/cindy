@@ -14,7 +14,8 @@ function visibleText(xml: string): string {
     .replace(/<w:p\/>|<\/w:p>/g, '¶')
     .replace(/<[^>]+>/g, '')
     .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>');
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"');
 }
 
 it('表格和段落里的 br 标签变成 Word 换行,不留下标签文字', async () => {
@@ -51,4 +52,21 @@ it('代码和其他标签仍按原文保留', async () => {
   const text = visibleText(await documentXml('写 `<br>` 换行,按 <kbd>Enter</kbd>'));
 
   expect(text).toContain('写 <br> 换行,按 <kbd>Enter</kbd>¶');
+});
+
+it('独占 br 后保留缩进代码的首行及代码样式', async () => {
+  for (const prefix of ['<br>\n', '<br>\n<br>\n', '<br>\n\n']) {
+    const xml = await documentXml(`${prefix}    # keep this comment\n    print("hello")`);
+    const text = visibleText(xml);
+
+    expect(text).toContain('# keep this comment');
+    expect(text).toContain('print("hello")');
+    const paragraphs = xml.match(/<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g) ?? [];
+    for (const line of ['# keep this comment', 'print(&quot;hello&quot;)']) {
+      const paragraph = paragraphs.find((item) => item.includes(line));
+      expect(paragraph).toContain('Courier New');
+      expect(paragraph).toContain('<w:shd');
+    }
+    expect(xml).not.toContain('w:val="Heading1"');
+  }
 });
