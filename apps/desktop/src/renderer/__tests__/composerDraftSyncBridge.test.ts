@@ -1585,6 +1585,87 @@ describe('composerDraftSyncBridge', () => {
     }
   });
 
+  it.each(['native', 'ime', 'remote'] as const)('retries unacknowledged text on an unchanged save without regressing attachment-only saves: %s', async mode => {
+    const sessionKey = `retry-unchanged-${mode}`;
+    const text = plainTextToComposerDocument(`unsent-${mode}`);
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: false });
+    let stored: ComposerDraftRecord | null = null;
+    localList.mockImplementation(async () => ({
+      drafts: stored ? [stored] : [],
+      revision: stored?.revision ?? 1,
+      clearedBySessionKey: {},
+    }));
+    const textMutationCalls = () => (mode === 'remote'
+      ? remoteInvoke.mock.calls.filter(([, channel, args]) =>
+          channel === COMPOSER_DRAFT_MUTATE_CHANNEL && (args?.[0] as { op?: string } | undefined)?.op === 'setText')
+      : localMutate.mock.calls.filter(([mutation]) => mutation.op === 'setText'));
+    try {
+      if (mode === 'remote') setComposerDraftRemoteSessionResolver(() => 'mac-mini');
+      setComposerDraftOwner(ownerId);
+      await waitForComposerDraftHydration();
+      if (mode === 'remote') {
+        remoteInvoke.mockRejectedValueOnce(new Error('transient'));
+      } else {
+        localMutate.mockRejectedValueOnce(new Error('transient'));
+      }
+      if (mode === 'ime') {
+        setComposerDraftImeComposing(true, sessionKey);
+        saveDraft(sessionKey, { text, attachments: [] });
+        setComposerDraftImeComposing(false, sessionKey, 'confirmed', text);
+      } else {
+        saveDraft(sessionKey, { text, attachments: [] });
+      }
+      flushComposerDraftPersistence();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(textMutationCalls()).toHaveLength(1);
+
+      const acceptSetText = (mutation: ComposerDraftMutation) => {
+        if (mutation.op !== 'setText') return { applied: true, draft: stored, revision: 2 };
+        stored = {
+          sessionKey: mutation.sessionKey,
+          text: mutation.text,
+          richDoc: mutation.richDoc ?? undefined,
+          attachments: [],
+          revision: 2,
+          updatedAt: Date.now(),
+        };
+        return { applied: true, draft: stored, revision: 2 };
+      };
+      if (mode === 'remote') {
+        remoteInvoke.mockImplementation(async (_device: string, channel: string, args?: unknown[]) => {
+          if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) return acceptSetText(args?.[0] as ComposerDraftMutation);
+          return { revision: stored?.revision ?? 2, draft: stored };
+        });
+      } else {
+        localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => acceptSetText(mutation));
+      }
+
+      saveDraft(sessionKey, { text, attachments: [] }, { silent: true });
+      flushComposerDraftPersistence();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(textMutationCalls()).toHaveLength(2);
+      expect(stored?.text).toBe(`unsent-${mode}`);
+
+      saveDraft(sessionKey, { text, attachments: [droppedImage] });
+      flushComposerDraftPersistence();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(textMutationCalls()).toHaveLength(2);
+
+      if (mode !== 'remote') {
+        setComposerDraftOwner(null);
+        resetComposerDraftSyncForTest();
+        setComposerDraftOwner(ownerId);
+        await waitForComposerDraftHydration();
+        expect(getDraft(sessionKey)?.text).toEqual(text);
+      }
+    } finally {
+      setComposerDraftOwner(null);
+      setComposerDraftRemoteSessionResolver(undefined);
+      resetComposerDraftSyncForTest();
+    }
+  });
+
   it.each(['saved', 'restart', 'offline', 'deleted', 'older snapshot', 'older clear'] as const)('hands off the latest deferred edit: %s', async mode => {
     const sessionKey = 'waiting-for-device';
     const key = ownerPrefix + sessionKey;

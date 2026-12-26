@@ -2765,6 +2765,32 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     else startImeSettle();
   }
 
+  function hasUnacknowledgedText(localKey: string, textDoc: JSONContent | null): boolean {
+    if (!adapter.getActiveOwnerId()) return false;
+    const target = resolveTarget(localKey, false);
+    if (!target) return false;
+    const key = scopedKey(localKey);
+    const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
+    const syncedText = syncedTextByHostKey.get(revKey);
+    const plain = composerDocumentToPlainText(textDoc);
+    const richKey = JSON.stringify(textDoc ?? null);
+    if (target.kind === 'remote') {
+      if (isRemoteDeviceUnsupported(target.deviceId)) return false;
+      if (dirtyRemoteTextByKey.has(key)) return true;
+      if ((syncedText?.plain ?? '') === plain && (syncedText?.richKey ?? 'null') === richKey) return false;
+      return (localEdits.get(key) ?? 0) > (confirmedEdits.get(key) ?? 0);
+    }
+    if (restoredHostFallbacks.has(key)) return false;
+    const retained = syncedText?.retained;
+    if (retained && retained.edit === (localEdits.get(key) ?? 0) && retained.richKey === richKey) {
+      return false;
+    }
+    if ((syncedText?.plain ?? '') === plain && (syncedText?.richKey ?? 'null') === richKey) {
+      return false;
+    }
+    return (localEdits.get(key) ?? 0) > (confirmedEdits.get(key) ?? 0);
+  }
+
   function isTextSynced(key: string, revKey: string, textDoc: JSONContent | null): boolean {
     const syncedText = syncedTextByHostKey.get(revKey);
     return (
@@ -2805,6 +2831,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!useCaptured) adapter.flushEditor(confirmed.localKey);
       const text = useCaptured ? confirmed.text : adapter.getDraftSnapshot(confirmed.localKey).text;
       if (JSON.stringify(text ?? null) === JSON.stringify(before ?? null)) continue;
+      restoredHostFallbacks.delete(key);
+      localEdits.set(key, (localEdits.get(key) ?? 0) + 1);
       stageLocalReplay(confirmed.localKey, key, text ?? null);
     }
     imeConfirmedTextKeys.clear();
@@ -3073,6 +3101,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     resumeLegacyDrafts,
     stageLocalTextEdit,
     stageConfirmedImeText,
+    hasUnacknowledgedText,
     syncRemoteDraft,
     watchRemoteDraft,
     pushText,

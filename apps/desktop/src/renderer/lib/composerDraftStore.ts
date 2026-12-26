@@ -761,7 +761,14 @@ function schedulePersistDraft(sessionId: string, key: string, textChanged: boole
   if (!isPersistableDraftKey(sessionId, key)) return;
   if (isHostComposerDraftBridgeAvailable()) {
     void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
-    if (!textChanged) return;
+    if (
+      !textChanged &&
+      (persistTimers.has(key) ||
+        key !== draftKey(sessionId) ||
+        !syncBridge.hasUnacknowledgedText(sessionId, drafts.get(key)?.text ?? null))
+    ) {
+      return;
+    }
   }
   cancelPersistDraft(key);
   const timer = setTimeout(() => {
