@@ -600,6 +600,7 @@ export function handoffWindowCapabilities(
     ...(caps.viewerHidden ? { viewerHidden: true } : {}),
     ...(caps.extendedKeys ? { extendedKeys: true } : {}),
     ...(caps.switchInputSource ? { switchInputSource: true } : {}),
+    ...(caps.editableClick ? { editableClick: true } : {}),
     handoffWindow: true,
   };
 }

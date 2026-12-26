@@ -328,15 +328,21 @@ test('the Host share shells stay dormant and the desktop share half enters only 
     path.join('host', 'src', 'agent', 'wave4', 'providerShareEventsCore.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareRosterCore.ts'),
   ];
-  assert.deepEqual(outside(/provider-share-events|providerShare(?:Events|Roster)Core|createHostProviderShareEvents/,
-    [...hostShells, path.join('host', 'src', 'assembly', 'provider-share-session-hooks.ts')]), []);
+  const eventUsers = /provider-share-events|providerShare(?:Events|Roster)Core|createHostProviderShareEvents/;
+  const typeOnly = ['provider-share-local-ports.ts', 'provider-share-session-hooks.ts'].map(file => path.join('host', 'src', 'assembly', file));
+  assert.deepEqual(outside(eventUsers, [...hostShells, ...typeOnly]), [path.join('host', 'src', 'test-support', 'provider-share-entry-fixture.ts')]);
+  for (const file of typeOnly) {
+    assert.deepEqual(sources.find(source => source.file === file)!.text.split(/\r?\n/).filter(line => eventUsers.test(line)),
+      ["import type { HostProviderShareEvents } from './provider-share-events.js';"], file);
+  }
   const adapters = path.join('desktop', 'src', 'main', 'host-window-adapters');
   const desktopCores = ['providerShareWindowPushCore.ts', 'providerShareRosterSaveCore.ts', 'providerShareWindowDispatchCore.ts',
     'providerShareHostProxyCore.ts', 'providerShareCutoverCore.ts'].map(file => path.join(adapters, file));
   const desktopBindings = ['providerShareHostProxy.desktop.ts', 'providerShareCutover.desktop.ts'].map(file => path.join(adapters, file));
   const bootstrap = path.join('desktop', 'src', 'main', 'bootstrap-electron.ts');
   const desktopHalf = /providerShare(?:RosterSave|WindowPush|WindowDispatch|HostProxy|Cutover)(?:Core|\.desktop)|saveProviderShareRoster|createProviderShareWindow(?:Push|Dispatch)|createProviderShare(?:HostProxy|Cutover|DesktopCutover)/;
-  assert.deepEqual(outside(desktopHalf, [...desktopCores, ...desktopBindings, bootstrap, ...hostShells]), []);
+  assert.deepEqual(outside(desktopHalf, [...desktopCores, ...desktopBindings, bootstrap, ...hostShells]),
+    [path.join('host', 'src', 'test-support', 'provider-share-desktop.ts')]);
   assert.ok(users(desktopHalf).includes(bootstrap));
   const entry = sources.find(source => source.file === bootstrap)!.text;
   assert.equal(entry.match(/createProviderShareDesktopCutover\(/g)?.length, 1);

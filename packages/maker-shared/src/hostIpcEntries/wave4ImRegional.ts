@@ -44,6 +44,10 @@ const wechatChannelSettings = object({
   companionBotId: optional(text),
   workingDirAvailable: flag,
 });
+const wechatChannelSettingsWithSync = object({
+  ...wechatChannelSettings.properties,
+  syncDesktopReplies: optional(flag),
+});
 
 const wecomNotificationState = object({
   configured: flag,
@@ -82,6 +86,7 @@ export const WAVE4_IM_REGIONAL_IPC = [
     ],
     result: wechatChannelSettings,
   },
+  { ...native, channel: 'wechatBot:set-sync-desktop-replies', access: 'write', params: [flag], result: wechatChannelSettingsWithSync },
   { ...native, channel: 'wechatBot:unbind', access: 'write', params: [], result: okResult },
   { ...native, channel: 'wecomGroupNotification:clear', access: 'write', params: [], result: wecomNotificationState },
   { ...native, channel: 'wecomGroupNotification:get-state', access: 'read', params: [], result: wecomNotificationState },
