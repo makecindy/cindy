@@ -1599,6 +1599,31 @@ test('input queued during a reply reaches a session that only waits for backgrou
   assert.deepEqual(h.queue.projection('background-wait').pendingQueue, []);
 });
 
+test('input stays queued while a model switch is pending and only background tasks run', async t => {
+  const pendingSwitches = new Set(['background-switch']);
+  const h = createHarness({ hasPendingAgentSwitch: id => pendingSwitches.has(id) });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'background-switch', { clientId: 'a', text: 'first' });
+  const session = h.maker.getSession('background-switch');
+  session.capabilities = { ...session.capabilities, sameTurnSteer: { supported: true } };
+  let awaiting = false;
+  session.isAwaitingBackgroundTasks = () => awaiting;
+  session.isTurnRunning = () => true;
+  const steered = [];
+  session.steer = async message => { awaiting = false; steered.push(message.content); return { accepted: true }; };
+  await h.queue.enqueue('background-switch', { clientId: 'b', text: 'second' });
+  awaiting = true;
+  session.emit({ type: 'done', turnContinuationId: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue.map(item => item.clientId), ['b']);
+  pendingSwitches.delete('background-switch');
+  h.queue.wakeSession('background-switch', 'pending-switch-cleared');
+  await waitFor(() => steered.length === 1);
+  assert.match(steered[0], /second/);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue, []);
+});
+
 test('a failed tool write keeps later reply writes ordered until explicit retry', async () => {
   let available = false;
   const saved = [];

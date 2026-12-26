@@ -4199,7 +4199,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   deviceLink: () => deviceLink,
   messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
-  readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, serverApi,
+  readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, runtimeSelection, serverApi,
   sessionDraftPorts, skillhubMarketFetch, startupResume, taskWriteAdmission,
   get account() { return account; },
   get accountUser() { return accountUser; },

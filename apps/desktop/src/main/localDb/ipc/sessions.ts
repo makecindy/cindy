@@ -2598,6 +2598,8 @@ function selectSessionUsageRows(
       | 'contextWindow'
       | 'contextWindowRuntime'
       | 'agentKind'
+      | 'agentDeviceId'
+      | 'remoteHostId'
       | 'userSendAt'
       | 'updatedAt'
     >
@@ -2614,6 +2616,8 @@ function selectSessionUsageRows(
       contextWindow: sessions.contextWindow,
       contextWindowRuntime: sessions.contextWindowRuntime,
       agentKind: sessions.agentKind,
+      agentDeviceId: sessions.agentDeviceId,
+      remoteHostId: sessions.remoteHostId,
       userSendAt: sessions.userSendAt,
       updatedAt: sessions.updatedAt,
     })
