@@ -142,7 +142,6 @@ export function atomicWriteFileSync(
         renameSyncWithRetry(filePath, backupPath, retryWindowsPermission, beforeWrite);
       }
       try {
-        // EPERM already exhausted the direct replacement retries before the backup swap.
         renameSyncWithRetry(tempPath, filePath, retryWindowsPermission && code === 'EEXIST', beforeWrite);
       } catch (swapError) {
         try {
