@@ -4740,6 +4740,22 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
     await bridge.api.host.capabilities();
     expect(sent).toEqual([{ type: 'host-request', kind: 'capabilities' }]);
   });
+
+  it('routes member model change requests to the companion slot without sending a conversation message', async () => {
+    const sent: unknown[] = [];
+    const bridge = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'demo' }),
+      send: async (payload) => {
+        sent.push(payload);
+        return { ok: true, data: { status: 'cancelled' } };
+      },
+    });
+    expect(await bridge.api.companions.setMemberModel({ companionId: 'a', workerSessionId: 'w', route: { model: 'm' } }))
+      .toEqual({ status: 'cancelled' });
+    expect(sent).toEqual([{
+      type: 'companions-request', kind: 'setMemberModel', companionId: 'a', workerSessionId: 'w', route: { model: 'm' },
+    }]);
+  });
 });
 
 describe('ghost · 宿主代启子进程(node.childSpawn,2026-07-23)', () => {

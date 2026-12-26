@@ -170,6 +170,22 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
 
   return {
     ...adapter,
+    async localIdentity(id: string, guard: () => void) {
+      const source = (await localSources(guard)).find(item => item.id === id) ?? unavailable();
+      return { id: source.canonicalSessionId ?? unavailable(), name: source.name };
+    },
+    async localProjects(companionId: string, guard: () => void) {
+      if (!await isLocal(companionId, guard)) return unavailable();
+      const { botLinkedProjectAccess } = await import('./botLinkedProjects.js');
+      guard();
+      const access = await botLinkedProjectAccess(companionId);
+      guard();
+      const options = await access.read();
+      guard();
+      if (!await isLocal(companionId, guard)) return unavailable();
+      return options.filter(item => item.linked && !item.deviceId)
+        .map(({ path, available }) => ({ path, available }));
+    },
     serveRemote: createCompanionLiveReadCore({ localView, localReply, localHistory, invalid }),
   };
 }
