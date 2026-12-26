@@ -4,6 +4,7 @@ import {
   redactMemoryReadReceiptsForSharedGuest,
 } from '@cindy/maker-shared/memory-reads';
 import { queueItemVisibleText } from '@cindy/maker-shared/queue';
+import { restoreSentAttachmentRefs } from '../maker-ipc/localAttachmentRefs.js';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 
 const HOOK_SCHEDULE_ID_PREFIX = 'hook:';
@@ -144,7 +145,7 @@ function orcaGuestVisibleText(entry: Record<string, unknown>, origin: Record<str
 export function redactQueueItemForSharedGuest<T>(item: T): T {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
   const original = item as Record<string, unknown>;
-  let entry = original;
+  let entry = restoreSentAttachmentRefs(original);
   if ('sourceDevice' in entry || 'sourcePlugin' in entry || 'botTaskCoordination' in entry) {
     entry = { ...entry };
     delete entry.sourceDevice;
@@ -206,6 +207,25 @@ export function redactInputProjectionForSharedGuest<T>(projection: T): T {
     }
   }
   return changed ? (next as T) : projection;
+}
+
+export function restoreSentAttachmentRefsInReply<T>(reply: T): T {
+  if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return reply;
+  let changed = false;
+  const restore = (item: unknown): unknown => {
+    const restored = restoreSentAttachmentRefs(item);
+    changed ||= restored !== item;
+    return restored;
+  };
+  const wrapped = (entry: unknown): unknown =>
+    entry && typeof entry === 'object' && 'item' in entry
+      ? { ...entry, item: restore((entry as { item: unknown }).item) }
+      : entry;
+  const next: Record<string, unknown> = { ...(reply as Record<string, unknown>) };
+  if (Array.isArray(next.pendingQueue)) next.pendingQueue = next.pendingQueue.map(restore);
+  if (Array.isArray(next.unsentInputs)) next.unsentInputs = next.unsentInputs.map(wrapped);
+  if (next.recovery) next.recovery = wrapped(next.recovery);
+  return changed ? (next as T) : reply;
 }
 
 export function redactSessionRowForSharedGuest<T>(session: T): T {

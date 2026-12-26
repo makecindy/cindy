@@ -292,6 +292,7 @@ export interface AgentInputQueuedMessage {
   sessionReferencesRequireTrustedSnapshot?: boolean;
   agentReferences?: AgentInputReference[];
   chatMessage: AgentInputChatMessage;
+  localizedAttachments?: { source: string; url: string; absPath: string }[];
   createOpts: AgentInputCreateOpts;
   userName?: string;
   origin?:

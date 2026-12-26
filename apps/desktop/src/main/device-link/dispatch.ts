@@ -224,6 +224,7 @@ import {
   redactNavRailEntryForSharedGuest,
   redactSessionRowForSharedGuest,
   redactSharedGuestPush,
+  restoreSentAttachmentRefsInReply,
 } from './sharedTaskMessageOrigin';
 import { shouldEnrichSharedGuestSessionPush } from './sharedTaskPluginEngineDisplayCore.js';
 import { isProviderSharePeer, isScopedPeer, isSharedTaskPeer, parseProviderSharePeer, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_CAPABILITY } from '@cindy/device-link';
@@ -5532,6 +5533,10 @@ function sanitizeMessageInvokeResult(
   if (sharedTaskGuest && result.ok && channel === 'maker:input:get-projection') {
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
+  }
+  if (sharedTaskGuest && result.ok && channel?.startsWith('maker:input:')) {
+    const reply = restoreSentAttachmentRefsInReply(result.result);
+    return reply === result.result ? result : { ok: true, result: reply };
   }
   if (sharedTaskGuest && result.ok && channel === 'local-db:messages:nav-index') {
     if (Array.isArray(result.result)) {
