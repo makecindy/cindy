@@ -86,7 +86,7 @@ test('the share task executor stays dormant without production imports or regist
     /provider-share-task-executor|providerShareTaskExecutorCore|createProviderShareTaskExecutorCore|createHostShareTaskExecutor|provider-share-executor-outbound|createHostShareExecutorOutbound/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerGroup/shareHandoffCore.ts', 'agent/wave4/providerShareTaskExecutorCore.ts',
-    'assembly/provider-share-executor-outbound.ts', 'assembly/provider-share-task-executor.ts']
+    'assembly/provider-group-share-outbound.ts', 'assembly/provider-share-executor-outbound.ts', 'assembly/provider-share-task-executor.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|registerHost|hostIpcEntries|hostIpcDomains|REMOTE_AGENT_CHANNEL|device-link\.js'/);

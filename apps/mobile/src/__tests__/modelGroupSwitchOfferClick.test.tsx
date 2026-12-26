@@ -12,11 +12,13 @@ import { __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
 import { clearAllDeviceProviders } from '@/device-link/deviceProvidersCache';
 import { resetDeviceResponsivenessTracking } from '@/device-link/unresponsiveDevicesStore';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
+import { modelSelectionCapabilityReader } from '@/session/modelSelectionCapabilities';
 import { parseHostModelGroupSwitchOffer, type HostModelGroupSwitchOffer } from '@/session/hostModelGroups';
 import * as remoteCatalogs from '@/session/remoteAgentCatalogs';
 import { resolveAgentLocationPick } from '@/session/sessionAgentSwitch';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
-import { switchOfferCatalogProviders } from '@/session/switchOfferCatalog';
+import { switchOfferCatalogProviders, switchOfferStillCurrent } from '@/session/switchOfferCatalog';
 import { clearRemoteAgentCatalogRefreshCooldowns, useRemoteAgentCatalogs } from '@/session/useRemoteAgentCatalogs';
 
 const link = vi.hoisted(() => ({
@@ -131,7 +133,7 @@ function Screen() {
   const regular = useRemoteAgentCatalogs({ enabled: false, controlledDeviceId: state.deviceId, keepDeviceIds: empty, keepOnly: true });
   deviceIdRef.current = state.deviceId;
   const env: Record<string, unknown> = {
-    React, useCallback, useLayoutEffect, useMemo, useRef, useState, ...remoteCatalogs, switchOfferCatalogProviders, useRemoteAgentCatalogs, resolveAgentCapability, resolveAgentLocationPick,
+    React, useCallback, useLayoutEffect, useMemo, useRef, useState, ...remoteCatalogs, switchOfferCatalogProviders, switchOfferStillCurrent, useRemoteAgentCatalogs, resolveAgentCapability, resolveAgentLocationPick,
     auth, revokedDevices: useRevokedDevices(), EMPTY_PROVIDER_VIEWS: empty,
     deviceId: state.deviceId, sessionId: state.sessionId, deviceIdRef, isSharedTaskPeer: () => false,
     sessionModelGroupSwitchOffer: state.offer, remoteAgentCatalogs: regular,
@@ -139,6 +141,7 @@ function Screen() {
     currentSession: { id: state.sessionId, agentKind: 'codex', model: 'old-model', agentDeviceId: null },
     composerDeviceProviders: { providers: empty }, lastKnownCatalogProvidersRef: lastKnown,
     normalizeMobileAgentCapabilities: (value: unknown) => value, orcaRemoteAgentDeviceId: null,
+    modelSelectionCapabilityReader,
     executionMakerForDevice: () => ({ getCapabilities: readCapabilities }), maker,
     agentLocationMovable: state.movable, pluginEngineTask: false, sessionAgentKind: 'codex', sessionAgentSwitchSupported: true,
     modelSelectionUsesWindowIntent: false, orcaModelSelectionUsesIntent: false, canStageModelWindowSelection: () => true,
@@ -194,6 +197,7 @@ beforeEach(async () => {
   resetDeviceResponsivenessTracking();
   revokedDevicesStore.clearAll();
   auth.accountGeneration = 1;
+  lastKnown.current.byCatalogKey.clear();
   state = { offer: makeOffer(), deviceId: 'controlled', sessionId: 'task', movable: true };
   link.getPresenceAvailability.mockImplementation(() => null);
   link.readDeviceList.mockResolvedValue({ devices: [device('controlled'), device('studio')] });
@@ -204,6 +208,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   revokedDevicesStore.clearAll();
+  resetAgentCapabilitiesCache();
   vi.clearAllMocks();
   readCapabilities.mockReset().mockResolvedValue({});
 });
@@ -219,6 +224,16 @@ it('switches and continues once from the suggestion while the model picker is cl
     effort: 'high', fastMode: false, agentDeviceId: 'studio' }, { preserveModelGroupBinding: true });
   expect(bind).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task', selection: { type: 'route', id: 'route-1' },
     route: { agentKind: 'codex', providerId: 'backup', model: 'backup-model', agentDeviceId: 'studio' } });
+  expect(continueTail).toHaveBeenCalledOnce();
+});
+
+it('retries once when the target computer drops the capability read for a suggestion', async () => {
+  readCapabilities.mockRejectedValueOnce(new Error('NOT_CONNECTED')).mockResolvedValueOnce({});
+  await render();
+  await click();
+  expect(readCapabilities).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenCalledOnce();
+  expect(bind).toHaveBeenCalledOnce();
   expect(continueTail).toHaveBeenCalledOnce();
 });
 
@@ -285,6 +300,20 @@ it('keeps a pending press when the same suggestion is read again', async () => {
   expect(continueTail).toHaveBeenCalledOnce();
 });
 
+it('drops a pending press when the suggestion is replaced even if the target computer was loaded before', async () => {
+  lastKnown.current.byCatalogKey.set('studio', [provider()]);
+  const finish = deferCapabilities();
+  await render();
+  const offer = state.offer!;
+  let pending!: Promise<void>;
+  await act(async () => { pending = view.applyModelGroupSwitchOffer(offer, 'tail'); });
+  expect(readCapabilities).toHaveBeenCalledOnce();
+  state.offer = makeOffer({ model: 'another-model' });
+  await render();
+  await act(async () => { finish(); await pending; });
+  expectNothingSent();
+});
+
 it('sends nothing when reading the target computer fails and accepts the next press', async () => {
   readCapabilities.mockRejectedValueOnce(new Error('unreachable'));
   await render();
@@ -318,6 +347,14 @@ it.each([
   ['is missing', { providers: [provider({ models: { codex: [] } })] }],
 ])('does not switch to a model that %s', async (_name, payload) => {
   serve(payload);
+  await render();
+  await click();
+  expectNothingSent();
+});
+
+it('does not switch to a hidden model when the target computer catalog was loaded before', async () => {
+  lastKnown.current.byCatalogKey.set('studio', [provider()]);
+  serve({ providers: [provider()], modelVisibilityOverrides: { 'codex:backup:backup-model': false } });
   await render();
   await click();
   expectNothingSent();
