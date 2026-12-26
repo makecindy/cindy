@@ -20,10 +20,8 @@ export function RendererOomRecoveryNotice() {
   const { t } = useTranslation();
 
   useEffect(() => {
-    // Each OOM loads a new document. Use IPC only when the URL didn't supply the notice.
     if (!initialPayload) return window.electronAPI.onMainRendererOomRecovery?.(setPayload);
 
-    // Consume the parameters before hash navigation copies them into more history entries.
     const cleanUrl = new URL(window.location.href);
     cleanUrl.searchParams.delete('oomRecovery');
     cleanUrl.searchParams.delete('oomRoute');
