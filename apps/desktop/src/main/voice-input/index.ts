@@ -194,12 +194,14 @@ import { runSerializedVoiceInputConnectionTest } from './voiceInputConnectionTes
 import { getSpeakerFilterService, registerVoiceSpeakerFilterIpc } from './speaker/index.js';
 import { getLocalAsrService, registerVoiceLocalAsrIpc } from './local-asr/index.js';
 import { LocalSherpaAsrProvider } from './local-asr/LocalSherpaAsrProvider.js';
+import { senseVoiceRecognizesLanguage } from './local-asr/localAsrWorkerProtocol.js';
 import { createDesktopHybridLocalAsrProvider } from './desktopHybridAsr.js';
 import {
   recordDesktopObservedSpokenText,
   resolveDesktopOnDeviceSpeechLocale,
 } from './desktopSpokenLocaleStore.js';
 import {
+  createMacOnDeviceAsrProvider,
   shutdownMacOnDeviceSpeechHelper,
   warmMacOnDeviceSpeechAssets,
   warmMacOnDeviceSpeechHelper,
@@ -1532,6 +1534,11 @@ export async function prewarmVoiceInputProvider(options?: {
 }): Promise<void> {
   const offlineMode = resolveOfflineVoiceInputMode();
   if (offlineMode === 'always') {
+    const language = resolveAsrLanguageHint(options?.sourceLanguage ?? voiceInputDataStore.getSettings().language);
+    if (!senseVoiceRecognizesLanguage(language)) {
+      warmMacOnDeviceSpeechHelper(language);
+      return;
+    }
     void getLocalAsrService().warm(resolveAsrLanguageHint(options?.sourceLanguage)).catch((error) => {
       log.debug('offline voice model warm failed (non-fatal)', {
         error: error instanceof Error ? error.message : String(error),
@@ -1800,6 +1807,7 @@ function resolveDesktopSpeechLocaleContext(explicitLanguage?: string): {
 }
 
 function createDesktopHybridSherpaProvider(language: string | undefined): AsrProvider | null {
+  if (!senseVoiceRecognizesLanguage(language)) return null;
   const localAsr = getLocalAsrService();
   if (!localAsr.isReady() || typeof localAsr.getEngine !== 'function') return null;
   return new LocalSherpaAsrProvider({
@@ -2210,6 +2218,11 @@ async function createVoiceInputProvider(
 ): Promise<AsrProvider> {
   const profile = getVoiceInputAsrProfile(provider);
   if (profile.mode === 'local-offline') {
+    if (!senseVoiceRecognizesLanguage(sourceLanguage)) {
+      const macSpeech = createMacOnDeviceAsrProvider({ locale: sourceLanguage ?? '' });
+      if (macSpeech) return macSpeech;
+      throw new Error('Offline voice recognition is not available for this language on this computer.');
+    }
     const localAsr = getLocalAsrService();
     if (!localAsr.isReady()) throw new Error(profile.missingCredentialMessage);
     return new LocalSherpaAsrProvider({
@@ -2821,7 +2834,8 @@ export function registerVoiceInputIpc(): void {
           createSherpaProvider: createDesktopHybridSherpaProvider,
         })
       : null;
-    const asrChain: VoiceInputProviderKind[] = offlineMode === 'off' || localHybridAsr !== null
+    const cloudOnlyLanguage = startableAsrChain.length > 0 && !senseVoiceRecognizesLanguage(asrLanguageHint);
+    const asrChain: VoiceInputProviderKind[] = offlineMode === 'off' || localHybridAsr !== null || cloudOnlyLanguage
       ? startableAsrChain
       : [...startableAsrChain, LOCAL_ASR_PROVIDER_KIND];
     if (asrChain.length === 0) {
