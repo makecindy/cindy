@@ -4272,6 +4272,10 @@ function enterView(sessionId: string): () => void {
   _activeViewSessions.set(sessionId, (_activeViewSessions.get(sessionId) ?? 0) + 1);
   _lastViewedAt.delete(sessionId);
   _ensureSoftEvictionTimer();
+  const activeState = sessions.get(sessionId);
+  if (activeState?.error && activeState.errorPersistId) {
+    loadActivePiPersistedErrorRow(sessionId, activeState.errorPersistId);
+  }
   if (resumingHistory) {
     void reconcileRemoteMessages(sessionId, {
       force: true,
@@ -5519,6 +5523,10 @@ function applyInputProjection(
       ...(authRetryProjectionError ? { _authRetryPersistOnProjectionError: undefined } : {}),
     };
   }, { fromInputProjection: true });
+  const projectedState = sessions.get(projection.sessionId);
+  if (projectedState?.error && projectedState.errorPersistId) {
+    loadActivePiPersistedErrorRow(projection.sessionId, projectedState.errorPersistId);
+  }
   logAutoResumeHandoffBanner(projection.sessionId, beforeProjection, sessions.get(projection.sessionId));
   if (deferredPersistFromProjection.payload) {
     persistTurnErrorDeferredTracked(
