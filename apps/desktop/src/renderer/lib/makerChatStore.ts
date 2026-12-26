@@ -854,6 +854,7 @@ export interface AskUserDraft {
 }
 
 export interface PendingPlanReview {
+  submitting?: boolean;
   requestId: string;
   plan: string;
   planFilePath: string;
@@ -17826,6 +17827,12 @@ function hasPendingAskQuestion(state: SessionChatState | undefined, requestId: s
     state.protectedAskUser?.pending.requestId === requestId;
 }
 
+function setPlanReviewSubmitting(sessionId: string, requestId: string, submitting: boolean): void {
+  if (sessions.get(sessionId)?.pendingPlanReview?.requestId !== requestId) return;
+  setState(sessionId, (s) => s.pendingPlanReview?.requestId === requestId
+    ? { ...s, pendingPlanReview: { ...s.pendingPlanReview, submitting } } : s);
+}
+
 function submitQuestionDecision(
   sessionId: string,
   requestId: string,
@@ -17838,6 +17845,7 @@ function submitQuestionDecision(
   const key = questionDecisionInFlightKey(sessionId, requestId);
   if (questionDecisionsInFlight.has(key)) return;
   questionDecisionsInFlight.add(key);
+  setPlanReviewSubmitting(sessionId, requestId, true);
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const authority = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
@@ -17922,6 +17930,7 @@ function submitQuestionDecision(
     } finally {
       if (timer) clearTimeout(timer);
       questionDecisionsInFlight.delete(key);
+      setPlanReviewSubmitting(sessionId, requestId, false);
       if (isSameSession()) onSettled?.();
     }
   })();
