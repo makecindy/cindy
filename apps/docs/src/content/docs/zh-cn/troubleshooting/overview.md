@@ -4,6 +4,8 @@ description: "复制错误代码，检查模型或设备，再收集诊断信息
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/maker-ipc/makerSendTransaction.ts"
+  - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -30,6 +32,7 @@ verifiedRevision: cb7d9ef6e063877622193eb53555601b9301fb4f
 
 - **任务启动时自定义 MCP 连接失败。** 在桌面设置中打开「外部工具」。遇到 HTTP 401，请检查凭据。如果该连接可使用 OAuth 且服务器要求 Bearer 授权，请检查 OAuth 令牌或重新登录。遇到 HTTP 5xx，请稍后重试。若提示连接失败，请检查网络和服务器地址。初始化成功后提示会消失。
 - **桌面端读不到远程或共享模型**：打开任务输入框旁的模型选择器，选中原来的共享来源。连接恢复后，Cindy 会重新读取未加载成功的模型。暂时无法确认共享授权时，之前的模型名称可能仍然显示。你可以点 **重新读取模型**。如果提示对方电脑离线，请等它上线。如果分享已移除，请换一个可用来源或请对方重新分享。
+- **Cursor 插件找不到原对话**。在本机桌面任务里照常发送消息。如果插件明确报告原会话已不存在，Cindy 会用保留的对话摘要接续任务。摘要可能省略较早的细节，原消息仍可在任务中查看。如果仍提示无法恢复，先检查任务里的历史和连接状态，确认消息未被接收后再重试。
 - **任务因共享权限变更而中断**。先核对已经生成的文件、提交或发出的消息，避免重复操作。等共享恢复，或在原任务里切换到可用模型，再点错误提示中的 **重试**。
 - **插件引擎启动时提示所选模型不可用**。如果桌面端显示 **换个模型**，点它为当前任务选择可用模型，再点 **重试** 发送队首的原消息。只打开选择器不会发送消息。
 - 当 Codex 显示“本次请求超出可用预算。”时，可以等额度调整或重置后再试，也可以手动选择还有可用额度的模型连接。
