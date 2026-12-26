@@ -689,3 +689,87 @@ it('keeps the original inbound queue and immutable transfer identity across retr
   expect(finish).toHaveBeenCalledOnce();
   expect(team.teammatesDrained()).toEqual(round);
 });
+
+it('rolls back a failed Feishu add cleanly while WSClient is reconnecting with regional handoff enabled', async () => {
+  const gate = createRegionalClientGate();
+  const removedSecrets: string[] = [];
+  writeFileSync(join(profile, 'bot-im-connections.json'), JSON.stringify({ connections: {} }));
+  const runtime = createTeammateImRuntime({
+    log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+    activeOwnerScopeKey: () => 'account',
+    isAppSessionBoundaryPending: () => false,
+    captureWriter: () => () => {},
+    credentials: { read: () => null, remove: key => removedSecrets.push(key) },
+    readBotProfileStatus: async () => 'active',
+    assertWritable: vi.fn(),
+    archiveLanes: async () => [],
+    directDeliveryDirectory: () => profile,
+    clearDirectDeliveries: vi.fn(),
+    readWechatChannelSettings: () => ({ version: 1, workingDir: null, workingDirAvailable: true }),
+    writeWechatBinding: vi.fn(),
+    updateRoutingIdentity: async () => null,
+    onConnectionsChanged: vi.fn(),
+    onWechatSettingsChanged: vi.fn(),
+  });
+  runtime.configureBotImConnectionRuntime({
+    create(record) {
+      const { im, client } = feishu();
+      vi.spyOn(im, 'saveCredentials').mockImplementation(async () => {
+        Reflect.get(client, 'wsConfig').setWSInstance({
+          readyState: WebSocket.CLOSED,
+          removeAllListeners: vi.fn(),
+          terminate: vi.fn(),
+        });
+        Reflect.set(client, 'isConnecting', true);
+        return { verdict: 'error' as const };
+      });
+      const orchestrator = {
+        turnRunner: { hasActiveWork: () => false },
+        async disposeAllSessions() {},
+        unregister: vi.fn(),
+      };
+      return gate.wrapTeammate(record.channel, { im, orchestrator, kind: 'feishu' }, () => record.id) as unknown as BotImTransportInstance;
+    },
+    removeWechatCompanionBinding: vi.fn(),
+    settingsIdentity: () => ({ telegramToken: null, feishuAppId: null, discordToken: null, wecomBotId: null, dingtalkAppKey: null }),
+    listKnownGroups: async () => [],
+  });
+  const identity = { dataOwnerId: 'account', realm: 'cn', ownerGeneration: 3, profile, instance: 'desktop' };
+  const lifetime = { assertCurrent() {} };
+  const control = { ...lifetime, assertConnectionCurrent() {}, peerInstance: 'host', connectionId: 'test' };
+  gate.enable({
+    identity, lifetime, control, imStarted: () => true, serialize: job => job(),
+    proxy: { authorize: vi.fn(), cancelAuthorization: vi.fn(), chooseDirectory: vi.fn() },
+    personal: (['wechat', 'wecom', 'dingtalk'] as RegionalPlatform[]).map(platform => ({
+      platform, identity: () => platform, async start() {}, async close() {},
+    })),
+    teammates: { ...runtime.regionalTeammates, start: runtime.startBotImConnections },
+    quiesce: async () => {},
+  });
+  await gate.reclaim('boot', 0);
+
+  await expect(runtime.addBotImConnection({
+    botId: 'team', channel: 'feishu', appId: 'cli_0000000000000000', appSecret: 'fixture', service: 'feishu',
+  })).rejects.toThrow('CONNECT_FAILED: error');
+  expect(runtime.buildBotImConnectionListPayload().connections).toEqual([]);
+  expect(runtime.instances.size).toBe(0);
+  expect(removedSecrets.length).toBeGreaterThan(0);
+  expect((await gate.handover('move', 1)).phase).toBe('drained');
+});
+
+it('finishes best-effort stopBotImConnections(false) across remaining teammates when one close fails while regional handoff is enabled', async () => {
+  const { gate, enable, runtime, calls, modes, state, closing } = fixture();
+  enable();
+  await gate.reclaim('boot', 0);
+  state.failure = true;
+  closing.resolve();
+
+  await runtime.stopBotImConnections(false);
+  expect(calls.filter(c => c.startsWith('close:'))).toHaveLength(channels.length);
+  expect(modes).toEqual([undefined, undefined, undefined, undefined, true, true]);
+  expect(runtime.instances.size).toBe(0);
+
+  await expect(runtime.stopBotImConnections(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  state.failure = false;
+  await runtime.stopBotImConnections(true);
+});

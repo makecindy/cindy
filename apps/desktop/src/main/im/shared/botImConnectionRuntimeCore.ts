@@ -220,9 +220,9 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
     live => releaseInstance(live, true), pending,
   );
 
-  async function closeBotTransport(live: LiveInstance): Promise<boolean> {
+  async function closeBotTransport(live: LiveInstance, strict = false): Promise<boolean> {
     try {
-      if (regionalTeammates.enabled()) {
+      if (strict) {
         await live.transport.im.dispose(true);
         await finishRegionalSessions(live.transport.orchestrator);
       } else await live.transport.im.dispose();
@@ -230,7 +230,7 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
       return true;
     } catch (err) {
       unconfirmedBotCloses.add(live);
-      if (regionalTeammates.enabled()) throw new Error(`IM_TRANSPORT_CLOSE_UNCONFIRMED:${live.record.id}`);
+      if (strict) throw new Error(`IM_TRANSPORT_CLOSE_UNCONFIRMED:${live.record.id}`);
       warn(`bot im connection ${live.record.id}: dispose failed: ${String(err)}`);
       return false;
     }
@@ -238,7 +238,7 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
 
   async function releaseInstance(live: LiveInstance, requireClosed = false): Promise<void> {
     if (!requireClosed) live.offStatus();
-    const closed = await closeBotTransport(live);
+    const closed = await closeBotTransport(live, regionalTeammates.enabled() && requireClosed);
     if (requireClosed && !closed) return;
     if (requireClosed) live.offStatus();
     live.transport.orchestrator.unregister();
@@ -246,8 +246,9 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
   }
 
   async function stopBotImConnections(requireClosed = false): Promise<void> {
+    const strict = regionalTeammates.enabled() && requireClosed;
     for (const live of [...unconfirmedBotCloses]) {
-      if (instances.get(live.record.id) !== live) await closeBotTransport(live);
+      if (instances.get(live.record.id) !== live) await closeBotTransport(live, strict);
     }
     for (const live of [...instances.values()]) await releaseInstance(live, requireClosed);
     if (requireClosed && unconfirmedBotCloses.size > 0) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
