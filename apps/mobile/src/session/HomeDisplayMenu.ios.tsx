@@ -22,7 +22,7 @@ import { View } from "react-native";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
 import { useNativeMenuReminderImage } from "@/platform/chrome/useNativeMenuReminderImage";
 import { useNativeGlassButtonStyle } from "@/platform/chrome/nativeGlassButtonStyle.ios";
-import { iconSize, navigationChrome, useTheme } from "@/theme";
+import { navigationChrome, useTheme } from "@/theme";
 import type { HomeDisplayMenuProps } from "./HomeDisplayMenu";
 
 export function HomeDisplayMenu(props: HomeDisplayMenuProps) {
@@ -50,8 +50,8 @@ export function HomeDisplayMenu(props: HomeDisplayMenuProps) {
               accessibilityElementsHidden
               collapsable={false}
               style={{
-                width: iconSize.action,
-                height: iconSize.action,
+                width: size,
+                height: size,
                 alignItems: "center",
                 justifyContent: "center",
               }}
