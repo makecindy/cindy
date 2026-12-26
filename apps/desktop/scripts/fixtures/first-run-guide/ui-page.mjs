@@ -91,7 +91,7 @@ export default {
     if (ui.case === 'settings') {
       assert.equal(await page.getByRole('dialog').count(), 0);
       await page.getByRole('button', { name: await ui.t('firstRunGuide.settings.open'), exact: true }).click();
-      await page.getByText(await ui.t('firstRunGuide.intro.lead'), { exact: true }).waitFor();
+      await page.getByText(await ui.t('firstRunGuide.cindy3d.pages.welcome.description'), { exact: true }).waitFor();
       return;
     }
     if (ui.case === 'parked') {
@@ -116,20 +116,20 @@ export default {
     if (ui.case === 'migration') {
       await page.getByText(await ui.t('firstRunGuide.migration.title'), { exact: true }).waitFor();
       await page.getByRole('button', { name: await ui.t('firstRunGuide.migration.startFrom', { name: 'MacBook Pro' }), exact: true }).waitFor();
-      assert.equal(await page.getByText(await ui.t('firstRunGuide.intro.lead'), { exact: true }).count(), 0);
+      assert.equal(await page.getByText(await ui.t('firstRunGuide.cindy3d.pages.welcome.description'), { exact: true }).count(), 0);
       return;
     }
     if (ui.case === 'migration-offline') {
       await page.getByText(await ui.t('firstRunGuide.migration.title'), { exact: true }).waitFor();
       await page.getByRole('button', { name: await ui.t('firstRunGuide.migration.recheck'), exact: true }).waitFor();
-      assert.equal(await page.getByText(await ui.t('firstRunGuide.intro.lead'), { exact: true }).count(), 0);
+      assert.equal(await page.getByText(await ui.t('firstRunGuide.cindy3d.pages.welcome.description'), { exact: true }).count(), 0);
       return;
     }
     if (ui.case === 'legacy') {
       await page.getByText(await ui.t('firstRunGuide.legacy.title'), { exact: true }).waitFor();
       return;
     }
-    await page.getByText(await ui.t('firstRunGuide.intro.lead'), { exact: true }).waitFor();
+    await page.getByText(await ui.t('firstRunGuide.cindy3d.pages.welcome.description'), { exact: true }).waitFor();
     if (ui.case === 'default') return;
     const start = () => next(page, ui, 'firstRunGuide.intro.start');
     const modelsTitle = page.getByText(await ui.t('firstRunGuide.models.title'), { exact: true });
