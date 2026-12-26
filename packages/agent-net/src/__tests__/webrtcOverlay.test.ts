@@ -1,7 +1,8 @@
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { Endpoint, generateIdentity, type Link } from '@cindy/agent-net-core/node';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   AGENT_NET_WEBRTC_CAPABILITY,
   AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
@@ -24,6 +25,7 @@ import {
   createAgentNetRtcBridge,
   createAgentNetRtcHost,
 } from '../webrtcBridge.js';
+import { CoreChannel } from '../transport.js';
 import { createDomAgentNetRtcRuntime } from '../webrtcDomRuntime.js';
 
 function createLinkedRtcRuntimes(options: { oneWayDelayMs?: number; loadIceServers?: () => Promise<readonly AgentNetIceServer[]> } = {}) {
@@ -167,6 +169,128 @@ describe('validateAgentNetIceServers', () => {
       iceServers: [{ urls: ['stun:10.0.0.1:3478'] }],
     });
     expect(parsed).toEqual({ v: 1, id: 'rtc-1', action: 'offer', sdp: 'v=0\r\n' });
+  });
+});
+
+describe('CoreChannel direct stall hold', () => {
+  function setup(retryDelay?: number) {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance'] });
+    const { initiatorRuntime } = createLinkedRtcRuntimes();
+    const overlay = new AgentNetWebRtcOverlay({
+      runtime: initiatorRuntime,
+      role: 'initiator',
+      retryMemory: retryDelay ? new Map([['peer', { failures: 1, negotiationFailures: 1, retryAt: performance.now() + retryDelay }]]) : undefined,
+    });
+    const relay = { link: 1 };
+    const offers: string[] = [];
+    let direct = true;
+    const connection = Object.assign(new EventEmitter(), {
+      closed: false,
+      remotePublicKey: Buffer.alloc(32, 1),
+      openStream: () => ({
+        onPartialRevoke() {},
+        write(bytes: Uint8Array) {
+          const line = Buffer.from(bytes).toString();
+          if (line.startsWith('{') && JSON.parse(line).rtcSignal?.action === 'offer') offers.push(line);
+        },
+      }),
+      peerAddress: () => direct ? { address: '198.51.100.1', port: 41000 } : relay,
+      stats: () => null,
+      probe() {},
+      measure() {},
+      setPreferRelay: vi.fn(),
+    });
+    const channel = new CoreChannel(
+      connection as unknown as ConstructorParameters<typeof CoreChannel>[0],
+      [], 10_000, () => true, false, () => relay, () => 'udp', overlay, 'peer', () => {},
+    );
+    const close = () => {
+      if (connection.closed) return;
+      connection.closed = true;
+      connection.emit('close');
+    };
+    onTestFinished(() => {
+      close();
+      overlay.close();
+      vi.useRealTimers();
+    });
+    const setDirect = (value: boolean) => {
+      direct = value;
+      channel.syncUnderlyingDirectUdp(channel.underlyingPath());
+    };
+    channel.onAdopted();
+    setDirect(true);
+    const stream = Object.assign(new EventEmitter(), { id: 80 });
+    connection.emit('stream', stream);
+    const rtc = [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY];
+    stream.emit('data', Buffer.from('C' + JSON.stringify({ rtc }) + '\n'));
+    const peerPreference = (pathPreference: string) => stream.emit('data', Buffer.from(JSON.stringify({ pathPreference }) + '\n'));
+    const stall = () => {
+      channel.directStalled();
+      expect(connection.setPreferRelay).toHaveBeenLastCalledWith(true);
+      setDirect(false);
+    };
+    return { channel, connection, overlay, offers, peerPreference, rtc, stall, setDirect, close };
+  }
+
+  it('offers immediately on ordinary fallback without a stall', async () => {
+    const { setDirect, offers } = setup();
+    setDirect(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(offers).toHaveLength(1);
+  });
+
+  it.each(['quiet', 'control during hold'])('offers once on release with %s', async scenario => {
+    const { channel, connection, overlay, offers, peerPreference, stall } = setup();
+    stall();
+    if (scenario !== 'quiet') peerPreference('auto');
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(offers).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(connection.setPreferRelay).toHaveBeenLastCalledWith(false);
+    expect(offers).toHaveLength(1);
+    channel.onLocalNetworkChanged();
+    overlay.networkChanged();
+    peerPreference('auto');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(offers).toHaveLength(1);
+  });
+
+  it('keeps the remaining retry delay and starts only one attempt', async () => {
+    const { stall, offers, overlay } = setup(40_000);
+    stall();
+    await vi.advanceTimersByTimeAsync(30_001);
+    overlay.networkChanged({ resetBackoff: false });
+    await vi.advanceTimersByTimeAsync(9_998);
+    expect(offers).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(offers).toHaveLength(1);
+  });
+
+  it.each(['local relay', 'peer relay', 'direct restored', 'closed'])('does not offer after %s', async scenario => {
+    const { stall, channel, offers, peerPreference, setDirect, close } = setup();
+    stall();
+    if (scenario === 'local relay') channel.setPathPreference('relay');
+    if (scenario === 'peer relay') peerPreference('relay');
+    if (scenario === 'direct restored') setDirect(true);
+    if (scenario === 'closed') close();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(offers).toHaveLength(0);
+  });
+
+  it('cannot release the replacement port from the old channel', async () => {
+    const { stall, overlay, rtc } = setup();
+    stall();
+    const port = { sendControl: vi.fn(), deliverDatagram() {}, relayRttMs: () => null };
+    overlay.attachPeer('peer', port);
+    overlay.setRelayPreferred('peer', true, port);
+    overlay.onControl('peer', { rtc }, port);
+    port.sendControl.mockClear();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(port.sendControl).not.toHaveBeenCalled();
+    overlay.setRelayPreferred('peer', false, port);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.sendControl).toHaveBeenCalledTimes(1);
   });
 });
 

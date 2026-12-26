@@ -151,7 +151,12 @@ export class CoreChannel implements PeerChannel {
       relayAddress,
       probe: (address) => { connection.probe(address); },
       measure: (address) => { connection.measure(address); },
-      setPreferRelay: (prefer) => connection.setPreferRelay(prefer),
+      setPreferRelay: (prefer) => {
+        connection.setPreferRelay(prefer);
+        if (this.webrtcDeviceId && this.webrtcPort) {
+          this.webrtcOverlay?.setRelayPreferred(this.webrtcDeviceId, prefer, this.webrtcPort);
+        }
+      },
       writeControl: (line) => this.control.write(Buffer.from(line)),
       onRelayReprobe: () => this.exchange.supplement(line => this.control.write(Buffer.from(line))),
       localRelayVia,
