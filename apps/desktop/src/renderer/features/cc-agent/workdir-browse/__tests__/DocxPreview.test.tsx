@@ -46,6 +46,9 @@ vi.mock('react-i18next', async (importOriginal) => {
         if (key === 'ccAgent.workdirBrowse.fileBody.docx.truncatedNotice') {
           return '文档内容较多，已截断显示部分内容';
         }
+        if (key === 'ccAgent.workdirBrowse.fileBody.docx.numberingIncompleteNotice') {
+          return '部分列表编号无法准确还原，未自动重排编号';
+        }
         return key;
       },
     }),
@@ -60,8 +63,8 @@ const sampleData = {
   blocks: [
     { kind: 'heading' as const, level: 1, text: '年度报告' },
     { kind: 'paragraph' as const, text: '这是正文段落。' },
-    { kind: 'listItem' as const, ordered: true, level: 0, text: '第一项' },
-    { kind: 'listItem' as const, ordered: true, level: 1, text: '子项' },
+    { kind: 'listItem' as const, ordered: true, level: 0, text: '第一项', marker: '1.' },
+    { kind: 'listItem' as const, ordered: true, level: 1, text: '子项', marker: '1.1.' },
     { kind: 'listItem' as const, ordered: false, level: 0, text: '要点说明' },
     { kind: 'heading' as const, level: 2, text: '数据表' },
     {
@@ -116,6 +119,65 @@ describe('DocxPreview', () => {
     (window as unknown as { electronAPI?: unknown }).electronAPI = origElectronApi;
   });
 
+  it('renders nested ordered clauses with exact markers across intervening paragraphs and tables', async () => {
+    readDocxPreview.mockResolvedValue({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: '甲方付款', marker: '1.' },
+        { kind: 'paragraph', text: '说明段落' },
+        { kind: 'listItem', ordered: true, level: 0, text: '乙方交付', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 1, text: '子项一', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 1, text: '子项二', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 0, text: '违约责任', marker: '3.' },
+        { kind: 'table', rows: [['条', '内容']] },
+        { kind: 'listItem', ordered: true, level: 0, text: '附件重启', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 1, text: '子款', marker: '1.1.' },
+      ],
+      truncated: false,
+    });
+    render(<DocxPreview workdir="/workspace" relPath="contract.docx" size={1234} mtimeMs={1000} />);
+
+    expect(await screen.findByText('甲方付款')).toBeTruthy();
+    expect(screen.queryByText('部分列表编号无法准确还原，未自动重排编号')).toBeNull();
+    const lists = screen.getAllByRole('list');
+    expect(lists).toHaveLength(5);
+    for (const list of lists) {
+      expect(list.className).not.toContain('list-decimal');
+      expect(list.className).toContain('list-none');
+    }
+    const items = screen.getAllByRole('listitem');
+    expect(items.map((el) => el.querySelector(':scope > span')?.textContent)).toEqual([
+      '1.',
+      '2.',
+      '1.',
+      '2.',
+      '3.',
+      '1.',
+      '1.1.',
+    ]);
+    expect(lists[2].closest('li')?.textContent).toContain('乙方交付');
+  });
+
+  it('does not guess numbers and shows a notice when ordered numbering is incomplete', async () => {
+    readDocxPreview.mockResolvedValue({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: '未解析条款甲' },
+        { kind: 'listItem', ordered: true, level: 0, text: '未解析条款乙' },
+      ],
+      truncated: false,
+      numberingIncomplete: true,
+    });
+    render(<DocxPreview workdir="/workspace" relPath="complex.docx" size={1234} mtimeMs={1000} />);
+
+    expect(await screen.findByText('部分列表编号无法准确还原，未自动重排编号')).toBeTruthy();
+    const [list] = screen.getAllByRole('list');
+    expect(list.className).not.toContain('list-decimal');
+    expect(list.className).toContain('list-none');
+    expect(screen.getAllByRole('listitem').map((el) => el.textContent)).toEqual([
+      '未解析条款甲',
+      '未解析条款乙',
+    ]);
+  });
+
   it('renders headings, paragraphs, lists, and tables from the parsed document', async () => {
     readDocxPreview.mockResolvedValue(sampleData);
     render(<DocxPreview workdir="/workspace" relPath="report.docx" size={1234} mtimeMs={1000} />);
@@ -123,12 +185,14 @@ describe('DocxPreview', () => {
     expect(await screen.findByRole('heading', { name: '年度报告', level: 1 })).toBeTruthy();
     expect(screen.getByRole('heading', { name: '数据表', level: 2 })).toBeTruthy();
     expect(screen.getByText('这是正文段落。')).toBeTruthy();
-    expect(screen.getAllByRole('list')).toHaveLength(2);
-    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      '第一项',
-      '子项',
-      '要点说明',
-    ]);
+    expect(screen.getAllByRole('list')).toHaveLength(3);
+    const items = screen.getAllByRole('listitem');
+    expect(items).toHaveLength(3);
+    expect(items[0].querySelector(':scope > span')?.textContent).toBe('1.');
+    expect(items[0].textContent).toContain('第一项');
+    expect(items[1].querySelector(':scope > span')?.textContent).toBe('1.1.');
+    expect(items[1].textContent).toContain('子项');
+    expect(items[2].textContent).toBe('要点说明');
     expect(screen.getByRole('table')).toBeTruthy();
     expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
     expect(screen.getByRole('cell', { name: '48000' })).toBeTruthy();

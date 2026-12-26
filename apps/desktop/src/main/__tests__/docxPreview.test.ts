@@ -8,6 +8,7 @@ import { deflateRawSync } from 'node:zlib';
 import JSZip from 'jszip';
 // eslint-disable-next-line no-restricted-imports -- tests need to spy on the Electron utilityProcess fork boundary.
 import { utilityProcess } from 'electron';
+import { markdownToDocxBuffer } from '@cindy/mcps/markdown-docx';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { isIpcError } from '../../shared/ipc-errors';
@@ -117,7 +118,7 @@ async function buildSampleDocx(): Promise<Buffer> {
 </w:document>`;
   const numberingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
+  <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
   <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
   <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
   <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
@@ -221,6 +222,234 @@ function patchZipEntryName(archive: Buffer, from: string, to: string): Buffer {
 }
 
 describe('readDocxPreview', () => {
+  it('preserves ordered clause numbering across paragraphs and nested levels from markdownToDocxBuffer', async () => {
+    const buffer = Buffer.from(
+      await markdownToDocxBuffer(
+        '1. 甲方付款\n\n说明段落\n\n2. 乙方交付\n   1. 子项一\n   2. 子项二\n3. 违约责任',
+      ),
+    );
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data).toEqual({
+      blocks: [
+        { kind: 'listItem', ordered: true, level: 0, text: '甲方付款', marker: '1.' },
+        { kind: 'paragraph', text: '说明段落' },
+        { kind: 'listItem', ordered: true, level: 0, text: '乙方交付', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 1, text: '子项一', marker: '1.' },
+        { kind: 'listItem', ordered: true, level: 1, text: '子项二', marker: '2.' },
+        { kind: 'listItem', ordered: true, level: 0, text: '违约责任', marker: '3.' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('tracks multilevel contract clause numbering across paragraphs, tables, restarts, and formats', async () => {
+    const numberingXml = `<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="10">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/></w:lvl>
+        <w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%3)"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="11">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="chineseCounting"/><w:lvlText w:val="第%1条"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="12">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimalZero"/><w:lvlText w:val="%2."/><w:lvlRestart w:val="0"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="13">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1.%2"/><w:isLgl/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="10"><w:abstractNumId w:val="10"/></w:num>
+      <w:num w:numId="11"><w:abstractNumId w:val="10"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>
+      <w:num w:numId="12"><w:abstractNumId w:val="11"/></w:num>
+      <w:num w:numId="13"><w:abstractNumId w:val="12"/></w:num>
+      <w:num w:numId="14"><w:abstractNumId w:val="13"/></w:num>
+    </w:numbering>`;
+    const li = (numId: string, ilvl: string, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const documentXml = `<w:document><w:body>
+      ${li('10', '0', '总则')}
+      ${li('10', '1', '定义')}
+      ${li('10', '2', '术语')}
+      <w:p><w:r><w:t>插入说明段落</w:t></w:r></w:p>
+      <w:tbl><w:tr><w:tc><w:p><w:r><w:t>表头</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+      ${li('10', '1', '适用范围')}
+      ${li('10', '0', '付款')}
+      ${li('10', '1', '金额')}
+      ${li('11', '0', '附件一重启')}
+      ${li('12', '0', '保密义务')}
+      ${li('12', '0', '违约救济')}
+      ${li('13', '0', '甲段')}
+      ${li('13', '1', '不重启一')}
+      ${li('13', '0', '乙段')}
+      ${li('13', '1', '不重启二')}
+      ${li('14', '0', '罗马章')}
+      ${li('14', '1', '法定编号子项')}
+    </w:body></w:document>`;
+    const buffer = await buildZip({
+      'word/document.xml': documentXml,
+      'word/numbering.xml': numberingXml,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.numberingIncomplete).toBeUndefined();
+    expect(data.blocks.filter((block) => block.kind === 'listItem')).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: '总则', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '定义', marker: '1.1.' },
+      { kind: 'listItem', ordered: true, level: 2, text: '术语', marker: 'a)' },
+      { kind: 'listItem', ordered: true, level: 1, text: '适用范围', marker: '1.2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '付款', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '金额', marker: '2.1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '附件一重启', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '保密义务', marker: '第一条' },
+      { kind: 'listItem', ordered: true, level: 0, text: '违约救济', marker: '第二条' },
+      { kind: 'listItem', ordered: true, level: 0, text: '甲段', marker: 'I.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '不重启一', marker: '01.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '乙段', marker: 'II.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '不重启二', marker: '02.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '罗马章', marker: 'I.' },
+      { kind: 'listItem', ordered: true, level: 1, text: '法定编号子项', marker: '1.a' },
+    ]);
+  });
+
+  it('advances numbering counters for numbered headings and table cells sharing a numId', async () => {
+    const numberingXml = `<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="20">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="20"><w:abstractNumId w:val="20"/></w:num>
+    </w:numbering>`;
+    const documentXml = `<w:document><w:body>
+      <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr><w:r><w:t>总则标题</w:t></w:r></w:p>
+      <w:tbl>
+        <w:tr><w:tc><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr><w:r><w:t>表内条款</w:t></w:r></w:p></w:tc></w:tr>
+      </w:tbl>
+      <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr><w:r><w:t>表后条款</w:t></w:r></w:p>
+    </w:body></w:document>`;
+    const buffer = await buildZip({
+      'word/document.xml': documentXml,
+      'word/numbering.xml': numberingXml,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'heading', level: 1, text: '总则标题' },
+      { kind: 'table', rows: [['2. 表内条款']] },
+      { kind: 'listItem', ordered: true, level: 0, text: '表后条款', marker: '3.' },
+    ]);
+  });
+
+  it('marks unresolvable numbering incomplete instead of guessing numbers', async () => {
+    const numberingXml = `<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="30">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="cardinalText"/><w:lvlText w:val="%1."/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="31">
+        <w:numStyleLink w:val="CustomListStyle"/>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="32">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="30"><w:abstractNumId w:val="30"/></w:num>
+      <w:num w:numId="31"><w:abstractNumId w:val="31"/></w:num>
+      <w:num w:numId="32"><w:abstractNumId w:val="32"/></w:num>
+    </w:numbering>`;
+    const li = (numId: string, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        ${li('30', '未知格式')}
+        ${li('31', '样式链接')}
+        ${li('32', '缺模板')}
+      </w:body></w:document>`,
+      'word/numbering.xml': numberingXml,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.numberingIncomplete).toBe(true);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: '未知格式' },
+      { kind: 'listItem', ordered: true, level: 0, text: '样式链接' },
+      { kind: 'listItem', ordered: true, level: 0, text: '缺模板' },
+    ]);
+  });
+
+  it('skips deleted table rows from w:trPr w:del while keeping active rows and trPrChange history', async () => {
+    const documentXml = `<w:document><w:body><w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>保留行</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr>
+        <w:trPr><w:del w:id="1" w:author="a" w:date="2026-01-01T00:00:00Z"/></w:trPr>
+        <w:tc><w:p><w:r><w:t>已删除行</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:trPr><w:trPrChange w:id="2"><w:trPr><w:del w:id="3"/></w:trPr></w:trPrChange></w:trPr>
+        <w:tc><w:p><w:r><w:t>历史修订行</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc>
+          <w:tbl>
+            <w:tr><w:trPr><w:del w:id="4"/></w:trPr><w:tc><w:p><w:r><w:t>内表删除行</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:p><w:r><w:t>内表保留行</w:t></w:r></w:p></w:tc></w:tr>
+          </w:tbl>
+        </w:tc>
+      </w:tr>
+    </w:tbl></w:body></w:document>`;
+    const buffer = await buildZip({ 'word/document.xml': documentXml });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      {
+        kind: 'table',
+        rows: [['保留行'], ['历史修订行'], ['内表保留行']],
+      },
+    ]);
+  });
+
+  it('ignores old paragraph properties inside w:pPrChange', async () => {
+    const documentXml = `<w:document><w:body>
+      <w:p>
+        <w:pPr>
+          <w:pPrChange w:id="1">
+            <w:pPr><w:pStyle w:val="Heading1"/><w:outlineLvl w:val="0"/><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>
+          </w:pPrChange>
+        </w:pPr>
+        <w:r><w:t>现为正文</w:t></w:r>
+      </w:p>
+      <w:p>
+        <w:pPr>
+          <w:pStyle w:val="Heading2"/>
+          <w:pPrChange w:id="2"><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:pPrChange>
+        </w:pPr>
+        <w:r><w:t>现为二级标题</w:t></w:r>
+      </w:p>
+    </w:body></w:document>`;
+    const stylesXml = `<w:styles>
+      <w:style w:type="paragraph" w:styleId="CustomBody">
+        <w:name w:val="Body"/>
+        <w:pPr><w:pPrChange w:id="3"><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:pPrChange></w:pPr>
+      </w:style>
+    </w:styles>`;
+    const buffer = await buildZip({
+      'word/document.xml': documentXml + '',
+      'word/styles.xml': stylesXml,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'paragraph', text: '现为正文' },
+      { kind: 'heading', level: 2, text: '现为二级标题' },
+    ]);
+  });
+
+  it('preserves w:noBreakHyphen and bounds malformed or repeated occurrences', async () => {
+    const buffer = await buildZip({
+      'word/document.xml':
+        '<w:document><w:body><w:p><w:r><w:t>A</w:t><w:noBreakHyphen/><w:t>100</w:t></w:r></w:p></w:body></w:document>',
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([{ kind: 'paragraph', text: 'A\u2011100' }]);
+
+    expect(
+      await codeOf(previewBody('<w:p><w:r><w:noBreakHyphen>bad</w:r></w:p>')),
+    ).toBe('INVALID_PARAMS');
+  });
+
   it('resolves numeric heading styles and style-only numbering without guessing from IDs', async () => {
     const paragraph = (id: string, text: string, extra = '') =>
       `<w:p><w:pPr><w:pStyle w:val="${id}"/>${extra}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
@@ -257,7 +486,7 @@ describe('readDocxPreview', () => {
       blocks: [
         { kind: 'heading', level: 1, text: 'Project Report' },
         { kind: 'paragraph', text: 'Summary & next steps' },
-        { kind: 'listItem', ordered: true, level: 0, text: 'First item' },
+        { kind: 'listItem', ordered: true, level: 0, text: 'First item', marker: '1.' },
         { kind: 'listItem', ordered: false, level: 1, text: 'Nested bullet' },
         {
           kind: 'table',
@@ -419,11 +648,12 @@ describe('readDocxPreview', () => {
     return parseDocxBufferInWorker(bytes, { fork: inProcessFork });
   }
 
-  it.each(['br', 'cr', 'tab'])('bounds repeated w:%s entries', async (tag) => {
+  it.each(['br', 'cr', 'tab', 'noBreakHyphen'])('bounds repeated w:%s entries', async (tag) => {
     const controls = `<w:${tag}/>`.repeat(500_000);
     const data = await previewBody(`<w:p><w:r><w:t>A</w:t>${controls}<w:t>B</w:t></w:r></w:p>`);
     expect(data.truncated).toBe(true);
-    expect(data.blocks).toEqual([{ kind: 'paragraph', text: 'A' }]);
+    const expected = tag === 'noBreakHyphen' ? `A${'\u2011'.repeat(49_999)}` : 'A';
+    expect(data.blocks).toEqual([{ kind: 'paragraph', text: expected }]);
   });
 
   it('counts inline controls and cell paragraph separators toward the character limit', async () => {
@@ -589,6 +819,23 @@ describe('readDocxPreview', () => {
     child.emit('message', { id: posted.id, data: { blocks: 'not-blocks', truncated: false } });
     expect(await outcome).toBe('INTERNAL');
     expect(child.killCalls).toBe(1);
+
+    const badMarkerChild = new FakeChild(false);
+    const badMarkerPending = parseDocxBufferInWorker(new Uint8Array(buffer), {
+      fork: () => asChild(badMarkerChild),
+    });
+    const badMarkerOutcome = codeOf(badMarkerPending);
+    await vi.waitFor(() => expect(badMarkerChild.posted).toHaveLength(1));
+    const badPosted = badMarkerChild.posted[0] as { id: number };
+    badMarkerChild.emit('message', {
+      id: badPosted.id,
+      data: {
+        blocks: [{ kind: 'listItem', ordered: true, level: 0, text: 'x', marker: '1'.repeat(65) }],
+        truncated: false,
+      },
+    });
+    expect(await badMarkerOutcome).toBe('INTERNAL');
+    expect(badMarkerChild.killCalls).toBe(1);
   });
 
   it('keeps the main process alive and serves later documents after rejecting a forged-size archive in the child', async () => {

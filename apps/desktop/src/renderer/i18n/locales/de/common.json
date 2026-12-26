@@ -22769,7 +22769,8 @@
         "docx": {
           "loading": "Dokumentvorschau wird geladen…",
           "empty": "Dieses Dokument ist leer",
-          "truncatedNotice": "Das Dokument ist groß; die Vorschau ist gekürzt – öffne es in einer System-App für den vollständigen Inhalt"
+          "truncatedNotice": "Das Dokument ist groß; die Vorschau ist gekürzt – öffne es in einer System-App für den vollständigen Inhalt",
+          "numberingIncompleteNotice": "Einige Listennummern konnten nicht genau wiederhergestellt werden und wurden nicht automatisch neu nummeriert"
         },
         "outline": {
           "title": "Gliederung",

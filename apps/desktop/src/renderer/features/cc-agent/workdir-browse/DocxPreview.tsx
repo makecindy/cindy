@@ -64,41 +64,116 @@ function renderTable(block: Extract<DocxPreviewBlock, { kind: 'table' }>): React
   );
 }
 
+type ListItemBlock = Extract<DocxPreviewBlock, { kind: 'listItem' }>;
+
+interface ListNode {
+  item: ListItemBlock;
+  children: ListGroup[];
+}
+
+interface ListGroup {
+  ordered: boolean;
+  level: number;
+  items: ListNode[];
+}
+
+function buildListGroups(items: readonly ListItemBlock[]): ListGroup[] {
+  const roots: ListGroup[] = [];
+  const stack: ListGroup[] = [];
+
+  for (const item of items) {
+    const level = Math.min(8, Math.max(0, item.level));
+    while (stack.length > 0 && stack[stack.length - 1].level > level) {
+      stack.pop();
+    }
+    const top = stack[stack.length - 1];
+    if (top && top.level === level && top.ordered === item.ordered) {
+      top.items.push({ item, children: [] });
+      continue;
+    }
+    if (top && top.level === level) {
+      stack.pop();
+    }
+    const group: ListGroup = {
+      ordered: item.ordered,
+      level,
+      items: [{ item, children: [] }],
+    };
+    const parent = stack[stack.length - 1];
+    if (parent && parent.items.length > 0) {
+      parent.items[parent.items.length - 1].children.push(group);
+    } else {
+      roots.push(group);
+    }
+    stack.push(group);
+  }
+  return roots;
+}
+
+function renderListGroup(group: ListGroup, key: string, depth: number, parentLevel: number): ReactNode {
+  const ListTag = group.ordered ? 'ol' : 'ul';
+  const relativeIndent = depth === 0 ? group.level * 16 : Math.max(0, group.level - parentLevel - 1) * 16;
+  const usesBullets = !group.ordered && group.items.some((node) => node.item.marker !== '');
+  return (
+    <ListTag
+      key={key}
+      style={relativeIndent > 0 ? { marginLeft: `${relativeIndent}px` } : undefined}
+      className={cn(
+        'flex flex-col gap-1',
+        group.ordered
+          ? 'list-none pl-0'
+          : usesBullets
+            ? 'list-disc pl-5 marker:text-[var(--text-tertiary)]'
+            : 'list-none pl-5',
+        depth > 0 && group.ordered && 'mt-1 pl-5',
+        depth > 0 && !group.ordered && 'mt-1',
+      )}
+    >
+      {group.items.map((node, itemIndex) => (
+        <li
+          key={itemIndex}
+          className={cn(
+            'whitespace-pre-wrap break-words',
+            group.ordered && node.item.marker === undefined && 'pl-5',
+          )}
+        >
+          {group.ordered && node.item.marker ? (
+            <>
+              <span className="mr-2 inline-block shrink-0 tabular-nums text-[var(--text-tertiary)]">
+                {node.item.marker}
+              </span>
+              {node.item.text}
+            </>
+          ) : (
+            node.item.text
+          )}
+          {node.children.map((child, childIndex) =>
+            renderListGroup(child, `${key}-${itemIndex}-${childIndex}`, depth + 1, group.level),
+          )}
+        </li>
+      ))}
+    </ListTag>
+  );
+}
+
 function renderBlocks(blocks: readonly DocxPreviewBlock[]): ReactNode[] {
   const nodes: ReactNode[] = [];
   let index = 0;
   while (index < blocks.length) {
     const block = blocks[index];
     if (block.kind === 'listItem') {
-      const ordered = block.ordered;
-      const items: Extract<DocxPreviewBlock, { kind: 'listItem' }>[] = [];
+      const items: ListItemBlock[] = [];
+      const startIndex = index;
       while (index < blocks.length) {
         const candidate = blocks[index];
-        if (candidate.kind !== 'listItem' || candidate.ordered !== ordered) break;
+        if (candidate.kind !== 'listItem') break;
         items.push(candidate);
         index += 1;
       }
-      const ListTag = ordered ? 'ol' : 'ul';
-      nodes.push(
-        <ListTag
-          key={`list-${index}`}
-          className={cn(
-            'flex flex-col gap-1 pl-5',
-            ordered ? 'list-decimal' : 'list-disc',
-            'marker:text-[var(--text-tertiary)]',
-          )}
-        >
-          {items.map((item, itemIndex) => (
-            <li
-              key={itemIndex}
-              style={{ marginLeft: `${Math.min(item.level, 8) * 16}px` }}
-              className="whitespace-pre-wrap break-words"
-            >
-              {item.text}
-            </li>
-          ))}
-        </ListTag>,
-      );
+      const groups = buildListGroups(items);
+      for (let g = 0; g < groups.length; g += 1) {
+        nodes.push(renderListGroup(groups[g], `list-${startIndex}-${g}`, 0, -1));
+      }
       continue;
     }
     if (block.kind === 'heading') {
@@ -205,7 +280,10 @@ export function DocxPreview({
     );
   }
 
-  const { blocks, truncated } = state.data;
+  const { blocks, truncated, numberingIncomplete } = state.data;
+  const hasUnresolvedNumbering =
+    Boolean(numberingIncomplete) ||
+    blocks.some((block) => block.kind === 'listItem' && block.ordered && block.marker === undefined);
   if (blocks.length === 0) {
     return (
       <div className="flex h-full w-full items-center justify-center px-8 text-13 text-[var(--cmd-palette-item-meta)]">
@@ -225,6 +303,18 @@ export function DocxPreview({
             )}
           >
             {t('ccAgent.workdirBrowse.fileBody.docx.truncatedNotice')}
+          </div>
+        </div>
+      )}
+      {hasUnresolvedNumbering && (
+        <div className="px-6 pt-4">
+          <div
+            className={cn(
+              'rounded-lg border px-3 py-2 text-xs',
+              'border-[var(--cmd-palette-border)] bg-[var(--chat-input-chip-bg)] text-[var(--settings-section-desc)]',
+            )}
+          >
+            {t('ccAgent.workdirBrowse.fileBody.docx.numberingIncompleteNotice')}
           </div>
         </div>
       )}

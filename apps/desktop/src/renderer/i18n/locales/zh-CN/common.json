@@ -22627,7 +22627,8 @@
         "docx": {
           "loading": "正在加载文档预览…",
           "empty": "文档内容为空",
-          "truncatedNotice": "文档内容较多，已截断显示部分内容 —— 在系统中打开查看完整文档"
+          "truncatedNotice": "文档内容较多，已截断显示部分内容 —— 在系统中打开查看完整文档",
+          "numberingIncompleteNotice": "部分列表编号无法准确还原，未自动重排编号"
         },
         "outline": {
           "title": "大纲",

@@ -23036,7 +23036,8 @@
         "docx": {
           "loading": "A carregar pré-visualização do documento…",
           "empty": "Este documento está vazio",
-          "truncatedNotice": "O documento é grande; a pré-visualização está truncada — abra-o numa aplicação do sistema para ver o conteúdo completo"
+          "truncatedNotice": "O documento é grande; a pré-visualização está truncada — abra-o numa aplicação do sistema para ver o conteúdo completo",
+          "numberingIncompleteNotice": "Não foi possível restaurar com precisão alguns números de lista e não foram renumerados automaticamente"
         },
         "outline": {
           "title": "Estrutura",

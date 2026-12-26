@@ -26,6 +26,8 @@ const MAX_DOCX_BLOCKS = 5_000;
 const MAX_DOCX_TABLE_ROWS = 500;
 const MAX_DOCX_TABLE_COLUMNS = 50;
 const MAX_HEADING_LEVEL = 6;
+const MAX_LIST_MARKER_LENGTH = 64;
+const MAX_NUMBERING_VALUE = 1_000_000;
 
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
@@ -49,6 +51,9 @@ interface ZipEntryInfo {
 
 interface ParseContext {
   styles: Map<string, ParagraphStyle>;
+  numbering: NumberingDefinitions;
+  numberingCounters: Map<string, Map<number, number>>;
+  numberingIncomplete: boolean;
   deadline: number;
   truncated: boolean;
   textEntries: number;
@@ -374,10 +379,93 @@ function stripIgnoredElements(xml: string): string {
   return result;
 }
 
+function directElementContent(
+  xml: string,
+  tag: string,
+  options: { prefix?: string; stopBefore?: readonly string[]; onlyFirst?: boolean } = {},
+): string | null {
+  const prefix = options.prefix ?? 'w';
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const nextLt = xml.indexOf('<', cursor);
+    if (nextLt < 0) return null;
+    if (xml.startsWith('<!--', nextLt)) {
+      const end = xml.indexOf('-->', nextLt + 4);
+      if (end < 0) return null;
+      cursor = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<?', nextLt)) {
+      const end = xml.indexOf('?>', nextLt + 2);
+      if (end < 0) return null;
+      cursor = end + 2;
+      continue;
+    }
+    const nameMatch = /^<([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)(?=[\s/>])/.exec(xml.slice(nextLt));
+    if (!nameMatch) return null;
+    const fullTag = nameMatch[1];
+    const colon = fullTag.indexOf(':');
+    const elPrefix = fullTag.slice(0, colon);
+    const elName = fullTag.slice(colon + 1);
+    if (options.stopBefore?.includes(elName)) return null;
+    const range = findElementRange(xml, nextLt, elName, elPrefix);
+    if (!range) return null;
+    if (elPrefix === prefix && elName === tag) {
+      return xml.slice(range.contentStart, range.contentEnd);
+    }
+    if (options.onlyFirst) return null;
+    cursor = range.end;
+  }
+  return null;
+}
+
+function stripRevisionPropertyChanges(properties: string, changeTags: readonly string[]): string {
+  let result = properties;
+  for (const tag of changeTags) {
+    result = removeElementBlocks(result, tag);
+  }
+  return result;
+}
+
+function currentParagraphProperties(xml: string, onlyFirst = true): string {
+  const raw = directElementContent(xml, 'pPr', { onlyFirst }) ?? '';
+  return raw ? stripRevisionPropertyChanges(raw, ['pPrChange', 'rPrChange']) : '';
+}
+
+function isDeletedTableRow(rawRowXml: string): boolean {
+  const rawTrPr = directElementContent(rawRowXml, 'trPr', { stopBefore: ['tc'] });
+  if (!rawTrPr) return false;
+  const currentTrPr = stripRevisionPropertyChanges(rawTrPr, ['trPrChange']);
+  return /<w:del(?=[\s/>])/.test(currentTrPr);
+}
+
+function removeDeletedTableRows(xml: string): string {
+  const pattern = /<w:tr(?=[\s/>])/g;
+  let result = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(xml))) {
+    if (match.index < cursor) continue;
+    const range = findElementRange(xml, match.index, 'tr');
+    if (!range) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+    result += xml.slice(cursor, match.index);
+    const rowContent = xml.slice(range.contentStart, range.contentEnd);
+    if (!isDeletedTableRow(rowContent)) {
+      result += xml.slice(match.index, range.contentStart);
+      result += removeDeletedTableRows(rowContent);
+      result += xml.slice(range.contentEnd, range.end);
+    }
+    cursor = range.end;
+    pattern.lastIndex = range.end;
+  }
+  result += xml.slice(cursor);
+  return result;
+}
+
 function extractRunText(xml: string, ctx: ParseContext): string {
   let text = '';
-  const tokenPattern = /<w:(t|tab|br|cr)(?=[\s/>])/g;
-  const closingTag = /<\/w:(t|tab|br|cr)\s*>/y;
+  const tokenPattern = /<w:(t|tab|br|cr|noBreakHyphen)(?=[\s/>])/g;
+  const closingTag = /<\/w:(t|tab|br|cr|noBreakHyphen)\s*>/y;
   let match: RegExpExecArray | null;
   while ((match = tokenPattern.exec(xml))) {
     const tagEnd = xml.indexOf('>', match.index);
@@ -386,7 +474,7 @@ function extractRunText(xml: string, ctx: ParseContext): string {
     }
     tokenPattern.lastIndex = tagEnd + 1;
     const tag = match[1];
-    let decoded = tag === 'tab' ? '\t' : '\n';
+    let decoded = tag === 'tab' ? '\t' : tag === 'noBreakHyphen' ? '\u2011' : '\n';
     if (xml[tagEnd - 1] !== '/') {
       const closeIndex = xml.indexOf('<', tagEnd + 1);
       closingTag.lastIndex = closeIndex;
@@ -422,32 +510,304 @@ function extractParagraphText(paragraphXml: string, ctx: ParseContext): string {
   return extractRunText(withoutProperties, ctx).replace(/\u00a0/g, ' ').trim();
 }
 
-function parseNumberingFormats(xml: string): Map<string, string> {
-  const abstractFormats = new Map<string, Map<string, string>>();
+interface NumberingLevel {
+  start: number | null;
+  numFmt: string | null;
+  lvlText: string | null;
+  lvlRestart: number | null;
+  isLgl: boolean;
+}
+
+interface AbstractNumberingDef {
+  levels: Map<number, NumberingLevel>;
+  hasStyleLink: boolean;
+}
+
+interface NumberingInstance {
+  abstractNumId: string;
+  levelOverrides: Map<number, NumberingLevel>;
+  startOverrides: Map<number, number>;
+  invalidOverride: boolean;
+}
+
+interface NumberingDefinitions {
+  abstracts: Map<string, AbstractNumberingDef>;
+  instances: Map<string, NumberingInstance>;
+  skipped: boolean;
+}
+
+function parseNonNegativeInt(raw: string | undefined): number | null {
+  if (raw === undefined || !/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_NUMBERING_VALUE) return null;
+  return value;
+}
+
+function parseNumberingLevel(lvlContent: string): NumberingLevel {
+  const startMatch = /<w:start\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(lvlContent);
+  const start = startMatch ? parseNonNegativeInt(startMatch[2]) : 1;
+  const numFmtMatch = /<w:numFmt\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
+  const numFmt = numFmtMatch ? numFmtMatch[2].trim() : 'decimal';
+  const lvlTextMatch = /<w:lvlText\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent);
+  const lvlText = lvlTextMatch ? decodeXmlEntities(lvlTextMatch[2]) : null;
+  const restartMatch = /<w:lvlRestart\b[^>]*\bw:val=(["'])(\d+)\1/.exec(lvlContent);
+  const lvlRestart = restartMatch ? Number(restartMatch[2]) : null;
+  const isLglMatch = /<w:isLgl(?=[\s/>])([^>]*)>/.exec(lvlContent);
+  const isLglVal = isLglMatch ? readAttr(isLglMatch[0], 'w:val') : null;
+  const isLgl =
+    isLglMatch !== null && isLglVal !== '0' && isLglVal !== 'false' && isLglVal !== 'off';
+  return { start, numFmt, lvlText, lvlRestart, isLgl };
+}
+
+function parseNumberingDefinitions(xml: string, skipped: boolean): NumberingDefinitions {
+  const abstracts = new Map<string, AbstractNumberingDef>();
+  const instances = new Map<string, NumberingInstance>();
+  if (!xml || skipped) return { abstracts, instances, skipped };
+
   iterateElements(xml, 'abstractNum', (openTag, content) => {
     const abstractId = readAttr(openTag, 'abstractNumId');
     if (!abstractId) return;
-    const levels = new Map<string, string>();
+    const hasStyleLink = /<w:numStyleLink(?=[\s/>])/.test(content);
+    const levels = new Map<number, NumberingLevel>();
     iterateElements(content, 'lvl', (lvlOpenTag, lvlContent) => {
-      const ilvl = readAttr(lvlOpenTag, 'ilvl') ?? '0';
-      const numFmt = /<w:numFmt\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent)?.[2] ?? 'bullet';
-      levels.set(ilvl, numFmt);
+      const ilvlRaw = readAttr(lvlOpenTag, 'ilvl') ?? '0';
+      const ilvl = parseNonNegativeInt(ilvlRaw);
+      if (ilvl === null || ilvl > 8) return;
+      levels.set(ilvl, parseNumberingLevel(lvlContent));
     });
-    abstractFormats.set(abstractId, levels);
+    abstracts.set(abstractId, { levels, hasStyleLink });
   });
-  const formats = new Map<string, string>();
-  iterateElements(xml, 'num', (_openTag, content) => {
-    const numId = readAttr(_openTag, 'numId');
+
+  iterateElements(xml, 'num', (openTag, content) => {
+    const numId = readAttr(openTag, 'numId');
     if (!numId) return;
     const abstractId = /<w:abstractNumId\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
     if (!abstractId) return;
-    const levels = abstractFormats.get(abstractId);
-    if (!levels) return;
-    for (const [ilvl, format] of levels) {
-      formats.set(`${numId}:${ilvl}`, format);
-    }
+    const levelOverrides = new Map<number, NumberingLevel>();
+    const startOverrides = new Map<number, number>();
+    let invalidOverride = false;
+    iterateElements(content, 'lvlOverride', (overrideOpenTag, overrideContent) => {
+      const ilvlRaw = readAttr(overrideOpenTag, 'ilvl') ?? '0';
+      const ilvl = parseNonNegativeInt(ilvlRaw);
+      if (ilvl === null || ilvl > 8) {
+        invalidOverride = true;
+        return;
+      }
+      const startOverrideMatch = /<w:startOverride\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(
+        overrideContent,
+      );
+      if (startOverrideMatch) {
+        const parsed = parseNonNegativeInt(startOverrideMatch[2]);
+        if (parsed === null) invalidOverride = true;
+        else startOverrides.set(ilvl, parsed);
+      }
+      const overrideLvl = directElementContent(overrideContent, 'lvl');
+      if (overrideLvl !== null) {
+        levelOverrides.set(ilvl, parseNumberingLevel(overrideLvl));
+      }
+    });
+    instances.set(numId, { abstractNumId: abstractId, levelOverrides, startOverrides, invalidOverride });
   });
-  return formats;
+
+  return { abstracts, instances, skipped: false };
+}
+
+const ROMAN_NUMERALS: readonly [number, string][] = [
+  [1000, 'M'],
+  [900, 'CM'],
+  [500, 'D'],
+  [400, 'CD'],
+  [100, 'C'],
+  [90, 'XC'],
+  [50, 'L'],
+  [40, 'XL'],
+  [10, 'X'],
+  [9, 'IX'],
+  [5, 'V'],
+  [4, 'IV'],
+  [1, 'I'],
+];
+
+function formatRoman(value: number): string | null {
+  if (value < 1 || value > 3999) return null;
+  let remaining = value;
+  let out = '';
+  for (const [num, symbol] of ROMAN_NUMERALS) {
+    while (remaining >= num) {
+      out += symbol;
+      remaining -= num;
+    }
+  }
+  return out;
+}
+
+const CHINESE_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+function formatChineseCounting(value: number): string | null {
+  if (value < 0 || value > 9999) return null;
+  if (value === 0) return CHINESE_DIGITS[0];
+  if (value < 10) return CHINESE_DIGITS[value];
+  const units = ['', '十', '百', '千'];
+  const digits = String(value).split('').map(Number);
+  let out = '';
+  let pendingZero = false;
+  for (let i = 0; i < digits.length; i += 1) {
+    const d = digits[i];
+    const unitIndex = digits.length - 1 - i;
+    if (d === 0) {
+      if (out.length > 0) pendingZero = true;
+      continue;
+    }
+    if (pendingZero) {
+      out += CHINESE_DIGITS[0];
+      pendingZero = false;
+    }
+    if (!(d === 1 && unitIndex === 1 && out.length === 0)) {
+      out += CHINESE_DIGITS[d];
+    }
+    out += units[unitIndex];
+  }
+  return out;
+}
+
+function formatNumberValue(value: number, format: string): string | null {
+  switch (format) {
+    case 'decimal':
+      return String(value);
+    case 'decimalZero':
+      return value >= 0 && value < 10 ? `0${value}` : String(value);
+    case 'lowerLetter': {
+      if (value < 1 || value > 26 * 26) return null;
+      const letter = String.fromCharCode(97 + ((value - 1) % 26));
+      return letter.repeat(Math.floor((value - 1) / 26) + 1);
+    }
+    case 'upperLetter': {
+      if (value < 1 || value > 26 * 26) return null;
+      const letter = String.fromCharCode(65 + ((value - 1) % 26));
+      return letter.repeat(Math.floor((value - 1) / 26) + 1);
+    }
+    case 'lowerRoman': {
+      const roman = formatRoman(value);
+      return roman ? roman.toLowerCase() : null;
+    }
+    case 'upperRoman':
+      return formatRoman(value);
+    case 'chineseCounting':
+    case 'chineseCountingThousand':
+      return formatChineseCounting(value);
+    default:
+      return null;
+  }
+}
+
+function getEffectiveNumberingLevel(
+  instance: NumberingInstance,
+  abstractDef: AbstractNumberingDef,
+  ilvl: number,
+): NumberingLevel | null {
+  return instance.levelOverrides.get(ilvl) ?? abstractDef.levels.get(ilvl) ?? null;
+}
+
+function getEffectiveStart(
+  instance: NumberingInstance,
+  abstractDef: AbstractNumberingDef,
+  ilvl: number,
+): number | null {
+  const override = instance.startOverrides.get(ilvl);
+  if (override !== undefined) return override;
+  return getEffectiveNumberingLevel(instance, abstractDef, ilvl)?.start ?? null;
+}
+
+interface ResolvedListMarker {
+  ordered: boolean;
+  marker?: string;
+}
+
+function resolveListMarker(
+  numId: string,
+  level: number,
+  ctx: ParseContext,
+): ResolvedListMarker {
+  const instance = ctx.numbering.instances.get(numId);
+  if (ctx.numbering.skipped || !instance) {
+    ctx.numberingIncomplete = true;
+    return { ordered: false };
+  }
+  const abstractDef = ctx.numbering.abstracts.get(instance.abstractNumId);
+  if (!abstractDef || abstractDef.hasStyleLink || instance.invalidOverride) {
+    ctx.numberingIncomplete = true;
+    return { ordered: true };
+  }
+  const levelDef = getEffectiveNumberingLevel(instance, abstractDef, level);
+  if (!levelDef || !levelDef.numFmt) {
+    ctx.numberingIncomplete = true;
+    return { ordered: true };
+  }
+  if (levelDef.numFmt === 'bullet') {
+    return { ordered: false };
+  }
+  if (levelDef.numFmt === 'none') {
+    return { ordered: false, marker: '' };
+  }
+  const start = getEffectiveStart(instance, abstractDef, level);
+  if (start === null) {
+    ctx.numberingIncomplete = true;
+    return { ordered: true };
+  }
+  let counters = ctx.numberingCounters.get(numId);
+  if (!counters) {
+    counters = new Map<number, number>();
+    ctx.numberingCounters.set(numId, counters);
+  }
+  const prev = counters.get(level);
+  const current = prev === undefined ? start : prev + 1;
+  counters.set(level, current);
+  for (const deeper of [...counters.keys()]) {
+    if (deeper <= level) continue;
+    const deeperDef = getEffectiveNumberingLevel(instance, abstractDef, deeper);
+    const restartAfter =
+      deeperDef?.lvlRestart === null || deeperDef?.lvlRestart === undefined
+        ? deeper
+        : deeperDef.lvlRestart;
+    if (restartAfter > 0 && level < restartAfter) {
+      counters.delete(deeper);
+    }
+  }
+  if (levelDef.lvlText === null) {
+    ctx.numberingIncomplete = true;
+    return { ordered: true };
+  }
+  let failed = false;
+  const formatted = levelDef.lvlText.replace(/%([1-9])/g, (_match, digit: string) => {
+    const refLevel = Number(digit) - 1;
+    if (refLevel > level) {
+      failed = true;
+      return '';
+    }
+    const refDef = getEffectiveNumberingLevel(instance, abstractDef, refLevel);
+    if (!refDef || !refDef.numFmt) {
+      failed = true;
+      return '';
+    }
+    const refValue =
+      counters!.get(refLevel) ?? getEffectiveStart(instance, abstractDef, refLevel);
+    if (refValue === null) {
+      failed = true;
+      return '';
+    }
+    const fmt = levelDef.isLgl && refLevel < level ? 'decimal' : refDef.numFmt;
+    const part = formatNumberValue(refValue, fmt);
+    if (part === null) {
+      failed = true;
+      return '';
+    }
+    return part;
+  });
+  if (failed || formatted.length > MAX_LIST_MARKER_LENGTH) {
+    ctx.numberingIncomplete = true;
+    return { ordered: true };
+  }
+  return { ordered: true, marker: formatted };
 }
 
 interface ParagraphStyle {
@@ -478,7 +838,7 @@ function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
     const id = readAttr(openTag, 'styleId');
     const type = readAttr(openTag, 'type');
     if (!id || (type && type !== 'paragraph')) return;
-    const style = paragraphProperties(firstElementContent(content, 'pPr') ?? '');
+    const style = paragraphProperties(currentParagraphProperties(content, false));
     const name = /<w:name\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
     if (name) style.headingLevel ??= namedHeadingLevel(name.trim());
     styles.set(id, style);
@@ -486,28 +846,45 @@ function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
   return styles;
 }
 
+function resolveParagraphNum(
+  properties: string,
+  style: ParagraphStyle | undefined,
+): { numId: string; level: number } | null {
+  const direct = paragraphProperties(properties);
+  const numId = direct.numId ?? style?.numId;
+  if (!numId || numId === '0') return null;
+  const rawIlvl =
+    direct.ilvl ?? (direct.numId && direct.numId !== style?.numId ? undefined : style?.ilvl) ?? '0';
+  const ilvl = Number(rawIlvl);
+  const level = Number.isFinite(ilvl) ? Math.max(0, Math.min(8, ilvl)) : 0;
+  return { numId, level };
+}
+
 function parseParagraphBlock(
   paragraphXml: string,
-  numbering: Map<string, string>,
   ctx: ParseContext,
 ): DocxPreviewBlock | null {
-  const properties = firstElementContent(paragraphXml, 'pPr') ?? '';
+  const properties = currentParagraphProperties(paragraphXml);
   const id = /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(properties)?.[2]?.trim() ?? '';
   const style = ctx.styles.get(id);
   const direct = paragraphProperties(properties);
   const headingLevel = direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(id) ?? 0;
   const text = extractParagraphText(paragraphXml, ctx);
   if (!text) return null;
+  const num = resolveParagraphNum(properties, style);
   if (headingLevel > 0) {
+    if (num) resolveListMarker(num.numId, num.level, ctx);
     return { kind: 'heading', level: Math.min(headingLevel, MAX_HEADING_LEVEL), text };
   }
-  const numId = direct.numId ?? style?.numId;
-  if (numId && numId !== '0') {
-    const ilvl = Number(direct.ilvl ?? style?.ilvl ?? '0');
-    const level = Number.isFinite(ilvl) ? Math.max(0, Math.min(8, ilvl)) : 0;
-    const format = numbering.get(`${numId}:${level}`) ?? numbering.get(`${numId}:0`);
-    const ordered = format !== undefined && format !== 'bullet' && format !== 'none';
-    return { kind: 'listItem', ordered, level, text };
+  if (num) {
+    const resolved = resolveListMarker(num.numId, num.level, ctx);
+    return {
+      kind: 'listItem',
+      ordered: resolved.ordered,
+      level: num.level,
+      text,
+      ...(resolved.marker !== undefined ? { marker: resolved.marker } : {}),
+    };
   }
   return { kind: 'paragraph', text };
 }
@@ -519,8 +896,27 @@ function extractCellText(cellXml: string, ctx: ParseContext): string {
     const separator = parts.length > 0 ? 1 : 0;
     ctx.textLength += separator;
     const text = extractParagraphText(content, ctx);
-    if (text) parts.push(text);
-    else ctx.textLength -= separator;
+    if (text) {
+      const properties = currentParagraphProperties(content);
+      const id = /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(properties)?.[2]?.trim() ?? '';
+      const num = resolveParagraphNum(properties, ctx.styles.get(id));
+      let displayText = text;
+      if (num) {
+        const resolved = resolveListMarker(num.numId, num.level, ctx);
+        if (resolved.ordered && resolved.marker) {
+          const prefix = `${resolved.marker} `;
+          if (ctx.textLength + prefix.length <= MAX_DOCX_TEXT_LENGTH) {
+            ctx.textLength += prefix.length;
+            displayText = prefix + text;
+          } else {
+            ctx.truncated = true;
+          }
+        }
+      }
+      parts.push(displayText);
+    } else {
+      ctx.textLength -= separator;
+    }
     return undefined;
   });
   return parts.join('\n');
@@ -542,9 +938,9 @@ function parseTable(tblContent: string, ctx: ParseContext): string[][] {
     if (!rowRange) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
     rowCursor = rowRange.end;
     rowPattern.lastIndex = rowRange.end;
-    const rowXml = stripIgnoredElements(
-      tblContent.slice(rowRange.contentStart, rowRange.contentEnd),
-    );
+    const rawRowXml = tblContent.slice(rowRange.contentStart, rowRange.contentEnd);
+    if (isDeletedTableRow(rawRowXml)) continue;
+    const rowXml = stripIgnoredElements(removeDeletedTableRows(rawRowXml));
     const cells: string[] = [];
     const cellPattern = /<w:tc(?=[\s/>])/g;
     let cellCursor = 0;
@@ -570,7 +966,7 @@ function parseTable(tblContent: string, ctx: ParseContext): string[][] {
   return rows;
 }
 
-function extractBody(documentXml: string, numbering: Map<string, string>, ctx: ParseContext): DocxPreviewBlock[] {
+function extractBody(documentXml: string, ctx: ParseContext): DocxPreviewBlock[] {
   if (!/<w:document(?=[\s>])/.test(documentXml)) {
     throwIpcError('INVALID_PARAMS', 'Invalid document XML');
   }
@@ -608,7 +1004,7 @@ function extractBody(documentXml: string, numbering: Map<string, string>, ctx: P
       const rows = parseTable(content, ctx);
       if (rows.length > 0) blocks.push({ kind: 'table', rows });
     } else {
-      const block = parseParagraphBlock(content, numbering, ctx);
+      const block = parseParagraphBlock(content, ctx);
       if (block) blocks.push(block);
     }
     if (blocks.length >= MAX_DOCX_BLOCKS) {
@@ -632,25 +1028,34 @@ export async function parseDocxBuffer(
     const documentBytes = readZipEntryBytes(bytes, documentEntry, MAX_DOCUMENT_XML_BYTES);
     checkDeadline(deadline);
     const decoder = new TextDecoder('utf-8');
-    function readMetadata(name: string): string {
+    function readMetadata(name: string): { xml: string; skipped: boolean } {
       const entry = entries.find((item) => item.name.toLowerCase() === name);
-      if (!entry || entry.uncompressedSize > MAX_METADATA_XML_BYTES) return '';
+      if (!entry) return { xml: '', skipped: false };
+      if (entry.uncompressedSize > MAX_METADATA_XML_BYTES) return { xml: '', skipped: true };
       const xml = decoder.decode(readZipEntryBytes(bytes, entry, MAX_METADATA_XML_BYTES));
       checkDeadline(deadline);
-      return xml;
+      return { xml, skipped: false };
     }
-    const numbering = parseNumberingFormats(readMetadata('word/numbering.xml'));
-    const styles = parseParagraphStyles(readMetadata('word/styles.xml'));
+    const numberingMeta = readMetadata('word/numbering.xml');
+    const numbering = parseNumberingDefinitions(numberingMeta.xml, numberingMeta.skipped);
+    const styles = parseParagraphStyles(readMetadata('word/styles.xml').xml);
     const documentXml = decoder.decode(documentBytes).replace(/^\uFEFF/, '');
     const ctx: ParseContext = {
       styles,
+      numbering,
+      numberingCounters: new Map(),
+      numberingIncomplete: false,
       deadline,
       truncated: false,
       textEntries: 0,
       textLength: 0,
     };
-    const blocks = extractBody(documentXml, numbering, ctx);
-    return { blocks, truncated: ctx.truncated };
+    const blocks = extractBody(documentXml, ctx);
+    return {
+      blocks,
+      truncated: ctx.truncated,
+      ...(ctx.numberingIncomplete ? { numberingIncomplete: true } : {}),
+    };
   } catch (error) {
     if (isIpcError(error)) throw error;
     throw createIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive', {

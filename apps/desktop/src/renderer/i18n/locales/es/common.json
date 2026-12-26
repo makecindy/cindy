@@ -23036,7 +23036,8 @@
         "docx": {
           "loading": "Cargando vista previa del documento…",
           "empty": "Este documento está vacío",
-          "truncatedNotice": "El documento es grande; se muestra una vista previa truncada — ábrelo en una aplicación del sistema para ver el contenido completo"
+          "truncatedNotice": "El documento es grande; se muestra una vista previa truncada — ábrelo en una aplicación del sistema para ver el contenido completo",
+          "numberingIncompleteNotice": "No se pudieron restaurar con precisión algunos números de lista y no se renumeraron automáticamente"
         },
         "outline": {
           "title": "Esquema",

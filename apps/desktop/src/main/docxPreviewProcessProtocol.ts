@@ -50,7 +50,8 @@ function isDocxPreviewBlock(value: unknown): value is DocxPreviewBlock {
         Number.isSafeInteger(block.level) &&
         block.level >= 0 &&
         block.level <= 8 &&
-        typeof block.text === 'string'
+        typeof block.text === 'string' &&
+        (block.marker === undefined || (typeof block.marker === 'string' && block.marker.length <= 64))
       );
     case 'table':
       return (
@@ -70,6 +71,7 @@ export function isDocxPreviewData(value: unknown): value is DocxPreviewData {
   return (
     Array.isArray(data.blocks) &&
     data.blocks.every(isDocxPreviewBlock) &&
-    typeof data.truncated === 'boolean'
+    typeof data.truncated === 'boolean' &&
+    (data.numberingIncomplete === undefined || typeof data.numberingIncomplete === 'boolean')
   );
 }

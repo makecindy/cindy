@@ -22627,7 +22627,8 @@
         "docx": {
           "loading": "正在載入文件預覽…",
           "empty": "文件內容為空",
-          "truncatedNotice": "文件內容較多，已截斷顯示部分內容 —— 在系統中開啟查看完整文件"
+          "truncatedNotice": "文件內容較多，已截斷顯示部分內容 —— 在系統中開啟查看完整文件",
+          "numberingIncompleteNotice": "部分清單編號無法準確還原，未自動重排編號"
         },
         "outline": {
           "title": "大綱",

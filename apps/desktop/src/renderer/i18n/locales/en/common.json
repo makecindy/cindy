@@ -22767,7 +22767,8 @@
         "docx": {
           "loading": "Loading document preview…",
           "empty": "This document is empty",
-          "truncatedNotice": "This document is large; showing a truncated preview — open it in a system app for the full content"
+          "truncatedNotice": "This document is large; showing a truncated preview — open it in a system app for the full content",
+          "numberingIncompleteNotice": "Some list numbers could not be accurately restored and were not renumbered automatically"
         },
         "outline": {
           "title": "Outline",
