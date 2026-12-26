@@ -10939,7 +10939,8 @@ export class AgentInputCoordinator {
   restoreUsageLimitRecovery(sessionId: string, snapshot: UsageLimitRecoverySnapshot, generation: number): number | null {
     const state = this.getState(sessionId);
     if (state.orcaReportsStopped === true || state.generation !== generation || state.activeTurn || state.recovery || state.error || this.isExecutionPaused(sessionId) ||
-      state.pendingQueue.some(item => item.clientId !== snapshot.item.clientId)) return null;
+      state.pendingQueue.some(item => item.clientId !== snapshot.item.clientId &&
+        !this.restoredQueueItems.has(item))) return null;
     const queued = snapshot.kind === 'queue-head'
       ? state.pendingQueue.find(item => item.clientId === snapshot.item.clientId) : undefined;
     const item = { ...sanitizeQueuedMessageForPersistence(queued ?? snapshot.item) };
@@ -10976,6 +10977,18 @@ export class AgentInputCoordinator {
   unloadUsageLimitRecovery(sessionId: string, token: number): void {
     const state = this.states.get(sessionId);
     if (!state || !isUsageLimitCandidateCurrent(state, token)) return;
+    const recovery = state.recovery;
+    const recoveryClientId = recovery?.kind === 'queue-head'
+      ? recovery.clientId
+      : recovery?.kind === 'active-turn' ? recovery.item.clientId : undefined;
+    const preservedTail = state.pendingQueue.filter(item => item.clientId !== recoveryClientId);
+    if (preservedTail.length > 0) {
+      for (const item of preservedTail) this.restoredQueueItems.add(item);
+      if (!(state.queuePaused && !state.queuePausedByRestore)) {
+        state.queuePaused = true;
+        state.queuePausedByRestore = true;
+      }
+    }
     state.usageLimitWait = null;
     state.networkRecoveryWait = null;
     state.recovery = null;
