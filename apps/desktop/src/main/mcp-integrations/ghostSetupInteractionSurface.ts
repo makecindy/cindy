@@ -37,7 +37,6 @@ export function isHeadlessGhostSetupTurn(sessionId: string): boolean {
 export function ghostSetupInteractionSessionId(
   context: LiziMcpSessionContext | undefined,
 ): string | null {
-  // Device Link routes setup replies to the peer, which cannot resolve a viewer-local prompt.
   if (context?.deviceId) return null;
   if (context?.sessionId && isHeadlessGhostSetupTurn(context.sessionId)) return null;
   const source = context?.vendorOptions?.source;
