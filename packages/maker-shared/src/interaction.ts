@@ -1166,14 +1166,32 @@ function directFilePath(input: Record<string, unknown>, search: boolean): string
   return query ? (path ? `${query} \u2192 ${path}` : query) : path;
 }
 
+function takeString(record: Record<string, unknown>, keys: readonly string[]): string | null {
+  const key = keys.find((candidate) => readString(record[candidate]));
+  if (!key) return null;
+  const value = readString(record[key]);
+  delete record[key];
+  return value;
+}
+
+function withoutEmptyFields(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined && value !== null && value !== ''));
+}
+
 function fileChange(path: string, value: unknown): PermissionFileChange {
   if (!isRecord(value)) return { path, ...(typeof value === 'string' && value ? { diff: value } : {}) };
-  const { path: _path, ...details } = value;
-  const kind = isRecord(value.kind) ? value.kind : { type: value.kind ?? value.type, move_path: value.move_path };
-  const change = readString(kind.type);
-  const movePath = readString(kind.move_path);
-  const diff = readString(value.diff) ?? readString(value.unified_diff) ?? readString(value.content)
-    ?? (!change && Object.keys(details).length ? stringifyCompact(details) : null);
+  const rest = { ...value };
+  if (rest.path === path) delete rest.path;
+  const kind = isRecord(rest.kind) ? { ...rest.kind } : {};
+  const change = takeString(kind, ['type']) ?? takeString(rest, ['kind', 'type']);
+  const movePath = takeString(kind, ['move_path', 'movePath']) ?? takeString(rest, ['move_path', 'movePath']);
+  const contents = takeString(rest, ['diff', 'unified_diff', 'content']);
+  if (isRecord(rest.kind)) {
+    const kindRest = withoutEmptyFields(kind);
+    rest.kind = Object.keys(kindRest).length ? kindRest : null;
+  }
+  const others = withoutEmptyFields(rest);
+  const diff = [Object.keys(others).length ? JSON.stringify(others) : null, contents].filter(Boolean).join('\n');
   return { path, ...(movePath ? { movePath } : {}), ...(change ? { change } : {}), ...(diff ? { diff } : {}) };
 }
 

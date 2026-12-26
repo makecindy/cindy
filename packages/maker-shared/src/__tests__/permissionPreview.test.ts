@@ -84,7 +84,26 @@ describe('permission preview', () => {
     expect(text.startsWith('共 4 个文件：\n删除 backup.sql\n修改 a.ts → b.ts\nold.ts\nplain.ts\n\n')).toBe(true);
     expect(text).toContain('删除 backup.sql\n-select 1');
     expect(text).toContain('修改 a.ts → b.ts\n+1');
-    expect(text).toContain('"content": "gone"');
+    expect(text).toContain('{"delete":{"content":"gone"}}');
+  });
+
+  it.each([
+    ['kind.move_path', { kind: { type: 'update', move_path: 'b.ts' } }],
+    ['kind.movePath', { kind: { type: 'update', movePath: 'b.ts' } }],
+    ['move_path', { kind: { type: 'update' }, move_path: 'b.ts' }],
+    ['movePath', { kind: 'update', movePath: 'b.ts' }],
+  ])('shows the new location given as %s', (_field, change) => {
+    for (const changes of [[{ path: 'a.ts', diff: '', ...change }], { 'a.ts': change }]) {
+      expect(permissionPreviewText(describePermissionAction('file_change', { changes }), { maxLength: 1000 }))
+        .toBe('修改 a.ts → b.ts');
+    }
+  });
+
+  it('shows fields it does not recognise next to the change', () => {
+    const text = permissionPreviewText(describePermissionAction('file_change', { changes: [
+      { path: 'a.ts', kind: { type: 'update', move_path: null, mode: '755' }, diff: '+1', target: 'c.ts', note: null },
+    ] }), { maxLength: 1000 });
+    expect(text).toBe('修改 a.ts\n{"kind":{"mode":"755"},"target":"c.ts"}\n+1');
   });
 
   it('never drops a change it cannot read', () => {
