@@ -34,11 +34,20 @@ import {
   type LlamaCppDownloadPorts,
   LlamaCppResumeReadError,
   hfDownloadUrl,
+  isInterruptedDownload,
   llamaCppPlatform,
   resolveHfRepository,
   resolveLlamaCppRelease,
   selectGgufShards,
 } from './llamaCppDownloads.js';
+import {
+  hasModelStaging,
+  openModelStagingLocked,
+  reclaimModelStagingLocked,
+  releaseModelStaging,
+  removeStagingRecords,
+  stagedBytes,
+} from './llamaCppStaging.js';
 import { windowsTarBin } from './windowsTarBin.js';
 import {
   createDownloadProgressReporter,
@@ -405,11 +414,21 @@ export function createLlamaCppService(
       if ((await models()).some((m) => m.id === id)) return;
       await mkdir(root, { recursive: true });
       await mkdir(modelsRoot, { recursive: true });
-      const staging = await mkdtemp(path.join(root, 'model-download-'));
+      const staging = await openModelStagingLocked(root, {
+        model: id,
+        repo: input.repo,
+        revision: repository.revision,
+        files: shards,
+      });
+      let retain = false;
       try {
         const total = shards.reduce((sum, f) => sum + f.size, 0);
         const disk = await statfs(root);
-        if (disk.bavail * disk.bsize < total + 512 * 1024 * 1024) throw new Error('DISK_SPACE');
+        const saved = await stagedBytes(staging, shards);
+        if (disk.bavail * disk.bsize < Math.max(0, total - saved) + 512 * 1024 * 1024) {
+          retain = saved > 0;
+          throw new Error('DISK_SPACE');
+        }
         operation!.total = total;
         const reporter = progress!;
         reporter.reset('downloading', total);
@@ -472,10 +491,26 @@ export function createLlamaCppService(
           )
             throw error;
         }
+        await removeStagingRecords(path.join(modelsRoot, id));
+      } catch (error) {
+        if (!signal.aborted && isInterruptedDownload(error))
+          retain = (await stagedBytes(staging, shards)) > 0;
+        throw error;
       } finally {
-        await rm(staging, { recursive: true, force: true });
+        if (retain) await releaseModelStaging(staging);
+        else await rm(staging, { recursive: true, force: true });
       }
     }, direct, lifetime);
+  }
+  async function reclaimStaging(): Promise<void> {
+    if (!(await hasModelStaging(root))) return;
+    await withCrossProcessLock(
+      path.join(root, 'server-start.lock'),
+      { label: 'llamacpp staging cleanup', waitMs: 15_000 },
+      async (lock) => {
+        if (lock.held) await reclaimModelStagingLocked(root);
+      },
+    );
   }
   async function currentPreset(signal: AbortSignal): Promise<string> {
     const installedModels = await models();
@@ -737,6 +772,7 @@ export function createLlamaCppService(
         );
       }),
     snapshot,
+    reclaimStaging,
     install,
     download,
     start,
@@ -758,11 +794,15 @@ export function createLlamaCppService(
 export type LlamaCppService = ReturnType<typeof createLlamaCppService>;
 let current: LlamaCppService | undefined;
 export function getManagedLlamaCppService(userDataDir: string): LlamaCppService {
-  return (current ??= createLlamaCppService(
-    userDataDir,
-    readModelContextLimits,
-    assertManagedLlamaCppProvider,
-  ));
+  if (!current) {
+    current = createLlamaCppService(
+      userDataDir,
+      readModelContextLimits,
+      assertManagedLlamaCppProvider,
+    );
+    void current.reclaimStaging().catch(() => {});
+  }
+  return current;
 }
 export async function stopManagedLlamaCppService(
   deleteConnection: () => Promise<void>,
