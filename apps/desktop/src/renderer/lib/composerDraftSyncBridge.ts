@@ -2612,6 +2612,43 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             remainingReconciliations.delete(entry);
             continue;
           }
+          const key = prefix + entry.sessionId;
+          const current = settledEditorSnapshot(entry.sessionId);
+          const itemRichKey = JSON.stringify(entry.text);
+          const currentRichKey = current ? JSON.stringify(current.text ?? null) : undefined;
+          const restored = restoredHostFallbacks.get(key);
+          const untouchedFallback = restored && restored.updatedAt < entry.updatedAt &&
+            currentRichKey === JSON.stringify(restored.text);
+          const synced = syncedTextByHostKey.get(hostRevisionKey(key));
+          const untouchedHost = Boolean(
+            currentRichKey &&
+            synced?.updatedAt !== undefined &&
+            synced.updatedAt < entry.updatedAt &&
+            isUntouchedHostText(key, synced, currentRichKey),
+          );
+          const supersededByLocalEdit = Boolean(
+            isLocalClearPending(hostRevisionKey(key)) ||
+            (currentRichKey !== itemRichKey && (
+              localEdits.has(key) || (current && current.text !== null && !untouchedFallback && !untouchedHost)
+            )),
+          );
+          if (supersededByLocalEdit) {
+            entry.retire();
+            remainingReconciliations.delete(entry);
+            continue;
+          }
+          const busyLocalEdit = Boolean(
+            !current ||
+            inFlightTextByKey.has(key) ||
+            queuedLocalTextByKey.has(key) ||
+            imeDeferredTextKeys.has(key),
+          );
+          if (busyLocalEdit) {
+            entry.onUnreconciled('other');
+            preserveUnreconciledTextKeys.add(entry.sessionKey);
+            remainingReconciliations.delete(entry);
+            continue;
+          }
           try {
             const setTextRes = await invokeLocalDraftMutation(api, {
               op: 'setText',
@@ -3517,6 +3554,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       pendingClearAt ?? pendingSnapshot?.updatedAt ?? 0,
       recoveryAt,
       restoredHostFallbacks.get(key)?.updatedAt ?? 0,
+      initialReplayByKey.get(key)?.updatedAt ?? 0,
       displayedRecoveryByKey.get(key)?.updatedAt ?? 0,
     );
     if (target.kind === 'remote') pendingRemoteSnapshots.delete(localKey);
