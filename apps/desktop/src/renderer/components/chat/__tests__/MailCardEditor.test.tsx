@@ -1444,6 +1444,21 @@ it.each((['same', 'next', 'unmounted', 'round trip'] as const).flatMap(boundary 
   expect(card.error.mock.calls.flat()).toEqual(same && outcome === 'refused' ? ['chat.ghostCall.attachmentNotAdded'] : []);
 });
 
+it('keeps a cancelled remote attachment during a renewal successful and unblocked', async () => {
+  const upload = Promise.withResolvers<{ ok: boolean; attachment: { url: string; name: string } | null }>();
+  const card = renderWaitingCard('mail', true, () => upload.promise);
+  card.saving.resolve(true);
+  const { rendered } = await card.open();
+  await clickAttach();
+  expect(card.actions).toEqual([['pick', undefined]]);
+  act(() => setDataOwnerGeneration('first'));
+  await settle(() => upload.resolve({ ok: true, attachment: null }));
+  expect(rendered.getByLabelText('body')).toBeTruthy();
+  expect(card.actions).toEqual([['pick', undefined]]);
+  expect(card.error).not.toHaveBeenCalled();
+  expect(pendingGhostCardFormDelivery(card.sessionId)).toBeUndefined();
+});
+
 it.each((['same', 'next', 'unmounted', 'round trip'] as const))('reports a refused attachment only to the owner who asked: %s', async boundary => {
   const card = renderWaitingCard('mail', false, async () => pickedAttachment);
   const { rendered } = await card.open();

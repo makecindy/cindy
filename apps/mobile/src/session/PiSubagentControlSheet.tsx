@@ -381,7 +381,9 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       }
       readEpoch.current++;
       if (action !== 'stop') setDrafts(current => ({ ...current, [draftKey]: '' }));
-      await read(true);
+      const refreshed = read(true);
+      const changesRunStatus = action === 'stop' || action === 'resume';
+      if (changesRunStatus) await refreshed;
     } catch (cause) {
       if (isCurrent()) {
         const stopFailure = action === 'stop' ? remoteSubagentStopFailureKind(cause) : null;

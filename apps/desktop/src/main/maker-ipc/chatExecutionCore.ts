@@ -6,7 +6,7 @@ import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOw
 import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, BOT_GROUP_QUOTE_EXCERPT_MAX, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
-  buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
+  buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, isBotGroupNoReplyText, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   isBotGroupQuoteSource, resolveBotGroupEffectiveThreadRootId, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLiveTaskView, type BotGroupLocalFailureDiagnostic,
@@ -17,6 +17,7 @@ import {
   type GroupBotSettingsEntry,
 } from '../../shared/groupBotSettings.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
+import { isAcpToolFreeTurnUnsupportedError } from '../../shared/inputError.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId, type DeliverToCanonical } from '../companion-cloud/directRoom.js';
@@ -175,6 +176,7 @@ export interface ChatExecutionRun {
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
+  noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit' | 'model-no-reply';
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
   startedTasks?: ChatExecutionStartedTask[];
   attachedTasks?: {
@@ -208,10 +210,14 @@ export interface ChatExecutionRun {
   unsupportedStartEffort?: 'assistant' | { roomId: string; botId: string; sourceMessageId: string; groupOverride: boolean };
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
+  noticeThreadRootId?: string;
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
 }
 class ReadOnlyEngineUnsupportedError extends Error {
   constructor(readonly threadRootId: string | undefined) { super('READ_ONLY_ENGINE_UNSUPPORTED'); }
+}
+class ChatOnlyEngineUnsupportedError extends Error {
+  constructor(readonly threadRootId: string | undefined) { super('CHAT_ONLY_ENGINE_UNSUPPORTED'); }
 }
 const TURN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const LANE_SWEEP_MS = 10_000;
@@ -1169,10 +1175,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         if (isRegularGroupGuest && localBotSettings) {
           if (localBotSettings.whoCanAsk === 'trusted' && (!execution.requester_id || !localBotSettings.trustedMemberIds.includes(execution.requester_id))) {
+            run.noReplyReason = 'guest-policy-trusted-requester';
             await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
             return;
           }
           if (localBotSettings.idleGuestLimitEnabled && (runtimeState.guestPaused || runtimeState.consecutiveGuestReplies >= localBotSettings.idleGuestLimitMax)) {
+            run.noReplyReason = 'guest-policy-idle-limit';
             await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
             return;
           }
@@ -1231,6 +1239,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           }
         }
         const threadRootId = run.plan || digest ? undefined : effectiveThreadRootId(s.room, execution, source) ?? undefined;
+        run.noticeThreadRootId = threadRootId;
         const member = s.members.find(candidate => candidate.id === execution.bot_id);
         const participant = member?.name || bot.displayName;
         const purpose = digest ? t('bots.groupChat.mask.digestLabel')
@@ -1669,6 +1678,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           run.lifecycle.markDispatched();
         } });
       if (!dispatched.ok) {
+        if (isAcpToolFreeTurnUnsupportedError(dispatched.message)) throw new ChatOnlyEngineUnsupportedError(run.noticeThreadRootId);
         throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
           code: dispatched.errorCode,
         });
@@ -1678,9 +1688,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       changed(s.room.id);
     } catch (error) {
-      if (error instanceof ReadOnlyEngineUnsupportedError) {
-        await postCapabilityNotice(run, 'READ_ONLY_ENGINE_UNSUPPORTED', error.threadRootId);
-        if (!run.plan) {
+      if (error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError) {
+        await postCapabilityNotice(run, error instanceof ReadOnlyEngineUnsupportedError
+          ? 'READ_ONLY_ENGINE_UNSUPPORTED' : 'CHAT_ONLY_ENGINE_UNSUPPORTED', error.threadRootId);
+        if (!run.plan && !run.execution.mask_owner_id) {
           await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
           return;
         }
@@ -1960,6 +1971,18 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
+    if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
+    if (terminal.outcome === 'error' && terminal.capabilityNotice) {
+      const notice = postCapabilityNotice(run, terminal.capabilityNotice, run.noticeThreadRootId);
+      if (!run.plan && !run.execution.mask_owner_id) {
+        const settlement = settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+        await Promise.all([notice, settlement]);
+        return true;
+      }
+      const settlement = settleExecution(run, terminal, terminal.undispatched);
+      await Promise.all([notice, settlement]);
+      return true;
+    }
     await settleExecution(run, terminal, terminal.undispatched);
     return true;
   }
@@ -2027,6 +2050,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     renewLeases,
     syncTaskCards,
     hasFollowedTaskCards: taskCards.hasFollowedCards,
+    hasTaskReturnAuthorization: taskCards.hasTaskReturnAuthorization,
     isTaskCardOpener: taskCards.isTaskCardOpener,
     taskReturnTarget: taskCards.taskReturnTarget,
     heartbeat() {

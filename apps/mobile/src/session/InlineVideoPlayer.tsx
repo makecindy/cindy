@@ -31,12 +31,13 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   const [source, setSource] = useState<string | null>(null);
   const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
   const [preview, setPreview] = useState(false);
+  const [startAt, setStartAt] = useState(0);
   const original = useRef(false);
   const [started, setStarted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  const smaller = useRef<AbortController | null>(null);
+  const smaller = useRef<{ controller: AbortController; slow: SlowVideoStart } | null>(null);
   const promote = useRef<(() => void) | undefined>(undefined);
   const timing = useRef<MessageImageOpen | undefined>(undefined);
   const streaming = useRef(false);
@@ -53,12 +54,12 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   }, [fullscreen, pin, row, source]);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
-    return () => { subscription.remove(); pending.current?.abort(); smaller.current?.abort(); timing.current?.record('left'); releaseSource.current?.(); };
+    return () => { subscription.remove(); pending.current?.abort(); smaller.current?.controller.abort(); timing.current?.record('left'); releaseSource.current?.(); };
   }, []);
   useEffect(() => {
     if (!active || (covered && !source)) {
       pending.current?.abort(); pending.current = null; setLoading(false);
-      smaller.current?.abort();
+      smaller.current?.controller.abort();
       if (!source || started || streaming.current) timing.current?.record('left');
       if (!source && !original.current) setStarted(false);
       if (streaming.current && !started) {
@@ -127,29 +128,38 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   const switchToOriginal = () => {
     if (original.current || pending.current) return;
     original.current = true;
-    smaller.current?.abort();
+    smaller.current?.controller.abort();
     setFullscreen(false);
     timing.current?.record('left');
     releaseSource.current?.();
     releaseSource.current = undefined;
     streaming.current = false;
     setSource(null);
+    setStartAt(0);
     setPreview(false);
     if (active && !covered) void prepare(started);
   };
   const requestSmallerVideo = (slow: SlowVideoStart) => {
-    if (!resolve || !source || preview || original.current || smaller.current?.signal.aborted === false || Platform.OS !== 'ios'
+    if (!resolve || !source || preview || original.current || Platform.OS !== 'ios'
       || videoCompatForPlatform(url, 'ios') || videoCompatForPlatform(label, 'ios')) return;
-    const controller = new AbortController();
-    smaller.current = controller;
-    void resolve({ kind: 'video', url, previewable: false, adaptivePlayback: 'stalled' }, { front: true, signal: controller.signal })
+    const inFlight = smaller.current;
+    if (inFlight && !inFlight.controller.signal.aborted) {
+      inFlight.slow = slow;
+      return;
+    }
+    const flight = { controller: new AbortController(), slow };
+    smaller.current = flight;
+    return resolve({ kind: 'video', url, previewable: false, adaptivePlayback: 'stalled' }, { front: true, signal: flight.controller.signal })
       .then(media => {
-        if (controller.signal.aborted || currentSource.current !== source || !media.playbackPreview || !media.previewable || !slow.needed()) {
+        const current = smaller.current === flight ? flight.slow : slow;
+        if (flight.controller.signal.aborted || currentSource.current !== source || !media.playbackPreview || !media.previewable || !current.needed()) {
           media.closeUnusedStream?.();
+          if (media.playbackPreview && smaller.current === flight) smaller.current = null;
           return;
         }
         releaseSource.current?.();
         releaseSource.current = media.protectLocalFile?.();
+        setStartAt(current.startAt());
         streaming.current = !!media.isAvailable;
         setPreview(true);
         setMimeType(media.mimeType);
@@ -178,7 +188,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     <View style={[frame, { backgroundColor: colors.surface }]}>
     {source ? <View pointerEvents={started ? 'auto' : 'none'} accessibilityElementsHidden={!started}
       importantForAccessibility={started ? 'auto' : 'no-hide-descendants'}>
-      <NativeVideoPlayer key={source} url={source} visible={active && !covered} autoPlay={started} nativeControls={started}
+      <NativeVideoPlayer key={source} url={source} visible={active && !covered} autoPlay={started} startAt={startAt} nativeControls={started}
         onFullscreenChange={setFullscreen} onSlowStart={requestSmallerVideo} timing={timing.current} onVideoSize={setVideoSize}
         style={[frame, { flex: 0, backgroundColor: colors.surface }]} testID="message.inlineVideo"
         onError={() => {

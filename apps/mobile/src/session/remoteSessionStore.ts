@@ -196,6 +196,7 @@ export type RemoteSessionReconnectAttempt = {
   attempt?: number;
   maxAttempts?: number;
   kind?: 'reconnect' | 'overload' | 'rate-limit' | 'retry';
+  providerGuidance?: string;
 };
 
 interface SessionMessageSyncMarker {
@@ -3833,7 +3834,9 @@ function mergeRemoteTextEvent(
     ) {
       rememberStreamingAssistantDeviceId(sessionId, clientId, deviceId);
     }
-    return changed || clientIdResolution.changed || itemBoundaryChanged;
+    const applied = changed || clientIdResolution.changed || itemBoundaryChanged;
+    clearCompactingStatusOnAcceptedForegroundText(sessionId, event, deviceId, applied);
+    return applied;
   }
 
   const currentText = existing ? contentToPreview(existing.content) : '';
@@ -3917,6 +3920,16 @@ function mergeRemoteTextEvent(
     rememberStreamingAssistantDeviceId(sessionId, clientId, deviceId);
   }
   const applied = changed || clientIdResolution.changed || itemBoundaryChanged;
+  clearCompactingStatusOnAcceptedForegroundText(sessionId, event, deviceId, applied);
+  return applied;
+}
+
+function clearCompactingStatusOnAcceptedForegroundText(
+  sessionId: string,
+  event: Record<string, unknown>,
+  deviceId: string | undefined,
+  applied: boolean,
+): void {
   if (
     applied
     && event.turnScope !== 'background'
@@ -3925,7 +3938,6 @@ function mergeRemoteTextEvent(
   ) {
     clearSessionCompactingStatus(sessionId, 'Generating...');
   }
-  return applied;
 }
 
 function isForeignDeviceBlockedByPendingAssembly(
@@ -6164,11 +6176,16 @@ export const remoteSessionStore = {
         }
       }
       if (!skipRunStatus) {
+        const keepProviderGuidance = current.isRunning
+          && activityPhase !== 'needs-interaction'
+          && Boolean(current.reconnectAttempt?.providerGuidance);
         const next = clearLiveGenerationOnWideRunStart(current, {
           ...current,
           isRunning: running,
           runtimeTurnRunning: running,
-          reconnectAttempt: running && hasNewerMakerActivity ? current.reconnectAttempt : null,
+          reconnectAttempt: running && (hasNewerMakerActivity || keepProviderGuidance)
+            ? current.reconnectAttempt
+            : null,
           sideTaskRunning: running ? current.sideTaskRunning : false,
           startedAt: running ? (current.startedAt ?? Date.now()) : null,
         });
@@ -6935,7 +6952,7 @@ export const remoteSessionStore = {
         if (hostTurnReset || textFlushed) emit();
         return;
       }
-      const retry = readModelRequestRetry(data);
+      const retry = readModelRequestRetry(data, event.source);
       const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
       const reconnectAttempt = data?.willRetry === true
         ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
@@ -7121,7 +7138,8 @@ export const remoteSessionStore = {
         runtimeTurnRunning: typeof data?.isRunning === 'boolean' ? data.isRunning : current.runtimeTurnRunning,
         ...(current.hasTerminalError !== undefined ? { hasTerminalError: current.hasTerminalError } : {}),
         ...(current.terminalError !== undefined ? { terminalError: current.terminalError } : {}),
-        reconnectAttempt: null,
+        reconnectAttempt: isRunning && !isTurnStart && current.reconnectAttempt?.providerGuidance
+          ? current.reconnectAttempt : null,
         sideTaskRunning: isRunning ? data?.skipTurnReset === true : false,
         startedAt: isRunning ? (current.startedAt ?? Date.now()) : null,
         status: rawStatus ?? current.status,

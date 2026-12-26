@@ -76,6 +76,35 @@ export function useGroupMaskControls(groupId?: string) {
 
 export const GROUP_MASK_SETTINGS_PARAM = 'groupMask';
 
+const openGroupMentionPopovers = new Set<symbol>();
+const groupMentionPopoverListeners = new Set<() => void>();
+
+function notifyGroupMentionPopoverListeners(): void {
+  for (const listener of groupMentionPopoverListeners) listener();
+}
+
+export function hasOpenGroupMentionPopover(): boolean {
+  return openGroupMentionPopovers.size > 0;
+}
+
+export function subscribeGroupMentionPopoverPresence(listener: () => void): () => void {
+  groupMentionPopoverListeners.add(listener);
+  return () => { groupMentionPopoverListeners.delete(listener); };
+}
+
+export function useGroupMentionPopoverPresence(open: boolean): void {
+  useEffect(() => {
+    if (!open) return;
+    const token = Symbol();
+    openGroupMentionPopovers.add(token);
+    notifyGroupMentionPopoverListeners();
+    return () => {
+      openGroupMentionPopovers.delete(token);
+      notifyGroupMentionPopoverListeners();
+    };
+  }, [open]);
+}
+
 export function useReadVisibleMention(groupId: string | undefined, threadRootId: string | undefined, messageId: string, target: RefObject<HTMLElement | null>) {
   const history = useGroupMentionHistory(groupId ?? '');
   const unread = !!groupId && !history?.retryRead && !!history?.unreadMentions.some(entry =>
@@ -94,7 +123,7 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
     const viewport = element.closest<HTMLElement>('[data-group-mention-viewport]');
     const viewHeight = () => viewport?.clientHeight || document.documentElement.clientHeight || window.innerHeight;
     const foreground = () => active && !hidden && document.visibilityState === 'visible' && document.hasFocus()
-      && !hasOpenLightboxLayer() && isDataOwnerGenerationCurrent(owner);
+      && !hasOpenLightboxLayer() && !hasOpenGroupMentionPopover() && isDataOwnerGenerationCurrent(owner);
     const exposed = () => element.isConnected && !element.closest('[aria-hidden="true"], [inert], [hidden]')
       && getComputedStyle(element).visibility === 'visible';
     const observe = () => {
@@ -132,6 +161,7 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
     }
     const offHidden = window.electronAPI?.onWindowHiddenChange?.(value => { hidden = value; observe(); });
     const offLightbox = subscribeLightboxLayerPresence(observe);
+    const offPopover = subscribeGroupMentionPopoverPresence(observe);
     window.addEventListener('focus', observe);
     window.addEventListener('blur', observe);
     document.addEventListener('visibilitychange', observe);
@@ -144,6 +174,7 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
       visibility.disconnect();
       offHidden?.();
       offLightbox();
+      offPopover();
       window.removeEventListener('focus', observe);
       window.removeEventListener('blur', observe);
       document.removeEventListener('visibilitychange', observe);

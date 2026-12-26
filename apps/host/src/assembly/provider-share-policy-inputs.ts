@@ -6,12 +6,19 @@ import {
 import { readLegacyCodexProviderId, readPool, readOpenAiLegacyAccountsIfReadable } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { currentProviderPartyUsageStore, type ProviderPartyUsageStore } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { readStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
+import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { createSharePolicyInputs, type SharePolicyInputs } from '../agent/wave4/providerSharePolicyInputsCore.js';
-import { createShareQuotaInputs, readShareQuotaPool, type SharePoolPlacement, type ShareQuotaInputs } from '../agent/wave4/providerShareQuotaInputsCore.js';
+import {
+  createShareQuotaInputs, readShareQuotaPool, shareQuotaLoginTargets, type SharePoolPlacement, type ShareQuotaInputs,
+} from '../agent/wave4/providerShareQuotaInputsCore.js';
 
 export interface HostShareQuotaInputs extends
-  Omit<ShareQuotaInputs, 'pluginEngineSuspended' | 'pluginEnginePoolUsages' | 'pool' | 'readUsage' | 'legacyCodexProvider'> {
+  Omit<ShareQuotaInputs, 'pluginEngineSuspended' | 'pluginEnginePoolUsages' | 'prepareLogins' | 'pool' | 'liveUsage' | 'readUsage' | 'legacyCodexProvider'> {
+  prepareLogin(kind: SubscriptionProvider, accountId: string, check: () => void): Promise<void>;
   subscriptionLogin: SharePoolPlacement['login'];
+  subscriptionUsage(
+    kind: SubscriptionProvider, accountId: string, login: NonNullable<ReturnType<SharePoolPlacement['login']>>,
+  ): ReturnType<ShareQuotaInputs['liveUsage']>;
 }
 
 export interface HostSharePolicyInputs extends Omit<SharePolicyInputs, 'partyUsage'>, HostShareQuotaInputs {
@@ -30,18 +37,24 @@ export function createHostSharePolicyInputs(inputs: HostSharePolicyInputs) {
 }
 
 export function createHostShareQuotaInputs(inputs: HostShareQuotaInputs) {
+  const placement: SharePoolPlacement = {
+    readable: () => !!readOpenAiLegacyAccountsIfReadable() && !!readCreatedSubscriptionProvidersIfReadable(),
+    resolve: resolveSubscriptionPoolProvider,
+    read: readPool,
+    placement: accountProviderId,
+    pinned: pinnedOwnAccount,
+    login: (kind, accountId) => inputs.subscriptionLogin(kind, accountId),
+  };
   return createShareQuotaInputs({
     ...inputs,
     pluginEngineSuspended: key => readPluginEnginePrefs(key).suspended === true,
     pluginEnginePoolUsages: readPluginEnginePoolAccountUsages,
-    pool: id => readShareQuotaPool(id, {
-      readable: () => !!readOpenAiLegacyAccountsIfReadable() && !!readCreatedSubscriptionProvidersIfReadable(),
-      resolve: resolveSubscriptionPoolProvider,
-      read: readPool,
-      placement: accountProviderId,
-      pinned: pinnedOwnAccount,
-      login: (kind, accountId) => inputs.subscriptionLogin(kind, accountId),
-    }),
+    async prepareLogins(id, check) {
+      const targets = shareQuotaLoginTargets(id, placement);
+      if (targets) await Promise.all(targets.accountIds.map(accountId => inputs.prepareLogin(targets.kind, accountId, check)));
+    },
+    pool: id => readShareQuotaPool(id, placement),
+    liveUsage: (kind, { id, identity, generation }) => inputs.subscriptionUsage(kind, id, { usageFingerprint: identity, generation }),
     readUsage: readStoredAccountUsage,
     legacyCodexProvider: readLegacyCodexProviderId,
   });

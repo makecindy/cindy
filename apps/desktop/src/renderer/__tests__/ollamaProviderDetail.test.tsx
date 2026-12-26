@@ -110,7 +110,12 @@ describe('Ollama catalog download errors', () => {
     ['manifest unknown', 'settings.providers.local.pullError.not-found'],
     ['unauthorized', 'settings.providers.local.pullError.unauthorized'],
     ['no space left on device', 'bots.import.diskFull'],
+    ['There is not enough space on the disk.', 'bots.import.diskFull'],
+    ['The disk is full.', 'bots.import.diskFull'],
     ['permission denied', 'bots.import.permissionDenied'],
+    ['Access is denied.', 'bots.import.permissionDenied'],
+    ['read ECONNRESET', 'settings.providers.local.pullError.refused'],
+    ['Get https://registry.example/v2/blobs: read: connection reset by peer', 'settings.providers.local.pullError.generic'],
     ['', 'settings.providers.local.pullError.generic'],
   ])('keeps the hint for %s until retry starts', async (message, hint) => {
     pull.mockRejectedValueOnce(new Error(message));
@@ -172,7 +177,11 @@ describe('Ollama failure reasons reported before a generic rejection', () => {
 
   it.each([
     ['write: no space left on device', diskFull],
+    ['write: There is not enough space on the disk.', diskFull],
     ['open: permission denied', 'bots.import.permissionDenied'],
+    ['open: Access is denied.', 'bots.import.permissionDenied'],
+    ['ollama pull interrupted', 'settings.providers.local.pullError.refused'],
+    ['read ECONNRESET', 'settings.providers.local.pullError.refused'],
     ['ollama /api/pull failed (404): not-found', 'settings.providers.local.pullError.not-found'],
   ])('shows %s on the card and in the toast', async (message, hint) => {
     const attempt = await begin();
@@ -426,6 +435,22 @@ describe('Ollama failure reasons across list refreshes', () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
     cleanup();
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the failure reason on a paused manual download', async () => {
+    const attempt = deferred<{ ok: boolean }>();
+    pull.mockReturnValueOnce(attempt.promise);
+    await mount();
+    const input = document.getElementById('ollama-manual-download')!;
+    fireEvent.change(input, { target: { value: 'custom:7b' } });
+    const buttons = screen.getAllByText(downloadLabel);
+    fireEvent.click(buttons[buttons.length - 1]!);
+    act(() => onProgress({ ...at(40), name: 'custom:7b' }));
+    await act(async () => attempt.reject(new Error('no space left on device')));
+    list.mockResolvedValue(snapshot([{ ...at(30, 'paused'), name: 'custom:7b' }]));
+    await act(async () => onCatalog());
+    expect(screen.getByText(diskFull)).toBeTruthy();
+    expect(resume()).toBeTruthy();
   });
 
   it('leaves an ordinary pause without a failure reason', async () => {
