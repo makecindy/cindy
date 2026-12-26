@@ -1196,7 +1196,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (message.id !== id || (message.conversationId !== undefined && message.conversationId !== room)) throw new Error('INVALID_CHAT_RESPONSE');
       return message;
     };
-    // Media registration and sealing can be retried until the reply itself is dispatched.
     const media = createHostCompanionMedia(
       (route, method, body, actorId) => request(route, method, body, actorId, false, true),
       () => { assertController(); return active.current(); }, endpoint,
