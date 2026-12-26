@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { createImagePreviewCache } from '../device-link/chatThumbnail.js';
+import { createImagePreviewCache, withThumbnailRenderTimeout } from '../device-link/chatThumbnail.js';
 import { collectStreamWithLimit } from '../lightboxMediaActions.js';
 import { createLogger } from '../logger.js';
 import { describeErrorChain } from '../utils/errorChain.js';
@@ -13,6 +13,7 @@ const log = createLogger('svgPreview');
 
 const MAX_ACTIVE = 2;
 const MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 30_000;
 const MAX_FAILURES = 64;
 const RETRY_FAILED_AFTER_MS = 10 * 60_000;
 const REPORT_INTERVAL_MS = 60_000;
@@ -109,17 +110,25 @@ export function createSvgPreviewResponder(render: RenderPreview): SvgPreviewResp
   }
 
   async function respondToDownload(download: () => Promise<Response>): Promise<Response> {
-    const original = await download();
-    if (!original.ok || !original.body) return original;
-    const reader = original.body.getReader();
-    let svg: Buffer;
+    const source: { reader?: ReadableStreamDefaultReader<Uint8Array>; expired?: boolean } = {};
+    async function receive(): Promise<Buffer | Response> {
+      const original = await download();
+      if (source.expired) void original.body?.cancel().catch(() => {});
+      if (source.expired || !original.ok || !original.body) return original;
+      source.reader = original.body.getReader();
+      return collectStreamWithLimit(source.reader, MAX_DOWNLOAD_BYTES);
+    }
+    let received: Buffer | Response;
     try {
-      svg = await collectStreamWithLimit(reader, MAX_DOWNLOAD_BYTES);
+      received = await withThumbnailRenderTimeout(receive(), DOWNLOAD_TIMEOUT_MS);
     } catch (error) {
-      await reader.cancel().catch(() => {});
+      source.expired = true;
+      void source.reader?.cancel().catch(() => {});
       report('download', error);
       return unavailable();
     }
+    if (received instanceof Response) return received;
+    const svg = received;
     return respond(createHash('sha256').update(svg).digest('hex'), () => withTemporaryFile(svg, render));
   }
 

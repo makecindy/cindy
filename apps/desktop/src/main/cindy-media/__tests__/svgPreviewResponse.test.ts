@@ -124,9 +124,33 @@ describe('SVG preview of a download', () => {
     expect(fetched.toSorted()).toEqual(['a', 'b', 'c', 'd']);
   });
 
+  it('lets the others continue when two sources stall, and drops what arrives too late', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const render = vi.fn(async () => PNG);
+    const responder = createSvgPreviewResponder(render);
+    const cancelReading = vi.fn();
+    const cancelLate = vi.fn();
+    const late = gate<Response>();
+    const stalled = [
+      responder.fromDownload(() => late.opened),
+      responder.fromDownload(async () => new Response(new ReadableStream({ cancel: cancelReading }))),
+    ];
+    const healthy = responder.fromDownload(async () => new Response('<svg/>'));
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(render).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await Promise.all(stalled)).map((response) => response.status)).toEqual([422, 422]);
+    expect(cancelReading).toHaveBeenCalled();
+    expect((await healthy).status).toBe(200);
+    late.open(new Response(new ReadableStream({ cancel: cancelLate })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancelLate).toHaveBeenCalled();
+    expect(render).toHaveBeenCalledTimes(1);
+  });
+
   it('passes a failed download on without rendering', async () => {
     const render = vi.fn(async () => PNG);
-    const missing = new Response(null, { status: 404 });
+    const missing = new Response('not found', { status: 404 });
     expect(await createSvgPreviewResponder(render).fromDownload(async () => missing)).toBe(missing);
     expect(render).not.toHaveBeenCalled();
   });
