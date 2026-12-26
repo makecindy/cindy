@@ -200,6 +200,11 @@ export function supplementalConversationAmounts(metaValue: unknown): UsageCostMo
 export function messageCostParts(total: UsageCostMoney, detailsValue: unknown) {
   const details = record(detailsValue);
   const { conversation, additional } = splitUsageCost(total, details.additionalCosts);
+  if (Array.isArray(details.userTurnConversationAmounts) && additional.some(value => value.kind === "value-estimate")) {
+    const chat = details.userTurnConversationAmounts.map(normalizeUsageCostMoney)
+      .filter((value): value is UsageCostMoney => !!value && value.amount > 1e-9);
+    if (chat.length) return { conversation: chat, additional };
+  }
   const snapshot = Array.isArray(details.userTurnAmounts)
     ? details.userTurnAmounts.map(normalizeUsageCostMoney).filter((v): v is UsageCostMoney => v !== null)
     : [];
