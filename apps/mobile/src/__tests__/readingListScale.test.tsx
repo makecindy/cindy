@@ -5,6 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { homeSessionRowMetrics } from '@/session/homeSessionRowMetrics';
+import { TeammateGenerationLabel } from '@/session/TeammateGenerationLabel';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
 import { readingLayout } from '@/theme/readingLayout';
 import { scaleSheetText, useReadingThemedStyles, type ReadingLayout } from '@/theme/useReadingStyles';
@@ -14,6 +15,7 @@ import {
   READING_SCALES,
   READING_SCALE_VALUES,
   textStyles,
+  typeScale,
   type ThemeColors,
 } from '@/theme/tokens';
 
@@ -30,6 +32,11 @@ vi.mock('react-native', () => ({
   useColorScheme: () => 'light',
   Platform: { select: () => 'monospace' },
   StyleSheet: { create: <T,>(styles: T) => styles },
+}));
+const runningPreview = vi.hoisted(() => ({ style: {} as Record<string, unknown> }));
+vi.mock('@/session/useCompanionGenerationCopy', () => ({ useCompanionGenerationCopy: () => 'Working' }));
+vi.mock('@/session/WorkingStatusText', () => ({
+  WorkingStatusText: ({ style }: { style: Record<string, unknown> }) => { runningPreview.style = style; return null; },
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -103,6 +110,7 @@ function Consumer() {
   const theme = useTheme();
   renders.push(useReadingThemedStyles(makeListSheet));
   return <>
+    <TeammateGenerationLabel deviceId="device" botId="bot" generation={{ phase: 'replying', startedAt: 1 }} />
     <button onClick={() => void theme.setReadingScale('lg')}>lg</button>
     <button onClick={() => void theme.setReadingScale('md')}>md</button>
   </>;
@@ -141,6 +149,17 @@ describe('list styles follow the reading size setting', () => {
     await click('lg');
     expect(renders.at(-1)).toBe(large);
   });
+
+  it('keeps a running teammate preview at the same size as its idle preview', async () => {
+    await act(async () => root.render(<ThemeProvider><Consumer /></ThemeProvider>));
+    await click('md');
+    expect(runningPreview.style).toMatchObject({ fontSize: typeScale.bodySmall, lineHeight: lineHeight.subtitle });
+    await click('lg');
+    expect(runningPreview.style).toMatchObject({
+      fontSize: typeScale.bodySmall * READING_SCALE_VALUES.lg,
+      lineHeight: Math.round(lineHeight.subtitle * READING_SCALE_VALUES.lg),
+    });
+  });
 });
 
 describe('main list surfaces use the reading-size styles', () => {
@@ -152,6 +171,9 @@ describe('main list surfaces use the reading-size styles', () => {
     'src/session/CompanionListRow.tsx',
     'src/session/HomeChromeDrawer.tsx',
     'src/session/SettingsGroupRows.tsx',
+    'src/session/TeammateGenerationLabel.tsx',
+    'src/session/EarlierTasksFooter.tsx',
+    'src/session/RemoteTaskSuggestions.tsx',
   ];
 
   it.each(surfaces)('%s', (path) => {
