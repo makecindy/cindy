@@ -527,6 +527,7 @@ import {
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
 } from '../device-link/controllerDisplayNameFreshness';
+import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN, DB_RPC_CANCELLED } from '../localDb/client/DbTransport';
 import { setRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary';
 import { hasBroadcastTapListener, tapWindowBroadcast } from '../device-link/broadcast-tap';
 import {
@@ -2669,7 +2670,7 @@ describe('被控端订阅 registry + topic 转发', () => {
   });
 
   describe('会话活动出站整流(latest-wins 暂存)', () => {
-    it('窗口占用达软上限时暂存并合并同会话帧;窗口空出后只发最新值', async () => {
+    it('窗口占满时更新进度不让任务退到队尾，窗口空出后只发最新值', async () => {
       vi.useFakeTimers();
       try {
         remoteControlEnabled = true;
@@ -2680,8 +2681,8 @@ describe('被控端订阅 registry + topic 转发', () => {
 
         setReliableSendQueueDepth(dispatchTesting.sessionActivityWindowSoftCap);
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running', compactDetail: 'step 1' });
-        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running', compactDetail: 'step 2' });
         tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's2', phase: 'running', compactDetail: 'other' });
+        tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running', compactDetail: 'step 2' });
         expect(calls.push).toEqual([]);
         expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(2);
 
@@ -2741,6 +2742,66 @@ describe('被控端订阅 registry + topic 转发', () => {
           },
         ]);
       } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('rechecks activity visibility after a stalled DB read, retaining only the latest authorized state', async () => {
+      vi.useFakeTimers();
+      try {
+        remoteControlEnabled = true;
+        const { client, calls, feed } = makeFakeClient();
+        wireInboundDispatch(client);
+        feed(subFrame('ctrl-a', SUB, ['sessions'], 'MacA'));
+        calls.push.length = 0;
+        const attempts = new Map<string, number>();
+        setRemoteBotSessionLookup(async id => {
+          const attempt = (attempts.get(id) ?? 0) + 1;
+          attempts.set(id, attempt);
+          if (attempt === 1) throw createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'worker timeout');
+          return id === 'hidden' ? 'hidden' : 'ordinary';
+        });
+        for (const sessionId of ['busy', 'finished', 'hidden']) {
+          tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(calls.push).toEqual([]);
+          if (sessionId === 'finished') tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'completed' });
+          await vi.advanceTimersByTimeAsync(dispatchTesting.sessionActivityDrainRetryMs);
+          expect(calls.push.map(item => item.payload)).toEqual(sessionId === 'hidden' ? [] : [
+            { sessionId, phase: sessionId === 'finished' ? 'completed' : 'running' },
+          ]);
+          expect(attempts.get(sessionId)).toBe(2);
+          calls.push.length = 0;
+        }
+      } finally {
+        setRemoteBotSessionLookup(null);
+        vi.useRealTimers();
+      }
+    });
+
+    it('bounds failed DB retries and lets the next task through', async () => {
+      vi.useFakeTimers();
+      try {
+        remoteControlEnabled = true;
+        const { client, calls, feed } = makeFakeClient();
+        wireInboundDispatch(client);
+        feed(subFrame('ctrl-a', SUB, ['sessions'], 'MacA'));
+        calls.push.length = 0;
+        let failures = 0;
+        setRemoteBotSessionLookup(async id => {
+          if (id === 'blocked') {
+            failures++;
+            throw createDbTransportError(DB_RPC_CANCELLED, 'cancelled');
+          }
+          return 'ordinary';
+        });
+        for (const sessionId of ['blocked', 'healthy']) tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(failures).toBe(3);
+        expect(calls.push.map(item => item.payload)).toEqual([{ sessionId: 'healthy', phase: 'running' }]);
+        expect(dispatchTesting.sessionActivityStageSize('ctrl-a')).toBe(0);
+      } finally {
+        setRemoteBotSessionLookup(null);
         vi.useRealTimers();
       }
     });

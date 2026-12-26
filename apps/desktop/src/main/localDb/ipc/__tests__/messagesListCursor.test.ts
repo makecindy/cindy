@@ -290,7 +290,8 @@ describe('local-db:messages:list cursor', () => {
       expect(second).toEqual(first);
       expect(await read()).toEqual(first);
       expect(stages).toEqual([
-        'local-db:messages:import', 'local-db:messages:query',
+        'local-db:messages:import',
+        ...Array<string>(5).fill('local-db:messages:query'),
         'local-db:messages:images', 'local-db:messages:costs',
         'local-db:messages:project', 'local-db:messages:hydrate',
       ]);

@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { holdError, type ProfileHold } from './agent/profile-hold.js';
+import { holdError, requestHold, runHostRequest, type ProfileHold } from './agent/profile-hold.js';
 import { requestPluginOauth, invalidatePluginOauth, supportsRemotePluginOauth } from '../../desktop/src/main/plugin-oauth/runtime.js';
 import WebSocket from 'ws';
 import { AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL } from '../../desktop/src/shared/agentIsland.js';
@@ -915,7 +915,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (held) throw holdError(held);
   };
   const refuseWhileHeld = () => assertWritable(businessWriteHold?.());
-  const refuseControlWhileHeld = () => assertWritable(deps.profileHold?.());
+  const refuseControlWhileHeld = () => assertWritable(requestHold(deps.profileHold?.() ?? null));
   const captureDeviceWorktreeWrite = () => captureHostWorktreeWrite({
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -1858,9 +1858,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
         modelGroupNoteText: {
-          t: key => routeI18n.t(key),
+          t: (key, locale) => routeI18n.t(key, locale),
           locale: () => routeI18n.getResolvedMainLocale(),
-          locationName: id => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice'),
+          locationName: (id, locale) => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice', locale),
         },
         assertOwnerCurrent: () => {
           assertCurrent();
@@ -2148,7 +2148,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     deps.maintenance?.assertAccepting();
     const run = () => registry.dispatch(channel, args);
-    const work = deps.withInputAttempt ? deps.withInputAttempt(run) : run();
+    const work = runHostRequest(() => deps.withInputAttempt ? deps.withInputAttempt(run) : run());
     pending.add(work);
     try { const result = await work; assertCurrent(); return result; }
     finally { pending.delete(work); }

@@ -493,6 +493,43 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(marketHook?.decisions.has('perm:always')).toBe(false);
   });
 
+  it('Forge 始终允许在 Hook 卡片使用持久授权措辞并说明作用范围', () => {
+    const forgeRequest: PermissionRequest = {
+      kind: 'permission',
+      requestId: 'req-plugin-forge-copy',
+      toolName: 'cindy.plugin.install',
+      input: { ghost_id: 'dev-tool', version: '1.1.0', operation: 'update', origin: 'forge' },
+      description: 'v1.1.0 · Locally developed plugin',
+      metadata: { hostOwnedConfirmation: 'plugin_install' },
+      suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    };
+    const hook = composeInteractionCard(forgeRequest)!;
+    expect(hook.card.buttons.map((button) => button.label)).toEqual(['允许一次', '始终允许', '拒绝']);
+    expect(hook.card.body).toContain('后续从同一目录更新此本地开发的插件时不再弹窗确认。');
+    expect(hook.decisions.get('perm:always')).toEqual({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    });
+
+    const sessionRequest: PermissionRequest = {
+      ...PERMISSION_RICH,
+      requestId: 'req-perm-session-copy',
+      metadata: { permissionScope: 'session' },
+    };
+    expect(composeInteractionCard(sessionRequest)?.card.buttons.map((button) => button.label))
+      .toContain('本任务总是允许');
+    expect(composeInteractionCard(sessionRequest)?.card.body)
+      .not.toContain('后续从同一目录更新此本地开发的插件时不再弹窗确认。');
+
+    setMainLocale('en');
+    const englishHook = composeInteractionCard(forgeRequest)!;
+    expect(englishHook.card.buttons.map((button) => button.label))
+      .toEqual(['Allow once', 'Always allow', 'Deny']);
+    expect(englishHook.card.body)
+      .toContain('Skip future confirmation prompts when updating this locally developed plugin from the same folder.');
+  });
+
   it('安全默认: IM cancelPending 与 hook defaultDecision 同形(只有 reason 由渠道给)', async () => {
     const reason = 'turn_closed';
     for (const req of [ASK_NO_OPTIONS, PLAN_LONG, PERMISSION_RICH]) {
