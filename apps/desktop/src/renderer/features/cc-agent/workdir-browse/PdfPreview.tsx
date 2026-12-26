@@ -36,6 +36,7 @@ export interface PdfPreviewProps {
   size: number;
   mtimeMs: number;
   cached?: boolean;
+  onRenderStateChange?: (state: 'rendered' | 'error') => void;
 }
 
 type RenderState =
@@ -251,8 +252,17 @@ function PdfPage({
   );
 }
 
-export function PdfPreview({ workdir, relPath, size, mtimeMs, cached }: PdfPreviewProps) {
+export function PdfPreview({
+  workdir,
+  relPath,
+  size,
+  mtimeMs,
+  cached,
+  onRenderStateChange,
+}: PdfPreviewProps) {
   const localVersion = cached ? null : `${size}:${mtimeMs}`;
+  const onRenderStateChangeRef = useRef(onRenderStateChange);
+  onRenderStateChangeRef.current = onRenderStateChange;
   const { t } = useTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pagesHostRef = useRef<HTMLDivElement>(null);
@@ -421,6 +431,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs, cached }: PdfPrevi
         error: String(error),
       });
       setState({ kind: 'error', message: String(error) });
+      onRenderStateChangeRef.current?.('error');
     },
     [relPath],
   );
@@ -476,12 +487,14 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs, cached }: PdfPrevi
         setPdfDoc(pdf);
         setPageCount(pdf.numPages);
         setState({ kind: 'rendered', pageCount: pdf.numPages });
+        onRenderStateChangeRef.current?.('rendered');
       } catch (err) {
         if (cancelled) return;
         log.warn('pdf render failed', { relPath, error: String(err) });
         setPdfDoc(null);
         setPageCount(0);
         setState({ kind: 'error', message: String(err) });
+        onRenderStateChangeRef.current?.('error');
       }
     })();
 

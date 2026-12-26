@@ -133,6 +133,7 @@ export interface FileBodyViewProps {
     truncated: boolean;
     resolvedPath?: string;
   }) => void;
+  onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
   jumpQuery?: string | null;
   jumpLine?: number | null;
   onSearchJumpConsumed?: () => void;
@@ -152,6 +153,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     relPath,
     content,
     onSaved,
+    onPdfRenderStateChange,
     allowEdit = true,
     visible = true,
     autosaveReady = true,
@@ -788,6 +790,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         stale={content.stale === true}
         progress={content.progress}
         visible={visible}
+        onPdfRenderStateChange={onPdfRenderStateChange}
       />
     );
   }
@@ -841,10 +844,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     if (isPdfPath(content.stat.relPath)) {
       return (
         <PdfPreview
+          key={content.stat.relPath}
           workdir={workdir}
           relPath={content.stat.relPath}
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
+          onRenderStateChange={
+            onPdfRenderStateChange
+              ? (renderState) =>
+                  onPdfRenderStateChange(renderState === 'error', { relPath: content.stat.relPath })
+              : undefined
+          }
         />
       );
     }
@@ -1363,6 +1373,7 @@ function CachedFileView({
   stale,
   progress,
   visible,
+  onPdfRenderStateChange,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
@@ -1370,6 +1381,7 @@ function CachedFileView({
   visible: boolean;
   stale?: boolean;
   progress?: Extract<FileContent, { kind: 'fetching' }>;
+  onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -1386,7 +1398,13 @@ function CachedFileView({
         </div>
       )}
       <div className="min-h-0 flex-1">
-        <CachedFileBody workdir={workdir} stat={stat} cachePath={cachePath} visible={visible} />
+        <CachedFileBody
+          workdir={workdir}
+          stat={stat}
+          cachePath={cachePath}
+          visible={visible}
+          onPdfRenderStateChange={onPdfRenderStateChange}
+        />
       </div>
     </div>
   );
@@ -1453,11 +1471,13 @@ function CachedFileBody({
   stat,
   cachePath,
   visible,
+  onPdfRenderStateChange,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
   visible: boolean;
+  onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
 }) {
   const sep = Math.max(cachePath.lastIndexOf('/'), cachePath.lastIndexOf('\\'));
   const cacheDir = cachePath.slice(0, sep);
@@ -1495,7 +1515,22 @@ function CachedFileBody({
     return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
   }
   if (isPdf) {
-    return <PdfPreview cached workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
+    return (
+      <PdfPreview
+        key={cachePath}
+        cached
+        workdir={cacheDir}
+        relPath={cacheBase}
+        size={stat.size}
+        mtimeMs={stat.mtimeMs}
+        onRenderStateChange={
+          onPdfRenderStateChange
+            ? (renderState) =>
+                onPdfRenderStateChange(renderState === 'error', { relPath: stat.relPath, cachePath })
+            : undefined
+        }
+      />
+    );
   }
   if (isXlsx) {
     return (

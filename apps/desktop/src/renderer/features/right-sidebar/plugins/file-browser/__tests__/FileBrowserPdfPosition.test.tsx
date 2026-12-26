@@ -466,4 +466,489 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
     expect(readFileBytes).toHaveBeenCalledTimes(2);
     view.unmount();
   });
+
+  it('recovers a failed local PDF when switching away and back with unchanged metadata', async () => {
+    let fail = true;
+    const readFileBytes = vi.fn(async () => {
+      if (fail) throw new Error('EBUSY');
+      return { bytes: new Uint8Array([1, 2, 3]) };
+    });
+    vi.stubGlobal('electronAPI', {
+      readFileBytes,
+      fileBrowser: {
+        listDir: async () => [],
+        startWatch: async () => ({ ok: true }),
+        stopWatch: vi.fn(),
+        onEvent: () => () => {},
+        readFile: async () => ({ ok: false, code: 'BINARY_FILE' }),
+        stat: async ({ relPath }: { relPath: string }) => ({
+          relPath,
+          type: 'file' as const,
+          size: 2048,
+          mtimeMs: 100,
+        }),
+      },
+      search: { onEvent: () => () => {} },
+      onSelectionContextMenuAddToChat: () => () => {},
+    });
+
+    const ctx = {
+      sessionId: 's1',
+      tabId: 'pdf-local-error-recover',
+      remoteHostId: null,
+      deviceLinkDeviceId: null,
+      workdir: '/pdf-local-error-recover',
+      patchState: vi.fn(),
+      onVisibilityChange: vi.fn(),
+      setCloseInterceptor: () => () => {},
+    };
+    const state: FileBrowserState = { selectedFilePath: 'docs/a.pdf' };
+
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: i18n.t('attachmentPreview.retry') })).toBeTruthy(),
+    );
+    expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(0);
+
+    fail = false;
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+
+    await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5));
+    expect(readFileBytes).toHaveBeenCalledTimes(2);
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+
+    const scroller = installPageGeometry(view.container)!;
+    scroller.scrollTop = 1800;
+    fireEvent.scroll(scroller);
+    await waitFor(() =>
+      expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3'),
+    );
+
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector<HTMLElement>('.overflow-auto')).toBe(scroller);
+    expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
+    view.unmount();
+  });
+
+  it('recovers an initially offline device PDF whose stale cache copy was unreadable', async () => {
+    let online = false;
+    let cacheReadable = false;
+    const readFileBytes = vi.fn(async () => {
+      if (!cacheReadable) throw new Error('ENOENT');
+      return { bytes: new Uint8Array([1, 2, 3]) };
+    });
+    const fetchRemote = vi.fn(async () => ({
+      ok: true,
+      cachePath: '/cache/remote-a.pdf',
+      stale: !online,
+    }));
+    const readFile = vi.fn(async () => {
+      if (!online) throw new Error('offline');
+      return { ok: false, code: 'BINARY_FILE' };
+    });
+    const stat = vi.fn(async ({ relPath }: { relPath: string }) => ({
+      relPath,
+      type: 'file' as const,
+      size: 4096,
+      mtimeMs: 10,
+    }));
+    vi.stubGlobal('electronAPI', {
+      readFileBytes,
+      fileBrowser: {
+        listDir: async () => [],
+        startWatch: vi.fn(),
+        stopWatch: vi.fn(),
+        onEvent: () => () => {},
+        onTransferProgress: () => () => {},
+        readFile,
+        stat,
+        fetchRemote,
+        cachePut: vi.fn(),
+      },
+      deviceLink: {
+        subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+        onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+        invoke: async (_id: string, _channel: string, [args]: [{ op: string; relPath: string }]) => {
+          if (args.op === 'readFile') return readFile();
+          if (args.op === 'stat') return stat(args);
+          return [];
+        },
+      },
+      search: { onEvent: () => () => {} },
+      onSelectionContextMenuAddToChat: () => () => {},
+    });
+
+    const ctx = {
+      sessionId: 's1',
+      tabId: 'pdf-device-error-recover',
+      remoteHostId: null,
+      deviceLinkDeviceId: 'pdf-peer-err',
+      workdir: '/remote-pdf-error-recover',
+      patchState: vi.fn(),
+      onVisibilityChange: vi.fn(),
+      setCloseInterceptor: () => () => {},
+    };
+    const state: FileBrowserState = { selectedFilePath: 'docs/a.pdf' };
+
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: i18n.t('attachmentPreview.retry') })).toBeTruthy(),
+    );
+    expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(0);
+
+    online = true;
+    cacheReadable = true;
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+
+    await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5));
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.fileBody.cachedStaleNotice'))).toBeNull();
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+
+    const scroller = installPageGeometry(view.container)!;
+    scroller.scrollTop = 1800;
+    fireEvent.scroll(scroller);
+    await waitFor(() =>
+      expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3'),
+    );
+
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+    expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
+    view.unmount();
+  });
+
+  it('recovers a remote PDF after cached bytes fail with unchanged metadata and same cache path', async () => {
+    let fail = true;
+    const readFileBytes = vi.fn(async () => {
+      if (fail) throw new Error('EACCES');
+      return { bytes: new Uint8Array([1, 2, 3]) };
+    });
+    vi.stubGlobal('electronAPI', {
+      readFileBytes,
+      fileBrowser: {
+        listDir: async () => [],
+        startWatch: vi.fn(),
+        stopWatch: vi.fn(),
+        onEvent: () => () => {},
+        onTransferProgress: () => () => {},
+        readFile: async () => ({ ok: false, code: 'BINARY_FILE' }),
+        stat: async ({ relPath }: { relPath: string }) => ({
+          relPath,
+          type: 'file' as const,
+          size: 4096,
+          mtimeMs: 10,
+        }),
+        fetchRemote: async () => ({ ok: true, cachePath: '/cache/remote-a.pdf', stale: false }),
+        cachePut: vi.fn(),
+      },
+      search: { onEvent: () => () => {} },
+      onSelectionContextMenuAddToChat: () => () => {},
+    });
+
+    const ctx = {
+      sessionId: 's1',
+      tabId: 'pdf-remote-unchanged-error',
+      remoteHostId: 'ssh',
+      deviceLinkDeviceId: null,
+      workdir: '/remote-pdf-unchanged-error',
+      patchState: vi.fn(),
+      onVisibilityChange: vi.fn(),
+      setCloseInterceptor: () => () => {},
+    };
+    const state: FileBrowserState = { selectedFilePath: 'docs/a.pdf' };
+
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: i18n.t('attachmentPreview.retry') })).toBeTruthy(),
+    );
+    expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(0);
+
+    fail = false;
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+
+    await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5));
+    expect(readFileBytes).toHaveBeenCalledTimes(2);
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it('keeps manual retry working and ignores stale failure after switching away and back', async () => {
+    let call = 0;
+    let rejectStaleRetry!: (err: unknown) => void;
+    let resolveFresh!: (val: { bytes: Uint8Array }) => void;
+    const readFileBytes = vi.fn(() => {
+      call += 1;
+      if (call === 1) return Promise.reject(new Error('EBUSY'));
+      if (call === 2) {
+        return new Promise<{ bytes: Uint8Array }>((_resolve, reject) => {
+          rejectStaleRetry = reject;
+        });
+      }
+      if (call === 3) {
+        return new Promise<{ bytes: Uint8Array }>((resolve) => {
+          resolveFresh = resolve;
+        });
+      }
+      return Promise.resolve({ bytes: new Uint8Array([1, 2, 3]) });
+    });
+    vi.stubGlobal('electronAPI', {
+      readFileBytes,
+      fileBrowser: {
+        listDir: async () => [],
+        startWatch: async () => ({ ok: true }),
+        stopWatch: vi.fn(),
+        onEvent: () => () => {},
+        readFile: async () => ({ ok: false, code: 'BINARY_FILE' }),
+        stat: async ({ relPath }: { relPath: string }) => ({
+          relPath,
+          type: 'file' as const,
+          size: 2048,
+          mtimeMs: 100,
+        }),
+      },
+      search: { onEvent: () => () => {} },
+      onSelectionContextMenuAddToChat: () => () => {},
+    });
+
+    const ctx = {
+      sessionId: 's1',
+      tabId: 'pdf-local-manual-stale',
+      remoteHostId: null,
+      deviceLinkDeviceId: null,
+      workdir: '/pdf-local-manual-stale',
+      patchState: vi.fn(),
+      onVisibilityChange: vi.fn(),
+      setCloseInterceptor: () => () => {},
+    };
+    const state: FileBrowserState = { selectedFilePath: 'docs/a.pdf' };
+
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    const retryBtn = await waitFor(() =>
+      view.getByRole('button', { name: i18n.t('attachmentPreview.retry') }),
+    );
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(readFileBytes).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+    await waitFor(() => expect(readFileBytes).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      resolveFresh({ bytes: new Uint8Array([1, 2, 3]) });
+    });
+    await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5));
+
+    await act(async () => {
+      rejectStaleRetry(new Error('stale retry failed'));
+    });
+    expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5);
+    expect(view.queryByRole('button', { name: i18n.t('attachmentPreview.retry') })).toBeNull();
+
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5);
+    view.unmount();
+  });
+
+  it('clears failed state after manual retry succeeds so subsequent tab switches keep reading position', async () => {
+    let fail = true;
+    const readFileBytes = vi.fn(async () => {
+      if (fail) throw new Error('EBUSY');
+      return { bytes: new Uint8Array([1, 2, 3]) };
+    });
+    vi.stubGlobal('electronAPI', {
+      readFileBytes,
+      fileBrowser: {
+        listDir: async () => [],
+        startWatch: async () => ({ ok: true }),
+        stopWatch: vi.fn(),
+        onEvent: () => () => {},
+        readFile: async () => ({ ok: false, code: 'BINARY_FILE' }),
+        stat: async ({ relPath }: { relPath: string }) => ({
+          relPath,
+          type: 'file' as const,
+          size: 2048,
+          mtimeMs: 100,
+        }),
+      },
+      search: { onEvent: () => () => {} },
+      onSelectionContextMenuAddToChat: () => () => {},
+    });
+
+    const ctx = {
+      sessionId: 's1',
+      tabId: 'pdf-local-manual-retry-keep',
+      remoteHostId: null,
+      deviceLinkDeviceId: null,
+      workdir: '/pdf-local-manual-retry-keep',
+      patchState: vi.fn(),
+      onVisibilityChange: vi.fn(),
+      setCloseInterceptor: () => () => {},
+    };
+    const state: FileBrowserState = { selectedFilePath: 'docs/a.pdf' };
+
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    const retryBtn = await waitFor(() =>
+      view.getByRole('button', { name: i18n.t('attachmentPreview.retry') }),
+    );
+    fail = false;
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5));
+
+    const scroller = installPageGeometry(view.container)!;
+    scroller.scrollTop = 1800;
+    fireEvent.scroll(scroller);
+    await waitFor(() =>
+      expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3'),
+    );
+
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+
+    expect(view.container.querySelector<HTMLElement>('.overflow-auto')).toBe(scroller);
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+    expect((view.getByLabelText(i18n.t('attachmentPreview.pageNumber')) as HTMLInputElement).value).toBe('3');
+    view.unmount();
+  });
+
+  it('ignores stale remote recovery responses when switching tabs again during recovery', async () => {
+    let online = false;
+    let cacheReadable = false;
+    let fetchCount = 0;
+    let resolveStaleFetch!: (val: { ok: true; cachePath: string; stale: boolean }) => void;
+    const readFileBytes = vi.fn(async () => {
+      if (!cacheReadable) throw new Error('ENOENT');
+      return { bytes: new Uint8Array([1, 2, 3]) };
+    });
+    const fetchRemote = vi.fn(() => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return Promise.resolve({ ok: true as const, cachePath: '/cache/remote-a.pdf', stale: true });
+      }
+      if (fetchCount === 2) {
+        return new Promise<{ ok: true; cachePath: string; stale: boolean }>((resolve) => {
+          resolveStaleFetch = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true as const, cachePath: '/cache/remote-b.pdf', stale: false });
+    });
+    const readFile = vi.fn(async () => {
+      if (!online) throw new Error('offline');
+      return { ok: false, code: 'BINARY_FILE' };
+    });
+    const stat = vi.fn(async ({ relPath }: { relPath: string }) => ({
+      relPath,
+      type: 'file' as const,
+      size: 4096,
+      mtimeMs: 10,
+    }));
+    vi.stubGlobal('electronAPI', {
+      readFileBytes,
+      fileBrowser: {
+        listDir: async () => [],
+        startWatch: vi.fn(),
+        stopWatch: vi.fn(),
+        onEvent: () => () => {},
+        onTransferProgress: () => () => {},
+        readFile,
+        stat,
+        fetchRemote,
+        cachePut: vi.fn(),
+      },
+      deviceLink: {
+        subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+        onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+        invoke: async (_id: string, _channel: string, [args]: [{ op: string; relPath: string }]) => {
+          if (args.op === 'readFile') return readFile();
+          if (args.op === 'stat') return stat(args);
+          return [];
+        },
+      },
+      search: { onEvent: () => () => {} },
+      onSelectionContextMenuAddToChat: () => () => {},
+    });
+
+    const ctx = {
+      sessionId: 's1',
+      tabId: 'pdf-remote-stale-recovery',
+      remoteHostId: null,
+      deviceLinkDeviceId: 'pdf-peer-stale',
+      workdir: '/remote-pdf-stale-recovery',
+      patchState: vi.fn(),
+      onVisibilityChange: vi.fn(),
+      setCloseInterceptor: () => () => {},
+    };
+    const state: FileBrowserState = { selectedFilePath: 'docs/a.pdf' };
+
+    const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
+    await waitFor(() =>
+      expect(view.getByRole('button', { name: i18n.t('attachmentPreview.retry') })).toBeTruthy(),
+    );
+
+    online = true;
+    cacheReadable = true;
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+    await waitFor(() => expect(fetchRemote).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active={false} />);
+    });
+    await act(async () => {
+      view.rerender(<FileBrowserBody ctx={ctx} state={state} active />);
+    });
+    await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5));
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveStaleFetch({ ok: true, cachePath: '/cache/remote-a.pdf', stale: true });
+    });
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.fileBody.cachedStaleNotice'))).toBeNull();
+    expect(view.container.querySelectorAll('[data-pdf-page]').length).toBe(5);
+    expect(pdfMocks.getDocument).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
 });

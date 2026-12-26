@@ -71,6 +71,7 @@ export interface UseFileContentReturn {
     truncated: boolean;
     resolvedPath?: string;
   }) => void;
+  setPreviewFailed: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
 }
 
 export interface FileContentState {
@@ -153,6 +154,45 @@ export function useFileContent(
   const readQueue = useRef<FileReadQueue | null>(null);
   const initialReadRef = useRef<{ workdir: string; relPath: string; epoch: number } | null>(null);
   const preserveViewOnRead = useRef(false);
+  const failedPreviewRef = useRef<{
+    scope: string;
+    relPath: string;
+    cachePath?: string;
+  } | null>(null);
+  const isFailedPreview = useCallback(
+    (content: FileContent, targetRelPath: string): boolean => {
+      const failed = failedPreviewRef.current;
+      if (!failed || failed.scope !== contentCacheScope || failed.relPath !== targetRelPath) {
+        return false;
+      }
+      if (content.kind === 'cached') return failed.cachePath === content.cachePath;
+      if (content.kind === 'binary') return failed.cachePath === undefined;
+      return false;
+    },
+    [contentCacheScope],
+  );
+  const setPreviewFailed = useCallback(
+    (failed: boolean, target: { relPath: string; cachePath?: string }) => {
+      if (failed) {
+        failedPreviewRef.current = {
+          scope: contentCacheScope,
+          relPath: target.relPath,
+          cachePath: target.cachePath,
+        };
+        return;
+      }
+      const current = failedPreviewRef.current;
+      if (
+        current &&
+        current.scope === contentCacheScope &&
+        current.relPath === target.relPath &&
+        current.cachePath === target.cachePath
+      ) {
+        failedPreviewRef.current = null;
+      }
+    },
+    [contentCacheScope],
+  );
   const transferObserver = useRef<ReturnType<typeof observeFileTransferProgress> | null>(null);
   const [transfer, setTransfer] = useState<{
     scope: string; relPath: string; progress: PreviewTransfer;
@@ -219,6 +259,7 @@ export function useFileContent(
     preserveViewOnRead.current = false;
     lastReadScope.current = contentCacheScope;
     if (!workdir || !relPath) {
+      failedPreviewRef.current = null;
       setState({ workdir, relPath: null, content: { kind: 'empty' } });
       return;
     }
@@ -239,13 +280,17 @@ export function useFileContent(
     let cancelled = false;
     const stale = () => cancelled || epoch !== readEpoch.current;
     const retainedPreview = resumingFile && (isVideoPath(relPath) || isPdfPath(relPath))
-      && (previous.content.kind === 'binary' || previous.content.kind === 'cached') ? previous.content : null;
+      && (previous.content.kind === 'binary' || previous.content.kind === 'cached')
+      && !isFailedPreview(previous.content, relPath) ? previous.content : null;
     const retainOfflinePdf = () => {
       if (!(remoteHostId || deviceId) || retainedPreview?.kind !== 'cached' || !isPdfPath(relPath)) return false;
       setState({ workdir, relPath, content: { ...retainedPreview, stale: true } });
       return true;
     };
-    if (!retainedPreview) setState({ workdir, relPath, content: { kind: 'loading' } });
+    if (!retainedPreview) {
+      failedPreviewRef.current = null;
+      setState({ workdir, relPath, content: { kind: 'loading' } });
+    }
     const loadToken = { workdir, relPath, epoch };
     initialReadRef.current = loadToken;
 
@@ -384,7 +429,7 @@ export function useFileContent(
       cancelled = true;
       if (initialReadRef.current === loadToken) initialReadRef.current = null;
     };
-  }, [workdir, relPath, remoteHostId, deviceId, contentCacheScope, refreshTick, visible, fetchRemotePreview, getWatchedContent]);
+  }, [workdir, relPath, remoteHostId, deviceId, contentCacheScope, refreshTick, visible, fetchRemotePreview, getWatchedContent, isFailedPreview]);
 
   useEffect(() => {
     if (!workdir) return;
@@ -426,9 +471,14 @@ export function useFileContent(
             if ('stat' in displayed && !result.ok && (result.code === 'BINARY_FILE' || result.code === 'OVERSIZE')) {
               const stat = result.code === 'OVERSIZE' ? result.stat : await api.stat(request);
               if (stale()) continue;
-              const hasCopy = !remote || (displayed.kind === 'cached' && !displayed.stale);
+              const failed = isFailedPreview(displayed, targetRelPath);
+              const hasCopy = !failed && (!remote || (displayed.kind === 'cached' && !displayed.stale));
               if (hasCopy && displayed.stat.mtimeMs === stat.mtimeMs && displayed.stat.size === stat.size) {
                 if (!queue.pending) setAwaitingVerification(false);
+                continue;
+              }
+              if (failed) {
+                setRefreshTick(t => t + 1);
                 continue;
               }
               const placeholder: FileContent = { kind: result.code === 'BINARY_FILE' ? 'binary' : 'oversize', stat };
@@ -493,7 +543,7 @@ export function useFileContent(
       if (event.remoteHostId === remoteHostId && event.deviceId === deviceId) changed(event);
     });
     return () => { disposed = true; silentRead.current = null; off(); offAlias(); };
-  }, [workdir, remoteHostId, deviceId, contentCacheScope, fetchRemotePreview]);
+  }, [workdir, remoteHostId, deviceId, contentCacheScope, fetchRemotePreview, isFailedPreview]);
 
   useEffect(() => {
     if (!workdir) return;
@@ -577,5 +627,6 @@ export function useFileContent(
     autosaveReady: visible && !awaitingVerification,
     refresh,
     setLocal,
+    setPreviewFailed,
   };
 }

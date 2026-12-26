@@ -629,6 +629,7 @@ function FileBrowserBodyWithWorkdir({
                 onSearchJumpConsumed={() => setSearchJump(null)}
                 allowEdit={!externalFile}
                 onSaved={externalFile ? undefined : fileContent.setLocal}
+                onPdfRenderStateChange={externalFile ? externalFileContent.setPreviewFailed : fileContent.setPreviewFailed}
               />
             </DisableAutoSidebarPreviewProvider>}
           </div>
