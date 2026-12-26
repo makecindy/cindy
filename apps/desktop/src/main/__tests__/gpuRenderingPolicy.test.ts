@@ -317,4 +317,35 @@ describe('gpuRenderingPolicy', () => {
       renameSpy.mockRestore();
     }
   });
+
+  it('disables acceleration after an upgrade when Windows briefly locks the previous GPU policy', () => {
+    const userDataDir = mkTempDir();
+    const target = path.join(userDataDir, GPU_RENDERING_POLICY_FILE);
+    expect(recordGpuCrashLoopFallback({ userDataDir, appVersion: '3.0.0', crashCount: 3 })).toBe(true);
+    const originalPlatform = process.platform;
+    const rename = fs.renameSync;
+    let lockedAttempts = 2;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if ((from === target || to === target) && lockedAttempts > 0) {
+        lockedAttempts--;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      rename(from, to);
+    });
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const appVersion = '3.1.0';
+      const saved = recordGpuCrashLoopFallback({ userDataDir, appVersion, crashCount: 3 });
+      expect(configureGpuRenderingPolicy({
+        platform: 'win32', env: {}, userDataDir, appVersion,
+        commandLine: createFakeCommandLine().commandLine,
+        disableHardwareAcceleration: vi.fn(),
+      })).toMatchObject({ hardwareAccelerationDisabled: true, fallbackReason: 'gpu-crash-loop' });
+      expect(saved).toBe(true);
+      expect(fs.readdirSync(userDataDir)).toEqual([GPU_RENDERING_POLICY_FILE]);
+    } finally {
+      spy.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
+  });
 });

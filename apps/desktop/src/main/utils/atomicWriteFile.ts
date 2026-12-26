@@ -96,8 +96,8 @@ export function readAtomicFileSync(filePath: string, { repair = true }: { repair
 export function atomicWriteFileSync(
   filePath: string,
   contents: string,
-  { preserveExistingBackup = false, durable = false, beforeWrite }:
-    { preserveExistingBackup?: boolean; durable?: boolean; beforeWrite?: () => void } = {},
+  { preserveExistingBackup = false, durable = false, retryWindowsPermission = false, beforeWrite }:
+    { preserveExistingBackup?: boolean; durable?: boolean; retryWindowsPermission?: boolean; beforeWrite?: () => void } = {},
 ): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
@@ -121,7 +121,7 @@ export function atomicWriteFileSync(
       fs.closeSync(fd);
     }
     try {
-      renameSyncWithRetry(tempPath, filePath, false, beforeWrite);
+      renameSyncWithRetry(tempPath, filePath, retryWindowsPermission, beforeWrite);
       if (preserveExistingBackup) rmSyncQuiet(backupPath);
       return;
     } catch (error) {
@@ -139,7 +139,7 @@ export function atomicWriteFileSync(
         renameSyncWithRetry(filePath, backupPath);
       }
       try {
-        renameSyncWithRetry(tempPath, filePath, false, beforeWrite);
+        renameSyncWithRetry(tempPath, filePath, retryWindowsPermission, beforeWrite);
       } catch (swapError) {
         try {
           renameSyncWithRetry(backupPath, filePath);

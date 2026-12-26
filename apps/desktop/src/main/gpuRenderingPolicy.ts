@@ -125,7 +125,7 @@ export function recordGpuCrashLoopFallback(options: {
   const serialized = `${JSON.stringify(payload, null, 2)}\n`;
   try {
     if (fs.existsSync(filePath)) {
-      atomicWriteFileSync(filePath, serialized, { durable: true });
+      atomicWriteFileSync(filePath, serialized, { durable: true, retryWindowsPermission: true });
       return true;
     }
     fs.mkdirSync(options.userDataDir, { recursive: true });
@@ -139,7 +139,7 @@ export function recordGpuCrashLoopFallback(options: {
       } catch {
       }
       if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
-        atomicWriteFileSync(filePath, serialized, { durable: true });
+        atomicWriteFileSync(filePath, serialized, { durable: true, retryWindowsPermission: true });
         return true;
       }
       throw error;
