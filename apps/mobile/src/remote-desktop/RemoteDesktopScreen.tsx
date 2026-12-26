@@ -10,7 +10,7 @@ import { getSceneAppState, subscribeSceneAppState } from "@/platform/appForegrou
 import { controlRegion } from "@/platform/windowGeometry";
 import { FoldDesktopKeyboard } from "./FoldDesktopKeyboard";
 import { remoteClipboardIntent } from "./remoteKeyInput";
-import { RemoteKeySurface, type SystemKeyAction } from "./RemoteKeySurface";
+import { RemoteKeySurface, type RemoteKeySurfaceInput, type SystemKeyAction } from "./RemoteKeySurface";
 import {
   AllWindowsIcon,
   OmarchyMenuIcon,
@@ -467,6 +467,7 @@ export function RemoteDesktopSession({
   const connecting = useRef(false);
   const ready = useRef(false);
   const streaming = useRef(false);
+  const waitingForRecoveryFrame = useRef(false);
   const mediaAttempt = useRef<string | null>(null);
   const rtcDiagnosticThrottle = useRef(createRtcDiagnosticThrottle());
   const receiveWindow = useRef({
@@ -780,6 +781,7 @@ export function RemoteDesktopSession({
       Keyboard.dismiss();
       return;
     }
+    if (waitingForRecoveryFrame.current) return;
     webview.current?.requestFocus();
     send({ type: "keyboard", enabled: true });
   }, [keyboard, fullKeys, focused, canInput, keyboardFocusRequest, send]);
@@ -901,7 +903,8 @@ export function RemoteDesktopSession({
       void request<{ editable: boolean }>({ op: "editableClick", ...fieldTap })
         .then((result) => {
           if (valid && result?.editable === true && active.current === current &&
-              current.controlling && !viewOnlyRef.current && focusedRef.current &&
+              current.controlling && !waitingForRecoveryFrame.current &&
+              !viewOnlyRef.current && focusedRef.current &&
               getSceneAppState() === "active") {
             setFullKeys(false);
             setKeyboard(true);
@@ -1080,7 +1083,7 @@ export function RemoteDesktopSession({
     [request, send, t, abandonChannelRequests, deviceId, videoRoute],
   );
   const inputAllowed = (controlling: boolean) =>
-    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay && sceneAllowsInput(getSceneAppState());
+    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay && !waitingForRecoveryFrame.current && sceneAllowsInput(getSceneAppState());
   const safety = useRemoteDesktopSafety(
     deviceId,
     lease,
@@ -1091,7 +1094,7 @@ export function RemoteDesktopSession({
     exitLock.current,
     Boolean(handoff || screenPlugin),
   );
-  const keyResync = useRef<(() => void) | null>(null);
+  const keySurfaceInput = useRef<RemoteKeySurfaceInput | null>(null);
   const heldKeyCodes = useRef(new Set<string>());
   const copySyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keyPasteGate = useRef<Promise<void> | null>(null);
@@ -1116,6 +1119,14 @@ export function RemoteDesktopSession({
     }
   }, []);
   useEffect(() => resetKeySurfaceState, [resetKeySurfaceState]);
+  const suspendMediaInput = () => {
+    if (waitingForRecoveryFrame.current) return;
+    waitingForRecoveryFrame.current = true;
+    keySurfaceInput.current?.reset();
+    resetKeySurfaceState();
+    setFieldTap(null);
+    send({ type: "control", enabled: false, release: true });
+  };
   const transferClipboard = async (action: "copy" | "paste") => {
     const current = active.current;
     const epoch = generation.current;
@@ -1133,7 +1144,7 @@ export function RemoteDesktopSession({
       check();
       resetKeySurfaceState();
       send({ type: "events", events: [{ kind: "release" }] });
-      keyResync.current?.();
+      keySurfaceInput.current?.resync();
       if (
         caps?.clipboardContent &&
         remotePresentation?.readClipboard &&
@@ -1264,6 +1275,7 @@ export function RemoteDesktopSession({
       if (previous) pendingMediaOffers.current.delete(previous);
       mediaAttempt.current = null;
       viewerMedia.reset();
+      waitingForRecoveryFrame.current = false;
       videoRoute.rebuild();
       streaming.current = false;
       receiveWindow.current = {
@@ -2548,6 +2560,7 @@ export function RemoteDesktopSession({
         break;
       case "reconnecting":
         if (viewerMedia.matches(message.attemptId)) {
+          suspendMediaInput();
           setNetworkStats(null);
           setStatus("reconnecting");
         }
@@ -2757,7 +2770,8 @@ export function RemoteDesktopSession({
         break;
       case "streaming":
       case "framePresented": {
-        const waiting = viewerMedia.waitingForDisplay;
+        const recovering = waitingForRecoveryFrame.current;
+        const waiting = viewerMedia.waitingForDisplay || recovering;
         if (message.type === "streaming") {
           if (!viewerMedia.streaming(message.attemptId)) return;
           if (NativeRemoteDesktopView)
@@ -2776,14 +2790,20 @@ export function RemoteDesktopSession({
         }
         recovery.current.pendingDisplayId = undefined;
         setMissingDisplayTarget(false);
+        waitingForRecoveryFrame.current = false;
         setFrameReady(true);
-        if (waiting && canSwitchDisplay())
-          send({ type: "control", enabled: inputAllowed(current.controlling) });
+        if (waiting && canSwitchDisplay()) {
+          const enabled = inputAllowed(current.controlling);
+          send({ type: "control", enabled });
+          if (recovering && enabled && keyboard && !fullKeys)
+            setKeyboardFocusRequest((value) => value + 1);
+        }
         break;
       }
       case "fallback": {
         const reason = viewerMedia.fallbackReason(message);
         if (!viewerMedia.fallback(message)) return;
+        if (streaming.current) suspendMediaInput();
         if (videoRoute.current === "direct")
           mobileDebugLog("info", "device-link", "remote desktop direct video attempt ended", {
             reason: remoteDesktopAttemptEndReason(reason),
@@ -2858,7 +2878,8 @@ export function RemoteDesktopSession({
         break;
       }
       case "fieldTap": {
-        if (caps?.editableClick && canInput && !keyboard && Number.isSafeInteger(message.sequence))
+        if (caps?.editableClick && canInput && inputAllowed(current.controlling) &&
+            !keyboard && Number.isSafeInteger(message.sequence))
           setFieldTap({ lease: current.lease, sequence: message.sequence as number });
         break;
       }
@@ -4345,7 +4366,7 @@ export function RemoteDesktopSession({
         },
     enabled: canInput && appState === "active",
     allowInput: foldKeyInputAllowed,
-    resyncRef: keyResync,
+    inputRef: keySurfaceInput,
     send: sendKeySurface,
     systemActions: foldSystemActions,
     undo: foldUndo,

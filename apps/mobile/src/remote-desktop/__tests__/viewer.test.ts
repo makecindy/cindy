@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import vm from "node:vm";
-import { parseRemoteDesktopRequest } from "@cindy/device-link";
+import { parseRemoteDesktopRequest, REMOTE_DESKTOP_NETWORK as net } from "@cindy/device-link";
 import { DESKTOP_TRANSFORM_SCRIPT } from "../geometry";
 import { remoteDesktopViewerHtml } from "../viewerHtml";
 
@@ -130,6 +130,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
   const videoFrames = new Map<number, () => void>();
   let id = 0;
   const video = Object.assign(elements.video, {
+    currentTime: 0,
     videoWidth: 1920,
     videoHeight: 1080,
     readyState: 2,
@@ -144,7 +145,10 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
   });
   const dataChannel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close() {} };
   const moveChannel = { ...dataChannel, send: vi.fn() };
+  let peer: Peer;
   class Peer {
+    constructor() { peer = this; }
+    onconnectionstatechange?: () => void;
     connectionState = 'connected';
     localDescription = { sdp: "offer" };
     createDataChannel(label: string) {
@@ -162,12 +166,15 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
   const source = remoteDesktopViewerHtml("#fff", "#111", nativeMedia).match(
     /<script>([\s\S]*)<\/script>/,
   )![1];
+  const page = { hidden: false };
   vm.runInNewContext(source, {
     RTCPeerConnection: Peer,
     Date: { now: () => now },
     performance: { now: () => now },
     matchMedia: () => ({ matches: false }),
     document: {
+      get hidden() { return page.hidden; },
+      createElement: () => ({ getContext: () => null }),
       getElementById: (key: string) => elements[key],
       get activeElement() {
         return activeElement;
@@ -198,8 +205,8 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     },
     setInterval: (fn: () => void) => intervals.push(fn),
     clearInterval() {},
-    setTimeout: android ? setTimeout : () => 1,
-    clearTimeout: android ? clearTimeout : () => {},
+    setTimeout: android || vi.isFakeTimers() ? setTimeout : () => 1,
+    clearTimeout: android || vi.isFakeTimers() ? clearTimeout : () => {},
     requestAnimationFrame: (fn: (time: number) => void) => {
       frames.set(++id, fn);
       return id;
@@ -215,6 +222,14 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
     bgDraws,
     bgClear: bgContext.clearRect,
     videoFrames,
+    hideDocument: (hidden: boolean) => {
+      page.hidden = hidden;
+      documentListeners.visibilitychange({});
+    },
+    connection: (state: string) => {
+      peer.connectionState = state;
+      peer.onconnectionstatechange!();
+    },
     playVideo: () => {
       const config = messages.findLast((m) => m.type === "iceConfig");
       windowListeners.message({
@@ -227,7 +242,10 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false, android 
       videoFrames.clear();
       pending.forEach((fn) => fn());
     },
-    timeupdate: () => listeners["video:timeupdate"]({}),
+    timeupdate: () => {
+      video.currentTime += 1;
+      listeners["video:timeupdate"]({});
+    },
     send: (message: object) =>
       windowListeners.message({ data: JSON.stringify(message) }),
     flush: () => intervals.forEach((fn) => fn()),
@@ -2809,6 +2827,131 @@ describe("remote desktop network status layer", () => {
     v.send({ type: "nativeVideo", epoch: "native", active: false });
     expect(status.style.clipPath).toBe("");
   });
+});
+
+describe("remote desktop input recovery", () => {
+  it.each([false, true])("uses static video fallback only on initial playback (reconnect: %s)", (reconnect) => {
+    vi.useFakeTimers();
+    const client = viewer(true);
+    try {
+      client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+      client.playVideo();
+      if (reconnect) {
+        client.connection("disconnected");
+        client.connection("connected");
+        client.timeupdate();
+      }
+      vi.advanceTimersByTime(350);
+      client.frame();
+      client.frame();
+      const streams = () => client.messages.filter(message => message.type === "streaming");
+      expect(streams()).toHaveLength(reconnect ? 0 : 1);
+      client.videoFrame();
+      client.frame();
+      client.frame();
+      expect(streams()).toHaveLength(1);
+    } finally {
+      client.send({ type: "stop" });
+      vi.useRealTimers();
+    }
+  });
+  it.each([undefined, 1])("resumes input on a fresh screenshot before first video (revision %s)", (displayRevision) => {
+    const client = viewer(true);
+    client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+    client.send({ type: "control", enabled: true });
+    client.playVideo();
+    const image = client.elements.image as unknown as { onload: () => void };
+    const screenshot = () => client.send({ type: "frame", jpeg: "bmV3", displayRevision });
+    const typeText = () => client.send({ type: "events", events: [{ kind: "text", text: "fresh" }] });
+    screenshot();
+    const stale = image.onload;
+    client.connection("disconnected");
+    const release = client.messages.findLast((message) => message.type === "input");
+    client.send({ type: "ack", epoch: "video", sequence: release?.sequence });
+    client.connection("connected");
+    stale();
+    client.frame();
+    client.frame();
+    typeText();
+    expect(client.dataChannel.send).not.toHaveBeenCalled();
+    screenshot();
+    image.onload();
+    if (displayRevision !== undefined) {
+      client.frame();
+      typeText();
+      expect(client.dataChannel.send).not.toHaveBeenCalled();
+      client.frame();
+    }
+    expect(client.messages.filter((message) => message.type === "framePresented")).toHaveLength(1);
+    typeText();
+    expect(client.dataChannel.send).toHaveBeenCalledOnce();
+    expect(JSON.parse(client.dataChannel.send.mock.calls[0][0]).events).toEqual([{ kind: "text", text: "fresh" }]);
+  });
+  it.each([true, false])("waits for fresh media after transport reconnects (frame callbacks: %s)", (callback) => {
+    const client = viewer(true, callback);
+    client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+    client.send({ type: "control", enabled: true });
+    client.playVideo();
+    client.videoFrame();
+    client.frame();
+    client.frame();
+    const streams = () => client.messages.filter((message) => message.type === "streaming");
+    expect(streams()).toHaveLength(1);
+    client.connection("disconnected");
+    const release = client.messages.findLast((message) => message.type === "input");
+    client.send({ type: "ack", epoch: "video", sequence: release?.sequence });
+    client.connection("connected");
+    client.send({ type: "frame", jpeg: "bmV3" });
+    (client.elements.image as unknown as { onload: () => void }).onload();
+    client.send({ type: "events", events: [{ kind: "text", text: "stale" }] });
+    expect.soft(client.dataChannel.send).not.toHaveBeenCalled();
+    client.frame();
+    client.frame();
+    expect(streams()).toHaveLength(1);
+    if (callback) client.videoFrame();
+    else client.timeupdate();
+    client.frame();
+    client.frame();
+    expect(streams()).toHaveLength(2);
+  });
+});
+
+describe("remote desktop frame recovery deadlines", () => {
+  it.each(["disconnect", "hidden before reconnect", "hidden after reconnect", "document hidden"])(
+    "gives the current recovery its own deadline after %s",
+    (scenario) => {
+      vi.useFakeTimers();
+      try {
+        const client = viewer(true);
+        client.send({ type: "init", epoch: "video", width: 1920, height: 1080, trickleIce: true });
+        client.playVideo();
+        client.videoFrame();
+        client.frame();
+        client.frame();
+        const fallback = () => client.messages.filter((message) => message.type === "fallback");
+        const hide = (hidden: boolean) => scenario === "document hidden"
+          ? client.hideDocument(hidden)
+          : client.send({ type: "statsVisibility", hidden });
+        client.connection("disconnected");
+        if (scenario === "hidden before reconnect") hide(true);
+        client.connection("connected");
+        vi.advanceTimersByTime(net.disconnectedMs / 2);
+        if (scenario === "disconnect") client.connection("disconnected");
+        else hide(true);
+        vi.advanceTimersByTime(net.disconnectedMs / 2 + 1);
+        expect(fallback()).toHaveLength(0);
+        if (scenario === "disconnect") client.connection("connected");
+        else hide(false);
+        vi.advanceTimersByTime(net.disconnectedMs - 1);
+        expect(fallback()).toHaveLength(0);
+        vi.advanceTimersByTime(1);
+        expect(fallback()).toHaveLength(1);
+        client.send({ type: "stop" });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("remote desktop three-segment backdrop", () => {

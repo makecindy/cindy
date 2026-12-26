@@ -6267,6 +6267,78 @@ describe("remote desktop controls", () => {
         .at(-1)?.topInset,
     ).toBe(64);
   });
+  it.each(["streaming", "fallback", "dismissed", "fullKeys"])("restores only requested phone keyboard focus after recovery via %s", async (recovery) => {
+    await connect();
+    const media = (type: string, attemptId = "1") => viewerMessage({ type, attemptId, sdp: "offer" });
+    await media("iceConfig");
+    await media("offer");
+    await media("streaming");
+    await media("reconnecting");
+    const start = sent().length;
+    act(() => button("keyboard").click());
+    if (recovery === "dismissed") act(() => button("close").click());
+    if (recovery === "fullKeys") act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    await media("streaming", "stale");
+    if (recovery === "fallback") await media("fallback");
+    const enabled = () => sent().slice(start).filter(message =>
+      message.enabled && (message.type === "control" || message.type === "keyboard"),
+    ).map(message => message.type);
+    expect(enabled()).toEqual([]);
+    if (recovery === "fallback") await viewerMessage({ type: "framePresented" });
+    else await media("streaming");
+    expect(enabled()).toEqual(recovery === "dismissed" || recovery === "fullKeys"
+      ? ["control"] : ["control", "keyboard"]);
+  });
+  it.each(["streaming", "fallback"])("ignores late editable clicks until fresh media via %s", async (recovery) => {
+    let finish!: (result: { editable: boolean }) => void;
+    const delayed = new Promise<{ editable: boolean }>((resolve) => { finish = resolve; });
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "editableClick") return request.sequence === 1 ? delayed : { editable: true };
+      const result = await original(...args);
+      return request.op === "capabilities" ? { ...result, platform: "win32", editableClick: true } : result;
+    });
+    await connect();
+    const media = (type: string, attemptId = "1") => viewerMessage({ type, attemptId, sdp: "offer" });
+    const panel = () => host.querySelector('[data-testid="remoteDesktop.keyboardPanel"]');
+    const tap = async (sequence: number) => {
+      await viewerMessage({ type: "fieldTap", sequence });
+      await act(async () => vi.advanceTimersByTimeAsync(120));
+    };
+    const input = (sequence: number) => viewerMessage({
+      type: "input", sequence, events: [{ kind: "text", text: "synthetic" }],
+    });
+    await media("iceConfig");
+    await media("offer");
+    await media("streaming");
+    try {
+      await tap(1);
+      expect(requests()).toContainEqual(expect.objectContaining({ op: "editableClick", sequence: 1 }));
+      await media("reconnecting");
+    } finally {
+      await act(async () => finish({ editable: true }));
+    }
+    expect.soft(panel()).toBeNull();
+    expect.soft(sent()).toContainEqual(expect.objectContaining({ type: "control", enabled: false, release: true }));
+    await media("streaming", "stale");
+    await input(2);
+    await tap(3);
+    expect.soft(requests().filter(({ op, sequence }) =>
+      (op === "input" && sequence === 2) || (op === "editableClick" && sequence === 3),
+    )).toHaveLength(0);
+    if (recovery === "fallback") {
+      await media("fallback");
+      await input(6);
+      expect.soft(requests()).not.toContainEqual(expect.objectContaining({ op: "input", sequence: 6 }));
+      await viewerMessage({ type: "framePresented" });
+    } else await media("streaming");
+    expect(sent().filter((message) => message.type === "control").at(-1)?.enabled).toBe(true);
+    await input(4);
+    expect(requests()).toContainEqual(expect.objectContaining({ op: "input", sequence: 4 }));
+    await tap(5);
+    expect(panel()).not.toBeNull();
+  });
   it("opens the phone keyboard only for an editable tap and keeps a dismissed keyboard down", async () => {
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {
@@ -6495,6 +6567,86 @@ describe("remote desktop controls", () => {
     ).toEqual([
       { kind: "key", code: "KeyA", down: true },
       { kind: "key", code: "KeyA", down: false },
+    ]);
+  });
+
+  it.each(["video", "screenshots"])("clears full-keyboard modifiers before recovering native input via %s", async (recovery) => {
+    fixture.nativeMedia = true;
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const native = (type: string, attemptId = "current") =>
+      fixture.nativeMessage!({
+        nativeEvent: { data: JSON.stringify({ type, epoch: "lease", attemptId, sdp: "offer" }) },
+      });
+    await act(async () => native("iceConfig"));
+    await act(async () => native("offer"));
+    await act(async () => native("streaming"));
+    act(() => button("keyboard").click());
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    const keys = () => fixture.views["remoteDesktop.keys"];
+    const key = (id: string) => fixture.views[`remoteDesktop.key.${id}`];
+    act(() => keys().onLayout({ nativeEvent: { layout: { width: 370, height: 276 } } }));
+    const at = (id: string, identifier: number) => {
+      const style = Object.assign({}, ...key(id).style.flat(Infinity).filter(Boolean));
+      return {
+        nativeEvent: {
+          identifier,
+          locationX: style.left + style.width / 2,
+          locationY: style.top + style.height / 2,
+        },
+      };
+    };
+    const tap = (id: string) => {
+      keys().onTouchStart(at(id, 2));
+      keys().onTouchEnd(at(id, 2));
+    };
+    const events = () => sent().filter(({ type }) => type === "events").flatMap(({ events }) => events);
+    const control = () => sent().filter(({ type }) => type === "control");
+    const ctrl = at("ControlLeft.left", 1);
+    fixture.post.mockClear();
+    act(() => {
+      keys().onTouchStart(ctrl);
+      tap("KeyA");
+    });
+    expect(events()).toEqual([
+      { kind: "key", code: "ControlLeft", down: true },
+      { kind: "key", code: "KeyA", down: true },
+      { kind: "key", code: "KeyA", down: false },
+    ]);
+    expect(key("ControlLeft.left").accessibilityState.selected).toBe(true);
+
+    fixture.post.mockClear();
+    await act(async () => {
+      native(recovery === "video" ? "reconnecting" : "fallback");
+      native("streaming", "stale");
+      tap("KeyB");
+      expect(control()).toEqual([{ type: "control", enabled: false, release: true }]);
+      expect(events()).toEqual([]);
+      if (recovery === "video") native("streaming");
+    });
+    if (recovery === "screenshots") await viewerMessage({ type: "framePresented" });
+    expect(control().at(-1)).toEqual({ type: "control", enabled: true });
+    expect(key("ControlLeft.left").accessibilityState.selected).toBe(false);
+    act(() => {
+      tap("KeyB");
+      keys().onTouchEnd(ctrl);
+    });
+    expect(events()).toEqual([
+      { kind: "key", code: "KeyB", down: true },
+      { kind: "key", code: "KeyB", down: false },
+    ]);
+
+    fixture.post.mockClear();
+    act(() => {
+      keys().onTouchStart(ctrl);
+      tap("KeyB");
+      keys().onTouchEnd(ctrl);
+    });
+    expect(events()).toEqual([
+      { kind: "key", code: "ControlLeft", down: true },
+      { kind: "key", code: "KeyB", down: true },
+      { kind: "key", code: "KeyB", down: false },
+      { kind: "key", code: "ControlLeft", down: false },
     ]);
   });
 

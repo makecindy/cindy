@@ -57,6 +57,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var statsRevision = 0
   private var statsSample: StatsSample?
   private var offerSent = false
+  private var recoveringFrame = false
   private var frameReady = false
   private var pendingViewChallenge: String?
   private let diagnostics: Bool
@@ -366,7 +367,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
           peer?.connectionState == .connected, let channel, channel.readyState == .open,
           channel.bufferedAmount < 16384, let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
-          let events = message["events"] as? [[String: Any]], events.count <= 64 else { return false }
+          let events = message["events"] as? [[String: Any]], events.count <= 64,
+          !recoveringFrame || events.allSatisfy({ $0["kind"] as? String == "release" }) else { return false }
     if isUnorderedMoveBatch(events), let moveChannel, moveChannel !== channel,
        moveChannel.readyState == .open, moveChannel.bufferedAmount < 16384 {
       guard let data = try? JSONSerialization.data(
@@ -521,6 +523,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.updateFirstFrameDeadline(active: false)
         self.resetStats()
         guard self.disconnectTimer == nil else { return }
+        self.recoveringFrame = true
+        self.frameReady = false
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
@@ -529,7 +533,6 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.disconnectTimer?.invalidate()
         self.disconnectTimer = nil
         self.updateFirstFrameDeadline(active: UIApplication.shared.applicationState == .active)
-        if self.frameReady { self.post("streaming") }
       }
     }
   }
@@ -548,9 +551,10 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       }
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in
-        guard let self, !self.stopped else { return true }
+        guard let self, !self.stopped, self.disconnectTimer == nil else { return true }
         guard self.onFrame(frame) else { return false }
         if !self.frameReady {
+          self.recoveringFrame = false
           self.frameReady = true
           self.updateFirstFrameDeadline(active: false)
           self.diagnose("first-frame")
