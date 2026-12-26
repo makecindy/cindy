@@ -11362,14 +11362,19 @@ describe('ACP companion DM thread first-turn slash skill context (#26198)', () =
     parentText?: string | null;
     imageUrls?: string[];
     commandNames?: readonly string[];
+    canExpandSkills?: boolean | 'omit';
     extraDeps?: Partial<MakerSendTransactionDeps>;
   } = {}) {
     setCurrentDbClient({ drizzle: {} } as unknown as DbClient, 'acp-thread-owner');
     const owner = getCurrentDbClientSnapshot()!;
     const memory = createWireNoteMemory();
+    const canExpandSkills = options.canExpandSkills;
     const session = createSession({
       agentKind: 'acp',
       ...(options.commandNames ? { getPluginEngineCommandNames: () => options.commandNames! } : {}),
+      ...(canExpandSkills === 'omit'
+        ? {}
+        : { canExpandPluginEngineSkillInvocation: () => canExpandSkills ?? true }),
     });
     const note: PrivateChatContext = {
       owner,
@@ -11468,8 +11473,32 @@ describe('ACP companion DM thread first-turn slash skill context (#26198)', () =
       expect(outgoing.content).toContain('[话题说明]');
       expect(outgoing.content).toContain('原始文稿正文：第一段产品方案细节');
 
-      const sshSession = createSession({ agentKind: 'acp', remoteHostId: 'ssh-1' });
+      const sshSession = createSession({
+        agentKind: 'acp',
+        remoteHostId: 'ssh-1',
+        canExpandPluginEngineSkillInvocation: () => true,
+      });
       await expect(matcher(sshSession, 'polish')).resolves.toBe(false);
+
+      const listSpy = vi.fn(async () => ({
+        skills: [{ name: 'polish', path: '/skills/polish/SKILL.md', enabled: true }],
+      }));
+      const gatedMatcher = createAcpSkillCommandMatcher(listSpy);
+      for (const canExpandSkills of [false, 'omit'] as const) {
+        const isolated = setupAcpThread({
+          canExpandSkills,
+          extraDeps: { isAcpSkillCommand: gatedMatcher },
+        });
+        await expect(gatedMatcher(isolated.session, 'polish')).resolves.toBe(false);
+        for (const text of ['/polish 请根据上面的文稿润色一下', '/skill:polish 请根据上面的文稿润色一下']) {
+          await isolated.transaction.sendToAgentAccepted('session-1', { type: 'user', content: text });
+          expect(vi.mocked(isolated.session.send).mock.calls.at(-1)?.[0]).toEqual({
+            type: 'user',
+            content: text,
+          });
+        }
+      }
+      expect(listSpy).not.toHaveBeenCalled();
     } finally {
       clearCurrentDbClient();
     }

@@ -364,6 +364,7 @@ export interface MakerSendTransactionSession {
   hasPendingAsyncQuestions?(): boolean;
   hasAcceptedMcpServer?(name: string): boolean | undefined;
   getPluginEngineCommandNames?(): readonly string[];
+  canExpandPluginEngineSkillInvocation?(): boolean;
   hasRecyclableProjectResourceDrift?(): boolean;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
 }
@@ -639,6 +640,7 @@ export function createAcpSkillCommandMatcher(
 ): (session: MakerSendTransactionSession, commandName: string) => Promise<boolean> {
   return async (session, commandName) => {
     if (session.agentKind !== 'acp' || session.remoteHostId) return false;
+    if (session.canExpandPluginEngineSkillInvocation?.() !== true) return false;
     const wanted = commandName.trim().toLowerCase();
     if (!wanted) return false;
     const { skills } = await listSkills(session);
@@ -2203,7 +2205,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             classicalStyle: turnClassicalStyleFromSendOpts(so, deps.getMainClassicalStyle()),
           })
         : null;
-      const acpSkillBotThreadCandidate = !allowsEnvironmentNotes && sess.agentKind === 'acp'
+      const acpSkillBotThreadCandidate = !allowsEnvironmentNotes
+        && sess.agentKind === 'acp'
+        && sess.canExpandPluginEngineSkillInvocation?.() === true
         ? parseAcpSlashSkillCandidate(normalized as HandoffWireMessage)
         : null;
       const rawBotThreadNote = allowsEnvironmentNotes || acpSkillBotThreadCandidate

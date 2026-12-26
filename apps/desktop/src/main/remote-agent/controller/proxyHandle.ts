@@ -959,6 +959,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       return remote.find((task) => task.taskId === taskId)?.outputFile;
     },
     countPendingWakeContinuations: () => (typeof state.pendingWake === 'number' ? state.pendingWake : 0),
+    canExpandPluginEngineSkillInvocation: () => Boolean(deps.expandSlashInvocation),
     requiresRuntimeRecycleForExtraDirs: () => {
       if (typeof state.requiresRuntimeRecycleForExtraDirs === 'boolean') {
         return state.requiresRuntimeRecycleForExtraDirs;

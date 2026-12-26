@@ -1625,6 +1625,7 @@ export interface AgentSessionHandle {
   readonly model: string;
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   getPluginEngineCommandNames?(): readonly string[];
+  canExpandPluginEngineSkillInvocation?(): boolean;
   hasAcceptedMcpServer?(name: string): boolean;
   retryFailedRuntimeCapabilityCapture?(): void;
   onRuntimeCapabilitiesChange?(
