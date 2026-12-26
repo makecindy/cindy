@@ -7199,12 +7199,20 @@ export async function logout(): Promise<void> {
       if (candidateTransitionEpoch !== null) {
         if (!isLogoutStillCurrent(candidateTransitionEpoch)) throw error;
         ownAuthEpoch = candidateTransitionEpoch;
-        log.warn('switching accounts during logout failed; signing out completely', error);
+        log.warn('switching accounts during logout failed; signing out completely', {
+          operation: 'logout',
+          stage: 'switch-after-transition',
+          code: 'ACCOUNT_SWITCH_FAILED',
+        });
         break;
       }
       if (isUnavailableSavedAccountError(error)) continue;
       if (isRetryableSavedAccountSwitchError(error)) continue;
-      log.warn('saved account refused the switch during logout; trying the next one', error);
+      log.warn('saved account refused the switch during logout; trying the next one', {
+        operation: 'logout',
+        stage: 'switch-before-transition',
+        code: 'ACCOUNT_SWITCH_REFUSED',
+      });
     }
   }
 

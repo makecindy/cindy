@@ -76,6 +76,7 @@ describe('logging out account A when switching to saved account B fails', () => 
 
   beforeAll(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-logout-switch-'));
+    vi.spyOn(os, 'homedir').mockReturnValue(root);
     vi.stubEnv('HOME', root);
     vi.stubEnv('USERPROFILE', root);
     vi.stubEnv('VITE_CINDY_AUTH_REGION', 'cn');
