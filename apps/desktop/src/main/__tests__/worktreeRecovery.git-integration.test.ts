@@ -562,6 +562,32 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('resumed contents\n');
   }, 30_000);
 
+  it('finishes a partial removal when Git checked the files out with CRLF', async () => {
+    await git(repo, 'config', 'core.autocrlf', 'true');
+    try {
+      const meta = await createFixture('resumed-crlf');
+      expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('base\r\n');
+      const record = await newRecycleRecord(meta);
+      record.snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/resumed-crlf`, { includeUntracked: true });
+      record.phase = 'removing';
+      record.removingSince = Date.now() + 60_000;
+      record.removalDiscardable = [];
+      await writeRecycleRecord(record);
+      await fs.rm(path.join(meta.path, 'draft.txt'));
+
+      await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'edited\r\n');
+      expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(false);
+      expect((await readRecycleRecord(meta.path))?.reason).toBe('residual-files-changed');
+      expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('edited\r\n');
+
+      await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'base\r\n');
+      expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+      await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await git(repo, 'config', 'core.autocrlf', 'false');
+    }
+  }, 30_000);
+
   it('drops a superseded snapshot at once and a deleted task\'s snapshot only in the startup sweep', async () => {
     const meta = await createFixture('retention');
     const record = await newRecycleRecord(meta);
