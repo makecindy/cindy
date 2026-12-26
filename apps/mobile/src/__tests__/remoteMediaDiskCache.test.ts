@@ -796,5 +796,40 @@ describe('remoteMediaDiskCache', () => {
       await expect(cache.store(URL_C, 'https://oss.example/c?sig=1', 'image/png')).resolves.toBe(false);
       expect(await cache.lookup(URL_C)).toBeNull();
     });
+
+    it('persists optional sourceVersion and rejects invalid sourceVersion values', async () => {
+      const version = 'a'.repeat(64);
+      const sourceVersion = 'b'.repeat(64);
+      const writeFileBase64 = vi.fn((name: string, _base64: string) => {
+        files.set(name, 16);
+        return 16;
+      });
+      const { io, files } = memoryIO({ writeFileBase64 });
+      const cache = createRemoteMediaDiskCache(io);
+      await expect(cache.store(URL_A, 'https://oss.example/a', 'image/webp', 1000, version, 'invalid')).resolves.toBe(false);
+      await expect(cache.storeBytes(URL_B, 'aGVsbG8=', 'image/webp', version, 'invalid')).resolves.toBe(false);
+      await expect(cache.store(URL_A, 'https://oss.example/a', 'image/webp', 1000, version, sourceVersion)).resolves.toBe(true);
+      await expect(cache.storeBytes(URL_B, 'aGVsbG8=', 'image/webp', version, sourceVersion)).resolves.toBe(true);
+      expect(await cache.lookup(URL_A, version)).toMatchObject({ version, sourceVersion });
+      expect(await cache.lookup(URL_B, version)).toMatchObject({ version, sourceVersion });
+
+      const reloaded = createRemoteMediaDiskCache(io);
+      expect(await reloaded.lookup(URL_A, version)).toMatchObject({ version, sourceVersion });
+      expect(__testing.parseIndex(await io.readIndexText())[cacheKeyOf(URL_A)]?.sourceVersion).toBe(sourceVersion);
+      const badIndex = JSON.stringify({
+        version: 1,
+        entries: {
+          [cacheKeyOf(URL_A)]: {
+            name: `${cacheKeyOf(URL_A)}-${version}.webp`,
+            mimeType: 'image/webp',
+            size: 1000,
+            lastUsedAt: 1,
+            version,
+            sourceVersion: 'not-hex',
+          },
+        },
+      });
+      expect(__testing.parseIndex(badIndex)).toEqual({});
+    });
   });
 });

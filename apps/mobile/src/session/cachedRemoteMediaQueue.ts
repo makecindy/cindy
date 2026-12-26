@@ -150,10 +150,36 @@ export function createCachedRemoteMediaQueue(
         }
       };
       const videoDiskSource = media.videoCompat ? `compat=${media.videoCompat}\u0000${bareDiskSource}` : bareDiskSource;
+      const thumbDiskSource = 'thumb\u0000' + bareDiskSource;
       const diskSource = (media.thumbnail ? 'thumb\u0000' : '') + bareDiskSource;
       const diskCache = await sharedRemoteMediaDiskCache().catch(() => null);
       const mutable = isMutableImage(media);
       const retain = mutable ? retainImageFile : undefined;
+      const invalidateCounterpart = async (
+        source: string,
+        sourceVersion: string | undefined,
+        previousVersion: string | undefined,
+        revision: string | undefined,
+      ): Promise<void> => {
+        if (!mutable || !diskCache) return;
+        const counterpart = source === bareDiskSource ? thumbDiskSource : bareDiskSource;
+        const existing = await diskCache.lookup(counterpart).catch(() => null);
+        if (!existing) return;
+        if (sourceVersion) {
+          const counterpartVersion = counterpart === bareDiskSource
+            ? existing.sourceVersion ?? existing.version
+            : existing.sourceVersion;
+          if (counterpartVersion) {
+            if (counterpartVersion !== sourceVersion) {
+              await diskCache.remove(counterpart).catch(() => undefined);
+            }
+            return;
+          }
+        }
+        if (previousVersion && revision && previousVersion !== revision) {
+          await diskCache.remove(counterpart).catch(() => undefined);
+        }
+      };
       if (media.kind === 'image' && !mutable && !opts?.skipCache && diskCache) {
         const hit = hooks?.diskChecked
           ? media.thumbnail ? await lookupImage(diskCache, bareDiskSource) : null
@@ -178,13 +204,16 @@ export function createCachedRemoteMediaQueue(
         const revision = mutable
           ? image.sourceVersion ?? await sha256MobileAttachmentFile(image.url, image.size)
           : undefined;
+        const previous = mutable ? await diskCache.lookup(source).catch(() => null) : null;
         const hit = revision && !opts?.skipCache ? await diskCache.lookup(source, revision, retain) : null;
         const copy = hit?.size === image.size && hit.mimeType === image.mimeType
+          && (!image.sourceVersion || hit.sourceVersion === image.sourceVersion)
           ? hit
-          : await diskCache.store(source, image.url, image.mimeType, image.size, revision)
+          : await diskCache.store(source, image.url, image.mimeType, image.size, revision, image.sourceVersion)
             ? await diskCache.lookup(source, revision, retain)
             : null;
         if (!copy) throw new Error('IMAGE_CACHE_FAILED');
+        await invalidateCounterpart(source, image.sourceVersion, previous?.version, revision);
         retainedImage = true;
         return { ...image, url: copy.uri, expiresAt: REMOTE_MEDIA_NEVER_EXPIRES };
       });
@@ -226,6 +255,16 @@ export function createCachedRemoteMediaQueue(
         if (mutable && diskCache && deps.deviceId && !isSharedTaskPeer(deps.deviceId)
           && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error))) {
           assertCurrent();
+          if (!media.thumbnail) {
+            const [thumbHit, originalHit] = await Promise.all([
+              diskCache.lookup(thumbDiskSource).catch(() => null),
+              diskCache.lookup(bareDiskSource).catch(() => null),
+            ]);
+            const originalVersion = originalHit?.sourceVersion ?? originalHit?.version;
+            if (thumbHit?.sourceVersion && originalVersion && thumbHit.sourceVersion !== originalVersion) {
+              throw error;
+            }
+          }
           const cached = media.thumbnail
             ? await lookupImage(diskCache, diskSource, bareDiskSource, retain)
             : await lookupImage(diskCache, bareDiskSource, undefined, retain);
@@ -243,7 +282,15 @@ export function createCachedRemoteMediaQueue(
         if (mutable && resolved.previewable) {
           const revision = resolved.sourceVersion ?? await localImageRevision(inline).catch(() => undefined);
           if (!revision) return resolved;
-          const stored = await diskCache.storeBytes(diskSource, inline, resolved.mimeType, revision).catch(() => false);
+          const previous = await diskCache.lookup(diskSource).catch(() => null);
+          const stored = await diskCache.storeBytes(
+            diskSource,
+            inline,
+            resolved.mimeType,
+            revision,
+            resolved.sourceVersion,
+          ).catch(() => false);
+          if (stored) await invalidateCounterpart(diskSource, resolved.sourceVersion, previous?.version, revision);
           const copy = stored ? await diskCache.lookup(diskSource, revision, retain).catch(() => null) : null;
           return localCopyResolvedMedia(resolved, copy) ?? resolved;
         }
@@ -269,6 +316,7 @@ export function createCachedRemoteMediaQueue(
         void store
           .then(async (stored) => {
             if (!stored) return;
+            await invalidateCounterpart(targetDiskSource, revision, undefined, revision);
             const hit = await diskCache.lookup(targetDiskSource, revision, retain).catch(() => null);
             const local = localCopyResolvedMedia(resolved, hit);
             if (local) hooks?.onLocalCopy(local);

@@ -16,6 +16,7 @@ import {
   FILE_PEER_PROGRESS_SAMPLE_MS,
   MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS,
   parseFilePeerPreview,
+  validFileVersion,
   type FileTransferPath,
   type FilePeerRange,
   type FilePeerVideoCompat,
@@ -1178,6 +1179,9 @@ export function PeerFileTransport() {
             if (result && active() && !signal?.aborted) {
               if (result.preview && normalizedPreview) {
                 await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, metadata, result).catch(() => undefined);
+                if (validFileVersion(metadata?.version) && !validFileVersion(result.version)) {
+                  result.version = metadata.version;
+                }
               } else if (!result.preview) {
                 await cache?.store(device, cacheUrl, metadata, result).catch(() => undefined);
               }

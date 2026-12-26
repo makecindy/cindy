@@ -385,7 +385,7 @@ export async function resolveMobileRemoteMedia(
       mimeType: fetched.mimeType,
     });
   }
-  const sourceVersion = media.kind === 'image' && !fetched.preview && validFileVersion(fetched.version)
+  const sourceVersion = media.kind === 'image' && validFileVersion(fetched.version)
     ? fetched.version
     : undefined;
   const local = peerMediaUri(fetched);
