@@ -1285,7 +1285,6 @@ export class AcpSession {
     this.readMcpCatalogFootprint = init.options.readMcpCatalogFootprint;
     this.initialHostContextBytes = init.initialHostContextBytes;
     this.visibleMessageBytes = init.initialVisibleMessageBytes;
-    this.pendingSnapshotFootprintBytes = init.snapshotBytes;
     this.hasContextSnapshot = init.snapshotBytes !== undefined;
     this.pendingLegacyFootprint = !this.reviewMode && !this.hasContextSnapshot
       && (init.resumeOutcome === 'new' || Boolean(this.pendingBriefing));
