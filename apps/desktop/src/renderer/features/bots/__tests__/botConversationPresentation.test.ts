@@ -1360,6 +1360,78 @@ describe('buddy letter reply capsule targets', () => {
     expect([...buddyLetterReplyTargets(cachedRows, [], undefined, overlay).keys()]).toEqual(['first-reply']);
   });
 
+  it('keeps live-only pending replies after snapshot rows before attributing replies', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letter = historyRow('letter', 'user', {
+      createdAt: '2026-12-25T10:00:10.000Z', automationOrigin: sender,
+    });
+    const userPrompt = historyRow('user', 'user', {
+      createdAt: '2026-12-25T10:00:20.000Z',
+    });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:30.000Z', delivery: 'steer', automationOrigin: sender,
+    });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt: '2026-12-25T10:00:15.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const snapshotRows = [letter, userPrompt, steeredLetter];
+    const live = [letter, userPrompt, steeredLetter, answer];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+      stale: true,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    handoff.reconcile(snapshot, [...snapshotRows, { ...answer, isStreaming: true }]);
+    const state = handoff.reconcile(snapshot, live);
+    expect([...state.pending]).toEqual(['answer']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: live,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['letter', 'user', 'steered-letter', 'answer']);
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect(buddyLetterReplyTargets(live, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
+  it('keeps live-only pending replies after snapshot rows without timestamps', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letter = historyRow('letter', 'user', { automationOrigin: sender });
+    const userPrompt = historyRow('user', 'user');
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      delivery: 'steer', automationOrigin: sender,
+    });
+    const answer = historyRow('answer', 'assistant', {
+      replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const snapshotRows = [letter, userPrompt, steeredLetter];
+    const live = [letter, answer, userPrompt, steeredLetter];
+    const overlay = { pending: new Set(['answer']) };
+    expect(buddyLetterReplyTargets(live, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
   it('keeps local-send anchors when ordering live rows against an awaited history snapshot', () => {
     const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
       ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;

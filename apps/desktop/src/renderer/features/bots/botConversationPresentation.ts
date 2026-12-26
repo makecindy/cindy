@@ -415,11 +415,35 @@ function timelineOrderedMessages(
     const stamp = Date.parse(message.createdAt ?? '');
     return Number.isFinite(stamp) ? stamp : null;
   });
+  const isLiveOnlyPending = (message: ChatMessage) => message.role === 'assistant'
+    && overlay?.pending?.has(message.clientId) === true
+    && !historyIds.has(message.clientId);
   if (stamps.every((stamp): stamp is number => stamp !== null)) {
     const sorted = combined
       .map((message, index) => ({ message, index, stamp: stamps[index]! }))
+      .filter((entry) => !isLiveOnlyPending(entry.message))
       .sort((a, b) => a.stamp - b.stamp || a.index - b.index)
       .map((entry) => entry.message);
+    const combinedById = new Map(combined.map((message) => [message.clientId, message]));
+    let historyEnd = -1;
+    sorted.forEach((message, index) => {
+      if (historyIds.has(message.clientId)) historyEnd = index;
+    });
+    let previousLiveEnd = historyEnd;
+    const placedPending = new Set<string>();
+    for (const message of orderedMessages) {
+      if (!combinedById.has(message.clientId) || historyIds.has(message.clientId)) continue;
+      if (!isLiveOnlyPending(message)) {
+        const index = sorted.indexOf(combinedById.get(message.clientId)!);
+        if (index >= 0) previousLiveEnd = Math.max(previousLiveEnd, index);
+        continue;
+      }
+      if (placedPending.has(message.clientId)) continue;
+      placedPending.add(message.clientId);
+      const insertAt = Math.min(previousLiveEnd + 1, sorted.length);
+      sorted.splice(insertAt, 0, combinedById.get(message.clientId)!);
+      previousLiveEnd = insertAt;
+    }
     return mergeCloudPrependMessages(cloudMessages, placeLocalHistoryRows(
       placePrecedingAssistantRows(restorePendingOrder(sorted), orderedMessages, historyIds, overlay),
       tailMessages,
@@ -460,7 +484,7 @@ function timelineOrderedMessages(
     for (; historyCursor < anchor.history; historyCursor++) emit(historyMessages[historyCursor]!);
     for (; tailCursor < anchor.tail; tailCursor++) {
       const message = tailMessages[tailCursor]!;
-      if (!historyIds.has(message.clientId)) emit(message);
+      if (!historyIds.has(message.clientId) && !isLiveOnlyPending(message)) emit(message);
     }
     emit(anchor.message);
     historyCursor = anchor.history + 1;
@@ -469,7 +493,7 @@ function timelineOrderedMessages(
   for (; historyCursor < historyMessages.length; historyCursor++) emit(historyMessages[historyCursor]!);
   for (; tailCursor < tailMessages.length; tailCursor++) {
     const message = tailMessages[tailCursor]!;
-    if (!historyIds.has(message.clientId)) emit(message);
+    if (!historyIds.has(message.clientId) && !isLiveOnlyPending(message)) emit(message);
   }
   for (const message of combined) emit(message);
   return mergeCloudPrependMessages(cloudMessages, placeLocalHistoryRows(
