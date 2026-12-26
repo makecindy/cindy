@@ -378,7 +378,6 @@ export function selectPluginWindowsForModel(
     }
   }
 
-  // Keep a common model across the whole group so a broad limit cannot bridge disjoint pools.
   for (const [key, rows] of unnamedPools) {
     for (const group of byGroup.values()) {
       if (rows[0]?.models?.some((id) => group.every((row) => row.models?.includes(id)))) {
