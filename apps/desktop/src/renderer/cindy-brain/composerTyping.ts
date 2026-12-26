@@ -1,4 +1,5 @@
 import type { EditorEvents } from '@tiptap/core';
+import { ReplaceStep } from '@tiptap/pm/transform';
 import type { Editor } from '@tiptap/react';
 
 export interface ComposerTyping {
@@ -20,7 +21,9 @@ export function editorTyping(editor: Editor): ComposerTyping {
       if (editor.isDestroyed) return () => {};
       const dom = editor.view.dom;
       const onTransaction = ({ transaction }: EditorEvents['transaction']) => {
-        if (transaction.docChanged && transaction.doc.content.size > transaction.before.content.size && editor.isFocused && !editor.view.composing) typed();
+        if (!transaction.docChanged || !editor.isFocused || editor.view.composing) return;
+        if (transaction.doc.content.size > transaction.before.content.size ||
+            transaction.steps.some(step => step instanceof ReplaceStep && step.from < step.to && step.slice.content.firstChild?.isText)) typed();
       };
       const onCommit = (event: CompositionEvent) => { if (event.data) typed(); };
       editor.on('transaction', onTransaction);
