@@ -158,6 +158,8 @@ export interface HookRunRequest {
   projectAccess?: HookProjectAccess;
   requiresProjectAccess?: boolean;
   directWorkspace?: boolean;
+  /** 切源重发前会话被占用，重排时复用已落库的用户消息。 */
+  busyRetryInputId?: string;
   worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
   replacementPrompt?: string;
@@ -208,6 +210,7 @@ export interface HookRunOutcome {
   attachments?: TaskAttachment[];
   xMediaIds?: string[];
   process?: StreamingProcessRecord;
+  busyRetryInputId?: string;
   requestWorktree?: { inputId: string; handoff: string };
 }
 
@@ -2033,6 +2036,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       (task.sessionBusyDeferrals ?? 0) < MAX_SESSION_BUSY_DEFERRALS
     ) {
       turnCarrier?.close();
+      if (outcome.busyRetryInputId) task.run.busyRetryInputId = outcome.busyRetryInputId;
       waitForIdleSession(task);
       return;
     }

@@ -4454,9 +4454,13 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     const first = makeManualSession('sess-new');
     const second = makeManualSession('sess-new');
     if (stage !== 'accepted') {
-      first.send.mockResolvedValueOnce({
-        accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429,
-        diagnostic: 'You have reached your usage limit',
+      const accept = first.send.getMockImplementation()!;
+      first.send.mockImplementationOnce(async (msg, opts) => {
+        await accept(msg, opts);
+        return {
+          accepted: false, reason: 'provider-rejected-before-dispatch', upstreamStatus: 429,
+          diagnostic: 'You have reached your usage limit',
+        };
       });
     }
     second.send.mockRejectedValueOnce(stage === 'other'
@@ -4483,10 +4487,22 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     const outcome = await run;
     expect(second.send).toHaveBeenCalledOnce();
     expect(outcome.status).toBe('error');
-    expect(h.createMessage).toHaveBeenCalledTimes(stage === 'accepted' ? 1 : 0);
+    expect(h.createMessage).toHaveBeenCalledOnce();
+    expect(onProviderAccepted).toHaveBeenCalledTimes(stage === 'accepted' ? 1 : 0);
     if (stage === 'busy') {
       expect(outcome.errorReason).toBe(HOOK_SESSION_BUSY_BEFORE_DISPATCH);
       expect(outcome.errorMessage).toBe(imText('imBot.text.hook.run.sessionBusyUndelivered'));
+      const inputId = h.createMessage.mock.calls[0][1]!.clientId;
+      expect(outcome.busyRetryInputId).toBe(inputId);
+      const resumed = makeManualSession('sess-new');
+      fakeMaker.createSession.mockResolvedValueOnce(resumed);
+      const rerun = createMakerHookSessionRunner({ log }).run(baseReq({
+        isNew: false, onProviderAccepted, busyRetryInputId: outcome.busyRetryInputId,
+      }));
+      await vi.waitFor(() => expect(onProviderAccepted).toHaveBeenCalledOnce());
+      h.eventCbs.get('sess-new')!({ type: 'done', data: {} });
+      expect((await rerun).status).toBe('ok');
+      expect(h.createMessage).toHaveBeenCalledOnce();
     } else {
       expect(outcome.errorReason).not.toBe(HOOK_SESSION_BUSY_BEFORE_DISPATCH);
     }
