@@ -1,11 +1,16 @@
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { extractTurnFiles, isDeliveryTool } from '@cindy/maker-shared/payload-summary';
-import { and, asc, like, desc, eq, gt, inArray, isNull, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, like, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { messages } from '../localDb/schema.js';
 import type * as schema from '../localDb/schema.js';
-import { mirrorMessageText } from './mirror.js';
+import {
+  COMPANION_DIRECT_CLIENT_PREFIX,
+  COMPANION_HISTORY_CLIENT_PREFIX,
+  mirrorMessageText,
+  type CompanionMirrorRow,
+} from './mirror.js';
 import { toolResultImageUrls } from './replyArtifacts.js';
 
 export const mirrorColumns = {
@@ -20,6 +25,21 @@ type Anchor = { id: string; createdAt: number };
 
 function parse(raw: string | null) {
   try { return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+
+function isRoomBoundaryRow(row: CompanionMirrorRow): boolean {
+  if (row.clientId.startsWith(COMPANION_DIRECT_CLIENT_PREFIX)
+    || row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)) {
+    return true;
+  }
+  if (row.role === 'user') {
+    const meta = parse(row.agentMeta);
+    if (meta && typeof meta === 'object'
+      && (meta as { autoReviewUserText?: { kind?: unknown } }).autoReviewUserText?.kind === 'scheduled-continuation') {
+      return true;
+    }
+  }
+  return mirrorMessageText(row) !== null;
 }
 
 export async function readTurnDeliveries(db: Db, sessionId: string, start: number, end: number) {
@@ -62,26 +82,33 @@ export async function readTurnDeliveries(db: Db, sessionId: string, start: numbe
 }
 
 export async function readTurnReplyArtifacts(drizzle: Db, sessionId: string, row: Anchor) {
-  let before = row.createdAt;
+  let beforeAt = row.createdAt;
+  let beforeId = row.id;
   let previousAt = 0;
-  let turnStartAt = 0;
+  let boundarySettled = false;
   for (let pages = 0; pages < 20; pages += 1) {
     const rows = await drizzle.select(mirrorColumns).from(messages)
-      .where(and(visibleRows(sessionId), lt(messages.createdAt, before)))
+      .where(and(
+        visibleRows(sessionId),
+        lte(messages.createdAt, beforeAt),
+        or(lt(messages.createdAt, beforeAt), and(eq(messages.createdAt, beforeAt), lt(messages.id, beforeId))),
+      ))
       .orderBy(desc(messages.createdAt), desc(messages.id)).limit(50);
-    if (!turnStartAt) turnStartAt = rows.find(candidate => candidate.role === 'user')?.createdAt ?? 0;
-    const found = rows.find(candidate => mirrorMessageText(candidate) !== null);
-    if (found) { previousAt = found.createdAt; break; }
-    if (rows.length < 50) break;
-    before = rows[rows.length - 1]!.createdAt;
+    const found = rows.find(isRoomBoundaryRow);
+    if (found) { previousAt = found.createdAt; boundarySettled = true; break; }
+    if (rows.length < 50) { boundarySettled = true; break; }
+    const tail = rows[rows.length - 1]!;
+    beforeAt = tail.createdAt;
+    beforeId = tail.id;
   }
+  if (!boundarySettled) previousAt = beforeAt;
   const results = await drizzle.select({ content: messages.content }).from(messages)
     .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), eq(messages.role, 'tool_result'),
       gt(messages.createdAt, previousAt), lte(messages.createdAt, row.createdAt)))
     .orderBy(asc(messages.createdAt)).limit(50);
   const images = [...new Set(results.flatMap(result => toolResultImageUrls(result.content)))];
   const mayHaveFiles = results.length === 50 || results.some(result => result.content.includes('xdt_delivered_files'));
-  const files = mayHaveFiles ? await readTurnDeliveries(drizzle, sessionId, previousAt || turnStartAt, row.createdAt) : [];
+  const files = mayHaveFiles ? await readTurnDeliveries(drizzle, sessionId, previousAt, row.createdAt) : [];
   return { images, files };
 }
 
