@@ -1152,7 +1152,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const { parentToolUseId, taskId } = update;
       if (update.provider !== 'claude-code' || !parentToolUseId || !status) return false;
       const clearBoundary = clearBoundaryBySession.get(sessionId);
-      const exitCode = update.summary?.trimEnd().match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})(?:\)?\.?|:\s*(?:[^()]|\([^()]*\))*\)\.?)$/i)?.[1];
+      const exitCode = update.summary?.trimEnd().match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})(?:\)?\.?|:(?:[^()]|\([^()]*\))*\)\.?)$/i)?.[1];
       enqueueWrite(sessionId, 'background_bash_terminal', async (ownerScope) => {
         const current = () => isOwnerScopeCurrent(ownerScope) && clearBoundaryBySession.get(sessionId) === clearBoundary;
         if (!current()) return;
