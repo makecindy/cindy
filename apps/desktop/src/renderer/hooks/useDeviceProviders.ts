@@ -29,11 +29,10 @@ import { defaultEffortForCapabilities } from '@cindy/model-providers';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
 import {
-  captureRoutedCatalogReadTicket,
   clearRoutedCatalogNegativeCacheForAgentDevice,
   clearRoutedCatalogNegativeCacheForTaskDevice,
-  noteRoutedCatalogRefusal,
-  noteRoutedCatalogSuccess,
+  getRoutedCatalogReadRefusal,
+  PROVIDER_CATALOG_RESOURCE,
   resetRoutedCatalogAvailability,
   retainRoutedCatalogConsumer,
 } from '@/lib/routedCatalogAvailability';
@@ -212,7 +211,7 @@ function notifyDeviceProviders(deviceId: string, event: DeviceProvidersEvent): v
   const bucket = listeners.get(deviceId);
   if (bucket) {
     const generation = getDeviceProvidersGeneration(deviceId);
-    trackCatalogRecovery(bucket, event, deviceId, () => getDeviceProvidersGeneration(deviceId) === generation,
+    trackCatalogRecovery(bucket, event, deviceId, PROVIDER_CATALOG_RESOURCE, () => getDeviceProvidersGeneration(deviceId) === generation,
       () => fetchDeviceProviders(deviceId, true));
     for (const listener of bucket) listener(event);
   }
@@ -223,7 +222,7 @@ function recheckWhenRecovered(deviceId: string): void {
   const bucket = listeners.get(deviceId);
   if (!bucket) return;
   const generation = getDeviceProvidersGeneration(deviceId);
-  trackCatalogRecovery(bucket, { status: 'stale' }, deviceId,
+  trackCatalogRecovery(bucket, { status: 'stale' }, deviceId, PROVIDER_CATALOG_RESOURCE,
     () => getDeviceProvidersGeneration(deviceId) === generation, () => fetchDeviceProviders(deviceId, true));
 }
 
@@ -261,7 +260,11 @@ export function subscribeDeviceProviders(
   };
 }
 
-async function fetchDeviceProviders(deviceId: string, revalidate = false): Promise<DeviceProvidersPayload> {
+async function fetchDeviceProviders(
+  deviceId: string,
+  revalidate = false,
+  background = false,
+): Promise<DeviceProvidersPayload> {
   if (isModelCatalogTargetRevoked(deviceId)) {
     if (cache.has(deviceId) || displayCache.has(deviceId) || inflight.has(deviceId)) {
       evictDeviceProviders(deviceId, { directOnly: true, keepIdle: true, error: MODEL_CATALOG_TARGET_ACCESS_REVOKED });
@@ -290,6 +293,12 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
   }
   const ip = inflight.get(deviceId);
   if (ip) return ip;
+  const refusal = background ? getRoutedCatalogReadRefusal(deviceId, PROVIDER_CATALOG_RESOURCE) : null;
+  if (refusal) {
+    if (cached) return cached;
+    notifyDeviceProviders(deviceId, { status: 'error', error: refusal.message, unsupported: false });
+    throw new Error(refusal.message);
+  }
 
   const startOwner = getDataOwnerGeneration();
   const startGen = deviceGen.get(deviceId) ?? 0;
@@ -349,7 +358,6 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
       }
     }
   };
-  const availabilityTicket = captureRoutedCatalogReadTicket(deviceId);
   const requestedAt = { wall: Date.now(), mono: performance.now() };
   const p = request()
     .then((res) => {
@@ -379,7 +387,6 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
-        noteRoutedCatalogSuccess(availabilityTicket);
         const stillUnchecked = payload.providerContinuity?.stale === true
           && (cached ? !lastCheckedAt.has(cached) : parseModelCatalogKey(deviceId) !== null);
         if (!stillUnchecked) lastCheckedAt.set(payload, Date.now());
@@ -396,7 +403,6 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
       return payload;
     })
     .catch((e) => {
-      noteRoutedCatalogRefusal(availabilityTicket, e);
       if (isCurrent()) {
         inflight.delete(deviceId);
         const message = e instanceof Error ? e.message : String(e);
@@ -553,10 +559,10 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
 
 export async function prefetchDeviceProviders(
   deviceId: string,
-  options?: { revalidate?: boolean },
+  options?: { revalidate?: boolean; background?: boolean },
 ): Promise<DeviceProvidersPayload | null> {
   try {
-    return await fetchDeviceProviders(deviceId, options?.revalidate);
+    return await fetchDeviceProviders(deviceId, options?.revalidate, options?.background);
   } catch (err) {
     log.debug('prefetchDeviceProviders failed (non-fatal)', {
       deviceId,

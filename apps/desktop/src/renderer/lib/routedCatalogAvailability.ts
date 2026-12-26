@@ -16,7 +16,9 @@ export const ROUTED_CATALOG_UNAVAILABLE_MAX_TTL_MS = 15 * 60_000;
 export const MODEL_CATALOG_SOURCE_UNAVAILABLE =
   '[PRECONDITION_FAILED] Model source is unavailable on the task computer';
 
+const UNAVAILABLE_STRIKE_SPACING_MS = 30_000;
 const MAX_TRACKED_ENTRIES = 512;
+export const PROVIDER_CATALOG_RESOURCE = 'maker:provider:list';
 
 const ABSENCE_PRECONDITION_MESSAGES = new Set([
   'Model source is unavailable on the task computer',
@@ -34,24 +36,35 @@ const CONSECUTIVE_UNAVAILABLE_PRECONDITION_MESSAGE = 'Model source is currently 
 export interface RoutedCatalogReadTicket {
   readonly owner: DataOwnerGeneration;
   readonly routeKey: string;
+  readonly resource: string;
   readonly seq: number;
+  readonly startedAt: number;
 }
 
 type NegativeRefusalKind = 'absence' | 'access' | 'unavailable';
 
-interface NegativeRefusal {
-  untilWall: number;
-  untilMono: number;
-  kind: NegativeRefusalKind;
-  message: string;
+export interface RoutedCatalogRefusal {
+  readonly untilWall: number;
+  readonly untilMono: number;
+  readonly kind: NegativeRefusalKind;
+  readonly message: string;
+}
+
+interface ResourceState {
+  minEpoch: number;
+  refusedSeq: number;
+  failedAt: number;
+  refusal?: RoutedCatalogRefusal;
+  strikes: number;
+  firstStrikeSeq: number;
+  strikeStartedAt?: number;
 }
 
 interface RouteEntry {
   minEpoch: number;
   minAbsenceEpoch: number;
-  refusal?: NegativeRefusal;
-  unavailableStrikes?: number;
-  lastUnavailableBatchFloor?: number;
+  lastSuccessSeq: number;
+  resources: Map<string, ResourceState>;
 }
 
 interface OwnerRouteAvailability {
@@ -97,7 +110,7 @@ function setBoundedMapEntry<V>(map: Map<string, V>, key: string, value: V): void
   map.set(key, value);
 }
 
-function isRefusalLive(refusal: NegativeRefusal): boolean {
+function isRefusalLive(refusal: RoutedCatalogRefusal): boolean {
   return Date.now() < refusal.untilWall && performance.now() < refusal.untilMono;
 }
 
@@ -112,11 +125,13 @@ function ensureRouteEntry(state: OwnerRouteAvailability, routeKey: string): Rout
     const oldest = state.routes.entries().next().value;
     if (!oldest) break;
     const [oldKey, oldEntry] = oldest;
-    state.floor = Math.max(state.floor, oldEntry.minEpoch);
+    state.floor = Math.max(state.floor, oldEntry.minEpoch, ...[...oldEntry.resources.values()].map(row => row.minEpoch));
     state.absenceFloor = Math.max(state.absenceFloor, oldEntry.minAbsenceEpoch);
     state.routes.delete(oldKey);
   }
-  const created: RouteEntry = { minEpoch: state.floor, minAbsenceEpoch: state.absenceFloor };
+  const created: RouteEntry = {
+    minEpoch: state.floor, minAbsenceEpoch: state.absenceFloor, lastSuccessSeq: 0, resources: new Map(),
+  };
   state.routes.set(routeKey, created);
   return created;
 }
@@ -176,82 +191,119 @@ export function isDeterministicRoutedCatalogRefusal(error: unknown): boolean {
   return refusalKindOf(error) !== null;
 }
 
-function isConsecutiveUnavailablePrecondition(error: unknown): boolean {
-  const ipc = extractIpcError(error);
-  return ipc?.code === 'PRECONDITION_FAILED'
-    && ipc.message.trim() === CONSECUTIVE_UNAVAILABLE_PRECONDITION_MESSAGE;
+export function routedCatalogResource(channel: string, args: readonly unknown[]): string {
+  const [options] = args;
+  if (channel === PROVIDER_CATALOG_RESOURCE
+    && (options === undefined || (options !== null && typeof options === 'object' && 'capabilities' in options))) {
+    return PROVIDER_CATALOG_RESOURCE;
+  }
+  return `${channel}\n${JSON.stringify(args)}`;
 }
 
-export function captureRoutedCatalogReadTicket(routeKey: string): RoutedCatalogReadTicket | null {
+export function captureRoutedCatalogReadTicket(
+  routeKey: string,
+  resource = PROVIDER_CATALOG_RESOURCE,
+): RoutedCatalogReadTicket | null {
   if (!parseModelCatalogKey(routeKey)) return null;
   const owner = getDataOwnerGeneration();
   const state = getOwnerState(owner);
-  return { owner, routeKey, seq: ++state.seq };
+  return { owner, routeKey, resource, seq: ++state.seq, startedAt: performance.now() };
+}
+
+function routeFloor(state: OwnerRouteAvailability, routeKey: string): number {
+  const route = parseModelCatalogKey(routeKey);
+  return Math.max(
+    state.floor,
+    route ? state.taskFloors.get(route.taskDeviceId) ?? 0 : 0,
+    route ? state.agentFloors.get(route.agentDeviceId) ?? 0 : 0,
+    state.routes.get(routeKey)?.minEpoch ?? 0,
+  );
+}
+
+function ensureResource(entry: RouteEntry, resource: string): ResourceState {
+  let row = entry.resources.get(resource);
+  if (!row) {
+    row = { minEpoch: 0, refusedSeq: 0, failedAt: 0, strikes: 0, firstStrikeSeq: 0 };
+    entry.resources.set(resource, row);
+  }
+  return row;
+}
+
+function forgetRefusal(row: ResourceState): void {
+  delete row.refusal;
+  delete row.strikeStartedAt;
+  row.strikes = 0;
 }
 
 export function noteRoutedCatalogSuccess(ticket: RoutedCatalogReadTicket | null): void {
   if (!ticket || !isDataOwnerGenerationCurrent(ticket.owner)) return;
   const state = getOwnerState(ticket.owner);
+  if (ticket.seq <= routeFloor(state, ticket.routeKey)) return;
   const entry = ensureRouteEntry(state, ticket.routeKey);
-  entry.minEpoch = Math.max(entry.minEpoch, ++state.seq);
-  delete entry.refusal;
-  delete entry.unavailableStrikes;
-  delete entry.lastUnavailableBatchFloor;
+  entry.lastSuccessSeq = Math.max(entry.lastSuccessSeq, ticket.seq);
+  entry.minAbsenceEpoch = ++state.seq;
+  const row = ensureResource(entry, ticket.resource);
+  if (ticket.seq < row.refusedSeq) return;
+  const recovered = row.refusedSeq >= row.minEpoch;
+  row.minEpoch = state.seq;
+  forgetRefusal(row);
+  for (const other of entry.resources.values()) {
+    if (ticket.seq < other.refusedSeq) continue;
+    if (recovered || other.refusal?.kind === 'absence') forgetRefusal(other);
+  }
 }
 
 export function noteRoutedCatalogRefusal(ticket: RoutedCatalogReadTicket | null, error: unknown): void {
   if (!ticket || !isDataOwnerGenerationCurrent(ticket.owner)) return;
-  const kind = refusalKindOf(error);
-  const consecutiveUnavailable = !kind && isConsecutiveUnavailablePrecondition(error);
-  if (!kind && !consecutiveUnavailable) return;
-  const route = parseModelCatalogKey(ticket.routeKey);
-  if (!route) return;
+  const ipc = extractIpcError(error);
+  const kind = refusalKindOf(error) ?? (ipc?.code === 'PRECONDITION_FAILED' ? 'unavailable' : null);
   const state = getOwnerState(ticket.owner);
-  const routeEntry = state.routes.get(ticket.routeKey);
-  const effectiveFloor = Math.max(
-    state.floor,
-    state.taskFloors.get(route.taskDeviceId) ?? 0,
-    state.agentFloors.get(route.agentDeviceId) ?? 0,
-    routeEntry?.minEpoch ?? 0,
-    kind === 'absence' ? Math.max(state.absenceFloor, routeEntry?.minAbsenceEpoch ?? 0) : 0,
-  );
-  if (ticket.seq <= effectiveFloor) return;
+  if (!kind) {
+    const failed = state.routes.get(ticket.routeKey)?.resources.get(ticket.resource);
+    if (failed) failed.failedAt = performance.now();
+    return;
+  }
+  if (ticket.seq <= routeFloor(state, ticket.routeKey)) return;
   const entry = ensureRouteEntry(state, ticket.routeKey);
-  if (kind) {
-    delete entry.unavailableStrikes;
-    delete entry.lastUnavailableBatchFloor;
-    entry.refusal = {
-      untilWall: Date.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
-      untilMono: performance.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
+  const row = ensureResource(entry, ticket.resource);
+  if (ticket.seq <= row.minEpoch) return;
+  if (kind === 'absence' && ticket.seq <= Math.max(state.absenceFloor, entry.minAbsenceEpoch)) return;
+  row.refusedSeq = Math.max(row.refusedSeq, ticket.seq);
+  row.failedAt = performance.now();
+  const refuse = (ttlMs: number): void => {
+    row.refusal = {
+      untilWall: Date.now() + ttlMs,
+      untilMono: performance.now() + ttlMs,
       kind,
       message: errorMessageOf(error),
     };
+  };
+  if (kind !== 'unavailable') {
+    forgetRefusal(row);
+    refuse(ROUTED_CATALOG_NEGATIVE_TTL_MS);
     return;
   }
-  if (entry.refusal && isRefusalLive(entry.refusal) && entry.refusal.kind === 'access') return;
-  if (entry.lastUnavailableBatchFloor !== undefined && ticket.seq <= entry.lastUnavailableBatchFloor) return;
-  const strikes = (entry.unavailableStrikes ?? 0) + 1;
-  entry.unavailableStrikes = strikes;
-  entry.lastUnavailableBatchFloor = ++state.seq;
-  if (strikes < 2) return;
-  const ttlMs = Math.min(
-    ROUTED_CATALOG_NEGATIVE_TTL_MS * 2 ** (strikes - 2),
-    ROUTED_CATALOG_UNAVAILABLE_MAX_TTL_MS,
-  );
-  entry.refusal = {
-    untilWall: Date.now() + ttlMs,
-    untilMono: performance.now() + ttlMs,
-    kind: 'unavailable',
-    message: errorMessageOf(error),
-  };
+  if (row.refusal && isRefusalLive(row.refusal)) return;
+  if (row.strikeStartedAt !== undefined
+    && ticket.startedAt - row.strikeStartedAt < UNAVAILABLE_STRIKE_SPACING_MS) return;
+  row.strikeStartedAt = ticket.startedAt;
+  if (row.strikes === 0) row.firstStrikeSeq = ticket.seq;
+  row.strikes += 1;
+  if (row.strikes < 2) return;
+  const sourceSilent = entry.lastSuccessSeq < row.firstStrikeSeq && ipc?.message.trim() === CONSECUTIVE_UNAVAILABLE_PRECONDITION_MESSAGE;
+  refuse(Math.min(
+    ROUTED_CATALOG_NEGATIVE_TTL_MS * 2 ** (row.strikes - 2),
+    sourceSilent ? ROUTED_CATALOG_UNAVAILABLE_MAX_TTL_MS : ROUTED_CATALOG_NEGATIVE_TTL_MS,
+  ));
+}
+
+function clearRouteEntry(entry: RouteEntry, floor: number): void {
+  entry.minEpoch = Math.max(entry.minEpoch, floor);
+  entry.resources.clear();
 }
 
 function clearRouteInState(state: OwnerRouteAvailability, routeKey: string): void {
-  const entry = ensureRouteEntry(state, routeKey);
-  entry.minEpoch = Math.max(entry.minEpoch, ++state.seq);
-  delete entry.refusal;
-  delete entry.unavailableStrikes;
-  delete entry.lastUnavailableBatchFloor;
+  clearRouteEntry(ensureRouteEntry(state, routeKey), ++state.seq);
 }
 
 export function clearRoutedCatalogNegativeCache(routeKey: string): void {
@@ -267,10 +319,7 @@ export function clearRoutedCatalogNegativeCacheForTaskDevice(taskDeviceId: strin
   state.knownLocations.delete(taskDeviceId);
   for (const [key, entry] of state.routes) {
     if (parseModelCatalogKey(key)?.taskDeviceId !== taskDeviceId) continue;
-    entry.minEpoch = Math.max(entry.minEpoch, nextFloor);
-    delete entry.refusal;
-    delete entry.unavailableStrikes;
-    delete entry.lastUnavailableBatchFloor;
+    clearRouteEntry(entry, nextFloor);
   }
 }
 
@@ -280,21 +329,44 @@ export function clearRoutedCatalogNegativeCacheForAgentDevice(agentDeviceId: str
   bumpDimensionFloor(state, state.agentFloors, agentDeviceId, nextFloor);
   for (const [key, entry] of state.routes) {
     if (parseModelCatalogKey(key)?.agentDeviceId !== agentDeviceId) continue;
-    entry.minEpoch = Math.max(entry.minEpoch, nextFloor);
-    delete entry.refusal;
-    delete entry.unavailableStrikes;
-    delete entry.lastUnavailableBatchFloor;
+    clearRouteEntry(entry, nextFloor);
   }
 }
 
 function clearAbsenceInState(state: OwnerRouteAvailability, routeKey: string): void {
   const entry = ensureRouteEntry(state, routeKey);
   entry.minAbsenceEpoch = Math.max(entry.minAbsenceEpoch, ++state.seq);
-  const refusal = entry.refusal;
-  if (!refusal) return;
-  if (!isRefusalLive(refusal) || refusal.kind === 'absence') {
-    delete entry.refusal;
+  for (const row of entry.resources.values()) {
+    if (row.refusal && (!isRefusalLive(row.refusal) || row.refusal.kind === 'absence')) delete row.refusal;
   }
+}
+
+function liveRefusal(row: ResourceState | undefined): RoutedCatalogRefusal | null {
+  if (!row?.refusal) return null;
+  if (isRefusalLive(row.refusal)) return row.refusal;
+  delete row.refusal;
+  return null;
+}
+
+function routeRefusal(routeKey: string): RoutedCatalogRefusal | null {
+  const entry = owners.get(getDataOwnerGeneration())?.routes.get(routeKey);
+  if (!entry) return null;
+  for (const row of entry.resources.values()) {
+    const refusal = liveRefusal(row);
+    if (refusal?.kind === 'absence') return refusal;
+  }
+  return entry.lastSuccessSeq > 0 ? null : liveRefusal(entry.resources.get(PROVIDER_CATALOG_RESOURCE));
+}
+
+export function getRoutedCatalogReadRefusal(routeKey: string, resource: string): RoutedCatalogRefusal | null {
+  if (!parseModelCatalogKey(routeKey)) return null;
+  const entry = owners.get(getDataOwnerGeneration())?.routes.get(routeKey);
+  return liveRefusal(entry?.resources.get(resource)) ?? routeRefusal(routeKey);
+}
+
+export function getRoutedCatalogFailedAt(routeKey: string, resource: string): number {
+  const resources = owners.get(getDataOwnerGeneration())?.routes.get(routeKey)?.resources;
+  return (resources?.get(resource) ?? resources?.get(PROVIDER_CATALOG_RESOURCE))?.failedAt ?? 0;
 }
 
 function recordObservedLocations(
@@ -379,13 +451,7 @@ export function isRoutedCatalogAuthoritativelyAbsent(routeKey: string): boolean 
 }
 
 export function isRoutedCatalogNegativelyCached(routeKey: string): boolean {
-  if (!parseModelCatalogKey(routeKey)) return false;
-  const entry = owners.get(getDataOwnerGeneration())?.routes.get(routeKey);
-  const refusal = entry?.refusal;
-  if (!refusal) return false;
-  if (isRefusalLive(refusal)) return true;
-  delete entry.refusal;
-  return false;
+  return parseModelCatalogKey(routeKey) !== null && routeRefusal(routeKey) !== null;
 }
 
 export function isRoutedCatalogBackgroundRefreshSuppressed(routeKey: string): boolean {
@@ -394,14 +460,7 @@ export function isRoutedCatalogBackgroundRefreshSuppressed(routeKey: string): bo
 
 export function routedCatalogSuppressionError(routeKey: string): string {
   if (isRoutedCatalogAuthoritativelyAbsent(routeKey)) return MODEL_CATALOG_SOURCE_UNAVAILABLE;
-  const entry = owners.get(getDataOwnerGeneration())?.routes.get(routeKey);
-  const refusal = entry?.refusal;
-  if (!refusal) return MODEL_CATALOG_SOURCE_UNAVAILABLE;
-  if (!isRefusalLive(refusal)) {
-    delete entry.refusal;
-    return MODEL_CATALOG_SOURCE_UNAVAILABLE;
-  }
-  return refusal.message || MODEL_CATALOG_SOURCE_UNAVAILABLE;
+  return routeRefusal(routeKey)?.message || MODEL_CATALOG_SOURCE_UNAVAILABLE;
 }
 
 export function resetRoutedCatalogAvailability(): void {
