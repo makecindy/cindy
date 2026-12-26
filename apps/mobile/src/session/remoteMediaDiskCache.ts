@@ -22,12 +22,19 @@ export interface RemoteMediaDiskCacheOptions {
   now?(): number;
 }
 
+export type RemoteMediaVersionKind = 'file' | 'inline';
+
+function validVersionKind(value: unknown): value is RemoteMediaVersionKind {
+  return value === 'file' || value === 'inline';
+}
+
 export interface RemoteMediaDiskCacheHit {
   uri: string;
   mimeType: string;
   size: number;
   version?: string;
   sourceVersion?: string;
+  versionKind?: RemoteMediaVersionKind;
 }
 
 type RetainCacheHit = (uri: string, protect: () => () => void) => void;
@@ -44,6 +51,7 @@ export interface RemoteMediaDiskCache {
     expectedSize?: number,
     version?: string,
     sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
   ): Promise<boolean>;
   storeBytes(
     sourceUrl: string,
@@ -51,6 +59,7 @@ export interface RemoteMediaDiskCache {
     mimeType: string,
     version?: string,
     sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
   ): Promise<boolean>;
 }
 
@@ -82,6 +91,7 @@ interface IndexEntry {
   lastUsedAt: number;
   version?: string;
   sourceVersion?: string;
+  versionKind?: RemoteMediaVersionKind;
 }
 
 interface IndexShape {
@@ -184,6 +194,7 @@ export function createRemoteMediaDiskCache(
     version?: string,
     expectedSize?: number,
     sourceVersion?: string,
+    versionKind?: RemoteMediaVersionKind,
   ): Promise<boolean> {
     if (size === null) {
       if (prev?.name !== name && !retiredFiles.has(name)) {
@@ -207,6 +218,7 @@ export function createRemoteMediaDiskCache(
       lastUsedAt: now(),
       ...(version ? { version } : {}),
       ...(sourceVersion ? { sourceVersion } : {}),
+      ...(versionKind ? { versionKind } : {}),
     });
     if (prev && prev.name !== name) await retire(prev.name);
     await evictOverBudget();
@@ -264,7 +276,7 @@ export function createRemoteMediaDiskCache(
       const entry = entries?.get(key);
       if (!entry) return;
       if (expected && (entry.version !== expected.version || entry.sourceVersion !== expected.sourceVersion
-        || io.fileUri(entry.name) !== expected.uri)) return;
+        || entry.versionKind !== expected.versionKind || io.fileUri(entry.name) !== expected.uri)) return;
       entries!.delete(key);
       await retire(entry.name);
       await persistIndex().catch(() => undefined);
@@ -295,24 +307,27 @@ export function createRemoteMediaDiskCache(
       if (options.persistAccess) deferAccessWrite();
       return { uri, mimeType: entry.mimeType, size: entry.size,
         ...(entry.version ? { version: entry.version } : {}),
-        ...(entry.sourceVersion ? { sourceVersion: entry.sourceVersion } : {}) };
+        ...(entry.sourceVersion ? { sourceVersion: entry.sourceVersion } : {}),
+        ...(entry.versionKind ? { versionKind: entry.versionKind } : {}) };
     },
 
-    async store(sourceUrl, downloadUrl, mimeType, expectedSize, version, sourceVersion) {
+    async store(sourceUrl, downloadUrl, mimeType, expectedSize, version, sourceVersion, versionKind) {
       if ((version !== undefined && !validFileVersion(version))
-        || (sourceVersion !== undefined && !validFileVersion(sourceVersion))) return false;
+        || (sourceVersion !== undefined && !validFileVersion(sourceVersion))
+        || (versionKind !== undefined && !validVersionKind(versionKind))) return false;
       if (!await tryInit()) return false;
       if (expectedSize !== undefined && expectedSize > maxBytes) return false;
       if (options.availableBytes && !(await prune(expectedSize ?? 0, sourceUrl))) return false;
+      const kind = version && !sourceVersion ? versionKind : undefined;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();
         const name = `${key}${version ? `-${version}` : ''}.${extOfMime(mimeType)}`;
         const prev = entries?.get(key);
         const size = await io.download(downloadUrl, name, expectedSize);
-        return commitWrittenFile(key, name, prev, size, mimeType, version, expectedSize, sourceVersion);
+        return commitWrittenFile(key, name, prev, size, mimeType, version, expectedSize, sourceVersion, kind);
       };
-      const dedupeKey = `${downloadUrl}\n${version ?? ''}\n${sourceVersion ?? ''}`;
+      const dedupeKey = `${downloadUrl}\n${version ?? ''}\n${sourceVersion ?? ''}\n${kind ?? ''}`;
       const pending = downloading.get(key);
       if (pending && pending.downloadUrl === dedupeKey) return pending.task;
       const base: Promise<boolean> = pending
@@ -326,18 +341,20 @@ export function createRemoteMediaDiskCache(
       return entry.task;
     },
 
-    async storeBytes(sourceUrl, base64, mimeType, version, sourceVersion) {
+    async storeBytes(sourceUrl, base64, mimeType, version, sourceVersion, versionKind) {
       if (!io.writeFileBase64 || !base64
         || (version !== undefined && !validFileVersion(version))
-        || (sourceVersion !== undefined && !validFileVersion(sourceVersion))) return false;
+        || (sourceVersion !== undefined && !validFileVersion(sourceVersion))
+        || (versionKind !== undefined && !validVersionKind(versionKind))) return false;
       if (!await tryInit()) return false;
+      const kind = version && !sourceVersion ? versionKind : undefined;
       const key = cacheKeyOf(sourceUrl);
       const run = async (): Promise<boolean> => {
         await io.ensureDir();
         const name = `${key}${version ? `-${version}` : ''}.${extOfMime(mimeType)}`;
         const prev = entries?.get(key);
         const size = await Promise.resolve(io.writeFileBase64!(name, base64)).catch(() => null);
-        return commitWrittenFile(key, name, prev, size, mimeType, version, undefined, sourceVersion);
+        return commitWrittenFile(key, name, prev, size, mimeType, version, undefined, sourceVersion, kind);
       };
       const pending = downloading.get(key);
       const base: Promise<boolean> = pending
@@ -369,7 +386,8 @@ function parseIndex(text: string | null): Record<string, IndexEntry> {
         && Number.isSafeInteger(value.size) && value.size >= 0
         && Number.isFinite(value.lastUsedAt)
         && (value.version === undefined || validFileVersion(value.version))
-        && (value.sourceVersion === undefined || validFileVersion(value.sourceVersion))) {
+        && (value.sourceVersion === undefined || validFileVersion(value.sourceVersion))
+        && (value.versionKind === undefined || validVersionKind(value.versionKind))) {
         out[key] = value;
       }
     }

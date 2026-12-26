@@ -863,5 +863,47 @@ describe('remoteMediaDiskCache', () => {
       });
       expect(__testing.parseIndex(badIndex)).toEqual({});
     });
+
+    it('persists optional versionKind for versionless entries and rejects invalid values', async () => {
+      const version = 'a'.repeat(64);
+      const sourceVersion = 'b'.repeat(64);
+      const writeFileBase64 = vi.fn((name: string, _base64: string) => {
+        files.set(name, 16);
+        return 16;
+      });
+      const { io, files } = memoryIO({ writeFileBase64 });
+      const cache = createRemoteMediaDiskCache(io);
+      await expect(cache.store(URL_A, 'https://oss.example/a', 'image/webp', 1000, version, undefined, 'bad' as never)).resolves.toBe(false);
+      await expect(cache.storeBytes(URL_B, 'aGVsbG8=', 'image/webp', version, undefined, 'bad' as never)).resolves.toBe(false);
+      await expect(cache.store(URL_A, 'https://oss.example/a', 'image/webp', 1000, version, undefined, 'file')).resolves.toBe(true);
+      await expect(cache.storeBytes(URL_B, 'aGVsbG8=', 'image/webp', version, undefined, 'inline')).resolves.toBe(true);
+      await expect(cache.store(URL_C, 'https://oss.example/c', 'image/webp', 1000, version, sourceVersion, 'file')).resolves.toBe(true);
+      expect(await cache.lookup(URL_A, version)).toMatchObject({ version, versionKind: 'file' });
+      expect(await cache.lookup(URL_B, version)).toMatchObject({ version, versionKind: 'inline' });
+      expect(await cache.lookup(URL_C, version)).not.toHaveProperty('versionKind');
+
+      const reloaded = createRemoteMediaDiskCache(io);
+      const inlineHit = (await reloaded.lookup(URL_B, version))!;
+      expect(inlineHit).toMatchObject({ version, versionKind: 'inline' });
+      await reloaded.remove(URL_B, { ...inlineHit, versionKind: 'file' });
+      expect(await reloaded.lookup(URL_B, version)).not.toBeNull();
+      await reloaded.remove(URL_B, inlineHit);
+      expect(await reloaded.lookup(URL_B, version)).toBeNull();
+
+      const badKindIndex = JSON.stringify({
+        version: 1,
+        entries: {
+          [cacheKeyOf(URL_A)]: {
+            name: `${cacheKeyOf(URL_A)}-${version}.webp`,
+            mimeType: 'image/webp',
+            size: 1000,
+            lastUsedAt: 1,
+            version,
+            versionKind: 'unknown',
+          },
+        },
+      });
+      expect(__testing.parseIndex(badKindIndex)).toEqual({});
+    });
   });
 });
