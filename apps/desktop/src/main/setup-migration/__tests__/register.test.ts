@@ -9,16 +9,27 @@ import { planInputs, snapshot } from './fixtures.js';
 import type { BrowserWindow } from 'electron';
 import type { PersistedSetupMigrationState, SetupMigrationServiceDeps } from '../service.js';
 import { SETUP_MIGRATION_IPC, type SetupMigrationApplyResponse, type SetupMigrationChecklistItem } from '../../../shared/setupMigration.js';
+import {
+  DeviceLinkError,
+  SETUP_TRANSFER_CHANNEL,
+  SETUP_TRANSFER_SKILLS_VERSION,
+  type SetupTransferRequest,
+} from '@cindy/device-link';
+import { DeviceLinkReadinessError } from '../../device-link/backgroundLink.js';
 
 const h = vi.hoisted(() => {
   const blocked = vi.fn((): never => { throw new Error('unexpected host boundary in register test'); });
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: vi.fn() };
   log.child.mockReturnValue(log);
+  const remoteBackgroundInvoke = vi.fn<
+    (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>
+  >(async () => blocked());
   return {
     applyWindowRequest: vi.fn(),
     reserveHostPlan: vi.fn(),
     seal: vi.fn(async () => ({ offer: 'offer', token: 'token' })),
     blocked, log, ipcHandle: vi.fn(), snapshotHandler: vi.fn(), transferHandler: vi.fn(),
+    remoteBackgroundInvoke,
     scanAllSkills: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => {
       throw new Error('unexpected Skill scan in register test');
     }),
@@ -88,13 +99,16 @@ vi.mock('../rendererPrefsHost.js', () => ({ registerSetupMigrationRendererHost: 
 vi.mock('../../device-link/dispatch.desktop.js', () => ({
   setSetupSnapshotRemoteHandler: h.snapshotHandler, setSetupTransferRemoteHandler: h.transferHandler,
 }));
-vi.mock('../transfer.js', () => ({
-  createSetupTransferSource: (deps: Record<string, unknown>) => {
-    h.transferSourceDeps = deps;
-    return h.blocked;
-  },
-  requestSetupTransfer: h.blocked,
-}));
+vi.mock('../transfer.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../transfer.js')>();
+  return {
+    createSetupTransferSource: (deps: Record<string, unknown>) => {
+      h.transferSourceDeps = deps;
+      return h.blocked;
+    },
+    requestSetupTransfer: actual.requestSetupTransfer,
+  };
+});
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'owner-a',
@@ -112,7 +126,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   setGhostEnabledForUser: h.blocked,
   storeGhostUserSecretsForSetup: h.blocked,
 }));
-vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.blocked }));
+vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.remoteBackgroundInvoke }));
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => h.instance }));
 vi.mock('../../device-link/ipc.js', () => ({ defaultDeps: h.blocked, handleListDevices: h.blocked }));
 vi.mock('../../device-link/settings-store.desktop.js', () => ({ readDeviceLinkSettings: h.deviceLinkSettings }));
@@ -139,12 +153,19 @@ vi.mock('../../remote-ssh/ssh-keys.js', () => ({ generateNewKey: h.blocked }));
 vi.mock('../../remote-ssh/setupMigrationSsh.js', () => ({ addAndCheckSetupSshHost: h.blocked, authorizeSetupSshKey: h.blocked, listSetupSshHosts: h.blocked, localSshHostIds: h.blocked }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: h.assertTrustedRenderer }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({ setCindySkillEnabled: h.blocked }));
-vi.mock('../../skillhub/importLocalSkill.desktop.js', () => ({ importLocalSkill: h.blocked, inspectLocalSkill: h.blocked }));
+vi.mock('../../skillhub/importLocalSkill.desktop.js', () => ({
+  currentLocalSkillImportIdentity: () => ({ userId: 'user-a', dataOwnerId: 'owner-a' }),
+  importLocalSkill: h.blocked,
+  inspectLocalSkill: h.blocked,
+}));
 vi.mock('../../skillhub/installService.desktop.js', () => ({ install: h.blocked }));
 vi.mock('../../skillhub/installLock.js', () => ({ tryAcquireSkillInstallLock: h.blocked, getSkillInstallLockOwner: () => null }));
 vi.mock('../../skillhub/scanner.js', () => ({ scanAllSkills: h.scanAllSkills }));
 vi.mock('../../skillhub/zipPacker.js', () => ({ pack: h.blocked }));
-vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: h.blocked }));
+vi.mock('../../utils/ipcValidate.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/ipcValidate.js')>();
+  return { throwIpcError: actual.throwIpcError };
+});
 vi.mock('../setupApplyWriterCore.js', () => ({
   createSetupApplyFence: () => ({
     admit: (work: () => Promise<unknown>) => work(),
@@ -195,6 +216,8 @@ beforeEach(() => {
   h.cache = null;
   h.oldBearer.mockClear();
   h.blocked.mockClear();
+  h.remoteBackgroundInvoke.mockReset();
+  h.remoteBackgroundInvoke.mockImplementation(async () => h.blocked());
 });
 
 describe('real setup-migration registration callbacks', () => {
@@ -417,6 +440,63 @@ describe('real setup-migration registration callbacks', () => {
   });
 });
 
+describe('setup migration transfer boundary', () => {
+  const secrets = { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] };
+  const successReply = (request: SetupTransferRequest) => {
+    if (request.action === 'caps') return { ok: true, result: { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION } };
+    if (request.action === 'transfer') {
+      return {
+        ok: true,
+        result: { publicKey: null, sealed: null, ssh: null, skills: [{ name: 'notes', outcome: 'approved' }] },
+      };
+    }
+    throw new Error(`unexpected transfer action ${request.action}`);
+  };
+  const localReadiness = () =>
+    new DeviceLinkReadinessError(new DeviceLinkError('NOT_CONNECTED', 'device-link client not initialized'));
+  const peerClosed = () => new DeviceLinkError('NOT_CONNECTED', 'control link closed by peer');
+
+  it.each(['caps', 'transfer', 'skill-chunk'] as const)(
+    'reports a local readiness failure during %s as a local connection error',
+    async (action) => {
+      h.remoteBackgroundInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        expect(channel).toBe(SETUP_TRANSFER_CHANNEL);
+        const request = args[0] as SetupTransferRequest;
+        if (request.action === action) throw localReadiness();
+        return successReply(request);
+      });
+      const transfer = deps().transfer('dev-old').transfer;
+      if (action === 'skill-chunk') {
+        const outcome = await transfer({ secrets: null, ssh: null, skills: ['notes'], onCode: () => {} });
+        await expect(outcome.fetchSkillArchive!('notes')).rejects.toThrow('SETUP_LOCAL_CONNECTION_UNAVAILABLE');
+      } else {
+        await expect(transfer({ secrets, ssh: null, onCode: () => {} })).rejects.toThrow(
+          'SETUP_LOCAL_CONNECTION_UNAVAILABLE',
+        );
+      }
+    },
+  );
+
+  it.each(['caps', 'transfer', 'skill-chunk'] as const)(
+    'does not report a peer link close during %s as a local connection error',
+    async (action) => {
+      h.remoteBackgroundInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        expect(channel).toBe(SETUP_TRANSFER_CHANNEL);
+        const request = args[0] as SetupTransferRequest;
+        if (request.action === action) throw peerClosed();
+        return successReply(request);
+      });
+      const transfer = deps().transfer('dev-old').transfer;
+      if (action === 'skill-chunk') {
+        const outcome = await transfer({ secrets: null, ssh: null, skills: ['notes'], onCode: () => {} });
+        await expect(outcome.fetchSkillArchive!('notes')).rejects.toThrow('SKILL_TRANSFER_FAILED');
+      } else {
+        await expect(transfer({ secrets, ssh: null, onCode: () => {} })).rejects.toThrow('SETUP_SOURCE_UNAVAILABLE');
+      }
+    },
+  );
+});
+
 function hostSetupSkillHarness() {
   const state = {
     owner: { dataOwnerId: 'owner-a' as string | null, ownerGeneration: 12 },
@@ -462,12 +542,15 @@ function scannedHostSkill({
 
 async function invokeSkillMigration({
   reply, maxVersion, scanHostSkills: providedScan, installHostSkill, setHostSkillEnabled,
+  enabledOnSource = true, expectedScans = 1,
 }: {
   reply?: unknown;
   maxVersion: number;
   scanHostSkills?: ReturnType<typeof vi.fn>;
   installHostSkill?: (name: string, catalogScope: 'market' | 'team' | null) => Promise<{ absolutePath: string }>;
   setHostSkillEnabled?: (absolutePath: string, enabled: boolean) => Promise<void>;
+  enabledOnSource?: boolean;
+  expectedScans?: number;
 }) {
   const scanHostSkills = providedScan ?? vi.fn(async () => reply);
   const { registerSetupMigration } = await import('../register.js');
@@ -478,7 +561,7 @@ async function invokeSkillMigration({
   });
   const values = { workerSoftLimit: 7 };
   const source = snapshot({
-    skills: [{ name: 'notes', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true }],
+    skills: [{ name: 'notes', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: enabledOnSource }],
     settings: [{ id: 'collaboration', values }],
   });
   let softLimit = 5;
@@ -533,7 +616,7 @@ async function invokeSkillMigration({
     expect(settle).toHaveBeenCalledWith(...(fallback ? [false] : [true, true]));
     expect(h.seal).toHaveBeenCalledTimes(fallback ? 0 : 1);
     expect(h.applyWindowRequest).toHaveBeenCalledTimes(fallback ? 1 : 0);
-    expect(scanHostSkills).toHaveBeenCalledTimes(fallback ? 1 : 0);
+    expect(scanHostSkills).toHaveBeenCalledTimes(fallback ? expectedScans : 0);
     expect(applyPatch).toHaveBeenCalledTimes(fallback ? 1 : 0);
     expect(softLimit).toBe(fallback ? 7 : 5);
     expect(h.blocked).not.toHaveBeenCalled();
@@ -606,6 +689,91 @@ describe('setup migration Skill scans', () => {
       .resolves.toEqual(new Map([['notes', { enabled: true }]]));
   });
 
+  it('installs and disables a missing disabled catalog skill through the Host with a fresh scan before set-enabled', async () => {
+    const host = hostSetupSkillHarness();
+    const skills: Array<ReturnType<typeof scannedHostSkill>> = [];
+    let grantedPaths = new Set<string>();
+    const scanHostSkills = vi.fn(async () => {
+      grantedPaths = new Set(skills.map((skill) => skill.absolutePath));
+      return { success: true, skills: skills.map((skill) => ({ ...skill })) };
+    });
+    host.invoke.mockImplementation(async (channel, args, document) => {
+      expect(document).toMatchObject({ id: 'migration-document-setup' });
+      if (channel === 'skillhub:install') {
+        expect(args).toEqual([{ name: 'notes', catalogScope: 'market' }]);
+        skills.push(scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: true }));
+        return { success: true, name: 'notes', version: '1.0.0', absolutePath: '/host/skills/notes' };
+      }
+      if (channel === 'skillhub:set-enabled') {
+        const [payload] = args as [{ absolutePath: string; enabled: boolean }];
+        if (!grantedPaths.has(payload.absolutePath)) {
+          throw Object.assign(new Error('Refresh the Skill list and retry'), { code: 'PRECONDITION_FAILED' });
+        }
+        skills.find((skill) => skill.absolutePath === payload.absolutePath)!.cindyEnabled = payload.enabled;
+        return { cindyEnabled: payload.enabled };
+      }
+      throw new Error(`unexpected Host channel: ${channel}`);
+    });
+    const result = await invokeSkillMigration({
+      maxVersion: 2, enabledOnSource: false, scanHostSkills, expectedScans: 2,
+      installHostSkill: host.ports.installHostSkill, setHostSkillEnabled: host.ports.setHostSkillEnabled,
+    });
+    expect(result.results).toEqual([
+      { key: 'skill:notes', outcome: 'done' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ]);
+    expect(host.invoke.mock.calls.map(([channel]) => channel)).toEqual(['skillhub:install', 'skillhub:set-enabled']);
+    await expect(deps().apply.findSkill('notes')).resolves.toMatchObject({
+      absolutePath: '/host/skills/notes', enabled: false, version: '1.0.0', catalogScope: 'market',
+    });
+  });
+
+  it.each(['plan expiry', 'writer fence'] as const)(
+    'rechecks the migration writer after refreshing Host skills before calling set-enabled on %s',
+    async (change) => {
+      const host = hostSetupSkillHarness();
+      const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
+      let stale = false;
+      const staleError = () => Object.assign(
+        new Error(change === 'plan expiry' ? 'Migration plan expired' : 'Migration is in progress'),
+        { code: change === 'plan expiry' ? 'SETUP_PLAN_EXPIRED' : 'PRECONDITION_FAILED' },
+      );
+      host.invoke.mockImplementation(async (channel, args) => {
+        if (channel === 'skillhub:set-enabled') {
+          const [payload] = args as [{ absolutePath: string; enabled: boolean }];
+          skills.find((skill) => skill.absolutePath === payload.absolutePath)!.cindyEnabled = payload.enabled;
+          return { cindyEnabled: payload.enabled };
+        }
+        throw new Error(`unexpected Host channel: ${channel}`);
+      });
+      const scanHostSkills = vi.fn(async () => {
+        stale = true;
+        return { success: true, skills };
+      });
+      const setHostSkillEnabled = vi.fn((absolutePath: string, enabled: boolean) =>
+        host.ports.setHostSkillEnabled(absolutePath, enabled));
+      const { registerSetupMigration } = await import('../register.js');
+      registerSetupMigration({
+        hostClient: true, scanHostSkills, setHostSkillEnabled,
+        getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+        getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      });
+      const writer = {
+        assertCurrent: vi.fn(() => { if (stale && change === 'writer fence') throw staleError(); }),
+        check: vi.fn(async () => { if (stale) throw staleError(); }),
+        publishLocked: vi.fn(),
+        recordWritten: vi.fn(),
+      };
+      await expect(deps().apply.setSkillEnabled('/host/skills/notes', true, writer)).rejects.toMatchObject({
+        code: change === 'plan expiry' ? 'SETUP_PLAN_EXPIRED' : 'PRECONDITION_FAILED',
+      });
+      expect(scanHostSkills).toHaveBeenCalledTimes(1);
+      expect(setHostSkillEnabled).not.toHaveBeenCalled();
+      expect(host.invoke).not.toHaveBeenCalled();
+      expect(skills[0].cindyEnabled).toBe(false);
+    },
+  );
+
   it('switches an existing disabled Host skill to the source state through set-enabled', async () => {
     const host = hostSetupSkillHarness();
     const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
@@ -621,6 +789,7 @@ describe('setup migration Skill scans', () => {
       host.ports.setHostSkillEnabled(absolutePath, enabled));
     const result = await invokeSkillMigration({
       maxVersion: 2, scanHostSkills, setHostSkillEnabled, installHostSkill: host.ports.installHostSkill,
+      expectedScans: 2,
     });
     expect(result.results).toEqual([
       { key: 'skill:notes', outcome: 'done' },
@@ -638,7 +807,7 @@ describe('setup migration Skill scans', () => {
     const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
     host.invoke.mockResolvedValueOnce({ cindyEnabled: false });
     const result = await invokeSkillMigration({
-      maxVersion: 2, scanHostSkills: vi.fn(async () => ({ success: true, skills })),
+      maxVersion: 2, scanHostSkills: vi.fn(async () => ({ success: true, skills })), expectedScans: 2,
       installHostSkill: host.ports.installHostSkill, setHostSkillEnabled: host.ports.setHostSkillEnabled,
     });
     expect(result.results).toEqual([

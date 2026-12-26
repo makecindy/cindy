@@ -59,7 +59,7 @@ import { resolveAttachedServiceProfile } from '../../../desktop/src/main/attache
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createSetupApplyFence, readSetupWriter } from '../../../desktop/src/main/setup-migration/setupApplyWriterCore.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupSkillEnabledSetter, setupSkillLookup,
+  setupLocalSkillImporter, setupSkillEnabledSetter, setupSkillLookup,
   setupTransferClient,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.js';
@@ -188,9 +188,12 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
       const verify = () => { if (epoch !== session.epoch) throw Error('peer replaced'); };
       return Object.assign(verify, { assertDeliveryCurrent: verify });
     },
-    async invokeRemoteWorker(id: string, channel: string, args: unknown[], before: () => void, fresh: boolean) {
+    async invokeRemoteWorker(id: string, channel: string, args: unknown[], before: () => void, fresh: boolean, setupWindow?: AbortSignal) {
       assert.equal(id, 'peer');
       assert.equal(fresh, true);
+      if (channel === SETUP_TRANSFER_CHANNEL) {
+        assert.ok(setupWindow instanceof AbortSignal, 'transfer requests use the setup window readiness guard');
+      }
       if (session.viewer) {
         assert.equal(channel, 'device-link:remote-desktop:v1');
         before();
@@ -2129,7 +2132,6 @@ async function hostExecution(t: TestContext,
   const dataOwner = () => getActiveDataOwnerPushStamp().dataOwnerId;
   const owner = () => 'client:' + dataOwner() + ':' + getActiveDataOwnerPushStamp().ownerGeneration;
   const identity = () => ({ userId: 'synthetic-a', dataOwnerId: dataOwner() });
-  const list = async (requireUnique?: string) => setupGlobalSkills(await scan(), requireUnique);
   const otherProfile = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-other-profile-'));
   t.after(() => fs.rm(otherProfile, { recursive: true, force: true }));
   const desktopProfile = () => resolveAttachedServiceProfile(mode === 'wrong-root' ? otherProfile : f.profile);
@@ -2223,7 +2225,7 @@ async function hostExecution(t: TestContext,
           await fs.writeFile(path.join(skillsRoot, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Desktop\n---\nBody\n`);
           return { absolutePath: path.join(skillsRoot, name) };
         },
-        findSkill: setupSkillLookup(list, getSkillInstallLockOwner),
+        findSkill: setupSkillLookup(scan, getSkillInstallLockOwner),
       },
     });
     const window = mode !== 'v7-window' ? service : { ...service, reserveHostPlan(raw: unknown, senderId: number) {
@@ -3905,6 +3907,15 @@ test('attached viewer uses native relay with original document and refuses a hel
   assert.equal(f.session.viewerCalls, 1);
 });
 
+test('attached viewer forwards credential requests through the native relay', async t => {
+  const f = await fixture(t, { hostExecution: true });
+  f.session.viewer = true;
+  const win = await f.open();
+  const request = { op: 'credential', version: 1, kind: 'status' };
+  assert.deepEqual(await ok(win.invoke('remote-viewer:host-relay', 'peer', request)), { ok: true, result: request });
+  assert.deepEqual(f.session.viewerRequests, [request]);
+});
+
 for (const boundary of ['peer', 'owner', 'hold', 'document'] as const) {
   test('attached viewer discards an in-flight response after ' + boundary + ' changes', async t => {
     const f = await fixture(t, { hostExecution: true });
@@ -4290,3 +4301,25 @@ for (const mode of ['v4-host', 'v5-host', 'host'] as const) {
     assert.deepEqual(f.writer(), { writer: 'desktop', epoch: 2 });
   });
 }
+
+test('setup apply switches the matching catalog Skill beside a same-name personal copy', async t => {
+  for (const [mineEnabled, catalogEnabled, sourceEnabled] of [[true, false, true], [false, true, false]] as const) {
+    await t.test(`${mineEnabled}/${catalogEnabled}/${sourceEnabled}`, async t => {
+      const f = await hostExecution(t, 'host', { market: true });
+      const mine = await claudeCopy(t, f, 'notes');
+      if (!mineEnabled) await setCindySkillEnabled(mine, false);
+      t.after(() => setCindySkillEnabled(mine, true));
+      const installed = await f.installElsewhere('notes', 'market');
+      await setCindySkillEnabled(installed.absolutePath, catalogEnabled);
+      t.after(() => setCindySkillEnabled(installed.absolutePath, true));
+      f.session.value = snapshot({ skills: [{ ...marketNotes, enabled: sourceEnabled }], transfer: 2 });
+      const plan = await f.a.plan();
+      assert.deepEqual(states(plan), [['skill:notes', 'ready']]);
+      const result = await f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] });
+      assert.deepEqual(result.results, [{ key: 'skill:notes', outcome: 'done' }]);
+      assert.equal(isCindySkillEnabled(installed.absolutePath), sourceEnabled);
+      assert.equal(isCindySkillEnabled(mine), mineEnabled);
+      assert.match(await fs.readFile(path.join(mine, 'SKILL.md'), 'utf8'), /Mine/);
+    });
+  }
+});

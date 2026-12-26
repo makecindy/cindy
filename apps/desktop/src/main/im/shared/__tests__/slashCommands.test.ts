@@ -14,12 +14,16 @@ const mocks = vi.hoisted(() => ({
   executeDetach: vi.fn(),
   readRemotePluginEngines: vi.fn(),
   listPluginEngineViews: vi.fn((): unknown[] => []),
+  listPluginEngineViewsForAdmission: vi.fn(async (): Promise<unknown[]> => []),
 }));
 vi.mock('../../../remote-agent/controller/deviceCatalog.desktop.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog.desktop.js')>()),
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 }));
-vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({ listPluginEngineViews: mocks.listPluginEngineViews }));
+vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({
+  listPluginEngineViews: mocks.listPluginEngineViews,
+  listPluginEngineViewsForAdmission: mocks.listPluginEngineViewsForAdmission,
+}));
 
 vi.mock('../../../logger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('../../../maker-host', () => ({ getMaker: mocks.getMaker }));
@@ -76,6 +80,7 @@ bindImRuntimeFixture({
   maker: mocks.getMaker,
   listProviders: mocks.listProviders,
   listPluginEngineViews: mocks.listPluginEngineViews as never,
+  listPluginEngineViewsForAdmission: mocks.listPluginEngineViewsForAdmission as never,
   readRemotePluginEngines: mocks.readRemotePluginEngines,
   readRemoteProviderViews: async deviceId => readDeviceProviderViews((await import('../../../device-link')).remoteBackgroundInvoke, deviceId),
 });
@@ -494,8 +499,23 @@ describe('IM slash commands', () => {
     const turnRunner = makeTurnRunner({ resolveRouteTarget: vi.fn(async () => ({ row, attached: false })) as never });
     const { handlers, cards } = makeHarness({ turnRunner });
     await handlers.handleSlashCommand('/model', { botContextId: 'bot', userId: 'ou_user' });
-    expect(mocks.readRemotePluginEngines).toHaveBeenCalledWith('studio');
+    expect(mocks.readRemotePluginEngines).toHaveBeenCalledWith('studio', true);
     expect(mocks.listPluginEngineViews).not.toHaveBeenCalled();
+    expect(cards.buildModelPickerCard).toHaveBeenCalledWith(expect.objectContaining({
+      currentProviderId: 'acp-plugin:agy:agy',
+      sections: [expect.objectContaining({ models: [expect.objectContaining({ id: 'gemini-3-pro' })] })],
+    }));
+  });
+
+  it('refreshes an expired local plugin engine catalog before listing models', async () => {
+    const engine = { providerId: 'acp-plugin:agy:agy', name: 'Antigravity', models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro' }] };
+    mocks.listPluginEngineViews.mockReturnValue([{ ...engine, models: [] }]);
+    mocks.listPluginEngineViewsForAdmission.mockResolvedValueOnce([engine]);
+    const row = { ...defaultRow, agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' };
+    const turnRunner = makeTurnRunner({ resolveRouteTarget: vi.fn(async () => ({ row, attached: false })) as never });
+    const { handlers, cards } = makeHarness({ turnRunner });
+    await handlers.handleSlashCommand('/model', { botContextId: 'bot', userId: 'ou_user' });
+    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith('acp-plugin:agy:agy');
     expect(cards.buildModelPickerCard).toHaveBeenCalledWith(expect.objectContaining({
       currentProviderId: 'acp-plugin:agy:agy',
       sections: [expect.objectContaining({ models: [expect.objectContaining({ id: 'gemini-3-pro' })] })],

@@ -271,6 +271,8 @@ export function withChatServer(local: BotGroupChatService, deps: BotGroupChatSer
     editPlanStep: (...args) => service().editPlanStep(...args),
     settleLaneTurn: (...args) => service().settleLaneTurn(...args),
     captureTaskReturn: (...args) => service().captureTaskReturn?.(...args) ?? null,
+    hasTaskReturnAuthorization: taskId => service().hasTaskReturnAuthorization?.(taskId) ?? false,
+    taskReturnTarget: (taskId, openerTaskId) => service().taskReturnTarget?.(taskId, openerTaskId) ?? null,
     refreshPendingInteraction: local.refreshPendingInteraction,
     dispose,
   };
@@ -386,7 +388,7 @@ function createChatServer(
     const now = Date.now();
     if (now < chatCachePruneRetryAfter) return;
     if (lastChatCachePruneAt > 0 && now - lastChatCachePruneAt < CHAT_CACHE_PRUNE_INTERVAL_MS) return;
-    chatCachePruneTimer = setTimeout(() => {
+    chatCachePruneTimer = setTimeout(() => roomOperation.exit(() => {
       chatCachePruneTimer = undefined;
       if (!deps.pruneChatHistoryCache || !selfId || !cacheCurrent() || chatCachePruneInFlight) return;
       chatCachePruneInFlight = true;
@@ -422,7 +424,7 @@ function createChatServer(
       ).finally(() => {
         chatCachePruneInFlight = false;
       });
-    }, CHAT_CACHE_PRUNE_INITIAL_DELAY_MS);
+    }), CHAT_CACHE_PRUNE_INITIAL_DELAY_MS);
     chatCachePruneTimer.unref?.();
   }
   function writableHistory(roomId: string, reader = selfId): ChatHistory | undefined {
@@ -4046,6 +4048,8 @@ function createChatServer(
       },
       members: roomId => api<Member[]>(`/conversations/${roomId}/members`),
     }, taskId, openerTaskId, botId),
+    hasTaskReturnAuthorization: taskId => executionCore.hasTaskReturnAuthorization(taskId),
+    taskReturnTarget: (taskId, openerTaskId) => executionCore.taskReturnTarget(taskId, openerTaskId),
     setMembers: input => safe(() => cloudRooms.setMembers(input)),
     deleteGroup: groupId => safe(() => cloudRooms.deleteGroup(groupId)),
     continueRound: groupId => safe(() => executionCore.continueRound(groupId)),

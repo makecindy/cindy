@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
+import { gitGrepShortOptionsAreReadOnly } from './git-grep-options.js';
 
 import {
   isDotenvCredentialPath,
@@ -9,6 +10,7 @@ import {
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
+import { isDiscardedWrite, timeOptionConsumesNext, wrapperWrites } from './wrapper-write-options.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
@@ -1075,7 +1077,11 @@ type UnwrappedCommand = {
   cwdUnknown: boolean;
   inspectionOnly: boolean;
   wrapperUnresolved: boolean;
+  writes: WrapperWriteTarget[];
+  writesUnresolved: boolean;
 };
+
+type WrapperWriteTarget = { target: string; cwd?: string; cwdUnknown: boolean };
 
 const MAX_WRAPPER_UNWRAP_DEPTH = 16;
 
@@ -1105,6 +1111,8 @@ function unwrapCommand(
   let cwd = initialCwd;
   let cwdUnknown = initialCwdUnknown;
   let inspectionOnly = false;
+  const writes: WrapperWriteTarget[] = [];
+  let writesUnresolved = false;
   const applyCwd = (target: string | undefined): void => {
     const next = resolveCwdTarget(target, cwd, cwdUnknown);
     cwd = next.cwd;
@@ -1118,6 +1126,9 @@ function unwrapCommand(
     if (toks.length === 0) break;
     const head = executableName(toks[0]);
     if (!COMMAND_WRAPPERS.has(head)) break;
+    const ownWrites = wrapperWrites(head, toks.slice(1));
+    for (const target of ownWrites.targets) writes.push({ target, cwd, cwdUnknown });
+    writesUnresolved ||= ownWrites.unresolved;
     if (head === 'env') {
       let i = 1;
       let bail = false;
@@ -1183,7 +1194,7 @@ function unwrapCommand(
         const t = toks[i];
         if (head === 'timeout' && /^(?:-s|--signal|-k|--kill-after)$/.test(t)) { i += 2; continue; }
         if (head === 'stdbuf' && /^(?:-[ioe]|--input|--output|--error)$/.test(t)) { i += 2; continue; }
-        if (head === 'time' && /^(?:-f|--format|-o|--output)$/.test(t)) { i += 2; continue; }
+        if (head === 'time' && timeOptionConsumesNext(t)) { i += 2; continue; }
         if (head === 'ionice' && /^(?:-c|--class)$/.test(t)) { i += 2; continue; }
         if (t.startsWith('-') || /^\d*\.?\d+[smhd]?$/.test(t)) { i++; continue; }
         break;
@@ -1347,7 +1358,7 @@ function unwrapCommand(
   }
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
-  return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved };
+  return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved };
 }
 
 function unwrapWrappers(tokens: string[]): string[] {
@@ -2664,6 +2675,8 @@ function scopedDestructionNeedsConsent(
     const bin = executableName(tokens[0] ?? '');
     if (systemWriteTargetsInSegment(
       segment, tokens, workspaceRoots, segmentOpts, scanPowerShellDotNet)) return true;
+    if (unwrapped.writes.some(({ target, cwd, cwdUnknown }) => systemWriteTargetsInSegment(
+      '', ['tee', '--', target], workspaceRoots, { ...opts, cwd, cwdUnknown }, false))) return true;
     if (fromPipe
       && pipelineFedWriteTargetNeedsConsent(tokens, upstreamOperands, workspaceRoots, segmentOpts)) {
       return true;
@@ -3238,6 +3251,7 @@ function isReadOnlyGitSubcommand(sub: string, args: readonly string[], segment: 
   if (!SAFE_GIT_SUBCOMMANDS.has(sub)) {
     return sub === 'config' && isReadOnlyGitConfigArgs(args);
   }
+  if (sub === 'grep') return gitGrepShortOptionsAreReadOnly(args);
   if (sub === 'reflog') {
     const next = args.find((t) => !t.startsWith('-'));
     return !(next && /^(?:expire|delete|drop)$/.test(next));
@@ -3428,6 +3442,8 @@ function classifyShellSegment(
     || (executableName(tokens[0] ?? '') === 'printenv' && !printenvHasVariable);
   if (dumpsFullEnvironment) return 'prompt-each-time';
   if (tokens.length === 0) return 'prompt';
+  if (unwrapped.writesUnresolved
+    || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
   const deQuoted = stripExpansions(segment.replace(/['"\\]/g, ''));
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';

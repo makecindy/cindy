@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FILE_VISUAL_GLYPHS, getFileVisualKind } from './filePresentation';
+import { deliveryFileDetail, FILE_VISUAL_GLYPHS, getFileVisualKind } from './filePresentation';
 
 describe('file identity across clients and entry points', () => {
   it.each([
@@ -37,4 +37,12 @@ describe('file identity across clients and entry points', () => {
     expect(FILE_VISUAL_GLYPHS.image).toBe('FileImage');
     expect(FILE_VISUAL_GLYPHS.code).toBe('FileCode');
   });
+});
+
+it('formats the same compact delivery metadata without fabricating missing sizes or extensions', () => {
+  expect(deliveryFileDetail('trailer.mp4', 74555240)).toBe('MP4 · 71.1 MB');
+  expect(deliveryFileDetail('archive.zip', 2048)).toBe('ZIP · 2 KB');
+  expect(deliveryFileDetail('README', 302)).toBe('302 B');
+  expect(deliveryFileDetail('notes.pdf')).toBe('PDF');
+  expect(deliveryFileDetail('LICENSE')).toBe('');
 });

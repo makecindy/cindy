@@ -61,6 +61,11 @@ vi.mock('../appRegistration.js', () => ({
   pollAppRegistration: mocks.pollRegistration,
 }));
 
+vi.mock('../sdk.js', () => ({
+  getFeishuSdk: () => ({}),
+  loadFeishuSdk: async () => ({}),
+}));
+
 import { FeishuIM } from '../index.js';
 import {
   cancelAppRegistration,

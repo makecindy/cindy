@@ -53,12 +53,72 @@ describe('media Guide settings operations', () => {
       .toMatchObject({ ok: false, errorCode: 'GUIDE_OVERRIDE_NOT_SUPPORTED' });
     expect(fs.readdirSync(state.root)).toEqual([]);
   });
-  it('keeps enterprise official-only Guides free of custom overrides and clears', async () => {
-    configureProviderMediaRuntime({ listModels: () => [], guideScope: () => 'enterprise-1', guideOfficialOnly: () => true,
-      invoke: async () => { throw new Error('must not generate'); } });
-    expect(await manageAppModels({ ...request, change: { action: 'clear', expectedRevision: 'revision-1' } }, async () => {}))
-      .toMatchObject({ ok: false, errorCode: 'GUIDE_OVERRIDE_NOT_SUPPORTED' });
-    expect(fs.readdirSync(state.root)).toEqual([]);
+  describe('enterprise official Guide query', () => {
+    const getOfficial = { ...request, change: { action: 'get' as const } };
+    const guidePath = '/api/model-access/invocation-guide?modelId=new-image&protocol=tencent-tokenhub';
+
+    beforeEach(() => {
+      configureProviderMediaRuntime({ listModels: () => [], guideScope: () => 'enterprise-1', guideOfficialOnly: () => true,
+        guideProtocol: () => 'tencent-tokenhub', invoke: async () => { throw new Error('must not generate'); } });
+    });
+
+    it('returns a structured error without exposing upstream diagnostics', async () => {
+      const diagnostic = 'upstream 503 diagnostic';
+      fetch.mockRejectedValueOnce(new ServerApiError('UPSTREAM_UNAVAILABLE', 503, diagnostic));
+
+      const result = await manageAppModels(getOfficial, async () => {});
+
+      expect(result).toMatchObject({ ok: false, errorCode: 'GUIDE_ACCESS_FAILED' });
+      expect(JSON.stringify(result)).not.toContain(diagnostic);
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(guidePath, expect.any(Object));
+    });
+
+    it('returns a structured error for an unsupported Guide schema', async () => {
+      fetch.mockResolvedValueOnce({ modelId: target.modelId, guide: { ...guide, schemaVersion: 999 } });
+
+      await expect(manageAppModels(getOfficial, async () => {}))
+        .resolves.toMatchObject({ ok: false, errorCode: 'GUIDE_ACCESS_FAILED' });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(guidePath, expect.any(Object));
+    });
+
+    it('returns a compatible official Guide', async () => {
+      fetch.mockResolvedValueOnce({ modelId: target.modelId, guide });
+
+      await expect(manageAppModels(getOfficial, async () => {}))
+        .resolves.toMatchObject({ status: 'available', source: 'official', customRevision: null, guide });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(guidePath, expect.any(Object));
+    });
+
+    it('keeps a confirmed missing Guide distinct from a lookup failure', async () => {
+      await expect(manageAppModels(getOfficial, async () => {}))
+        .resolves.toMatchObject({ status: 'missing', customRevision: null, errorCode: 'GUIDE_NOT_AVAILABLE' });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(guidePath, expect.any(Object));
+    });
+
+    it('rejects overrides without fetching or storing a Guide', async () => {
+      for (const change of [{ action: 'validate' as const, guide },
+        { action: 'save' as const, guide, expectedRevision: null },
+        { action: 'clear' as const, expectedRevision: 'revision-1' }]) {
+        expect(await manageAppModels({ ...request, change }, async () => {}))
+          .toMatchObject({ ok: false, errorCode: 'GUIDE_OVERRIDE_NOT_SUPPORTED' });
+      }
+      expect(fetch).not.toHaveBeenCalled();
+      expect(fs.readdirSync(state.root)).toEqual([]);
+    });
+
+    it.each(['available', 'failed'])('rejects a %s query receipt after the owner changes', async outcome => {
+      let ownerGeneration = 1;
+      configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner', ownerGeneration })
+      } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+      fetch.mockImplementationOnce(async () => {
+        ownerGeneration++;
+        if (outcome === 'failed') throw new ServerApiError('UPSTREAM_UNAVAILABLE', 503, 'unavailable');
+        return { modelId: target.modelId, guide };
+      });
+
+      await expect(manageAppModels(getOfficial, async () => {})).rejects.toThrow('OWNER_SCOPE_CHANGED');
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(guidePath, expect.any(Object));
+    });
   });
   it('allows reading the official Cindy AI Guide without creating an override', async () => {
     fetch.mockResolvedValueOnce({ modelId: target.modelId, guide });

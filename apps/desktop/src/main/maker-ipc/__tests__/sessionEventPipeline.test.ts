@@ -439,6 +439,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       bindErrorPersistId: vi.fn(),
       noteSuppressedTerminalError: vi.fn(),
       onExternalTurnSettled: vi.fn(),
+      wakeSession: vi.fn(),
       isAutoResumePending: vi.fn(() => false),
       isAutoResumeDeferred: vi.fn(() => false),
       isExecutionPaused: vi.fn(() => false),
@@ -551,6 +552,23 @@ describe('production Session event pipeline', () => {
         ([channel]) => channel === 'maker:event',
       );
       expect(delivered?.[1]).toMatchObject({ persistId: 'error-row' });
+    } finally { await current.dispose(); }
+  });
+
+  it('wakes queued input after the foreground ends with background work still running', async () => {
+    const current = harness();
+    const input = current.deps.agentInputCoordinatorHolder;
+    try {
+      current.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      current.emit(event('text', { text: 'waiting', isFinal: true }, { source: 'claude-code' }));
+      expect(input.wakeSession).not.toHaveBeenCalled();
+      current.emit(event('done', {}, { source: 'claude-code', turnContinuationId: 1 }));
+      expect(input.wakeSession.mock.calls).toEqual([['task', 'turn-continuation-boundary']]);
+      expect(input.onTurnEvent).not.toHaveBeenCalled();
+      expect(input.onExternalTurnSettled).not.toHaveBeenCalled();
+      current.emit(event('done', {}, { source: 'claude-code' }));
+      expect(input.wakeSession).toHaveBeenCalledTimes(1);
+      expect(input.onTurnEvent).toHaveBeenCalledTimes(1);
     } finally { await current.dispose(); }
   });
 
@@ -1722,6 +1740,37 @@ describe('production Session event pipeline', () => {
         expect(resolveModelSwitchContextTokens(row, tracker.snapshot().contextTokens)).toEqual({
           contextTokensKnown: true, contextTokens: 320_000,
         });
+      } finally { reopened.close(); }
+    } finally {
+      await Promise.all(writes);
+      clearCurrentDbClient(db);
+      sqlite.close();
+      await h.dispose();
+    }
+  });
+
+  it('retains the persisted Pi context when a resumed turn stops before usage', async () => {
+    const h = harness(undefined, 'pi');
+    const { sqlite, db, writes } = captureContextWrites();
+    const ctx = createPiTranslateContext(h.deps.log);
+    ctx.contextWindow = 200_000;
+    ctx.preserveUnmeasuredContext = true;
+    const queue = createAsyncQueue<AgentEvent>();
+    try {
+      sqlite.prepare('UPDATE sessions SET context_tokens = ?, context_window = ?, context_window_runtime = ?').run(320_000, 200_000, 200_000);
+      translatePiEvent({ type: 'agent_start' }, queue, ctx);
+      translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+      queue.end();
+      h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+      for await (const translated of queue) {
+        if (translated.type === 'status') h.emit(translated);
+      }
+      await Promise.all(writes);
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      const reopened = new Database(sqlite.serialize());
+      try {
+        const row = reopened.prepare('SELECT context_tokens AS contextTokens, context_window AS contextWindow FROM sessions').get() as { contextTokens: number; contextWindow: number };
+        expect(row).toEqual({ contextTokens: 320_000, contextWindow: 200_000 });
       } finally { reopened.close(); }
     } finally {
       await Promise.all(writes);

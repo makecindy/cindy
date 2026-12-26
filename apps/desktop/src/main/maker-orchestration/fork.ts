@@ -674,9 +674,7 @@ async function resolveForkNativeSource(
   const rewindMarkerBoundary = rewindMarker
     ? (rewindMarker === invalidated ? rebuildBoundary : parseContextRebuildBoundary(rewindMarker.content))
     : null;
-  const rewoundAcpHistory = !historyTarget && rewindMarker && rewindMarkerBoundary?.rewound &&
-    (source.agentKind === 'acp' || rewindMarkerBoundary.sourceAgentKind === 'acp');
-  if (rewoundAcpHistory) {
+  if (!historyTarget && rewindMarker && rewindMarkerBoundary?.rewound) {
     const firstSwitchBeforeMarker = await client.queryOne<{ rewind_at: number | null }>(
       `SELECT rewind_at FROM messages
         WHERE session_id = ?
@@ -687,9 +685,10 @@ async function resolveForkNativeSource(
         LIMIT 1`,
       [...positionParams, rewindMarker.created_at, rewindMarker.created_at, rewindMarker.rowid],
     );
+    const rewoundAcpHistory = source.agentKind === 'acp' || rewindMarkerBoundary.sourceAgentKind === 'acp';
     if (firstSwitchBeforeMarker
       ? firstSwitchBeforeMarker.rewind_at !== null
-      : !canRecoverAcpRewind(rewindMarker)) {
+      : rewoundAcpHistory && !canRecoverAcpRewind(rewindMarker)) {
       throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
     }
   }

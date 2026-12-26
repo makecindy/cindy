@@ -3,5 +3,6 @@
   "maker:android:get-config": "637a84356e16c677",
   "maker:lsp-mode:get": "18fac7c8ac5ab0fe",
   "provider-share:read-received-notes": "6c69aac46def6984",
-  "wechatBot:get-channel-settings": "f43956601681f9c2"
+  "wechatBot:get-channel-settings": "f43956601681f9c2",
+  "wechatBot:get-channel-settings:v2": "38450842a7916d65"
 }

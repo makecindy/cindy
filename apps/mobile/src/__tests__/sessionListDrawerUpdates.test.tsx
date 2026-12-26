@@ -20,7 +20,7 @@ vi.mock('@/session/SessionOptionsExpoSheet', () => ({ SessionOptionsPresenter: (
 vi.mock('@/session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 // @vitest-environment jsdom
-import { act, useEffect, useLayoutEffect, type ReactNode } from 'react';
+import { act, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rubberBand, SessionListDrawer, useSessionListDrawerMotion, useSessionListDrawerOpenGesture } from '@/session/SessionListDrawer';
@@ -982,6 +982,28 @@ describe('shared Home drawer host', () => {
       expect(motion.progress.value).toBe(1);
       await act(async () => native.modalOnShow?.());
       expect(openings()).toHaveLength(0);
+      expect(native.activeEffects).toBe(1);
+    });
+    it('does not pause the list when the open drawer is resized', async () => {
+      function WidthScene() {
+        const [width, setWidth] = useState(320);
+        motion = useSessionListDrawerMotion();
+        return (
+          <SharedTaskListProvider>
+            <SessionListDrawer {...props} open width={width} motion={motion} aboveSystemBar retainedHeight={900}
+              resize={{ bounds: { min: 300, max: 648 }, onResize: setWidth }} />
+          </SharedTaskListProvider>
+        );
+      }
+      await act(async () => root.render(<WidthScene />));
+      await act(async () => native.modalOnShow?.());
+      await act(async () => openings()[0]!.done!(true));
+      expect(native.activeEffects).toBe(1);
+      native.uiQueue = [];
+      await act(async () => { native.divider.onResize(400); });
+      expect(native.home?.width).toBe(400);
+      expect(native.activeEffects).toBe(1);
+      await act(async () => { while (native.uiQueue!.length) native.uiQueue!.shift()!(); });
       expect(native.activeEffects).toBe(1);
     });
   });
