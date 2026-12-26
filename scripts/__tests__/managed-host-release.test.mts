@@ -495,6 +495,11 @@ test('split main entry wrapper resolves local chunks for bundling and offline pr
       'index.js': '"use strict";require("./sub/../../index-fixture.js");',
       'index-fixture.js': mainChunk,
     },
+    'bare specifier traversal alongside valid local chunk': {
+      'index.js': 'require("phantom/../../.vite/build/uninspected.js");require("./index-fixture.js");',
+      'uninspected.js': 'const = ;',
+      'index-fixture.js': mainChunk,
+    },
     'backslash traversal require': {
       'index.js': '"use strict";require("./sub\\\\index-fixture.js");',
       'index-fixture.js': mainChunk,

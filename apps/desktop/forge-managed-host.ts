@@ -121,6 +121,7 @@ function localChunkSpecifiers(specifiers: string[]) {
       resolveMainChunkPath(specifier);
       locals.add(specifier);
     } else {
+      requirePin(!specifier.split('/').includes('..'));
       requirePin(specifier.startsWith('node:') || !specifier.includes(':'));
     }
   }
