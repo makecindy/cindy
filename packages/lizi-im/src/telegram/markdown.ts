@@ -53,6 +53,7 @@ function splitByCodeFence(text: string): Segment[] {
   let last = 0;
   for (const match of text.matchAll(re)) {
     const index = match.index ?? 0;
+    if (match[0].length >= 6 && !match[0].includes('\n') && match[0].endsWith('```')) continue;
     if (index > last) segments.push({ kind: 'text', content: text.slice(last, index) });
     segments.push({ kind: 'code', content: match[0] });
     last = index + match[0].length;
@@ -263,28 +264,40 @@ function renderLine(line: string): string {
 }
 
 function renderInline(text: string): string {
-  return text
-    .split(/(`[^`]*`)/)
-    .map((part) => {
-      if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
-        return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
-      }
-      let out = escapeHtml(part);
-      out = out.replace(
-        /(!?)\[([^\]]{0,512})\]\((?:&lt;(https?:\/\/(?:(?!&[lg]t;)\S){1,2048})&gt;|(https?:\/\/[^)\s]{1,2048}))\)/gi,
-        (match, image: string, label: string, angled?: string, bare?: string) => {
-          const url = angled ?? bare;
-          if (!url || (!image && !label)) return match;
-          return `<a href="${url.replace(/"/g, '&quot;')}">${label || url}</a>`;
-        },
-      );
-      out = out.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-      out = out.replace(/__([^_]+)__/g, '<b>$1</b>');
-      out = out.replace(/(^|[^*\w])\*([^*\n]+)\*(?=[^*\w]|$)/g, '$1<i>$2</i>');
-      out = out.replace(/~~([^~]+)~~/g, '<s>$1</s>');
-      return out;
-    })
-    .join('');
+  const codeSpan = /(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g;
+  let rendered = '';
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = codeSpan.exec(text))) {
+    const index = match.index;
+    let before = index;
+    while (before > 0 && text[before - 1] === '\\') before -= 1;
+    if ((index - before) % 2 !== 0) {
+      codeSpan.lastIndex = index + match[1].length;
+      continue;
+    }
+    rendered += renderInlineText(text.slice(last, index));
+    rendered += `<code>${escapeHtml(match[2] ?? '')}</code>`;
+    last = index + match[0].length;
+  }
+  return rendered + renderInlineText(text.slice(last));
+}
+
+function renderInlineText(text: string): string {
+  let out = escapeHtml(text);
+  out = out.replace(
+    /(!?)\[([^\]]{0,512})\]\((?:&lt;(https?:\/\/(?:(?!&[lg]t;)\S){1,2048})&gt;|(https?:\/\/[^)\s]{1,2048}))\)/gi,
+    (match, image: string, label: string, angled?: string, bare?: string) => {
+      const url = angled ?? bare;
+      if (!url || (!image && !label)) return match;
+      return `<a href="${url.replace(/"/g, '&quot;')}">${label || url}</a>`;
+    },
+  );
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  out = out.replace(/__([^_]+)__/g, '<b>$1</b>');
+  out = out.replace(/(^|[^*\w])\*([^*\n]+)\*(?=[^*\w]|$)/g, '$1<i>$2</i>');
+  out = out.replace(/~~([^~]+)~~/g, '<s>$1</s>');
+  return out;
 }
 
 function extractImageTokens(
