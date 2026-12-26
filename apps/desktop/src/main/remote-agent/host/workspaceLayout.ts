@@ -76,7 +76,6 @@ export function createWorkspaceLayoutStore(
         await fsp.rm(file, { force: true });
         known.get(scopeDir)?.delete(nativeId);
       } catch (error) {
-        // A stale disk entry must not redirect subsequent forks to the old transcript.
         const scope = known.get(scopeDir) ?? new Map<string, WorkspaceSegments>();
         known.set(scopeDir, scope);
         scope.set(nativeId, LEGACY_WORKSPACE_SEGMENTS);
@@ -91,7 +90,6 @@ export function createWorkspaceLayoutStore(
     },
     async flush() {
       await Promise.all(writes.values());
-      // Retry removals blocked by a temporary file lock before the host exits.
       for (const [scopeDir, scope] of known) {
         for (const [nativeId, segments] of scope) {
           if (segments === LEGACY_WORKSPACE_SEGMENTS) await this.expand(scopeDir, nativeId);
