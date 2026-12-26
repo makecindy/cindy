@@ -357,3 +357,63 @@ test('a late 401 after a profile hold or account switch does not report the reti
   assert.deepEqual(await switchedPending, SLOT_DENIED);
   assert.deepEqual(f.rejectedKeys, []);
 });
+
+test('on a standalone Host without an admission lease, media_request and pending video settlement still work and report 401', async t => {
+  const f = await imageFixture(t, { video: ['generate', 'edit'], mediaRequest: true, admission: 'standalone' });
+  askingTask(f);
+  const image = await direct(f, { ...drawImage, callId: 'call-1' });
+  assert.equal(image.ok, true, JSON.stringify(image));
+  assert.equal(image.status, 200);
+  assert.equal(f.a.charged(), 0.25);
+
+  const accepted = await direct(f, { ...makeVideo, callId: 'call-1' });
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  assert.equal(f.a.settlements()[0]?.state, 'pending');
+  const taskId = JSON.parse(String(accepted.body)).task_id as string;
+  f.gw.tasks.get(taskId)!.settled = true;
+  assert.equal(f.a.makeSettlementsDue(), 1);
+  f.videos!.settlement.start();
+  await until(() => f.a.settlements()[0]?.state === 'complete', 'standalone settlement completion');
+  assert.equal(f.a.charged(), 1.75);
+
+  f.gw.expectedKey = 'rotated-gateway-key';
+  const unauthorized = await direct(f, drawImage);
+  assert.equal(unauthorized.ok, true, JSON.stringify(unauthorized));
+  assert.equal(unauthorized.status, 401);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey]);
+
+  const heldGateway = f.holdGateway();
+  const heldPending = direct(f, drawImage);
+  await f.reachedGateway(heldPending);
+  f.holdProfile();
+  f.releaseProfile();
+  heldGateway.open();
+  assert.deepEqual(await heldPending, DENIED);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey]);
+
+  const switchedGateway = f.holdGateway();
+  const switchedPending = direct(f, drawImage);
+  await f.reachedGateway(switchedPending);
+  configureHostOwner({ userDataDir: f.root, ownerId: ownerB });
+  f.switchAccount();
+  switchedGateway.open();
+  assert.deepEqual(await switchedPending, SLOT_DENIED);
+  assert.deepEqual(f.rejectedKeys, [gatewayKey]);
+});
+
+test('on an admitted Host, a retired admission lease blocks media_request and suppresses late 401 reports', async t => {
+  const f = await mediaFixture(t);
+  const gateway = f.holdGateway();
+  const pending = direct(f, drawImage);
+  await f.reachedGateway(pending);
+  f.gw.expectedKey = 'rotated-gateway-key';
+  f.retireLease();
+  gateway.open();
+  await pending;
+  assert.deepEqual(f.rejectedKeys, []);
+
+  const afterRetire = await direct(f, drawImage);
+  assert.equal(afterRetire.ok, false);
+  assert.equal(afterRetire.errorCode, 'CONNECTION_UNAVAILABLE');
+  assert.deepEqual(f.rejectedKeys, []);
+});

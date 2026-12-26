@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { writeGhostCindyInflightLimit } from '../../../desktop/src/main/cindy-brain/cindyPrefsStore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -21,9 +21,11 @@ import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { installHostMediaInvocationRuntime } from '../agent/media-invocation-runtime.js';
-import { createModelServicesCore } from '../agent/wave4/modelServicesCore.js';
+import { createMaintenanceServices } from '../assembly/maintenance-services.js';
+import { createModelServices } from '../assembly/model-services.js';
 import { createHostPluginCindyImagePorts } from '../assembly/plugin-cindy-images.js';
 import { createHostPluginCindyVideoPorts, type HostPluginCindyVideos } from '../assembly/plugin-cindy-videos.js';
+import { createSessionControlAdmission } from '../assembly/wiring/services.js';
 import { hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServerApi } from '../server-api.js';
@@ -136,6 +138,7 @@ export interface ImageFixtureOptions {
   syncing?: boolean;
   video?: readonly string[];
   mediaRequest?: boolean;
+  admission?: 'leased' | 'standalone';
 }
 
 export interface FixtureVideoTask {
@@ -325,21 +328,39 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
             getStatus: () => ({ state: 'syncing' as const, source: null, endpoint: null, accountTier: null }),
           } }
       : null;
-  const makeGatewayMedia = (readAccess: () => typeof access) => createModelServicesCore({
-    captureWriter: () => {
-      try { writable(); } catch { return null; }
-      const capturedHold = hold.generation;
-      return {
-        assertCurrent() {
-          writable();
-          if (hold.generation !== capturedHold) throw new Error('Profile held');
+  const leaseState = { retired: false };
+  const sessionControlAdmission = createSessionControlAdmission(
+    options.admission === 'standalone'
+      ? undefined
+      : {
+          profile: root,
+          assertCurrent() {
+            if (leaseState.retired) throw new Error('Session writer lease retired');
+          },
         },
-        deliver() {},
-      };
-    },
-    captureRotation: sync => sync,
+    () => (isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp()),
+    onAppSessionInvalidated,
+  );
+  if (sessionControlAdmission) t.after(() => sessionControlAdmission.dispose());
+  const maintenance = createMaintenanceServices({
+    scheduler: {
+      getSchedulerIfInitialized: () => null,
+      createFromTemplate: async () => { throw new Error('scheduler is not part of this fixture'); },
+      listByTriggerType: () => [],
+      listAll: () => [],
+      get: async () => null,
+    } as never,
+    current: () => sessionControlAdmission?.current() ?? null,
+    holdGeneration: () => hold.generation,
+    assertWritable: writable,
+    provisioning: () => null,
+    receiver: () => null,
+  });
+  const makeGatewayMedia = (readAccess: () => typeof access) => createModelServices({
+    maintenance,
+    operation: { capture: sync => sync },
     modelAccess: () => readAccess() as never,
-    billingCurrency: async () => 'CNY',
+    pricing: { getGatewayMediaBillingCurrency: async () => 'CNY' },
   }).gatewayMedia;
   const needs = { image: [...(options.declared ?? ['generate', 'edit'])], ...(options.video ? { video: [...options.video] } : {}),
     ...(options.mediaRequest ? { models: ['media_request'] } : {}) };
@@ -359,7 +380,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
   const holds: Array<{ callId: string; budgetMs?: number; released?: true }> = [];
   const gatewayMedia = makeGatewayMedia(() => access);
   const videoSources = {
-    gatewayMedia: () => gatewayMedia,
+    gatewayMedia: sessionControlAdmission ? () => gatewayMedia : undefined,
     modelAccess: () => access,
     holdGeneration: () => hold.generation,
     assertWritable: writable,
@@ -431,10 +452,15 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
       videos?.settlement.stop();
       const readAccess = () => (modelAccessReady() ? access : null);
       const nextGatewayMedia = makeGatewayMedia(readAccess);
-      const next = createHostPluginCindyVideoPorts({ ...videoSources, gatewayMedia: () => nextGatewayMedia, modelAccess: readAccess });
+      const next = createHostPluginCindyVideoPorts({
+        ...videoSources,
+        gatewayMedia: sessionControlAdmission ? () => nextGatewayMedia : undefined,
+        modelAccess: readAccess,
+      });
       restarted.push(next);
       return next;
     },
+    retireLease() { leaseState.retired = true; },
     holdGateway() {
       const opened = Promise.withResolvers<void>();
       gw.held = { opened: opened.promise, open: () => opened.resolve() };
