@@ -9,6 +9,46 @@ import { t } from '../i18n.desktop.js';
 
 type Kind = 'claude-code' | 'codex';
 interface Selection { binary: string; identity: string; version: string }
+export type LocalEngineErrorCode =
+  | 'invalid_request'
+  | 'dialog_failed'
+  | 'managed_executable'
+  | 'invalid_executable'
+  | 'probe_timeout'
+  | 'probe_empty_output'
+  | 'probe_failed'
+  | 'selection_superseded'
+  | 'incompatible_version'
+  | 'file_changed'
+  | 'persist_failed'
+  | 'reset_failed'
+  | 'unknown';
+
+export class LocalEngineError extends Error {
+  readonly code: LocalEngineErrorCode;
+  constructor(code: LocalEngineErrorCode, options?: ErrorOptions) {
+    super(code, options);
+    this.name = 'LocalEngineError';
+    this.code = code;
+  }
+}
+
+export function localEngineErrorCode(error: unknown): LocalEngineErrorCode {
+  return error instanceof LocalEngineError ? error.code : 'unknown';
+}
+
+function classifyProbeError(error: unknown): LocalEngineErrorCode {
+  const err = error as { message?: unknown; killed?: unknown; name?: unknown; cause?: { killed?: unknown } } | null;
+  if (err?.killed === true || err?.cause?.killed === true || err?.name === 'AbortError') {
+    return 'probe_timeout';
+  }
+  if (typeof err?.message === 'string') {
+    if (err.message === 'empty --version output') return 'probe_empty_output';
+    if (/timed out/i.test(err.message)) return 'probe_timeout';
+  }
+  return 'probe_failed';
+}
+
 const pending = new Map<Kind, symbol>();
 const active = new Map<Kind, Selection | undefined>();
 const settings = (kind: Kind) => path.join(app.getPath('userData'), 'local-' + kind + '.json');
@@ -55,36 +95,64 @@ export function localEngine(kind: Kind | 'pi'): Selection | null | undefined {
 
 export async function windowsSource(kind: Kind, action: 'get' | 'choose' | 'reset', initial = false) {
   if (process.platform !== 'win32' || (kind !== 'codex' && kind !== 'claude-code') ||
-    !['get', 'choose', 'reset'].includes(action)) throw new Error('Invalid source request');
+    !['get', 'choose', 'reset'].includes(action)) throw new LocalEngineError('invalid_request');
   localEngine(kind);
   const file = settings(kind);
   if (action === 'reset') {
     pending.delete(kind);
-    fs.rmSync(file, { force: true });
+    try {
+      fs.rmSync(file, { force: true });
+    } catch (error) {
+      throw new LocalEngineError('reset_failed', { cause: error });
+    }
   } else if (action === 'choose') {
     const name = kind === 'codex' ? 'Codex' : 'Claude Code';
-    const binary = dialog.showOpenDialogSync({
-      title: name + ' — ' + t('settings.about.storage.localEngine'),
-      properties: ['openFile'], filters: [{ name, extensions: ['exe'] }],
-    })?.[0];
+    let binary: string | undefined;
+    try {
+      binary = dialog.showOpenDialogSync({
+        title: name + ' — ' + t('settings.about.storage.localEngine'),
+        properties: ['openFile'], filters: [{ name, extensions: ['exe'] }],
+      })?.[0];
+    } catch (error) {
+      throw new LocalEngineError('dialog_failed', { cause: error });
+    }
     if (binary) {
       for (const root of [app.getPath('userData'), configuredEngineRoot()].filter(Boolean)) {
         const relative = path.win32.relative(root, binary);
         if (/^(claude-code|codex-package|agent-runtime|agent-binary-downloads)\\/i.test(relative)) {
-          throw new Error('Managed executable');
+          throw new LocalEngineError('managed_executable');
         }
       }
       const request = Symbol();
       pending.set(kind, request);
-      const before = identity(binary);
-      const version = await readBinaryVersionOutput(binary);
-      if (pending.get(kind) !== request) throw new Error('Selection superseded');
+      let before: string;
+      try {
+        before = identity(binary);
+      } catch (error) {
+        throw new LocalEngineError('invalid_executable', { cause: error });
+      }
+      let version: string;
+      try {
+        version = await readBinaryVersionOutput(binary);
+      } catch (error) {
+        throw new LocalEngineError(classifyProbeError(error), { cause: error });
+      }
+      if (pending.get(kind) !== request) throw new LocalEngineError('selection_superseded');
+      if (!compatible(kind, version)) throw new LocalEngineError('incompatible_version');
+      let after: string;
+      try {
+        after = identity(binary);
+      } catch (error) {
+        throw new LocalEngineError('file_changed', { cause: error });
+      }
+      if (after !== before) throw new LocalEngineError('file_changed');
       const selected = { binary, identity: before, version };
-      if (!valid(kind, selected)) throw new Error('Incompatible executable');
       const temp = file + '.' + randomUUID();
       try {
         fs.writeFileSync(temp, JSON.stringify(selected), { flag: 'wx' });
         fs.renameSync(temp, file);
+      } catch (error) {
+        throw new LocalEngineError('persist_failed', { cause: error });
       } finally {
         fs.rmSync(temp, { force: true });
       }

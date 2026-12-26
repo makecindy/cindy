@@ -226,6 +226,31 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
   };
 }
 
+export interface RegisteredLocalAgentProcess {
+  pid: number;
+  kind: 'claude' | 'codex';
+  executablePath?: string;
+}
+
+export function listRegisteredLocalAgentProcesses(): RegisteredLocalAgentProcess[] {
+  const rows: RegisteredLocalAgentProcess[] = [];
+  for (const [pid, registration] of registrations) {
+    if (registration.kind !== 'claude' && registration.kind !== 'codex') continue;
+    if (
+      registration.codexChild &&
+      (registration.codexChild.exitCode !== null || registration.codexChild.signalCode !== null)
+    ) {
+      continue;
+    }
+    rows.push({
+      pid,
+      kind: registration.kind,
+      ...(registration.osIdentity?.executable ? { executablePath: registration.osIdentity.executable } : {}),
+    });
+  }
+  return rows;
+}
+
 export function listCodexProcessPids(): number[] {
   const pids: number[] = [];
   for (const [pid, registration] of registrations) {

@@ -71,9 +71,12 @@ function parseOptions(value: unknown): AgentBinaryVersionOptions {
 async function probeLocalVersion(
   agentKind: AgentBinaryKind,
   options?: { bypassCache?: boolean },
+  localOverride: ReturnType<typeof localEngine> = localEngine(agentKind),
 ): Promise<Omit<AgentBinaryVersionResult, 'latestVersion' | 'updateAvailable' | 'latestCheckFailed'>> {
-  const local = localEngine(agentKind);
-  if (local) return { kind: agentKind, binaryPath: local.binary, version: local.version };
+  if (localOverride) return { kind: agentKind, binaryPath: localOverride.binary, version: localOverride.version };
+  if (localOverride === null) {
+    return { kind: agentKind, binaryPath: null, version: null, error: 'binary_not_ready' };
+  }
   const binaryPath = resolveBinaryPath(agentKind);
   if (!binaryPath || !isVettedAgentBinaryPath(agentKind, binaryPath)) {
     return { kind: agentKind, binaryPath: null, version: null, error: 'binary_not_ready' };
@@ -120,16 +123,17 @@ export function registerMakerBinaryVersionIpc(): void {
       }
       const { checkLatest } = parseOptions(rawOptions);
 
-      if (!checkLatest) {
+      const localSelection = localEngine(agentKind);
+      if (!checkLatest || localSelection !== undefined) {
         return {
-          ...(await probeLocalVersion(agentKind)),
+          ...(await probeLocalVersion(agentKind, undefined, localSelection)),
           latestVersion: null,
           updateAvailable: false,
           latestCheckFailed: false,
         };
       }
       const onlineManifest = getLatestManifest();
-      const local = await probeLocalVersion(agentKind, { bypassCache: true });
+      const local = await probeLocalVersion(agentKind, { bypassCache: true }, localSelection);
       const manifest = await onlineManifest;
       const latestVersion = latestVersionFor(agentKind, manifest, getPlatformKey());
       return {

@@ -39,8 +39,23 @@ it('uses only confirmed Windows executables across restarts and fails closed on 
     const { windowsSource } = await import('../windows-local.js');
     mocks.choose.mockReturnValue([claude]);
     mocks.probe.mockResolvedValueOnce('codex-cli 99.0.0').mockResolvedValueOnce('0.0.1 (Claude Code)');
-    await expect(windowsSource('claude-code', 'choose')).rejects.toThrow();
-    await expect(windowsSource('claude-code', 'choose')).rejects.toThrow();
+    await expect(windowsSource('claude-code', 'choose')).rejects.toMatchObject({ code: 'incompatible_version' });
+    await expect(windowsSource('claude-code', 'choose')).rejects.toMatchObject({ code: 'incompatible_version' });
+    mocks.probe.mockRejectedValueOnce(Object.assign(new Error(`${claude} --version timed out after 20000ms`), { cause: { killed: true } }));
+    await expect(windowsSource('claude-code', 'choose')).rejects.toMatchObject({ code: 'probe_timeout', message: 'probe_timeout' });
+    mocks.probe.mockRejectedValueOnce(new Error('empty --version output'));
+    await expect(windowsSource('claude-code', 'choose')).rejects.toMatchObject({ code: 'probe_empty_output', message: 'probe_empty_output' });
+    mocks.probe.mockRejectedValueOnce(new Error(`${claude} crashed with secret`));
+    await expect(windowsSource('claude-code', 'choose')).rejects.toMatchObject({ code: 'probe_failed', message: 'probe_failed' });
+    mocks.probe.mockImplementation(async name => {
+      if (name === claude) fs.appendFileSync(file, 'race');
+      return '99.0.0 (Claude Code)';
+    });
+    await expect(windowsSource('claude-code', 'choose')).rejects.toMatchObject({ code: 'file_changed' });
+    mocks.probe.mockImplementation(async name => name === claude ? '99.0.0 (Claude Code)' : 'codex-cli 99.0.0');
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('EPERM'); });
+    await expect(windowsSource('claude-code', 'choose')).rejects.toMatchObject({ code: 'persist_failed' });
+    renameSpy.mockRestore();
     mocks.probe.mockImplementation(async name => name === claude ? '99.0.0 (Claude Code)' : 'codex-cli 99.0.0');
     await windowsSource('claude-code', 'choose', true);
     const mixed = await import('../index.js');
@@ -62,6 +77,10 @@ it('uses only confirmed Windows executables across restarts and fails closed on 
     const launch = (await import('../../maker-host/launch-binary.js')).createLaunchBinaryResolver();
     (await import('../../maker-ipc/binary-version.js')).registerMakerBinaryVersionIpc();
     const version = mocks.handle.mock.calls[0][1];
+    mocks.fetch.mockResolvedValue({
+      claudeCode: { version: '999.0.0', file: 'runtime/999.0.0/pkg', sha256: 'a'.repeat(64), size: 7 },
+      codexPackage: { version: '999.0.0', file: 'runtime/999.0.0/pkg', sha256: 'a'.repeat(64), size: 7 },
+    });
     for (const [kind, binary] of [['claude-code', claude], ['codex', codex]] as const) {
       expect(await binaries.prepare(kind, { checkForUpdates: true })).toMatchObject({ path: binary, downloaded: false });
       expect(await binaries.peekNeedsDownload(kind)).toBe(false);
@@ -69,7 +88,15 @@ it('uses only confirmed Windows executables across restarts and fails closed on 
       expect((await binaries.hotUpdate(kind)).applied).toBe(false);
       expect(launch(kind)).toBe(binary);
       expect(await version({}, kind)).toMatchObject({ binaryPath: binary, version: kind === 'codex' ? 'codex-cli 99.0.0' : '99.0.0 (Claude Code)' });
+      expect(await version({}, kind, { checkLatest: true })).toMatchObject({
+        binaryPath: binary,
+        version: kind === 'codex' ? 'codex-cli 99.0.0' : '99.0.0 (Claude Code)',
+        latestVersion: null,
+        updateAvailable: false,
+        latestCheckFailed: false,
+      });
     }
+    expect(mocks.fetch).not.toHaveBeenCalled();
     expect(mocks.probe).toHaveBeenCalledWith(claude);
     expect(mocks.probe).toHaveBeenCalledWith(codex);
     expect(mocks.launcher).not.toHaveBeenCalled();
@@ -77,6 +104,14 @@ it('uses only confirmed Windows executables across restarts and fails closed on 
     expect(() => launch('codex')).toThrow(/localEngineError/);
     expect(await binaries.prepare('codex')).toMatchObject({ ready: false });
     expect((await version({}, 'codex')).binaryPath).toBeNull();
+    expect(await version({}, 'codex', { checkLatest: true })).toMatchObject({
+      binaryPath: null,
+      version: null,
+      latestVersion: null,
+      updateAvailable: false,
+      latestCheckFailed: false,
+      error: 'binary_not_ready',
+    });
     expect(mocks.fetch).not.toHaveBeenCalled();
     await (await import('../windows-local.js')).windowsSource('codex', 'reset');
     // reset-modules: 恢复托管后模拟下一次应用启动。

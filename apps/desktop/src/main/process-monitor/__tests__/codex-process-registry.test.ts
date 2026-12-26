@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   _resetCodexProcessRegistryForTests,
+  listRegisteredLocalAgentProcesses,
   normalizeProcessExecutable,
   readInitialTaskHostIdentity,
   registerAgentProcess,
@@ -96,5 +97,17 @@ describe('codex process registry', () => {
     expect(ok?.start).toBe('639000000000000000');
     expect(ok?.executable).toBe('c:\\tools\\node.exe');
     expect(ok?.commandHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('仅列出未退出的 claude 与 codex 登记进程', () => {
+    registerAgentProcess(301, 'claude', 'task-host');
+    registerAgentProcess(302, 'pi', 'task-host');
+    registerAgentProcess(303, 'acp', 'task-host');
+    registerCodexProcessRole(304, 'control-plane-service', { exitCode: null, signalCode: null } as never);
+    registerCodexProcessRole(305, 'control-plane-service', { exitCode: 0, signalCode: null } as never);
+    expect(listRegisteredLocalAgentProcesses()).toEqual([
+      { pid: 301, kind: 'claude' },
+      { pid: 304, kind: 'codex' },
+    ]);
   });
 });
