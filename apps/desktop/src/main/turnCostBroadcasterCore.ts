@@ -48,6 +48,7 @@ export interface TurnCostDeps {
   ): Promise<void>;
   readPriorUserRoundCost(sessionId: string, clientId: string): Promise<{
     amounts?: RegionalMoney[];
+    conversationAmounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
     videoSettlements?: VideoSettlementDisplay[];
     money: RegionalMoney | null;
@@ -166,8 +167,9 @@ export async function recordTurnCostOnMessage(
     const patched = await deps.enqueue(`turn-cost:${sessionId}:${clientId}`, async () => {
       const prior = await deps.readPriorUserRoundCost(sessionId, clientId);
       const round = userRoundCostProjection(prior, normalized, turnUsageDetails);
-      const roundDetails = round?.userTurnAmounts
-        ? buildTurnUsageDetails({ ...turnUsageDetails, userTurnAmounts: round.userTurnAmounts }) : turnUsageDetails;
+      const roundDetails = round?.userTurnAmounts || round?.userTurnConversationAmounts
+        ? buildTurnUsageDetails({ ...turnUsageDetails, userTurnAmounts: round.userTurnAmounts,
+            userTurnConversationAmounts: round.userTurnConversationAmounts }) : turnUsageDetails;
       const detailsWithAdditional = withFirstUserRound(prior.additionalCosts?.length || prior.videoSettlements?.length
         ? { ...(roundDetails ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
             cacheCreateTokens: 0, totalTokens: 0, cacheHitRate: null }), additionalCosts: prior.additionalCosts, videoSettlements: prior.videoSettlements }
@@ -267,6 +269,7 @@ export async function recordTurnUsageOnMessage(
         ...(prior.additionalCosts?.length && { additionalCosts: prior.additionalCosts }),
         ...(prior.videoSettlements?.length && { videoSettlements: prior.videoSettlements }),
         ...(prior.amounts && { userTurnAmounts: prior.amounts }),
+        ...(prior.conversationAmounts && { userTurnConversationAmounts: prior.conversationAmounts }),
       },
       prior.isFirstUserRound) ?? turnUsageDetails;
       const userTurnMoney =

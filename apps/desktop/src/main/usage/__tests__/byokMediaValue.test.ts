@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import type { ModelPriceQuote } from '../../../shared/regionalMoney.js';
 
-const mocks = vi.hoisted(() => ({ scopeCurrent: true }));
+const mocks = vi.hoisted(() => ({ scopeCurrent: true, warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: mocks.warn }) }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: () => ({ ownerStamp: 'owner-1' }),
   isDataOwnerBroadcastScopeCurrent: () => mocks.scopeCurrent,
@@ -70,9 +71,17 @@ describe('recordByokMediaValueWith', () => {
       enqueueDurableWrite: async (_label, fn) => fn(),
       captureMediaUserTurn: vi.fn(async () => ({ clientId: 'user-1', scheduleId: 'ignored' })),
       broadcastTurnCostPayload: vi.fn(),
+      refreshUserTurnCost: vi.fn(async () => null),
       priceQuote: vi.fn(() => quote()),
       providerName: () => '腾讯云 TokenHub',
     };
+  });
+
+  it('warns once without exposing refresh errors and still broadcasts recorded media', async () => {
+    ports.refreshUserTurnCost = vi.fn().mockRejectedValue(new Error('private detail'));
+    await recordByokMediaValueWith(ports, { db, target, providerId: 'byok-acme', modelId: 'm', tokens: 10 });
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith('Failed to refresh BYOK media user-turn cost');
+    expect(ports.broadcastTurnCostPayload).toHaveBeenCalledOnce();
   });
 
   it('captures the round at submission time through the durable queue', async () => {

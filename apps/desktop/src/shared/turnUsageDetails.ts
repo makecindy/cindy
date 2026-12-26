@@ -14,6 +14,7 @@ const tokenFields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCre
 export interface TurnUsageDetails extends UsageBillingSource {
   actualAmounts?: RegionalMoney[];
   userTurnAmounts?: RegionalMoney[];
+  userTurnConversationAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
   estimatedAmounts?: RegionalMoney[];
@@ -40,6 +41,7 @@ export interface TurnUsageDetails extends UsageBillingSource {
 export interface BuildTurnUsageDetailsInput extends UsageBillingSource {
   actualAmounts?: RegionalMoney[];
   userTurnAmounts?: RegionalMoney[];
+  userTurnConversationAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
   estimatedAmounts?: RegionalMoney[];
@@ -202,6 +204,7 @@ export function aggregateTurnUsageDetails(
     hasUnpricedUsage: details.some(item => item.hasUnpricedUsage),
     perModelCost: perModel,
     userTurnAmounts: details.at(-1)?.userTurnAmounts,
+    userTurnConversationAmounts: details.at(-1)?.userTurnConversationAmounts,
     additionalCosts: [...details].reverse().find(detail => detail.additionalCosts)?.additionalCosts,
     videoSettlements: [...details].reverse().find(detail => detail.videoSettlements)?.videoSettlements,
     firstUserRound: details.some((detail) => detail.firstUserRound === true),
@@ -226,6 +229,7 @@ export function mergeTurnUsageDetailsForMessage(
   return {
     ...base,
     ...(incoming.userTurnAmounts && { userTurnAmounts: incoming.userTurnAmounts }),
+    ...(incoming.userTurnConversationAmounts && { userTurnConversationAmounts: incoming.userTurnConversationAmounts }),
     ...((incoming.videoSettlements ?? existing.videoSettlements) && { videoSettlements: incoming.videoSettlements ?? existing.videoSettlements }),
     ...(turnDurationMs > 0 ? { turnDurationMs } : {}),
   };
@@ -245,6 +249,8 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
   const actualAmounts = input.actualAmounts?.map(normalizeRegionalMoney)
     .filter((value): value is RegionalMoney => value?.kind === 'actual-cost' && value.amount > 0);
   const userTurnAmounts = input.userTurnAmounts?.map(normalizeRegionalMoney)
+    .filter((value): value is RegionalMoney => !!value && value.amount > 0);
+  const userTurnConversationAmounts = input.userTurnConversationAmounts?.map(normalizeRegionalMoney)
     .filter((value): value is RegionalMoney => !!value && value.amount > 0);
   const estimatedAmounts = input.estimatedAmounts?.map(normalizeRegionalMoney)
     .filter((value): value is RegionalMoney => value?.kind === 'value-estimate' && value.amount > 0);
@@ -266,6 +272,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     ...(videoSettlements ? { videoSettlements } : {}),
     ...(actualAmounts?.length && { actualAmounts }),
     ...(userTurnAmounts?.length && { userTurnAmounts }),
+    ...(userTurnConversationAmounts?.length && { userTurnConversationAmounts }),
     ...(estimatedAmounts?.length ? { estimatedAmounts } : {}),
     inputTokens,
     outputTokens,
@@ -296,6 +303,7 @@ export function normalizeTurnUsageDetails(value: unknown, costUsdIsEstimate = fa
       costUsdIsEstimate,
       actualAmounts: Array.isArray(raw.actualAmounts) ? raw.actualAmounts : undefined,
       userTurnAmounts: Array.isArray(raw.userTurnAmounts) ? raw.userTurnAmounts : undefined,
+      userTurnConversationAmounts: Array.isArray(raw.userTurnConversationAmounts) ? raw.userTurnConversationAmounts : undefined,
       estimatedAmounts: Array.isArray(raw.estimatedAmounts) ? raw.estimatedAmounts : undefined,
       videoSettlements: normalizeVideoSettlementDisplays(raw.videoSettlements),
       additionalCosts: Array.isArray(raw.additionalCosts) ? raw.additionalCosts as RegionalMoney[] : undefined,

@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import type { MediaValueTarget } from '../cindy-media/mediaInvocationStore.js';
 import {
@@ -15,6 +16,8 @@ import {
   MEDIA_VALUE_ESTIMATES_KEY,
   mediaValueEstimates,
 } from '../../shared/mediaValueEstimates.js';
+
+const log = createLogger('byokMediaValue');
 
 type OwnerBroadcastScope = ReturnType<typeof captureDataOwnerBroadcastScope>;
 
@@ -45,7 +48,7 @@ export interface ByokMediaValuePorts {
   broadcastTurnCostPayload(payload: MessageTurnCostPayload, scope: OwnerBroadcastScope): void;
   priceQuote(providerId: string, modelId: string): ModelPriceQuote | undefined;
   providerName(providerId: string): string | undefined;
-  refreshUserTurnCost?(db: DbClient, sessionId: string, userClientId: string, preSend?: () => void): Promise<MessageTurnCostPayload | null>;
+  refreshUserTurnCost(db: DbClient, sessionId: string, userClientId: string, preSend?: () => void): Promise<MessageTurnCostPayload | null>;
 }
 
 export interface ByokMediaValueInput {
@@ -99,9 +102,12 @@ export async function recordByokMediaValueWith(ports: ByokMediaValuePorts, input
       [JSON.stringify({ [MEDIA_VALUE_ESTIMATES_KEY]: estimates, [MEDIA_VALUE_DETAILS_KEY]: details }), sessionId, clientId],
       input.preSend,
     );
-    const turnCost = ports.refreshUserTurnCost
-      ? await ports.refreshUserTurnCost(input.db, sessionId, clientId, input.preSend).catch(() => null)
-      : null;
+    let turnCost: MessageTurnCostPayload | null = null;
+    try {
+      turnCost = await ports.refreshUserTurnCost(input.db, sessionId, clientId, input.preSend);
+    } catch {
+      log.warn('Failed to refresh BYOK media user-turn cost');
+    }
     return { estimates, turnCost };
   });
   if (!recorded || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;

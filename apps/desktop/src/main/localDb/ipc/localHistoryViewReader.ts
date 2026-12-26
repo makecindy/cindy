@@ -57,6 +57,7 @@ function notAutoResumeAgentMetaSql() {
 
 export interface PriorUserRoundCost {
   amounts?: RegionalMoney[];
+  conversationAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
   money: RegionalMoney | null;
@@ -481,6 +482,8 @@ export async function hydrateLegacyUserTurnCosts(
   }
 
   const totalsByClientId = new Map<string, PriorUserRoundCost>();
+  const conversationByClientId = new Map<string, RegionalMoney[]>();
+  let conversationAmounts: RegionalMoney[] | undefined;
   const mixedRoundByClientId = new Map<string, RegionalMoney[]>();
   const additionalByClientId = new Map<string, RegionalMoney[]>();
   const roundMoneyByClientId = new Map<string, { money: RegionalMoney; isEstimate: boolean }>();
@@ -501,6 +504,7 @@ export async function hydrateLegacyUserTurnCosts(
         .filter((value): value is RegionalMoney => !!value && value.amount > 0) : [];
       const mediaEstimates = mediaValueEstimates(row.meta);
       additionalCosts = [...mediaCosts, ...mediaEstimates];
+      conversationAmounts = mediaEstimates.length ? [] : undefined;
       roundValues = [...additionalCosts];
       roundAmounts = sumUsageAmounts(additionalCosts);
       costUsd = additionalCosts.filter(value => value.currency === 'USD').reduce((sum, value) => sum + value.amount, 0);
@@ -520,6 +524,10 @@ export async function hydrateLegacyUserTurnCosts(
     if (segment.length) {
       roundValues = sumMoneyByCurrency([...roundValues, ...segment]);
       roundAmounts = sumUsageAmounts([...roundAmounts, ...segment]);
+    }
+    if (conversationAmounts) {
+      conversationAmounts = sumUsageAmounts([...conversationAmounts, ...segment]);
+      if (pageAssistantClientIds.has(row.clientId)) conversationByClientId.set(row.clientId, conversationAmounts);
     }
     if (hasRealUserBoundary && roundAmounts.length > 1 && pageAssistantClientIds.has(row.clientId)) {
       mixedRoundByClientId.set(row.clientId, roundAmounts);
@@ -567,7 +575,8 @@ export async function hydrateLegacyUserTurnCosts(
           userTurnCostUsd: round.money.currency === 'USD' ? round.money.amount : undefined,
           userTurnCostIsEstimate: round.isEstimate,
         } : {}),
-        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
+        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true), additionalCosts: additional, userTurnAmounts,
+          userTurnConversationAmounts: conversationByClientId.get(message.clientId), videoSettlements }) ?? undefined,
       } };
       continue;
     }
@@ -755,6 +764,9 @@ export async function readPriorUserRoundCost(
   const hasEstimatedValue = money !== null && estimatedCurrencies.has(money.currency);
   return {
     ...(amounts.length > 1 && { amounts }),
+    ...(additionalCosts.some(cost => cost.kind === 'value-estimate') && {
+      conversationAmounts: sumUsageAmounts(values.slice(additionalCosts.length)),
+    }),
     money,
     costUsd: money?.currency === 'USD' ? money.amount : 0,
     hasEstimatedValue,
