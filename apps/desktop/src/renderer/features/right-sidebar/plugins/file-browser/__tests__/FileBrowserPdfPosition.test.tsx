@@ -287,7 +287,7 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
     view.unmount();
   });
 
-  it.each(['fetchRemote', 'readFile rejection', 'READ_FAILED', 'stat'])(
+  it.each(['fetchRemote', 'readFile rejection', 'READ_FAILED', 'stat', 'initially offline device'])(
     'preserves remote PDF position through %s failure and recovery', async (failure) => {
       let mtimeMs = 10;
       const readFileBytes = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]) }));
@@ -296,6 +296,11 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
       const stat = vi.fn(async ({ relPath }: { relPath: string }) => ({
         relPath, type: 'file' as const, size: 4096, mtimeMs,
       }));
+      const deviceId = failure === 'initially offline device' ? 'pdf-peer' : null;
+      if (deviceId) {
+        readFile.mockRejectedValue(new Error('offline'));
+        fetchRemote.mockResolvedValue({ ok: true, cachePath: '/cache/remote-a.pdf', stale: true });
+      }
       vi.stubGlobal('electronAPI', {
         readFileBytes,
         fileBrowser: {
@@ -309,6 +314,15 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
           fetchRemote,
           cachePut: vi.fn(),
         },
+        deviceLink: {
+          subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+          onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+          invoke: async (_id: string, _channel: string, [args]: [{ op: string; relPath: string }]) => {
+            if (args.op === 'readFile') return readFile();
+            if (args.op === 'stat') return stat(args);
+            return [];
+          },
+        },
         search: { onEvent: () => () => {} },
         onSelectionContextMenuAddToChat: () => () => {},
       });
@@ -316,8 +330,8 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
       const ctx = {
         sessionId: 's1',
         tabId: 'pdf-remote',
-        remoteHostId: 'ssh',
-        deviceLinkDeviceId: null,
+        remoteHostId: deviceId ? null : 'ssh',
+        deviceLinkDeviceId: deviceId,
         workdir: '/remote-pdf-keep',
         patchState: vi.fn(),
         onVisibilityChange: vi.fn(),
@@ -356,7 +370,7 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
         fetchRemote.mockResolvedValueOnce({ ok: true, cachePath: '/cache/remote-a.pdf', stale: true });
       } else if (failure === 'READ_FAILED') {
         readFile.mockResolvedValueOnce({ ok: false, code: 'READ_FAILED' });
-      } else {
+      } else if (failure === 'stat') {
         stat.mockRejectedValueOnce(new Error('offline'));
       }
       await act(async () => {
@@ -375,6 +389,7 @@ describe('FileBrowserBody PDF reading position across tab switches', () => {
       expect(scroller.scrollTop).toBe(1800);
       expect(view.container.querySelector('span.w-12')?.textContent).toBe(zoom);
 
+      readFile.mockReset();
       fetchRemote.mockReset();
       mtimeMs = 10;
       await act(async () => {

@@ -35,6 +35,7 @@ export interface PdfPreviewProps {
   relPath: string;
   size: number;
   mtimeMs: number;
+  cached?: boolean;
 }
 
 type RenderState =
@@ -250,7 +251,8 @@ function PdfPage({
   );
 }
 
-export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps) {
+export function PdfPreview({ workdir, relPath, size, mtimeMs, cached }: PdfPreviewProps) {
+  const localVersion = cached ? null : `${size}:${mtimeMs}`;
   const { t } = useTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pagesHostRef = useRef<HTMLDivElement>(null);
@@ -489,7 +491,7 @@ export function PdfPreview({ workdir, relPath, size, mtimeMs }: PdfPreviewProps)
       passwordReply.current = null;
       void loadingTask?.destroy();
     };
-  }, [workdir, relPath, size, mtimeMs, retry]);
+  }, [workdir, relPath, localVersion, retry]);
 
   useEffect(() => {
     const host = pagesHostRef.current;
