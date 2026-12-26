@@ -69,6 +69,28 @@ it('buffers macOS open-url during managed release verification and replays it on
   }
 });
 
+it.each([
+  { switches: { 'enable-features': 'SomeFeature', 'disable-features': 'OtherFeature' }, expected: ['--flush-baseline-code'] },
+  { switches: { 'js-flags': '' }, expected: [] },
+  { switches: { 'js-flags': '--no-flush-baseline-code,--abort-on-contradictory-flags' }, expected: [] },
+  { switches: { 'disable-features': 'SomeFeature, V8FlushBaselineCode' }, expected: [] },
+  { switches: { 'enable-features': 'V8Flag_no_flush_baseline_code' }, expected: [] },
+])('leaves V8 flags to launch switches: $switches', ({ switches, expected }) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-v8-switches-')));
+  const receipt = path.join(root, 'receipt.json');
+  try {
+    const child = spawnSync(process.execPath, [
+      '--require', localRequire.resolve('tsx/cjs'),
+      path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), path.join(root, 'Cindy'), receipt,
+    ], { encoding: 'utf8', env: { ...process.env, STARTUP_SWITCHES: JSON.stringify(switches) } });
+    if (child.error) throw child.error;
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(receipt, 'utf8')).v8Flags).toEqual(expected);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe('default Desktop profile rejection', () => {
   it.each([
     ['service', 'handover', 'discovery', 'service-registration-identity', ''],

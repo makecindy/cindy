@@ -9,7 +9,7 @@ const usedCodeBytes = () => v8.getHeapSpaceStatistics()
   .filter(space => CODE_SPACES.has(space.space_name))
   .reduce((total, space) => total + space.space_used_size, 0);
 
-const enabled = require(policyPath).enableBaselineCodeFlushing(arch);
+const enabled = require(policyPath).enableBaselineCodeFlushing({ hasSwitch: () => false, getSwitchValue: () => '' }, arch);
 const functions = vm.runInThisContext(`[${Array.from({ length: FUNCTION_COUNT }, (_, i) =>
   `function(o){let a=${i};for(const k in o){a+=o[k]|0;if(a%7===3)a^=${i};}return{a,i:${i}}}`).join(',')}]`);
 
@@ -33,13 +33,16 @@ function runAll() {
 const baseline = usedCodeBytes();
 const correctBeforeIdle = runAll();
 const hotBytes = usedCodeBytes() - baseline;
-const gcProfiler = new v8.GCProfiler();
-gcProfiler.start();
 v8.setFlagsFromString('--gc-global');
 let garbage;
-for (let i = 0; i < 200; i += 1) garbage = Array.from({ length: 2_000 }, (_, value) => ({ value }));
+let majorGcCount = 0;
+for (let batch = 0; batch < 100 && majorGcCount < 16; batch += 1) {
+  const gcProfiler = new v8.GCProfiler();
+  gcProfiler.start();
+  for (let i = 0; i < 40; i += 1) garbage = Array.from({ length: 2_000 }, (_, value) => ({ value }));
+  majorGcCount += gcProfiler.stop().statistics.filter(({ gcType }) => gcType === 'MarkSweepCompact').length;
+}
 v8.setFlagsFromString('--no-gc-global');
-const majorGcCount = gcProfiler.stop().statistics.filter(({ gcType }) => gcType === 'MarkSweepCompact').length;
 const idleBytes = usedCodeBytes() - baseline;
 const correctAfterIdle = runAll();
 

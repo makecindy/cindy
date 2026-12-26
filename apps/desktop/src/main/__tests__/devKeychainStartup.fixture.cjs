@@ -10,9 +10,14 @@ let userData = defaultDir;
 let appName = 'Cindy';
 let admitted;
 const v8Flags = [];
+const switches = new Map(Object.entries(JSON.parse(process.env.STARTUP_SWITCHES ?? '{}')));
 const noop = () => {};
 const app = {
-  isPackaged: !!scenario, commandLine: { appendSwitch: noop },
+  isPackaged: !!scenario, commandLine: {
+    appendSwitch: (name, value = '') => { switches.set(name, value); },
+    hasSwitch: name => switches.has(name),
+    getSwitchValue: name => switches.get(name) ?? '',
+  },
   getVersion: () => 'test', getPath: key => key === 'appData' ? path.dirname(defaultDir) : userData,
   setName: name => { appName = name; },
   setPath: (key, dir) => { assert.equal(key, 'userData'); assert.equal(dir, admitted); userData = dir; },

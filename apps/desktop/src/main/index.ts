@@ -81,7 +81,7 @@ if (isPackagedNativeAbiSmoke()) {
 }
 
 async function startDesktop(): Promise<void> {
-  const baselineCodeFlushing = enableBaselineCodeFlushing();
+  const baselineCodeFlushing = enableBaselineCodeFlushing(app.commandLine);
   bufferCindyVersionOpenEvents();
   clearInheritedServiceAttachment(process.env);
   const instanceConfig = initializeInstanceConfig();
