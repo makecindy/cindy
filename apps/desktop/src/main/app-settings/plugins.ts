@@ -1,6 +1,22 @@
 import { z } from 'zod';
 import { isGhostHostUiSettingValue, type GhostHostUiSetting } from '@cindy/plugin-protocol';
+import { createLogger } from '../logger.js';
 import type { AppSettingsSection } from './service.js';
+
+const log = createLogger('plugin-settings');
+const lastReadWarning = new Map<string, number>();
+const READ_WARNING_INTERVAL_MS = 60_000;
+
+function warnReadFailure(error: unknown): void {
+  const errno = (error as NodeJS.ErrnoException | null)?.code;
+  const code = error instanceof SyntaxError ? 'INVALID_JSON'
+    : errno === 'EACCES' || errno === 'EPERM' ? 'ACCESS_DENIED' : 'READ_FAILED';
+  const now = Date.now();
+  const last = lastReadWarning.get(code);
+  if (last !== undefined && now >= last && now - last < READ_WARNING_INTERVAL_MS) return;
+  lastReadWarning.set(code, now);
+  log.warn('pluginSettings.readStrict', { stage: code === 'INVALID_JSON' ? 'parse' : 'read', code });
+}
 
 export interface PluginSettingsEntry {
   instance: string;
@@ -9,7 +25,7 @@ export interface PluginSettingsEntry {
   assertCurrent(): void;
 }
 export interface PluginSettingsStore {
-  read(instance: string): Record<string, unknown>;
+  readStrict(instance: string): Record<string, unknown>;
   write(instance: string, value: Record<string, unknown>): void;
 }
 function settingSchema(field: GhostHostUiSetting): z.ZodType {
@@ -25,6 +41,14 @@ function settingSchema(field: GhostHostUiSetting): z.ZodType {
 export function createPluginSettingsSections(entries: readonly PluginSettingsEntry[], store: PluginSettingsStore): AppSettingsSection[] {
   return entries.filter(entry => entry.settings.length).map(entry => {
     const defaults = Object.fromEntries(entry.settings.map(field => [field.id, field.default]));
+    function readSavedSettings(): Record<string, unknown> {
+      try {
+        return store.readStrict(entry.instance);
+      } catch (error) {
+        warnReadFailure(error);
+        throw new Error('MCP_APP_SETTINGS_UNAVAILABLE');
+      }
+    }
     return {
       id: `plugins.${entry.instance}`, title: entry.title,
       description: entry.settings.map(field => `${field.title} ${field.description ?? ''}`).join(' '), effective: 'immediate',
@@ -33,14 +57,14 @@ export function createPluginSettingsSections(entries: readonly PluginSettingsEnt
       ]))),
       read() {
         entry.assertCurrent();
-        const saved = store.read(entry.instance);
+        const saved = readSavedSettings();
         const overrides = Object.fromEntries(entry.settings.filter(field => Object.hasOwn(saved, field.id) &&
           isGhostHostUiSettingValue(field, saved[field.id])).map(field => [field.id, saved[field.id]]));
         return { value: { ...defaults, ...overrides }, defaults, customizedKeys: Object.keys(overrides) };
       },
       update(patch) {
         entry.assertCurrent();
-        const next = { ...store.read(entry.instance) };
+        const next = { ...readSavedSettings() };
         for (const field of entry.settings) {
           if (Object.hasOwn(next, field.id) && !isGhostHostUiSettingValue(field, next[field.id])) delete next[field.id];
         }
@@ -50,7 +74,7 @@ export function createPluginSettingsSections(entries: readonly PluginSettingsEnt
       },
       reset() {
         entry.assertCurrent();
-        const next = { ...store.read(entry.instance) };
+        const next = { ...readSavedSettings() };
         for (const field of entry.settings) delete next[field.id];
         entry.assertCurrent();
         store.write(entry.instance, next);
