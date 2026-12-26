@@ -19,7 +19,7 @@ import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/own
 import { writePersonalChannelChoice, readPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import type { ImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.js';
-import { writeWechatWorkingDir } from '../../../desktop/src/main/im/wechat/channelSettings.js';
+import { readWechatChannelSettings, writeWechatWorkingDir } from '../../../desktop/src/main/im/wechat/channelSettings.js';
 import { WechatTaskStore } from '../../../desktop/src/main/im/wechat/taskStore.js';
 import type { WechatIM } from '../../../desktop/src/main/im/wechat/WechatIMCore.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -440,7 +440,7 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
   const regionalEntries = HOST_IPC_ENTRIES.filter(entry =>
     (REGIONAL_IM_CHANNELS as readonly string[]).includes(entry.channel),
   );
-  assert.equal(regionalEntries.length, 13);
+  assert.equal(regionalEntries.length, 14);
 
   const route = createHostIpcRoute({
     instanceId,
@@ -580,7 +580,7 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
   };
 }
 
-test('production wiring mounts all 13 wave4-im-regional channels cleanly over real HTTP', async t => {
+test('production wiring mounts all 14 wave4-im-regional channels cleanly over real HTTP', async t => {
   const f = await createFixture(t, { useProductionWiring: true });
   const win = await f.openWindow();
   assert.deepEqual(await win.ok('dingtalkBot:get-state'), {
@@ -640,7 +640,7 @@ test('DingTalk 4 channels persist encrypted credentials, reconnect, clear person
   });
 });
 
-test('WeChat 4 channels enforce companion lock/reassign, working dir reset under post-commit hold, and strict unbind', async t => {
+test('WeChat 5 channels enforce companion lock/reassign, desktop reply sync, working dir reset under post-commit hold, and strict unbind', async t => {
   const f = await createFixture(t);
   const win = await f.openWindow();
 
@@ -661,6 +661,17 @@ test('WeChat 4 channels enforce companion lock/reassign, working dir reset under
   assert.equal(boundA.workingDir, null);
   assert.ok(f.publishedEvents.some(e => e.channel === 'wechatBot:channel-settings-changed'));
 
+  assert.equal('syncDesktopReplies' in boundA, false);
+  assert.equal((await win.fail('wechatBot:set-sync-desktop-replies', ['yes'])).data.error.code, 'INVALID_PARAMS');
+  const synced = await win.ok<{ companionBotId?: string; syncDesktopReplies?: boolean }>('wechatBot:set-sync-desktop-replies', [true]);
+  assert.equal(synced.companionBotId, BOT_ACTIVE_A);
+  assert.equal(synced.syncDesktopReplies, true);
+  assert.equal(readWechatChannelSettings(f.ownerRoot).syncDesktopReplies, true);
+  const unset = await win.ok<{ companionBotId?: string; syncDesktopReplies?: boolean }>('wechatBot:set-sync-desktop-replies', [false]);
+  assert.equal(unset.syncDesktopReplies, false);
+  assert.equal(readWechatChannelSettings(f.ownerRoot).syncDesktopReplies, false);
+  assert.equal((await win.ok<{ syncDesktopReplies?: boolean }>('wechatBot:set-sync-desktop-replies', [true])).syncDesktopReplies, true);
+
   const conflict = await win.fail('wechatBot:set-companion', [BOT_ACTIVE_B]);
   assert.equal(conflict.data.error.code, 'PRECONDITION_FAILED');
   assert.match(conflict.data.error.message, /WECHAT_COMPANION_IN_USE/);
@@ -677,6 +688,8 @@ test('WeChat 4 channels enforce companion lock/reassign, working dir reset under
   const reset = await win.ok<{ companionBotId?: string; workingDir: string | null }>('wechatBot:reset-working-directory');
   assert.equal(reset.companionBotId, BOT_ACTIVE_B);
   assert.equal(reset.workingDir, null);
+  assert.equal('syncDesktopReplies' in reset, false);
+  assert.equal(readWechatChannelSettings(f.ownerRoot).syncDesktopReplies, true);
 
   f.hold(false);
   writePersonalChannelChoice('wechat', { companionBotId: BOT_ACTIVE_B }, f.ownerRoot);
@@ -731,7 +744,7 @@ test('WeCom group notification 5 channels validate webhook, atomic save/test/tog
   f.state.realm = 'cn';
 });
 
-test('all 13 regional channels enforce native document lifetime, Device Link denial, and held write refusal', async t => {
+test('all 14 regional channels enforce native document lifetime, Device Link denial, and held write refusal', async t => {
   const f = await createFixture(t);
   const first = await f.openWindow(), second = await f.openWindow();
   const validArgs: Record<RegionalImChannel, unknown[]> = {
@@ -742,6 +755,7 @@ test('all 13 regional channels enforce native document lifetime, Device Link den
     'wechatBot:get-state': [],
     'wechatBot:reset-working-directory': [],
     'wechatBot:set-companion': [BOT_ACTIVE_A],
+    'wechatBot:set-sync-desktop-replies': [true],
     'wechatBot:unbind': [],
     'wecomGroupNotification:clear': [],
     'wecomGroupNotification:get-state': [],

@@ -44,6 +44,7 @@ import { createHostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-ho
 import { createShareLifecycleCore } from '../agent/wave4/providerShareLifecycleCore.js';
 import type { DelegationScope } from '../agent/wave4/providerShareDelegationCore.js';
 import { HOST_DISPATCH_PORTS_WHILE_HELD } from '../device-link.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostShareDelegation } from './provider-share-delegation.js';
 import { createHostProviderShareExecution } from './provider-share-execution.js';
 import { createHostShareLease } from './provider-share-lease.js';
@@ -388,7 +389,8 @@ async function createRealRelay(t: TestContext) {
   return { wsUrl, spawnClient };
 }
 
-async function createOwnerHarness(t: TestContext) {
+async function createOwnerHarness(context: TestContext) {
+  const t = lifoCleanup(context);
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'share-owner-inbound-')));
   configureUserDataDir(dir);
   commitVolatileAppSession('cloud', 'owner-inbound-test', true);
@@ -481,6 +483,7 @@ async function createOwnerHarness(t: TestContext) {
     pendingUsageWrites.add(task);
     return task;
   };
+  t.after(drainUsage);
 
   const models = createRemoteModelAccessStore({
     filePath: () => path.join(dir, 'remote-model-access.json'),
@@ -862,6 +865,7 @@ async function createOwnerHarness(t: TestContext) {
   }
 
   return {
+    t,
     dir,
     state,
     rows,
@@ -1484,6 +1488,7 @@ test('real two-ends runHost closes handle once and preserves error code when gue
   const builtinEnteredPromise = new Promise<void>(resolve => { builtinEntered = resolve; });
   let releaseBuiltin!: () => void;
   const builtinGate = new Promise<void>(resolve => { releaseBuiltin = resolve; });
+  h.t.after(() => releaseBuiltin());
   h.fakeMaker.setBeforeStart(async (kind) => {
     if (kind === 'claude-code') {
       builtinEntered();
@@ -1522,6 +1527,7 @@ test('real two-ends runHost closes handle once and preserves error code when gue
   const pluginEnteredPromise = new Promise<void>(resolve => { pluginEntered = resolve; });
   let releasePlugin!: () => void;
   const pluginGate = new Promise<void>(resolve => { releasePlugin = resolve; });
+  h.t.after(() => releasePlugin());
   h.fakeMaker.setBeforeStart(async (kind) => {
     if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
       pluginEntered();
