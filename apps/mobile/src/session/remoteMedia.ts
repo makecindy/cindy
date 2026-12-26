@@ -73,6 +73,7 @@ export interface MobileResolvedRemoteMedia {
 }
 
 export interface MobileRemoteMediaFetchOptions {
+  metadataOnly?: boolean;
   onFileTrace?: (trace: number) => void;
   playback?: boolean;
   adaptivePlayback?: boolean | 'stalled';

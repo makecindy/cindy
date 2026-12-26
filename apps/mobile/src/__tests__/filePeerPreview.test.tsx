@@ -389,29 +389,35 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     }
   });
 
-  it.each([
+  const concurrentReads = [
     { thumbnail: true, peer: false },
     { thumbnail: false, peer: false },
     { thumbnail: true, peer: true },
     { thumbnail: false, peer: true },
-  ])('ignores a superseded workspace response across chats (thumbnail=$thumbnail, peer=$peer)', async ({ thumbnail, peer }) => {
+  ].flatMap(args => ['current', 'stale', 'offline'].map(outcome => ({ ...args, outcome })));
+
+  it.each(concurrentReads)('checks late $outcome images (thumbnail=$thumbnail, peer=$peer)', async ({ thumbnail, peer, outcome }) => {
+    const [lateVersion, earlyVersion] = outcome === 'stale' ? [DOC_VERSION, SOURCE_VERSION] : [SOURCE_VERSION, DOC_VERSION];
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
-    const image = { kind: 'image' as const, url: `xdt-file://open?path=%2Fworkspace%2Flate-${thumbnail}-${peer}.png` };
+    const image = { kind: 'image' as const, url: `xdt-file://open?path=%2Fworkspace%2Flate-${thumbnail}-${peer}-${outcome}.png` };
+    const desktop = installDesktopPeerMock('modern');
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
     let offline = false;
     const openChat = () => createCachedRemoteMediaQueue(() => ({
       deviceId: 'desktop-1',
-      fetchRemoteMedia: async (_url, options) => {
+      fetchRemoteMedia: async (url, options) => {
         if (offline) throw new Error('DEVICE_OFFLINE');
-        const old = !!options?.thumbnail === thumbnail;
-        if (old) {
+        if (options?.metadataOnly) return maker.fetchRemoteMedia(url, options);
+        const delayed = !!options?.thumbnail === thumbnail;
+        if (delayed) {
           started.resolve();
           await finish.promise;
         }
         const bytes = options?.thumbnail ? WEBP_PREVIEW_BYTES : PNG_BYTES;
         const result = {
           ossKey: '', mimeType: options?.thumbnail ? 'image/webp' : 'image/png',
-          version: old ? SOURCE_VERSION : DOC_VERSION, size: bytes.length,
+          version: delayed ? lateVersion : earlyVersion, size: bytes.length,
           ...(options?.thumbnail ? { preview: true } : {}),
         };
         if (!peer) return { ...result, inlineBase64: Buffer.from(bytes).toString('base64') };
@@ -429,14 +435,26 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     try {
       const pending = first.queue.request({ ...image, thumbnail });
       await started.promise;
-      const newer = { ...image, thumbnail: !thumbnail };
-      const saved = await second.queue.request(newer);
+      const other = { ...image, thumbnail: !thumbnail };
+      const saved = await second.queue.request(other);
+      if (outcome === 'offline') h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
       finish.resolve();
       const late = await pending;
       if (peer) expect(h.fsFiles.get(late.url)).toEqual(thumbnail ? WEBP_PREVIEW_BYTES : PNG_BYTES);
+      first.releaseAll();
+      second.releaseAll();
       offline = true;
-      expect((await reopened.queue.request(newer)).url).toBe(saved.url);
-      if (!thumbnail) await expect(reopened.queue.request(image)).rejects.toThrow('DEVICE_OFFLINE');
+      const lateIsCurrent = outcome === 'current';
+      const current = lateIsCurrent ? { ...image, thumbnail } : other;
+      const expected = lateIsCurrent ? late.url : saved.url;
+      expect((await reopened.queue.request(current)).url).toBe(expected);
+      if (current.thumbnail) await expect(reopened.queue.request(image)).rejects.toThrow('DEVICE_OFFLINE');
+      else expect((await reopened.queue.request({ ...image, thumbnail: true })).url).toBe(expected);
+      expect(h.rpc).toHaveBeenCalledTimes(1);
+      expect(h.rpc.mock.calls[0].slice(0, 3)).toEqual([
+        'desktop-1', DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{ url: image.url, prepareOnly: true, metadataOnly: true }],
+      ]);
+      expect(desktop.opens).toHaveLength(0);
     } finally {
       finish.resolve();
       first.releaseAll();

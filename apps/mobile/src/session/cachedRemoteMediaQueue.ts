@@ -30,11 +30,14 @@ function isMutableImage(media: { kind: string; url: string }): boolean {
 }
 
 type ResolveMedia = RemoteMediaResolveQueueDeps['resolve'];
-type CommitImage = <T>(version: string | undefined, store: () => Promise<T>) => Promise<T | undefined>;
+type CommitImage = <T>(
+  version: string | undefined,
+  store: () => Promise<T>,
+  verify: (version: string) => Promise<boolean>,
+) => Promise<T | undefined>;
 const imageWrites = new Map<string, {
   pending: number;
-  sequence: number;
-  committed: number;
+  generation: number;
   version?: string;
   tail: Promise<void>;
 }>();
@@ -47,20 +50,23 @@ function orderImageWrites(
     const [media] = args;
     if (!isMutableImage(media)) return resolve((_, store) => store(), ...args);
     const source = sourceOf(media.url);
-    const state = imageWrites.get(source) ?? { pending: 0, sequence: 0, committed: 0, version: undefined, tail: Promise.resolve() };
+    const state = imageWrites.get(source) ?? { pending: 0, generation: 0, version: undefined, tail: Promise.resolve() };
     imageWrites.set(source, state);
-    const sequence = ++state.sequence;
+    const generation = state.generation;
     state.pending++;
     const release = () => {
       if (--state.pending === 0) imageWrites.delete(source);
     };
-    const commit: CommitImage = (version, store) => {
+    const commit: CommitImage = (version, store, verify) => {
       state.pending++;
       const write = state.tail.then(async () => {
-        if (sequence < state.committed && (!version || version !== state.version)) return undefined;
+        if (generation !== state.generation) {
+          if (!version) return undefined;
+          if (version !== state.version && !(await verify(version))) return undefined;
+        }
         const stored = await store();
-        if (stored && sequence > state.committed) {
-          state.committed = sequence;
+        if (stored) {
+          state.generation++;
           state.version = version;
         }
         return stored;
@@ -184,7 +190,7 @@ export function createCachedRemoteMediaQueue(
       const hit = await lookupImage(disk, media.thumbnail ? 'thumb\u0000' + source : source);
       return current().diskSource(media.url) === source ? hit : null;
     },
-    resolve: orderImageWrites(url => current().diskSource(url), async (commit, media, opts, hooks) => {
+    resolve: orderImageWrites(url => current().diskSource(url), async (orderedCommit, media, opts, hooks) => {
       const deps = current();
       const owner = getMobileAuthOwner();
       const bareDiskSource = deps.diskSource(media.url);
@@ -193,6 +199,15 @@ export function createCachedRemoteMediaQueue(
           throw new Error('MEDIA_SOURCE_CHANGED');
         }
       };
+      const verifySource = async (version: string) => {
+        assertCurrent();
+        if (deps.deviceId && isSharedTaskPeer(deps.deviceId)) return false;
+        const metadata = await deps.fetchRemoteMedia(media.url, { metadataOnly: true }).catch(() => null);
+        assertCurrent();
+        return metadata?.version === version;
+      };
+      const commit = <T>(version: string | undefined, store: () => Promise<T>) =>
+        orderedCommit(version, store, verifySource);
       const videoDiskSource = media.videoCompat ? `compat=${media.videoCompat}\u0000${bareDiskSource}` : bareDiskSource;
       const thumbDiskSource = 'thumb\u0000' + bareDiskSource;
       const diskSource = (media.thumbnail ? 'thumb\u0000' : '') + bareDiskSource;
