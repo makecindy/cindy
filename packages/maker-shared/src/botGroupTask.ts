@@ -202,14 +202,18 @@ function plainReplyLine(input: string): string {
   const parts: string[] = [];
   const labels: number[] = [];
   const ends = replyDelimiterEnds(input);
+  const scanWithMaskedUrlDollars = input.includes('$')
+    ? input.replace(/\{\s*https?:\/\/[^\s{}]*\s*\}/gi, url => url.replace(/\$/g, 'x'))
+    : input;
   let cursor = 0;
   const tokens =
-    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’])+|\\[\\!`(\[\]$]|<|\$\$(?:\\[^`]|(?!https?:\/\/)[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|(?!https?:\/\/)[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
+    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’])+|\\[\\!`(\[\]$]|<|\$\$(?:\\[^`]|[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
   while (cursor < input.length) {
     tokens.lastIndex = cursor;
-    const match = tokens.exec(input);
+    const match = tokens.exec(scanWithMaskedUrlDollars);
     if (!match) break;
-    const { 0: token, index } = match;
+    const index = match.index;
+    const token = input.slice(index, tokens.lastIndex);
     parts.push(input.slice(cursor, index));
     cursor = tokens.lastIndex;
     if (token === '<' || token === '\\(' || token === '\\[') {
@@ -221,6 +225,12 @@ function plainReplyLine(input: string): string {
       }
     }
     if (token.startsWith('$')) {
+      const priceBeforeUrl = /^\$\d/.test(token) && /https?:\/\//i.test(token) && !/\\[a-zA-Z\\]/.test(token);
+      if (priceBeforeUrl) {
+        parts.push('$');
+        cursor = index + 1;
+        continue;
+      }
       parts.push(keep(token));
       continue;
     }

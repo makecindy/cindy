@@ -178,8 +178,24 @@ describe('live group task card (revision 2)', () => {
   it.each([
     String.raw`\(\begin{pmatrix}1\\2\end{pmatrix}\)`,
     String.raw`\[ \begin{pmatrix}1\\2\end{pmatrix} \]`,
+    String.raw`$\begin{pmatrix}1\\2\end{pmatrix}\text{https://x.test}$`,
+    String.raw`$$ \text{http://x.test/a__b} \begin{matrix}a\\b\end{matrix} $$`,
+    String.raw`$2 \begin{matrix}a\\b\end{matrix} https://x.test$`,
+    String.raw`$3 + \text{https://x.test/$a} + \begin{matrix}a\\b\end{matrix}$`,
+    String.raw`$$\url{https://x.test/$q} + \begin{matrix}1\\2\end{matrix}$$`,
   ])('preserves TeX row separators in %s alongside Markdown', (formula) => {
     expect(botGroupLiveTaskReplyLine('**Vector** ' + formula + ' [next](doc)')).toBe('Vector ' + formula + ' next');
+  });
+
+  it.each(['$', '$$'])('keeps %s in URLs separate from math and links', (mark) => {
+    const left = 'https://a.test/' + mark + 'x';
+    const right = 'https://b.test/?v=' + mark + 'y';
+    expect(botGroupLiveTaskReplyLine(left + ' [docs](d) ' + right)).toBe(left + ' docs ' + right);
+  });
+
+  it('does not pair a price with a dollar in a link destination', () => {
+    expect(botGroupLiveTaskReplyLine('$12.50 [docs](https://x.test/$v) **now**')).toBe('$12.50 docs now');
+    expect(botGroupLiveTaskReplyLine('$3, see **[docs](a)** at https://x.test/$a')).toBe('$3, see docs at https://x.test/$a');
   });
 
   it('keeps ordinary escapes and Markdown outside paired math', () => {
