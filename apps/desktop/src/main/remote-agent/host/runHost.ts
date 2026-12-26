@@ -2032,8 +2032,21 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!payload.virtualWorkspace || trust !== 'owner' || kind !== 'claude-code') continue;
         const ext = path.posix.extname(file.path);
         if (!/^\.[a-z0-9_-]{1,64}$/i.test(ext) && ext !== '') continue;
-        privateImportDir ??= path.join(sessionRoot, `imports-${randomUUID()}`);
-        target = path.join(privateImportDir, randomUUID() + ext);
+        if (!privateImportDir) {
+          // Keep rewritten instructions stable on resume, even when personal imports occupy a candidate directory.
+          const reserved = new Set<string>();
+          for (const entry of payload.importFiles ?? []) {
+            if (entry.base !== 'session') continue;
+            const resolved = path.resolve(sessionRoot, ...entry.path.split('/'));
+            const top = path.relative(sessionRoot, resolved).split(path.sep)[0];
+            reserved.add(top.toLowerCase().replace(/[. ]+$/, ''));
+          }
+          let name = 'imports';
+          for (let index = 1; reserved.has(name); index++) name = `imports-${index}`;
+          privateImportDir = path.join(sessionRoot, name);
+        }
+        const id = createHash('sha256').update(file.path).digest('hex').slice(0, 32);
+        target = path.join(privateImportDir, id + ext);
         if (!inside(target, privateImportDir)) continue;
         relocated.add(file.path);
       }

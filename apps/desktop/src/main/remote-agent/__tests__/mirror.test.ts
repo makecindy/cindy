@@ -1303,12 +1303,12 @@ describe('shadow on the other computer', () => {
       await store.flush();
     }
     const inputs: HostedStartInput[] = [];
-    let stop!: () => void;
-    const stopped = new Promise<void>((resolve) => { stop = resolve; });
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         inputs.push(input);
+        let stop!: () => void;
+        const stopped = new Promise<void>((resolve) => { stop = resolve; });
         return {
           ...idleHandle(input),
           async close() { stop(); },
@@ -1328,13 +1328,13 @@ describe('shadow on the other computer', () => {
       runsRoot: path.join(root, 'host'),
     });
     const forwarded = new Set<number>();
-    const handle = await startRemoteAgentSession('claude-code', {
+    const open = (resumeSessionId?: string) => startRemoteAgentSession('claude-code', {
       sessionId: `deep-workspace-lookups-${active}`,
       workingDir: project,
       model: 'claude-opus',
       userPrompt: `inspect ${ancestorNote}`,
       permissionMode: 'default',
-      ...(active === 'named' ? { resumeSessionId: 'sdk-1' } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
     }, {
       invoke: async (args) => {
         const request = JSON.parse(JSON.stringify(args[0])) as { op: string };
@@ -1361,7 +1361,13 @@ describe('shadow on the other computer', () => {
       isGitRepo: async () => false,
       newId: randomUUID,
     });
-    const [input] = inputs;
+    const first = await open(active === 'named' ? 'sdk-1' : undefined);
+    const instructions = (dir: string) => fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8');
+    const initial = instructions(inputs[0].shadowDir);
+    await first.close({ reason: 'navigation' });
+    const handle = await open('sdk-1');
+    const input = inputs[1];
+    expect(instructions(input.shadowDir)).toBe(initial);
     const up = (from: string, count: number): string => {
       let dir = from;
       for (let index = 0; index < count; index += 1) dir = path.dirname(dir);
