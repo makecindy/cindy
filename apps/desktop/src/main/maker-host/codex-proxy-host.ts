@@ -1822,11 +1822,8 @@ function createChatBridgeDecision(
         const { reasoning: _reasoning, reasoning_effort: _effort, ...rest } = body;
         body = rest;
       }
-      const matchedStandard = selected?.api ? invocationModelRecord(selected, route.routing.upstream) : !route.routing.requestPath
+      const standard = selected?.api ? invocationModelRecord(selected, route.routing.upstream) : !route.routing.requestPath
         ? providerModelRecord(actualModel, route.routing.upstream, 'openai-chat') : undefined;
-      const standard = matchedStandard && catalogSelected?.reasoningOverride === 'omit'
-        ? { ...matchedStandard, reasoning: false, efforts: [], defaultEffort: null }
-        : matchedStandard;
       const upstream = standard
         ? buildRouteDecision(route.routing, null, 'codex', route.apiKey, route.oauthToken)?.upstreamOverride ?? route.routing.upstream
         : route.routing.upstream;
