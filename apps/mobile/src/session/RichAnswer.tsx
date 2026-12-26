@@ -1,4 +1,5 @@
 import { NativePreviewModal } from "./NativePreviewModal";
+import { richTableControlLabels } from "./richTableAccessibility";
 import {
   Mail,
   CalendarDays,
@@ -393,9 +394,10 @@ function RichDocumentView({
       buttonText: styledText(baseStyles.buttonText),
       input: styledText(baseStyles.input),
     };
-    const button = (label: string, action: () => void, selected?: boolean) => (
+    const button = (label: string, action: () => void, selected?: boolean, accessibilityLabel?: string) => (
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
         accessibilityState={{ selected }}
         onPress={action}
         style={[styles.button, selected && styles.selected]}
@@ -741,6 +743,8 @@ function RichDocumentView({
         const columns = richTableColumns(node);
         const rows = richTableRows(node, values);
         const editable = typeof node.props.bind === "string";
+        const controlLabel = editable ? richTableControlLabels(label, rows.length) : undefined;
+        const removeLabel = editable ? t("message.richAnswer.removeRow") : "";
         const computed = new Set(columns.filter((column) => column.value !== undefined).map((column) => column.key));
         const raw = () => rows.map((row) => Object.fromEntries(Object.entries(row as Record<string, RichData>).filter(([key]) => !computed.has(key))));
         const setCell = (index: number, key: string, v: RichData) =>
@@ -766,12 +770,14 @@ function RichDocumentView({
                           <View style={styles.row}>
                             {column.options.map((option) => (
                               <Fragment key={option.value}>
-                                {button(option.label, () => setCell(index, column.key, option.value), cell === option.value)}
+                                {button(option.label, () => setCell(index, column.key, option.value), cell === option.value,
+                                  controlLabel?.(index, option.label, column.label))}
                               </Fragment>
                             ))}
                           </View>
                         ) : (
-                          <TextInput accessibilityLabel={column.label} value={displayValue(cell)} maxLength={1024}
+                          <TextInput accessibilityLabel={controlLabel?.(index, column.label) ?? column.label}
+                            value={displayValue(cell)} maxLength={1024}
                             keyboardType={column.input === "number" ? "decimal-pad" : "default"}
                             placeholder={column.input === "date" ? "YYYY-MM-DD" : ""}
                             placeholderTextColor={colors.textPlaceholder}
@@ -782,10 +788,10 @@ function RichDocumentView({
                   );
                 })}
                 {editable ? (
-                  <Pressable accessibilityRole="button" accessibilityLabel={t("message.richAnswer.removeRow")} hitSlop={8}
+                  <Pressable accessibilityRole="button" accessibilityLabel={controlLabel?.(index, removeLabel) ?? removeLabel} hitSlop={8}
                     onPress={() => change(bind, raw().filter((_, i) => i !== index))} style={styles.removeRow}>
                     <X size={iconSize.action} strokeWidth={iconStroke.thin} color={colors.textSecondary} accessible={false} />
-                    <Text style={styles.caption}>{t("message.richAnswer.removeRow")}</Text>
+                    <Text style={styles.caption}>{removeLabel}</Text>
                   </Pressable>
                 ) : null}
               </View>
