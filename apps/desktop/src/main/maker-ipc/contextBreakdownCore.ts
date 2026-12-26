@@ -38,6 +38,64 @@ export const MAX_FILE_ESTIMATED_TOKENS = 20_000;
 
 export const MAX_COMPACTED_TOOL_TOKENS = 100_000;
 
+const MEDIA_BLOCK_TYPES = new Set([
+  'image',
+  'image_url',
+  'input_image',
+  'input_audio',
+  'audio',
+  'video',
+  'document',
+  'file',
+]);
+
+const MEDIA_DATA_FIELDS = new Set(['data', 'base64', 'b64_json']);
+
+function stripMediaBlockData(value: unknown, insideMediaBlock = false): unknown {
+  if (typeof value === 'string') return value.startsWith('data:') ? '' : value;
+  if (Array.isArray(value)) return value.map((entry) => stripMediaBlockData(entry, insideMediaBlock));
+  if (!value || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  const inMediaBlock =
+    insideMediaBlock || (typeof record.type === 'string' && MEDIA_BLOCK_TYPES.has(record.type));
+  const sanitized: Record<string, unknown> = {};
+  const isTextRecord = record.type === 'text';
+  const isResourceRecord = record.type === 'resource';
+  for (const [key, entry] of Object.entries(record)) {
+    const isMediaDataField = inMediaBlock && !isTextRecord && MEDIA_DATA_FIELDS.has(key);
+    if (isMediaDataField && typeof entry === 'string') {
+      sanitized[key] = '';
+      continue;
+    }
+    if (
+      isResourceRecord &&
+      key === 'resource' &&
+      entry &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry)
+    ) {
+      const sanitizedResource: Record<string, unknown> = {};
+      for (const [resourceKey, resourceValue] of Object.entries(entry as Record<string, unknown>)) {
+        sanitizedResource[resourceKey] =
+          resourceKey === 'blob' && typeof resourceValue === 'string'
+            ? ''
+            : stripMediaBlockData(resourceValue, inMediaBlock);
+      }
+      sanitized[key] = sanitizedResource;
+      continue;
+    }
+    if (
+      (record.type === 'input_file' && key === 'file_data') ||
+      (record.type === 'image_generation_call' && key === 'result')
+    ) {
+      sanitized[key] = typeof entry === 'string' ? '' : stripMediaBlockData(entry, inMediaBlock);
+      continue;
+    }
+    sanitized[key] = stripMediaBlockData(entry, isMediaDataField ? false : inMediaBlock);
+  }
+  return sanitized;
+}
+
 export function estimateTextTokens(text: string): number {
   if (!text || typeof text !== 'string') return 0;
   const cjkMatches = text.match(CJK_REGEX);
@@ -254,12 +312,19 @@ function extractToolResultMeta(
     const textParts: string[] = [];
     let imageCount = 0;
     for (const b of parsed) {
-      if (b && typeof b === 'object') {
+      if (b === null || b === undefined) continue;
+      if (typeof b === 'string') {
+        if (!b.startsWith('data:')) textParts.push(b);
+      } else if (typeof b === 'number' || typeof b === 'boolean') {
+        textParts.push(String(b));
+      } else if (typeof b === 'object') {
         const block = b as Record<string, unknown>;
-        if (block.type === 'text' && typeof block.text === 'string') {
-          textParts.push(block.text);
+        if (block.type === 'text') {
+          if (typeof block.text === 'string') textParts.push(block.text);
         } else if (block.type === 'image') {
           imageCount += 1;
+        } else {
+          textParts.push(safeStringify(stripMediaBlockData(block)));
         }
       }
     }
