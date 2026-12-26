@@ -1420,8 +1420,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         (await isRemoteWorker(sessionId))
           ? runtime.hasPendingReport(sessionId)
           : base.hasPendingWorkerInput(sessionId),
-      archiveWorkerSession: async (sessionId, beforeMutation) => {
-        if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation);
+      archiveWorkerSession: async (sessionId, beforeMutation, ...assertCurrent) => {
+        if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation, ...assertCurrent);
         await base.withSessionSendLock(sessionId, () => archive(sessionId, beforeMutation));
       },
       dispatchWorkerMessage: async (params) => {

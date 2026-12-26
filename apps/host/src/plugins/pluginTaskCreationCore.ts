@@ -1,4 +1,5 @@
 import type { PermissionSource } from './pluginTaskPermissionCore.js';
+import type { HostPluginTaskTeamPorts } from './pluginTaskTeamCore.js';
 import type { PluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
 import type { HostPluginTaskLifecycleHooks } from '../agent/coordinator-deps.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -35,6 +36,7 @@ export interface PluginTaskProjectTarget {
 export interface HostPluginTaskExecutionPorts {
   capture(): (newSessionId?: string) => void;
   taskPermissions?: PermissionSource;
+  team?: HostPluginTaskTeamPorts & { available?(): boolean };
   tasks?: {
     idle(id: string): boolean;
     drain(id: string): Promise<void>;
