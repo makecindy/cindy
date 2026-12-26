@@ -25,7 +25,13 @@ export function modelFamily(model: { id: string; displayName?: string | null }):
 export function recognizedModelFamily(id: string): string | undefined {
   const slash = id.indexOf('/');
   const namespace = slash > 0 ? id.slice(0, slash).toLowerCase() : undefined;
-  return namespace && !vendors.has(namespace) && !channels.has(namespace) ? undefined : identity.family(id);
+  if (!namespace || vendors.has(namespace) || channels.has(namespace)) return identity.family(id);
+
+  if (namespace === 'models' || identity.familyOf(namespace) === 'google') {
+    const modelId = id.slice(slash + 1);
+    if (!modelId.includes('/') && identity.family(modelId) === 'google') return 'google';
+  }
+  return undefined;
 }
 
 export function modelCandidates(raw: string): NormalizedCandidates {
@@ -51,8 +57,17 @@ const GEMINI_TOKEN = /(?:^|[/._\s-])gemini(?:$|[/._\s\d-])/i;
 export function isGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
   const id = model.id?.trim() ?? '';
   const idFamily = recognizedModelFamily(id);
-  const named = idFamily === undefined || idFamily === 'other' || idFamily === 'unknown' ? model.displayName ?? '' : id;
-  return identity.family(named) === 'google' && GEMINI_TOKEN.test(named);
+  if (idFamily === 'google') {
+    const modelId = id.slice(id.lastIndexOf('/') + 1);
+    if (GEMINI_TOKEN.test(modelId)) return true;
+    const modelFamily = identity.family(modelId);
+    if (modelFamily !== 'other' && modelFamily !== 'unknown') return false;
+  } else if (idFamily && idFamily !== 'other' && idFamily !== 'unknown') {
+    return false;
+  }
+
+  const displayName = model.displayName ?? '';
+  return identity.family(displayName) === 'google' && GEMINI_TOKEN.test(displayName);
 }
 
 export function sameModelKey(id: string): string {
