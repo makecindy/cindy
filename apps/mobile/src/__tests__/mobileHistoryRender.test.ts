@@ -5,7 +5,11 @@ import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '../
 import type { RemoteMessage } from '../session/types';
 import { reconcileMobileMessageRenderItems } from '../session/messageRenderReconcile';
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
-import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  CONTINUE_AFTER_ERROR_PROMPT,
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
+  UI_ACTION_TRIGGER_PREFIX,
+} from '@cindy/maker-shared/synthetic-trigger';
 import { shouldRestoreMobileReadingPosition } from '../session/messageReadingPosition';
 import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
 import { insertMobileTurnChanges, type MobileTurnChanges } from '../session/mobileTurnChanges';
@@ -149,6 +153,62 @@ describe('remote history preserves original folding', () => {
       'message-client-6', 'message-client-7',
     ]);
     view.setActive(false);
+  });
+
+  it.each([false, true])('flushes pending file summaries at independent hidden wake-up boundaries (history=%s)', async (ready) => {
+    const wake = (index: number, delivery?: 'turn' | 'steer'): RemoteMessage => ({
+      ...row(index, 'user', `${UI_ACTION_TRIGGER_PREFIX} Background job ${index} finished`),
+      clientId: `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}job-${index}`,
+      agentMeta: delivery ? { delivery } : null,
+    });
+    const summary = (id: string, anchorClientId: string): MobileTurnChanges => ({
+      id, anchorClientId, fileCount: 1, additions: 1, deletions: 0, fileNames: [`${id}.ts`], partial: false,
+    });
+    const render = async (rows: RemoteMessage[], summaries: MobileTurnChanges[]) => {
+      const { view } = harness(rows);
+      try {
+        if (ready) await view.refresh();
+        const { items } = buildMobileSessionRenderWindow({
+          history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session', retainSyntheticTriggers: true },
+          raw: { cacheKey: 'en', messages: rows, options: { sessionId: 'session', retainSyntheticTriggers: true } },
+        });
+        return insertMobileTurnChanges(items, summaries).map((item) => item.key);
+      } finally {
+        view.setActive(false);
+      }
+    };
+
+    const wake1 = wake(2, 'turn');
+    const wake2 = wake(4);
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake1, row(3, 'assistant', 'Wake reply')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-3']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake2, row(5, 'assistant', 'Wake reply')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-5']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake1, row(3, 'assistant', 'Wake 1'), wake2, row(5, 'assistant', 'Wake 2')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-3', 'message-client-5']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake1, wake2, row(5, 'assistant', 'Wake 2')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-5']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake1, row(3, 'assistant', 'Wake 1 edited'), wake2, row(5, 'assistant', 'Wake 2')],
+      [summary('1', 'client-0'), summary('2', wake1.clientId)],
+    )).toEqual(['message-client-0', 'message-client-1', 'turnchanges-1', 'message-client-3', 'turnchanges-2', 'message-client-5']);
+
+    expect(await render(
+      [row(0, 'user', 'Edit file'), row(1, 'assistant', 'Done'), wake(2, 'steer'), row(3, 'assistant', 'Steered reply')],
+      [summary('1', 'client-0')],
+    )).toEqual(['message-client-0', 'work-summary-client-1', 'message-client-3', 'turnchanges-1']);
   });
 
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(

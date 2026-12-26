@@ -1,5 +1,10 @@
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
-import { dropSyntheticTriggerItems, isHiddenSyntheticTriggerItem, type MobileMessageRenderItem } from '@/session/messageRenderModel';
+import {
+  dropSyntheticTriggerItems,
+  isHiddenSyntheticTriggerItem,
+  isHiddenTurnBoundary,
+  type MobileMessageRenderItem,
+} from '@/session/messageRenderModel';
 
 export interface MobileTurnChanges {
   id: string;
@@ -65,7 +70,7 @@ export function insertMobileTurnChanges(
       const followsBatchHead = pending && !anchored && source.agentMeta?.delivery === 'turn' &&
         source.agentMeta.queuedBatchHeadClientId === pending[0]?.anchorClientId;
       if (!followsBatchHead && source.agentMeta?.delivery !== 'steer' &&
-        (!isSyntheticTrigger || anchored || isContinuationMessage(source))) {
+        (!isSyntheticTrigger || anchored || isContinuationMessage(source) || isHiddenTurnBoundary(item))) {
         finishTurn();
         pending = anchored;
         byAnchor.delete(source.clientId);
