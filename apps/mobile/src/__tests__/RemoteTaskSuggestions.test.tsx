@@ -98,13 +98,13 @@ const click = (id: string) =>
 describe("remote task recommendations", () => {
   const select = vi.fn();
   const create = vi.fn();
-  function Presentation(props: { scope: string; candidateMode: RemoteTaskSuggestionsMode; syncing: boolean }) {
+  function Presentation(props: { scope: string; candidateMode: RemoteTaskSuggestionsMode; syncing: boolean; listLoading?: boolean }) {
     const { mode, pending } = useRemoteTaskSuggestionsPresentation(props);
     return mode ? <RemoteTaskSuggestions mode={mode} onSelect={select} onNewSession={create} />
       : <div>{pending ? 'loading' : 'fallback'}</div>;
   }
-  const renderPresentation = (syncing: boolean, candidateMode: RemoteTaskSuggestionsMode = 'empty', scope = 'account:computer') =>
-    act(() => root.render(<Presentation scope={scope} syncing={syncing} candidateMode={candidateMode} />));
+  const renderPresentation = (syncing: boolean, candidateMode: RemoteTaskSuggestionsMode = 'empty', scope = 'account:computer', listLoading = false) =>
+    act(() => root.render(<Presentation scope={scope} syncing={syncing} candidateMode={candidateMode} listLoading={listLoading} />));
 
   it.each(['light', 'dark'])('waits for first sync and keeps recommendations through a refresh in %s', (mode) => {
     theme.mode = mode;
@@ -192,6 +192,21 @@ describe("remote task recommendations", () => {
     expect(host.textContent).toContain('接下来，让电脑帮你');
     expect(host.querySelector<HTMLButtonElement>('[data-testid="home.taskSuggestions.findFile"]')?.disabled).toBe(false);
   });
+  it('keeps an eligible footer through list refresh without exposing the empty state early', () => {
+    renderPresentation(false, 'footer', 'account:computer:tasks:active');
+    renderPresentation(true, 'footer', 'account:computer:tasks:active', true);
+    expect(host.textContent).toContain('接下来，让电脑帮你');
+
+    renderPresentation(true, 'footer', 'account:computer:inbox:all', true);
+    expect(host.textContent).toBe('fallback');
+
+    renderPresentation(false, 'empty', 'account:computer:inbox:all', true);
+    expect(host.textContent).toBe('fallback');
+
+    renderPresentation(false, 'empty', 'account:computer:inbox:all');
+    expect(host.textContent).toContain('电脑已连接');
+  });
+
   it.each(["light", "dark"])(
     "offers editable task selection and another batch with %s tokens",
     (mode) => {
