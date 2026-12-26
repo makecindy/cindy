@@ -143,6 +143,9 @@ describe('writeMigratedTranscript', () => {
           await expect(
             writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), path.join(pin.path, 'link', 'escaped.jsonl'), null, () => {}),
           ).rejects.toThrow('Transcript directory changed');
+          await expect(
+            writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), path.join(pin.path, 'link', 'nested', 'escaped.jsonl'), null, () => {}),
+          ).rejects.toThrow('Transcript directory changed');
           expect(fs.readdirSync(outside)).toEqual([]);
         } finally {
           fs.rmSync(outside, { recursive: true, force: true });
@@ -151,5 +154,49 @@ describe('writeMigratedTranscript', () => {
     } finally {
       pin.close();
     }
+  });
+
+  it('creates missing nested directories beneath a symlinked ancestor outside a pinned root', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const realHome = path.join(dir, 'real-home');
+    const linkedHome = path.join(dir, 'linked-home');
+    fs.mkdirSync(realHome);
+    fs.symlinkSync(realHome, linkedHome, linkType);
+    const target = path.join(linkedHome, 'projects', 'new-project', 'session.jsonl');
+    await writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), target, null, () => {});
+    expect(fs.readFileSync(path.join(realHome, 'projects', 'new-project', 'session.jsonl'), 'utf8')).toBe(`${ccRow}\n`);
+  });
+
+  it('rejects a missing nested directory beneath a dangling symlinked ancestor', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const dangling = path.join(dir, 'dangling-home');
+    fs.symlinkSync(path.join(dir, 'missing-target'), dangling, linkType);
+    await expect(
+      writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), path.join(dangling, 'projects', 'session.jsonl'), null, () => {}),
+    ).rejects.toThrow('Transcript directory changed');
+  });
+
+  it('rejects a missing nested directory when the symlinked ancestor target changes during mkdir', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const first = path.join(dir, 'first-home');
+    const second = path.join(dir, 'second-home');
+    const linkedHome = path.join(dir, 'linked-home');
+    fs.mkdirSync(first);
+    fs.mkdirSync(second);
+    fs.symlinkSync(first, linkedHome, linkType);
+    const target = path.join(linkedHome, 'projects', 'new-project', 'session.jsonl');
+    let swapped = false;
+    await expect(
+      writeMigratedTranscript(chunked(Buffer.from(`${ccRow}\n`), 5), target, null, () => {
+        if (!swapped && fs.existsSync(path.join(first, 'projects', 'new-project'))) {
+          swapped = true;
+          fs.rmSync(linkedHome, { force: true });
+          fs.symlinkSync(second, linkedHome, linkType);
+        }
+      }),
+    ).rejects.toThrow('Transcript directory changed');
+    expect(swapped).toBe(true);
+    expect(fs.existsSync(path.join(first, 'projects', 'new-project', 'session.jsonl'))).toBe(false);
+    expect(fs.existsSync(path.join(second, 'projects', 'new-project', 'session.jsonl'))).toBe(false);
   });
 });
