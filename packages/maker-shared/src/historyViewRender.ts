@@ -167,13 +167,14 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       beforeClientId = row.clientId;
     }
   }
-  if (options.placeBeforeLaterWork && placeholders.size > 0) {
+  if (options.placeBeforeLaterWork && references.size > 0) {
     for (const row of orderedLiveMessages) {
       if (!isLocal(row) || !options.placeBeforeLaterWork(row)) continue;
       const current = rows.findIndex(item => item.clientId === row.clientId);
       const time = Date.parse(row.createdAt);
       const beforeWork = rows.findIndex((item, index) => {
-        if (index >= current || !placeholders.has(item.clientId)) return false;
+        if (index >= current) return false;
+        // 收起后缓存的详情行可能已经替代占位行，两者都关联到同一工作段。
         const summary = references.get(item.clientId);
         return summary && !snapshot.expanded.has(summary.key) && time < summary.endedAtMs;
       });

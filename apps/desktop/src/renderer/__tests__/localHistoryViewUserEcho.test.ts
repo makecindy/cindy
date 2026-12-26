@@ -1482,6 +1482,10 @@ it('puts a team card before overlapping folded work and restores the tool order 
     await view.loadDetails(summary);
     await flush();
     expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', 'work', cardId, 'work', 'finished']);
+
+    view.setExpanded(summary.key, false);
+    await flush();
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', cardId, 'work', 'finished']);
   } finally {
     leave();
     makerChatStore.purgeSession(sessionId);
