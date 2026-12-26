@@ -15324,6 +15324,8 @@
         "threadRecent": "Recent messages in the thread",
         "threadNew": "New messages in the thread",
         "replyingTo": "Replying to “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Skipped empty file",
+        "skippedOversizedFile": "Skipped file over the size limit",
         "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
         "modelFallback": "The default model isn't set or can't be used, so Cindy switched to {{model}} on the execution computer.",

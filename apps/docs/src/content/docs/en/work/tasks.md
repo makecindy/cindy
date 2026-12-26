@@ -189,6 +189,8 @@ In a desktop task or a private conversation with a buddy, tick marks appear to t
 
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
 
+When a group task step finishes, Cindy skips empty files and files larger than 100 MiB. The step result lists each skipped file and the reason. Other eligible files still upload.
+
 ## Move a task to another project
 
 In the task menu (right-click the task in the sidebar, or **···** at the top of the task), open **Move session** and pick a project, or choose **Choose project folder**, **New project…** or **Move to Chat**. The task stays on the same computer and continues in its new place.

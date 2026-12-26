@@ -15307,6 +15307,8 @@
         "threadRecent": "Pesan terbaru di topik",
         "threadNew": "Pesan baru di topik",
         "replyingTo": "Membalas “{{name}}”: {{text}}",
+        "skippedEmptyFile": "File kosong dilewati",
+        "skippedOversizedFile": "File yang melebihi batas ukuran dilewati",
         "filesUnavailable": "Beberapa tautan mengarah ke folder, berkas kosong, atau berkas yang sudah tidak ada. Item tersebut tidak dilampirkan.",
         "filesOutsideWorkingDir": "Berkas di luar direktori kerja tidak dilampirkan.",
         "modelFallback": "Model default belum ditentukan atau tidak dapat digunakan, jadi diganti dengan {{model}} di komputer pelaksana.",

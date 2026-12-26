@@ -15254,6 +15254,8 @@
         "threadRecent": "スレッドの最近のメッセージ",
         "threadNew": "スレッドの新しいメッセージ",
         "replyingTo": "「{{name}}」への返信：{{text}}",
+        "skippedEmptyFile": "空のためスキップしたファイル",
+        "skippedOversizedFile": "サイズ上限を超えたためスキップしたファイル",
         "filesUnavailable": "フォルダー、空のファイル、または既に存在しないファイルへのリンクがあるため、それらの項目は添付されませんでした。",
         "filesOutsideWorkingDir": "作業ディレクトリ外のファイルは添付されていません。",
         "modelFallback": "デフォルトモデルが未設定か使用できないため、実行コンピューターの {{model}} に切り替えました。",

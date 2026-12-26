@@ -15254,6 +15254,8 @@
         "threadRecent": "話題裡最近的訊息",
         "threadNew": "話題裡的新訊息",
         "replyingTo": "回覆「{{name}}」：{{text}}",
+        "skippedEmptyFile": "已略過空白檔案",
+        "skippedOversizedFile": "已略過超出大小限制的檔案",
         "filesUnavailable": "部分連結指向資料夾、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
         "modelFallback": "預設模型未確定或無法使用，已改用執行電腦上的 {{model}}。",

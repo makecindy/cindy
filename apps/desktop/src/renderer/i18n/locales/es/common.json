@@ -15460,6 +15460,8 @@
         "threadRecent": "Mensajes recientes del hilo",
         "threadNew": "Mensajes nuevos del hilo",
         "replyingTo": "En respuesta a “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Archivo vacío omitido",
+        "skippedOversizedFile": "Archivo omitido por superar el límite de tamaño",
         "filesUnavailable": "Algunos enlaces apuntan a carpetas o a archivos vacíos o que ya no existen. Esos elementos no se adjuntaron.",
         "filesOutsideWorkingDir": "No se adjuntaron los archivos fuera del directorio de trabajo.",
         "modelFallback": "El modelo predeterminado no está definido o no se puede usar, así que se cambió a {{model}} en el equipo de ejecución.",

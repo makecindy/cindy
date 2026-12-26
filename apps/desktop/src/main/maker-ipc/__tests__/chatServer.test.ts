@@ -59,11 +59,12 @@ vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () =
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: migration.read, save: migration.save }) }));
 vi.mock('electron', () => ({ net: { fetch: videoPut }, app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) } }));
-const fsFault = vi.hoisted(() => ({ lstat: null as Error | null }));
+const fsFault = vi.hoisted(() => ({ lstat: null as Error | null, output: undefined as { file: string; size: number } | undefined }));
 vi.mock('../../dialogue-workspace-settings.js', () => ({ readDialogueWorkspaceSettings: () => ({ directory: '/test/group-workspace', isCustomized: true }) }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const lstat = (async (...args: Parameters<typeof actual.lstat>) => {
+    if (fsFault.output && args[0] === fsFault.output.file) return { isFile: () => true, size: fsFault.output.size };
     if (fsFault.lstat) throw fsFault.lstat;
     return actual.lstat(...args);
   }) as typeof actual.lstat;
@@ -2513,6 +2514,89 @@ describe('Chat Server result delivery and refresh', () => {
   });
   const terminal = { sessionId: 'lane', activeInputClientId: null, outcome: 'done' as const, resultText: 'Finished reply' };
   const deliveries = () => fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'complete');
+  async function startArtifactStep(names: string[], reported?: { name: string; size: number }) {
+    const workDir = await mkdtemp(path.join(os.tmpdir(), 'division-step-'));
+    onTestFinished(async () => {
+      fsFault.output = undefined;
+      await rm(workDir, { recursive: true, force: true });
+    });
+    deps.workDir = {
+      prepare: vi.fn().mockResolvedValue({ ok: true, workDir, branch: null, ownerSessionId: null }),
+      snapshot: vi.fn().mockResolvedValue(new Map()), changedFiles: vi.fn().mockResolvedValue(names),
+      trashGroupFolder: vi.fn(),
+    };
+    const planId = '80000000-0000-4000-8000-000000000001';
+    const plan = { id: planId, revision: 1, source_message_id: execution.source_message_id, request_text: 'Build',
+      organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0, kind: 'work',
+      steps: [{ position: 0, botId, botName: 'Bot', task: 'Build', status: 'running' },
+        { position: 1, botId, botName: 'Bot', task: 'Check', status: 'pending' }] };
+    fixture.handle.mockImplementation((route) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'owner', plan_id: planId, plan_step: 0 };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.includes('/plans')) return { body: [plan] };
+      if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: { id: execution.source_message_id, seq: '1',
+        authorId: selfId, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Build' }], deleted: false, threadRootId: null } };
+      return response(route);
+    });
+    await start();
+    const { writeFile } = await import('node:fs/promises');
+    for (const name of names) {
+      if (reported?.name === name) fsFault.output = { file: path.join(workDir, name), size: reported.size };
+      else await writeFile(path.join(workDir, name), name === '__init__.py' ? '' : 'valid');
+    }
+  }
+
+  it.each(['empty', 'oversized', 'mixed', 'silent'] as const)('settles a division step with %s artifacts', async mode => {
+    const { createChatMediaCore } = await import('../chatServerMediaCore.js');
+    const ports = { fetch: vi.fn().mockResolvedValue(new Response()), readMedia: vi.fn(), supportedMime: () => false,
+      cacheGeneration: () => 0, captureCacheValidity: () => () => {}, isTransientGetTransportReset: () => false,
+      persistentImageCache: () => null };
+    const api = vi.fn().mockResolvedValue({ id: 'report', uploadUrl: 'https://upload.example.test/report' });
+    fixture.upload.mockImplementation(createChatMediaCore(ports, api, () => true, 'https://chat.example.test').upload);
+    const names = mode === 'mixed' ? ['__init__.py', 'large.bin', 'report.txt']
+      : [mode === 'oversized' ? 'large.bin' : '__init__.py'];
+    await startArtifactStep(names, { name: 'large.bin', size: 100 * 1024 * 1024 + 1 });
+    await service.settleLaneTurn(mode === 'silent' ? { ...terminal, resultText: 'NO_REPLY' } : terminal);
+    await vi.advanceTimersByTimeAsync(32000);
+    expect(deliveries()).toHaveLength(1);
+    expect(deps.workDir!.changedFiles).toHaveBeenCalledOnce();
+    const content = deliveries()[0][2].content;
+    if (mode === 'silent') expect(content[0].text).not.toContain('NO_REPLY');
+    else expect(content[0].text).toContain(terminal.resultText);
+    if (mode !== 'oversized') {
+      expect(content[0].text).toContain('__init__.py');
+      expect(content[0].text).toContain(t('bots.groupChat.assistant.skippedEmptyFile'));
+    }
+    if (mode === 'oversized' || mode === 'mixed') {
+      expect(content[0].text).toContain('large.bin');
+      expect(content[0].text).toContain(t('bots.groupChat.assistant.skippedOversizedFile'));
+    }
+    expect(ports.fetch).toHaveBeenCalledTimes(mode === 'mixed' ? 1 : 0);
+    if (mode === 'mixed') expect(content).toContainEqual({ type: 'media', mediaId: 'report', caption: 'report.txt' });
+    else expect(api).not.toHaveBeenCalled();
+  });
+
+  it.each([new Error('ECONNRESET'), new Error('ETIMEDOUT'), new ChatResponseError('UPSTREAM_FAILED', 503)])(
+    'retries a division artifact at the size limit after %s', async error => {
+      fixture.upload.mockRejectedValueOnce(error).mockResolvedValueOnce([{ type: 'media', mediaId: 'ok' }]);
+      await startArtifactStep(['limit.bin'], { name: 'limit.bin', size: 100 * 1024 * 1024 });
+      await service.settleLaneTurn(terminal);
+      expect(deliveries()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(16000);
+      expect(fixture.upload).toHaveBeenCalledTimes(2);
+      for (const [, , files] of fixture.upload.mock.calls) {
+        expect(files.map(file => file.name)).toEqual(['limit.bin']);
+      }
+      expect(deliveries()).toHaveLength(1);
+      expect(deliveries()[0][2].content).toContainEqual({ type: 'media', mediaId: 'ok' });
+      expect(deps.dispatch).toHaveBeenCalledOnce();
+    },
+  );
+
+
 
   it.each(['source', 'queue'])('keeps chat-only recovery live and accepts its %s terminal', async identity => {
     let source = '';

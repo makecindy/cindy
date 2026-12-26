@@ -15460,6 +15460,8 @@
         "threadRecent": "Mensagens recentes do tópico",
         "threadNew": "Mensagens novas do tópico",
         "replyingTo": "Em resposta a «{{name}}»: {{text}}",
+        "skippedEmptyFile": "Ficheiro vazio ignorado",
+        "skippedOversizedFile": "Ficheiro ignorado por exceder o limite de tamanho",
         "filesUnavailable": "Algumas ligações apontam para pastas ou ficheiros vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os ficheiros fora do diretório de trabalho não foram anexados.",
         "modelFallback": "O modelo predefinido não está definido ou não pode ser utilizado, por isso foi substituído por {{model}} no computador de execução.",
