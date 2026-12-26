@@ -359,7 +359,7 @@ function isStatusFresh(snapshot: StatusSnapshot | undefined, now: number): boole
 export function readPluginEnginePoolModels(
   providerId: string,
   pending?: Promise<unknown>[],
-  options?: { allowStale?: boolean },
+  options?: { allowStale?: boolean; passive?: boolean },
 ): CachedPluginEngineModel[] {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || ref.hostProviderId || isAppSessionBoundaryPending()) return [];
@@ -375,7 +375,7 @@ export function readPluginEnginePoolModels(
     const snapshot = state.status.get(key);
     const catalog = state.modelCatalogs.get(key);
     if (!snapshot || !isStatusFresh(snapshot, now)) {
-      if ((legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
+      if (!options?.passive && (legacy.length || catalog?.pending || hasCachedPluginAccountModels(key)) && liveEngine(ref.engineKey)?.availability.state === 'available') {
         const refresh = state.statusFlights.get(key) ?? readStatus(state, ref, account.id);
         if (pending) pending.push(refresh);
         else void refresh.catch(() => undefined);

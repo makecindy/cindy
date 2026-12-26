@@ -44,13 +44,13 @@ import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSession
 function discoveredModelsFor(
   harness: PluginHarness,
   key: string,
-  allowStaleModels = false,
+  read?: PluginEngineModelReadOptions,
 ): PluginEngineView['models'] {
   return harness.accounts?.methods.length && accountProvidersAccess
     ? accountProvidersAccess.models(
         pluginEngineProviderId(key),
         undefined,
-        allowStaleModels ? { allowStale: true } : undefined,
+        read,
       )
     : getCachedPluginHarnessModels(harness.key);
 }
@@ -58,10 +58,10 @@ function discoveredModelsFor(
 function engineModels(
   harness: PluginHarness,
   key = harness.key,
-  allowStaleModels = false,
+  read?: PluginEngineModelReadOptions,
 ): PluginEngineView['models'] {
   if (harness.models?.length) {
-    return publishedModelsWithDiscoveredEfforts(harness, key, harness.models, allowStaleModels).map((model) => ({
+    return publishedModelsWithDiscoveredEfforts(harness, key, harness.models, read).map((model) => ({
       id: model.id,
       displayName: model.name,
       ...(model.description ? { description: model.description } : {}),
@@ -70,7 +70,7 @@ function engineModels(
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
     }));
   }
-  const cached = discoveredModelsFor(harness, key, allowStaleModels);
+  const cached = discoveredModelsFor(harness, key, read);
   return cached.map((model) => ({
     id: model.id,
     displayName: model.displayName,
@@ -109,10 +109,10 @@ function publishedModelsWithDiscoveredEfforts(
   harness: PluginHarness,
   key: string,
   published: NonNullable<PluginHarness['models']>,
-  allowStaleModels = false,
+  read?: PluginEngineModelReadOptions,
 ): NonNullable<PluginHarness['models']> {
   const discovered = published.some((model) => !model.efforts?.length)
-    ? new Map(discoveredModelsFor(harness, key, allowStaleModels).map((model) => [model.id, model]))
+    ? new Map(discoveredModelsFor(harness, key, read).map((model) => [model.id, model]))
     : null;
   return published.map((model) => {
     const source = model.efforts?.length ? model : discovered?.get(model.id);
@@ -182,12 +182,17 @@ export interface PluginEngineSettingsAccess {
 }
 let settingsAccess: PluginEngineSettingsAccess | null = null;
 
+export interface PluginEngineModelReadOptions {
+  allowStale?: boolean;
+  passive?: boolean;
+}
+
 export interface PluginEngineAccountProvidersAccess {
   list(engineKey: string): Array<{ suffix: string; identity?: string }>;
   models(
     providerId: string,
     pending?: Promise<unknown>[],
-    options?: { allowStale?: boolean },
+    options?: PluginEngineModelReadOptions,
   ): PluginEngineView['models'];
   onChange(listener: () => void): () => void;
 }
@@ -209,7 +214,7 @@ function toView(
   harness: PluginHarness,
   key = harness.key,
   declared = defaultProviderNameOf(harness),
-  allowStaleModels = false,
+  read?: PluginEngineModelReadOptions,
 ): PluginEngineView {
   const settings = pluginEngineSettingsOf({ key });
   const providerId = pluginEngineProviderId(key);
@@ -220,7 +225,7 @@ function toView(
     iconDataUrl: harness.iconDataUrl,
   };
   const iconDataUrl = pluginEngineProviderIconDataUrl(branding);
-  const listed = engineModels(harness, key, allowStaleModels).map(model => {
+  const listed = engineModels(harness, key, read).map(model => {
     const effort = settings.modelEfforts?.[model.id];
     return effort && model.efforts?.includes(effort)
       ? { ...model, defaultEffort: effort, declaredDefaultEffort: model.defaultEffort ?? null }
@@ -279,7 +284,7 @@ function toView(
   };
 }
 
-function separateProviderViews(harness: PluginHarness, allowStaleModels = false): PluginEngineView[] {
+function separateProviderViews(harness: PluginHarness, read?: PluginEngineModelReadOptions): PluginEngineView[] {
   if (harness.boundByokModels !== undefined || !harness.accounts?.methods.length || !accountProvidersAccess) return [];
   const baseName = defaultProviderNameOf(harness);
   return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
@@ -292,7 +297,7 @@ function separateProviderViews(harness: PluginHarness, allowStaleModels = false)
       harness,
       `${harness.key}~${suffix}`,
       identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`,
-      allowStaleModels,
+      read,
     );
     return {
       ...view,
@@ -302,11 +307,12 @@ function separateProviderViews(harness: PluginHarness, allowStaleModels = false)
   });
 }
 
-export function listPluginEngineViews(options?: { allowStaleModels?: boolean }): PluginEngineView[] {
-  const allowStaleModels = options?.allowStaleModels === true;
+export function listPluginEngineViews(options?: { allowStaleModels?: boolean; passive?: boolean }): PluginEngineView[] {
+  const read = options?.allowStaleModels || options?.passive
+    ? { ...(options.allowStaleModels ? { allowStale: true } : {}), ...(options.passive ? { passive: true } : {}) } : undefined;
   return getPluginHarnessRegistry().list().flatMap((harness) => [
-    toView(harness, harness.key, defaultProviderNameOf(harness), allowStaleModels),
-    ...separateProviderViews(harness, allowStaleModels),
+    toView(harness, harness.key, defaultProviderNameOf(harness), read),
+    ...separateProviderViews(harness, read),
   ]);
 }
 
