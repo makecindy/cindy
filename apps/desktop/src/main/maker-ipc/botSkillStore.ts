@@ -593,9 +593,105 @@ export async function listBotSkillSources(userDataDir: string, botId: string): P
   return out;
 }
 
+const WINDOWS_RESERVED_SKILL_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+
+export interface SkillRestorePlan {
+  conflicts: Set<string>;
+  skipTombstones: Set<string>;
+  skipSkillFileTombstones: Set<string>;
+}
+
+export function isRestorableSkillName(slug: string): boolean {
+  if (normalizeBotSkillSlug(slug) === slug) return true;
+  return slug.length <= BOT_SKILL_MAX_NAME_CHARS && /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(slug)
+    && !WINDOWS_RESERVED_SKILL_NAME.test(slug);
+}
+
+export function isRemovableSkillName(slug: string): boolean {
+  return !!slug && slug !== '.' && slug !== '..' && !/[/\\\0]/.test(slug);
+}
+
+export async function inspectSkillRestoreNames(
+  userDataDir: string,
+  botId: string,
+  liveNames: readonly string[],
+  tombstoneNames: readonly string[] = [],
+  platform: NodeJS.Platform = process.platform,
+  skillFileTombstoneNames: readonly string[] = tombstoneNames,
+): Promise<SkillRestorePlan> {
+  const conflicts = new Set<string>();
+  const skipTombstones = new Set<string>();
+  const skipSkillFileTombstones = new Set<string>();
+  if (platform !== 'win32' && platform !== 'darwin') {
+    return { conflicts, skipTombstones, skipSkillFileTombstones };
+  }
+  const liveByLower = new Map<string, Set<string>>();
+  for (const name of liveNames) {
+    const lower = name.toLowerCase();
+    const bucket = liveByLower.get(lower) ?? new Set<string>();
+    bucket.add(name);
+    liveByLower.set(lower, bucket);
+  }
+  for (const bucket of liveByLower.values()) {
+    if (bucket.size > 1) {
+      for (const name of bucket) conflicts.add(name);
+    }
+  }
+  const localByLower = new Map<string, Set<string>>();
+  if (liveByLower.size || tombstoneNames.length || skillFileTombstoneNames.length) {
+    for (const dir of [botSkillsDir(userDataDir, botId), path.join(botSkillRootDir(userDataDir, botId), 'disabled-skills')]) {
+      const entries = await fs.readdir(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+      for (const name of entries) {
+        const lower = name.toLowerCase();
+        const bucket = localByLower.get(lower) ?? new Set<string>();
+        bucket.add(name);
+        localByLower.set(lower, bucket);
+      }
+    }
+  }
+  const unusableOnWindows = (name: string) => platform === 'win32' && /[. ]$|:/.test(name);
+  const deletedLocalNames = new Set(tombstoneNames);
+  for (const name of liveNames) {
+    const local = localByLower.get(name.toLowerCase());
+    if (local && [...local].some(existing => existing !== name && !deletedLocalNames.has(existing))) {
+      conflicts.add(name);
+    }
+  }
+  for (const name of tombstoneNames) {
+    const lower = name.toLowerCase();
+    const live = liveByLower.get(lower);
+    const local = localByLower.get(lower);
+    const hasExactLocal = Boolean(local?.has(name));
+    const hasOtherLive = Boolean(live && [...live].some(other => other !== name));
+    const hasOtherLocal = Boolean(local && [...local].some(other => other !== name));
+    const cloudConflicted = Boolean(live && live.size > 1);
+    if (unusableOnWindows(name) || (!hasExactLocal && (hasOtherLive || hasOtherLocal)) || (hasExactLocal && cloudConflicted)) {
+      skipTombstones.add(name);
+    }
+  }
+  for (const name of skillFileTombstoneNames) {
+    const lower = name.toLowerCase();
+    const live = liveByLower.get(lower);
+    const local = localByLower.get(lower);
+    if (
+      unusableOnWindows(name)
+      || (live && [...live].some(other => other !== name))
+      || (local && !local.has(name) && [...local].some(other => other !== name))
+    ) {
+      skipSkillFileTombstones.add(name);
+    }
+  }
+  return { conflicts, skipTombstones, skipSkillFileTombstones };
+}
+
 export async function saveBotSkillSource(userDataDir: string, botId: string, slug: string, source: string,
-  options: { enabled?: boolean; expectedUpdatedAt?: string } = {}): Promise<void> {
-  if (!normalizeBotSkillSlug(slug) || normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
+  options: { enabled?: boolean; expectedUpdatedAt?: string; restore?: boolean } = {}): Promise<void> {
+  if (options.restore ? !isRestorableSkillName(slug) : normalizeBotSkillSlug(slug) !== slug) {
+    throw new BotSkillStoreError('INVALID_ARGS', 'Invalid skill slug');
+  }
   const key = botSkillRootDir(userDataDir, botId);
   const pending = (skillWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
     const previous = await readBotSkill(userDataDir, botId, slug);

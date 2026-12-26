@@ -1,15 +1,18 @@
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_MEMORY_CONFIG, MemoryError, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
 import { mergeCompanionWorkbench, readCompanionWorkbench } from '../../maker-ipc/botLinkedProjectStoreCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
-import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
+import { applyBotSkillFiles, botSkillsDir, deleteBotSkill, importBotSkillDirectory, inspectSkillRestoreNames, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CompanionRestoreBlockedError, importCloudHistoryDetailed, materializeCompanion } from '../materialize.js';
 import { createCompanionCloudState } from '../state.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
 import { COMPANION_SESSION_CLEAR_KEY, COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
+import { BotSkillMigrationAdmissionError } from '../../maker-ipc/botSkillMigrationAdmission.js';
+import { BotSkillStoreError } from '../../maker-ipc/botSkillStore.js';
 import { fakeApi, fakeLocal, memoryState } from './fakes.js';
 
 const ROOM = '10000000-0000-4000-8000-000000000001';
@@ -30,6 +33,267 @@ function cloud(prefs: Array<{ key: string; value: unknown }>, room: unknown[] = 
 const profilePref = { key: 'companion.profile.v1', value: { name: 'Mia', description: 'helper', soul: 'I am Mia', systemPrompt: 'custom', user: 'Owner likes tea' } };
 
 describe('materializeCompanion', () => {
+  it.each(['Brew', 'brew_tea', 'brew-tea'])('restores the original directory %s on handoff and retry', async slug => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-slug-handoff-'));
+    const target = path.join(dir, 'target');
+    try {
+      const src = path.join(dir, 'source');
+      const folder = path.join(botSkillsDir(src, actor.externalId), slug);
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(path.join(folder, 'SKILL.md'), '---\nname: tea\ndescription: Make tea\n---\n\nBrew tea.\n');
+      const [skill] = await listBotSkillSources(src, actor.externalId);
+      expect(skill?.slug).toBe(slug);
+      const value = { slug, content: skill!.source, enabled: slug !== 'brew_tea' };
+      const { api } = cloud([profilePref, { key: 'companion.skill.v1:' + slug, value }]);
+      const { host } = fakeLocal({
+        checkSkillRestore: (id, live, tombstones) => inspectSkillRestoreNames(target, id, live, tombstones),
+        readSkill: (id, name) => readBotSkillSource(target, id, name),
+        saveSkill: (id, name, content, enabled, _fence, restore) =>
+          saveBotSkillSource(target, id, name, content, { enabled, restore }),
+      });
+      const { state } = memoryState();
+      for (let i = 0; i < 2; i++) {
+        await materializeCompanion({ api, state, host, actor, roomId: async () => ROOM });
+        expect(state.isDemoted(actor.externalId)).toBe(false);
+        expect(await listBotSkillSources(target, actor.externalId)).toEqual([{ ...skill, enabled: value.enabled }]);
+      }
+      if (slug !== 'brew-tea') {
+        await expect(saveBotSkillSource(target, actor.externalId, slug, 'replace')).rejects.toThrow('Invalid skill slug');
+      }
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  });
+
+  it.each(['aux', 'con', 'nul', 'prn', 'com1'])('preserves normalized lowercase skill name %s on non-Windows restore', async slug => {
+    if (process.platform === 'win32') return;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-slug-reserved-'));
+    const target = path.join(dir, 'target');
+    try {
+      const content = '---\nname: tea\ndescription: Make tea\n---\n\nBrew tea.\n';
+      const { api } = cloud([profilePref, { key: 'companion.skill.v1:' + slug, value: { slug, content } }]);
+      const { host } = fakeLocal({
+        checkSkillRestore: (id, live, tombstones) => inspectSkillRestoreNames(target, id, live, tombstones),
+        readSkill: (id, name) => readBotSkillSource(target, id, name),
+        saveSkill: (id, name, raw, enabled, _fence, restore) =>
+          saveBotSkillSource(target, id, name, raw, { enabled, restore }),
+      });
+      const { state } = memoryState();
+      await materializeCompanion({ api, state, host, actor, roomId: async () => ROOM });
+      expect(state.isDemoted(actor.externalId)).toBe(false);
+      expect((await listBotSkillSources(target, actor.externalId)).map(item => item.slug)).toEqual([slug]);
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  });
+
+  it.each(['tombstone-first', 'tombstone-last'] as const)(
+    'handles case-only skill rename (%s) without conflict or deleting the renamed skill',
+    async order => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-slug-rename-'));
+      const target = path.join(dir, 'target');
+      try {
+        const content = '---\nname: tea\ndescription: Make tea\n---\n\nBrew tea.\n';
+        const tombstone = { key: 'companion.skill.v1:Brew', value: null };
+        const filesTombstone = { key: 'companion.skill-files.v1:Brew', value: null };
+        const live = { key: 'companion.skill.v1:brew', value: { slug: 'brew', content } };
+        const rows = order === 'tombstone-first'
+          ? [tombstone, filesTombstone, live]
+          : [live, tombstone, filesTombstone];
+        const applySkillFiles = vi.fn(async () => []);
+        const restoreMemory = vi.fn(async () => {});
+        const { host } = fakeLocal({
+          restoreMemory,
+          applySkillFiles,
+          checkSkillRestore: (id, liveNames, tombstones, fileTombstones) => inspectSkillRestoreNames(target, id, liveNames, tombstones, 'darwin', fileTombstones),
+          readSkill: (id, name) => readBotSkillSource(target, id, name),
+          saveSkill: (id, name, raw, enabled, _fence, restore) =>
+            saveBotSkillSource(target, id, name, raw, { enabled, restore }),
+          removeSkill: async (id, name) => { await deleteBotSkill(target, id, name); },
+        });
+        const { state } = memoryState();
+        await materializeCompanion({
+          api: cloud([profilePref, { key: 'companion.memory.v1:a.md', value: { filename: 'a.md', content: 'm' } }, ...rows]).api,
+          state, host, actor, roomId: async () => ROOM, download: vi.fn(),
+        });
+        expect(restoreMemory).toHaveBeenCalledTimes(1);
+        expect(applySkillFiles).not.toHaveBeenCalled();
+        expect((await listBotSkillSources(target, actor.externalId)).map(item => item.slug)).toEqual(['brew']);
+        expect(await readBotSkillSource(target, actor.externalId, 'brew')).toBe(content);
+      } finally { await fs.rm(dir, { recursive: true, force: true }); }
+    },
+  );
+
+  it('skips deleting a local skill whose directory name differs only by case from a cloud tombstone', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-slug-local-tombstone-'));
+    const target = path.join(dir, 'target');
+    try {
+      await saveBotSkillSource(target, actor.externalId, 'brew', 'local', { enabled: true });
+      const { host } = fakeLocal({
+        checkSkillRestore: (id, liveNames, tombstones, fileTombstones) => inspectSkillRestoreNames(target, id, liveNames, tombstones, 'darwin', fileTombstones),
+        readSkill: (id, name) => readBotSkillSource(target, id, name),
+        removeSkill: async (id, name) => { await deleteBotSkill(target, id, name); },
+      });
+      await materializeCompanion({
+        api: cloud([profilePref, { key: 'companion.skill.v1:Brew', value: null }]).api,
+        state: memoryState().state, host, actor, roomId: async () => ROOM,
+      });
+      expect(await readBotSkillSource(target, actor.externalId, 'brew')).toBe('local');
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  });
+
+  it.each(['tombstone-first', 'tombstone-last'] as const)(
+    'replaces an existing local old-case skill directory (%s) and keeps new skill-files intact with real applyBotSkillFiles',
+    async order => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-slug-existing-rename-'));
+      const target = path.join(dir, 'target');
+      const downloadDir = path.join(dir, 'downloads');
+      try {
+        const oldDir = path.join(botSkillsDir(target, actor.externalId), 'Brew');
+        await fs.mkdir(oldDir, { recursive: true });
+        await fs.writeFile(path.join(oldDir, 'SKILL.md'), '---\nname: tea\ndescription: Old\n---\n\nOld.\n');
+        await fs.writeFile(path.join(oldDir, 'old.txt'), 'obsolete');
+
+        const helperBody = 'fresh helper content';
+        const helperSha = createHash('sha256').update(helperBody).digest('hex');
+        await fs.mkdir(downloadDir, { recursive: true });
+        const downloadedFile = path.join(downloadDir, 'helper.txt');
+        await fs.writeFile(downloadedFile, helperBody);
+
+        const nextContent = '---\nname: tea\ndescription: New\n---\n\nNew brew.\n';
+        const tombstone = { key: 'companion.skill.v1:Brew', value: null };
+        const live = { key: 'companion.skill.v1:brew', value: { slug: 'brew', content: nextContent } };
+        const liveFiles = {
+          key: 'companion.skill-files.v1:brew',
+          value: {
+            files: [{ path: 'helper.txt', sha256: helperSha, size: Buffer.byteLength(helperBody), mediaId: 'media-helper' }],
+            omitted: [],
+          },
+        };
+        const filesTombstone = { key: 'companion.skill-files.v1:Brew', value: null };
+        const rows = order === 'tombstone-first'
+          ? [tombstone, live, liveFiles, filesTombstone]
+          : [live, tombstone, liveFiles, filesTombstone];
+
+        const makeHost = () => fakeLocal({
+          checkSkillRestore: (id, liveNames, tombstones, fileTombstones) =>
+            inspectSkillRestoreNames(target, id, liveNames, tombstones, 'darwin', fileTombstones),
+          readSkill: (id, name) => readBotSkillSource(target, id, name),
+          saveSkill: (id, name, raw, enabled, _fence, restore) =>
+            saveBotSkillSource(target, id, name, raw, { enabled, restore }),
+          removeSkill: async (id, name) => { await deleteBotSkill(target, id, name); },
+          applySkillFiles: (id, slug, files, fetch, options) =>
+            applyBotSkillFiles(target, id, slug, files, fetch, options),
+        });
+        const download = vi.fn(async () => ({
+          id: 'media-helper',
+          name: 'helper.txt',
+          category: 'file' as const,
+          mimeType: 'text/plain',
+          size: Buffer.byteLength(helperBody),
+          url: 'cindy-media://blobs/helper',
+          path: downloadedFile,
+        }));
+
+        const { state } = memoryState();
+        await materializeCompanion({
+          api: cloud([profilePref, ...rows]).api,
+          state,
+          host: makeHost().host,
+          actor,
+          roomId: async () => ROOM,
+          download,
+        });
+        expect(state.bot(actor.externalId)?.restoreBlockedKeys ?? []).toEqual([]);
+        expect((await fs.readdir(botSkillsDir(target, actor.externalId))).filter(name => !name.startsWith('.'))).toEqual(['brew']);
+        expect(await readBotSkillSource(target, actor.externalId, 'brew')).toBe(nextContent);
+        expect(await fs.readFile(path.join(botSkillsDir(target, actor.externalId), 'brew', 'helper.txt'), 'utf8')).toBe(helperBody);
+        await expect(fs.stat(path.join(botSkillsDir(target, actor.externalId), 'brew', 'old.txt'))).rejects.toThrow();
+
+        await fs.rm(path.join(botSkillsDir(target, actor.externalId), 'brew'), { recursive: true, force: true });
+        await fs.mkdir(oldDir, { recursive: true });
+        await fs.writeFile(path.join(oldDir, 'SKILL.md'), '---\nname: tea\ndescription: Old\n---\n\nOld.\n');
+        const resilientState = memoryState().state;
+        await materializeCompanion({
+          api: cloud([profilePref, ...rows]).api,
+          state: resilientState,
+          host: makeHost().host,
+          actor,
+          roomId: async () => ROOM,
+          resilient: true,
+          download,
+        });
+        expect(resilientState.bot(actor.externalId)?.restoreBlockedKeys ?? []).toEqual([]);
+        expect((await fs.readdir(botSkillsDir(target, actor.externalId))).filter(name => !name.startsWith('.'))).toEqual(['brew']);
+        expect(await readBotSkillSource(target, actor.externalId, 'brew')).toBe(nextContent);
+        expect(await fs.readFile(path.join(botSkillsDir(target, actor.externalId), 'brew', 'helper.txt'), 'utf8')).toBe(helperBody);
+      } finally { await fs.rm(dir, { recursive: true, force: true }); }
+    },
+  );
+
+  it.each(['darwin', 'win32'] as const)('isolates live case conflicts before writing skills on %s and preserves resilient takeover', async platform => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-conflict-'));
+    try {
+      const warn = vi.fn();
+      const restoreMemory = vi.fn(async () => {});
+      const { host } = fakeLocal({
+        restoreMemory,
+        checkSkillRestore: (id, liveNames, tombstones, fileTombstones) => inspectSkillRestoreNames(dir, id, liveNames, tombstones, platform, fileTombstones),
+      });
+      const skill = { key: 'companion.skill.v1:Brew', value: { content: 'replacement' } };
+      const memory = { key: 'companion.memory.v1:a.md', value: { filename: 'a.md', content: 'm' } };
+      const liveFiles = { key: 'companion.skill-files.v1:brew', value: { files: [{ path: 'note.txt', sha256: 'a'.repeat(64), size: 1 }], omitted: [] } };
+      const restore = (rows: Array<{ key: string; value: unknown }>, resilient = false) => {
+        const { state } = memoryState();
+        return materializeCompanion({
+          api: cloud([profilePref, memory, ...rows]).api, state, host, actor, roomId: async () => ROOM,
+          resilient, download: vi.fn(), log: { info: vi.fn(), warn },
+        }).then(() => state);
+      };
+      await expect(restore([skill, { key: 'companion.skill.v1:brew', value: { content: 'other' } }]))
+        .rejects.toThrow('RESTORE_INCOMPLETE');
+      expect(warn).toHaveBeenCalledWith('Companion content could not be restored', expect.objectContaining({ code: 'SKILL_DIRECTORY_CASE_CONFLICT' }));
+      await expect(restore([skill, liveFiles])).rejects.toThrow('RESTORE_INCOMPLETE');
+      const resilientCloud = await restore([skill, { key: 'companion.skill.v1:brew', value: { content: 'other' } }], true);
+      expect(resilientCloud.bot(actor.externalId)?.restoreBlockedKeys).toEqual(['companion.skill.v1:Brew', 'companion.skill.v1:brew']);
+      expect(resilientCloud.bot(actor.externalId)?.arrivalNotices).toContain('partial_content');
+      for (const enabled of [true, false]) {
+        await saveBotSkillSource(dir, actor.externalId, 'brew', 'local', { enabled });
+        await expect(restore([skill])).rejects.toThrow('RESTORE_INCOMPLETE');
+        const resilientLocal = await restore([skill], true);
+        expect(resilientLocal.bot(actor.externalId)?.restoreBlockedKeys).toEqual(['companion.skill.v1:Brew']);
+        expect(await readBotSkillSource(dir, actor.externalId, 'brew')).toBe('local');
+      }
+      expect(restoreMemory).toHaveBeenCalled();
+      expect(host.readSkill).not.toHaveBeenCalled();
+      expect(host.saveSkill).not.toHaveBeenCalled();
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps distinct spellings on Linux and skips unsafe resource paths on partial restore', async () => {
+    const applySkillFiles = vi.fn(async () => []);
+    const { host } = fakeLocal({
+      applySkillFiles,
+      checkSkillRestore: (id, liveNames, tombstones) => inspectSkillRestoreNames(os.tmpdir(), id, liveNames, tombstones, 'linux'),
+    });
+    const { api } = cloud([profilePref,
+      { key: 'companion.skill.v1:Tea', value: { content: 'first' } },
+      { key: 'companion.skill.v1:tea', value: { content: 'second' } },
+      { key: 'companion.skill-files.v1:../tea', value: null },
+    ]);
+    const { state } = memoryState();
+    await materializeCompanion({ api, state, host, actor, roomId: async () => ROOM, resilient: true, download: vi.fn() });
+    expect(host.saveSkill).toHaveBeenCalledTimes(2);
+    expect(applySkillFiles).not.toHaveBeenCalled();
+    expect(state.bot(actor.externalId)?.restoreBlockedKeys).toEqual(['companion.skill-files.v1:../tea']);
+  });
+
+  it.each(['..', '../brew', 'a/b', 'a\\b', 'C:brew', 'NUL', 'PrN', 'LPT9', 'brew.', 'brew '])(
+    'rejects an unsafe restore name %s before accessing the skill', async slug => {
+      const { host } = fakeLocal();
+      const { api } = cloud([profilePref, { key: 'companion.skill.v1:' + slug, value: { content: 'bad' } }]);
+      await expect(materializeCompanion({ api, state: memoryState().state, host, actor, roomId: async () => ROOM }))
+        .rejects.toThrow('RESTORE_INCOMPLETE');
+      expect(host.readSkill).not.toHaveBeenCalled();
+    },
+  );
+
   it('defers takeover while the receiving clock is behind the confirmed clear', async () => {
     const { api } = cloud([profilePref, { key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: Date.now() + 60_000 } }],
       [roomMessage('old', 1, 'human', 'old', 200)]);
@@ -908,6 +1172,172 @@ describe('materializeCompanion', () => {
     await materializeCompanion({ api, state: memoryState().state, host: local.host, actor, roomId: async () => ROOM, download });
     expect(local.host.insertHistory).toHaveBeenCalledWith('session-1', expect.objectContaining({
       role: 'assistant', attachments: [expect.objectContaining({ path: '/attachments/media-9/report.docx' })] }), expect.anything());
+  });
+});
+
+describe('cloud skill deletions on take-over', () => {
+  const tombstones = (name: string) => [
+    profilePref,
+    { key: 'companion.skill.v1:' + name, value: null },
+    { key: 'companion.skill-files.v1:' + name, value: null },
+  ];
+  async function deletionCase(platform: NodeJS.Platform = process.platform) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-delete-'));
+    const target = path.join(dir, 'target');
+    const folder = (name: string) => path.join(botSkillsDir(target, actor.externalId), name);
+    const writeLocal = async (name: string) => {
+      await fs.mkdir(folder(name), { recursive: true });
+      await fs.writeFile(path.join(folder(name), 'SKILL.md'), 'local ' + name);
+    };
+    await writeLocal('brew');
+    const { host } = fakeLocal({
+      checkSkillRestore: (id, live, deleted, deletedFiles) => inspectSkillRestoreNames(target, id, live, deleted, platform, deletedFiles),
+    });
+    const readSkill = vi.fn((id: string, name: string) => readBotSkillSource(target, id, name));
+    const removeSkill = vi.fn(async (id: string, name: string) => { await deleteBotSkill(target, id, name); });
+    const applySkillFiles = vi.fn((id: string, name: string, files: Parameters<typeof applyBotSkillFiles>[3],
+      fetch: Parameters<typeof applyBotSkillFiles>[4], options: Parameters<typeof applyBotSkillFiles>[5]) =>
+      applyBotSkillFiles(target, id, name, files, fetch, options));
+    Object.assign(host, { readSkill, removeSkill, applySkillFiles });
+    const { state } = memoryState();
+    const restore = (rows: Array<{ key: string; value: unknown }>) => materializeCompanion({
+      api: cloud(rows).api, state, host, actor, roomId: async () => ROOM, download: vi.fn(),
+    });
+    const names = async () => (await fs.readdir(botSkillsDir(target, actor.externalId))).filter(name => !name.startsWith('.')).sort();
+    return { dir, state, folder, writeLocal, restore, names, readSkill, removeSkill, applySkillFiles };
+  }
+
+  it.each(['中文技能', 'make tea', 'v1.2', 'tea-'.repeat(17)])('deletes the local skill %s named by a cloud deletion', async name => {
+    const run = await deletionCase();
+    try {
+      await run.writeLocal(name);
+      await run.restore(tombstones(name));
+      expect(run.state.isDemoted(actor.externalId)).toBe(false);
+      expect(await run.names()).toEqual(['brew']);
+    } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+  });
+
+  it.each(['', '.', '..', 'a/b', 'a\\b', '../brew'])('refuses the cloud deletion of %j without touching disk', async name => {
+    const run = await deletionCase();
+    try {
+      await expect(run.restore(tombstones(name))).rejects.toThrow('RESTORE_INCOMPLETE');
+      expect(run.removeSkill).not.toHaveBeenCalled();
+      expect(await run.names()).toEqual(['brew']);
+      expect(await fs.readFile(path.join(run.folder('brew'), 'SKILL.md'), 'utf8')).toBe('local brew');
+    } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+  });
+
+  it.each(['brew.', 'brew ', 'C:brew', 'brew:stream'])('treats the cloud deletion of %j as handled on Windows without touching disk', async name => {
+    const run = await deletionCase('win32');
+    try {
+      await run.restore(tombstones(name));
+      expect(await run.names()).toEqual(['brew']);
+      expect(await fs.readFile(path.join(run.folder('brew'), 'SKILL.md'), 'utf8')).toBe('local brew');
+      expect(run.state.isDemoted(actor.externalId)).toBe(false);
+      expect(run.readSkill).not.toHaveBeenCalled();
+      expect(run.removeSkill).not.toHaveBeenCalled();
+      expect(run.applySkillFiles).not.toHaveBeenCalled();
+    } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+  });
+
+  it.each(['con', 'nul', 'CON', 'aux', 'com1', 'lpt9'])('handles the cloud deletion of reserved name %s without touching other skills', async name => {
+    for (const present of [false, true]) {
+      const run = await deletionCase();
+      try {
+        if (present) await run.writeLocal(name);
+        expect(await run.names()).toEqual(present ? ['brew', name].sort() : ['brew']);
+        await run.restore(tombstones(name));
+        expect(run.state.isDemoted(actor.externalId)).toBe(false);
+        expect(await run.names()).toEqual(['brew']);
+        expect(await fs.readFile(path.join(run.folder('brew'), 'SKILL.md'), 'utf8')).toBe('local brew');
+      } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+    }
+  });
+
+  it.each(['a?b', 'a*b', 'a|b', '<brew>', '"brew"'])('handles the cloud deletion of %j when such a skill is not here', async name => {
+    const run = await deletionCase();
+    try {
+      await run.restore(tombstones(name));
+      expect(run.state.isDemoted(actor.externalId)).toBe(false);
+      expect(await run.names()).toEqual(['brew']);
+    } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+  });
+
+  it('restores memory when the skill directories cannot be inspected, and lets the manual take-over finish', async () => {
+    const { host, memories } = fakeLocal({
+      checkSkillRestore: async () => { throw Object.assign(new Error('EPERM: operation not permitted, scandir'), { code: 'EPERM' }); },
+    });
+    const { api } = cloud([profilePref,
+      { key: 'companion.memory.v1:a.md', value: { filename: 'a.md', content: 'm' } },
+      { key: 'companion.skill.v1:gone', value: null },
+      { key: 'companion.skill.v1:brew', value: { content: 'cloud' } },
+      { key: 'companion.skill-files.v1:gone', value: null },
+    ]);
+    const applySkillFiles = vi.fn(async () => []);
+    Object.assign(host, { applySkillFiles });
+    const { state } = memoryState();
+    const restore = (resilient: boolean) => materializeCompanion({
+      api, state, host, actor, roomId: async () => ROOM, resilient, download: vi.fn(),
+    });
+    await expect(restore(false)).rejects.toThrow('RESTORE_INCOMPLETE');
+    expect(memories.get('a.md')).toBe('m');
+    expect(state.isDemoted(actor.externalId)).toBe(true);
+    expect((await restore(true)).notices).toContain('partial_content');
+    expect(state.isDemoted(actor.externalId)).toBe(false);
+    expect(state.bot(actor.externalId)?.restoreBlockedKeys?.sort()).toEqual(
+      ['companion.skill-files.v1:gone', 'companion.skill.v1:brew', 'companion.skill.v1:gone']);
+    expect(host.saveSkill).not.toHaveBeenCalled();
+    expect(host.removeSkill).not.toHaveBeenCalled();
+    expect(applySkillFiles).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['skill service account switch', new BotSkillStoreError('OWNER_SCOPE_CHANGED', '账号已切换，请重试')],
+    ['skill migration account switch', new BotSkillMigrationAdmissionError('MIGRATION_OWNER_CHANGED')],
+    ['take-over fence', new Error('OWNER_CHANGED')],
+  ])('stops the take-over at once when the skill check reports a %s', async (_label, failure) => {
+    const { host } = fakeLocal({ checkSkillRestore: async () => { throw failure; } });
+    const applySkillFiles = vi.fn(async () => []);
+    Object.assign(host, { applySkillFiles });
+    const { api } = cloud([profilePref,
+      { key: 'companion.memory.v1:a.md', value: { filename: 'a.md', content: 'm' } },
+      { key: 'companion.memory.v1:b.md', value: null },
+      { key: 'companion.skill.v1:gone', value: null },
+      { key: 'companion.skill.v1:brew', value: { content: 'cloud' } },
+      { key: 'companion.skill-files.v1:gone', value: null },
+    ]);
+    const { state } = memoryState();
+    await expect(materializeCompanion({ api, state, host, actor, roomId: async () => ROOM, resilient: true, download: vi.fn() }))
+      .rejects.toBe(failure);
+    for (const write of [host.restoreMemory, host.removeMemory, host.saveSkill, host.removeSkill, applySkillFiles])
+      expect(write).not.toHaveBeenCalled();
+    const entry = state.bot(actor.externalId);
+    expect(entry?.demoted).toBe(true);
+    expect(entry?.prefs).toEqual({});
+    expect(entry?.stored).toBeUndefined();
+    expect(entry?.restoreBlockedKeys).toBeUndefined();
+  });
+
+  it('keeps a differently cased local skill when the cloud name has no matching deletion', async () => {
+    const run = await deletionCase('win32');
+    try {
+      await fs.rm(run.folder('brew'), { recursive: true });
+      await run.writeLocal('Brew');
+      const rows = [profilePref, { key: 'companion.skill.v1:brew', value: { content: 'cloud' } }];
+      const { host } = fakeLocal({
+        checkSkillRestore: (id, live, deleted, deletedFiles) => inspectSkillRestoreNames(path.join(run.dir, 'target'), id, live, deleted, 'win32', deletedFiles),
+      });
+      const { state } = memoryState();
+      const restore = (resilient: boolean) => materializeCompanion({ api: cloud(rows).api, state, host, actor, roomId: async () => ROOM, resilient });
+      await expect(restore(false)).rejects.toThrow('RESTORE_INCOMPLETE');
+      expect(state.isDemoted(actor.externalId)).toBe(true);
+      await restore(true);
+      expect(state.isDemoted(actor.externalId)).toBe(false);
+      expect(state.bot(actor.externalId)?.restoreBlockedKeys).toEqual(['companion.skill.v1:brew']);
+      expect(host.saveSkill).not.toHaveBeenCalled();
+      expect(await run.names()).toEqual(['Brew']);
+      expect(await fs.readFile(path.join(run.folder('Brew'), 'SKILL.md'), 'utf8')).toBe('local Brew');
+    } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
   });
 });
 
