@@ -34,12 +34,20 @@ function isPersonalInput(message: ChatMessage): boolean {
   return true;
 }
 
+const MCP_APP_MESSAGE_CLIENT_ID_PREFIX = 'mcp-app-message:';
+
+function isMcpAppSubmission(message: ChatMessage): boolean {
+  return message.clientId.startsWith(MCP_APP_MESSAGE_CLIENT_ID_PREFIX)
+    || message.sourcePlugin?.pluginId.startsWith('mcp-app:') === true;
+}
+
 function isTurnContinuation(message: ChatMessage): boolean {
   return message.isContinuationTrigger === true
     || message.clientId.startsWith(BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX)
     || message.clientId.startsWith(INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX)
     || isRemoteExecBackgroundWakeupClientId(message.clientId)
-    || isAnsweredAsyncQuestionClientId(message.clientId);
+    || isAnsweredAsyncQuestionClientId(message.clientId)
+    || isMcpAppSubmission(message);
 }
 
 function flattenWorkGroups(items: readonly RenderItem[]): RenderItem[] {
@@ -156,14 +164,19 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       result.push(item);
       continue;
     }
-    const inputVisibility = message.replyToClientId
-      ? visibleByInput.get(message.replyToClientId) ?? (personalTurn ? 'personal' : 'hidden')
-      : personalTurn ? 'personal' : 'hidden';
+    const groupDelivery = message.role === 'assistant' && Boolean(message.sourceGroup);
+    const inputVisibility = groupDelivery
+      ? 'personal'
+      : message.replyToClientId
+        ? visibleByInput.get(message.replyToClientId) ?? (personalTurn ? 'personal' : 'hidden')
+        : personalTurn ? 'personal' : 'hidden';
     const visible = inputVisibility !== 'hidden';
     const inherited = inputVisibility === 'inherited';
-    const receipt = message.replyToClientId
-      ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
-      : turnIsMachine;
+    const receipt = groupDelivery
+      ? false
+      : message.replyToClientId
+        ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
+        : turnIsMachine;
     if (message.botPrivateReply || message.parentToolUseId) {
       answerRunOpen = false;
       continue;
@@ -198,6 +211,7 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     }
     const terminalAnswer = !message.systemCardType && (
       message.assistantPhase === 'final_answer' || message.turnCompleted || message.explicitDelivery
+      || groupDelivery
       || (message.assistantPhase === 'commentary' && hasRichAnswer(message.content)));
     const allowedCard = Boolean(message.systemCardType && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType));
     if (terminalAnswer || allowedCard) {
@@ -246,9 +260,10 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
       result.push(item);
       continue;
     }
-    const personal = message.replyToClientId
+    const groupDelivery = message.role === 'assistant' && Boolean(message.sourceGroup);
+    const personal = groupDelivery || (message.replyToClientId
       ? personalByInput.get(message.replyToClientId) ?? personalTurn
-      : personalTurn;
+      : personalTurn);
     if (!personal) {
       continue;
     }

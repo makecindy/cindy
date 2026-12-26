@@ -523,4 +523,39 @@ describe('latest codex review findings', () => {
       expect(collectClientIds(presented)).toContain('reply');
     }
   });
+
+  it('keeps group-to-user private deliveries visible during a machine turn', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const privateDelivery = row('bot-group-private:group-lane:key-1', 'assistant', {
+      content: 'Private update',
+      sourceGroup: { groupId: 'g-1', name: 'Design' },
+    });
+    const machineStreaming = row('machine-live', 'assistant', {
+      replyToClientId: 'internal',
+      content: 'Working',
+      isStreaming: true,
+    });
+    const items: RenderItem[] = [question, reply, internal, receipt, privateDelivery, machineStreaming];
+    expect(projectAnswersOnly(items, true)).toEqual([question, reply, privateDelivery]);
+    expect(projectDensityStandard(items, false)).toEqual([question, reply, privateDelivery]);
+  });
+
+  it('keeps MCP app submissions and their answers inside the originating personal turn', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const appInput = row('mcp-app-message:app-1', 'user', {
+      content: 'submitted form',
+      sourcePlugin: { pluginId: 'mcp-app:server-1', name: 'Form' },
+    });
+    const appAnswer = row('app-answer', 'assistant', {
+      replyToClientId: 'mcp-app-message:app-1',
+      assistantPhase: 'final_answer',
+      turnCompleted: true,
+    });
+    const personal: RenderItem[] = [question, appInput, appAnswer];
+    expect(projectAnswersOnly(personal, false)).toEqual([question, appAnswer]);
+    expect(projectDensityStandard(personal, false)).toEqual([question, appAnswer]);
+    const machine: RenderItem[] = [internal, receipt, appInput, appAnswer];
+    expect(projectAnswersOnly(machine, false)).toEqual([]);
+    expect(projectDensityStandard(machine, false)).toEqual([]);
+  });
 });
