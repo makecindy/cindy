@@ -3595,7 +3595,6 @@ async function resumeStartupInterruptedSessionNow(
         throw new Error('Startup continuation was superseded');
       }
     }, async (item) => {
-      // A new image may arrive while Orca is preparing the continuation.
       let pending = workerRunner?.pendingImageCheck(sessionId);
       while (pending) {
         await pending;
