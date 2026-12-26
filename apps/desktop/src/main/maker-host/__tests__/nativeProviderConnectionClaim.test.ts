@@ -736,4 +736,101 @@ describe('native provider connection claim on read', () => {
       h.readPiGoogleAiUltraModels.mockReset();
     }
   });
+
+  it('picker 首次预热完成时不把上一步生成的静态回退列表误当服务端目录', async () => {
+    const binary = '/fixture/pi/1.18.0/pi';
+    const olderPiModels = [
+      {
+        id: 'gemini-4-hydrogen',
+        name: 'Gemini 4 Hydrogen',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ];
+    h.claudeCredentialPresent = false;
+    h.grokCredentialPresent = false;
+    h.piBinaryPath = binary;
+    h.piUltraAuthFile = '/fixture/ultra/auth.json';
+    h.readPiGoogleAiUltraModels.mockImplementation(async (requestedBinary: string) => {
+      h.piUltraCachedByBinary.set(requestedBinary, olderPiModels);
+      return olderPiModels;
+    });
+    try {
+      const views = await getDesktopProviderService({ allowSideEffects: true }).listProviders({
+        allowSideEffects: true,
+        picker: { scope: 'available' },
+      });
+      expect(views.find(p => p.id === 'google-ai-ultra')?.models.pi?.map(m => m.id)).toEqual([
+        'gemini-4-hydrogen',
+        'gemini-4-neon',
+      ]);
+    } finally {
+      h.piBinaryPath = undefined;
+      h.piUltraAuthFile = undefined;
+      h.piUltraCachedByBinary.clear();
+      h.readPiGoogleAiUltraModels.mockReset();
+    }
+  });
+
+  it('桌面端普通 listProviders（无 picker）在已登录且允许副作用时触发 Pi Ultra 预热，只读与快照不触发', async () => {
+    const binary = '/fixture/pi/1.19.0/pi';
+    const desktopPiModels = [
+      {
+        id: 'gemini-5-desktop',
+        name: 'Gemini 5 Desktop',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+      },
+    ];
+    h.claudeCredentialPresent = false;
+    h.grokCredentialPresent = false;
+    h.piBinaryPath = binary;
+    h.piUltraAuthFile = '/fixture/ultra/auth.json';
+    h.readPiGoogleAiUltraModels.mockImplementation(async (requestedBinary: string) => {
+      h.piUltraCachedByBinary.set(requestedBinary, desktopPiModels);
+      return desktopPiModels;
+    });
+    const onClaimed = vi.fn();
+    setNativeProviderClaimListener(onClaimed);
+    try {
+      await getDesktopProviderService({ allowSideEffects: false }).listProviders({
+        allowSideEffects: false,
+        snapshotOnly: true,
+      });
+      await getDesktopProviderService({ allowSideEffects: false }).listProviders({
+        allowSideEffects: false,
+      });
+      expect(h.readPiGoogleAiUltraModels).not.toHaveBeenCalled();
+
+      await getDesktopProviderService({ allowSideEffects: true }).listProviders({
+        allowSideEffects: true,
+      });
+      await vi.waitFor(() => expect(onClaimed).toHaveBeenCalledTimes(1));
+      expect(h.readPiGoogleAiUltraModels).toHaveBeenCalledWith(binary);
+      expect(
+        getDesktopSelectableCatalog().providers.find(p => p.id === 'google-ai-ultra')?.models.pi?.map(m => m.id),
+      ).toEqual(['gemini-5-desktop']);
+    } finally {
+      setNativeProviderClaimListener(null);
+      h.piBinaryPath = undefined;
+      h.piUltraAuthFile = undefined;
+      h.piUltraCachedByBinary.clear();
+      h.readPiGoogleAiUltraModels.mockReset();
+    }
+  });
 });
