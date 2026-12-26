@@ -124,6 +124,111 @@ precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "abc") == 1
 precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "pinyin") == 0)
 precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "other") == 0)
 print("native keyboard flags passed")
+do {
+  func layout(_ id: String) -> Data {
+    let filter = [kTISPropertyInputSourceID: id] as CFDictionary
+    let sources = TISCreateInputSourceList(filter, true).takeRetainedValue() as! [TISInputSource]
+    let raw = TISGetInputSourceProperty(sources[0], kTISPropertyUnicodeKeyLayoutData)!
+    return Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+  }
+  let us = textStrokes(layout: layout("com.apple.keylayout.US"), keyboardType: 40)
+  precondition(us["a"] == TextStroke(code: 0, modifiers: []))
+  precondition(us["Z"] == TextStroke(code: 6, modifiers: [56]))
+  precondition(us["1"] == TextStroke(code: 18, modifiers: []))
+  precondition(us["!"] == TextStroke(code: 18, modifiers: [56]))
+  precondition(us[" "] == TextStroke(code: 49, modifiers: []))
+  precondition(us["\n"]?.code == 36 && us["\r\n"]?.code == 36 && us["\t"]?.code == 48)
+  for scalar in 0x20...0x7e {
+    precondition(us[Character(UnicodeScalar(UInt8(scalar)))] != nil, "US layout must reach printable ASCII")
+  }
+  precondition(us["\u{8}"] == nil && us["\u{1b}"] == nil)
+
+  let french = textStrokes(layout: layout("com.apple.keylayout.French"), keyboardType: 41)
+  precondition(french["a"] == TextStroke(code: 12, modifiers: []))
+  precondition(french["1"] == TextStroke(code: 18, modifiers: [56]))
+  precondition(french["^"]?.code != 33, "Dead keys must not stand in for the finished character")
+
+  let steps = textKeySteps("aBCd", strokes: us)!
+  precondition(steps == [
+    TextKeyStep(code: 0, down: true), TextKeyStep(code: 0, down: false),
+    TextKeyStep(code: 56, down: true),
+    TextKeyStep(code: 11, down: true), TextKeyStep(code: 11, down: false),
+    TextKeyStep(code: 8, down: true), TextKeyStep(code: 8, down: false),
+    TextKeyStep(code: 56, down: false),
+    TextKeyStep(code: 2, down: true), TextKeyStep(code: 2, down: false),
+  ])
+  for text in ["ab中", "🚀ab", "a\u{8}"] {
+    precondition(textKeySteps(text, strokes: us) == nil, "Unreachable text must not be typed in part")
+  }
+  precondition(textKeySteps("", strokes: us) == [])
+
+  precondition(textStepCost([], modifierCount: 2, restoreCapsLock: true) == 0)
+  precondition(textStepCost(steps, modifierCount: 1, restoreCapsLock: true) == steps.count + 4)
+
+  do {
+    var budget = physicalTextMaxBatchSteps
+    var sleeps: [useconds_t] = []
+    let first = textKeySteps(String(repeating: "a", count: 150), strokes: us)!
+    let second = textKeySteps(String(repeating: "b", count: 150), strokes: us)!
+    precondition(postTextKeySteps(first, remainingSteps: &budget, sleepMicros: { sleeps.append($0) }, post: { _ in }))
+    precondition(budget == physicalTextMaxBatchSteps - 300)
+    precondition(!postTextKeySteps(second, remainingSteps: &budget, sleepMicros: { sleeps.append($0) }, post: { _ in }),
+                 "Second text exceeding remaining batch step budget must be refused without partial typing")
+    precondition(sleeps.count == 300 && sleeps.allSatisfy { $0 == physicalTextIntervalMicros },
+                 "Every emitted physical step must keep the full 8 ms interval")
+    let small = textKeySteps("ok", strokes: us)!
+    precondition(postTextKeySteps(small, remainingSteps: &budget, sleepMicros: { sleeps.append($0) }, post: { _ in }),
+                 "Small text fitting in remaining batch steps must still succeed")
+    precondition(Int(physicalTextIntervalMicros) * physicalTextMaxBatchSteps <= 4_000_000,
+                 "Full batch sleep bound must stay well below watchdog and host timeout")
+  }
+
+  do {
+    var fakeTime = Date(timeIntervalSince1970: 1000)
+    let reply = applyEventBatch([["kind": "text", "text": "a"]], now: { fakeTime }) { _, _ in
+      fakeTime = fakeTime.addingTimeInterval(6)
+    }
+    precondition(reply == "ok")
+    precondition(
+      fakeTime.timeIntervalSince(lastSeen) < 0.001,
+      "Batch completion must refresh lastSeen so the 5s idle watchdog does not call releaseAll"
+    )
+  }
+
+  keys = [55]
+  capsLockActive = true
+  var posted: [(code: Int64, flags: CGEventFlags)] = []
+  var modBudget = physicalTextMaxBatchSteps
+  var modSleeps: [useconds_t] = []
+  precondition(postTextKeySteps(textKeySteps("aB", strokes: us)!, remainingSteps: &modBudget, sleepMicros: { modSleeps.append($0) }) { event in
+    posted.append((event!.getIntegerValueField(.keyboardEventKeycode), event!.flags))
+  })
+  precondition(posted.map(\.code) == [55, 57, 0, 0, 56, 11, 11, 56, 57, 55])
+  precondition(modSleeps.count == posted.count && modSleeps.allSatisfy { $0 == physicalTextIntervalMicros })
+  precondition(modBudget == physicalTextMaxBatchSteps - posted.count)
+  for event in posted[2...3] {
+    precondition(event.flags.intersection([.maskCommand, .maskShift, .maskAlphaShift]).isEmpty)
+  }
+  for event in posted[5...6] {
+    precondition(event.flags.contains(.maskShift))
+    precondition(event.flags.intersection([.maskCommand, .maskAlphaShift]).isEmpty)
+  }
+  precondition(keys == [55] && capsLockActive, "Typing must restore held modifiers")
+  var emptyPosted = 0
+  precondition(postTextKeySteps([], remainingSteps: &modBudget, sleepMicros: { _ in }) { _ in emptyPosted += 1 })
+  precondition(emptyPosted == 0, "Empty text must not toggle held modifiers")
+  keys = []
+  capsLockActive = false
+
+  precondition(forwardsKeycodes(target: nil, candidates: [7], isFrontmost: { $0 == 7 }))
+  precondition(!forwardsKeycodes(target: nil, candidates: [7], isFrontmost: { _ in false }))
+  precondition(!forwardsKeycodes(target: nil, candidates: [], isFrontmost: { _ in true }))
+  precondition(forwardsKeycodes(target: 7, candidates: [7], isFrontmost: { _ in false }))
+  precondition(!forwardsKeycodes(target: 8, candidates: [7], isFrontmost: { _ in true }))
+  precondition(keycodeForwardingBundles == ["com.apple.ScreenSharing"])
+}
+print("native keycode text passed")
+
 
 for press: Int64 in [36, 100000] {
   var gate = PrivacyInputGate()
