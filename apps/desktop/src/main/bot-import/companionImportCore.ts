@@ -138,10 +138,10 @@ export async function inviteNativeBotPackage(input: BotPackageIdentity & { local
     const previewId = randomUUID();
     pkg.snapshot.nativePackage!.locale = locale;
     applyNativeLocale(pkg, locale);
-    await retainPreview(previewId, { owner: scope.scope, controller, value: pkg.snapshot, createdAt: Date.now() }, scope.assert);
+    scope.assert();
     return startCompanionImport({ previewId, requestId: existing?.result.requestId ?? randomUUID(),
       name: pkg.snapshot.source.name, avatarImageBase64: pkg.snapshot.avatarImageBase64,
-      entryIds: pkg.snapshot.items.map(item => item.view.id), takeover: false }, controller);
+      entryIds: pkg.snapshot.items.map(item => item.view.id), takeover: false }, controller, false, false, pkg.snapshot);
   });
 }
 
@@ -631,7 +631,8 @@ export async function getCompanionImportSetupStatus(botId: string, root: string,
   return { status: result?.status, total, nextOffset: offset + items.length < total ? offset + items.length : undefined, items };
 }
 
-export async function startCompanionImport(selection: CompanionImportSelection, controller: string, reconcileOnly = false, resumeSetup = false): Promise<CompanionImportResult> {
+export async function startCompanionImport(selection: CompanionImportSelection, controller: string, reconcileOnly = false, resumeSetup = false,
+  packaged?: ImportSnapshot): Promise<CompanionImportResult> {
   const scope = captureCompanionImportOwner();
   if (!selection || typeof selection.previewId !== 'string') throw new CompanionImportError('INVALID_SELECTION');
   const rejected = await readReceipt(scope.root, selection.requestId); scope.assert();
@@ -640,7 +641,7 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
   let snapshot: ImportSnapshot;
   try {
     if (rejected?.checkpointSaved && rejected.result.status !== 'complete') throw new CompanionImportError('PREVIEW_EXPIRED');
-    snapshot = owned(previews, selection.previewId, controller);
+    snapshot = packaged ?? owned(previews, selection.previewId, controller);
   }
   catch (error) {
     if (!(error instanceof CompanionImportError) || error.code !== 'PREVIEW_EXPIRED') throw error;

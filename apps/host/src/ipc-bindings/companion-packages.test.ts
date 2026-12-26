@@ -262,6 +262,19 @@ test('an invitation interrupted before anything was saved says so and works when
   await assertInvited(host, result);
 });
 
+test('official companions invited at the same moment are all installed', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  const listed = await host.call<BotMarketEntry[]>('companion-packages:list');
+  const invited = await Promise.all(listed.map(item => host.call<CompanionImportResult>('companion-packages:invite',
+    { packageId: item.packageId, packageVersion: item.packageVersion, packageHash: item.packageHash })));
+  for (const { requestId } of invited) {
+    const result = await host.settled(requestId);
+    assert.equal(result.status, 'complete');
+    await host.opened(result.botId);
+  }
+  assert.equal(new Set(invited.map(result => result.botId)).size, listed.length);
+});
+
 test('a deleted companion can be invited again and a changed package is refused', { timeout: 60_000 }, async t => {
   const host = await fixture(t);
   const first = await host.settled((await host.invite()).requestId);
@@ -273,5 +286,6 @@ test('a deleted companion can be invited again and a changed package is refused'
   assert.equal(await host.status('unknown-request-000000'), null);
   const second = await host.settled((await host.invite()).requestId);
   assert.notEqual(second.botId, first.botId);
+  await host.opened(second.botId);
   assert.equal((await host.entry()).installation?.botId, second.botId);
 });

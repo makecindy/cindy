@@ -22,11 +22,15 @@ async function receipt(id: string) {
   await fs.writeFile(path.join(root, 'bots', id, 'v2-migration.json'), '{}');
 }
 function gate(buddies = [ada, ben], handingOver = true) {
-  const retire = vi.fn(), tell = vi.fn();
-  const state = { root, busy: false };
+  const retire = vi.fn(), tell = vi.fn(), notify = vi.fn();
+  const watchers = new Set<() => void>();
+  const state = { root, busy: false, window: true, notifications: true };
   const waiting = vi.fn(async () => buddiesWithUnconvertedRoutines(root, buddies));
-  return { retire, tell, state, waiting, ...createRoutineHandoverGate({
-    handingOver: () => handingOver, busy: () => state.busy, ownerRoot: () => state.root, waiting, retire, tell }) };
+  return { retire, tell, notify, watchers, state, waiting, ...createRoutineHandoverGate({
+    handingOver: () => handingOver, busy: () => state.busy, ownerRoot: () => state.root, waiting, retire,
+    show(names) { if (state.window) tell(names); return state.window; },
+    notify(names) { if (state.notifications) notify(names); return state.notifications; },
+    onShowable(watcher) { watchers.add(watcher); return () => { watchers.delete(watcher); }; } }) };
 }
 
 it('hands over at sign-in when only retired built-in routines remain', async () => {
@@ -106,4 +110,29 @@ it('holds the handover when buddies cannot be read and ignores a changed account
   await changed.upgraded();
   expect(changed.retire).not.toHaveBeenCalled();
   expect(changed.tell).not.toHaveBeenCalled();
+});
+
+it('tells the user once a window can show it when notifications are off, unless the account changed', async () => {
+  await save([{ id: 'own', botId: 'ada' }]);
+  const run = gate();
+  Object.assign(run.state, { window: false, notifications: false });
+  await run.upgraded();
+  for (const watcher of run.watchers) watcher();
+  expect(run.tell).not.toHaveBeenCalled();
+  run.state.window = true;
+  for (const watcher of run.watchers) watcher();
+  expect(run.tell).toHaveBeenCalledExactlyOnceWith(['Ada']);
+  expect(run.watchers.size).toBe(0);
+  const changed = gate();
+  Object.assign(changed.state, { window: false, notifications: false });
+  await changed.upgraded();
+  Object.assign(changed.state, { root: 'another-account', window: true });
+  for (const watcher of changed.watchers) watcher();
+  expect(changed.tell).not.toHaveBeenCalled();
+  expect(changed.watchers.size).toBe(0);
+  const notified = gate();
+  notified.state.window = false;
+  await notified.upgraded();
+  expect(notified.notify).toHaveBeenCalledExactlyOnceWith(['Ada']);
+  expect(notified.watchers.size).toBe(0);
 });

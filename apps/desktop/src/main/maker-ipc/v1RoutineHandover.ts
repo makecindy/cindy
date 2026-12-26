@@ -3,7 +3,7 @@ import { app, Notification, type BrowserWindow } from 'electron';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
-import { confirmInWindow, isMainConfirmationHostReady } from '../mainConfirmation.js';
+import { confirmInWindow, isMainConfirmationHostReady, onMainConfirmationHostReady } from '../mainConfirmation.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import { hasManagedRetirement, requestManagedRetirement } from '../profileHandoverLauncher.js';
 import { localBuddies } from './localBuddies.js';
@@ -21,17 +21,20 @@ export function createDesktopRoutineHandover(getMainWindow: () => BrowserWindow 
     retire() {
       if (app.hasSingleInstanceLock() && !isAppSessionBoundaryPending() && requestManagedRetirement(getActiveAppSession())) app.quit();
     },
-    tell(names) {
-      const message = t('profileHandover.ROUTINES_WAITING');
-      const detail = names.join('\n');
+    show(names) {
       const window = getMainWindow();
-      if (isMainConfirmationHostReady(window)) {
-        void confirmInWindow(window, {
-          message, detail, confirmText: t('commonUi.confirmDialog.confirm'), showCancel: false, timeoutMs: NOTICE_TIMEOUT_MS,
-        }).catch(error => log.warn('handover notice could not be shown', { error: String(error) }));
-      } else if (getDesktopNotificationsEnabled() && Notification.isSupported()) {
-        new Notification({ title: 'Cindy', body: detail ? `${message}\n${detail}` : message }).show();
-      }
+      if (!isMainConfirmationHostReady(window)) return false;
+      void confirmInWindow(window, {
+        message: t('profileHandover.ROUTINES_WAITING'), detail: names.join('\n'),
+        confirmText: t('commonUi.confirmDialog.confirm'), showCancel: false, timeoutMs: NOTICE_TIMEOUT_MS,
+      }).catch(error => log.warn('handover notice could not be shown', { error: String(error) }));
+      return true;
     },
+    notify(names) {
+      if (!getDesktopNotificationsEnabled() || !Notification.isSupported()) return false;
+      new Notification({ title: 'Cindy', body: [t('profileHandover.ROUTINES_WAITING'), ...names].join('\n') }).show();
+      return true;
+    },
+    onShowable: onMainConfirmationHostReady,
   });
 }

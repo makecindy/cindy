@@ -62,12 +62,19 @@ export function createRoutineHandoverGate(ports: {
   ownerRoot(): string;
   waiting(): Promise<Array<{ name: string }>>;
   retire(): void;
-  tell(names: string[]): void;
+  show(names: string[]): boolean;
+  notify(names: string[]): boolean;
+  onShowable(watcher: () => void): () => void;
 }) {
   const waiting = () => ports.waiting().catch(error => {
     log.warn('unconverted buddy routines could not be checked before handover', { error: String(error) });
     return null;
   });
+  const tell = (names: string[]) => {
+    if (ports.show(names) || ports.notify(names)) return;
+    const root = ports.ownerRoot();
+    const stop = ports.onShowable(() => { if (ports.ownerRoot() !== root || ports.show(names)) stop(); });
+  };
   return {
     async signedIn(): Promise<void> {
       const root = ports.ownerRoot();
@@ -83,7 +90,7 @@ export function createRoutineHandoverGate(ports: {
         else ports.retire();
       } else {
         log.warn('handover postponed: buddy routines not converted', { count: left?.length ?? null });
-        ports.tell(left?.map(({ name }) => name) ?? []);
+        tell(left?.map(({ name }) => name) ?? []);
       }
     },
     async blocked(): Promise<boolean> {
