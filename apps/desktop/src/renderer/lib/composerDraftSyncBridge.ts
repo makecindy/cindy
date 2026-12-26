@@ -828,8 +828,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const landedRemovedIds = remoteDeviceId ? observeLateRemoteAdds(key, record) : [];
     const pendingRemovedIds = pendingRemoteRemovedByKey.get(key)?.ids;
     const cancelledAddIds = cancelledAddIdsByKey.get(key);
-    // An attachment push can leave text for a same-revision list to hydrate.
-    // Keep removals made since that push until a newer Host snapshot arrives.
     const removals = remoteDeviceId ? undefined : localRemovalsByKey.get(key);
     if (removals && record.revision > removals.revision) localRemovalsByKey.delete(key);
     const removedIds = removals?.revision === record.revision ? removals.ids : undefined;
