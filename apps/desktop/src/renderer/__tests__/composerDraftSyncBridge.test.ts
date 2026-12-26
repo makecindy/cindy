@@ -4788,6 +4788,55 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(text);
   });
 
+  it.each(['direct', 'displayed', 'direct replacement', 'displayed replacement', 'direct already empty', 'direct cleared'] as const)(
+    'retires only the captured replay after remote empty acknowledgement: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = 'remote-empty-recovery';
+      const key = ownerPrefix + sessionKey;
+      const futureAt = Date.now() + 60_000;
+      const original = plainTextToComposerDocument('recovered');
+      const replacement = plainTextToComposerDocument('another window');
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1, text: original, updatedAt: futureAt, missingHostHandler: true,
+      })).toBe(true);
+      let device: string | null = null;
+      const direct = mode.startsWith('direct');
+      const bridge = createBridge({
+        isKnownLocalSession: () => !direct,
+        resolveRemoteSessionDeviceId: () => device,
+      });
+      localList.mockResolvedValueOnce({ revision: 1, drafts: [] });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey)).toEqual(original);
+      activeText.set(sessionKey, null);
+      if (direct) bridge.stageLocalTextEdit(sessionKey, null);
+      const updatedAt = direct ? futureAt + 1 : futureAt;
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ updatedAt }]);
+      device = 'mac-mini';
+      const pending = Promise.withResolvers<unknown>();
+      remoteInvoke.mockReturnValueOnce(pending.promise);
+      const write = bridge.pushText(sessionKey, null);
+      const replaced = mode.endsWith('replacement');
+      if (replaced) {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1, text: replacement, updatedAt, missingHostHandler: true,
+        })).toBe(true);
+      }
+      pending.resolve({
+        applied: mode !== 'direct already empty' && mode !== 'direct cleared',
+        revision: 2,
+        draft: null,
+        ...(mode === 'direct cleared' ? { clearedAt: Date.now() + 1000 } : {}),
+      });
+      await write;
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual(
+        replaced ? [{ sessionId: sessionKey, text: replacement, updatedAt }] : [],
+      );
+    },
+  );
+
   it.each(['deleted', 'already empty', 'newer', 'offline', 'switched'])('bounds replay cleanup after remote text deletion: %s', async mode => {
     const sessionKey = 'remote-delete';
     const fallback = await seedMissingHandlerDraft(sessionKey);

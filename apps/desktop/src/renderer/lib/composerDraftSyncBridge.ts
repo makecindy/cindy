@@ -1693,6 +1693,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     { deviceId, sessionKey }: Extract<DraftSyncTarget, { kind: 'remote' }>,
     sent: DraftTextWrite,
     response: ComposerDraftMutateResult,
+    confirmRecovery: (() => void) | undefined,
   ): void {
     const { plain, richKey, textDoc, updatedAt } = sent;
     const key = scopedKey(localKey);
@@ -1717,6 +1718,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     lastRevisionByKey.set(revKey, response.revision);
+    const confirmedEmpty = !response.draft && plain.trim().length === 0;
+    if (!response.applied && confirmedEmpty && remoteSessionDeviceFor(localKey, key) === deviceId) {
+      confirmRecovery?.();
+    }
     if (!response.applied && !response.draft && response.clearedAt !== undefined && updatedAt <= response.clearedAt) {
       const current = settledEditorSnapshot(localKey);
       const pending = dirtyRemoteTextByKey.get(key);
@@ -1727,7 +1732,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       return;
     }
-    const confirmedEmpty = !response.draft && plain.trim().length === 0;
     if (!response.applied && !confirmedEmpty &&
         (!response.draft || response.draft.revision < response.revision)) {
       return;
@@ -1740,15 +1744,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
 
-    if (window.electronAPI?.hostClientMode && !plain.trim() && !response.draft?.text.trim() &&
-        remoteSessionDeviceFor(localKey, key) === deviceId) {
-      const displayedAt = displayedRecoveryByKey.get(key)?.updatedAt ?? 0;
-      const through = Math.max(updatedAt, displayedAt);
-      updateMissingHostDraft(key, undefined, through);
-      if (displayedAt <= through) displayedRecoveryByKey.delete(key);
-      const initialAt = initialReplayByKey.get(key)?.updatedAt;
-      if (initialAt !== undefined && initialAt <= through) initialReplayByKey.delete(key);
-    }
     rememberSyncedText(revKey, response.revision, plain, richKey);
     const remaining = dirtyRemoteTextByKey.get(key);
     persistRemoteSnapshot(
@@ -2720,9 +2715,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     clearMigratedComposerDraft(key, persisted.updatedAt, persisted.text, true);
   }
 
-  function captureRecoveryRetirement(key: string, local: boolean): (() => void) | undefined {
+  function captureRecoveryRetirement(key: string, includeInitial: boolean): (() => void) | undefined {
     const displayed = window.electronAPI?.hostClientMode ? displayedRecoveryByKey.get(key) : undefined;
-    const initial = local && (displayed || localEdits.has(key)) ? initialReplayByKey.get(key) : undefined;
+    const initial = includeInitial && (displayed || localEdits.has(key)) ? initialReplayByKey.get(key) : undefined;
     if (!displayed && !initial) return;
     const retireDisplayed = displayed
       ? captureLocalComposerDraftStaging(key, displayed.text, displayed.updatedAt, true)
@@ -3542,7 +3537,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ? Math.max(updatedAt, displayedRecoveryByKey.get(key)?.updatedAt ?? 0)
         : undefined;
       const confirmStaging = captureLocalComposerDraftStaging(key, textDoc, remoteWriteAt);
-      const confirmRecovery = captureRecoveryRetirement(key, target.kind === 'local');
+      const confirmRecovery = captureRecoveryRetirement(
+        key,
+        target.kind === 'local' || Boolean(window.electronAPI?.hostClientMode && !plain.trim()),
+      );
       const failedImport = target.kind === 'local' ? failedLocalImports.get(key) : undefined;
       const res = await invokeMutate(target, {
         op: 'setText',
@@ -3558,7 +3556,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (target.kind === 'remote') {
         if (res.draft && res.draft.sessionKey !== target.sessionKey) return;
         inFlightTextByKey.delete(key);
-        applyRemoteTextResponse(localKey, target, edit, res);
+        applyRemoteTextResponse(localKey, target, edit, res, confirmRecovery);
         const confirmedRemoteText = Boolean(res.draft && recordMatchesText(res.draft, edit));
         if (res.applied || confirmedRemoteText) {
           if (res.applied) confirmStaging?.();
