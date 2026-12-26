@@ -893,6 +893,77 @@ describe('BotGroupChatView', () => {
     expect(mask.markMentionsRead).not.toHaveBeenCalled();
   });
 
+  it.each(['a loaded mention', 'jump to bottom'] as const)('keeps automatic mention reads working after an older mention locate is abandoned by %s', async action => {
+    const first = msg({ id: 'older-unread', sequence: 1, isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@Me older' });
+    const second = msg({ id: 'newer-unread', sequence: 68, isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@Me newer' });
+    const base = detail({ serverBacked: true, hasMoreBefore: true, pageOldestSequence: 68, readSequence: '70',
+      messages: [second, msg({ id: 'latest', sequence: 70 })] });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    let paging = 0;
+    mocks.getBotGroup.mockImplementation(async (_id: string, options?: { beforeSequence?: number }) => {
+      if (!options?.beforeSequence) return { ok: true, group: base };
+      if (paging++ === 0) await gate;
+      return { ok: true, group: { ...base, pageOldestSequence: 1, hasMoreBefore: false, messages: [first] } };
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.botGroupMessageId === second.id ? new DOMRect(0, 30, 200, 40) : new DOMRect();
+    });
+    const viewportHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const observers = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private element?: Element;
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element) { this.element = element; observers.set(element, this.callback); }
+      disconnect() { if (this.element && observers.get(this.element) === this.callback) observers.delete(this.element); }
+    });
+    onTestFinished(() => { bounds.mockRestore(); viewportHeight.mockRestore(); focused.mockRestore(); visible.mockRestore(); vi.useRealTimers(); });
+    const markMentionsRead = vi.fn();
+    const mask = { groupId: 'g1', status: 'off', self: { id: 'self', name: 'Me' }, companions: [], attributions: {},
+      settings: { companionId: null, enabled: false, trigger: 'manual', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 30, collectTodos: false, digest: 'manual' },
+      unreadMentions: [first, second].map(message => ({ messageId: message.id, sequence: String(message.sequence), authorName: 'Nana', text: message.content })),
+      markMentionsRead, saving: false } as unknown as GroupMaskPresentation;
+    const view = render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><GroupMaskContext.Provider value={mask}>
+      <HeaderSlot /><BotGroupChatView />
+    </GroupMaskContext.Provider></FeatureSidebarSlotProvider></Tooltip.Provider>);
+    await screen.findByText('@Me newer');
+    const findObserver = (messageId: string) => {
+      const row = view.container.querySelector<HTMLElement>(`[data-bot-group-message-id="${messageId}"]`)!;
+      return [...observers].find(([element]) => row.contains(element) || element.contains(row));
+    };
+    const selectMention = (messageId: string) => {
+      fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+      fireEvent.click(document.querySelector(`[data-mention-message="${messageId}"]`)!);
+    };
+    selectMention(first.id);
+    await waitFor(() => expect(paging).toBe(1));
+    if (action === 'a loaded mention') {
+      selectMention(second.id);
+    } else {
+      const timeline = screen.getByTestId('bot-group-timeline');
+      Object.defineProperties(timeline, {
+        scrollHeight: { configurable: true, value: 2000 },
+        clientHeight: { configurable: true, value: 500 },
+      });
+      timeline.scrollTo = vi.fn();
+      timeline.scrollTop = 100;
+      fireEvent.scroll(timeline);
+      fireEvent.click(screen.getByRole('button', { name: 'chat.jumpToBottom' }));
+    }
+    await act(async () => { finish(); await gate; });
+    await waitFor(() => expect(findObserver(second.id)).toBeDefined());
+    const [element, callback] = findObserver(second.id)!;
+    vi.useFakeTimers();
+    act(() => callback([{
+      target: element, time: 0, isIntersecting: true, intersectionRect: { height: 40, width: 100 },
+      boundingClientRect: { height: 40 }, rootBounds: { height: 200 },
+    } as IntersectionObserverEntry], {} as IntersectionObserver));
+    act(() => vi.advanceTimersByTime(800));
+    expect(markMentionsRead).toHaveBeenCalledExactlyOnceWith([second.id]);
+  });
+
   it.each(['main', 'thread'] as const)('marks a visible %s personal mention read automatically without requiring timeline clicks even when composer is focused', async pane => {
     const threadId = pane === 'thread' ? 'auto-read-thread' : undefined;
     const groupId = 'g1';
