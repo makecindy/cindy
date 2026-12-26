@@ -1268,6 +1268,7 @@ import {
   discoverAccountProviderModels,
   resetAccountProviderRuntimes,
 } from './maker-host/account-provider-model-refresh.js';
+import { createReadinessStageTimings } from './maker-host/readiness-stage-timings.js';
 import {
   accountProviderReadinessBarrier,
   shouldClearCatalogAfterJoiningPreviousScope,
@@ -11938,11 +11939,14 @@ async function initializeReadyDesktop(): Promise<void> {
           providerScopeKey,
           async (handle) => {
             const startedAt = performance.now();
+            const stages = createReadinessStageTimings();
             try {
               try {
                 getMakerCore();
-                await waitForInitialCustomMcpRefresh();
-                await refreshCustomMcpProviders();
+                await stages.observe('custom-mcp', async () => {
+                  await waitForInitialCustomMcpRefresh();
+                  await refreshCustomMcpProviders();
+                });
                 if (handle.isLive()) invalidatePiEnvironment();
               } catch (err) {
                 accountSwitchLog.warn('refreshCustomMcpProviders on account switch failed', {
@@ -11952,26 +11956,34 @@ async function initializeReadyDesktop(): Promise<void> {
               const entryStillLive = () => handle.isLive();
               const catalogMayWrite = () =>
                 handle.isLive() && accountProviderReadinessBarrier.isCurrentAdoptable();
-              await refreshCustomProvidersIntoCatalog(catalogMayWrite);
+              await stages.observe('custom-providers', async () => {
+                await refreshCustomProvidersIntoCatalog(catalogMayWrite);
+              });
               if (entryStillLive()) {
-                await resetAccountProviderRuntimes(
-                  {
-                    restartCodex: restartCodexAfterAuthModeChange,
-                    shutdownCodexEnvironment,
-                    log: accountSwitchLog,
-                  },
-                  entryStillLive,
-                );
+                await stages.observe('codex-reset', async () => {
+                  await resetAccountProviderRuntimes(
+                    {
+                      restartCodex: (refresh) =>
+                        restartCodexAfterAuthModeChange(refresh, stages.observe),
+                      shutdownCodexEnvironment,
+                      log: accountSwitchLog,
+                    },
+                    entryStillLive,
+                  );
+                });
               }
               if (catalogMayWrite()) {
-                await discoverAccountProviderModels(
-                  {
-                    loadXaiLkg: loadXaiModelsFromDiskCache,
-                    refreshProviderModels: requestProviderModelAutoRefresh,
-                    log: accountSwitchLog,
-                  },
-                  catalogMayWrite,
-                );
+                await stages.observe('model-discovery', async () => {
+                  await discoverAccountProviderModels(
+                    {
+                      loadXaiLkg: loadXaiModelsFromDiskCache,
+                      refreshProviderModels: (trigger, providerIds) =>
+                        requestProviderModelAutoRefresh(trigger, providerIds, stages.observe),
+                      log: accountSwitchLog,
+                    },
+                    catalogMayWrite,
+                  );
+                });
                 handle.markDiscoveryComplete();
               }
               if (!entryStillLive()) return;
@@ -11984,6 +11996,11 @@ async function initializeReadyDesktop(): Promise<void> {
               accountSwitchLog.info('account provider readiness settled', {
                 elapsedMs: Math.round(performance.now() - startedAt),
               });
+              accountSwitchLog.info(JSON.stringify({
+                event: 'accountProvider.readiness.stages',
+                superseded: !handle.isLive() || !accountProviderReadinessBarrier.isCurrentAdoptable(),
+                stages: stages.snapshot(),
+              }));
             }
           },
           (err) => {
