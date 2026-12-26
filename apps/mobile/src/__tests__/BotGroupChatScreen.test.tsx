@@ -9462,6 +9462,52 @@ describe('Topic Mode interactive UI flows', () => {
     expect(h.keyboardDismiss).toHaveBeenCalled();
   });
 
+  it('does not blur a reopened new topic editor when the previous send finishes', async () => {
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    let finishSend: () => void = () => {};
+    h.chat.act.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishSend = resolve;
+    }));
+    await render(group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      messages: [],
+      plans: [],
+      round: { status: 'idle', speakers: [], canContinue: false },
+    }), 'ready', undefined, '');
+
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('First topic body');
+      h.inputs['botGroup.composer.titleInput'].onChangeText('First topic title');
+    });
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await click('botGroup.composer.send');
+
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.row.onFocus();
+    });
+    await act(async () => {
+      finishSend();
+    });
+
+    expect(byId('botGroup.composer.titleInput')).not.toBeNull();
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    expect(h.keyboardDismiss).not.toHaveBeenCalled();
+  });
+
   it('shows read-only managers-only notice to ordinary members in topic mode', async () => {
     h.chat.server = true;
     await render(group({

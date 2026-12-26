@@ -186,11 +186,18 @@ export function BotGroupComposer({
     titleRef.current = value;
     setTitle(value);
   };
+  const topicComposerOpenRef = useRef(topicComposerOpen);
+  const topicEditorEpochRef = useRef(0);
+  const updateTopicComposerOpen = (open: boolean) => {
+    if (open && !topicComposerOpenRef.current) topicEditorEpochRef.current += 1;
+    topicComposerOpenRef.current = open;
+    setTopicComposerOpen(open);
+  };
   const showTopicTitleControls = topicMode && !topic;
   useEffect(() => {
     if (!showTopicTitleControls) {
       updateTitle('');
-      setTopicComposerOpen(false);
+      updateTopicComposerOpen(false);
     }
   }, [showTopicTitleControls]);
   useEffect(() => {
@@ -338,13 +345,13 @@ export function BotGroupComposer({
     ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending,
     attachmentsSupported,
     appendText: (incoming) => {
-      if (showTopicTitleControls) setTopicComposerOpen(true);
+      if (showTopicTitleControls) updateTopicComposerOpen(true);
       const next = [textRef.current, incoming].filter(Boolean).join('\n\n');
       applyTextAndCaret({ text: next, caret: next.length });
     },
     attachmentCount: tray.attachments.length,
     enqueueUploads: (...args) => {
-      if (showTopicTitleControls) setTopicComposerOpen(true);
+      if (showTopicTitleControls) updateTopicComposerOpen(true);
       return tray.enqueueUploads(...args);
     },
     getPendingUploadCount: tray.getPendingUploadCount,
@@ -371,11 +378,11 @@ export function BotGroupComposer({
 
   useImperativeHandle(ref, () => ({
     addSelectionQuote(quote) {
-      if (showTopicTitleControls) setTopicComposerOpen(true);
+      if (showTopicTitleControls) updateTopicComposerOpen(true);
       setSelectionQuotes(current => [...current, quote]);
     },
     replyToAuthor(authorId) {
-      if (showTopicTitleControls) setTopicComposerOpen(true);
+      if (showTopicTitleControls) updateTopicComposerOpen(true);
       if (online && conversationKind !== 'direct') {
         const author = mentionCandidates.find(member => member.botId === authorId);
         const next = botGroupReplyMention(textRef.current, trackedMentions.current, author);
@@ -390,7 +397,7 @@ export function BotGroupComposer({
       if (!online) return;
       const member = mentionCandidates.find(candidate => candidate.botId === botId);
       if (!canMentionBotGroupMember(member, { assistantEnabled, direct: conversationKind === 'direct' })) return;
-      if (showTopicTitleControls) setTopicComposerOpen(true);
+      if (showTopicTitleControls) updateTopicComposerOpen(true);
       onParticipate?.();
       const current = textRef.current;
       const draft = current && !/\s$/.test(current) ? `${current} ` : current;
@@ -406,7 +413,7 @@ export function BotGroupComposer({
     const draftText = formatBotGroupSelectionQuotes(draftQuotes, draft.trim());
     if (!canSendDraft(draftText) || sendingRef.current) return;
     const draftTitle = showTopicTitleControls ? titleRef.current : '';
-    const draftComposerOpen = showTopicTitleControls && topicComposerOpen;
+    const draftComposerOpen = showTopicTitleControls && topicComposerOpenRef.current;
     const normalizedTitle = showTopicTitleControls ? normalizeBotGroupTopicTitle(draftTitle) : null;
     const draftTracked = trackedMentions.current;
     const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
@@ -427,7 +434,8 @@ export function BotGroupComposer({
     updateText('');
     setSelectionQuotes([]);
     updateTitle('');
-    setTopicComposerOpen(false);
+    updateTopicComposerOpen(false);
+    const sendEditorEpoch = topicEditorEpochRef.current;
     setCaret(0);
     trackedMentions.current = [];
     const restoreDraft = () => {
@@ -435,7 +443,7 @@ export function BotGroupComposer({
       if (textRef.current) return;
       updateText(draft);
       if (draftTitle) updateTitle(draftTitle);
-      if (draftComposerOpen) setTopicComposerOpen(true);
+      if (draftComposerOpen) updateTopicComposerOpen(true);
       trackedMentions.current = draftTracked;
     };
     let release: (() => void) | null = null;
@@ -515,7 +523,7 @@ export function BotGroupComposer({
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      if (!keepEditor && !textRef.current) {
+      if (!keepEditor && !textRef.current && topicEditorEpochRef.current === sendEditorEpoch) {
         inputRef.current?.blur();
         setFocused(false);
         Keyboard.dismiss();
@@ -606,7 +614,7 @@ export function BotGroupComposer({
           accessibilityLabel={t('groupChat.composer.newTopic')}
           disabled={!online || !hasMembers}
           onPress={() => {
-            setTopicComposerOpen(true);
+            updateTopicComposerOpen(true);
             setFocused(true);
           }}
           style={({ pressed }) => [styles.newTopicButton, (!online || !hasMembers) && styles.disabled, pressed && mobileInteractionStyles.pressed]}
@@ -792,7 +800,7 @@ export function BotGroupComposer({
             hitSlop={CONTROL_HIT_SLOP}
             disabled={sending}
             onPress={() => {
-              setTopicComposerOpen(false);
+              updateTopicComposerOpen(false);
               setFocused(false);
               Keyboard.dismiss();
             }}
