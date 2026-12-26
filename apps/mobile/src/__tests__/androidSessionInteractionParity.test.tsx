@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import ts from 'typescript';
+import { buildSearchLoadEarlierAction } from '@/session/messageScroll';
+import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -127,5 +130,54 @@ describe('Android session chrome matches the iOS entry points', () => {
     expect(search).toContain('testID="session.searchClearButton"');
     expect(search).not.toContain('session.searchPreview');
     expect(search).not.toContain('MOBILE_VISUAL_MOCK_ENABLED');
+  });
+
+  it('keeps search navigation and earlier results scrollable after a tablet window shrinks', () => {
+    const start = source.indexOf('function SessionSearchSheet(');
+    const compiled = ts.transpileModule(source.slice(start, source.indexOf('function SessionSyncPlaceholder(', start)), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+    }).outputText;
+    const wrapper = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+    const empty = () => null;
+    const bindings = {
+      React: { createElement }, Platform: { OS: 'android' }, buildSearchLoadEarlierAction,
+      makeStyles: empty, useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}),
+      useTranslation: () => ({ t: (key: string) => key }), mobileInteractionStyles: {}, iconSize: {}, iconStroke: {},
+      SheetModal: wrapper, View: wrapper, Text: wrapper, SheetGrabber: empty, BlurBackdrop: empty,
+      SafeAreaView: ({ children, style }: { children: ReactNode; style: { maxHeight: number }[] }) =>
+        <div data-limit={style[1].maxHeight}>{children}</div>,
+      Search: empty, X: empty, ChevronUp: empty, ChevronDown: empty, Pressable: wrapper,
+      TextInput: ({ value }: { value: string }) => <input readOnly value={value} />,
+      ScrollView: ({ children, keyboardShouldPersistTaps }: { children: ReactNode; keyboardShouldPersistTaps: string }) =>
+        <section data-taps={keyboardShouldPersistTaps}>{children}</section>,
+      RouteActionButton: ({ disabled, testID, onPress }: { disabled: boolean; testID: string; onPress: () => void }) =>
+        <button disabled={disabled} data-testid={testID} onClick={onPress} />,
+    };
+    const SearchSheet = new Function(...Object.keys(bindings), compiled + '\nreturn SessionSearchSheet;')(...Object.values(bindings));
+    const onMove = vi.fn();
+    const onLoadEarlier = vi.fn();
+    const render = (screenWidth: number, screenHeight: number) => {
+      const { sheetMaxHeight } = buildSessionNativeShellLayout({
+        platform: 'android', screenWidth, screenHeight, attachmentPickerOpen: false, paletteOpen: false,
+        keyboardHeight: 0, keyboardVisible: false,
+      });
+      act(() => root.render(<SearchSheet visible activeIndex={1} hitCount={3} query="release" hasOlderMessages
+        onLoadEarlier={onLoadEarlier} onMove={onMove} sheetMaxHeight={sheetMaxHeight} />));
+    };
+    render(1024, 768);
+    const input = container.querySelector('input');
+    render(1024, 220);
+    const scroll = container.querySelector('[data-limit="185"] section[data-taps="handled"]');
+    expect(scroll).not.toBeNull();
+    expect(scroll!.querySelector('input')).toBe(input);
+    const press = (name: string) => act(() => scroll!.querySelector<HTMLButtonElement>('[data-testid="session.search' + name + 'Button"]')!.click());
+    press('Previous');
+    press('Next');
+    press('LoadEarlier');
+    expect(onMove.mock.calls).toEqual([['previous'], ['next']]);
+    expect(onLoadEarlier).toHaveBeenCalledOnce();
+    render(390, 844);
+    expect(container.querySelector('input')).toBe(input);
+    expect(input?.value).toBe('release');
   });
 });
