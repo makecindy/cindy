@@ -4229,6 +4229,40 @@ describe('makerChatStore text delta batching', () => {
     },
   );
 
+  it('loads the persisted Pi interrupted reply when returning to a task that failed in the background', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    vi.mocked(sessionService.get).mockResolvedValueOnce({
+      agentKind: 'pi', remoteHostId: null, sdkSessionId: null,
+      fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0,
+    } as Session);
+    await reloadHistory([errorTailUserRow]);
+    onDbMessageCreated?.({ sessionId: SESSION_ID, message: serverMessage({
+      id: 'partial-row', clientId: 'partial', sessionId: SESSION_ID, role: 'assistant', agentKind: 'pi',
+      content: 'The saved part', createdAt: '2026-10-16T00:00:02.000Z',
+      agentMeta: { turnCompleted: false },
+    }) });
+    const error = { ...persistedErrorRow('pi-error', 'Stream ended without finish_reason',
+      { reason: 'upstream-stream-interrupted' }, '2026-10-16T00:00:03.000Z'),
+      agentKind: 'pi' as const, agentMeta: null };
+    vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([error]);
+    onEvent?.({ sessionId: SESSION_ID, event: {
+      type: 'error', source: 'pi', data: { isTerminal: true, errorInstanceId: 'current',
+        message: 'Stream ended without finish_reason', reason: 'upstream-stream-interrupted' },
+    } });
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'pi-error', errorInstanceId: 'current' });
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBe('pi-error');
+    expect(makerChatStore.getSnapshot(SESSION_ID).liveErrorPersistedRow).toBeNull();
+
+    const dispose = makerChatStore.enterView(SESSION_ID);
+    await flushPromises();
+    const state = makerChatStore.getSnapshot(SESSION_ID);
+    expect(state.error).toBeTruthy();
+    expect(state.liveErrorPersistedRow?.clientId).toBe('pi-error');
+    expect(hasSavedPiInterruptedReply(state.messages, state.liveErrorPersistedRow ?? undefined)).toBe(true);
+    dispose();
+  });
+
   it('durably dismisses a restored legacy live error before a location record', async () => {
     const error = persistedErrorRow('legacy-timeout', 'upstream timed out');
     await reloadHistory([errorTailUserRow, error, errorTailLocationRow]);

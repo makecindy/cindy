@@ -84,7 +84,7 @@ import {
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
-import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
+import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, withdrawFailedAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -301,6 +301,115 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   await flush();
   expect(dispatched).toHaveBeenCalledExactlyOnceWith('codex');
   expect(pending.get(sid)).toBeUndefined();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+});
+
+it.each([
+  { targetAgentKind: 'pi', configStaged: false },
+  { targetAgentKind: 'codex', configStaged: false },
+] as const)('retains input when withdrawing a failed switch from Pi to $targetAgentKind (automatic: $configStaged)', async ({ targetAgentKind, configStaged }) => {
+  const h = createHarness(), sid = 'withdraw-context-blocked-switch';
+  h.setAgentKind('pi');
+  const pending = createPendingAgentSwitchRegistry();
+  const row: AgentSwitchSessionRow = { id: sid, status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const onPendingSwitchChanged = vi.fn();
+  const failure = Object.assign(new Error('cannot verify context usage'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    enableFailedSwitchWithdrawal: true, pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    assertModelRouteUsable: async () => { throw failure; },
+    selectSameAgentModel: async () => { throw failure; },
+    onPendingSwitchChanged,
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(), setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(),
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  pending.set(sid, {
+    targetAgentKind, model: 'chosen', providerId: 'chosen-provider', configStaged,
+    ...(targetAgentKind === 'pi' ? { sameAgentSelection: true } : {}),
+  });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn();
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    dispatched(row.model);
+    return acceptedSend(...args);
+  });
+
+  await h.coordinator.ensureQueueRestored(sid);
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  const publish = vi.fn();
+  const token = onPendingSwitchChanged.mock.lastCall?.[1]?.withdrawalToken;
+  expect(await withdrawFailedAgentSwitch(pending, sid, token, publish)).toBe(true);
+  await flush();
+  expect(pending.get(sid)).toBeUndefined();
+  expect(publish).toHaveBeenCalledOnce();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original-client' }]);
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  expect(switchDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledExactlyOnceWith('old'));
+  await flush();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+});
+
+it('retains input when an automatic cross-engine switch is rejected for unknown context usage', async () => {
+  const h = createHarness(), sid = 'automatic-context-blocked-switch';
+  h.setAgentKind('pi');
+  const pending = createPendingAgentSwitchRegistry();
+  const row: AgentSwitchSessionRow = { id: sid, status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const onPendingSwitchChanged = vi.fn();
+  const failure = Object.assign(new Error('cannot verify context usage'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    enableFailedSwitchWithdrawal: true, pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    assertModelRouteUsable: async () => { throw failure; },
+    selectSameAgentModel: async () => { throw failure; },
+    onPendingSwitchChanged,
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(), setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(),
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  pending.set(sid, { targetAgentKind: 'codex', model: 'chosen', providerId: 'chosen-provider', configStaged: true });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn();
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    dispatched(row.model);
+    return acceptedSend(...args);
+  });
+
+  await h.coordinator.ensureQueueRestored(sid);
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  expect(pending.get(sid)).toBeUndefined();
+  const failedSwitch = onPendingSwitchChanged.mock.calls.find(
+    ([id, projection]) => id === sid && projection?.preparation === 'failed',
+  )?.[1];
+  expect(failedSwitch).toMatchObject({ targetAgentKind: 'codex' });
+  expect(failedSwitch).not.toHaveProperty('withdrawalToken');
+  expect(onPendingSwitchChanged.mock.lastCall?.[1]).toBeNull();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original-client' }]);
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  expect(switchDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledExactlyOnceWith('old'));
+  await flush();
   expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
@@ -22842,14 +22951,18 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     } finally { explicitModel.mockRestore(); vi.useRealTimers(); }
   });
 
-  it('resends the first Pi child task input to the backup after a gateway 429', async () => {
+  it.each([
+    ['pi', 'pi'],
+    ['codex', 'codex'],
+    ['cc', 'claude-code'],
+  ] as const)('resends the first %s child task input to the backup after a gateway 429', async (modelGroupAgent, engineKind) => {
     const { h, guard, fail } = availabilityHarness();
-    const sid = 'pi-billing';
+    const sid = `${modelGroupAgent}-billing`;
     const item = availabilityInput();
     const candidates: ModelGroupCandidate[] = [
-      { agentKind: 'pi', providerId: 'gateway-primary', model: 'chatgpt/gpt-6.1-sol' },
-      { agentKind: 'pi', providerId: 'gateway-backup', model: 'chatgpt/gpt-6.1-sol' },
-      { agentKind: 'pi', providerId: 'gateway-reserve', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-primary', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-backup', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-reserve', model: 'chatgpt/gpt-6.1-sol' },
     ];
     const [current, backup] = candidates as [ModelGroupCandidate, ModelGroupCandidate, ModelGroupCandidate];
     const groupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
@@ -22872,7 +22985,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     const runtimeFallback = vi.fn(createSessionRuntimeFallback<Session>({
       maker: { getSession: () => undefined, closeSession: vi.fn() },
       readSessionRuntimeProfiles: async () => ({
-        effective: { agentKind: 'pi', model: current.model, providerId: current.providerId, effort: null, fastMode: false },
+        effective: { agentKind: engineKind, model: current.model, providerId: current.providerId, effort: null, fastMode: false },
         control: { pending: null, generation: 0, visitedRoutes: [], fallbackHop: 0 },
       }),
       canApplyAutomaticRuntimeSelection: () => true, readSessionRuntimeFallbackSettings: () => ({ enabled: true }),
@@ -22890,7 +23003,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
         setPendingHandoff: vi.fn(), withCloseSuppressed: (_id, fn) => fn(), log: mocks.logger,
         bootstrapSwitchedSession: async () => {
           liveSend = row.providerId === backup.providerId ? backupSend : reserveSend;
-          h.setAgentKind(row.agentKind === 'pi' ? 'pi' : 'codex');
+          h.setAgentKind(row.agentKind === 'cc' ? 'claude-code' : row.agentKind === 'codex' ? 'codex' : 'pi');
         },
       },
       readModelGroupFallbackCandidate: async (id, _profile, _visited, recovery) => {
@@ -22926,7 +23039,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     const handleError = vi.fn(hooks.onResumableTurnError);
     h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
     h.onResumableTurnError.mockImplementation(handleError);
-    h.setAgentKind('pi');
+    h.setAgentKind(engineKind);
     const send = h.sendToAgent.getMockImplementation()!;
     h.sendToAgent.mockImplementation(async (...args) => {
       if (!liveSend) throw new Error('Engine was closed and has not been bootstrapped');
@@ -23002,7 +23115,15 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
       expect(result.ok, result.message).toBe(true);
       expect(result.modelGroup).toBe('group');
       await flush();
-      await fail(sid, { errorMessage: `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${Date.now() + 60 * 60_000}}}` });
+      const resetAt = Date.now() + 60 * 60_000;
+      const errorMessage = `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
+      if (engineKind === 'pi') {
+        await fail(sid, { errorMessage });
+      } else {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'error', errorMessage, { errorStatus: 429 });
+        await flush();
+      }
       await vi.advanceTimersByTimeAsync(3_000);
       await flush();
       expect(primarySend).toHaveBeenCalledOnce();
@@ -30115,6 +30236,40 @@ describe('queued steer and original turn failure', () => {
     await t.failTurn();
     expect(t.h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(latestProjection(t.h.projections).recovery).toMatchObject({ kind: 'active-turn' });
+  });
+
+  it.each(['steer refused', '[NO_ACTIVE_TURN] ended'])('keeps a failed turn pending when a direct composer steer is rejected late with %s', async (reason) => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'direct-composer-late-steer-failure';
+    const entered = deferred<void>();
+    const gate = deferred<void>();
+    h.steerToAgent.mockImplementationOnce(async () => {
+      entered.resolve();
+      await gate.promise;
+    });
+    h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
+    await flush();
+    h.coordinator.enqueue(sid, makeItem('q-2', 'second'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    const pending = h.coordinator.steer(sid, makeItem('composer-1', 'new instruction'), { touchUserSend: true });
+    await entered.promise;
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn exploded');
+    await flush();
+    expect(latestProjection(h.projections).recovery).toMatchObject({ kind: 'active-turn' });
+
+    gate.reject(new Error(reason));
+    await expect(pending).resolves.toBe(false);
+    await flush();
+
+    const projection = latestProjection(h.projections);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(projection.error).toBe('turn exploded');
+    expect(projection.recovery).toMatchObject({ kind: 'active-turn' });
+    expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-2']);
   });
 });
 

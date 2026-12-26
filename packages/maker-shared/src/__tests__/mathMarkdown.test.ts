@@ -53,9 +53,190 @@ describe('normalizeMathDelimiters', () => {
     expect(normalizeMathDelimiters(src)).toBe(src);
   });
 
+  it('引用块内不同符号或更短的围栏不结束代码示例', () => {
+    const src = [
+      '> ~~~',
+      String.raw`> \(tilde\)`,
+      '> ````',
+      String.raw`> \(still code\)`,
+      '> ~~~~',
+      String.raw`> 正文 \(math\)`,
+      '> ```',
+      String.raw`> \(backtick\)`,
+      '> ~~~~',
+      String.raw`> \(still code\)`,
+      '> ````',
+      String.raw`> 正文 \(more math\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '> ~~~',
+      String.raw`> \(tilde\)`,
+      '> ````',
+      String.raw`> \(still code\)`,
+      '> ~~~~',
+      '> 正文 $math$',
+      '> ```',
+      String.raw`> \(backtick\)`,
+      '> ~~~~',
+      String.raw`> \(still code\)`,
+      '> ````',
+      '> 正文 $more math$',
+    ].join('\n'));
+  });
+
+  it('嵌套引用围栏按层级识别,退出引用后继续转换公式', () => {
+    const src = [
+      '> 引用正文 \\(before\\)',
+      '> > ~~~~',
+      '> > ~~~',
+      String.raw`> > \(nested code\)`,
+      '> > ~~~~',
+      String.raw`> > 正文 \(nested math\)`,
+      String.raw`> 引用正文 \(after\)`,
+      String.raw`普通正文 \(outside\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '> 引用正文 $before$',
+      '> > ~~~~',
+      '> > ~~~',
+      String.raw`> > \(nested code\)`,
+      '> > ~~~~',
+      '> > 正文 $nested math$',
+      '> 引用正文 $after$',
+      '普通正文 $outside$',
+    ].join('\n'));
+  });
+
+  it('引用列表项围栏关闭后继续转换引用正文', () => {
+    const src = [
+      '> - ~~~tex',
+      String.raw`>   \(x\)`,
+      '>   ~~~',
+      '>',
+      String.raw`> next \(x\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '> - ~~~tex',
+      String.raw`>   \(x\)`,
+      '>   ~~~',
+      '>',
+      '> next $x$',
+    ].join('\n'));
+  });
+
+  it.each([
+    ['- ', 2],
+    ['-   ', 4],
+    ['* ', 2],
+    ['+  ', 3],
+    ['1. ', 3],
+    ['10. ', 4],
+    ['321) ', 5],
+    ['  10. ', 6],
+  ] as const)('引用列表前缀 %j 保留围栏内容缩进', (listPrefix, contentIndent) => {
+    for (const [open, close] of [['~~~', '~~~~'], ['```', '````']]) {
+      const codeLine = `> ${' '.repeat(contentIndent)}\\(inside\\)`;
+      const source = [
+        `> ${listPrefix}${open}tex`,
+        codeLine,
+        `> ${' '.repeat(contentIndent)}${close}`,
+        '>',
+        String.raw`> next \(outside\)`,
+      ].join('\n');
+      const expected = [
+        `> ${listPrefix}${open}tex`,
+        codeLine,
+        `> ${' '.repeat(contentIndent)}${close}`,
+        '>',
+        '> next $outside$',
+      ].join('\n');
+      expect(normalizeMathDelimiters(source)).toBe(expected);
+    }
+  });
+
+  it.each(['> \t', '>  \t', ' > \t'])('按原始列宽识别引用内带制表符的围栏 %j', prefix => {
+    const src = [prefix + '~~~tex', '> \\(x\\)', prefix + '~~~', '> after \\(y\\)'].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe(
+      [prefix + '~~~tex', '> \\(x\\)', prefix + '~~~', '> after $y$'].join('\n'),
+    );
+  });
+
+  it('引用列表项中的制表符按 tab stop 对齐围栏', () => {
+    const src = ['> -\t~~~tex', '> \t\\(x\\)', '> \t~~~', '> after \\(y\\)'].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe(
+      ['> -\t~~~tex', '> \t\\(x\\)', '> \t~~~', '> after $y$'].join('\n'),
+    );
+  });
+
+  it('引用列表第二项会结束未闭合的第一项围栏', () => {
+    const src = [
+      '> - ~~~tex',
+      String.raw`>   \(x\)`,
+      String.raw`> - second \(x\)`,
+      '>',
+      String.raw`> next \(x\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '> - ~~~tex',
+      String.raw`>   \(x\)`,
+      '> - second $x$',
+      '>',
+      '> next $x$',
+    ].join('\n'));
+  });
+
+  it('引用内围栏保留缩进并遵守 preserveLineCount', () => {
+    const src = [
+      '>   ~~~',
+      String.raw`>   \(code\)`,
+      '>   ~~~~',
+      String.raw`> 正文 \(x\)`,
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe([
+      '>   ~~~',
+      String.raw`>   \(code\)`,
+      '>   ~~~~',
+      '> 正文 $x$',
+    ].join('\n'));
+    expect(normalizeMathDelimiters(src, { preserveLineCount: true })).toBe([
+      '>   ~~~',
+      String.raw`>   \(code\)`,
+      '>   ~~~~',
+      '> 正文 $x$',
+    ].join('\n'));
+  });
+
+  it('引用内未闭合围栏退出后识别普通围栏,且保留同长 inline code', () => {
+    const src = [
+      '> 示例 `\\(inline\\)` 和围栏：',
+      '> ````',
+      String.raw`> \(unclosed fence\)`,
+      '```',
+      String.raw`\(ordinary fence\)`,
+      '```',
+      String.raw`\(outside\)`,
+    ].join('\n');
+    const expected = [
+      '> 示例 `\\(inline\\)` 和围栏：',
+      '> ````',
+      String.raw`> \(unclosed fence\)`,
+      '```',
+      String.raw`\(ordinary fence\)`,
+      '```',
+      '$outside$',
+    ].join('\n');
+    expect(normalizeMathDelimiters(src)).toBe(expected);
+    expect(normalizeMathDelimiters(src, { preserveLineCount: true })).toBe(expected);
+  });
+
   it('inline code span 内的定界符原样保留', () => {
     const src = '用 `\\(x\\)` 语法写 \\(y\\)';
     expect(normalizeMathDelimiters(src)).toBe('用 `\\(x\\)` 语法写 $y$');
+  });
+
+  it('引用内同行的反引号 inline code 不会屏蔽公式或后续行', () => {
+    const src = '> ```var``` and \\(x\\)\n> next \\(x\\)';
+    expect(normalizeMathDelimiters(src)).toBe('> ```var``` and $x$\n> next $x$');
   });
 
   it('未闭合定界符(streaming 中途)不动', () => {
