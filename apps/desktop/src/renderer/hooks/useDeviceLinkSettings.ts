@@ -323,6 +323,13 @@ export function useDeviceLinkSettings(active = true, official = true): DeviceLin
         listBlockedByPermissionRef.current = false;
         settledRefreshGeneration.current = generation;
         record(directory, started, mono);
+        const saved = new Set(savedDisabledControlDeviceIdsRef.current);
+        for (const device of list) {
+          if (pendingControlTogglesRef.current.has(device.deviceId)) continue;
+          if (device.controlEnabled) saved.delete(device.deviceId);
+          else saved.add(device.deviceId);
+        }
+        savedDisabledControlDeviceIdsRef.current = [...saved];
         latestList.current = { devices: list, ok: true };
         writeCachedDevices(api, owner, list, true);
         setDevices(list);

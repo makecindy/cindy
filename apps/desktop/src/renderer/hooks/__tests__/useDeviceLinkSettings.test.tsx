@@ -797,3 +797,67 @@ describe('useDeviceLinkSettings when the state of this computer cannot be read',
     unmount();
   });
 });
+
+describe('useDeviceLinkSettings control baseline when the first getState fails', () => {
+  type ToggleResult = Awaited<ReturnType<typeof window.electronAPI.deviceLink.setDeviceControlEnabled>>;
+
+  async function setup(controlEnabled: boolean) {
+    const listed = { controlEnabled, hang: false };
+    const save = deferred<ToggleResult>();
+    const getState = vi.fn<() => Promise<unknown>>().mockRejectedValue(new Error('not ready'));
+    const subscribe = () => () => {};
+    Object.assign(window, { electronAPI: { deviceLink: {
+      getState,
+      listDevices: async () => listed.hang
+        ? new Promise<never>(() => {})
+        : { devices: [{ deviceId: 'mac', name: 'Mac', controlEnabled: listed.controlEnabled, isSelf: false }] },
+      setDeviceControlEnabled: () => save.promise,
+      onOwnershipChanged: subscribe, onControlEnabledChanged: subscribe, onPresenceChanged: subscribe,
+      onStatusChanged: subscribe, onConnectionIssue: subscribe, onControlledState: subscribe,
+      onControlTargetChanged: subscribe,
+    } } });
+    const view = renderHook(() => useDeviceLinkSettings());
+    await waitFor(() => expect(view.result.current.devices).toHaveLength(1));
+    const toggle = (enabled: boolean) => {
+      let done!: Promise<void>;
+      act(() => { done = view.result.current.setDeviceControlEnabled('mac', enabled); });
+      return done;
+    };
+    const fail = (done: Promise<void>) => act(async () => { save.reject(new Error('busy')); await done; });
+    const shown = () => view.result.current.devices?.[0].controlEnabled;
+    return { ...view, listed, getState, toggle, fail, shown };
+  }
+
+  it.each([false, true])('restores the listed value after a failed save: controlEnabled=%s', async (saved) => {
+    const f = await setup(saved);
+    const done = f.toggle(!saved);
+    expect(f.shown()).toBe(!saved);
+    await f.fail(done);
+    expect(f.shown()).toBe(saved);
+    f.unmount();
+  });
+
+  it('does not treat a value listed during an unfinished save as saved', async () => {
+    const f = await setup(true);
+    const done = f.toggle(false);
+    f.listed.controlEnabled = false;
+    await act(() => f.result.current.refresh());
+    await f.fail(done);
+    expect(f.shown()).toBe(true);
+    f.unmount();
+  });
+
+  it.each([false, true])('lets a recovered getState replace the listed value: saved=%s', async (saved) => {
+    const f = await setup(!saved);
+    f.getState.mockResolvedValue({
+      remoteControlEnabled: true, keepAwake: false, linkStatus: 'online', connectionIssue: null, standby: false,
+      controlledBy: [], revokedControllers: [], disabledControlDeviceIds: saved ? [] : ['mac'], unresponsiveDeviceIds: [],
+    });
+    f.listed.hang = true;
+    await act(async () => { void f.result.current.refresh(); });
+    expect(f.shown()).toBe(saved);
+    await f.fail(f.toggle(!saved));
+    expect(f.shown()).toBe(saved);
+    f.unmount();
+  });
+});
