@@ -247,6 +247,20 @@ it.each([
   await expect(fetchLocalMediaToOss({ url, prepareOnly: false })).rejects.toThrow('EACCES');
 });
 
+it.each(['EACCES', 'EPERM'])('redacts the managed video path when stat fails with %s', async (code) => {
+  const absPath = '/private/blocked.mp4';
+  videoResolve.mockReturnValue({ absPath, mimeType: 'video/mp4' });
+  statMock.mockRejectedValueOnce(Object.assign(new Error(`${code}: stat '${absPath}'`), {
+    code, syscall: 'stat', path: absPath,
+  }));
+  await expect(fetchLocalMediaToOss({ url: 'xdt-video://s/blocked.mp4', prepareOnly: false }))
+    .rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED',
+      message: expect.not.stringContaining(absPath),
+    });
+  expect(uploadLocalFile).not.toHaveBeenCalled();
+});
+
 afterEach(() => {
   __testing.setThumbnailRenderer(null);
   vi.useRealTimers();
