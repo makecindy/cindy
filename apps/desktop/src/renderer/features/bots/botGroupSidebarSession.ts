@@ -44,7 +44,6 @@ export interface GroupThreadTabState {
   focusMessageId?: string;
   focusNonce?: number;
   focusMentionNonce?: number;
-  focusReadingIntent?: number;
 }
 
 export interface GroupThreadListTabState {
@@ -79,7 +78,6 @@ export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
       ? { focusNonce: obj.focusNonce }
       : {}),
     ...(typeof obj.focusMentionNonce === 'number' && Number.isFinite(obj.focusMentionNonce) ? { focusMentionNonce: obj.focusMentionNonce } : {}),
-    ...(typeof obj.focusReadingIntent === 'number' && Number.isSafeInteger(obj.focusReadingIntent) ? { focusReadingIntent: obj.focusReadingIntent } : {}),
   };
 }
 

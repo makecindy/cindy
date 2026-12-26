@@ -317,6 +317,91 @@ it('waits for an in-flight poll before refreshing after a control write', async 
   expect(host.textContent).toContain('message.renderer.statusCompleted');
 });
 
+async function typeDraft(value: string) {
+  const draft = host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(draft, value);
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+function controlActions() {
+  return state.invoke.mock.calls.filter(call => call[1] === 'maker:pi-subagent:control')
+    .map(call => (call[2] as Array<{ action: string }>)[0]!.action);
+}
+async function mountWithPendingReplies(current: SubagentRunDetail = run) {
+  const controls: Array<(value: unknown) => void> = [];
+  const reads: Array<{ resolve(value: unknown): void; reject(cause: Error): void }> = [];
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
+    ? { supported: true, run: current } : { supported: true, entries: [] });
+  await mount();
+  state.invoke.mockImplementation((_device, channel) => new Promise((resolve, reject) => {
+    if (channel === 'maker:pi-subagent:control') controls.push(resolve);
+    else if (channel === 'local-db:subagent-runs:detail') reads.push({ resolve, reject });
+    else resolve({ supported: true, entries: [] });
+  }));
+  return { controls, reads };
+}
+
+it.each([['steer', 'steer'], ['followUp', 'follow_up']])('allows stop once %s is accepted, without waiting for the refresh', async (id, action) => {
+  const { controls, reads } = await mountWithPendingReplies();
+  await typeDraft('Check the tests too');
+  await act(async () => button(`piSubagent.${id}`).click());
+  expect(button('piSubagent.stop').disabled).toBe(true);
+  await act(async () => button('piSubagent.stop').click());
+  expect(controlActions()).toEqual([action]);
+
+  await act(async () => controls[0]!({ ok: true, controlled: 1 }));
+  expect(reads).toHaveLength(1);
+  expect(host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')?.value).toBe('');
+  expect(button('piSubagent.stop').disabled).toBe(false);
+  await act(async () => button('piSubagent.stop').click());
+  expect(controlActions()).toEqual([action, 'stop']);
+
+  await act(async () => controls[1]!({ ok: true, controlled: 1 }));
+  await act(async () => reads[0]!.resolve({ supported: true, run: { ...run, status: 'failed' } }));
+  expect(host.textContent).toContain('message.renderer.statusRunning');
+  expect(reads).toHaveLength(2);
+  await act(async () => reads[1]!.resolve({ supported: true, run: { ...run, status: 'stopped' } }));
+  expect(host.textContent).toContain('message.renderer.statusStopped');
+});
+
+it('reports a failed refresh after an accepted direction as a load failure only', async () => {
+  const { controls, reads } = await mountWithPendingReplies();
+  await typeDraft('Check the tests too');
+  await act(async () => button('piSubagent.steer').click());
+  await act(async () => controls[0]!({ ok: true, controlled: 1 }));
+  await act(async () => reads[0]!.reject(new Error('read timed out')));
+  expect(host.textContent).toContain('message.piSubagentControl.loadFailed');
+  expect(host.textContent).not.toContain('message.piSubagentControl.controlFailed');
+});
+
+it('keeps a pending refresh out of the run opened next', async () => {
+  const { controls, reads } = await mountWithPendingReplies();
+  await typeDraft('Check the tests too');
+  await act(async () => button('piSubagent.steer').click());
+  await act(async () => controls[0]!({ ok: true, controlled: 1 }));
+  await act(async () => root.render(<PiSubagentControlSheet target={{ ...target, runIdOrAlias: 'spawn-2' }}
+    visible parentIsPi onClose={() => {}} onClosed={() => {}} />));
+  await act(async () => reads[1]!.resolve({ supported: true, run: { ...run, id: 'run-2' } }));
+  await act(async () => reads[0]!.resolve({ supported: true, run: { ...run, status: 'failed' } }));
+  expect(host.textContent).toContain('message.renderer.statusRunning');
+});
+
+it.each([
+  ['stop', run],
+  ['resume', { ...run, status: 'completed' } as SubagentRunDetail],
+])('keeps %s locked until the refresh shows the new run status', async (action, current) => {
+  const { controls, reads } = await mountWithPendingReplies(current);
+  if (action === 'resume') await typeDraft('Continue');
+  await act(async () => button(`piSubagent.${action}`).click());
+  await act(async () => controls[0]!({ ok: true, controlled: 1 }));
+  if (action === 'resume') await typeDraft('Continue again');
+  expect(button(`piSubagent.${action}`).disabled).toBe(true);
+  await act(async () => reads[0]!.resolve({ supported: true, run: current }));
+  await vi.waitFor(() => expect(button(`piSubagent.${action}`).disabled).toBe(false));
+  expect(controlActions()).toEqual([action]);
+});
+
 it('coalesces retries while a detail read is still in flight', async () => {
   let releaseSlowRead: ((value: unknown) => void) | undefined;
   let readCount = 0;

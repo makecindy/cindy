@@ -27,7 +27,7 @@ import {
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
 import { buildModelGroupRouteNote, modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
-import { modelGroupCandidateHasQuota, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
+import { modelGroupCandidateHasQuota, modelGroupHeadroom, pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
 import { createSshModelGroupSupport } from '../sshFilter.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
@@ -2223,5 +2223,110 @@ describe('minimum quota reserve floor', () => {
     expect(picked.index).toBe(1);
     expect(picked.image).toBe('fallback');
     expect(picked.trace[0]).toMatchObject({ state: 'skipped', why: 'belowReserve', reservePercent: 10 });
+  });
+
+  it('reports tightest monthly cap in trace quota instead of looser weekly window while preserving 5h short window separation', () => {
+    const MONTH_MS = 30 * 24 * HOUR;
+    const month = (usedPercent: number, resetInHours: number): ModelGroupTraceQuota => ({
+      usedPercent,
+      resetAtMs: NOW + resetInHours * HOUR,
+      windowMs: MONTH_MS,
+    });
+    const opencodeRoute: ModelGroupRoute = {
+      id: 'r-monthly-cap',
+      name: 'Claude Group',
+      strategy: 'expiring',
+      candidates: [
+        { agentKind: 'cc', providerId: 'command-code', model: 'deepseek' },
+        { agentKind: 'cc', providerId: 'opencode-go', model: 'deepseek' },
+      ],
+    };
+
+    const exhaustedMonth = month(100, 16);
+    const exhaustedPick = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(66, 48)]),
+      fact([fiveHour(1, 0.2), week(78, 70), exhaustedMonth]),
+    ], { now: NOW });
+    expect(exhaustedPick.index).toBe(0);
+    expect(exhaustedPick.trace[1]).toMatchObject({
+      state: 'skipped',
+      why: 'limited',
+      limitedUntilMs: exhaustedMonth.resetAtMs,
+      quota: exhaustedMonth,
+    });
+
+    const tightMonth = month(95, 24);
+    const tightMonthPick = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(66, 48)]),
+      fact([fiveHour(5, 3), week(50, 144), tightMonth]),
+    ], { now: NOW });
+    expect(tightMonthPick.trace[1]?.quota).toEqual(tightMonth);
+
+    const unknownSpanExhausted: ModelGroupTraceQuota = {
+      usedPercent: 100,
+      resetAtMs: NOW + 16 * HOUR,
+      windowMs: 0,
+    };
+    const unknownSpanPick = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(66, 48)]),
+      fact([fiveHour(1, 0.2), week(78, 70), unknownSpanExhausted]),
+    ], { now: NOW });
+    expect(unknownSpanPick.trace[1]).toMatchObject({
+      state: 'skipped',
+      why: 'limited',
+      limitedUntilMs: unknownSpanExhausted.resetAtMs,
+      quota: unknownSpanExhausted,
+    });
+
+    const healthyUnknownMonth: ModelGroupTraceQuota = {
+      usedPercent: 30,
+      resetAtMs: NOW + 15 * 24 * HOUR,
+      windowMs: 0,
+    };
+    const expiringWeeklyWins = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(50, 96)]),
+      fact([fiveHour(5, 4), week(10, 12), healthyUnknownMonth]),
+    ], { now: NOW });
+    expect(expiringWeeklyWins.index).toBe(1);
+    expect(expiringWeeklyWins.trace[1]).toMatchObject({
+      state: 'picked',
+      why: 'expiring',
+      quota: healthyUnknownMonth,
+    });
+
+    const nullResetUnknownMonth: ModelGroupTraceQuota = {
+      usedPercent: 30,
+      resetAtMs: null,
+      windowMs: 0,
+    };
+    const expiringWithNullResetMonth = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(50, 96)]),
+      fact([fiveHour(5, 4), week(10, 12), nullResetUnknownMonth]),
+    ], { now: NOW });
+    expect(expiringWithNullResetMonth.index).toBe(1);
+    expect(expiringWithNullResetMonth.trace[1]).toMatchObject({
+      state: 'picked',
+      why: 'expiring',
+      quota: nullResetUnknownMonth,
+    });
+
+    const weeklyHealthy = week(20, 72);
+    const fiveHourThrottledPick = pickModelGroupCandidate(opencodeRoute, [
+      fact([week(66, 48)]),
+      fact([fiveHour(100, 2), weeklyHealthy]),
+    ], { now: NOW });
+    expect(fiveHourThrottledPick.trace[1]).toMatchObject({
+      state: 'skipped',
+      why: 'limited',
+      limitedUntilMs: NOW + 2 * HOUR,
+      quota: weeklyHealthy,
+    });
+
+    const bothExhaustedEarly = week(100, 24);
+    const bothExhaustedLate = month(100, 240);
+    expect(modelGroupHeadroom([bothExhaustedEarly, bothExhaustedLate], NOW)).toEqual({
+      left: 0,
+      window: bothExhaustedLate,
+    });
   });
 });

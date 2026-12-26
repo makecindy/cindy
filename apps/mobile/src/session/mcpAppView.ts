@@ -14,6 +14,7 @@ export interface McpAppViewState {
   loading: boolean;
   ready?: true;
   height: number;
+  unmeasured?: true;
   focus?: { top: number; bottom: number };
   filesUnavailable?: boolean;
   error?: ReturnType<typeof mcpAppFailureKey> | 'mcpApps.mobileUpdateRequired' | 'mcpApps.webViewUpdateRequired' | 'mcpApps.pluginRevoked';
@@ -24,6 +25,8 @@ const viewSlots = new McpAppViewSlots();
 const sdkCache = new McpAppSdkCache(text => digestStringAsync(CryptoDigestAlgorithm.SHA256, text));
 
 export const MCP_APP_DEFAULT_HEIGHT = 320;
+export const MCP_APP_LOADING_HEIGHT = 80;
+const UNMEASURED_GRACE_MS = 1_500;
 export class McpAppView {
   readonly id = Array.from(getRandomBytes(24), (byte) => byte.toString(16).padStart(2, '0')).join('');
   readonly bridgeKey = Array.from(getRandomBytes(24), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -42,6 +45,7 @@ export class McpAppView {
   private resultDelivered = false;
   private pagePhase: 'static' | 'initializing' | 'ready' = 'static';
   private fallbackTimer?: ReturnType<typeof setTimeout>;
+  private unmeasuredTimer?: ReturnType<typeof setTimeout>;
   private pendingMeasurement?: { height: number; width: number; keyboardVisible: boolean };
   private readonly placeholder: number;
   private measuringWithKeyboard = false;
@@ -66,7 +70,7 @@ export class McpAppView {
   ) {
     this.heightCacheKey = JSON.stringify([deviceId, sessionId, clientId]);
     this.placeholder = placeholder;
-    this.state = { loading: true, height: placeholder };
+    this.state = { loading: true, height: placeholder, ...(isPageSession ? {} : { unmeasured: true as const }) };
     const sdkOwner = this.owner;
     let linkEpoch: number | undefined;
     const currentLinkEpoch = () => getUserCloseEpoch?.(deviceId);
@@ -160,6 +164,8 @@ export class McpAppView {
           this.pagePhase = 'ready';
           this.update({ loading: false });
           this.scheduleMeasurementFallback();
+          if (this.state.unmeasured && this.unmeasuredTimer === undefined)
+            this.unmeasuredTimer = setTimeout(() => this.update({ unmeasured: undefined }), UNMEASURED_GRACE_MS);
         }
         if (!this.isPageSession && message.method === 'ui/notifications/size-changed' &&
             typeof message.params?.height === 'number' && Number.isFinite(message.params.height) && message.params.height > 0) {
@@ -222,15 +228,23 @@ export class McpAppView {
     if (!sample || sample.width !== this.width || this.closing) return;
     this.hasSize = true;
     if (!sample.keyboardVisible && !Keyboard.isVisible?.()) this.heights.remember(this.heightCacheKey, sample.width, sample.height);
-    this.update({ height: sample.height });
+    clearTimeout(this.unmeasuredTimer);
+    this.update({ height: sample.height, unmeasured: undefined });
   }
   setWidth(width: number): void {
     if (Number.isFinite(width) && width > 0 && width !== this.width && !this.disposed) {
       this.width = width;
       this.heightGuard.resize(width);
-      if (!this.isPageSession && !this.hasSize) this.update({ height: this.heights.get(this.heightCacheKey, width) ?? this.placeholder });
-      else this.changed();
+      if (!this.isPageSession && !this.hasSize) {
+        const remembered = this.heights.get(this.heightCacheKey, width);
+        this.update({ height: remembered ?? this.placeholder, ...(remembered !== undefined ? { unmeasured: undefined } : {}) });
+      } else this.changed();
     }
+  }
+  adoptRememberedHeight(): void {
+    if (this.isPageSession || this.hasSize || this.disposed || !(this.width > 0)) return;
+    const remembered = this.heights.get(this.heightCacheKey, this.width);
+    if (remembered !== undefined) this.update({ height: remembered, unmeasured: undefined });
   }
   setViewport(width: number, height: number): void {
     this.setWidth(width);
@@ -348,6 +362,7 @@ export class McpAppView {
     this.packageAbort.abort();
     this.packageLink?.dispose();
     clearTimeout(this.fallbackTimer);
+    clearTimeout(this.unmeasuredTimer);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); });
     this.controller.prepareNativeClose();
