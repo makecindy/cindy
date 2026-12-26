@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, StrictMode, useState } from 'react';
+import { act, StrictMode, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { webcrypto } from 'node:crypto';
 import type { Editor } from '@tiptap/core';
@@ -89,6 +89,9 @@ import { McpAppCard } from '../McpAppCard';
 import {
   decideMcpAppRetention, finishMcpAppRetention, type McpAppRetentionEntry,
 } from '../../../../shared/mcpAppRetention';
+import {
+  RetainedSessionMessageStreams, type RetainedStreamMetadata,
+} from '@/features/cc-agent/RetainedSessionMessageStreams';
 import { GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
 import { GhostPanelGuestRegistry } from '../../../../main/cindy-brain/ghostPanelGuestRegistry';
 import { validateGhostManifest } from '../../../../shared/ghost';
@@ -1330,6 +1333,7 @@ function realRetentionCard(
   return {
     container,
     render,
+    renderNode: (node: ReactNode) => act(async () => root.render(node)),
     async open() {
       await render();
       await intersect(true);
@@ -3025,4 +3029,31 @@ it.each([0, 2])('binds a newly mounted V2 card when the first account arrives (i
     await card.dispose();
     setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
   }
+});
+
+it.each([false, true])('reopens a retained session card every time its conversation is shown again (v2=%s)', async retentionV2 => {
+  const card = realRetentionCard(retentionV2);
+  const show = (sessionId: string) => card.renderNode(
+    <RetainedSessionMessageStreams<RetainedStreamMetadata & { sessionId: string }>
+      activeKey={sessionId}
+      sessionId={sessionId}
+      retainable
+      streamProps={{ sessionId }}
+      renderStream={props => props.sessionId === 'card-task'
+        ? <McpAppCard sessionId="card-task" clientId="form" title="Form" plugin={{ name: 'Form' }} />
+        : <p>{props.sessionId}</p>}
+    />,
+  );
+  try {
+    await show('card-task');
+    await card.intersect(true);
+    await card.ready(1);
+    for (const view of [2, 3]) {
+      await show('other-task');
+      expect(card.closed()).toHaveLength(view - 1);
+      await show('card-task');
+      await card.intersect(true);
+      await card.ready(view);
+    }
+  } finally { await card.dispose(); }
 });

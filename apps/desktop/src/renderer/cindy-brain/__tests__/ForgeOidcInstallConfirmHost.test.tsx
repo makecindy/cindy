@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ReactElement, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import { ForgeOidcInstallConfirmHost } from '../ForgeOidcInstallConfirmHost';
 import enCommon from '../../i18n/locales/en/common.json';
@@ -17,7 +17,6 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  Trans: () => null,
   useTranslation: () => ({
     t: (key: string, options?: { id?: string }) => (options?.id ? `${key}:${options.id}` : key),
   }),
@@ -54,7 +53,7 @@ describe('ForgeOidcInstallConfirmHost', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  it('passes exact typed-id and selectable facts without adding a copy action', async () => {
+  it('shows selectable plugin facts and hosts without requiring typed plugin id', async () => {
     render(<ForgeOidcInstallConfirmHost />);
     await act(async () => {
       push?.({
@@ -67,33 +66,52 @@ describe('ForgeOidcInstallConfirmHost', () => {
 
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
     const options = mocks.confirm.mock.calls[0][0] as {
+      title: string;
+      description: string;
       content: ReactNode;
+      maxWidth: number;
       contentSelectable: boolean;
-      requireTypedConfirmation: { expected: string; label: ReactNode };
+      describeContent: boolean;
+      confirmText: string;
+      cancelText: string;
+      requireTypedConfirmation?: unknown;
     };
+    expect(options.maxWidth).toBe(460);
     expect(options.contentSelectable).toBe(true);
-    expect(options.requireTypedConfirmation.expected).toBe('acme-tool');
-    const label = options.requireTypedConfirmation.label as ReactElement<{
-      i18nKey: string;
-      values: { id: string };
-      components: { strong: ReactElement<{ className?: string }> };
-    }>;
-    expect(label.props.i18nKey).toBe('settings.ghosts.forgeOidcInstallConfirm.typedIdLabel');
-    expect(label.props.values).toEqual({ id: 'acme-tool' });
-    expect(label.props.components.strong.type).toBe('strong');
-    expect(label.props.components.strong.props.className).toContain('font-semibold');
+    expect(options.describeContent).toBe(true);
+    expect(options.requireTypedConfirmation).toBeUndefined();
+    expect('requireTypedConfirmation' in options).toBe(false);
 
     render(<>{options.content}</>);
     expect(screen.getByText('Acme Tool')).toBeTruthy();
     expect(screen.getByText('acme-tool')).toBeTruthy();
     expect(screen.getByText('api.acme.test')).toBeTruthy();
     expect(screen.getByText('files.acme.test')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.forgeOidcInstallConfirm.hostsLabel')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
     expect(resolveConfirm).toHaveBeenCalledWith('request-1', true);
-    expect(mocks.confirm.mock.calls[0][0]).toMatchObject({
+    expect(options).toMatchObject({
+      title: 'settings.ghosts.forgeOidcInstallConfirm.title',
+      description: 'settings.ghosts.forgeOidcInstallConfirm.description',
       confirmText: 'settings.ghosts.forgeOidcInstallConfirm.confirm',
       cancelText: 'settings.ghosts.forgeOidcInstallConfirm.cancel',
     });
+  });
+
+  it('resolves false when the user cancels confirmation', async () => {
+    mocks.confirm.mockResolvedValueOnce(false);
+    render(<ForgeOidcInstallConfirmHost />);
+    await act(async () => {
+      push?.({
+        requestId: 'request-cancel',
+        ghostId: 'acme-tool',
+        ghostName: 'Acme Tool',
+        hosts: ['api.acme.test'],
+      });
+    });
+
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-cancel', false));
   });
 
   it.each([
@@ -107,7 +125,7 @@ describe('ForgeOidcInstallConfirmHost', () => {
     expect(copy.debugDescription).not.toMatch(/向下列域名请求|向下列網域請求|to request debug tokens/);
   });
 
-  it('uses the debug copy for a local development copy and still requires the typed id', async () => {
+  it('uses the debug copy for a local development copy without requiring typed plugin id', async () => {
     render(<ForgeOidcInstallConfirmHost />);
     await act(async () => {
       push?.({
@@ -124,16 +142,26 @@ describe('ForgeOidcInstallConfirmHost', () => {
       title: string;
       description: string;
       content: ReactNode;
+      maxWidth: number;
+      contentSelectable: boolean;
+      describeContent: boolean;
       confirmText: string;
       cancelText: string;
-      requireTypedConfirmation: { expected: string };
+      requireTypedConfirmation?: unknown;
     };
     expect(options.title).toBe('settings.ghosts.forgeOidcInstallConfirm.debugTitle');
     expect(options.description).toBe('settings.ghosts.forgeOidcInstallConfirm.debugDescription');
     expect(options.confirmText).toBe('settings.ghosts.forgeOidcInstallConfirm.debugConfirm');
     expect(options.cancelText).toBe('settings.ghosts.forgeOidcInstallConfirm.debugCancel');
-    expect(options.requireTypedConfirmation.expected).toBe('acme-tool');
+    expect(options.maxWidth).toBe(460);
+    expect(options.contentSelectable).toBe(true);
+    expect(options.describeContent).toBe(true);
+    expect(options.requireTypedConfirmation).toBeUndefined();
+    expect('requireTypedConfirmation' in options).toBe(false);
     render(<>{options.content}</>);
+    expect(screen.getByText('Acme Tool')).toBeTruthy();
+    expect(screen.getByText('acme-tool')).toBeTruthy();
+    expect(screen.getByText('api.acme.test')).toBeTruthy();
     expect(screen.getByText('settings.ghosts.forgeOidcInstallConfirm.debugHostsLabel')).toBeTruthy();
     expect(resolveConfirm).toHaveBeenCalledWith('request-2', true);
   });
@@ -144,9 +172,7 @@ describe('ForgeOidcInstallConfirmHost', () => {
     ['en', enCommon],
     ['ja', jaCommon],
     ['ko', koCommon],
-  ])('%s 的手输提示用加粗 id 且不再用引号包裹', (_locale, common) => {
-    const label = common.settings.ghosts.forgeOidcInstallConfirm.typedIdLabel;
-    expect(label).toContain(' <strong>{{id}}</strong> ');
-    expect(label).not.toMatch(/[“”「」]/);
+  ])('%s does not keep the unused typedIdLabel key', (_locale, common) => {
+    expect('typedIdLabel' in common.settings.ghosts.forgeOidcInstallConfirm).toBe(false);
   });
 });

@@ -84,7 +84,7 @@ import {
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
-import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
+import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, withdrawFailedAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -173,6 +173,8 @@ import {
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
 } from '../makerSendTransaction.js';
+import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
+import { createWireNoteMemory } from '../wireNoteMemory.js';
 
 
 const mocks = vi.hoisted(() => {
@@ -299,6 +301,115 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   await flush();
   expect(dispatched).toHaveBeenCalledExactlyOnceWith('codex');
   expect(pending.get(sid)).toBeUndefined();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+});
+
+it.each([
+  { targetAgentKind: 'pi', configStaged: false },
+  { targetAgentKind: 'codex', configStaged: false },
+] as const)('retains input when withdrawing a failed switch from Pi to $targetAgentKind (automatic: $configStaged)', async ({ targetAgentKind, configStaged }) => {
+  const h = createHarness(), sid = 'withdraw-context-blocked-switch';
+  h.setAgentKind('pi');
+  const pending = createPendingAgentSwitchRegistry();
+  const row: AgentSwitchSessionRow = { id: sid, status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const onPendingSwitchChanged = vi.fn();
+  const failure = Object.assign(new Error('cannot verify context usage'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    enableFailedSwitchWithdrawal: true, pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    assertModelRouteUsable: async () => { throw failure; },
+    selectSameAgentModel: async () => { throw failure; },
+    onPendingSwitchChanged,
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(), setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(),
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  pending.set(sid, {
+    targetAgentKind, model: 'chosen', providerId: 'chosen-provider', configStaged,
+    ...(targetAgentKind === 'pi' ? { sameAgentSelection: true } : {}),
+  });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn();
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    dispatched(row.model);
+    return acceptedSend(...args);
+  });
+
+  await h.coordinator.ensureQueueRestored(sid);
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  const publish = vi.fn();
+  const token = onPendingSwitchChanged.mock.lastCall?.[1]?.withdrawalToken;
+  expect(await withdrawFailedAgentSwitch(pending, sid, token, publish)).toBe(true);
+  await flush();
+  expect(pending.get(sid)).toBeUndefined();
+  expect(publish).toHaveBeenCalledOnce();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original-client' }]);
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  expect(switchDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledExactlyOnceWith('old'));
+  await flush();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
+});
+
+it('retains input when an automatic cross-engine switch is rejected for unknown context usage', async () => {
+  const h = createHarness(), sid = 'automatic-context-blocked-switch';
+  h.setAgentKind('pi');
+  const pending = createPendingAgentSwitchRegistry();
+  const row: AgentSwitchSessionRow = { id: sid, status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const onPendingSwitchChanged = vi.fn();
+  const failure = Object.assign(new Error('cannot verify context usage'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    enableFailedSwitchWithdrawal: true, pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    assertModelRouteUsable: async () => { throw failure; },
+    selectSameAgentModel: async () => { throw failure; },
+    onPendingSwitchChanged,
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(), setSessionProvider: vi.fn(), insertBoundaryMessage: vi.fn(),
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  pending.set(sid, { targetAgentKind: 'codex', model: 'chosen', providerId: 'chosen-provider', configStaged: true });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn();
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    dispatched(row.model);
+    return acceptedSend(...args);
+  });
+
+  await h.coordinator.ensureQueueRestored(sid);
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  expect(pending.get(sid)).toBeUndefined();
+  const failedSwitch = onPendingSwitchChanged.mock.calls.find(
+    ([id, projection]) => id === sid && projection?.preparation === 'failed',
+  )?.[1];
+  expect(failedSwitch).toMatchObject({ targetAgentKind: 'codex' });
+  expect(failedSwitch).not.toHaveProperty('withdrawalToken');
+  expect(onPendingSwitchChanged.mock.lastCall?.[1]).toBeNull();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original-client' }]);
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  expect(switchDeps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+
+  await h.coordinator.retryLastError(sid, 'original-client');
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledExactlyOnceWith('old'));
+  await flush();
   expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
@@ -3834,6 +3945,7 @@ function createHarness(opts?: {
   claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
+  isAwaitingBackgroundTasks?: AgentInputCoordinatorDeps['isAwaitingBackgroundTasks'];
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
   onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
   restoreLocalTaskActionGuard?: AgentInputCoordinatorDeps['restoreLocalTaskActionGuard'];
@@ -4014,6 +4126,7 @@ function createHarness(opts?: {
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
     ...(opts?.supportsSameTurnSteer ? { supportsSameTurnSteer: opts.supportsSameTurnSteer } : {}),
+    ...(opts?.isAwaitingBackgroundTasks ? { isAwaitingBackgroundTasks: opts.isAwaitingBackgroundTasks } : {}),
     ...(opts?.remoteStartupRecovery ? { remoteStartupRecovery: opts.remoteStartupRecovery } : {}),
     isLiveTurnRunning: () => {
       if (liveRunningOverride === 'unknown') return undefined;
@@ -8646,6 +8759,65 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
+  it('records fixed unsent input lifecycle diagnostics without message or identity fields', async () => {
+    const h = createHarness();
+    const sid = 'private-session-id';
+    const clientId = 'private-client-id';
+    const text = 'private message body';
+    const errorText = 'private error detail';
+    const diagnostics = () => mocks.logger.info.mock.calls
+      .filter(([event]) => event === 'unsent input diagnostic');
+
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', errorText));
+    h.coordinator.enqueue(sid, makeItem(clientId, text));
+    await flush();
+    h.sendToAgent.mockResolvedValueOnce(sendSuccess());
+    h.coordinator.enqueue(sid, makeItem('private-followup', 'private followup'));
+    await flush();
+    const retained = h.coordinator.getProjection(sid).unsentInputs![0]!;
+    const snapshot = structuredClone(h.persistQueueSnapshot.mock.calls.at(-1)![1]);
+    expect(diagnostics()).toEqual([
+      ['unsent input diagnostic', { stage: 'retain', reason: 'failed_head_retired' }],
+    ]);
+
+    await h.coordinator.mutateUnsentInput(sid, {
+      clientId, generation: 'stale-generation', action: 'delete',
+    });
+    await h.coordinator.mutateUnsentInput(sid, {
+      clientId, generation: retained.generation, action: 'delete',
+    });
+    await h.coordinator.mutateUnsentInput(sid, {
+      clientId, generation: retained.generation, action: 'delete',
+    });
+
+    const restarted = createHarness();
+    restarted.setLoadQueueSnapshot(async () => snapshot);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    const restored = restarted.coordinator.getProjection(sid).unsentInputs![0]!;
+    await restarted.coordinator.mutateUnsentInput(sid, {
+      clientId, generation: restored.generation, action: 'retry',
+    });
+    await flush();
+
+    expect(diagnostics()).toEqual([
+      ['unsent input diagnostic', { stage: 'retain', reason: 'failed_head_retired' }],
+      ['unsent input diagnostic', { stage: 'mutate', reason: 'delete_stale' }],
+      ['unsent input diagnostic', { stage: 'mutate', reason: 'delete_applied' }],
+      ['unsent input diagnostic', { stage: 'mutate', reason: 'delete_missing' }],
+      ['unsent input diagnostic', { stage: 'restore', reason: 'snapshot' }],
+      ['unsent input diagnostic', { stage: 'mutate', reason: 'retry_queued' }],
+    ]);
+    for (const [, meta] of diagnostics()) {
+      expect(Object.keys(meta as object).sort()).toEqual(['reason', 'stage']);
+      expect(JSON.stringify(meta)).toMatch(/^\{"stage":"[a-z_]+","reason":"[a-z_]+"\}$/);
+    }
+    const serialized = JSON.stringify(diagnostics());
+    for (const sensitive of [sid, clientId, text, errorText, '/repo', retained.generation, 'stale-generation']) {
+      expect(serialized).not.toContain(sensitive);
+    }
+  });
+
   it('explicit user input keeps the failed queue head unsent and dispatches the new message', async () => {
     const h = createHarness();
     const sid = 'enqueue-unlocks-queue-head-recovery';
@@ -12773,6 +12945,133 @@ describe('AgentInputCoordinator stop and drain boundaries', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-2']);
     expect(projection.queueAbortPending).toBe(false);
+  });
+});
+
+describe('AgentInputCoordinator input while only background tasks run', () => {
+  const sid = 'background-wait';
+  async function waitingHarness(opts: Parameters<typeof createHarness>[0] = {}) {
+    let awaiting = false;
+    const h = createHarness({ isAwaitingBackgroundTasks: () => awaiting, ...opts });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('origin', 'start a background agent'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    return { h, setAwaiting: (value: boolean) => { awaiting = value; } };
+  }
+  const queuedIds = (h: ReturnType<typeof createHarness>) =>
+    h.coordinator.getProjection(sid).pendingQueue.map((item) => item.clientId);
+
+  it('delivers a new user message without waiting for the background task', async () => {
+    const { h, setAwaiting } = await waitingHarness();
+    setAwaiting(true);
+    h.coordinator.enqueue(sid, makeItem('follow-up', 'how is it going'));
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.steerToAgent.mock.calls[0]?.[1]).toMatchObject({ content: 'how is it going' });
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(queuedIds(h)).toEqual([]);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, recovery: null });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps messages queued during a reply and delivers them in order at each background boundary', async () => {
+    const { h, setAwaiting } = await waitingHarness();
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    h.coordinator.enqueue(sid, makeItem('second', 'second'));
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h)).toEqual(['first', 'second']);
+
+    h.steerToAgent.mockImplementation(async () => { setAwaiting(false); });
+    for (const [text, remaining] of [['first', ['second']], ['second', []]] as const) {
+      setAwaiting(true);
+      h.coordinator.wakeSession(sid, 'turn-continuation-boundary');
+      await flush();
+      expect(h.steerToAgent.mock.lastCall?.[1]).toMatchObject({ content: text });
+      expect(queuedIds(h)).toEqual(remaining);
+    }
+    expect(h.steerToAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it.each<[string, Partial<AgentInputQueuedMessage>]>([
+    ['scheduler', { origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'n', runId: 'r' } as never }],
+    ['worker report', { origin: { kind: 'orca', senderSessionId: 'worker', senderLabel: 'Worker' } as never }],
+    ['another task', { origin: { kind: 'session', senderSessionId: 'other', displayText: 'q' } as never }],
+    ['chat channel', { origin: { kind: 'telegram' } as never }],
+    ['automatic resume', { autoResume: true }],
+    ['continue action', { originalSyntheticTrigger: 'continue', text: '[UI_ACTION_TRIGGER]continue' }],
+    ['plugin', { sourcePlugin: { pluginId: 'p', name: 'P' } as never }],
+    ['shared guest', { sharedTaskAuthor: { id: 'guest', name: 'Guest' } as never }],
+    ['silent input', { silent: true }],
+    ['plan-mode request', { createOpts: { ...makeItem('x', 'x').createOpts, planMode: true } }],
+  ])('leaves a %s message on its existing queue path', async (_label, patch) => {
+    const { h, setAwaiting } = await waitingHarness();
+    setAwaiting(true);
+    h.coordinator.enqueue(sid, makeItem('other', 'other input', patch));
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h)).toEqual(['other']);
+  });
+
+  it.each(['interaction', 'credential-switch', 'unsupported', 'edit-lock', 'held', 'compact'] as const)(
+    'does not bypass a %s gate', async (gate) => {
+      const { h, setAwaiting } = await waitingHarness(
+        gate === 'unsupported' ? { supportsSameTurnSteer: () => false } : {},
+      );
+      if (gate === 'compact') await h.coordinator.compact(sid, makeItem('c', 'c').createOpts);
+      h.coordinator.enqueue(sid, makeItem('follow-up', 'follow up'));
+      await flush();
+      if (gate === 'interaction') h.setPendingInteraction(true);
+      if (gate === 'credential-switch') h.setHasPendingCredentialSwitch(() => true);
+      if (gate === 'edit-lock') h.coordinator.setEditLock(sid, 'follow-up', true);
+      if (gate === 'held') h.coordinator.hold(sid, 'follow-up');
+      setAwaiting(true);
+      h.coordinator.wakeSession(sid, 'turn-continuation-boundary');
+      await flush();
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(queuedIds(h)).toEqual(['follow-up']);
+    });
+
+  it('keeps a rejected message queued without retrying until the turn ends', async () => {
+    const { h, setAwaiting } = await waitingHarness();
+    setAwaiting(true);
+    h.steerToAgent.mockRejectedValue(new Error('delivery failed'));
+    h.coordinator.enqueue(sid, makeItem('follow-up', 'follow up'));
+    await flush();
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(queuedIds(h)).toEqual(['follow-up']);
+
+    setAwaiting(false);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.lastCall?.[1]).toMatchObject({ content: 'follow up' });
+    expect(queuedIds(h)).toEqual([]);
+  });
+
+  it('sends the message once as a normal turn when the background task ends during delivery', async () => {
+    const { h, setAwaiting } = await waitingHarness();
+    setAwaiting(true);
+    h.steerToAgent.mockImplementationOnce(async () => {
+      setAwaiting(false);
+      h.setRunning(false);
+      throw new Error('No active Claude turn to steer');
+    });
+    h.coordinator.enqueue(sid, makeItem('follow-up', 'follow up'));
+    await flush();
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.lastCall?.[1]).toMatchObject({ content: 'follow up' });
+    expect(queuedIds(h)).toEqual([]);
   });
 });
 
@@ -21807,6 +22106,21 @@ describe('Orca report durable recovery', () => {
     expect(h.sendToAgent).not.toHaveBeenCalled();
   });
 
+  it('re-checks a restored account-switch wait with its marker and passes it back to the timer', async () => {
+    const h = createHarness();
+    const record = { id: 'switch-wait', sessionId: 'lead', resumeAt: 9_000_000, attempts: 0,
+      savedAt: 1_000, route: 'route', kind: 'active-turn' as const, accountSwitch: true,
+      item: makeItem('old-quota', 'Old quota input'), error: 'weekly limit' };
+    const isEligible = vi.fn(async (_sessionId: string, options?: { accountSwitch?: boolean }) =>
+      options?.accountSwitch === true);
+    const restore = vi.fn(() => true);
+    await createSavedQuotaRestoreHarness(h.coordinator, {
+      readAll: () => [record], validate: async () => true, isEligible, restore,
+    })('lead');
+    expect(isEligible).toHaveBeenCalledWith('lead', { accountSwitch: true });
+    expect(restore).toHaveBeenCalledWith('lead', expect.any(Number), record.resumeAt, 0, false, false, true);
+  });
+
   it.each(['ack', 'persistence'])('preserves a newer Stop when a previous user steer completes after %s', async stage => {
     const h = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
     await h.coordinator.ensureQueueRestored('lead');
@@ -22637,14 +22951,18 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     } finally { explicitModel.mockRestore(); vi.useRealTimers(); }
   });
 
-  it('resends the first Pi child task input to the backup after a gateway 429', async () => {
+  it.each([
+    ['pi', 'pi'],
+    ['codex', 'codex'],
+    ['cc', 'claude-code'],
+  ] as const)('resends the first %s child task input to the backup after a gateway 429', async (modelGroupAgent, engineKind) => {
     const { h, guard, fail } = availabilityHarness();
-    const sid = 'pi-billing';
+    const sid = `${modelGroupAgent}-billing`;
     const item = availabilityInput();
     const candidates: ModelGroupCandidate[] = [
-      { agentKind: 'pi', providerId: 'gateway-primary', model: 'chatgpt/gpt-6.1-sol' },
-      { agentKind: 'pi', providerId: 'gateway-backup', model: 'chatgpt/gpt-6.1-sol' },
-      { agentKind: 'pi', providerId: 'gateway-reserve', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-primary', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-backup', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-reserve', model: 'chatgpt/gpt-6.1-sol' },
     ];
     const [current, backup] = candidates as [ModelGroupCandidate, ModelGroupCandidate, ModelGroupCandidate];
     const groupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
@@ -22667,7 +22985,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     const runtimeFallback = vi.fn(createSessionRuntimeFallback<Session>({
       maker: { getSession: () => undefined, closeSession: vi.fn() },
       readSessionRuntimeProfiles: async () => ({
-        effective: { agentKind: 'pi', model: current.model, providerId: current.providerId, effort: null, fastMode: false },
+        effective: { agentKind: engineKind, model: current.model, providerId: current.providerId, effort: null, fastMode: false },
         control: { pending: null, generation: 0, visitedRoutes: [], fallbackHop: 0 },
       }),
       canApplyAutomaticRuntimeSelection: () => true, readSessionRuntimeFallbackSettings: () => ({ enabled: true }),
@@ -22685,7 +23003,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
         setPendingHandoff: vi.fn(), withCloseSuppressed: (_id, fn) => fn(), log: mocks.logger,
         bootstrapSwitchedSession: async () => {
           liveSend = row.providerId === backup.providerId ? backupSend : reserveSend;
-          h.setAgentKind(row.agentKind === 'pi' ? 'pi' : 'codex');
+          h.setAgentKind(row.agentKind === 'cc' ? 'claude-code' : row.agentKind === 'codex' ? 'codex' : 'pi');
         },
       },
       readModelGroupFallbackCandidate: async (id, _profile, _visited, recovery) => {
@@ -22721,7 +23039,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     const handleError = vi.fn(hooks.onResumableTurnError);
     h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
     h.onResumableTurnError.mockImplementation(handleError);
-    h.setAgentKind('pi');
+    h.setAgentKind(engineKind);
     const send = h.sendToAgent.getMockImplementation()!;
     h.sendToAgent.mockImplementation(async (...args) => {
       if (!liveSend) throw new Error('Engine was closed and has not been bootstrapped');
@@ -22797,7 +23115,15 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
       expect(result.ok, result.message).toBe(true);
       expect(result.modelGroup).toBe('group');
       await flush();
-      await fail(sid, { errorMessage: `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${Date.now() + 60 * 60_000}}}` });
+      const resetAt = Date.now() + 60 * 60_000;
+      const errorMessage = `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
+      if (engineKind === 'pi') {
+        await fail(sid, { errorMessage });
+      } else {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'error', errorMessage, { errorStatus: 429 });
+        await flush();
+      }
       await vi.advanceTimersByTimeAsync(3_000);
       await flush();
       expect(primarySend).toHaveBeenCalledOnce();
@@ -27676,11 +28002,10 @@ describe('task receipt review intent', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     await h.sendToAgent.mock.results[0]?.value;
+    expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
     if (rejectedAtCoordinator) {
-      expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
       expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBeUndefined();
     } else {
-      expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
       expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
     }
   });
@@ -27711,6 +28036,101 @@ describe('task receipt review intent', () => {
       expect(opts[FORWARDED_REQUEST_RECEIPT]).toEqual({ kind: 'agent-request', request: request(sid) });
     }
     expect(await restoreAutoReviewSteerIntent(receiptText, opts, async () => history, sid)).toBe('');
+  });
+
+  it('does not keep a live grant when a task receipt turn fails history validation', async () => {
+    const sid = 'buddy-task-receipt-send-live-grant';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-1', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    let sendOpts: Parameters<typeof appendAutoReviewUserIntent>[2];
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'runtime', agentKind: 'codex', workDir: '/answer', remoteHostId: null, isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts) => {
+        sendOpts = opts as Parameters<typeof appendAutoReviewUserIntent>[2];
+        await opts?.onAccepted?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
+      statDirectory: async () => ({ isDirectory: () => true }),
+      getSession: () => session, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {}, checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/answer',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/answer', model: 'm' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {}, prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (_id, row) => {
+        history.push(JSON.parse(JSON.stringify({ ...row, createdAt: history.length + 1 })));
+      },
+      readAutoReviewHistory: async () => history, isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    const h = createHarness();
+    h.sendToAgent.mockImplementation(async (...args) => {
+      const result = await transaction.sendToAgentAccepted(...args);
+      expect(result.accepted).toBe(true);
+      return sendSuccess();
+    });
+    h.coordinator.enqueue(sid, makeItem('receipt-turn-unknown', receiptText, {
+      origin: { kind: 'session', senderSessionId: 'child-task', displayText: receiptText, dispatchReceipt: { status: 'done' } },
+      autoReviewUserText: { kind: 'agent-request', request: { sessionId: sid, clientId: 'unknown-owner', plainBody: true } },
+    }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    await h.sendToAgent.mock.results[0]?.value;
+    expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    expect(appendAutoReviewUserIntent(ownerText, receiptText, sendOpts)).toBe('');
+  });
+
+  it('does not keep a live grant when a task receipt steer fails history validation', async () => {
+    const sid = 'buddy-task-receipt-steer-live-grant';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-turn', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    const h = createHarness();
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('owner-turn', ownerText, { autoReviewUserText: ownerText }));
+    await flush();
+    const session = {
+      id: sid, agentKind: 'codex', capabilities: { sameTurnSteer: { supported: true } },
+      isTurnRunning: () => true, getTurnGeneration: () => 1,
+      steer: vi.fn(async () => {}),
+    };
+    const steer = createMakerSteerTransaction({
+      maker: { getSession: () => session as never, getSessionMeta: async () => ({ title: 't' }) },
+      assertInputAllowed: async () => {}, assertInputCurrent: () => {},
+      prepareUserMessageForAgent: async (_id, message) => message as never,
+      readReplyQuoteNote: async () => null,
+      readAutoReviewHistory: async () => history,
+      readSessionSource: async () => null,
+      getHostSourceDevice: () => undefined,
+      getResolvedMainLocale, getMainClassicalStyle,
+      wireNoteMemory: createWireNoteMemory(),
+      inputHandoffSteerNote: () => null, inputHandoffNoteDelivered: () => {},
+      mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      publishUiSessionIntervention: () => {}, log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    h.steerToAgent.mockImplementation(async (...args) => { await steer(...args); });
+    await h.coordinator.steer(sid, makeItem('receipt-steer-unknown', receiptText, {
+      origin: { kind: 'session', senderSessionId: 'child-task', displayText: receiptText, dispatchReceipt: { status: 'done' } },
+      autoReviewUserText: { kind: 'agent-request', request: { sessionId: sid, clientId: 'unknown-owner', plainBody: true } },
+    }));
+    expect(session.steer).toHaveBeenCalledOnce();
+    const steerOpts = (session.steer.mock.calls[0] as unknown[])[1] as Parameters<typeof appendAutoReviewUserIntent>[2];
+    expect(steerOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    expect(appendAutoReviewUserIntent(ownerText, receiptText, steerOpts)).toBe('');
   });
 });
 
@@ -29816,6 +30236,40 @@ describe('queued steer and original turn failure', () => {
     await t.failTurn();
     expect(t.h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(latestProjection(t.h.projections).recovery).toMatchObject({ kind: 'active-turn' });
+  });
+
+  it.each(['steer refused', '[NO_ACTIVE_TURN] ended'])('keeps a failed turn pending when a direct composer steer is rejected late with %s', async (reason) => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'direct-composer-late-steer-failure';
+    const entered = deferred<void>();
+    const gate = deferred<void>();
+    h.steerToAgent.mockImplementationOnce(async () => {
+      entered.resolve();
+      await gate.promise;
+    });
+    h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
+    await flush();
+    h.coordinator.enqueue(sid, makeItem('q-2', 'second'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    const pending = h.coordinator.steer(sid, makeItem('composer-1', 'new instruction'), { touchUserSend: true });
+    await entered.promise;
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn exploded');
+    await flush();
+    expect(latestProjection(h.projections).recovery).toMatchObject({ kind: 'active-turn' });
+
+    gate.reject(new Error(reason));
+    await expect(pending).resolves.toBe(false);
+    await flush();
+
+    const projection = latestProjection(h.projections);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(projection.error).toBe('turn exploded');
+    expect(projection.recovery).toMatchObject({ kind: 'active-turn' });
+    expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-2']);
   });
 });
 

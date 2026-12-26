@@ -405,6 +405,12 @@ export class DesktopRemoteVoiceClient {
       started.inputGeneration >= 0
         ? started.inputGeneration
         : 0;
+    const serverModel =
+      typeof started?.serverModel === 'string' &&
+      started.serverModel.length > 0 &&
+      started.serverModel.length <= 128
+        ? started.serverModel
+        : undefined;
     call.mode = started?.mode === 'speech' ? 'speech' : 'realtime';
     call.submitRetainedText = started?.submitRetainedText === true;
     call.started = true;
@@ -421,6 +427,7 @@ export class DesktopRemoteVoiceClient {
       mode: call.mode,
       openingGreeting: started?.openingGreeting === true,
       playInteractionSound: started?.playInteractionSound !== false,
+      ...(serverModel ? { serverModel } : {}),
       ...(call.submitRetainedText ? { submitRetainedText: true as const } : {}),
     };
   }
@@ -1001,6 +1008,13 @@ export class DesktopRemoteVoiceClient {
           this.attachAudioGate(call);
         }
         this.emit(call, { type: 'realtime-reconnected' }, inputGeneration);
+        return;
+      case 'realtime-model':
+        this.emit(
+          call,
+          { type: 'realtime-model', ...(ev.serverModel ? { serverModel: ev.serverModel } : {}) },
+          inputGeneration,
+        );
         return;
       case 'speaker-filtered':
         this.emit(call, { type: 'speaker-filtered' }, inputGeneration);

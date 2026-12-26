@@ -1,7 +1,6 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
-import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
 import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead, parseAutoRunStartedAt } from './protocol.generated';
-import { hostGroups, hostGroupHistory } from './groupChats';
+import { hostGroups, hostGroupHistory, hostGroupSend } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
 import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
@@ -234,8 +233,7 @@ export class HomeDevices {
           const last = taskPage(visible, sessionId).reverse().find(hasMessageContent);
           return !!last?.voiceCall;
         };
-        peer.groupSend = (groupId, input) => call('maker:remote-resources:invoke', [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-          primitives: BOT_GROUP_CLIENT_PRIMITIVES, locale: app.locale }, collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(groupId), input }]);
+        peer.groupSend = (groupId, input) => hostGroupSend(call, groupId, input, app.locale);
         peer.groupHistory = groupId => hostGroupHistory(call, groupId, app.locale);
         peer.bots.refresh();
         peer.groups.refresh().then(() => {

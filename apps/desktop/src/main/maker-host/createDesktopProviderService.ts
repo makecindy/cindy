@@ -119,6 +119,7 @@ import {
   setOAuthTokenReader,
   setProviderOAuthTokenReader,
   setProviderViewsReader,
+  type OAuthTokenReader,
   type ProviderOAuthTokenReadOptions,
 } from './provider-route.js';
 import { setDiagnosticsKeyReader, setDiagnosticsOAuthTokenReader } from './provider-diagnostics.js';
@@ -354,11 +355,11 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     },
   });
   addProviderSecretsClearedListener(handleProviderSecretsCleared);
-  const readOAuthToken = (providerId: string): Promise<string | null> => {
+  const readOAuthToken: OAuthTokenReader = (providerId, captureTiming) => {
     const provider = getActiveCatalog().providers.find((p) => p.id === providerId);
     const storageProviderId =
       provider?.source === 'user' ? storedCustomProviderId(providerId) : providerId;
-    return readGenericOAuthAccessToken(storageProviderId, provider?.auth.oauth);
+    return readGenericOAuthAccessToken(storageProviderId, provider?.auth.oauth, captureTiming);
   };
   setOAuthTokenReader(readOAuthToken);
   setDiagnosticsOAuthTokenReader(readOAuthToken);

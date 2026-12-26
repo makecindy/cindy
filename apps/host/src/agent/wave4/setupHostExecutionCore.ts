@@ -133,7 +133,7 @@ export async function runSetupHostExecution(
       if (version < 3 || skill.state !== 'present' || !skill.catalogScope || !skill.version ||
           (origin !== 'installed' && origin !== 'published')) expired();
       current();
-      const installed = await ports.findSkill(skill.name).catch(() => null);
+      const installed = await ports.findSkill(skill.name, snapshot.skills.find(item => item.name === skill.name)).catch(() => null);
       current();
       if (!installed || installed.catalogScope !== skill.catalogScope || installed.version !== skill.version ||
           installed.enabled !== skill.enabledOnSource) expired();
