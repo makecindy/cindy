@@ -273,16 +273,27 @@ test('an account linked to another Claude login stops before the next message on
   assert.deepEqual(f.launchedAs(), [SECOND]);
 });
 
-test('a paused account keeps its old tasks and takes no new ones', unix, async t => {
+test('a paused account takes no new tasks, and its old ones stop instead of moving', unix, async t => {
   const f = await fixture(t);
   await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
   await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: account.id !== THIRD })) }));
 
   await f.runTask('new-task', 'anthropic');
-  await f.runTask('old-task', 'anthropic').catch(() => undefined);
+  await assert.rejects(f.runTask('old-task', 'anthropic'), /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
 
-  assert.equal(f.launchedAs()[0], THIRD);
-  assert.ok(f.launchedAs().slice(1).every(account => account === SECOND), JSON.stringify(f.launchedAs()));
+  assert.deepEqual(f.launchedAs(), [THIRD]);
+  assert.equal(readAccountBinding('task:old-task', 'anthropic')?.accountId, SECOND);
+});
+
+test('signing in to the main Claude account again counts at once', unix, async t => {
+  const f = await fixture(t, { default: { signedIn: false }, [SECOND]: { signedIn: false }, [THIRD]: { signedIn: false } });
+  await assert.rejects(f.runTask('before', 'anthropic'));
+  f.setAccount('default');
+
+  assert.equal((await f.config.claudeNative.runClaudeCliLogin(new AbortController().signal)).ok, true);
+
+  await f.runTask('after', 'anthropic');
+  assert.deepEqual(f.launchedAs(), [MAIN]);
 });
 
 test('reopening a task resumes it on the account it ran on, even with another account first in line', unix, async t => {

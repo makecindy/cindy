@@ -6,12 +6,8 @@ import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../maker-h
 export async function readCodexTokenFile(directory: string, webUsage: boolean) {
   const authPath = path.join(directory, 'auth.json');
   const file = await open(authPath, 'r');
-  const sameFile = (a: Stats, b: Stats) =>
-    a.dev === b.dev &&
-    a.ino === b.ino &&
-    a.size === b.size &&
-    a.mtimeMs === b.mtimeMs &&
-    a.ctimeMs === b.ctimeMs;
+  const sameFile = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size
+    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
   try {
     const before = await file.stat();
     if (before.size > 1024 * 1024)
@@ -34,13 +30,9 @@ export async function readCodexTokenFile(directory: string, webUsage: boolean) {
     }
     if (typeof raw.tokens?.access_token !== 'string' || !raw.tokens.access_token)
       throw new Error('Codex account authentication bridge is unavailable');
-    const jwtSource = typeof raw.tokens.id_token === 'string' && raw.tokens.id_token
-      ? raw.tokens.id_token
-      : raw.tokens.access_token;
+    const jwtSource = typeof raw.tokens.id_token === 'string' && raw.tokens.id_token ? raw.tokens.id_token : raw.tokens.access_token;
     const claims = readChatgptIdTokenClaims(jwtSource);
-    const identity = typeof claims?.email === 'string' && claims.email.trim().length > 0
-      ? claims.email.trim()
-      : undefined;
+    const identity = typeof claims?.email === 'string' && claims.email.trim().length > 0 ? claims.email.trim() : undefined;
     return {
       accessToken: raw.tokens.access_token as string,
       chatgptAccountId: webUsage ? codexWorkspaceIdFromTokens(raw.tokens)

@@ -44,7 +44,7 @@ import { getActiveCatalog, isXdGatewayPaymentRequiredRoute, setXdGatewayModels }
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
 import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
-import { readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
+import { accountDirectory, accountOwnerPrefix, readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { MODEL_GROUP_ALIGNMENT_WINDOW_MS } from '../../../desktop/src/main/model-groups/alignmentCore.ts';
@@ -1193,12 +1193,24 @@ test('Host confirms only an account applied to the task, including replacement',
   assert.equal(readSessionBoundSubscriptionAccount(sessionId, 'openai'), 'default');
 });
 
+async function signInToChatgpt(profileDir: string, extra: string[] = []) {
+  bindNativeProviderAuth('openai', { instanceIsolated: true });
+  await updatePool('openai', pool => ({
+    ...pool, legacyCodexDefault: true, accounts: [...pool.accounts, ...extra.map(id => ({ ...pool.accounts[0]!, id }))],
+  }));
+  for (const [index, directory] of [path.join(profileDir, 'codex-home'), ...extra.map(id => accountDirectory('openai', id))].entries()) {
+    const claims = { email: `account-${index}@example.invalid`, sub: `account-${index}`, 'https://api.openai.com/auth': { chatgpt_account_id: `workspace-${index}` } };
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'auth.json'), JSON.stringify({ tokens: { access_token: 'synthetic', account_id: `workspace-${index}`,
+      id_token: ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'synthetic'].join('.') } }), { mode: 0o600 });
+  }
+}
+
 test('Host smart routing always reads subscription quota and uses credits fallback only with opt-in', { timeout: TEST_TIMEOUT_MS }, async t => {
   const providers = subscriptionThenManaged('fixture/first', 'Fixture First');
   const h = await createHarness(t, { realRoutes: true, providers });
   assert.ok(h.groups);
-  bindNativeProviderAuth('openai');
-  await updatePool('openai', pool => pool);
+  await signInToChatgpt(h.profileDir);
   const updatedAt = Date.now();
   const primary = { usedPercent: 100, windowMinutes: 10080, resetsAt: Math.ceil(updatedAt / 1000) + 3600 };
   await writeStoredAccountUsage('openai', 'default', {
@@ -1248,11 +1260,8 @@ test('Host keeps quota and availability for a multi-account source without offer
   const providers = subscriptionThenManaged('fixture/pool', 'Fixture Pool');
   const h = await createHarness(t, { realRoutes: true, providers });
   assert.ok(h.groups);
-  bindNativeProviderAuth('openai');
-  const second = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
-  await updatePool('openai', pool => ({
-    ...pool, accounts: [...pool.accounts, { ...pool.accounts[0]!, id: second }],
-  }));
+  const second = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000001`;
+  await signInToChatgpt(h.profileDir, [second]);
   const updatedAt = Date.now();
   const primary = { usedPercent: 100, windowMinutes: 10080, resetsAt: Math.ceil(updatedAt / 1000) + 3600 };
   for (const id of ['default', second]) {
@@ -1295,8 +1304,7 @@ test('Host smart routing reads the quota of the model it would run, not the gene
   const providers = subscriptionThenManaged('fixture/spark', 'Fixture Spark');
   const h = await createHarness(t, { realRoutes: true, providers });
   assert.ok(h.groups);
-  bindNativeProviderAuth('openai');
-  await updatePool('openai', pool => pool);
+  await signInToChatgpt(h.profileDir);
   const updatedAt = Date.now();
   const resetsAt = Math.ceil(updatedAt / 1000) + 3600;
   await writeStoredAccountUsage('openai', 'default', {

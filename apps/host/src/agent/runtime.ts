@@ -630,7 +630,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const codexAuth = createCodexLocalCliAuth(options.gateway, options.resolveProviderRoute, path.join(options.userDataDir, 'codex-home'), options.providerConfig.codexAccounts, options.providerConfig,
     options.codexRuntime ? {
       invalidate: (reason, context) => options.codexRuntime!.invalidateNative(reason, context),
-      onAuthBoundary: () => options.codexRuntime!.subscriptions.bridge.clearChatgptBridgeCredentialCache(),
+      onAuthBoundary() { options.codexRuntime!.subscriptions.bridge.clearChatgptBridgeCredentialCache(); options.providerConfig.subscriptionAccounts?.loginChanged('openai'); },
       afterLogin: () => options.codexRuntime!.authBoundary.afterLogin(),
       afterLogout: () => options.codexRuntime!.authBoundary.afterLogout(),
       systemLogin: options.codexRuntime!.systemLogin,
@@ -997,6 +997,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   options.providerConfig.codexAccounts.setCodexAccountRetirement(id => retireHostCodexAccountUsage(id, async () => {
     if (id === 'openai') await codex?.disposeLocalHostForCredentialChange('Host OpenAI credentials changed');
     else await codex?.disposeAccountHosts(id);
+    subscriptionAccounts?.loginChanged(id, false);
   }));
   const capabilitiesByAgent = Object.fromEntries(
     Object.entries(agents).map(([kind, instance]) => [kind, instance.capabilities]),

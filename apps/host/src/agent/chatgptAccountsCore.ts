@@ -30,8 +30,6 @@ export interface HostChatgptAccountsPorts {
   now?(): number;
 }
 
-interface DiscoverableAccount { id: string; known: { accountKey?: string } | null }
-
 export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
   const homes = createCodexAccountHomes({
     getCodexHome: ports.codexHome,
@@ -132,7 +130,7 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
       if ((failedAt.get(JSON.stringify([accountId, accountKey])) ?? -Infinity) + DISCOVERY_RETRY_MS > now()) return undefined;
       return discovery(accountId, accountKey);
     },
-    async rediscover(accounts: readonly DiscoverableAccount[], check: () => void,
+    async rediscover(accounts: readonly { id: string; known: { accountKey?: string } | null }[], check: () => void,
       refreshLegacy: (providerId: string, assertCurrent: () => void) => ReturnType<BaseAgent['refreshLocalModels']>): Promise<boolean> {
       const found = await Promise.all(accounts.map(async ({ id, known }) => {
         const legacy = readLegacyCodexProviderId(id);

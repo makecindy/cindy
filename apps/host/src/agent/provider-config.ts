@@ -62,7 +62,7 @@ export function isProviderProjectionBoundaryError(error: unknown): boolean {
 
 export function createHostCodexAccounts(
   options: { profileDir: string; getCodexBinary?(): string | null; publish?(channel: string, payload: unknown): void },
-  scope: { owner: string; check(): void; closed(): boolean },
+  scope: { owner: string; check(): void; closed(): boolean; loginChanged?(providerId: string): void },
 ) {
   return createCodexAccountAuth({
     getUserDataDir: () => { scope.check(); return options.profileDir; },
@@ -71,7 +71,9 @@ export function createHostCodexAccounts(
       provider.id === id && provider.source === 'user' && provider.auth.native === 'codex'); },
     accountHome: id => { scope.check(); return id === 'openai' ? path.join(options.profileDir, 'codex-home') : undefined; },
     broadcastCodexAccountAuthReady: providerId => {
-      if (!scope.closed() && activeOwnerScopeKey() === scope.owner && !isAppSessionBoundaryPending()) options.publish?.('usage:codex-account-auth-ready', { providerId });
+      if (scope.closed() || activeOwnerScopeKey() !== scope.owner || isAppSessionBoundaryPending()) return;
+      scope.loginChanged?.(providerId);
+      options.publish?.('usage:codex-account-auth-ready', { providerId });
     },
     broadcastCodexAccountAuthStarted: providerId => {
       scope.check(); options.publish?.('usage:codex-account-auth-started', { providerId });
@@ -136,12 +138,17 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     remove: (id, guard) => (id === 'xai' ? builtinStore.remove(id).success : oauthStorage.remove(id, guard)),
   };
   const grok = createHeldGrokLogins({ ...heldLogins, storage: grokStorage });
-  const claudeNative = createClaudeNativeCli({
+  const claudeCli = createClaudeNativeCli({
     binaryPath: () => { check(); return options.getClaudeBinary?.() ?? null; },
     resolveOutboundProxy: resolveHostOutboundProxy,
     readStatus: holdClaudeStatusProbe(readClaudeCliLoginStatusBySpawn, () => options.isProfileHeld?.() === true),
   });
-  const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed });
+  const claudeNative: typeof claudeCli = { ...claudeCli, async runClaudeCliLogin(...args) {
+    const result = await claudeCli.runClaudeCliLogin(...args);
+    if (result.ok) subscriptionAccounts.loginChanged('anthropic');
+    return result;
+  } };
+  const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed, loginChanged: id => subscriptionAccounts.loginChanged(id, id !== 'openai') });
   const profileHeld = () => options.isProfileHeld?.() === true;
   const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
   const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;

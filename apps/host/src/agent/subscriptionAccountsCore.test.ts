@@ -59,6 +59,7 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
       return value;
     },
     known: (_kind: string, id: string) => state.held ? null : known.get(id) ?? null,
+    invalidate: (_kind: string, id: string | null) => { if (id) known.delete(id); },
     rejectCredential: (_kind: string, id: string) => { state.rejected.push(id); },
   };
   const allocator = createMixedAccountAllocator({
@@ -150,6 +151,18 @@ test('a known account answers at once; a later sign-in change is announced once 
   await f.core.read('anthropic', id!);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.state.changed, 1);
+});
+
+test('an account that runs out of quota, or gets it back, is announced to open windows', async t => {
+  const f = await fixture(t, [{ facts: signedIn('a') }]);
+  const [id] = f.ids;
+  for (const [used, status, changed] of [[60, 'ready', 0], [100, 'limited', 1], [20, 'ready', 2]] as const) {
+    f.next.set(id!, Promise.resolve(signedIn('a', used)));
+    await f.core.read('anthropic', id!);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(subscriptionAccountStatus('anthropic', f.known.get(id!)!), status);
+    assert.equal(f.state.changed, changed);
+  }
 });
 
 test('a slow first read shows the account as unknown, then announces the result', async t => {

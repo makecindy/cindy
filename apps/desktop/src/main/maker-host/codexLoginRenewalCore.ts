@@ -63,10 +63,7 @@ async function renew(authPath: string, current: CodexAuthFile, stale: (accessTok
   let result = current;
   const run = (refreshChains.get(authPath) ?? Promise.resolve()).then(async () => {
     const fresh = await readAuthFile(authPath);
-    if (fresh === null) {
-      result = current;
-      return;
-    }
+    if (fresh === null) return;
     if (!stale(fresh.tokens?.access_token)) {
       result = fresh;
       return;
@@ -81,11 +78,7 @@ async function renew(authPath: string, current: CodexAuthFile, stale: (accessTok
     const res = await outboundFetch(OPENAI_TOKEN_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        refresh_token: refreshToken,
-        client_id: CODEX_CLIENT_ID,
-      }).toString(),
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: CODEX_CLIENT_ID }).toString(),
       signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
     });
     if (!res.ok) {
@@ -110,7 +103,6 @@ async function renew(authPath: string, current: CodexAuthFile, stale: (accessTok
       },
     };
     result = commitRenewedCodexLogin(authPath, refreshToken, next) ?? {};
-    return;
   });
   const settled = run.catch(() => undefined);
   refreshChains.set(authPath, settled);

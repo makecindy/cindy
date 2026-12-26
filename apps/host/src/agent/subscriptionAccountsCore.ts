@@ -26,6 +26,7 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   routedChange: '智能路由在任务中途换账号或换连接时，用 routedChange 先改写任务账号，再另起会话；写库失败会还原，路由提交前不启动。',
   placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
   limit: '额度用完只停下并记录冷却，不自动换号；observeFailure 对外恒为 false。Claude 账号在启动前就拒绝；ChatGPT 账号可能还有额外额度，已绑定的任务照旧交给 OpenAI 判断，和桌面一致。',
+  login: '主账号或旧式独立 ChatGPT 连接登录、退出后，loginChanged 立即作废这个账号的缓存并重读，刚登录完就能发消息，也不显示上一个登录的额度。换登录的途中（settled 为 false）只作废不重读，否则会拿旧登录又启动一次 Codex；主 ChatGPT 账号要等旧进程关掉（onAuthBoundary）才算换完。',
   view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。',
 } as const;
 
@@ -38,7 +39,7 @@ const API_KEY_POOL = '[UNSUPPORTED_CAPABILITY] Host does not run ordinary tasks 
 type Allocator = Pick<ReturnType<typeof createMixedAccountAllocator>, 'acquire' | 'load' | 'memoryCooling'>;
 
 export interface HostSubscriptionAccountsPorts {
-  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'rejectCredential'>;
+  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'invalidate' | 'rejectCredential'>;
   allocators: Record<SubscriptionProvider, Allocator>;
   chatgpt: HostChatgptAccounts;
   held(): boolean;
@@ -47,14 +48,15 @@ export interface HostSubscriptionAccountsPorts {
   firstReadMs?: number;
 }
 
-const signIn = (info: HostSubscriptionAccountFacts | null) => info && JSON.stringify([info.authenticated, info.unavailable === true, info.identity ?? '']);
-
 export function subscriptionAccountStatus(kind: SubscriptionProvider, info: HostSubscriptionAccountFacts, model?: string,
   now = Date.now()): SubscriptionAccountView['status'] {
   if (info.unavailable) return 'unavailable';
   if (!info.authenticated) return 'signed-out';
   return providerGroupMemberUsageState(info.usage ?? {}, model, now, kind === 'openai' ? 'codex' : 'claude-code').limited ? 'limited' : 'ready';
 }
+
+const shown = (kind: SubscriptionProvider, info: HostSubscriptionAccountFacts | null) =>
+  info && JSON.stringify([subscriptionAccountStatus(kind, info), info.identity ?? '']);
 
 interface UnselectedStart {
   providerId?: string | null;
@@ -139,7 +141,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     const pending = reads.get(key);
     if (pending) return pending;
     const flight = facts.facts(kind, accountId, captureCheck()).then(after => {
-      if (late() && signIn(after) !== signIn(before)) ports.changed(kind);
+      if (late() && shown(kind, after) !== shown(kind, before)) ports.changed(kind);
       return after;
     }).catch(() => null).finally(() => { reads.delete(key); });
     reads.set(key, flight);
@@ -288,6 +290,13 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
 
   return {
     read,
+    loginChanged(providerId: string, settled = true): void {
+      const kind = providerId === 'anthropic' ? 'anthropic' : 'openai';
+      const account = readPool(kind)?.accounts.find(({ id }) => (id === 'default' ? kind : readLegacyCodexProviderId(id)) === providerId);
+      if (!account || !current()) return;
+      facts.invalidate(kind, account.id, 'login');
+      if (settled) void refresh(kind, account.id, null, () => true);
+    },
     async warm(): Promise<void> {
       await Promise.all(KINDS.flatMap(kind => (readPool(kind)?.accounts ?? []).map(account => read(kind, account.id))));
     },
@@ -344,6 +353,4 @@ export function setActiveHostSubscriptionAccounts(accounts: HostSubscriptionAcco
   return () => { if (active === accounts) active = null; };
 }
 
-export function activeHostSubscriptionAccounts(): HostSubscriptionAccounts | null {
-  return active;
-}
+export const activeHostSubscriptionAccounts = (): HostSubscriptionAccounts | null => active;

@@ -151,13 +151,10 @@ function codexSubscriptionAccountForHistoryHome(historyHome: string, localTaskId
   if (!system || system.paused) return 'default';
   if (ids.size === 1 && !system.linkedLogin && !legacyCodexDefault('openai') && defaultAccountBound('openai')) return 'default';
 }
+
 function defaultAccountBound(provider: SubscriptionProvider): boolean {
-  return (
-    isNativeProviderAuthBound(provider) &&
-    (provider !== 'openai' ||
-      legacyCodexDefault(provider) ||
-      isNativeProviderAuthSharedSystemCredential(provider))
-  );
+  return isNativeProviderAuthBound(provider)
+    && (provider !== 'openai' || legacyCodexDefault(provider) || isNativeProviderAuthSharedSystemCredential(provider));
 }
 
 return { legacyCodexDefault, directoryFor, defaultAccountBound, isFileBackedCodexCredentialStore, isolatedCodexHistoryDir,

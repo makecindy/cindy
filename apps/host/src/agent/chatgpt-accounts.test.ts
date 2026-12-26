@@ -27,6 +27,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.ts';
+import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
@@ -34,6 +35,7 @@ import { createSubscriptionProvider } from '../../../desktop/src/main/subscripti
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import { accountDirectory, readAccountBinding, readOpenAiLegacyAccountsIfReadable, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
+import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.ts';
 
 const OWNER = 'owner-host-chatgpt-accounts';
 const MODEL = 'gpt-5.4';
@@ -51,6 +53,7 @@ const home = process.env.CODEX_HOME ?? '';
 const record = (kind, extra = {}) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, home, ...extra }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 const args = process.argv.slice(2);
+if (args[0] === 'login') fs.copyFileSync(path.join(process.env.HOME, 'next-login.json'), path.join(home, 'auth.json'));
 if (!args.includes('app-server')) { record('other', { args }); process.exit(0); }
 const ephemeral = args.some(arg => arg.includes('cli_auth_credentials_store="ephemeral"'));
 let token = ephemeral ? null : JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).tokens.access_token;
@@ -202,10 +205,11 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString(),
   } });
   let held = false;
+  const published: string[] = [];
   const isProfileHeld = () => held;
   const config = createHostProviderConfig({
     profileDir: profile, ownerId: OWNER, credentials, openExternal: async () => { throw new Error('this fixture never opens a browser'); },
-    isProfileHeld, getClaudeBinary: () => claudeBinary, getCodexBinary: () => codexBinary, publish: () => {},
+    isProfileHeld, getClaudeBinary: () => claudeBinary, getCodexBinary: () => codexBinary, publish: channel => { published.push(channel); },
   });
   t.after(async () => { await config.close().catch(() => undefined); });
   const modelAccess = createHostModelAccess({ ownerId: OWNER, region: 'global', readKey: () => null, writeKey: () => false,
@@ -249,7 +253,11 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     fs.writeFileSync(ownerScopedUserDataPath(name), text);
     readOpenAiLegacyAccountsIfReadable();
   };
-  return { config, graph, project, profile, directoryOf, setAccount, tokenOf, calls, requests, home, editStore, ...tasks,
+  const nextLogin = (account: FakeAccount, serial = 1) => {
+    setAccount('default', account, serial);
+    fs.renameSync(path.join(home, '.codex', 'auth.json'), path.join(home, 'next-login.json'));
+  };
+  return { config, graph, project, profile, directoryOf, setAccount, nextLogin, published, tokenOf, calls, requests, home, editStore, ...tasks,
     launchedAs: () => calls('launch').map(call => accountOf(call.token)),
     sentAs: () => requests.filter(request => request.url.includes('/codex/')).map(request => accountOf(request.authorization?.replace(/^Bearer /, '') ?? null)),
     answer,
@@ -411,6 +419,40 @@ test('a running ChatGPT task cannot change to a model its account does not offer
   await assert.rejects(session.setModel('gpt-5.4-mini'), /does not offer this model/);
 
   assert.deepEqual(f.launchedAs(), [SECOND]);
+});
+
+test('signing in to the main ChatGPT account again counts at once, without the previous login\'s quota', unix, async t => {
+  const f = await fixture(t, { default: { signedIn: false }, [SECOND]: { signedIn: false }, [THIRD]: { signedIn: false } });
+  bindNativeProviderAuth('openai', { instanceIsolated: true });
+  await updatePool('openai', pool => ({ ...pool, legacyCodexDefault: true }));
+  await assert.rejects(f.runTask('before', 'openai'));
+  for (const [serial, usedPercent, status] of [[1, 100, 'limited'], [2, 5, 'ready']] as const) {
+    f.nextLogin({ usedPercent }, serial);
+    assert.equal((await f.graph.maker.triggerAgentLogin('codex')).authenticated, true);
+    assert.equal((await readDefaultSubscriptionPoolView('openai')).accounts[0]?.status, status);
+    assert.ok(f.published.splice(0).includes(SUBSCRIPTION_ACCOUNTS_CHANGED), 'open windows are told');
+  }
+
+  await f.runTask('after', 'openai');
+  assert.deepEqual(f.launchedAs(), [MAIN]);
+});
+
+test('signing in to an older separate ChatGPT connection counts at once', unix, async t => {
+  const f = await fixture(t);
+  const id = 'openai-12345678';
+  await createCustomProvider({ id, name: 'Older', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: MODEL, name: MODEL }] } } } as never);
+  await f.config.list();
+  await updatePool('openai', pool => ({ ...pool, legacyCodexAccounts: { [id]: SECOND } }));
+  const status = async () => (await readDefaultSubscriptionPoolView('openai')).accounts.find(account => account.id === SECOND)?.status;
+  assert.equal(await status(), 'signed-out');
+  f.nextLogin({});
+  f.published.length = 0;
+
+  assert.equal((await f.config.codexAccounts.loginCodexAccount(id, () => true)).ok, true);
+
+  assert.equal(await status(), 'ready');
+  assert.ok(f.published.includes(SUBSCRIPTION_ACCOUNTS_CHANGED), 'open windows are told');
 });
 
 test('a new task skips paused, signed-out and exhausted ChatGPT accounts', unix, async t => {
