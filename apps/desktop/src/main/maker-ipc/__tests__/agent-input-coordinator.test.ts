@@ -2742,6 +2742,29 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     }
   });
 
+  it('keeps the idle head recheck when a queued steer falls back before delivery', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness(), sid = 'idle-head-steer';
+      h.setHasPendingCredentialSwitch(() => true);
+      const item = makeItem('first', 'queued', {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'queued' },
+      });
+      h.coordinator.enqueue(sid, item);
+      await flush();
+      await vi.advanceTimersByTimeAsync(59000);
+      await expect(h.coordinator.steer(sid, item, { removeFromQueue: true })).resolves.toBe(true);
+      await flush();
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      h.setHasPendingCredentialSwitch(null);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the idle head recheck deadline across directory and text changes', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
@@ -9844,7 +9867,7 @@ describe('AgentInputCoordinator send transaction', () => {
     },
   );
 
-  it('counts idle time after the dispatch boundary clears following done for a rejected image steer', async () => {
+  it.each(['unsupported', 'oversized'])('counts idle time after the dispatch boundary clears following done for a rejected image steer (%s)', async failure => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const h = createHarness(), sid = 'image-steer-boundary';
@@ -9853,7 +9876,9 @@ describe('AgentInputCoordinator send transaction', () => {
       const item = makeItem('image', 'describe the screenshot');
       h.coordinator.enqueue(sid, item);
       await flush();
-      h.steerToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+      h.steerToAgent.mockRejectedValueOnce(failure === 'unsupported'
+        ? createModelImageInputUnsupportedError()
+        : new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' }));
       await expect(h.coordinator.steer(sid, item, { removeFromQueue: true })).resolves.toBe(false);
       h.setLiveRunning(false);
       h.coordinator.onTurnEvent(sid, 'done');
@@ -9863,7 +9888,7 @@ describe('AgentInputCoordinator send transaction', () => {
       h.setRunning(false);
       h.coordinator.refreshTailRecovery(sid);
       vi.setSystemTime(Date.now() + 61_000);
-      expect(h.coordinator.getQueueStall(sid)?.queuedMessageId).toBe('image');
+      expect(h.coordinator.getQueueStall(sid)).toEqual({ queuedMessageId: 'image', reason: 'retry_required' });
       expect(h.sendToAgent).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
