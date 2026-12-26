@@ -234,6 +234,7 @@ class DispatchTestRelay {
   private holdPredicate: ((senderId: string, envelope: Envelope) => boolean) | null = null;
   private readonly held: Array<{ senderId: string; envelope: Envelope }> = [];
   readonly offline = new Set<string>();
+  readonly accounts = new Map<string, string>();
 
   constructor(readonly asyncDelivery = false) {}
 
@@ -278,7 +279,7 @@ class DispatchTestRelay {
         payload: {
           serverProtocolVersion: PROTOCOL_VERSION,
           deviceId: senderId,
-          userId: 'test-user',
+          userId: this.accounts.get(senderId) ?? 'test-user',
         },
       });
       return;
@@ -558,7 +559,7 @@ it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocati
   },
 );
 
-it('sends nothing left from the previous account after the controller signs into another one', async () => {
+it('sends nothing queued under the previous account after the controller signs into another one', async () => {
   vi.useRealTimers();
   const relay = new DispatchTestRelay(true);
   const host = makeDispatchTestClient(relay, 'host');
@@ -573,7 +574,8 @@ it('sends nothing left from the previous account after the controller signs into
     controller.start();
     await vi.waitFor(() => expect([host.getStatus(), controller.getStatus()]).toEqual(['online', 'online']));
     await open();
-    relay.holdNext((src, env) => src === 'host' && env.kind === 'push');
+    relay.holdNext((src, env) => src === 'host' && env.kind === 'push'
+      && (env.payload as { channel?: string }).channel === '__cindy/device-link/transport-ack');
     await expect(enqueue('answered')).resolves.toMatchObject({ ok: true });
     await vi.waitFor(() => expect(relay.heldCount()).toBe(1));
     relay.holdNext((src, env) => src === 'desktop' && env.kind === 'invoke');
@@ -582,10 +584,15 @@ it('sends nothing left from the previous account after the controller signs into
     expect(ran).toEqual(['answered']);
     controller.stop();
     await expect(unanswered).resolves.toBe('NOT_CONNECTED');
+    relay.accounts.set('desktop', 'another-user');
+    const route = vi.spyOn(relay, 'route');
     controller.start();
     await vi.waitFor(() => expect(controller.getStatus()).toBe('online'));
     await open();
     await expect(enqueue('current')).resolves.toMatchObject({ ok: true });
+    const sent = route.mock.calls.filter(([src, , env]) => src === 'desktop' && env.kind === 'invoke').map(([, , env]) => JSON.stringify(env));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('current');
     expect(ran).toEqual(['answered', 'current']);
   } finally {
     unwire();

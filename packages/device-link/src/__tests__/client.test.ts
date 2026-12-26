@@ -14526,6 +14526,13 @@ describe('answered requests when the link reopens', () => {
       runs: (label: string) => executed.filter(entry => entry === label).length,
       invokesTo: (from: number) => (relay.deliveredTo.get('host') ?? []).slice(from).filter(env => env.kind === 'invoke'),
       delivered: () => relay.deliveredTo.get('host')?.length ?? 0,
+      host: () => host,
+      queue: () => (mac as unknown as { peerTransport: Map<string, {
+        pending: Map<number, unknown>; pendingBytes: number; rtt: object;
+      }> }).peerTransport.get('host')!,
+      received: () => [...(host as unknown as { peerTransport: Map<string, {
+        receive: Map<string, { bufferedBytes: number; lastDeliveredSeq: number }>;
+      }> }).peerTransport.get('mac')!.receive.values()].at(-1)!,
       reconnect: async (peer: 'same process' | 'restarted') => {
         if (peer === 'restarted') {
           host.stop();
@@ -14584,6 +14591,7 @@ describe('answered requests when the link reopens', () => {
       await t.pump();
       expect(t.executed).toEqual(['first', 'before', 'middle', 'after']);
       expect(outcomes.filter(({ result }) => result).map(({ label }) => label)).toEqual(['first', 'middle']);
+      const ids = t.invokesTo(0).map(env => env.id);
       const from = t.delivered();
       await t.reconnect(peer);
       keepReceipts();
@@ -14597,8 +14605,19 @@ describe('answered requests when the link reopens', () => {
       const readRuns = peer === 'restarted' ? 2 : 1;
       expect(['first', 'before', 'middle', 'after', 'next'].map(t.runs)).toEqual([1, readRuns, 1, readRuns, 1]);
       expect(t.executed.slice(4)).toEqual(peer === 'restarted' ? ['before', 'after', 'next'] : ['next']);
-      expect(Math.max(...t.invokesTo(from).map(env => parseTransportPayload(env.payload)!.meta.seq))).toBe(5);
-      expect(t.mac.getReliableSendQueueDepth('host')).toBe(0);
+      const resent = new Map(t.invokesTo(from).map(env => [parseTransportPayload(env.payload)!.meta.seq, [env.id, isSkip(env)]]));
+      if (peer === 'restarted') {
+        expect([...resent].sort(([a], [b]) => a - b)).toEqual(
+          [[1, [ids[0], true]], [2, [ids[1], false]], [3, [ids[2], true]], [4, [ids[3], false]], [5, [expect.any(String), false]]]);
+      } else {
+        expect(resent.get(1)).toEqual([ids[0], true]);
+        expect(Math.max(...resent.keys())).toBe(5);
+      }
+      expect(t.invokesTo(from).every(env => {
+        const { seq, baseSeq } = parseTransportPayload(env.payload)!.meta;
+        return (baseSeq ?? 1) <= seq;
+      })).toBe(true);
+      expect(t.queue()).toMatchObject({ pendingBytes: 0, pending: new Map() });
     } finally { t.stop(); }
   });
 
@@ -14636,16 +14655,31 @@ describe('answered requests when the link reopens', () => {
       const result = t.call(write('a'));
       await t.pump();
       await expect(result).resolves.toEqual({ ok: true, result: 'a' });
-      const deliverLate = async () => { t.relay.route('host', undefined as never, late!); await t.pump(); };
+      const keepReceipts = t.loseReceipts();
+      const deliverLate = async () => {
+        keepReceipts();
+        t.relay.route('host', undefined as never, late!);
+        await t.pump();
+      };
       await t.reconnect('restarted');
-      if (moment === 'before') await deliverLate();
-      await t.open();
-      if (moment === 'after') await deliverLate();
+      if (moment === 'before') {
+        await deliverLate();
+        await t.open();
+      } else {
+        const from = t.delivered();
+        await t.open();
+        expect(t.invokesTo(from).map(isSkip)).toEqual([true]);
+        expect(t.queue().pending.size).toBe(1);
+        const timing = { ...t.queue().rtt };
+        await deliverLate();
+        expect(t.queue().pending.size).toBe(0);
+        expect(t.queue().rtt).toEqual(timing);
+      }
       const next = t.call(write('next'));
       await t.pump();
       await expect(next).resolves.toEqual({ ok: true, result: 'next' });
       expect(t.executed).toEqual(['a', 'next']);
-      expect(t.mac.getReliableSendQueueDepth('host')).toBe(0);
+      expect(t.queue().pending.size).toBe(0);
     } finally { t.stop(); }
   });
 
@@ -14689,23 +14723,44 @@ describe('answered requests when the link reopens', () => {
   it('does not run an answered write again when it moves from a closed direct path to the relay', async () => {
     const t = await setup();
     try {
-      const direct = t.mac.attachDirectPath('host', {
-        send: text => { t.relay.route('mac', undefined as never, JSON.parse(text) as Envelope); },
-        close() {},
-      });
-      const keepReceipts = t.loseReceipts();
+      const direct = connectDirect({ id: 'mac', client: t.mac }, { id: 'host', client: t.host() });
+      const { receive } = direct.handles.left!;
+      direct.handles.left!.receive = text => { if (!isAck(JSON.parse(text) as Envelope)) receive.call(direct.handles.left, text); };
       const result = t.call(write('a'));
       await t.pump();
       await expect(result).resolves.toEqual({ ok: true, result: 'a' });
-      const from = t.delivered();
+      expect(direct.frames.toRight.filter(env => env.kind === 'invoke').map(isSkip)).toEqual([false]);
+      expect(t.invokesTo(0)).toEqual([]);
       await t.reconnect('restarted');
-      direct.closed();
-      keepReceipts();
+      expect(direct.isOpen()).toBe(false);
       await t.open();
       await t.advance(5_000);
-      expect(t.invokesTo(from).map(isSkip)).toEqual([true]);
+      expect(t.invokesTo(0).map(isSkip)).toEqual([true]);
       expect(t.executed).toEqual(['a']);
-      expect(t.mac.getReliableSendQueueDepth('host')).toBe(0);
+      expect(t.queue().pending.size).toBe(0);
+    } finally { t.stop(); }
+  });
+
+  it.each([10, 200 * 1024])('keeps the receive buffer count exact when a placeholder replaces a request still being handled (%i bytes)', async size => {
+    const t = await setup();
+    try {
+      let release = () => {};
+      t.host().onFrame(env => env.kind === 'invoke' && !t.executed.includes('next')
+        ? new Promise<void>(resolve => { release = resolve; }) : undefined);
+      const result = t.call(write('a'), 'x'.repeat(size));
+      await t.pump();
+      await expect(result).resolves.toEqual({ ok: true, result: 'a' });
+      const from = t.delivered();
+      for (let i = 0; i < 60 && !t.invokesTo(from).length; i++) await t.advance(1_000);
+      expect(t.invokesTo(from).map(isSkip)).toEqual([true]);
+      release();
+      await t.pump();
+      const next = t.call(write('next'));
+      await t.pump();
+      await expect(next).resolves.toEqual({ ok: true, result: 'next' });
+      expect(t.executed).toEqual(['a', 'next']);
+      expect(t.received()).toMatchObject({ bufferedBytes: 0, lastDeliveredSeq: 2 });
+      expect(t.queue()).toMatchObject({ pendingBytes: 0 });
     } finally { t.stop(); }
   });
 

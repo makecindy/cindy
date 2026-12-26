@@ -3207,7 +3207,7 @@ export class DeviceLinkClient {
     if (pending.envelope.kind !== 'invoke' || !pending.envelope.id || !pending.writtenPreviously
       || this.pending.has(pending.envelope.id) || isTransportSkipPayload(pending.envelope.payload)) return;
     this.swapPayloadForSkip(peer, pending.seq, pending);
-    if (pending.attempts > 0) pending.ackTimingUnusable = true;
+    pending.ackTimingUnusable = true;
   }
 
   private swapPayloadForSkip(peer: PeerTransportState, seq: number, pending: PendingReliableMessage): void {
@@ -4793,8 +4793,7 @@ export class DeviceLinkClient {
             this.log.warn(`reliable payload handler failed seq=${nextSeq}; waiting for retry`);
             break;
           }
-          stream.ready.delete(nextSeq);
-          stream.bufferedBytes -= deliveredBytes;
+          this.removeReceiveEntry(stream, nextSeq);
           stream.lastDeliveredSeq = nextSeq;
           this.applyReceiveStreamBase(stream);
           deliveredSinceAck += 1;
