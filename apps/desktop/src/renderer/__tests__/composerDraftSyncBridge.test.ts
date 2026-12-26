@@ -2266,6 +2266,267 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each([
+    'covering-replay',
+    'covering-legacy',
+    'older-tombstone-preserves-newer-replay',
+    'post-ownership-push',
+  ] as const)(
+    'normalizes empty-text remote tombstones across pre- and post-ownership flows: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `remote-empty-tombstone-${mode}`;
+      const now = Date.now();
+      const saved = plainTextToComposerDocument('saved before empty deletion');
+      if (mode === 'covering-legacy') {
+        expect(writePersistedComposerDraft(ownerPrefix + sessionKey, saved, now)).toBe(true);
+      } else {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+          v: 1, text: saved, updatedAt: now, missingHostHandler: true,
+        })).toBe(true);
+      }
+      localList.mockResolvedValueOnce({ revision: 1, drafts: [] });
+      let device: string | null = null;
+      const bridge = createBridge({
+        ...(mode === 'post-ownership-push' ? {} : { isKnownLocalSession: () => false }),
+        resolveRemoteSessionDeviceId: () => device,
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      if (mode !== 'covering-legacy') expect(activeText.get(sessionKey)).toEqual(saved);
+
+      const clearedAt = mode === 'older-tombstone-preserves-newer-replay' ? now - 1000 : now + 1000;
+      if (mode === 'post-ownership-push') {
+        device = 'mac-mini';
+      }
+      remotePushCb?.({
+        deviceId: 'mac-mini',
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: {
+          sessionKey,
+          op: 'setText',
+          draft: null,
+          revision: 7,
+          updatedAt: clearedAt,
+          clearedAt,
+        },
+      });
+      if (mode !== 'post-ownership-push') {
+        device = 'mac-mini';
+        bridge.resumeLegacyDrafts();
+      }
+
+      if (mode === 'older-tombstone-preserves-newer-replay') {
+        expect(activeText.get(sessionKey)).toEqual(saved);
+        const remoteDraft = {
+          sessionKey,
+          revision: 8,
+          text: 'saved before empty deletion',
+          richDoc: saved,
+          richDocText: 'saved before empty deletion',
+          attachments: [],
+          updatedAt: now + 2000,
+        };
+        remoteInvoke.mockResolvedValueOnce({ applied: true, revision: 8, draft: remoteDraft });
+        remoteInvoke.mockResolvedValueOnce({ revision: 8, draft: remoteDraft });
+        await bridge.syncRemoteDraft('mac-mini', sessionKey);
+        expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({
+            op: 'setText',
+            sessionKey,
+            text: 'saved before empty deletion',
+            baseRevision: 7,
+          }),
+        ]);
+        return;
+      }
+
+      expect(activeText.get(sessionKey)).toBeNull();
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+      remoteInvoke.mockResolvedValueOnce({ revision: 7, draft: null, clearedAt });
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+      expect(remoteInvoke).not.toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, expect.anything());
+    },
+  );
+
+  it.each(['remote-list', 'remote-push', 'local-list'] as const)(
+    'preserves fallback provenance across pre-ownership local Host records: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `pre-ownership-fallback-provenance-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const now = Date.now();
+      const fallback = plainTextToComposerDocument('older fallback');
+      const newerRemote = plainTextToComposerDocument('newer remote edit');
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1, text: fallback, updatedAt: now, missingHostHandler: true,
+      })).toBe(true);
+      if (mode !== 'local-list') {
+        expect(writePersistedRemoteComposerDraft(key, {
+          v: 1,
+          sessionKey,
+          deviceId: 'mac-mini',
+          text: newerRemote,
+          dirtyText: true,
+          revision: 2,
+          updatedAt: now + 500,
+        })).toBe(true);
+      }
+      const hostRecord = {
+        sessionKey,
+        text: 'older fallback',
+        richDoc: fallback,
+        richDocText: 'older fallback',
+        attachments: [],
+        revision: 3,
+        updatedAt: now + 1000,
+      };
+      localList.mockResolvedValueOnce({
+        revision: 3,
+        drafts: mode === 'remote-push' ? [] : [hostRecord],
+      });
+      let local = false;
+      let device: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: () => local,
+        resolveRemoteSessionDeviceId: () => device,
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      if (mode === 'remote-push') {
+        localPushCb?.(
+          { sessionKey, op: 'setText', draft: hostRecord, revision: 3, updatedAt: hostRecord.updatedAt },
+          { dataOwnerId: ownerId, ownerGeneration: 1 },
+        );
+      }
+      expect(activeText.get(sessionKey)).toEqual(fallback);
+      expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ text: fallback }]);
+
+      if (mode === 'local-list') {
+        local = true;
+        bridge.resumeLegacyDrafts();
+        expect(activeText.get(sessionKey)).toEqual(fallback);
+        expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+        return;
+      }
+
+      device = 'mac-mini';
+      bridge.resumeLegacyDrafts();
+      expect(activeText.get(sessionKey)).toEqual(newerRemote);
+    },
+  );
+
+  it.each([
+    'local-nonempty',
+    'local-same-as-host',
+    'local-pending-ownership',
+    'remote-nonempty',
+    'other-window-newer',
+    'other-window-same-timestamp',
+    'other-window-in-flight',
+  ] as const)(
+    'retires a clock-rolled-back displayed replay after replacement acknowledgement: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `clock-rollback-replace-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const futureAt = Date.now() + 60_000;
+      const displayed = plainTextToComposerDocument('future dated replay');
+      const edited = plainTextToComposerDocument('newer user edit');
+      const otherWindowDoc = plainTextToComposerDocument('other window edit');
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1, text: displayed, updatedAt: futureAt, missingHostHandler: true,
+      })).toBe(true);
+      localList.mockRejectedValueOnce(new Error('No handler registered'));
+      let local = mode !== 'local-pending-ownership' && mode !== 'remote-nonempty';
+      let device: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: () => local,
+        resolveRemoteSessionDeviceId: () => device,
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey)).toEqual(displayed);
+
+      if (mode === 'other-window-newer') {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1, text: otherWindowDoc, updatedAt: futureAt + 10_000, missingHostHandler: true,
+        })).toBe(true);
+      } else if (mode === 'other-window-same-timestamp') {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1, text: otherWindowDoc, updatedAt: futureAt, missingHostHandler: true,
+        })).toBe(true);
+      }
+
+      if (mode === 'remote-nonempty') {
+        device = 'mac-mini';
+        bridge.resumeLegacyDrafts();
+      }
+      activeText.set(sessionKey, edited);
+      if (mode !== 'remote-nonempty') bridge.stageLocalTextEdit(sessionKey, edited);
+
+      const ackRecord = {
+        sessionKey,
+        text: 'newer user edit',
+        richDoc: edited,
+        richDocText: 'newer user edit',
+        attachments: [],
+        revision: 4,
+        updatedAt: Date.now(),
+      };
+      if (mode === 'remote-nonempty') {
+        remoteInvoke.mockResolvedValueOnce({ applied: true, revision: 4, draft: ackRecord });
+        await bridge.pushText(sessionKey, edited);
+      } else if (mode === 'other-window-in-flight') {
+        const pending = Promise.withResolvers<unknown>();
+        localMutate.mockReturnValueOnce(pending.promise);
+        const push = bridge.pushText(sessionKey, edited);
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1, text: otherWindowDoc, updatedAt: futureAt + 5_000, missingHostHandler: true,
+        })).toBe(true);
+        pending.resolve({ applied: true, revision: 4, draft: ackRecord });
+        await push;
+      } else {
+        localMutate.mockResolvedValueOnce({
+          applied: mode !== 'local-same-as-host',
+          revision: 4,
+          draft: ackRecord,
+        });
+        await bridge.pushText(sessionKey, edited);
+      }
+
+      if (mode === 'local-pending-ownership') {
+        expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ text: displayed }]);
+        local = true;
+        bridge.resumeLegacyDrafts();
+      }
+
+      const preservedOtherWindow = mode.startsWith('other-window-');
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual(
+        preservedOtherWindow
+          ? [expect.objectContaining({ sessionId: sessionKey, text: otherWindowDoc })]
+          : [],
+      );
+
+      bridge.resetForTest();
+      activeText.clear();
+      device = null;
+      local = mode !== 'remote-nonempty';
+      localList.mockResolvedValueOnce({
+        revision: 4,
+        drafts: mode === 'remote-nonempty' ? [] : [ackRecord],
+      });
+      await createBridge({
+        isKnownLocalSession: () => local,
+        resolveRemoteSessionDeviceId: () => device,
+      }).hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey)).toEqual(
+        preservedOtherWindow ? otherWindowDoc : edited,
+      );
+    },
+  );
+
   it.each(['clear', 'setText', 'reconnect'] as const)('withdraws synced attachments with a fallback on %s', async mode => {
     const sessionKey = 'fallback-files';
     const text = await seedMissingHandlerDraft(sessionKey);

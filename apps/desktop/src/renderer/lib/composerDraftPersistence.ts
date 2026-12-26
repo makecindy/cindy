@@ -226,7 +226,7 @@ export function updateMissingHostDraft(key: string, text?: JSONContent | null, t
 }
 
 export function captureLocalComposerDraftStaging(
-  key: string, text: JSONContent | null, remoteWriteAt?: number,
+  key: string, text: JSONContent | null, remoteWriteAt?: number, exactUpdatedAt = false,
 ): (() => void) | undefined {
   try {
     const store = storage();
@@ -234,7 +234,10 @@ export function captureLocalComposerDraftStaging(
     const raw = store?.getItem(storageKey);
     const staged = raw && parseStored(raw);
     if (!store || !staged) return;
-    if (remoteWriteAt !== undefined && (!staged.missingHostHandler || staged.updatedAt > remoteWriteAt)) return;
+    if (
+      remoteWriteAt !== undefined &&
+      (!staged.missingHostHandler || (exactUpdatedAt ? staged.updatedAt !== remoteWriteAt : staged.updatedAt > remoteWriteAt))
+    ) return;
     if (JSON.stringify(staged.text) !== JSON.stringify(text ?? { type: 'doc', content: [] })) return;
     return () => {
       try {
