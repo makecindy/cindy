@@ -295,6 +295,105 @@ describe('useAttachments inline rejections', () => {
     clearDraft('double-failure');
   });
 
+  it('logs safe controlled diagnostics and distinguishes decode vs cache failure stages', async () => {
+    const cases: Array<{
+      name: string;
+      data: string;
+      error?: unknown;
+      expectedStage: 'decode' | 'cache';
+      expectedCode: string;
+      forbidden: string[];
+    }> = [
+      {
+        name: 'enospc',
+        data: 'AP+A',
+        error: new Error("Error invoking remote method 'image-cache:from-buffer': Error: ENOSPC: no space left on device, open '/Users/secret/private.png'"),
+        expectedStage: 'cache',
+        expectedCode: 'ENOSPC',
+        forbidden: ['/Users/secret', 'private.png', 'AP+A'],
+      },
+      {
+        name: 'ipc-permission-denied',
+        data: 'AP+A',
+        error: new Error("Error invoking remote method 'image-cache:from-buffer': Error: [PERMISSION_DENIED] /Users/secret/denied.png"),
+        expectedStage: 'cache',
+        expectedCode: 'PERMISSION_DENIED',
+        forbidden: ['/Users/secret', 'denied.png', 'AP+A'],
+      },
+      {
+        name: 'sqlite-full',
+        data: 'AP+A',
+        error: new Error("Error invoking remote method 'image-cache:from-buffer': SqliteError: SQLITE_FULL: database or disk is full"),
+        expectedStage: 'cache',
+        expectedCode: 'SQLITE_FULL',
+        forbidden: ['AP+A'],
+      },
+      {
+        name: 'cause-eacces',
+        data: 'AP+A',
+        error: new Error('buffer write failed for /Users/secret/img.png', { cause: Object.assign(new Error('denied'), { code: 'EACCES' }) }),
+        expectedStage: 'cache',
+        expectedCode: 'EACCES',
+        forbidden: ['/Users/secret', 'img.png'],
+      },
+      {
+        name: 'unknown-sensitive',
+        data: 'AP+A',
+        error: new Error('secret base64 AP+A /Users/secret/img.png'),
+        expectedStage: 'cache',
+        expectedCode: 'UNKNOWN',
+        forbidden: ['secret', 'AP+A', '/Users/secret'],
+      },
+      {
+        name: 'decode-invalid-base64',
+        data: '%%%bad-secret%%%',
+        expectedStage: 'decode',
+        expectedCode: 'INVALID_CHARACTER',
+        forbidden: ['bad-secret', '%%%'],
+      },
+    ];
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const testCase of cases) {
+        const logToMain = vi.fn();
+        const cache = vi.fn().mockRejectedValue(testCase.error);
+        const readFileForAttachment = vi.fn(async () => ({
+          success: true, data: testCase.data, size: 3, truncated: false,
+        }));
+        Object.assign(window.electronAPI, {
+          logToMain,
+          cacheImageFromPath: vi.fn().mockRejectedValue(new Error('EPERM')),
+          readFileForAttachment,
+          cacheImageFromBuffer: cache,
+        });
+        const sessionId = `diag-${testCase.name}`;
+        const { result, unmount } = renderHook(() => useAttachments(sessionId));
+        await act(() => result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])));
+        if (testCase.expectedStage === 'decode') {
+          expect(cache).not.toHaveBeenCalled();
+        } else {
+          expect(cache).toHaveBeenCalledOnce();
+        }
+        const fallbackLogs = logToMain.mock.calls.filter(
+          (call) => call[0] === 'warn' && call[1] === 'UseAttachments' && String(call[2]).includes('cacheImageFromBuffer'),
+        );
+        expect(fallbackLogs, testCase.name).toHaveLength(1);
+        const message = String(fallbackLogs[0]![2]);
+        expect(message, testCase.name).toContain(`"stage":"${testCase.expectedStage}"`);
+        expect(message, testCase.name).toContain(`"code":"${testCase.expectedCode}"`);
+        for (const token of testCase.forbidden) {
+          expect(message, `${testCase.name} leaked ${token}`).not.toContain(token);
+        }
+        expect(result.current.attachments).toMatchObject([{ base64: testCase.data, name: 'paste.png' }]);
+        unmount();
+        clearDraft(sessionId);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('cleans up a cancelled image during buffer recovery', async () => {
     const pending = deferred<{ url: string }>();
     const cache = vi.fn(() => pending.promise);
