@@ -23,8 +23,8 @@ import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundSche
 import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
 import { bindModelGroupSession, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
-import { recordRouteSourceFailure } from './sourceCooldown.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
+import { recordModelGroupStartFailure } from './startRetry.js';
 
 const log = createLogger('model-groups:session-start');
 const LOCATION_NAME_WARNING_INTERVAL_MS = 60_000;
@@ -39,7 +39,7 @@ async function userMessageAt(sessionId: string, clientId: string): Promise<numbe
   return Number.isFinite(at) ? at : null;
 }
 
-export function resolveDesktopModelGroupLocationName(agentDeviceId: string): string {
+export function findDesktopModelGroupLocationName(agentDeviceId: string): string | null {
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
   if (shareId) {
     const share = findReceivedShare(shareId, { retainUnavailable: true });
@@ -47,7 +47,7 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
     if (ownerName) {
       return t('providerShare.received.fromOwner').replaceAll('{{name}}', () => ownerName);
     }
-    return t('bots.cloud.unknownDevice' as never) as string;
+    return null;
   }
   try {
     const raw = readLastKnownDeviceNames()[agentDeviceId];
@@ -67,7 +67,11 @@ export function resolveDesktopModelGroupLocationName(agentDeviceId: string): str
       });
     }
   }
-  return t('bots.cloud.unknownDevice' as never) as string;
+  return null;
+}
+
+export function resolveDesktopModelGroupLocationName(agentDeviceId: string): string {
+  return findDesktopModelGroupLocationName(agentDeviceId) ?? t('bots.cloud.unknownDevice' as never) as string;
 }
 
 export const modelGroupSessionStart = createModelGroupSessionStart({
@@ -84,18 +88,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
   bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
   isBound: (...args) => isModelGroupSessionBound(...args),
   bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
-  recordFailure: (target, options) => {
-    const scope = activeOwnerScopeKey();
-    if (options?.unavailableDeviceId) {
-      recordRouteSourceFailure(scope, { agentDeviceId: options.unavailableDeviceId }, 'device');
-    } else if (options?.connectionUnreachable) {
-      recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
-    } else if (options?.accountUnavailable) {
-      recordRouteSourceFailure(scope, target, 'connection');
-    } else {
-      recordRouteSourceFailure(scope, target, 'model');
-    }
-  },
+  recordFailure: (target, options) => recordModelGroupStartFailure(activeOwnerScopeKey(), target, options),
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
     const effectiveProviderId = hostProviderId ?? providerId;

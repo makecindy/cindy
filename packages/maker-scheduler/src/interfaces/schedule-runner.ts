@@ -2,6 +2,19 @@ import type { PreRunHookRunResult, RunStatus, Schedule, ScheduleWebhookEvent, Sc
 
 export class ScheduleQueueInterruptedError extends Error {}
 
+const REMOTE_SOURCE_LABEL = '\nSource: ';
+
+export class ScheduleRemoteSourceError extends Error {
+  constructor(readonly reason: string, sourceName: string, options?: ErrorOptions) {
+    super(`${reason}${REMOTE_SOURCE_LABEL}${sourceName.replace(/\s+/g, ' ').trim()}`, options);
+    this.name = 'ScheduleRemoteSourceError';
+  }
+}
+
+export function omitScheduleRemoteSource(errorMsg: string): string {
+  return errorMsg.replace(/(\[REMOTE_AGENT_[A-Z_]+\][\s\S]*)\nSource: [^\n]*$/, '$1');
+}
+
 export interface PreRunHookCompletionOutcome {
   precheckFailures?: number;
   quietFailure?: boolean;
