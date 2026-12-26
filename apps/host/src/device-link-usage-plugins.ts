@@ -133,6 +133,7 @@ import {
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { requireString, throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { applyHostModelFavorite, getHostModelFavorites } from './agent/model-favorites.js';
+import { currentCodexUsageRecord } from './agent/codexAccountUsageCore.js';
 import {
   CODEX_POOL_RESET_PREFIX,
   createHostUsageService,
@@ -566,15 +567,23 @@ function captureSubscriptionReadOwner(): () => void {
   return assertCurrent;
 }
 
+async function readStoredUsageRecord(provider: SubscriptionProvider, accountId: string, assertCurrent = () => {}) {
+  if (accountId !== 'default') return readStoredAccountUsage(provider, accountId, []).catch(() => null);
+  const legacyKeys = [provider === 'anthropic' ? 'claude-code' : 'codex'];
+  for (const read of [readStoredAccountUsage, readStoredLegacyAccountUsage]) {
+    const record = await read(provider, accountId, legacyKeys).catch(() => null);
+    const current = provider === 'openai' ? await currentCodexUsageRecord(record) : record;
+    assertCurrent();
+    if (current) return current;
+  }
+  return null;
+}
+
 async function readSubscriptionUsageSnapshot(provider: SubscriptionProvider, accountId: string, assertCurrent: () => void) {
   assertCurrent();
-  const legacyKeys = accountId === 'default' ? [provider === 'anthropic' ? 'claude-code' : 'codex'] : [];
-  const stored = await readStoredAccountUsage(provider, accountId, legacyKeys).catch(() => null);
+  const stored = await readStoredUsageRecord(provider, accountId, assertCurrent);
   assertCurrent();
-  if (stored || accountId !== 'default') return stored;
-  const legacy = await readStoredLegacyAccountUsage(provider, accountId, legacyKeys).catch(() => null);
-  assertCurrent();
-  return legacy;
+  return stored;
 }
 
 export async function readDefaultSubscriptionUsage(providerId?: string): Promise<{ scope: 'local'; accounts: unknown[] }> {
@@ -719,13 +728,7 @@ export async function readDefaultSubscriptionPoolUsage(
   const members = providerAccounts(ref.kind, pool.accounts, ref.providerId);
   const now = Date.now();
   const entries = await Promise.all(members.map(async (account) => {
-    const legacyKeys = account.id === 'default'
-      ? [ref.kind === 'anthropic' ? 'claude-code' : 'codex']
-      : [];
-    const stored = (await readStoredAccountUsage(ref.kind, account.id, legacyKeys).catch(() => null))
-      ?? (account.id === 'default'
-        ? await readStoredLegacyAccountUsage(ref.kind, account.id, legacyKeys).catch(() => null)
-        : null);
+    const stored = await readStoredUsageRecord(ref.kind, account.id);
     const claudeUsage = ref.kind === 'anthropic' && stored && typeof stored === 'object' && !Array.isArray(stored)
       ? stored as ClaudeSubscriptionUsageSnapshot
       : null;
@@ -811,13 +814,7 @@ async function readSingleAccountProjectedUsage(
   provider: SubscriptionProvider,
   accountId: string,
 ): Promise<ProjectedPoolUsage | null> {
-  const legacyKeys = accountId === 'default'
-    ? [provider === 'anthropic' ? 'claude-code' : 'codex']
-    : [];
-  const stored = (await readStoredAccountUsage(provider, accountId, legacyKeys).catch(() => null))
-    ?? (accountId === 'default'
-      ? await readStoredLegacyAccountUsage(provider, accountId, legacyKeys).catch(() => null)
-      : null);
+  const stored = await readStoredUsageRecord(provider, accountId);
   if (!stored) return null;
   if (provider === 'anthropic') {
     return typeof stored === 'object' && !Array.isArray(stored)

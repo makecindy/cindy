@@ -794,11 +794,12 @@ function sameWorkingDir(a: string | undefined, b: string): boolean {
 }
 
 async function physicalWorkingDir(workingDir: string, preserveCase = false): Promise<string> {
+  const resolved = path.resolve(workingDir);
   let physical: string;
   try {
-    physical = await fs.realpath(workingDir);
+    physical = await fs.realpath(resolved);
   } catch {
-    physical = path.resolve(workingDir);
+    physical = resolved;
   }
   const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
   return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;

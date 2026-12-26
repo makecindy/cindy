@@ -51,6 +51,31 @@ describe('image paths named by a command step', () => {
     expect(pathsFor('pnpm test', 'all good')).toEqual([]);
   });
 
+  it('recognizes an ACP command only by its execute kind', () => {
+    expect(readCommandImageScope('Run npm test', { command: 'shoot /tmp/a.png' }, 'execute')?.paths).toEqual(['/tmp/a.png']);
+    expect(readCommandImageScope('execute', { command: 'shoot /tmp/a.png' }, 'Execute')?.paths).toEqual(['/tmp/a.png']);
+    expect(readCommandImageScope('Run npm test', { command: 'shoot /tmp/a.png' }, 'read')).toBeUndefined();
+    expect(readCommandImageScope('execute', { command: 'shoot /tmp/a.png' }, 'read')).toBeUndefined();
+    expect(readCommandImageScope('Bash', { command: 'shoot /tmp/a.png' }, 'read')).toBeUndefined();
+    expect(readCommandImageScope('execute', { command: 'shoot /tmp/a.png' })).toBeUndefined();
+  });
+
+  it('reads ACP execute command inputs, title fallbacks and output, and skips daemon commands', () => {
+    for (const input of [
+      { CommandLine: 'python render.py /tmp/a.png', WaitMsBeforeAsync: 10000 },
+      { commandLine: 'shoot /tmp/a.png' },
+      { command_line: 'shoot /tmp/a.png' },
+    ]) {
+      expect(readCommandImageScope('Run command', input, 'execute')?.paths).toEqual(['/tmp/a.png']);
+    }
+    expect(readCommandImageScope('shoot /tmp/b.png', {}, 'execute')?.paths).toEqual(['/tmp/b.png']);
+    const empty = readCommandImageScope('Run command', {}, 'execute');
+    expect(empty).toEqual({ paths: [], dirs: [] });
+    expect(commandImageSource(empty!, 'saved /tmp/c.png', STARTED_AT)?.paths).toEqual(['/tmp/c.png']);
+    expect(readCommandImageScope('Run server', { command: 'pnpm dev /tmp/a.png', IsDaemon: true }, 'execute')).toBeUndefined();
+    expect(readCommandImageScope('Run server', { CommandLine: 'pnpm dev /tmp/a.png', IsDaemon: true }, 'execute')).toBeUndefined();
+  });
+
   it('stays bounded on huge output', () => {
     const output = Array.from({ length: 20_000 }, (_, index) => `/tmp/frame-${index}.png "`).join('\n');
     const started = performance.now();
