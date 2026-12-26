@@ -100,15 +100,14 @@ export function SortableList<T>({
   onDragActiveChangeRef.current = onDragActiveChange;
 
   const abortNextEndRef = useRef(false);
-  const nativeDropDispositionRef = useRef<'internal' | 'external' | null>(null);
   const dragStartItemsRef = useRef<readonly T[] | null>(null);
-  const nativeDragStartedRef = useRef(false);
   const [dragFrozen, setDragFrozen] = useState(false);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
+    let nativeDrop: 'pending' | 'internal' | 'external' | null = null;
     const instance = Sortable.create(el, {
       animation: reducedMotion ? 0 : 150,
       disabled,
@@ -131,8 +130,8 @@ export function SortableList<T>({
           Math.min(24, Math.max(0, rect.height / 2)),
         );
       },
-      onStart: () => {
-        nativeDropDispositionRef.current = null;
+      onStart: (event: SortableEvent & { originalEvent?: Event }) => {
+        nativeDrop = event?.originalEvent?.type === 'dragstart' ? 'pending' : null;
         dragStartItemsRef.current = itemsRef.current;
         setDragFrozen(true);
         document.body.classList.add(SORTING_BODY_CLASS);
@@ -141,8 +140,6 @@ export function SortableList<T>({
       onEnd: (evt: SortableEvent) => {
         const dragStartItems = dragStartItemsRef.current;
         dragStartItemsRef.current = null;
-        const nativeDragStarted = nativeDragStartedRef.current;
-        nativeDragStartedRef.current = false;
         setDragFrozen(false);
         lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
@@ -150,8 +147,8 @@ export function SortableList<T>({
 
         const aborted = abortNextEndRef.current || externalAbortRequested;
         abortNextEndRef.current = false;
-        const dropDisposition = nativeDropDispositionRef.current;
-        nativeDropDispositionRef.current = null;
+        const dropDisposition = nativeDrop;
+        nativeDrop = null;
 
         const oldIndex = evt.oldIndex;
         const newIndex = evt.newIndex;
@@ -163,8 +160,7 @@ export function SortableList<T>({
           parent.insertBefore(evt.item, refNode);
         }
 
-        const nativeGesture = nativeDragStarted || dropDisposition !== null;
-        if (aborted || (!forceFallback && nativeGesture && dropDisposition !== 'internal')) return;
+        if (aborted || (!forceFallback && dropDisposition !== null && dropDisposition !== 'internal')) return;
         if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
 
         const currentItems = dragStartItems ?? itemsRef.current;
@@ -187,14 +183,9 @@ export function SortableList<T>({
     const markDropDisposition = (event: Event) => {
       if (Sortable.active !== instance) return;
       const target = event.target;
-      nativeDropDispositionRef.current =
+      nativeDrop =
         target instanceof Node && el.contains(target) ? 'internal' : 'external';
     };
-    const markNativeDragStart = () => {
-      if (Sortable.active !== instance) return;
-      nativeDragStartedRef.current = true;
-    };
-    document.addEventListener('dragstart', markNativeDragStart, true);
     document.addEventListener('drop', markDropDisposition, true);
 
     const abortIfActive = () => {
@@ -215,7 +206,6 @@ export function SortableList<T>({
     return () => {
       window.removeEventListener('blur', abortIfActive);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      document.removeEventListener('dragstart', markNativeDragStart, true);
       document.removeEventListener('drop', markDropDisposition, true);
       if (!Sortable.active || Sortable.active === instance) {
         document.body.classList.remove(SORTING_BODY_CLASS);

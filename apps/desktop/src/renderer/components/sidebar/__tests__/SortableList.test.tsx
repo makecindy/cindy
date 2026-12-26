@@ -153,6 +153,39 @@ describe('SortableList native drop disposition', () => {
     external.remove();
   });
 
+  it('discards a native drag cancelled without drop before accepting a touch fallback', () => {
+    const onReorder = vi.fn();
+    const { container } = render(
+      <SortableList
+        items={['a', 'b']}
+        getId={(id) => id}
+        onReorder={onReorder}
+        renderItem={(id) => <span>{id}</span>}
+        forceFallback={false}
+      />,
+    );
+    const list = container.firstElementChild as HTMLElement;
+    const instance = sortableMock.MockSortable.instances[0];
+    const onStart = callback<(event: { originalEvent: Event }) => void>(instance.options, 'onStart');
+    const onEnd = callback<(event: SortableEvent) => void>(instance.options, 'onEnd');
+    const moved = list.children[0] as HTMLElement;
+    const finishWithoutDrop = (originalEvent: Event) => {
+      moved.dispatchEvent(originalEvent);
+      sortableMock.MockSortable.active = instance;
+      onStart({ originalEvent });
+      list.append(moved);
+      onEnd({ item: moved, from: list, oldIndex: 0, newIndex: 1 });
+      sortableMock.MockSortable.active = null;
+      expect(rowIds(list)).toEqual(['a', 'b']);
+    };
+
+    finishWithoutDrop(new Event('dragstart', { bubbles: true }));
+    expect(onReorder).not.toHaveBeenCalled();
+    finishWithoutDrop(new Event('pointermove', { bubbles: true }));
+    expect(onReorder).toHaveBeenCalledTimes(1);
+    expect(onReorder).toHaveBeenCalledWith(['b', 'a']);
+  });
+
   it('persists reorder when the final drop is inside the sortable container', () => {
     const onReorder = vi.fn();
     const { container } = render(
