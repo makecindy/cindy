@@ -1542,7 +1542,7 @@ function TextPreviewPage({
           truncated: res.data.truncated === true,
           content: richKind ? content : undefined,
         };
-        if (cacheable && !ready.truncated) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, item.sizeBytes);
+        if (cacheable && !ready.truncated) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, res.data.size ?? item.sizeBytes);
         completedTextVersion.current = textVersion;
         setState({ status: 'ready', ...ready });
       })

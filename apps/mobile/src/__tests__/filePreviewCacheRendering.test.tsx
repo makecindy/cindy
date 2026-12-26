@@ -238,6 +238,23 @@ describe('cached file preview presentation', () => {
     expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
   });
 
+  it.each([
+    { label: 'cold open', cached: false, size: 12200, mtimeMs: 2 },
+    { label: 'stale listing', cached: true, size: 24400, mtimeMs: 2 },
+  ])('keeps the fetched text body cached by response size when listing confirms it ($label)', async ({ cached, size, mtimeMs }) => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    state.readFile
+      .mockResolvedValueOnce({ ok: true, data: { relPath: 'a.txt', content: 'Fresh', size, mtimeMs } })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    await open(cached);
+    expect(host.querySelector('[data-source]')?.textContent).toBe('Fresh');
+    await act(async () => resolveListing({
+      entries: entries.map(entry => (entry.relPath === 'a.txt' ? { ...entry, size, mtimeMs } : entry)),
+    }));
+    expect(host.querySelector('[data-source]')?.textContent).toBe('Fresh');
+  });
+
   it('passes the parent-capped lines and full joined text to the text viewer', async () => {
     state.renderCurrent = true;
     state.params.relPath = 'a.txt';
