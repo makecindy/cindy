@@ -137,6 +137,7 @@ export const SYSTEM_PERMISSION_DENIAL_REASONS: ReadonlySet<string> = new Set([
   'no_card',
   'rich_output_not_supported',
   'replaced_by_new_request',
+  'dingtalk_interaction_timeout_or_cancelled',
   'wecom_interaction_disconnected',
   'wecom_interaction_timeout',
   'wecom_interaction_send_failed',
