@@ -14,7 +14,7 @@ import {
   type DesktopProcessIdentity,
 } from '../desktopProcessIdentity.js';
 import type { WorkspaceMigrationPhase } from '../../shared/workspaceMigration.js';
-import { copyTree, directoryIdentity, entry, inside, inspectTree, workspaceEntryIdentity } from './tree.js';
+import { copyTree, directoryIdentity, entry, inside, inspectTree, sameWorkspaceEntryIdentity, workspaceEntryIdentity } from './tree.js';
 import { workspaceOwnerRoot } from './ownerRoot.js';
 import {
   beginWorkspaceMigrationStartupProgress,
@@ -579,12 +579,10 @@ export async function withWorkspaceMoveDeletion<T>(
 }
 
 async function sameDirectory(dir: string, identity: string | undefined): Promise<boolean> {
-  return (
-    !!identity &&
-    (await directoryIdentity(dir).then(
-      (value) => value === identity,
-      () => false,
-    ))
+  if (!identity) return false;
+  return directoryIdentity(dir).then(
+    (value) => sameWorkspaceEntryIdentity(value, identity),
+    () => false,
   );
 }
 
@@ -1012,7 +1010,7 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
         const target = redirect ? stat(directory) : current;
         if ((current && (redirect ? !current.isSymbolicLink() : !current.isDirectory())) ||
           (logicalId && (!current || workspaceEntryIdentity(current) !== logicalId)) ||
-          (expected && (!target?.isDirectory() || workspaceEntryIdentity(target) !== expected)) ||
+          (expected && (!target?.isDirectory() || !sameWorkspaceEntryIdentity(target, expected))) ||
           (redirect && (!current || readlinkSync(source) !== link))) {
           throw new WorkspaceResourceError(message);
         }

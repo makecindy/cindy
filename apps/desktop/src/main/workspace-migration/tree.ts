@@ -21,6 +21,39 @@ export function workspaceEntryIdentity(info: BigIntStats): string {
   return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
 
+interface ParsedWorkspaceEntryIdentity {
+  dev: bigint;
+  ino: bigint;
+  birthtimeNs: bigint;
+}
+
+function parseWorkspaceEntryIdentity(value: string): ParsedWorkspaceEntryIdentity | null {
+  const match = /^(\d+):([1-9]\d*):(\d+)$/.exec(value);
+  if (!match) return null;
+  return {
+    dev: BigInt(match[1]!),
+    ino: BigInt(match[2]!),
+    birthtimeNs: BigInt(match[3]!),
+  };
+}
+
+export function sameWorkspaceEntryIdentity(
+  current: BigIntStats | string,
+  recorded: string | undefined,
+): boolean {
+  if (!recorded) return false;
+  const currentIdentity = typeof current === 'string' ? current : workspaceEntryIdentity(current);
+  if (currentIdentity === recorded) return true;
+  const parsedCurrent = parseWorkspaceEntryIdentity(currentIdentity);
+  const parsedRecorded = parseWorkspaceEntryIdentity(recorded);
+  return (
+    !!parsedCurrent &&
+    !!parsedRecorded &&
+    parsedCurrent.ino === parsedRecorded.ino &&
+    parsedCurrent.birthtimeNs === parsedRecorded.birthtimeNs
+  );
+}
+
 export async function directoryIdentity(dir: string): Promise<string> {
   const info = await entry(dir);
   if (!info?.isDirectory() || info.isSymbolicLink()) throw new Error('DIRECTORY_CHANGED');
