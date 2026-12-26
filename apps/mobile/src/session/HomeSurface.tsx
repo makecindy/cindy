@@ -5429,6 +5429,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           setChromeMenuOpen(false);
           guardedPush('/automations');
         }}
+        onOpenBrowser={() => {
+          pendingMenuActionRef.current = null;
+          setChromeMenuOpen(false);
+          guardedPush('/browser');
+        }}
         onOpenPlugins={() => {
           pendingMenuActionRef.current = null;
           setChromeMenuOpen(false);
