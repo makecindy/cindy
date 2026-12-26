@@ -36,10 +36,10 @@ function formatTurnUsagePercent(value: number | null): string | null {
 function formatQuotaCacheLine(details: TurnUsageDetails, t: TFunction): string {
   const read = formatCompactTokens(Math.max(0, Math.floor(details.cacheReadTokens)));
   const create = formatCompactTokens(Math.max(0, Math.floor(details.cacheCreateTokens)));
-  const rate = formatTurnUsagePercent(details.cacheHitRate);
+  const rate = details.cacheUsageUnavailable ? '—' : formatTurnUsagePercent(details.cacheHitRate);
   const localized = t(rate ? 'usageDetails.cacheLine' : 'usageDetails.cacheLineNoRate', {
-    read,
-    create,
+    read: details.cacheUsageUnavailable ? '—' : read,
+    create: details.cacheUsageUnavailable ? '—' : create,
     rate: rate ?? '',
   });
 

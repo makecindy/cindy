@@ -341,6 +341,7 @@ async function getPiExtraSpawnConfig(
   }
   let receiptRecorder: {
     take: NonNullable<PiExtraSpawnConfig['takeMcpToolResult']>;
+    readCatalogFootprint?: PiExtraSpawnConfig['readMcpCatalogFootprint'];
     clear: () => void;
     dispose: () => void;
   } | undefined;
@@ -392,7 +393,7 @@ async function getPiExtraSpawnConfig(
             },
           }
         : {}),
-      ...(receiptRecorder ? { takeMcpToolResult: receiptRecorder.take } : {}),
+      ...(receiptRecorder ? { takeMcpToolResult: receiptRecorder.take, readMcpCatalogFootprint: receiptRecorder.readCatalogFootprint } : {}),
     };
   } catch (err) {
     receiptRecorder?.dispose();

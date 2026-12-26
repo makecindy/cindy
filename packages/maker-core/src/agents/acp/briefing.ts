@@ -617,6 +617,18 @@ export function renderPluginEngineCapabilityBriefingWithFootprint(
   };
 }
 
+export function pluginEngineCapabilityBriefingParts(
+  input: PluginEngineCapabilityBriefingInput,
+  acceptedMcpServers: readonly string[],
+): ReadonlyArray<readonly [string, string]> {
+  const rendered = renderPluginEngineCapabilityBriefingWithFootprint(input, acceptedMcpServers);
+  return [
+    ['plugins', rendered.ghostRoster],
+    ['skills', rendered.skills],
+    ['delivery', rendered.schedulerHint],
+  ];
+}
+
 export function renderPluginEngineCapabilityBriefing(
   input: PluginEngineCapabilityBriefingInput,
   acceptedMcpServers: readonly string[],
