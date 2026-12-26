@@ -4522,6 +4522,54 @@ describe('Scheduler', () => {
     }
   });
 
+  it('keeps event filters when a partial webhook edit omits events', async () => {
+    const source = { preset: 'github-app' as const, repositories: ['example/project'] };
+    const app = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source, events: ['issue_comment.created'], maxRuns: 3 } });
+    const endpointId = app.webhookTrigger!.endpointId;
+    const capped = await h.scheduler.update(app.id, { webhookTrigger: { maxRuns: 5 } });
+    expect(capped.webhookTrigger).toEqual({ endpointId, source, events: ['issue_comment.created'], maxRuns: 5 });
+    const uncapped = await h.scheduler.update(app.id, { webhookTrigger: { maxRuns: null } });
+    expect(uncapped.webhookTrigger).toEqual({ endpointId, source, events: ['issue_comment.created'] });
+    const moved = await h.scheduler.update(app.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['example/other'] } } });
+    expect(moved.webhookTrigger).toEqual({
+      endpointId: expect.any(String),
+      source: { preset: 'github-app', repositories: ['example/other'] },
+      events: ['issue_comment.created'],
+    });
+    expect(moved.webhookTrigger?.endpointId).not.toBe(endpointId);
+
+    const manual = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { events: ['issues.opened'], source: { preset: 'github' } } });
+    const manualEndpointId = manual.webhookTrigger!.endpointId;
+    const unsigned = await h.scheduler.update(manual.id, { webhookTrigger: { source: { preset: 'github', signed: false } } });
+    expect(unsigned.webhookTrigger).toEqual({ endpointId: manualEndpointId, events: ['issues.opened'], source: { preset: 'github', signed: false } });
+    const cleared = await h.scheduler.update(manual.id, { webhookTrigger: { events: [] } });
+    expect(cleared.webhookTrigger).toEqual({ endpointId: manualEndpointId, source: { preset: 'github', signed: false } });
+  });
+
+  it('drops event filters when a webhook edit switches sender type without events', async () => {
+    const github = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github' }, events: ['issues.opened'] } });
+    const pluginSource = { preset: 'plugin' as const, sources: [{ plugin: 'public/feishu', events: ['message.received'] }] };
+    const plugin = await h.scheduler.update(github.id, { webhookTrigger: { source: pluginSource } });
+    expect(plugin.webhookTrigger).toEqual({ endpointId: expect.any(String), source: pluginSource });
+
+    const stripe = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'stripe' }, events: ['invoice.paid'] } });
+    const swapped = await h.scheduler.update(stripe.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['example/project'] } } });
+    expect(swapped.webhookTrigger).toEqual({
+      endpointId: expect.any(String),
+      source: { preset: 'github-app', repositories: ['example/project'] },
+    });
+
+    const plain = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github' }, events: ['issues.opened'] } });
+    const plainEndpointId = plain.webhookTrigger!.endpointId;
+    const switched = await h.scheduler.update(plain.id, { webhookTrigger: { source: { preset: 'stripe' } } });
+    expect(switched.webhookTrigger).toEqual({ endpointId: plainEndpointId, source: { preset: 'stripe' } });
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });
@@ -8587,7 +8635,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(sawAbort).toBe(false);
       expect(logger.warn).toHaveBeenCalledWith(
         'scheduler: absorbed event-loop stall gap into stall accounting',
-        expect.objectContaining({ cause: 'event-loop-stall', shiftedRuns: 1 }),
+        { stage: 'stall-accounting', reason: 'event-loop-stall' },
       );
       expect(logger.info).not.toHaveBeenCalledWith(
         'scheduler: absorbed system-suspend gap into stall accounting',
@@ -8663,11 +8711,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(gapLogs).toEqual([{
         level,
         message,
-        meta: expect.objectContaining({
-          cause,
-          gapMs: 49 * 60_000 - RUN_HEARTBEAT_INTERVAL_MS,
-          shiftedRuns: 1,
-        }),
+        meta: { stage: 'stall-accounting', reason: cause },
       }]);
       if (probe) expect(probe.mock.calls).toEqual([[lastHeartbeatAt]]);
       expect(sawAbort).toBe(false);

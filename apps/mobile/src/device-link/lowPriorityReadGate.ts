@@ -1,4 +1,9 @@
-import { DeviceLinkError, normalizeRemoteListingArgsKey, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import {
+  DeviceLinkError,
+  isSubscriptionAccountsRead,
+  normalizeRemoteListingArgsKey,
+  REMOTE_DESKTOP_CHANNEL,
+} from '@cindy/device-link';
 
 const LOW_PRIORITY_READ_CHANNELS: ReadonlySet<string> = new Set([
   'git-context:pr-refs:list',
@@ -8,6 +13,8 @@ const LOW_PRIORITY_READ_CHANNELS: ReadonlySet<string> = new Set([
   'maker:remote-resources:manifest',
   'maker:remote-resources:list',
   'maker:get-capabilities',
+  'maker:agent:status',
+  'maker:list-plugin-engines',
   'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'sidebar-settings:get-project-order',
@@ -32,6 +39,10 @@ const BULK_CHANNELS = new Set([
   'maker:remote-resources:list',
   'maker:provider:list',
   'maker:get-capabilities',
+  'maker:subscription-accounts',
+  'maker:agent:status',
+  'maker:list-plugin-engines',
+  'maker:model-catalog:read',
 ]);
 
 interface ReadSource {
@@ -51,12 +62,20 @@ interface TaskFocus {
 }
 
 function isCatalog(source: ReadSource): boolean {
-  return source.channel === 'maker:provider:list' || source.channel === 'maker:get-capabilities';
+  return source.channel === 'maker:provider:list'
+    || source.channel === 'maker:get-capabilities'
+    || source.channel === 'maker:list-plugin-engines'
+    || source.channel === 'maker:model-catalog:read';
 }
 
 export function isLowPriorityRead(channel: string, args?: readonly unknown[]): boolean {
   if (LOW_PRIORITY_READ_CHANNELS.has(channel)) return true;
-  if (channel === 'maker:provider:list') return normalizeRemoteListingArgsKey(channel, args) !== null;
+  if (channel === 'maker:provider:list' || channel === 'maker:model-catalog:read') {
+    return normalizeRemoteListingArgsKey(channel, args) !== null;
+  }
+  if (channel === 'maker:subscription-accounts') {
+    return isSubscriptionAccountsRead(args);
+  }
   if (channel === REMOTE_DESKTOP_CHANNEL) {
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -280,7 +299,8 @@ export function createLowPriorityReadGate(
 
   const protectFocus = () => {
     if (!waitingForTask()) return;
-    if (queue.some(read => read.bulk && read.bulk.deviceId !== focus?.deviceId)) {
+    const protectSameDevice = focus?.pageSync === true || focus?.isOpening?.() === true;
+    if (queue.some(read => read.bulk && (protectSameDevice || read.bulk.deviceId !== focus?.deviceId))) {
       protect(waitingForTask, false);
     }
   };

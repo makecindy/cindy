@@ -2138,6 +2138,116 @@ describe('花名册 / ghost_list 过滤', () => {
     expect(listDescription.slice(listDescription.indexOf(marker))).toBe(systemPrompt);
   });
 
+  it('仅在 systemGhostRosterPrompt 与当前花名册等价时省略副本，覆盖来源后缀、变更反例、visibleAtStartup 释放与 startupTools', async () => {
+    const publicArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '画图与修图' }) as InstalledGhost;
+    publicArt.manifest.tools = [{ name: 'draw', description: 'Draw picture', exposure: 'startup' }];
+    publicArt.publishingSource = { kind: 'public-market', pluginId: 'art' };
+    publicArt.approval = { state: 'approved', revision: 'rev-1' };
+    const localOther = chipGhost('other', ['run'], { name: 'Other', whenToUse: '运行辅助任务' }) as InstalledGhost;
+    localOther.namespace = 'local';
+    localOther.namespaceState = 'confirmed';
+    localOther.approval = { state: 'approved', revision: 'rev-1' };
+    listMock.mockReturnValue([publicArt, localOther]);
+
+    const desktopSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(desktopSystemPrompt).toContain('Art (');
+    expect(desktopSystemPrompt).toContain('Other (');
+
+    listMock.mockClear();
+    const provenCtx = {
+      agentKind: 'claude-code' as const,
+      workingDir: WORKDIR,
+      sessionId: 's-dedup',
+      sessionInstanceId: 's-dedup-instance',
+      vendorOptions: { [STARTUP_GHOST_TOOLS_OWNER_KEY]: 'cloud:member-1:7' },
+      systemGhostRosterPrompt: desktopSystemPrompt,
+    };
+    const provenDeps = getCindyGhostsMcpDeps(provenCtx, {
+      isStartupToolSessionCurrent: () => true,
+    });
+    expect(provenDeps.startupTools?.map((tool) => tool.tool)).toEqual(['draw']);
+    const provenServer = createCindyGhostsMcpServer(provenDeps) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(provenServer._registeredTools[provenDeps.startupTools![0]!.name]).toBeDefined();
+    const provenDesc = provenServer._registeredTools.ghost_list?.description ?? '';
+    expect(provenDesc).not.toContain('<ghost-roster>');
+    expect(provenDesc).not.toContain('"id":"art"');
+    expect(provenDesc).toContain('直接用 ghost_info 精准查询');
+    expect(provenDesc).toContain('不要为省事改用本机命令行或其他直连方式另起一套');
+
+    const freshGhost = chipGhost('fresh', ['sync'], { name: 'Fresh', whenToUse: '同步数据' });
+    listMock.mockReturnValue([publicArt, localOther, freshGhost]);
+    expect(provenDeps.getRosterItems?.().map((item) => item.id)).toEqual(['art', 'other', 'fresh']);
+    await expect(provenDeps.listAwakeGhosts()).resolves.toMatchObject([{ id: 'art' }, { id: 'other' }, { id: 'fresh' }]);
+
+    const driftedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(driftedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(driftedServer._registeredTools.ghost_list?.description).toContain('"id":"fresh"');
+
+    const acmeArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '画图与修图' }) as InstalledGhost;
+    acmeArt.namespace = 'acme';
+    acmeArt.namespaceState = 'confirmed';
+    listMock.mockReturnValue([acmeArt, localOther]);
+    const namespaceChangedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(namespaceChangedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    const changedRecallArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '新的召回描述' }) as InstalledGhost;
+    changedRecallArt.publishingSource = { kind: 'public-market', pluginId: 'art' };
+    listMock.mockReturnValue([changedRecallArt, localOther]);
+    const recallChangedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(recallChangedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    listMock.mockReturnValue([publicArt, localOther]);
+    const emptyTagServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: '<ghost-roster></ghost-roster>' }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(emptyTagServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    const makeOrgGhosts = (count: number, recallBody: string) =>
+      Array.from({ length: count }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        const ghost = chipGhost(`org-${num}`, ['run'], { name: `Plugin ${num}`, command: `cmd-${num}`, whenToUse: `场景 ${num}：${recallBody}` }) as InstalledGhost;
+        ghost.namespace = 'acme-enterprise-corp';
+        ghost.namespaceState = 'confirmed';
+        ghost.approval = { state: 'approved', revision: 'rev-1' };
+        return ghost;
+      });
+
+    listMock.mockReturnValue(makeOrgGhosts(50, '用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。'));
+    const omittedSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(omittedSystemPrompt).toContain('个插件未列出');
+    const omittedFallbackServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: omittedSystemPrompt }),
+    ) as unknown as { _registeredTools: Record<string, { description?: string } | undefined> };
+    expect(omittedFallbackServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(omittedFallbackServer._registeredTools.ghost_list?.description).toContain('"id":"org-50"');
+
+    listMock.mockReturnValue(makeOrgGhosts(22, '处理企业业务流程与数据同步任务。'.repeat(20)));
+    const degradedSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(degradedSystemPrompt).not.toContain('个插件未列出');
+    const degradedFallbackServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: degradedSystemPrompt }),
+    ) as unknown as { _registeredTools: Record<string, { description?: string } | undefined> };
+    expect(degradedFallbackServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(degradedFallbackServer._registeredTools.ghost_list?.description).toContain('"id":"org-15"');
+  });
+
   it('ghost_list 召回线索优先 whenToUse，缺省回落 description', async () => {
     listMock.mockReturnValue([
       chipGhost('when', ['tool'], {

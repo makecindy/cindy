@@ -281,6 +281,7 @@ export interface DurableOutboxRecord {
     quote?: import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView;
     after: number;
     afterServerSequence?: string;
+    slowmodeScope?: import('@cindy/maker-shared/botGroupChat').BotGroupSlowmodeScope;
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   thread?: { rootSessionId: string; rootClientId: string };
@@ -749,6 +750,7 @@ function validChatDestination(row: DurableOutboxRecord): boolean {
     || (share.body && (!chat.messageId || share.body.threadRootId || share.body.operationId !== `thread-share:${chat.messageId}`
       || !Array.isArray(share.body.content) || !Array.isArray(share.body.mentions))))) return false;
   if (chat?.afterServerSequence !== undefined && !/^[1-9][0-9]{0,18}$/.test(chat.afterServerSequence)) return false;
+  if (chat?.slowmodeScope !== undefined && chat.slowmodeScope !== 'topic_post' && chat.slowmodeScope !== 'message') return false;
   return !!chat && row.deviceId === '' && typeof chat.roomId === 'string' && !!chat.roomId
     && row.item?.sessionId === chat.roomId && chat.input?.clientId === row.item.clientId
     && typeof chat.input.text === 'string' && typeof chat.input.mentions?.all === 'boolean'

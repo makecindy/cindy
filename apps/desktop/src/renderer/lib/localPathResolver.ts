@@ -151,7 +151,7 @@ export function resolveLocalPath(href: string, cwd: string): string {
 export function resolveToolFilePath(rawPath: string, workingDir: string): string {
   if (!rawPath || !workingDir) return rawPath;
   if (rawPath.startsWith('/')) return rawPath;
-  return resolveLocalPath(rawPath, workingDir);
+  return resolveLocalPath(rawPath.replace(/^(?:\.[\\/]+)+/, ''), workingDir);
 }
 
 export type SmartResolveResult =

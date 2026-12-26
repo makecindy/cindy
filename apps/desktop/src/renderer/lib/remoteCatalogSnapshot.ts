@@ -31,12 +31,12 @@ import {
   MODEL_CATALOG_TARGET_ACCESS_REVOKED,
 } from '@/lib/invokeModelCatalog';
 import {
-  MODEL_CATALOG_SOURCE_UNAVAILABLE,
   clearRoutedCatalogNegativeCache,
   clearRoutedCatalogNegativeCacheForAgentDevice,
   clearRoutedCatalogNegativeCacheForTaskDevice,
   isRoutedCatalogBackgroundRefreshSuppressed,
   resetRoutedCatalogAvailability,
+  routedCatalogSuppressionError,
 } from '@/lib/routedCatalogAvailability';
 import {
   CONTROLLED_MODEL_CATALOG_CHANNEL,
@@ -131,11 +131,12 @@ function getCurrentRefresh(deviceId: string) {
 function settleSuppressedRoutedCatalog(routeKey: string, force = false): void {
   const hadScheduledRefresh = refreshes.delete(routeKey);
   const settle = force || hadScheduledRefresh;
+  const error = routedCatalogSuppressionError(routeKey);
   if (settle || hasDeviceProvidersCachedOrInflight(routeKey)) {
-    evictDeviceProviders(routeKey, { keepIdle: true, error: MODEL_CATALOG_SOURCE_UNAVAILABLE });
+    evictDeviceProviders(routeKey, { keepIdle: true, error });
   }
   if (settle || hasDeviceCapabilitiesCachedOrInflight(routeKey)) {
-    evictDeviceCapabilities(routeKey, { keepIdle: true, error: MODEL_CATALOG_SOURCE_UNAVAILABLE });
+    evictDeviceCapabilities(routeKey, { keepIdle: true, error });
   }
   if (shareCatalogRetryGenerations.has(routeKey)) {
     shareCatalogRetryGenerations.set(routeKey, getDeviceProvidersGeneration(routeKey));

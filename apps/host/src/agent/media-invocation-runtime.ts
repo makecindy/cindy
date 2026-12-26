@@ -35,6 +35,7 @@ import type { MoneyCurrency } from '../../../desktop/src/shared/regionalMoney.js
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
 import { notifyHostScheduleChanged } from './schedule-changed.js';
+import { createHostSvgPreviewRenderer } from './svg-preview.js';
 import { createHostImageMediaGate, type HostImageMediaGate } from './wave4/hostImageMediaCore.js';
 
 export interface HostMediaInvocationPorts {
@@ -148,6 +149,7 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
     imageCache: { resolveSafe: () => unsupported('Host image generation does not read cached local images') },
     videoCache: { resolveSafe: createReservedMediaResolver('xdt-video', reservedVideoHosts(() => getUserDataDir()), RESERVED_VIDEO_MIME_BY_EXT) },
     ingestMedia: (...args) => hostMediaIngest.ingestMedia(...args),
+    renderSvgPreview: createHostSvgPreviewRenderer(),
     downloadMediaResult: input => downloadMediaResultWith(hostOutbound.guardedOutboundFetch, input),
     videoTaskContent: createVideoTaskContent((url, init) => hostOutbound.outboundFetch(url, init)),
     prepareGatewayMediaBilling: input => billing(input),

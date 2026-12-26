@@ -125,6 +125,7 @@ function normalizeNetworkType(value: unknown): string {
 export function startMobileStructuredDiagnostics(): () => void {
   const diagnostics = getController();
   activeStarts += 1;
+  if (activeStarts === 1) diagnostics.handleAppStateChange(getEffectiveAppState());
   let stopped = false;
   setStructuredDiagnosticSink(input => diagnostics.record(input));
   void prepareChannel()
@@ -224,6 +225,7 @@ export function startMobileStructuredDiagnostics(): () => void {
     stopped = true;
     activeStarts -= 1;
     if (activeStarts === 0) {
+      diagnostics.handleAppStateChange('unknown');
       sceneSampler?.reset();
       setCrashSceneReset(undefined);
       sceneSampler = undefined;

@@ -9,6 +9,7 @@ export const DEVICE_LINK_INVOKE = {
   SET_DEVICE_CONTROL_ENABLED: 'device-link:set-device-control-enabled',
   CLOUD_COMPUTER_ENTRY: 'device-link:cloud-computer-entry',
   CLOUD_COMPUTER_LIST: 'device-link:cloud-computer-list',
+  CLOUD_COMPUTER_RESTORED_MODEL: 'device-link:cloud-computer-restored-model',
   CLOUD_COMPUTER_POWER: 'device-link:cloud-computer-power',
   CLOUD_COMPUTER_RECONNECT: 'device-link:cloud-computer-reconnect',
   CLOUD_COMPUTER_HOST_UPDATE_STATUS: 'device-link:cloud-computer-host-update-status',

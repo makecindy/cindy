@@ -297,6 +297,37 @@ export async function runOverviewDirectoryCheck(
   }
 }
 
+export async function countDeniedManagedDirectories(roots: readonly string[], requestSignal: AbortSignal | undefined): Promise<number> {
+  if (process.platform === 'win32' || roots.length === 0) return 0;
+  let denied = 0;
+  const isDenied = async (directory: string, signal: AbortSignal) => {
+    try {
+      if (!(await fs.lstat(directory, { bigint: true })).isDirectory() || signal.aborted) return false;
+      if (await fs.realpath(directory) !== directory || signal.aborted) return false;
+    } catch {
+      return false;
+    }
+    return fs.lstat(directory + path.sep + '.', { bigint: true }).then(() => false,
+      error => ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? ''));
+  };
+  try {
+    await runOverviewDirectoryCheck(roots[0], requestSignal, async signal => {
+      for (const root of roots) {
+        for (const name of MANAGED_WORKTREE_DIR_NAMES) {
+          if (signal.aborted) return;
+          if (await isDenied(path.join(root, name), signal)) {
+            if (!signal.aborted) denied += 1;
+            break;
+          }
+        }
+      }
+    });
+  } catch {
+    return denied;
+  }
+  return denied;
+}
+
 async function hasNoUnreadableGitMetadata(physical: string, signal: AbortSignal): Promise<boolean> {
   const readEntry = (target: string) => fs.lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
@@ -2378,44 +2409,47 @@ async function scanStorageOverview(
 
   let sizeMeasuredAt: number | undefined;
   let probesPending = false;
-  const perRepo = await mapBounded(
-    uniqueRoots,
-    repoConcurrency,
-    async (repoRoot): Promise<{ repo?: WorktreeRepoStorageOverview; unavailableCount: number }> => {
-      try {
-        const listing = admittedRepos
-          ? await admittedRepos.listCandidates(repoRoot)
-          : await inspectCleanupCandidates(repoRoot, deps, inspectOptions);
-        probesPending ||= listing.probesPending === true;
-        if (listing.sizeMeasuredAt !== undefined) {
-          sizeMeasuredAt = Math.min(sizeMeasuredAt ?? Infinity, listing.sizeMeasuredAt);
+  const [perRepo, deniedManagedDirs] = await Promise.all([
+    mapBounded(
+      uniqueRoots,
+      repoConcurrency,
+      async (repoRoot): Promise<{ repo?: WorktreeRepoStorageOverview; unavailableCount: number }> => {
+        try {
+          const listing = admittedRepos
+            ? await admittedRepos.listCandidates(repoRoot)
+            : await inspectCleanupCandidates(repoRoot, deps, inspectOptions);
+          probesPending ||= listing.probesPending === true;
+          if (listing.sizeMeasuredAt !== undefined) {
+            sizeMeasuredAt = Math.min(sizeMeasuredAt ?? Infinity, listing.sizeMeasuredAt);
+          }
+          const safeItems = listing.items.filter((i) => i.category === 'safe');
+          const idleItems = listing.items.filter((i) => i.category !== 'protected' && !i.unchecked);
+          const unavailableCount = listing.items.filter((i) => i.unchecked || i.protectedReason === 'check-unavailable').length
+            || Number(listing.nextCursor !== undefined || (listing.items.length === 0 && requestSignal?.aborted === true));
+          if (idleItems.length === 0 && !listing.candidateCount) return { unavailableCount };
+          const activeCount = listing.items.filter((i) => i.category === 'protected' && !i.unchecked).length;
+          return {
+            unavailableCount,
+            repo: {
+              baseRepo: listing.baseRepo,
+              name: path.basename(listing.baseRepo),
+              idleCount: idleItems.length,
+              safeCount: safeItems.length,
+              activeCount,
+              ...(listing.candidateCount === undefined ? {} : { candidateCount: listing.candidateCount, measuredCount: listing.measuredCount, ...(listing.nextCursor ? { nextCursor: listing.nextCursor } : {}), ...(listing.retryLater ? { retryLater: true } : {}) }),
+              totalIdleBytes: listing.totalIdleBytes,
+              safeReclaimableBytes: listing.safeReclaimableBytes,
+              safePaths: safeItems.map((i) => i.path),
+            },
+          };
+        } catch (error) {
+          logRepositoryCheckFailure(error);
+          return { unavailableCount: 1 };
         }
-        const safeItems = listing.items.filter((i) => i.category === 'safe');
-        const idleItems = listing.items.filter((i) => i.category !== 'protected' && !i.unchecked);
-        const unavailableCount = listing.items.filter((i) => i.unchecked || i.protectedReason === 'check-unavailable').length
-          || Number(listing.nextCursor !== undefined || (listing.items.length === 0 && requestSignal?.aborted === true));
-        if (idleItems.length === 0 && !listing.candidateCount) return { unavailableCount };
-        const activeCount = listing.items.filter((i) => i.category === 'protected' && !i.unchecked).length;
-        return {
-          unavailableCount,
-          repo: {
-            baseRepo: listing.baseRepo,
-            name: path.basename(listing.baseRepo),
-            idleCount: idleItems.length,
-            safeCount: safeItems.length,
-            activeCount,
-            ...(listing.candidateCount === undefined ? {} : { candidateCount: listing.candidateCount, measuredCount: listing.measuredCount, ...(listing.nextCursor ? { nextCursor: listing.nextCursor } : {}), ...(listing.retryLater ? { retryLater: true } : {}) }),
-            totalIdleBytes: listing.totalIdleBytes,
-            safeReclaimableBytes: listing.safeReclaimableBytes,
-            safePaths: safeItems.map((i) => i.path),
-          },
-        };
-      } catch (error) {
-        logRepositoryCheckFailure(error);
-        return { unavailableCount: 1 };
-      }
-    },
-  );
+      },
+    ),
+    mode.kind === 'ui' ? countDeniedManagedDirectories(uniqueRoots, requestSignal) : Promise.resolve(0),
+  ]);
 
   const repos = perRepo
     .flatMap(item => item.repo ? [item.repo] : [])
@@ -2423,7 +2457,7 @@ async function scanStorageOverview(
 
   const totalIdleBytes = repos.reduce((sum, r) => sum + r.totalIdleBytes, 0);
   const safeReclaimableBytes = repos.reduce((sum, r) => sum + r.safeReclaimableBytes, 0);
-  const unavailableCount = perRepo.reduce((sum, item) => sum + item.unavailableCount, unavailableRoots);
+  const unavailableCount = perRepo.reduce((sum, item) => sum + item.unavailableCount, unavailableRoots) + deniedManagedDirs;
 
   return {
     repos,

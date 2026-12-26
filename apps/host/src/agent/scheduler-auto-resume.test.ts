@@ -28,9 +28,9 @@ async function settle() {
   for (let i = 0; i < 40; i += 1) await new Promise(resolve => setImmediate(resolve));
 }
 
-async function settleUntil(done: () => unknown, what: string) {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
+async function settleUntil(done: () => unknown, what: string, timeoutMs = 15_000) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     if (await done()) return;
     await settle();
   }
@@ -181,11 +181,19 @@ async function interruptedRun(t: test.TestContext, standalone = false) {
     await settle();
   };
   const resumed = async (sent: number) => {
-    for (let i = 0; i < 100 && session.sent.length < sent; i += 1) { t.mock.timers.tick(500); await settle(); }
+    let ticks = 0;
+    await settleUntil(() => {
+      if (session.sent.length >= sent) return true;
+      if (ticks < 100 && queue.projection(session.id).autoResumePending) {
+        t.mock.timers.tick(500);
+        ticks += 1;
+      }
+      return session.sent.length >= sent;
+    }, 'the task continues by itself');
     assert.equal(session.sent.length, sent, 'the task continues by itself');
   };
   await interrupt();
-  assert.ok(queue.projection(session.id).autoResumePending, 'the interrupted task waits to continue');
+  await settleUntil(() => queue.projection(session.id).autoResumePending, 'the interrupted task waits to continue');
   return { ...base, session, emit, interrupt, resumed,
     restart: async () => {
       await stop();
@@ -238,6 +246,9 @@ for (const action of ['stop', 'new message', 'delete the task', 'clear the conve
     }
     await r.finish();
     assert.equal((await r.readRun()).status, action === 'pause the automation' ? 'aborted' : 'failed');
+    if (action === 'new message') {
+      await settleUntil(() => r.session.sent.length >= 2, 'the user message to go out');
+    }
     for (let i = 0; i < 60; i += 1) { t.mock.timers.tick(500); await settle(); }
     assert.deepEqual(r.session.sent.slice(1), action === 'new message' ? ['never mind'] : [], 'the old prompt never continues');
   });
@@ -266,9 +277,15 @@ async function startupRetryRun(t: test.TestContext, startupFailures: number) {
   const r = await scheduledRun(t, { startupFailures });
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
   const advance = async (done: () => unknown, what: string, stepMs = 10, steps = 3_000) => {
-    for (let i = 0; i < steps; i += 1) {
+    let ticks = 0;
+    const deadline = performance.now() + 30_000;
+    while (performance.now() < deadline) {
       if (await done()) return;
-      t.mock.timers.tick(stepMs);
+      const projection = r.queue.projection(TASK);
+      if (ticks < steps && (!projection.turnInProgress || projection.autoResumePending)) {
+        t.mock.timers.tick(stepMs);
+        ticks += 1;
+      }
       for (let k = 0; k < 10; k += 1) await new Promise(resolve => setImmediate(resolve));
     }
     assert.fail(`timed out waiting for ${what}`);

@@ -8,10 +8,10 @@ type Unsubscribe = () => void;
 export interface ScopedShareRuntime {
   current(): boolean;
   receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads' | 'removed'>
-    & Partial<Pick<HostProviderShareGuest, 'notifyCatalogChanged' | 'onCatalogChanged'>>
+    & Partial<Pick<HostProviderShareGuest, 'notifyCatalogChanged' | 'onCatalogChanged' | 'confirmedIds'>>
     & { state(): HostReceivedShareState };
   shareDirectory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
-  owned: { loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
+  owned: { complete?(): readonly ProviderShareOwned[] | null; loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
 }
 
 export interface HostShareAccessSources {
