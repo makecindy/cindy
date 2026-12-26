@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { checkBudgetMb, runGuardedCheck } from './shared/ts7-memory.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const DEFAULT_POLL_MS = 250;
 const HIGH_MEM_THRESHOLD_BYTES = 48 * 1024 ** 3;
@@ -234,6 +235,13 @@ export function acquireConcurrencySlot({
   }
 }
 
+export async function runDirectTs7Check(tscArgs) {
+  if (!checkBudgetMb(tscArgs, process.env, os.totalmem())) return false;
+  const run = await runTs7Typecheck({ tscArgs });
+  process.exitCode = run.status ?? 1;
+  return true;
+}
+
 export async function runTs7Typecheck({
   cwd = process.cwd(),
   tscArgs = [],
@@ -245,7 +253,13 @@ export async function runTs7Typecheck({
 } = {}) {
   const tsc = resolveTs7Bin();
   const hostMemBytes = isCiEnv(env) ? null : resolveEffectiveMemBytes();
+  const budgetMb = checkBudgetMb(tscArgs, env, hostMemBytes);
   const childEnv = buildTs7Env(env, { limitMb, hostMemBytes });
+  if (budgetMb && !env.GOMEMLIMIT) {
+    const softMb = Math.max(1, Math.floor(budgetMb * 0.75));
+    const requested = Number.parseInt(childEnv.GOMEMLIMIT, 10);
+    childEnv.GOMEMLIMIT = `${Math.min(requested || softMb, softMb)}MiB`;
+  }
   const maxSlots = lockOptions.maxSlots ?? resolveLocalConcurrency(env, hostMemBytes ?? undefined);
   const slot = acquireConcurrencySlot({ ...lockOptions, maxSlots, label });
 
@@ -262,6 +276,11 @@ export async function runTs7Typecheck({
         onWait: () => console.error('[typecheck] 正在等待本机其他测试或编译释放并发额度…'),
       });
       if (!env.GOMAXPROCS && !env.CINDY_TYPECHECK_MAX_PROCS) childEnv.GOMAXPROCS = String(budget.workers);
+    }
+    if (budgetMb) {
+      const resolver = pathToFileURL(path.resolve(path.dirname(tsc), '../lib/getExePath.js'));
+      const { default: getExePath } = await import(resolver.href);
+      return await runGuardedCheck(getExePath(), tscArgs, { cwd, env: childEnv, budgetMb, captureStdout });
     }
     const run = spawnSync(process.execPath, [tsc, ...tscArgs], {
       cwd,

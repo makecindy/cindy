@@ -87,6 +87,7 @@ patchedDependencies:
   react-native@0.88.1: aca83ebeb5ba829e519af3a4fcd729282e87f76751e2d37da4772c35a0c1c0c4
   rollup@4.62.2: 7ef53ca5a7e44d41cdbc0e10ea0475c928bddf13ad769cf15628579d0c4bfc98
   sortablejs@1.15.7: 3c56a2cc934c04139bf37fe5f9294852e1757ebf56b292e8304229b03c001d0c
+  typescript@7.0.2: 022c0a6fd886cea2ac3860d2b4cf6e5397017bcad483a1dca3b1e4b9d5345c8f
 
 importers:
 
@@ -116,7 +117,7 @@ importers:
         version: 3.0.1
       typescript-7:
         specifier: npm:typescript@7.0.2
-        version: typescript@7.0.2
+        version: typescript@7.0.2(patch_hash=022c0a6fd886cea2ac3860d2b4cf6e5397017bcad483a1dca3b1e4b9d5345c8f)
       vitest:
         specifier: ^3.2.4
         version: 3.2.7(@types/debug@4.1.13)(@types/node@25.9.5)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(lightningcss@1.33.0)(supports-color@8.1.1)(terser@5.51.4)(tsx@4.23.1)(yaml@2.9.0)
@@ -24313,7 +24314,7 @@ snapshots:
 
   typescript@6.0.3: {}
 
-  typescript@7.0.2:
+  typescript@7.0.2(patch_hash=022c0a6fd886cea2ac3860d2b4cf6e5397017bcad483a1dca3b1e4b9d5345c8f):
     optionalDependencies:
       '@typescript/typescript-aix-ppc64': 7.0.2
       '@typescript/typescript-darwin-arm64': 7.0.2
