@@ -13636,6 +13636,7 @@ function ensureInitialMessages(sessionId: string): void {
       ) {
         return;
       }
+      const before = sessions.get(sessionId);
       setState(sessionId, (s) => {
         const updates: Partial<SessionChatState> = {};
         const nextAgentKind = dbAgentKindToMakerKind(session.agentKind);
@@ -13680,6 +13681,9 @@ function ensureInitialMessages(sessionId: string): void {
         }
         return Object.keys(updates).length > 0 ? { ...s, ...updates } : s;
       });
+      if (before?.errorPersistId && (before.agentKind !== 'pi' || before.remoteHostId)) {
+        loadActivePiPersistedErrorRow(sessionId, before.errorPersistId);
+      }
     })
     .catch((err) => {
       if (

@@ -2928,9 +2928,10 @@ function CCAgentSessionContent({
     if (errorSdkError) return errorSdkError;
     if (!errorPersistId) return undefined;
     const saved = errorTailMsg?.clientId === errorPersistId ? errorTailMsg
-      : messages.findLast(message => message.clientId === errorPersistId && message.role === 'error');
+      : messages.findLast(message => message.clientId === errorPersistId && message.role === 'error')
+        ?? (liveErrorPersistedRow?.clientId === errorPersistId ? liveErrorPersistedRow : undefined);
     return saved && isUndisposedErrorRowFor(saved, error, disposedErrorPersistId) ? saved.sdkError : undefined;
-  }, [error, errorIsRecoverable, errorSdkError, errorPersistId, disposedErrorPersistId, errorTailMsg, messages]);
+  }, [error, errorIsRecoverable, errorSdkError, errorPersistId, disposedErrorPersistId, errorTailMsg, messages, liveErrorPersistedRow]);
   const boundAcpQuota = error && errorPersistId && errorTailMsg?.clientId === errorPersistId
     && errorTailMsg.errorReason === 'acp-usage-limit' ? errorTailMsg : null;
   const liveErrorReason = errorReason ?? boundAcpQuota?.errorReason ?? null;

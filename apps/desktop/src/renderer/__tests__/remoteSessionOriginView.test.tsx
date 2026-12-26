@@ -154,6 +154,7 @@ function installSessionViewApi(local?: {
   row: Session;
   projection?: Partial<AgentInputProjection>;
   sdkError?: string;
+  loadErrorSeparately?: boolean;
   detail: Promise<Session>;
   message: { id: string; sessionId: string; clientId: string; role: string; content: string; createdAt: string };
   turnInProgress?: boolean;
@@ -232,7 +233,10 @@ function installSessionViewApi(local?: {
         listeners.add(listener);
         return () => listeners.delete(listener);
       } },
-      subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe }, messages: { list: async () => storedMessage ? [storedMessage] : [] },
+      subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe }, messages: {
+        list: async () => storedMessage && !local?.loadErrorSeparately ? [storedMessage] : [],
+        aroundClientId: async () => storedMessage && local?.loadErrorSeparately ? [storedMessage] : [],
+      },
       recentWorkdirs: { list: async () => [], onChanged: unsubscribe }, projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: { listWorkersByLead: async () => [], getByLeadSession: async () => null } },
   });
@@ -284,24 +288,43 @@ it('carries the current Pi SDK error from the stream to live details and diagnos
   }
 });
 
-it.each([true, false])('restores Pi diagnostics only for a matching projected error row (matches: %s)', async matches => {
-  const row: Session = { ...session('Restored failure'), id: 'restored-pi-error-' + matches, source: 'desktop', agentKind: 'pi' };
+it.each([
+  { source: 'history', matches: true },
+  { source: 'history', matches: false },
+  { source: 'cached', matches: true },
+  { source: 'cached', matches: false },
+  { source: 'late-session', matches: true },
+])('restores Pi diagnostics only for a matching projected error row ($source, matches: $matches)', async ({ source, matches }) => {
+  const loadErrorSeparately = source !== 'history';
+  const detail = Promise.withResolvers<Session>();
+  const row: Session = { ...session('Restored failure'), id: `restored-pi-error-${source}-${matches}`, source: 'desktop', agentKind: 'pi' };
+  if (source !== 'late-session') detail.resolve(row);
   const explanation = 'Image exceeds the request limit';
   const savedError = '400: ' + explanation;
   const error = matches ? savedError : '400: Input dispatch failed';
   const sdkError = '400 ' + JSON.stringify({ error: { message: explanation, code: 'body_limit', param: 'images' }, request_id: 'req_restored' });
   const message = { id: 'stored', sessionId: row.id, clientId: 'error-row', role: 'error', content: savedError, createdAt: row.createdAt };
-  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message, sdkError,
+  installSessionViewApi({ platform: 'win32', row, detail: detail.promise, message, sdkError, loadErrorSeparately,
     projection: { error, errorPersistId: message.clientId, errorInstanceId: 'restored-instance' } });
   const prefill = vi.spyOn(diagnosis, 'prefillErrorDiagnosisDraft').mockReturnValue({ workspacePrompt: 'dialogue' });
   sessionsStore.reset();
   try {
     await sessionsStore.ensureByFilter('active');
     await i18n.changeLanguage('zh-CN');
+    if (source === 'cached') {
+      makerChatStore.ensureInitialMessages(row.id);
+      await waitFor(() => expect(makerChatStore.getSnapshot(row.id).historyLoaded).toBe(true));
+    }
     const view = renderSessionView(row.id);
+    if (source === 'late-session') {
+      await waitFor(() => expect(makerChatStore.getSnapshot(row.id).errorPersistId).toBe(message.clientId));
+      detail.resolve(row);
+    }
     await waitFor(() => expect(makerChatStore.getSnapshot(row.id)).toMatchObject({
       historyLoaded: true, error, errorPersistId: message.clientId,
-      messages: [expect.objectContaining({ clientId: message.clientId, sdkError })],
+      ...(loadErrorSeparately
+        ? { messages: [], liveErrorPersistedRow: { clientId: message.clientId, sdkError } }
+        : { messages: [expect.objectContaining({ clientId: message.clientId, sdkError })] }),
     }));
     if (matches) expect(await view.findByText(explanation)).toBeTruthy();
     expect(view.queryByText(/req_restored/)).toBeNull();
