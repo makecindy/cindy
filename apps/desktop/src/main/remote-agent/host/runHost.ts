@@ -2586,6 +2586,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
       }
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
+      if (needsDeeperLayout && payload.options.resumeSessionId) {
+        await workspaceLayouts.expand(workspaceScope, payload.options.resumeSessionId);
+      }
       const layoutSaved = run.workspaceSegments
         && workspaceLayouts.record(workspaceScope, [handle.id, handle.requestSessionId], run.workspaceSegments);
       if (run.trust === 'guest' || run.forkWorkspaceIds.length) {
