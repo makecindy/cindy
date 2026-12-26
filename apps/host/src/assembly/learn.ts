@@ -99,7 +99,9 @@ export const learnAssembly = {
         error: 'optional', errorReason: 'optional', toolLoop: 'optional', assistantText: 'optional',
         redactionWarnings: 'optional', createdAt: 'required', updatedAt: 'required',
       } satisfies ResultFields<LearnRunPublic>,
-      'result.runs[].toolLoop': { kind: 'required', count: 'required' } satisfies ResultFields<ToolLoopErrorDetails>,
+      'result.runs[].toolLoop': {
+        kind: 'required', count: 'required', invalidArgs: 'optional',
+      } satisfies ResultFields<ToolLoopErrorDetails>,
     },
     'learn:get-proposal-diff': {
       result: {
