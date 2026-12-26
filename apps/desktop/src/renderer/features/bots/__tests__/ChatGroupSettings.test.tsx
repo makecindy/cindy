@@ -1136,7 +1136,7 @@ it.each(['accessToolsHint', 'ownedMemberAccessToolsHint', 'memberAccessToolsHint
   'explains the guest task messaging restriction in %s',
   hint => {
     expect(zh.bots.groupChat.server.settings[hint]).toContain('其他成员提问时，伙伴不能向其他任务发消息');
-    expect(en.bots.groupChat.server.settings[hint]).toContain('When other members ask, the buddy cannot send messages to other tasks');
+    expect(en.bots.groupChat.server.settings[hint]).toContain('When other members ask, the buddy cannot send messages to other sessions');
   },
 );
 

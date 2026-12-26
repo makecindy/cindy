@@ -3668,7 +3668,7 @@ describe('group settings', () => {
     data.members[1] = { ...data.members[1], actorId: 'bot', actorKind: 'bot', isOwned: true, guestAccess: 'tools', accessRevision: 1 };
     data.members[2] = { ...data.members[2], actorId: 'foreign', actorKind: 'bot', isOwned: false, guestAccess: 'tools' };
     await openSettings(data);
-    const restriction = 'When other members ask, the buddy cannot send messages to other tasks';
+    const restriction = 'When other members ask, the buddy cannot send messages to other sessions';
     await click('botGroup.settings.tab.members');
     for (const id of ['abu', 'xiaoman']) {
       const row = byId(`botGroup.settings.member.${id}`)!;
