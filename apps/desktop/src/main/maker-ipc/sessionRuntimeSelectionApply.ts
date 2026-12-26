@@ -920,7 +920,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           return { deferred: false, superseded: true };
         }
         const projectedIntent = projectPendingAgentSwitchIntent(intent);
-        if (stageExplicitAgentSelection) {
+        if (intent.rememberAgentSelection) {
           agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectedIntent, { preserveEffective: true });
         } else {
           agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectedIntent);

@@ -320,7 +320,9 @@ describe('remembering a local model', () => {
       (['tracker', 'native', 'late-native'] as const).map(busy => ({ reason, busy, axis: undefined as 'effort' | 'fast' | undefined, productionCallback: false, coldAxis: false, activeOverride: false }))),
     ...(['explicit', 'model-group'] as const).flatMap(reason =>
       (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis => ({ reason, busy: 'tracker' as const, axis, productionCallback: false, coldAxis, activeOverride: false })))),
-    ...(['explicit', 'model-group'] as const).flatMap(reason => [false, true].map(activeOverride => ({ reason, busy: 'tracker' as const, axis: undefined, productionCallback: true, coldAxis: false, activeOverride }))),
+    ...(['explicit', 'model-group'] as const).flatMap(reason => [false, true].flatMap(activeOverride =>
+      (activeOverride ? [undefined, 'effort', 'fast'] as const : [undefined]).map(axis =>
+        ({ reason, busy: 'tracker' as const, axis, productionCallback: true, coldAxis: false, activeOverride })))),
   ])(
     'restores a busy Codex tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pending-restart-'));
@@ -409,6 +411,7 @@ describe('remembering a local model', () => {
           patch: { effort: 'high' } });
         expect(followup).toMatchObject({ ok: true, status: 'deferred', pendingMutation: { profile: { providerId: 'codex-target' } } });
         if (followup.ok) expect(followup.generation).toBe(getSessionRuntimeControlSnapshot(id).generation);
+        if (activeOverride) expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
       }
     }
     expect(f.row.providerId).toBe('openai');
@@ -457,6 +460,7 @@ describe('remembering a local model', () => {
       if (!coldAxis) expect(f.pendingSwitches.get(id)).toMatchObject(axis === 'effort' ? { effort: 'low' } : { fastMode: true });
       if (axis === 'effort') expect(axisPorts.rememberTaskEffort).toHaveBeenCalledExactlyOnceWith(id, 'low');
       if (axis === 'effort' && reason === 'model-group') expect(peekModelGroupSessionBinding(id)?.taskEffortLevel).toBe('low');
+      if (activeOverride) expect(projectSessionRuntimeControl(id, baseline).runtimeEffective).toEqual(effectiveOverride);
     }
     const saved = await f.choices.read(id);
     sqlite.close();
