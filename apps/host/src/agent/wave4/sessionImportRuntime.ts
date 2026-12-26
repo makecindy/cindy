@@ -73,7 +73,6 @@ function destination(request: HostIpcHandlerContext, directory: string, sessionI
   try {
     live = resolvePersistedProjectRootSync(original);
   } catch {
-    // A directory recreated at the same path needs a fresh selection.
     return pickedDirectory();
   }
   return () => {
