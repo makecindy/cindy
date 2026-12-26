@@ -181,3 +181,12 @@ export const shortcutsNative: CindyShortcutsNativeModule | null =
     : null;
 
 export const shortcutsNativeSupported = shortcutsNative !== null;
+
+export function republishShortcutCatalog(): void {
+  try {
+    const catalog = shortcutsNative?.readCatalog();
+    if (catalog) shortcutsNative?.writeCatalog(catalog);
+  } catch {
+    return;
+  }
+}

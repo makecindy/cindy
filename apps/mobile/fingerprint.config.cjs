@@ -115,12 +115,21 @@ const sourceSkips = [
     : []),
 ];
 
+const alternateIcons = readAlternateIcons();
 const appIconSources = [
   "manifest.json",
-  ...readAlternateIcons().flatMap((icon) =>
+  ...alternateIcons.flatMap((icon) =>
     [icon.light, icon.dark].filter(Boolean).map((file) => path.basename(file)),
   ),
-].map((file) => `../../packages/maker-shared/app-icons/${file}`);
+]
+  .map((file) => `../../packages/maker-shared/app-icons/${file}`)
+  .concat(
+    alternateIcons.flatMap(({ android }) =>
+      [android.legacy, android.layer].map((file) =>
+        path.relative(__dirname, file).split(path.sep).join("/"),
+      ),
+    ),
+  );
 
 module.exports = {
   preset: "strict",

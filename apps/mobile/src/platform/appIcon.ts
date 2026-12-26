@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import {
   APP_ICONS,
@@ -5,6 +6,7 @@ import {
   appIconFromAlternateName,
   type AppIcon,
 } from '@cindy/maker-shared';
+import { republishShortcutCatalog } from '@/shortcuts/native';
 
 interface NativeAppIconState {
   supported: boolean;
@@ -62,4 +64,5 @@ export async function applyAppIcon(icon: AppIcon): Promise<void> {
   const native = nativeAppIcon();
   if (!native) throw new Error('App icons are not available in this build');
   await native.setIcon(appIconAlternateName(icon));
+  if (Platform.OS === 'android') republishShortcutCatalog();
 }
