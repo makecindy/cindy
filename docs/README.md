@@ -7,3 +7,4 @@
 仓库开发规则见 [AGENTS.md](../AGENTS.md)。
 
 手机和桌面端改动的自动检查、真机 Wi-Fi 复测和参考基线见[跨设备连接回归测试](testing/connection-lab.md)。
+要求 Kerberos 认证的 SSH 主机可使用[系统 OpenSSH / GSSAPI](openssh-gssapi.md)。

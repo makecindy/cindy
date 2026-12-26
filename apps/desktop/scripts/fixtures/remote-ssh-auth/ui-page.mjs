@@ -41,8 +41,12 @@ export default {
   entry: './remote-ssh-auth-fixture.tsx',
   viewport: { width: 1040, height: 760 },
   real: 'RemoteSection host row and connect handler, formatRemoteAuthFailure, ToastContainer, themes, fonts and five locale catalogs',
-  notCovered: 'Real SSH authentication, main/preload IPC ordering, credential resolution/redaction, host editing and key management; host APIs use synthetic data',
+  notCovered: 'Real SSH authentication, main/preload IPC ordering, credential resolution/redaction and key management; host APIs use synthetic data',
   cases: {
+    'openssh-form': {
+      about: 'System OpenSSH authentication choice in the real add-host form',
+      data: { host, form: true },
+    },
     default: {
       about: 'Agent signed but authentication did not complete; two identity files, underlying cause only on hover',
       data: scenario('agent-signed-not-accepted', 'agentSignedNotAccepted'),
@@ -66,6 +70,14 @@ export default {
     await page.getByText('SSH example', { exact: true }).waitFor();
   },
   async check(page, ui) {
+    if (ui.data.form) {
+      await page.getByRole('button', { name: await ui.t('settings.remote.button.add'), exact: true }).click();
+      await page.getByText(await ui.t('settings.remote.add.auth.openssh'), { exact: true }).click();
+      assert.equal(await page.getByText(await ui.t('settings.remote.add.auth.opensshHint'), { exact: true }).count(), 1);
+      assert.equal(await page.getByText(await ui.t('settings.remote.add.identityFile'), { exact: true }).count(), 0);
+      await ui.capture('openssh-form');
+      return;
+    }
     const detail = ui.data.failed.authFailure;
     let expected = cause;
     let expectedTitle = cause;

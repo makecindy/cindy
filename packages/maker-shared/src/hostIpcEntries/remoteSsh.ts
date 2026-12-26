@@ -10,7 +10,7 @@ const RESULT: HostIpcSchema = { type: 'object', properties: {
       hostname: { type: 'string' },
       port: { type: 'number', integer: true },
       user: { type: 'string' },
-      authMethod: { type: 'string', enum: ['agent', 'key'] },
+      authMethod: { type: 'string', enum: ['agent', 'key', 'openssh'] },
       identityFileConfigured: { type: 'boolean' },
       source: { type: 'string', enum: ['ssh-config', 'manual'] },
       managedByCindy: { type: 'boolean' },

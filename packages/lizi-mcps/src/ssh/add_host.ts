@@ -29,9 +29,9 @@ export function registerSshAddHostTool(
       user: z.string().trim().min(1).describe('登录用户名'),
       port: z.number().int().min(1).max(65535).optional().describe('端口，默认 22'),
       authMethod: z
-        .enum(['agent', 'key'])
+        .enum(['agent', 'key', 'openssh'])
         .optional()
-        .describe('agent（默认）：用本机 ssh-agent 里的密钥；key：直接读取 identityFile 指定的未加密私钥'),
+        .describe('agent（默认）：用本机 ssh-agent 里的密钥；key：直接读取 identityFile 指定的未加密私钥；openssh：调用系统 OpenSSH，支持 Kerberos/GSSAPI'),
       identityFile: z
         .string()
         .min(1)

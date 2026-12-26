@@ -60,6 +60,14 @@ async function clickButton(name: string) {
   });
 }
 
+it('adds a GSSAPI host with system OpenSSH without requiring an identity file', async () => {
+  const add = await openForm();
+  fireEvent.change(screen.getByLabelText('settings.remote.add.alias'), { target: { value: 'kerberos-host' } });
+  fireEvent.click(screen.getByText('settings.remote.add.auth.openssh'));
+  await clickButton('settings.remote.add.submit');
+  expect(add).toHaveBeenCalledWith(expect.objectContaining({ id: 'kerberos-host', authMethod: 'openssh' }));
+});
+
 it('explains the client mode limit before and after reloading hosts and keeps connection controls usable', async () => {
   const remoteSsh = {
     list: vi.fn(async () => ({ hosts: [] })),

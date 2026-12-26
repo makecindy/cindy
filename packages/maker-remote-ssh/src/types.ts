@@ -6,7 +6,7 @@ export type RemoteStatus =
   | 'reconnecting'
   | 'failed';
 
-export type AuthMethod = 'agent' | 'key';
+export type AuthMethod = 'agent' | 'key' | 'openssh';
 
 export type HostSource = 'ssh-config' | 'manual';
 
