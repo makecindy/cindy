@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { SetupSnapshotRequest } from '@cindy/device-link';
+import type { IpcMainInvokeEvent } from 'electron';
 
 import { AppShortcutStore } from '../../app-shortcuts/AppShortcutStore.js';
 import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
@@ -14,6 +15,7 @@ import {
   type SetupDeviceFact,
   type SetupMigrationServiceDeps,
 } from '../service.js';
+import { answerSetupWindow, installSetupWindow, invokeSetupWindow } from '../setupWindowCore.js';
 import { snapshot } from './fixtures.js';
 import type { SetupTransferApplyDeps } from '../transferApply.js';
 
@@ -280,6 +282,52 @@ describe('shortcut migration receipts', () => {
 });
 
 describe('setup migration service', () => {
+  it('scans target Skills only when an older Host omits the preview facts', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-window-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const localSkills = vi.fn<SetupMigrationServiceDeps['localSkills']>()
+      .mockResolvedValueOnce(new Map())
+      .mockResolvedValueOnce(new Map([['notes', { enabled: false }]]))
+      .mockRejectedValueOnce(new Error('scan unavailable'));
+    const { service } = harness({ hostClient: true, executionRoot: () => root, localSkills });
+    const frame = { parent: null, detached: false, isDestroyed: () => false };
+    const sender = { id: 7, mainFrame: frame, isDestroyed: () => false };
+    const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    const document = { id: 'preview', signal: new AbortController().signal };
+    const channel = 'setup-migration:preview';
+    const source = snapshot({
+      skills: [{ name: 'notes', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: false }],
+    });
+    const attach = (canScanHostSkills: boolean) => installSetupWindow({
+      owner: () => 'owner-a', service, canScanHostSkills,
+      capture: () => ({ document: frame, senderId: sender.id, generation: 1, assertCurrent: vi.fn(), assertDelivery: vi.fn() }),
+    });
+    const read = (facts: Record<string, unknown>, data = source) =>
+      invokeSetupWindow(event, document, channel, ['dev-old'], async intent => {
+        const request = { ...(intent as object), channel, document: document.id };
+        await answerSetupWindow({ ...request, action: 'open' }, document.signal);
+        return answerSetupWindow({ ...request, action: 'plan', name: 'Source', snapshot: data, ...facts }, document.signal);
+      });
+
+    attach(false);
+    expect(await read({})).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(localSkills).not.toHaveBeenCalled();
+    attach(true);
+    expect(await read({})).toMatchObject({ skills: [{ state: 'ready', enabledOnSource: false }] });
+    expect(localSkills).toHaveBeenCalledWith(source.skills);
+    expect(await read({})).toMatchObject({ skills: [{ state: 'present' }] });
+    expect(await read({})).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(localSkills).toHaveBeenCalledTimes(3);
+
+    expect(await read({}, snapshot())).toMatchObject({ skills: [] });
+    expect(await read({ targetSkillsV1: [false] })).toMatchObject({ skills: [{ state: 'present' }] });
+    expect(await read({ targetSkillsV2: ['conflict'] })).toMatchObject({ skills: [{ state: 'kept' }] });
+    expect(await read({ targetSkillsV1: null })).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(await read({ targetSkillsV2: null })).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(await read({ targetSkillsV2: [], targetSkillsV1: [false] })).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(localSkills).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     ['missing', null, 'NOT_FOUND'],
     ['offline', { online: false }, 'SETUP_SOURCE_UNAVAILABLE'],

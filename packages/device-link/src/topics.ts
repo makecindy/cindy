@@ -76,6 +76,7 @@ export type SessionActivityPhase = 'running' | 'needs-interaction' | 'completed'
 
 export interface SessionActivityPayload {
   turnInboxPolicy?: 'silent' | 'notify';
+  autoRunStartedAtMs?: number;
   summaryFormat?: 'plain-text';
   completionToken?: string;
   completionNotification?: 'pending' | 'teammate' | 'silent';

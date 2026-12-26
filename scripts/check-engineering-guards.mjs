@@ -79,6 +79,8 @@ export const RATCHET_RULES = [
   'noUnsafeInodeNumberCast',
   'requireMotionReduceOnLoopAnim',
   'memoCustomComparatorPropCoverage',
+  'mobileWholeDeviceLinkSubscription',
+  'mobileInlineScreenOptions',
 ];
 
 const LOCKED_BW_BOOLEANS = {
@@ -561,6 +563,7 @@ export function scanFileSource(relPath, code) {
   const inDesktopRenderer = rel.startsWith('apps/desktop/src/renderer/');
   const inDesktopMain = rel.startsWith('apps/desktop/src/main/');
   const inDesktopPreload = rel.startsWith('apps/desktop/src/preload/');
+  const inMobile = rel.startsWith('apps/mobile/');
   const isSharedCore = inDesktopMain && rel.endsWith('Core.ts');
   const isLoggerFile = rel.endsWith('/logger.ts') || rel === 'apps/desktop/src/main/logger.ts';
   const inLocalDb = rel.startsWith('apps/desktop/src/main/localDb/') || rel.startsWith('apps/desktop/drizzle/');
@@ -589,6 +592,26 @@ export function scanFileSource(relPath, code) {
   }
 
   function visit(node) {
+    if (
+      inMobile &&
+      (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+      node.tagName.getText(sf) === 'Stack.Screen'
+    ) {
+      const attrs = node.attributes.properties.filter((prop) => ts.isJsxAttribute(prop));
+      const options = attrs.find((prop) => prop.name.getText(sf) === 'options')?.initializer;
+      const isLayoutScreen = attrs.some((prop) => prop.name.getText(sf) === 'name');
+      if (
+        !isLayoutScreen &&
+        options && ts.isJsxExpression(options) &&
+        options.expression && ts.isObjectLiteralExpression(options.expression)
+      ) {
+        add(
+          'mobileInlineScreenOptions',
+          lineOf(sf, node),
+          'inline Stack.Screen options re-render the whole navigator on every page render; pass a stable object',
+        );
+      }
+    }
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       const isTypeOnly = Boolean(clause?.isTypeOnly) || (
@@ -757,6 +780,19 @@ export function scanFileSource(relPath, code) {
         node.expression.name.text === 'sendSync'
       ) {
         add('noNewSendSync', lineOf(sf, node), 'avoid synchronous ipcRenderer.sendSync on hot paths');
+      }
+
+      if (
+        inMobile &&
+        rel !== 'apps/mobile/src/device-link/useDeviceLinkActions.ts' &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'useDeviceLink'
+      ) {
+        add(
+          'mobileWholeDeviceLinkSubscription',
+          lineOf(sf, node),
+          'useDeviceLink() re-renders on every presence change; use useDeviceLinkActions() and the selectors in deviceLinkStateStore.ts',
+        );
       }
 
       if (
@@ -1080,7 +1116,7 @@ function walkSourceFiles(rootDir, gitFiles) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|<Stack\.Screen\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

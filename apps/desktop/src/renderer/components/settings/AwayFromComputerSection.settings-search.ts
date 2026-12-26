@@ -81,8 +81,9 @@ export const awayFromComputerSettings = defineSettings({
     options: [
       { value: 'default', labelKey: 'settings.windowBehavior.awayGuard.appearance.default' },
       { value: 'black', labelKey: 'settings.windowBehavior.awayGuard.appearance.black' },
+      { value: 'custom', labelKey: 'settings.windowBehavior.awayGuard.appearance.custom', descriptionKey: 'settings.windowBehavior.awayGuard.appearance.customHint' },
     ],
-    aliases: ['隐私屏外观', '纯黑', '黑屏', 'privacy screen appearance', 'solid black', 'black'],
+    aliases: ['隐私屏外观', '纯黑', '黑屏', '自定义图片', '自定义', 'privacy screen appearance', 'solid black', 'black', 'custom image', 'custom'],
     isVisible: ({ platform, osRelease, managedCloudInstance }) =>
       !managedCloudInstance && isAwayGuardSupportedPlatform(platform, osRelease ?? ''),
   },

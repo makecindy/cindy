@@ -113,7 +113,7 @@ import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { createPluginPageColdRestorer } from './pluginPageColdRestore.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
-import { archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
+import { archiveQuietScheduledTarget, archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
 import {
   createTurnNotificationRegistry,
   setTurnSilenceProbe,
@@ -273,6 +273,8 @@ import { scheduleNativeHistoryBackup } from '../remote-agent/controller/nativeHi
 import { RemoteAgentRemoteError, remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { providerGroupBindingMatchesLocation } from '../../shared/providerGroup.js';
+import { desktopCloudComputerClient } from '../device-link/cloudComputerClient.js';
+import { recoverCloudModelBeforeStart } from './cloudModelResumeCore.js';
 import { withSharedSessionResumeRecovery } from './sharedSessionResumeRecovery.js';
 import {
   isProviderGroupReleased,
@@ -353,6 +355,7 @@ import {
   readPluginImLaneModelOverride, reportPluginImStatus, resetPluginImLane, setPluginImLaneModel,
 } from '../im/shared/pluginImLaneRuntime.js';
 import { noteSharedChannelSession } from '../im/shared/channelSessionLanes.js';
+import { hasPendingImSessionInput } from '../im/shared/orchestrator.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
 import { configureAppDefaultModelLocations, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
@@ -390,7 +393,7 @@ import { resolveConnectedDefaultProviderIdForModel } from '../maker-host/provide
 import { bindGroupFastPolicy } from '../provider-group/fastPolicyRuntime.js';
 import { resolveConfiguredContextWindow, resolveDesktopHandoffWindow, contextWindowBudgetChangesEffectiveWindow, resolveDesktopModelContextProviderId, resolveSessionContextWindowBounds, readStoredSessionContextWindowBudget, applySessionContextWindowBudgetToCreateOpts } from '../maker-host/model-context-settings.js';
 import { contextWindowBudgetSettledElsewhere } from '../maker-host/sessionContextBudgetCore.js';
-import { resolveRemoteSessionContextWindowBounds } from './sessionContextWindowControl.js';
+import { resolveRemoteSessionContextWindowBounds, resolveSessionContextWindowCompactionPercent } from './sessionContextWindowControl.js';
 import { isSessionContextWindowBudgetCustomized, readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
 import { MAX_CONTEXT_WINDOW_BUDGET, MIN_CONTEXT_WINDOW_BUDGET } from '../../shared/sessionContextWindowBudget.js';
 import { getCodexHome } from '../maker-host/auth-adapters.js';
@@ -416,7 +419,7 @@ import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/p
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
 import { admitMobileBoundByokSelection } from './mobileBoundByok.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
-import { admitLocalPluginEngineSwitchTarget } from './pluginEngineLocalAdmission.js';
+import { admitLocalPluginEngineSwitchTarget, admitLocalPluginEngineSwitchTargetFromEngines } from './pluginEngineLocalAdmission.js';
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
@@ -563,7 +566,7 @@ import {
   isControllerAccessAllowed,
   remoteControlAccessGeneration,
 } from '../device-link/remoteControlAccess.js';
-import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, refreshDeviceLinkTaskActivity, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
+import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceDataPathAvailable, isPeerControlAvailable, isDeviceLinkPeerOnline, refreshDeviceLinkTaskActivity, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
 import { createDesktopPeerInboxHolder } from '../peer-inbox/peerInbox.desktop.js';
@@ -577,6 +580,7 @@ import {
   deriveAutoTitleSeed,
   getAgentInputAttachmentBlockType,
   isAutomaticInputOriginKind,
+  shouldTouchInputActivity,
   normalizeAgentInputClearBoundaryMs,
   sanitizeSessionRefDevices,
   serializeSessionReferencePayload,
@@ -1188,7 +1192,8 @@ import {
 } from './orcaIdleReleaseWatcher.js';
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
-import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
+import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, resolveAsyncQuestionIdleReleaseMinutes } from './claudeIdleReleaseWatcher.js';
+import { collectPendingAsyncQuestions, registerAwaitingQuestionSource } from '../agent-island/completedUnreadHandoff.js';
 import { configureTaskArchiveRuntime } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
@@ -1206,6 +1211,7 @@ import {
   listInterruptedPendingRows,
   markSessionTurnEndedAfterBarrier,
   markSessionTurnEndedDurable,
+  recordSessionTurnDeliveredElsewhere,
   recordSessionTurnInboxPolicy,
 } from '../localDb/sessionActiveTurn.js';
 import {
@@ -1534,6 +1540,7 @@ import {
 import { registerOrcaWorkerControlHandlers } from './orcaWorkerControlHandlers.js';
 import {
   clearOrcaMcpHydrated,
+  releaseOrcaWorkerRuntime,
   isOrcaMcpHydrated,
   knownNonOrcaSessionIds,
   markOrcaMcpHydratedIfNeeded,
@@ -1570,7 +1577,7 @@ import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccoun
 import { createScopedDesktopRecycler } from '../worktree/managedRecycle.js';
 import { createOwnedWorkerLedger } from './orcaRemoteWorkerWorktreeCore.js';
 import { createOrcaRemoteWorkers, invokeDeviceValue, workerArchiveFailure, type OrcaRemoteWorkers } from './orcaRemoteWorkers.js';
-import { listWorkerAgentLocations, readWorkerAgentLocations } from './workerAgentLocations.js';
+import { createCachedWorkerAgentLocationsReader, listWorkerAgentLocations, readWorkerAgentLocations } from './workerAgentLocations.js';
 import { createControlledModelCatalogReader } from './controlledModelCatalog.js';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../shared/controlledModelCatalog.js';
 import {
@@ -1679,6 +1686,7 @@ import {
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
+  type AcpMediaRecovery,
   canContinueContextRecovery,
   isBotChatContext,
   isContextOverflowErrorData,
@@ -1784,7 +1792,7 @@ import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgrou
 import { registerProviderHandlers } from './providerHandlers.js';
 import { readModelImageInputOverride, writeModelImageInputOverride, writeModelReasoningOverride } from '../maker-host/model-catalog-override-store.js';
 import { createLocalCliScanDeps, scanLocalCliAuth } from './localCliDetect.js';
-import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth } from '../mcp-integrations/mcpOAuth.desktop.js';
+import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcp-integrations/mcpOAuth.desktop.js';
 import { registerMcpHandlers } from './mcpHandlers.js';
 import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-duplicate-preferences.js';
 import {
@@ -2257,6 +2265,8 @@ import {
   type ChildTaskFailureExecutionKey,
   type ChildTaskTerminalFailureKind,
 } from './childTaskFailureReceiptCore.js';
+import { prepareDispatcherReply, type DispatcherReply } from './archivedDispatcherRestoreCore.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { getDeepLinkMainWindow, openMainWindowSession } from '../deepLink.js';
 import { handleSessionEvent, type SessionEventDependencies } from './sessionEventPipeline.js';
 import { createAutoResumeTurnEnd } from './autoResumeTurnEnd.js';
@@ -2551,12 +2561,16 @@ async function restoreSavedUsageLimitWait(sessionId: string): Promise<void> {
   const token = coordinator.restoreUsageLimitRecovery(sessionId, record, generation);
   if (token === null) { forgetSavedUsageLimitWait(sessionId); return; }
   pending.token = token;
-  if (!await isUsageLimitAutoResumeEligible(sessionId) || scope !== activeOwnerScopeKey()
+  const accountSwitch = record.accountSwitch === true;
+  const eligible = accountSwitch
+    ? await isUsageLimitAutoResumeEligible(sessionId, { accountSwitch: true })
+    : await isUsageLimitAutoResumeEligible(sessionId);
+  if (!eligible || scope !== activeOwnerScopeKey()
     || usageLimitRecoverySuspended || savedUsageLimitWaits.get(sessionId) !== pending) {
     coordinator.cancelUsageLimitWait(sessionId, token);
     return;
   }
-  if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null)) {
+  if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null, accountSwitch)) {
     coordinator.cancelUsageLimitWait(sessionId, token);
     settleTerminalChildTaskFailure(sessionId);
   }
@@ -2667,7 +2681,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     agentInputCoordinatorHolder?.armUsageLimitWait(sessionId, token, resumeAt) ?? false,
   isCurrent: (sessionId, token) =>
     !usageLimitRecoverySuspended && (agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token) ?? false),
-  saveWait: async (sessionId, token, resumeAt, attempts, groupQuota) => {
+  saveWait: async (sessionId, token, resumeAt, attempts, groupQuota, accountSwitch) => {
     const scope = activeOwnerScopeKey();
     const snapshot = agentInputCoordinatorHolder?.snapshotUsageLimitRecovery(sessionId, token);
     if (!snapshot || usageLimitRecoverySuspended) return false;
@@ -2676,6 +2690,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
       !agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token)) return false;
     const prior = savedUsageLimitWaits.get(sessionId);
     const record: SavedUsageLimitWait = { ...snapshot, sessionId, resumeAt, attempts, groupQuota,
+      ...(accountSwitch ? { accountSwitch: true } : {}),
       id: prior?.token === token ? prior.record.id : randomUUID(),
       savedAt: prior?.token === token ? prior.record.savedAt : Date.now(), route: usageLimitSavedRoute(row) };
     savedUsageLimitWaits.set(sessionId, { token, record });
@@ -3619,6 +3634,7 @@ function cancelCoveredStartupContinuation(sessionId: string): void {
 }
 
 function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {
+  try { getAgentIslandService()?.noteAskUserFollowUp(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
   const runner = activeStartupAutoResumeRunner;
   if (!runner || startupAutoResumeState?.scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
     || isSyntheticTriggerText(text) || isRemoteExecBackgroundWakeupClientId(clientId)
@@ -3828,6 +3844,7 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
   const rows = await listInterruptedPendingRows({ includeBotTasks: true });
   const questions = await findInterruptedAwaitingAnswerCards(rows);
   const groups = new Map<string, StartupInterruptedTask>();
+  const asked = new Map<string, StartupInterruptedTask>();
   const unresolved = new Set(rows.map(({ sessionId, startedAt }) => JSON.stringify([sessionId, startedAt])));
   const leads = new Map<string, Awaited<ReturnType<typeof readLead>>>();
   const canOpen = async (id: string) => ['ordinary', 'visible'].includes(await readRemoteBotSessionAccess(id, 'active-session'));
@@ -3844,12 +3861,13 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
       unresolved.delete(key);
       continue;
     }
-    if (questions.has(sessionId) || hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
+    if (hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
       || agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) continue;
-    if (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
+    const asking = questions.has(sessionId);
+    if (!asking && (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
       || hasSavedOrActiveNetworkRecoveryWait(sessionId) || hasSavedOrActiveUsageLimitWait(sessionId)
       || goalStartupResumeObserver?.isCovering(sessionId)
-      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker')) {
+      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker'))) {
       waiting = true;
       continue;
     }
@@ -3863,20 +3881,27 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
     }
     const targetId = worker && leadId && open && lead?.status === 'active' && lead.hiddenAt == null && !lead.remoteHostId
       && lead.workingDir && !isSessionSharedTaskActive(leadId) && !agentInputCoordinatorHolder?.isExecutionPaused(leadId) ? leadId : sessionId;
+    if (isSessionNotificationsMutedSync(targetId)) {
+      unresolved.delete(key);
+      continue;
+    }
     if (targetId === sessionId && !await canOpen(sessionId)) continue;
     const target = targetId === sessionId ? row : lead;
     const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;
-    const task = groups.get(targetId) ?? {
+    const bucket = asking ? asked : groups;
+    const task = bucket.get(targetId) ?? {
       sessionId: targetId, title: target?.title ?? '', startedAt, direct, interruptions: [],
     };
     task.startedAt = Math.max(task.startedAt, startedAt);
     task.direct ||= direct;
     task.interruptions.push([sessionId, startedAt]);
-    groups.set(targetId, task);
+    bucket.set(targetId, task);
   }
-  const tasks = [...groups.values()].sort((a, b) =>
+  const sorted = (list: Map<string, StartupInterruptedTask>) => [...list.values()].sort((a, b) =>
     Number(b.direct) - Number(a.direct) || b.startedAt - a.startedAt || a.sessionId.localeCompare(b.sessionId));
-  return current() ? { waiting, unresolved: [...unresolved], tasks, exhausted: rows.length === 0 } : pending;
+  return current()
+    ? { waiting, unresolved: [...unresolved], tasks: sorted(groups), awaitingAnswer: sorted(asked), exhausted: rows.length === 0 }
+    : pending;
 }
 
 export async function listStartupAutoResumeCoveredSessionIds(
@@ -4890,6 +4915,7 @@ type SendToSessionInternalResult =
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string;
+      restoredFromArchive?: true;
     }
   | {
       ok: false;
@@ -4904,6 +4930,7 @@ type SendToSessionInternalResult =
         | 'UNSUPPORTED_CAPABILITY'
         | 'BUDGET_MODEL_REQUIRES_API_MODE'
         | 'PROVIDER_ROUTE_UNAVAILABLE'
+        | 'MODEL_CATALOG_UNCONFIRMED'
         | 'LEAD_NOT_SUPPORTED'
         | 'WORKTREE_UNAVAILABLE'
         | 'PERMISSION_DENIED'
@@ -7074,20 +7101,18 @@ export interface AutomationUserTurnGitBaselineHooks {
   onUndispatchedUserTurn(sessionId: string): void;
 }
 
-async function awaitLocalAcpWorktreeCheckoutIfNeeded(
+async function awaitLocalWorktreeCheckoutIfNeeded(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<void> {
   const live = getMakerIfReady()?.getSession(sessionId);
-  if (live?.agentKind === 'acp' && !live.agentDeviceId && !live.remoteHostId) {
-    await worktreeManager.ensureBackgroundCheckoutReady(sessionId, signal);
-  }
+  if (live) await worktreeManager.ensureLocalTurnCheckoutReady(live, signal);
 }
 
 export function createAutomationUserTurnGitBaselineHooks(): AutomationUserTurnGitBaselineHooks {
   return {
     beforeDispatchUserTurn: async (sessionId, signal) => {
-      await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
+      await awaitLocalWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
     },
     onUndispatchedUserTurn: (sessionId) => gitSnapshotCoordinator?.onTurnAbort(sessionId),
@@ -7510,9 +7535,9 @@ export async function prepareUnhealthySessionForSend(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
-  continueAfterError = false,
+  acpMediaRecovery?: AcpMediaRecovery,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, continueAfterError));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery));
 }
 
 async function prepareSessionAccountsAndHistory(
@@ -7520,7 +7545,7 @@ async function prepareSessionAccountsAndHistory(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
-  continueAfterError = false,
+  acpMediaRecovery?: AcpMediaRecovery,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7544,9 +7569,10 @@ async function prepareSessionAccountsAndHistory(
       agentInputCoordinatorHolder?.cancelUsageLimitWait(id);
     },
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
-  const localInput = freshInputClientId && !hasLocalAgentVisibleRuntime(sessionId) ? freshInputClientId : undefined;
-  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput,
-    userInitiatedRecovery || !!freshInputClientId, undefined, continueAfterError && !hasLocalAgentVisibleRuntime(sessionId)) ?? false);
+  if (switched) return true;
+  const managed = hasLocalAgentVisibleRuntime(sessionId);
+  return await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, managed ? undefined : freshInputClientId,
+    userInitiatedRecovery || !!freshInputClientId, undefined, managed ? undefined : acpMediaRecovery) ?? false;
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -7937,7 +7963,7 @@ function shouldNotifyAgentIslandForSession(sessionId: string): boolean {
 function notifyAgentIslandUserPrompt(
   session: { id: string; agentKind?: unknown; workDir?: unknown; workspaceKind?: unknown },
   content: unknown,
-  options: { source: string; clientId?: string; replacesCurrentTurn?: boolean } = {
+  options: { source: string; clientId?: string; replacesCurrentTurn?: boolean; origin?: SendOrigin } = {
     source: 'unknown',
   },
 ): boolean {
@@ -7952,6 +7978,7 @@ function notifyAgentIslandUserPrompt(
       clientId: options.clientId,
       notifiedAt: Date.now(),
       replacesCurrentTurn: options.replacesCurrentTurn,
+      origin: options.origin,
     });
   } catch (error) {
     log.warn('Agent Island prompt preview update failed after user message persistence', {
@@ -10072,16 +10099,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!codexAccountState(providerId).authenticated) return false;
       return maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer', providerId, assertCurrent });
     },
-    refreshProvider: (providerId) =>
+    refreshProvider: (providerId, observe) =>
       refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,
         refreshAnthropic: refreshAnthropicModelsFromProbe,
-        refreshOpenAi: () =>
-          maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' }),
+        refreshOpenAi: (observePhases) =>
+          maker.refreshAgentLocalModels('codex', {
+            credentialMode: 'oauth-bearer',
+            ...(observePhases ? { observePhases } : {}),
+          }),
         refreshOpenAiMedia: refreshOpenAiMediaModels,
         refreshXai: refreshXaiModelsFromHttp,
         refreshXaiMedia: refreshXaiMediaModels,
-      }),
+      }, observe),
   });
   options.onProviderModelAutoRefreshConfigured();
   startProviderModelBackgroundCatalogChecks();
@@ -10651,11 +10681,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   const broadcastMcpChanged = () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {});
   setInitializeIssueListener(broadcastMcpChanged);
+  setMcpOAuthReloginListener(broadcastMcpChanged);
   registerMcpHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
     authorizeMcp, forgetMcpOAuth,
     oauthState: config => {
       const oauth = desktopMcpOAuth(config);
-      return oauth ? (oauth.read() ? 'connected' : 'available') : undefined;
+      return oauth?.state();
     },
     readInitializeIssue: (id) => readInitializeIssue(getCurrentDbClientSnapshot(), id),
     listDuplicates: () => listMcpDuplicates(),
@@ -11693,6 +11724,41 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       maker, ghostTaskSystemPrompt, readSessionRuntimeProfiles: id => readSessionRuntimeProfiles(id),
     });
 
+  async function restorePersonalModelRoute(o: CreateOpts, assertCurrent: () => void) {
+    if (!o.id || !o.agentDeviceId || o[LOCAL_AGENT_CLIENT] || isProviderShareAgentDeviceId(o.agentDeviceId)) return;
+    const original = o.agentDeviceId;
+    const context = getDeviceLinkInvokeContext();
+    if (context?.sharedTask || (context && isScopedPeer(context.controllerDeviceId))) return;
+    const endpoint = getClientEndpoint('modelAccessApiBaseUrl');
+    const generation = getSessionRuntimeControlSnapshot(o.id).generation;
+    await recoverCloudModelBeforeStart(o, {
+      assertCurrent,
+      eligible: id => getClientEndpoint('modelAccessApiBaseUrl') === endpoint && !isSessionSharedTaskActive(id)
+        && getSessionRuntimeControlSnapshot(id).generation === generation
+        && !readProviderGroupBinding(id) && !readModelGroupSessionBinding(id, { repair: false }),
+      selfId: getSelfDeviceId,
+      accessRevision: getPeerAccessRevision,
+      denied: peer => isAccessRevokedByPeer(peer) || isPeerRestarting(peer)
+        || readDeviceLinkSettings().disabledControlDeviceIds.includes(peer)
+        || (peer !== original && !isPeerControlAvailable(peer)),
+      reachable: peer => isDeviceLinkPeerOnline(peer) || isDeviceDataPathAvailable(peer),
+      readGeneration: id => agentHandoffPending.readGeneration(id),
+      readRow: async id => {
+        await drainPersistQueue();
+        assertCurrent();
+        const [row] = await getDbClient().drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+        return row;
+      },
+      findDevice: async peer => (await desktopCloudComputerClient.restoredModel(peer)).deviceId,
+      checkModel: (peer, agent, model, provider) => assertAgentDeviceRouteUsable(peer, agent, model, provider, { live: true }),
+      resolveHandoffWindow: resolveDesktopHandoffWindow,
+      listMessages: id => readReplayHistoryPage(id),
+      commit: commitContextRebuild,
+      setPending: (id, handoff, epoch) => agentHandoffPending.set(id, handoff, epoch),
+      publish: (id, device) => broadcastSessionPatched(id, { agentDeviceId: device, sdkSessionId: null, contextTokens: 0 }),
+    });
+  }
+
   async function bootstrapSession(o: CreateOpts, assertAccess?: () => void, nativeHistoryResume = false,
     reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false,
     onSessionAllocated?: (sessionId: string) => void): Promise<{
@@ -11865,6 +11931,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!agentOnOtherDevice && providerGroupStart?.agentKind !== 'acp') await admitLocalRoute();
     startTimer.lap('admit');
     assertAccess?.();
+    const pendingGroupAdoption = providerGroupStart !== null && 'pendingGroupAdoption' in providerGroupStart
+      && providerGroupStart.pendingGroupAdoption === true;
+    if (agentOnOtherDevice && o.resumeSessionId && !nativeHistoryResume && !reconnect &&
+        (!providerGroupStart || pendingGroupAdoption) && !modelGroupStart && !runtimeOverride) {
+      const routeBeforeRestore = o.agentDeviceId;
+      await restorePersonalModelRoute(o, assertResumeRecoveryCurrent);
+      assertResumeRecoveryCurrent();
+      if (pendingGroupAdoption && o.agentDeviceId !== routeBeforeRestore) providerGroupStart = null;
+    }
     const hosted = !!getInstanceConfig();
     if (!o.reviewMode && (hosted || startReadsLocalStartupUserPrompt(o))
       && consumesStartupUserPrompt(o.agentKind) && o.consumesStartupUserPrompt !== false) {
@@ -13088,10 +13163,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const makerSessionRegistry = createElectronIpcHandlerRegistry();
-  let controlledLocationsRead: {
-    owner: ReturnType<typeof getCurrentDbClientSnapshot>;
-    promise: ReturnType<typeof readWorkerAgentLocations>;
-  } | undefined;
+  const controlledLocationsCache = createCachedWorkerAgentLocationsReader({
+    captureOwner: () => getCurrentDbClientSnapshot(),
+  });
   const readControlledCatalog = createControlledModelCatalogReader({
     assertReceivedShareNotRemoved: (shareId, pluginEngineDeviceId) => {
       assertReceivedShareNotRemoved(shareId);
@@ -13112,20 +13186,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     retryShareDirectory: async (deviceId) => {
       if (!parseProviderShareAgentDeviceId(deviceId)) throwIpcError('INVALID_PARAMS', 'Invalid shared provider');
+      controlledLocationsCache.invalidate();
       const before = providerShareReceivedChangeSequence();
       await resolveRemoteAgentTargetWhenReady(deviceId, { retryDirectory: true });
+      controlledLocationsCache.invalidate();
       const receivedChangeSequence = providerShareReceivedChangeSequence();
       return receivedChangeSequence === before ? {} : { receivedChangeSequence };
     },
-    locations: () => {
-      const owner = getCurrentDbClientSnapshot();
-      if (controlledLocationsRead?.owner === owner) return controlledLocationsRead.promise;
-      const promise = readWorkerAgentLocations({ favoriteSources: true }).finally(() => {
-        if (controlledLocationsRead?.promise === promise) controlledLocationsRead = undefined;
-      });
-      controlledLocationsRead = { owner, promise };
-      return promise;
-    },
+    locations: (options) => controlledLocationsCache.read({ ...options, favoriteSources: true }),
     invoke: (deviceId, channel, args, assertOwner) =>
       remoteBackgroundInvoke(deviceId, channel, args, {
         preSend: assertOwner,
@@ -13618,6 +13686,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (maker.getSession(sessionId) || hasPendingRemoteStart(sessionId)) throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
     },
     writeRemoteLead: writeOrcaRemoteLead,
+    releaseLiveWorker: (sessionId, assertOwner) => releaseOrcaWorkerRuntime(maker, sessionId, () => assertOwner?.()),
     withSessionLock: withSendToSessionLock,
     now: Date.now,
   });
@@ -14402,7 +14471,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     admitPluginEngineTarget: admitLocalPluginEngineSwitchTarget,
     admitRemotePluginEngineTarget: async (deviceId, target) => {
       return admitRemotePluginEngineSwitchTarget({
-        listEngines: (id) => remoteBackgroundInvoke(id, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }]),
+        listEngines: (id) => remoteBackgroundInvoke(id, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false, forceRefresh: true }]),
         unreachableCode: isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : 'REMOTE_AGENT_DEVICE_UNREACHABLE',
         readSuspended: () => {
           const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
@@ -14703,6 +14772,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       resolveImplicitProvider: async (agentKind, model) => {
         cachedProviders ??= getDesktopProviderService().listProviders({
           allowSideEffects: false,
+          snapshotOnly: true,
           catalog: getActiveCatalog(),
         });
         return effectiveSourceIdForModel(await cachedProviders, null, model, agentKind);
@@ -14893,7 +14963,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const engines = deviceId ? [] : await listPluginEngineViewsForAdmission(target.providerId);
           const admitted = deviceId
             ? await agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, target)
-            : admitPluginEngineSwitchTarget(target, engines, readModelDisableOverrides());
+            : admitLocalPluginEngineSwitchTargetFromEngines(target, engines);
           return recordScheduledBoundByokModel({
             agentKind: 'acp',
             agentDeviceId: deviceId,
@@ -14956,7 +15026,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     applyModel: async (route) => {
       const thinking = await applyScheduledRuntimeModelSelection(
-        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent,
+        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent, applyOptions,
       );
       if (thinking !== undefined && !maker.getSession(sessionId)) {
         agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
@@ -15758,6 +15828,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     dispatcherSessionTitle?: string | null;
     dispatcherBot?: { id: string; name: string } | null;
     dispatcherMessageClientId?: string;
+    dispatcherRole?: string | null;
     dispatcherGroupThread?: MessageSourceGroupThread;
     dispatcherGroupReplyUnavailable?: true;
   }> {
@@ -15786,8 +15857,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row) return {};
       let dispatcherGroupThread: MessageSourceGroupThread | undefined;
       let dispatcherGroupReplyUnavailable: true | undefined;
-      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null) {
-        const parsed = parseBotGroupThreadRouteKey(row.botRouteKey);
+      const parsed = row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        ? parseBotGroupThreadRouteKey(row.botRouteKey) : null;
+      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        && (parsed !== null || row.botRouteKey?.includes(':thread:') === true)) {
         const sourceGroup = readGroupToolSource(sessionId);
         if (parsed && sourceGroup && sourceGroup.groupId === parsed.groupId && sourceGroup.threadRootId === parsed.threadRootId) {
           try {
@@ -15845,6 +15918,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return {
         dispatcherSessionTitle: row.title,
         dispatcherBot: row.botId ? { id: row.botId, name: row.botName || row.botId } : null,
+        ...(row.botRole ? { dispatcherRole: row.botRole } : {}),
         ...(dispatcherMessageClientId ? { dispatcherMessageClientId } : {}),
         ...(dispatcherGroupThread ? { dispatcherGroupThread } : {}),
         ...(dispatcherGroupReplyUnavailable ? { dispatcherGroupReplyUnavailable } : {}),
@@ -15854,14 +15928,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
 
-  async function readOfferedRemotePluginEngines(deviceId: string): Promise<PluginEngineView[]> {
+  async function readOfferedRemotePluginEngines(
+    deviceId: string,
+    options: { staleWhileRevalidate?: boolean } = {},
+  ): Promise<PluginEngineView[]> {
     const shareId = parseProviderShareAgentDeviceId(deviceId);
     if (shareId) {
       const share = findReceivedShare(shareId);
       if (share && !pluginEngineKeyFromProviderId(share.providerId)) return [];
     }
     const assertCurrent = captureSessionOwner();
-    const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }]);
+    const args = options.staleWhileRevalidate
+      ? [{ includeIcons: false, staleWhileRevalidate: true }]
+      : [{ includeIcons: false, forceRefresh: true }];
+    const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, args);
     assertCurrent();
     if (!reply.ok) {
       const error = new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
@@ -15945,13 +16025,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inheritSourcePermissionMode,
     } = params;
     const dispatchReceipt = readTaskActionDispatchReceipt(targetSessionId, dispatcherSessionId);
+    const senderIdentity = await readSenderIdentity(origin ? undefined : dispatcherSessionId, undefined, targetSessionId);
+    const { dispatcherRole, ...senderFields } = senderIdentity;
+    const groupTaskReturnUnavailable = !origin && !params.sourcePlugin && dispatcherRole === 'group'
+      && !!targetSessionId && !!dispatcherSessionId
+      && botGroupChatServiceHolder?.hasTaskReturnAuthorization?.(targetSessionId) === true
+      && botGroupChatServiceHolder?.taskReturnTarget?.(targetSessionId, dispatcherSessionId) === null;
     const queuedOrigin = sessionQueueOriginForDispatcher({
       dispatcherSessionId,
-      ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId, undefined, targetSessionId)),
+      ...senderFields,
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
       ...(dispatchReceipt ? { dispatchReceipt } : {}),
+      ...(groupTaskReturnUnavailable ? { groupTaskReturnUnavailable: true } : {}),
     });
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {
@@ -16333,6 +16420,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 };
               },
               readLocalPluginEngines: listPluginEngineViewsForAdmission,
+              readLocalPluginEngineSettings: pluginEngineSettingsOf,
               readLocalPluginHostCatalog: () => readLocalPluginHostCatalog(),
               readDevicePluginEngines: (deviceId) => readOfferedRemotePluginEngines(deviceId),
             });
@@ -16512,7 +16600,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   notifyAgentIslandUserPrompt(
                     { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
                     persistedContent ?? message,
-                    { source: 'send_to_session:silent-create:provisioning', clientId },
+                    {
+                      source: 'send_to_session:silent-create:provisioning',
+                      clientId,
+                      ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
+                    },
                   );
                 }
                 if (params.silent === true) {
@@ -16571,7 +16663,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 notifyAgentIslandUserPrompt(
                   { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
                   persistedContent ?? message,
-                  { source: 'send_to_session:silent-create:fast-path', clientId },
+                  {
+                    source: 'send_to_session:silent-create:fast-path',
+                    clientId,
+                    ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
+                  },
                 );
               }
               if (params.silent === true) {
@@ -16670,8 +16766,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
         }
-        const queuePiModelGroupInput = Boolean(
-          dispatcherSessionId && preparedModelGroup && inherited.agentKind === 'pi' &&
+        const queueModelGroupInput = Boolean(
+          dispatcherSessionId && preparedModelGroup &&
           !inheritedAgentDeviceId && !executionOverrides?.model &&
           await isModelGroupAutoSwitchEnabledForSelection({ type: 'route', id: preparedModelGroup.groupId }),
         );
@@ -16801,7 +16897,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!inheritedAgentDeviceId && !session.remoteHostId && params.beforeLocalTaskDispatch) {
           await params.beforeLocalTaskDispatch(session.id);
         }
-        if (queuePiModelGroupInput || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
+        if (queueModelGroupInput || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || params.silent === true || params.peerInbox) {
           const meta = await maker.getSessionMeta(session.id);
           const dbRow = await getSessionRowSnapshot(session.id);
           if (!meta || !dbRow) throw new Error('Created session metadata unavailable');
@@ -16819,6 +16915,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 notifyAgentIslandUserPrompt(session, persistedContent ?? message, {
                   source: 'send_to_session:silent-create:onAccepted',
                   clientId,
+                  ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
                 });
               }
               if (params.silent === true) {
@@ -16949,11 +17046,44 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     let lockStage = 'resolve-session-meta+row';
     let admissionLock: string | undefined;
-    return withSendToSessionLockAndWake(targetSessionId, async () => {
+    let dispatcherReply: DispatcherReply | null = null;
+    const rearchiveUndeliveredDispatcher = async () => {
+      if (!dispatcherReply?.restored) return;
+      const { startedAtMs, priorArchivedAt } = dispatcherReply.quietArchive;
+      await archiveQuietScheduledTarget(targetSessionId, startedAtMs, priorArchivedAt).catch((error) => {
+        log.warn('archived dispatcher stayed open after an undelivered reply', {
+          targetSessionId, error: describeErrorChain(error),
+        });
+      });
+    };
+    return withSendToSessionLockAndWake(targetSessionId, async (): Promise<SendToSessionInternalResult> => {
       await assertTaskActionCurrent();
       assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
+      lockStage = 'restore-archived-dispatcher';
+      await inputCoordinator.ensureQueueRestored(targetSessionId).catch(() => undefined);
+      dispatcherReply = await prepareDispatcherReply({
+        senderSessionId: dispatcherSessionId, targetSessionId,
+        answersCurrentDispatch: dispatchReceipt !== undefined, senderVerified: localSessionTool,
+      }, {
+        db: getDbClient,
+        readTarget: getSessionRowSnapshot,
+        pendingQuietArchive: id => [
+          turnNotificationRegistry.getActiveRecord(id)?.quietArchive,
+          ...inputCoordinator.getQueueControlSnapshot(id).pendingQueue.map(item => item.quietArchiveOnSilentComplete),
+        ].find(policy => policy?.priorArchivedAt != null),
+        restoreArchived: id => restoreArchivedSessionForSend(id, { routeLockHeld: true }),
+        onRestoreFailed: error => log.warn('archived dispatcher could not be restored for a reply', {
+          targetSessionId, dispatcherSessionId, error: describeErrorChain(error),
+        }),
+        now: Date.now,
+      });
+      if (dispatcherReply) {
+        params = { ...params, silent: true, quietArchiveOnSilentComplete: dispatcherReply.quietArchive };
+        if (dispatcherReply.restored) log.info('archived dispatcher restored for a reply', { targetSessionId, dispatcherSessionId });
+      }
+      lockStage = 'resolve-session-meta+row';
       await scheduledModelScope.restoreBeforeSend(targetSessionId, { hasImages: params.files?.some(f => f?.category === 'image') });
       const savedChoice = await modelChoiceStore.read(targetSessionId);
       let deferredRouteUntilIdle = deferredBeforeSendUntilIdle
@@ -16988,14 +17118,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return {
           ok: false as const,
           errorCode: 'ARCHIVED' as const,
-          message: `session ${targetSessionId} is archived`,
+          message: `session ${targetSessionId} is archived; the message was not delivered`,
         };
       }
       if (dbRow.status === 'deleted') {
         return {
           ok: false as const,
           errorCode: 'DELETED' as const,
-          message: `session ${targetSessionId} is deleted`,
+          message: `session ${targetSessionId} is deleted; the message was not delivered`,
         };
       }
 
@@ -17182,7 +17312,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : {}),
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
         });
-        if (durableDelivery || params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+        await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
         return {
           ok: true as const,
           targetSessionId,
@@ -17207,6 +17337,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         notifyAgentIslandUserPrompt(previewSessionMeta, persistedContent ?? message, {
           source: 'send_to_session:persist:onPersisting',
           clientId,
+          ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
         });
         userPromptPreviewStarted = true;
         await persistUserTurnMessage(targetSessionId, {
@@ -17550,7 +17681,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }, () => {
       if (admissionLock) inputCoordinator.setInteractionLock(targetSessionId, admissionLock, false);
       inputCoordinator.wakeSession(targetSessionId, 'send-to-session-lock-released');
-    }, () => lockStage).catch(refuseBeforeSend);
+    }, () => lockStage).catch(refuseBeforeSend).then(async (sent) => {
+      if (!sent.ok) await rearchiveUndeliveredDispatcher();
+      return sent.ok && dispatcherReply?.restored ? { ...sent, restoredFromArchive: true as const } : sent;
+    }, async (error) => {
+      await rearchiveUndeliveredDispatcher();
+      throw error;
+    });
   }
 
   const welcomeDispatchReceipts = createQueuedDispatchReceipts();
@@ -17944,6 +18081,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         readRemoteRouting: async (id, agent) => deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, id), agent),
         readLocalPluginEngines: listPluginEngineViewsForAdmission,
+        readLocalPluginEngineSettings: pluginEngineSettingsOf,
         readRemotePluginEngines: (id) => readOfferedRemotePluginEngines(id),
       }),
       prepareWorktree: async (id, directory, baseRef, signal) => {
@@ -18319,6 +18457,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             throw error;
           }
         };
+        const admitGroupLocalPluginEngineTarget = async (target: Parameters<typeof admitLocalPluginEngineSwitchTarget>[0]) => {
+          try {
+            return await admitLocalPluginEngineSwitchTarget(target);
+          } catch (error) {
+            if (isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') {
+              throw new SessionModelUnavailableError(error.message);
+            }
+            throw error;
+          }
+        };
         const openAvailableModel = async (from: string) => {
           const { available } = await inspectAppDefaultModel();
           assertOwner();
@@ -18379,7 +18527,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const tuning = engine === 'acp'
               ? (picked.agentDeviceId
                 ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, target)
-                : await admitLocalPluginEngineSwitchTarget(target))
+                : await admitGroupLocalPluginEngineTarget(target))
               : { effort: picked.effort, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(engine).permissionMode) };
             const body: Parameters<typeof openSession>[0]['body'] = {
               title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
@@ -18410,7 +18558,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   if (!agentSwitchDeps.admitRemotePluginEngineTarget) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
                   return agentSwitchDeps.admitRemotePluginEngineTarget(agentDeviceId, target);
                 })
-                : await admitLocalPluginEngineSwitchTarget(target);
+                : await admitGroupLocalPluginEngineTarget(target);
               return await openSession({ assertCurrent: assertOwner, body: { title, projectDir,
                 workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined, agentKind: 'acp', providerId: target.providerId,
                 model, effort, permissionMode, ...(agentDeviceId ? { agentDeviceId } : {}) } });
@@ -18460,7 +18608,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return;
       }
       clearSessionAttention(sessionId, 'explicit');
-      return recordSessionTurnInboxPolicy(sessionId, 'silent');
+      return recordSessionTurnDeliveredElsewhere(sessionId);
     },
     readGroupTaskStatus: async (taskId, options) => {
       const [row] = await getDbClient().drizzle.select({ title: sessions.title, status: sessions.status, model: sessions.model })
@@ -20494,6 +20642,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     create: async (pluginId, project, taskId, title, route, guard, autoTitle, permissionMode, worktree) => {
       guard();
       let worktreePath: string | undefined;
+      let staleBaseReason: string | undefined;
       let cleanupWorktree = false;
       try {
         if (worktree) {
@@ -20523,6 +20672,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 : prepared.message);
             }
             worktreePath = prepared.meta.path;
+            if (checked.value !== undefined) staleBaseReason = prepared.staleBaseReason;
             guard();
             if (!(await listPluginTargetCandidates('project')).some(item => item.id === project))
               throw new PluginTaskError('TARGET_UNAVAILABLE', 'The target project is no longer available');
@@ -20538,6 +20688,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrent: guard,
         });
         guard();
+        if (staleBaseReason) return { staleBaseReason };
       } catch (error) {
         if (cleanupWorktree) {
           await worktreeManager.removeWorktreeForSession(taskId).catch(() => {
@@ -22183,13 +22334,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   piIdleReleaseWatcher.start();
 
+  registerAwaitingQuestionSource(() => collectPendingAsyncQuestions(maker.listActiveSessions(), (agentKind) => {
+    const base = agentKind === 'claude-code' ? readClaudeIdleMinutes() : DEFAULT_CODEX_IDLE_RELEASE_MINUTES;
+    return base > 0 ? resolveAsyncQuestionIdleReleaseMinutes(base) : 0;
+  }));
   claudeIdleReleaseWatcher?.stop();
   claudeIdleReleaseWatcher = createClaudeIdleReleaseWatcher({
     listSessions: () => maker.listActiveSessions(),
     getSession: (id) => maker.getSession(id),
     readMinutes: readClaudeIdleMinutes,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CLAUDE_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: isIdleReleaseHostBusy,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
@@ -22218,7 +22375,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSession: (id) => maker.getSession(id),
     readMinutes: () => DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CODEX_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: (id) => isSessionTurnPendingCompletion(id)
       || hasPendingAgentInteractionForSession(id)
       || hasIdleReleaseQueuedWork(inputCoordinator, id)
@@ -22238,7 +22397,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSession: (id) => maker.getSession(id),
     readMinutes: () => DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: (id) => isSessionTurnPendingCompletion(id)
       || hasPendingAgentInteractionForSession(id)
       || hasIdleReleaseQueuedWork(inputCoordinator, id)
@@ -23345,7 +23506,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const createOpts = await readSharedTaskTaskCreateOpts(id);
         await beforeMutation();
         if (createOpts.agentKind !== 'claude-code') {
-          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, undefined, assertCurrent);
+          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, { retryFailedClose: true }, assertCurrent);
         }
         if (instructions !== undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Claude compact control does not accept custom instructions');
         return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery, ownerConfirmed: false });
@@ -23372,9 +23533,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId,
         modelId: read.modelId,
         bounds: read.bounds,
-        compactionPercent: read.settledElsewhere
-          ? null
-          : resolveModelCompactionPct(getActiveCatalog(), read.agent, providerId, read.modelId),
+        compactionPercent: resolveSessionContextWindowCompactionPercent({
+          agentDeviceId: read.agentDeviceId,
+          agent: read.agent,
+          providerId,
+          modelId: read.modelId,
+          catalog: getActiveCatalog(),
+          settledElsewhere: read.settledElsewhere,
+        }),
       };
     },
     commitSessionContextWindowBudget: ({ sessionId, budget, beforeMutation }) =>
@@ -23740,6 +23906,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   displayText: message,
                   ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
                   ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}),
+                  ...(remoteSender.groupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
                 },
               }),
           meta,
@@ -23945,7 +24112,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     },
     steerControlInput: (sessionId, item, expectedTurn) =>
-      inputCoordinator.steerControlInput(sessionId, { item }, expectedTurn),
+      inputCoordinator.steerControlInput(sessionId, { item, touchUserSend: true }, expectedTurn),
     dispatchBotSessionMessage,
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
     updateQueuedMessageText: (sessionId, expected, text, finalize) => {
@@ -24717,7 +24884,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           let pluginEngines: ReturnType<typeof pluginEngineDescriptors> | null = [];
           if (wantPluginEngines && !sshLead) {
             try {
-              pluginEngines = pluginEngineDescriptors(await readOfferedRemotePluginEngines(agentDeviceId));
+              pluginEngines = pluginEngineDescriptors(await readOfferedRemotePluginEngines(agentDeviceId, {
+                staleWhileRevalidate: true,
+              }));
             } catch (err) {
               if (agent === 'acp') return agentDeviceCatalogFailure(err);
               pluginEngines = null;
@@ -25096,7 +25265,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         patchMessageAgentMeta(sessionId, clientId, { piEntryId }),
       ),
     beforeDispatchDirectUserTurn: async (sessionId, signal) => {
-      await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
+      await awaitLocalWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
     },
     onModelDispatched: recordDispatchedModelHolder = withModelGroupStartSettlement(createTurnModelAttribution({
@@ -26258,6 +26427,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     if (!liveSessionIdle) return false;
     const endedTurn = { sessionInstanceId: sess.instanceId, sessionTurnGeneration: sess.getTurnGeneration() };
+    sess.reconcileStaleIdleTurnBoundary();
     sealLostTerminalPersistState(sessionId);
     const trackerStale =
       sessionTurnActivityTracker.isSessionInTurn(sessionId) ||
@@ -26310,6 +26480,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       }
     }
+    attemptBotCompactRuntimeRefresh(sess, `reconcile:${source}`);
     return true;
   };
 
@@ -26769,6 +26940,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return null;
       }
     },
+    isAwaitingBackgroundTasks: (sessionId) =>
+      getPendingSessionRuntimeMutation(sessionId) === null &&
+      getStableSessionForTurnBoundary(sessionId)?.isAwaitingBackgroundTasks() === true,
     isLiveTurnRunning: (sessionId) => {
       const lookup = lookupStableSessionForTurnBoundary(sessionId);
       if (lookup.status === 'unavailable') return undefined;
@@ -26837,7 +27011,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     supersedeRetriedUserTurn,
     getLastAssistantTranscriptUuid,
     onSteerAccepted: async (sessionId, item) => {
-      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void touchSessionActivityInDb(sessionId);
+      if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
@@ -26904,7 +27078,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
-      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
+      if (shouldTouchInputActivity(item, true)) {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
       void settleTaskActionInput(item).catch(() => undefined);
@@ -27000,7 +27174,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         item.origin?.kind === 'orca'
           ? (item.origin.displayText ?? item.text)
           : item.persistedContent || item.text,
-        { source: 'enqueue', clientId: item.clientId },
+        {
+          source: 'enqueue',
+          clientId: item.clientId,
+          ...(item.origin?.kind === 'scheduler' ? { origin: item.origin } : {}),
+        },
       );
     },
     onAutomaticEnqueue: (sessionId, item, preserveLiveQuota) => {
@@ -27168,7 +27346,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertBotDmThreadInputAllowed(sessionId);
       if (isRetiredGroupWelcomeInput(item)) throw new Error('INVALID_EXECUTION_TRIGGER');
       if (item.botTaskCoordination) await assertBotTaskCoordination(sessionId, item.botTaskCoordination);
-      await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
+      await awaitLocalWorktreeCheckoutIfNeeded(sessionId, signal);
       autoResumeBookkeeping.markReplacementDispatching(sessionId, item.clientId);
       const liveSession = maker.getSession(sessionId);
       if (liveSession) {
@@ -29044,6 +29222,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
           ...(!prov && activity?.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
           ...(typeof activity?.startedAt === 'number' ? { activityStartedAtMs: activity.startedAt } : {}),
+          ...(!prov && activity?.autoRunStartedAt ? { activityAutoRunStartedAtMs: activity.autoRunStartedAt } : {}),
           ...(typeof activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs } : {}),
           ...(!prov && activity ? { activityCurrentActionSummary: safeSessionActionSummary(activity) } : {}),
         } : {}),
@@ -29074,6 +29253,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
+      for (const row of activityService?.listRestoredActiveSessions() ?? []) {
+        if (!activeIds.has(row.sessionId) && !provisioningById.has(row.sessionId)) sessionsList.push(row);
+      }
       const leadDevice = readDeviceLinkModelSelectionOrigin() === 'owner'
         ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
       return { format: 'active-sessions-v2', sessions: await attachRemoteWorkerModelIdentities(sessionsList, options, leadDevice) };
@@ -29553,7 +29735,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function readSessionContextWindowBoundsForSession(
     sessionId: string,
     requestedRoute: ReturnType<typeof normalizeSessionContextWindowBoundsRoute> = null,
-  ): Promise<{ bounds: SessionContextWindowBounds | null; agent: AgentKind; providerId: string | null; modelId: string; settledElsewhere: boolean } | null> {
+  ): Promise<{ bounds: SessionContextWindowBounds | null; agent: AgentKind; providerId: string | null; modelId: string; agentDeviceId: string | null; settledElsewhere: boolean } | null> {
     const [row] = await getDbClient()
       .drizzle.select({
         agentKind: sessions.agentKind,
@@ -29595,7 +29777,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
         },
       });
-      return { bounds, agent, providerId, modelId, settledElsewhere: true };
+      return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: true };
     }
     const bounds = resolveSessionContextWindowBounds({
       catalog: getActiveCatalog(),
@@ -29605,7 +29787,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       budget,
       budgetCustomized,
     });
-    return { bounds, agent, providerId, modelId, settledElsewhere: false };
+    return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: false };
   }
 
   ipcMain.handle(

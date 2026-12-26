@@ -72,6 +72,22 @@ describe('SessionActivityRelay', () => {
     relay.dispose();
   });
 
+  it('sends the automatic run start only while running and again when it changes', () => {
+    const emit = vi.fn();
+    const relay = new SessionActivityRelay(emit);
+    relay.publish([activity('s1', 'Checking', { autoRunStartedAtMs: 500 })]);
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'running', autoRunStartedAtMs: 500 }));
+    vi.advanceTimersByTime(2_000);
+    relay.publish([activity('s1', 'Checking')]);
+    expect(emit).toHaveBeenCalledTimes(2);
+    expect(emit.mock.lastCall![0]).not.toHaveProperty('autoRunStartedAtMs');
+    vi.advanceTimersByTime(2_000);
+    relay.publish([activity('s1', 'Checking', { phase: 'needs-interaction', autoRunStartedAtMs: 500 })]);
+    expect(emit.mock.lastCall![0]).toMatchObject({ phase: 'needs-interaction' });
+    expect(emit.mock.lastCall![0]).not.toHaveProperty('autoRunStartedAtMs');
+    relay.dispose();
+  });
+
   it('sends a fresh terminal clear on Worker removal even if an earlier clear is cached', () => {
     const emit = vi.fn();
     let isWorker = false;

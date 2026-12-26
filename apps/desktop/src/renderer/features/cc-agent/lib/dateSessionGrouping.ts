@@ -1,4 +1,4 @@
-import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { getSessionInboxActivityAt, getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import type { Session } from '@/lib/ccAgent.types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -26,6 +26,10 @@ export function sessionCreatedMs(session: Session): number {
 
 export function sessionActivityMs(session: Session): number {
   return toMs(getSessionListActivityAt(session));
+}
+
+export function sessionInboxActivityMs(session: Session): number {
+  return toMs(getSessionInboxActivityAt(session));
 }
 
 function startOfLocalDay(date: Date): Date {

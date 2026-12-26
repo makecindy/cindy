@@ -33,6 +33,27 @@ describe('scanProjectAtResources', () => {
     const tailQuery = await scanProjectAtResources(identity, true, 20, 'fallback-tail-marker', check);
     expect(tailQuery.items.some((item) => item.relPath === '.claude/agents/fallback.md')).toBe(false);
   });
+
+  it('matches project agent descriptions stored in decomposed form', async ({ onTestFinished }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-project-agent-decomposed-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const agentsDir = path.join(root, '.claude', 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    const description = 'Café 说明'.normalize('NFD');
+    const newline = String.fromCharCode(10);
+    await writeFile(
+      path.join(agentsDir, 'guide.md'),
+      '---' + newline + 'description: ' + description + newline + '---' + newline + newline + '# Guide' + newline,
+      'utf8',
+    );
+    const identity = await captureProjectRoot(root);
+    const check = () => {};
+
+    for (const query of ['café', 'cafe']) {
+      const result = await scanProjectAtResources(identity, true, 20, query, check);
+      expect(result.items.some((item) => item.relPath === '.claude/agents/guide.md')).toBe(true);
+    }
+  });
 });
 
 describe('scanWorkspaceFileResources', () => {
@@ -55,6 +76,22 @@ describe('scanWorkspaceFileResources', () => {
     const filtered = await scanWorkspaceFileResources(root, 3, { query: 'taptap-product' });
     expect(filtered.items.some((item) => item.relPath === 'zzz/taptap-product')).toBe(true);
     expect(filtered.items.some((item) => item.relPath === 'zzz/taptap-product/prd.md')).toBe(true);
+  });
+
+  it('finds names stored in decomposed form and returns the path as stored', async ({ onTestFinished }) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-palette-decomposed-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const stored = ['résumé.txt', '보고서.txt', 'プロジェクト.txt', '项目说明.txt'].map((name) =>
+      name.normalize('NFD'),
+    );
+    for (const name of stored) await writeFile(path.join(root, name), name);
+    const find = async (query: string) =>
+      (await scanWorkspaceFileResources(root, 20, { query })).items.map((item) => item.relPath);
+
+    for (const [index, query] of ['résumé', '보고서', 'プロジェクト', '项目说明'].entries()) {
+      expect(await find(query)).toEqual([stored[index]]);
+    }
+    expect(await find('resume')).toEqual([stored[0]]);
   });
 });
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import type {
   AwayGuardAppearance,
   AwayGuardDelaySeconds,
@@ -17,6 +18,7 @@ export function useAwayGuardSetting() {
   const [state, setState] = useState<AwayGuardState | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [imageBusy, setImageBusy] = useState(false);
   const mounted = useRef(false);
   const generation = useRef(0);
   const supported = ['darwin', 'linux'].includes(window.electronAPI?.platform ?? '');
@@ -55,7 +57,10 @@ export function useAwayGuardSetting() {
   }, [supported, refresh]);
 
   const save = useCallback(
-    async (write: () => Promise<AwayGuardState>) => {
+    async (
+      write: () => Promise<AwayGuardState>,
+      errorKey: (error: unknown) => string = () => 'settings.windowBehavior.awayGuard.saveFailed',
+    ) => {
       const current = ++generation.current;
       try {
         const next = await write();
@@ -65,9 +70,9 @@ export function useAwayGuardSetting() {
         } else {
           void refresh();
         }
-      } catch {
+      } catch (error) {
         if (mounted.current) {
-          toast.error(t('settings.windowBehavior.awayGuard.saveFailed'));
+          toast.error(t(errorKey(error)));
           void refresh();
         }
       }
@@ -95,6 +100,28 @@ export function useAwayGuardSetting() {
       save(() => window.electronAPI.windowBehavior.setAwayGuardAppearance(appearance)),
     [save],
   );
+  const chooseImage = useCallback(async () => {
+    setImageBusy(true);
+    try {
+      await save(
+        () => window.electronAPI.windowBehavior.chooseAwayGuardCustomImage(),
+        (error) =>
+          extractIpcError(error)?.code === 'INVALID_PARAMS'
+            ? 'settings.windowBehavior.awayGuard.appearance.customImageInvalid'
+            : 'settings.windowBehavior.awayGuard.saveFailed',
+      );
+    } finally {
+      if (mounted.current) setImageBusy(false);
+    }
+  }, [save]);
+  const clearImage = useCallback(async () => {
+    setImageBusy(true);
+    try {
+      await save(() => window.electronAPI.windowBehavior.clearAwayGuardCustomImage());
+    } finally {
+      if (mounted.current) setImageBusy(false);
+    }
+  }, [save]);
 
   const startPreview = useCallback(async () => {
     setPreview('starting');
@@ -112,9 +139,12 @@ export function useAwayGuardSetting() {
     available: supported && state?.available === true,
     state,
     busy,
+    imageBusy,
     setEnabled,
     setDelay,
     setAppearance,
+    chooseImage,
+    clearImage,
     preview,
     startPreview,
     refresh,

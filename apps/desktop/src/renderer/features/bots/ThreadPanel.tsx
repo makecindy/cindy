@@ -1,4 +1,4 @@
-import { useId, type DragEventHandler, type FocusEventHandler, type ReactNode, type Ref } from 'react';
+import { useId, type DragEventHandler, type ReactNode, type Ref } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import './ThreadPanel.css';
 
-export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false, onFocusCapture, onDragEnter, onDragOver, onDragLeave, onDrop }: {
+export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false, onDragEnter, onDragOver, onDragLeave, onDrop }: {
   children: ReactNode;
   leading?: ReactNode;
   title?: string;
@@ -18,7 +18,6 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
   rootClientId?: string;
   inlineActions?: boolean;
   embedded?: boolean;
-  onFocusCapture?: FocusEventHandler<HTMLElement>;
   onDragEnter?: DragEventHandler<HTMLElement>;
   onDragOver?: DragEventHandler<HTMLElement>;
   onDragLeave?: DragEventHandler<HTMLElement>;
@@ -28,7 +27,7 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
   const titleId = useId();
   const activeResize = embedded ? undefined : resize;
   const hasEmbeddedToolbar = embedded && Boolean(leading || actions);
-  return <aside ref={panelRef} onFocusCapture={onFocusCapture} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} aria-labelledby={embedded ? undefined : titleId}
+  return <aside ref={panelRef} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} aria-labelledby={embedded ? undefined : titleId}
     aria-label={embedded ? (title ?? t('bots.groupChat.server.topic')) : undefined}
     data-dm-thread-panel={rootClientId}
     data-thread-panel-embedded={embedded ? '' : undefined}

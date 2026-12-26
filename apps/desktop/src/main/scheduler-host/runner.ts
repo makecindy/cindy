@@ -668,6 +668,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     string,
     { signature: string; count: number }
   >();
+  private readonly savedFireDefinitions = new WeakMap<FireContext, Schedule>();
 
   constructor(
     private readonly deps: MakerScheduleRunnerDeps,
@@ -704,6 +705,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   attachScheduler(scheduler: Scheduler): void {
     this.scheduler = scheduler;
+  }
+
+  private notificationSchedule(schedule: Schedule, ctx: FireContext): Schedule {
+    const savedDefinition = this.savedFireDefinitions.get(ctx);
+    return ctx.resumeSessionId && savedDefinition && !savedDefinition.targetSessionId
+      ? savedDefinition : schedule;
   }
 
   private readReplyRequest(schedule: Schedule, ctx: FireContext, sessionId: string) {
@@ -851,6 +858,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ...(resolvedDeviceId ? { agentDeviceId: resolvedDeviceId } : {}),
       });
     } catch (error) {
+      if (!resolvedDeviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
       throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -1396,6 +1404,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   async fire(schedule: Schedule, ctx: FireContext, enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt']): Promise<FireResult> {
     const savedDefinition = schedule;
+    this.savedFireDefinitions.set(ctx, savedDefinition);
     if (ctx.resumeSessionId) {
       schedule = {
         ...schedule, targetSessionId: ctx.resumeSessionId,
@@ -4590,12 +4599,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const suspended = this.runtime.didSystemSuspendSince?.(prevPollAt);
         const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
         const gapMeta = {
-          scheduleId: schedule.id,
-          runId: ctx.runId,
-          sessionId,
-          clientId,
-          suspendGapMs: suspendGap,
-          cause,
+          stage: 'queued-dispatch-wait',
+          reason: cause,
         };
         if (cause === 'event-loop-stall') {
           this.deps.logger.warn?.('[runner] absorbed event-loop stall gap into queued dispatch wait', gapMeta);
@@ -5381,7 +5386,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         !(finalRun.status === 'success' && ctx.signal.aborted)
       ) {
         await deliverScheduleRunNotification({
-          schedule,
+          schedule: this.notificationSchedule(schedule, ctx),
           run: finalRun,
           notifier: this.deps.notifier,
           touchUserSendInDb: this.runtime.touchUserSendInDb,
@@ -5820,7 +5825,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
     ctx.onRunnerNotified?.('failure');
     await deliverScheduleRunNotification({
-      schedule,
+      schedule: this.notificationSchedule(schedule, ctx),
       run: fauxRun,
       notifier: this.deps.notifier,
       touchUserSendInDb: this.runtime.touchUserSendInDb,
@@ -5851,7 +5856,7 @@ export function buildScheduledRunPrompt(
       }`
     : '';
   return `${schedule.prompt}${checkOutput}${webhook}${buildScheduledRunContextInstruction(schedule, ctx)}${routineWait}${
-    schedule.silentWhenIdle ? buildSilentRunInstruction(schedule.source === 'bot') : ''
+    schedule.silentWhenIdle ? buildSilentRunInstruction(schedule.source === 'bot', options?.cindyGroupDelivery) : ''
   }${groupDeliveryNote}`;
 }
 
@@ -5898,11 +5903,12 @@ function buildScheduleRefLine(schedule: Pick<Schedule, 'id' | 'name'>): string[]
   return ref ? [`schedule: ${ref}`] : [];
 }
 
-export function buildSilentRunInstruction(teammate = false): string {
+export function buildSilentRunInstruction(teammate = false, cindyGroupDelivery = false): string {
   if (!teammate) {
     return [
       '\n\n---\n[Silent scheduled run]',
       'Successful runs do not notify by default. Chat instructions, progress, tool activity and results remain visible in the task. If this run needs user attention, call cindy_scheduler call_tool({ name: "schedule_notify_current_run", args: {} }).',
+      cindyGroupDelivery ? '' : ` If a check succeeds with nothing to flag, briefly state what you checked and what you found unless the task specifies another output. ${BOT_GROUP_NO_REPLY_SENTINEL} would appear in chat. Do not use it to suppress notifications.`,
     ].join('');
   }
   return [

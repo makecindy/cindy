@@ -501,7 +501,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'zoom',
     description:
-      'First call get_window_state with include_screenshot:true on this window. Zoom a region of that screenshot using pixel bounds x1,y1,x2,y2. Refresh the screenshot if the window or session changes.',
+      'First call get_window_state with include_screenshot:true on this window. Zoom a region of that screenshot using pixel bounds x1,y1,x2,y2; the enlarged image comes back inline with 20% padding on each side. To act on a point in it, pass that image\'s pixels with from_zoom:true to click or drag. Refresh the screenshot if the window or session changes.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive().optional(),

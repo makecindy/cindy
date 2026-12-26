@@ -1109,6 +1109,7 @@ it('keeps muted-project tasks out of Pending unless they need user attention or 
     id: 'quiet-waiting',
     title: 'Quiet Waiting',
     status: 'active',
+    lastActivityAt: '2026-12-01T00:10:00.000Z',
     workingDir: '/repos/quiet',
     deviceLinkDeviceId: 'studio',
   } as Session;
@@ -1116,6 +1117,7 @@ it('keeps muted-project tasks out of Pending unless they need user attention or 
     id: 'active-task',
     title: 'Active Task',
     status: 'active',
+    lastActivityAt: '2026-12-01T00:00:00.000Z',
     workingDir: '/repos/active',
     deviceLinkDeviceId: 'studio',
   } as Session;
@@ -1160,6 +1162,7 @@ it('lists a teammate-created remote Orca Lead in working when only its Worker is
     id: 'pinned-run',
     title: 'Pinned',
     status: 'active',
+    lastActivityAt: '2026-11-30T00:00:00.000Z',
     deviceLinkDeviceId: 'mac',
     deviceLinkConnectionStatus: 'connected',
     pinnedAt: '2026-12-01T00:00:00.000Z',
@@ -1169,6 +1172,7 @@ it('lists a teammate-created remote Orca Lead in working when only its Worker is
     id: 'collab-lead',
     title: 'Collab',
     status: 'active',
+    lastActivityAt: '2026-11-29T00:00:00.000Z',
     orcaRole: 'lead',
     source: 'bot',
     companion: { role: 'routine' },

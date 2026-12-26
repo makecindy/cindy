@@ -132,6 +132,7 @@ import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { projectBotGroupExecutionFailures } from '@cindy/maker-shared/botGroupPresentation';
 import { botGroupRuntimeFailureCode, settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 import { authorizeGroupTool, reportGroupTaskCreated } from '../botGroupToolAuthorization.js';
+import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
 import { createAutoPermissionReviewer, type AutoPermissionReviewerDeps } from '../../maker-host/auto-permission-reviewer.js';
 import { createAutoReviewIntentProjection, verifiedOwnerRequestText } from '@cindy/maker-shared/auto-review-intent';
 import { buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
@@ -421,6 +422,44 @@ describe('Chat Server result delivery and refresh', () => {
     for (const other of ['executions', 'plans', 'execution-failures'].filter(name => name !== resource)) {
       expect(fixture.handle.mock.calls.filter(([route]) => route.split('?')[0] === `/conversations/${roomId}/${other}`)).toHaveLength(1);
     }
+  });
+
+  it('reads a complete message page after a rate-limited summary list', async () => {
+    const summaryMessage = { id: execution.source_message_id, seq: '1', content: [{ type: 'text', text: 'Summary message' }],
+      authorId: botId, author: { kind: 'bot' }, createdAt: '2026-10-03T00:00:00Z' };
+    const detailMessage = { id: '50000000-0000-4000-8000-000000000002', seq: '2', content: [{ type: 'text', text: 'Full detail message' }],
+      authorId: botId, author: { kind: 'bot' }, createdAt: '2026-10-03T00:00:01Z' };
+    let planReads = 0;
+    let messageReads = 0;
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [{ ...room(roomId), head: '2' }] };
+      if (route.endsWith(`/conversations/${roomId}/snapshot`)) {
+        return { body: { ...response(route).body, members: [
+          { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' },
+          { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: selfId },
+        ], messages: [summaryMessage] } };
+      }
+      if (route.includes(`/conversations/${roomId}/messages?`)) {
+        messageReads += 1;
+        return { body: [summaryMessage, detailMessage] };
+      }
+      if (route === `/conversations/${roomId}/plans`) {
+        planReads += 1;
+        if (planReads === 1) return { status: 429, headers: { 'retry-after': '30' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      return response(route);
+    });
+
+    const listed = await service.listGroups();
+    expect(listed).toMatchObject({ ok: true, groups: [{ metadataRetryAt: expect.any(Number) }] });
+    const opened = await service.getGroup(roomId);
+    expect(opened).toMatchObject({ ok: true, group: { messages: expect.arrayContaining([
+      expect.objectContaining({ id: summaryMessage.id }),
+      expect.objectContaining({ id: detailMessage.id }),
+    ]) } });
+    expect(opened.ok && opened.group.messages).toHaveLength(2);
+    expect(messageReads).toBe(1);
+    expect(planReads).toBe(1);
   });
 
   it('settles the group alert through stopping a failed plan without needing its Session', async () => {
@@ -2833,6 +2872,9 @@ describe('Chat Server result delivery and refresh', () => {
     const proof = service.captureTaskReturn!('task-1', 'lane', 'local-bot');
     expect(proof).not.toBeNull();
     await proof!.validate();
+    expect(service.hasTaskReturnAuthorization?.('task-1')).toBe(true);
+    expect(service.taskReturnTarget?.('task-1', 'lane')).toMatchObject({ roomId, botId });
+    expect(service.taskReturnTarget?.('task-1', 'other-opener')).toBeNull();
     expect(service.captureTaskReturn!('unrelated', 'lane', 'local-bot')).toBeNull();
     expect(service.captureTaskReturn!('task-1', 'other-opener', 'local-bot')).toBeNull();
     expect(service.captureTaskReturn!('task-1', 'lane', 'other-bot')).toBeNull();
@@ -5296,6 +5338,134 @@ describe('Chat Server result delivery and refresh', () => {
     }
   });
 
+  it.each(['conversation', 'work'] as const)('explains a chat-only engine refusal and settles %s', async kind => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    deps.onStepSettled = vi.fn();
+    const receipts = createQueuedDispatchReceipts();
+    const refusal = 'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.';
+    let deliverNotice!: () => void;
+    const noticePost = new Promise<void>(resolve => { deliverNotice = resolve; });
+    const planId = '70000000-0000-4000-8000-000000000001';
+    const plan = kind === 'conversation' ? null : { id: planId, kind, revision: 1, source_message_id: execution.source_message_id,
+      request_text: 'Draft the note', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+      steps: [{ position: 0, botId, botName: 'Bot', task: 'Draft', status: 'running' }],
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/messages` && method === 'POST'
+        && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice')) {
+        return noticePost.then(() => ({ body: {} }));
+      }
+      if (plan) {
+        if (body?.action === 'fail') plan.status = 'waiting';
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, plan_id: planId, plan_step: 0 };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.includes('/plans')) return { body: [plan] };
+        if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: {
+          id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+          content: [{ type: 'text', text: 'Draft the note' }], deleted: false, threadRootId: null } };
+      }
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async input => {
+      const queuedId = `welcome:${input.targetSessionId}`;
+      await input.onQueued?.(queuedId);
+      const accepted = await receipts.dispatch(input.targetSessionId, queuedId, () => {
+        void settleUndispatchedBotGroupTurn(service, input.targetSessionId, queuedId, 'failed', refusal).catch(() => undefined);
+        receipts.settle(input.targetSessionId, queuedId, false);
+      });
+      return accepted ? { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' }
+        : { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: 'Welcome turn was not accepted by the runtime.' };
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const input = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(input.toolsDisabled).toBe(true);
+    deliverNotice();
+    await vi.advanceTimersByTimeAsync(0);
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]![2]).toMatchObject({
+      operationId: `capability:${execution.id}:${execution.epoch}:CHAT_ONLY_ENGINE_UNSUPPORTED`,
+      content: [{ type: 'card', namespace: 'cindy.capability-notice', data: { code: 'CHAT_ONLY_ENGINE_UNSUPPORTED' } }],
+    });
+    expect(JSON.stringify(fixture.handle.mock.calls)).not.toContain('tool-free turn');
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual([kind === 'conversation' ? 'complete' : 'fail']);
+    if (kind !== 'conversation') {
+      expect(deps.onStepSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'failed', planDone: false }), undefined);
+    }
+  });
+
+  it('fails instead of silently completing an AI reply-mode chat-only engine refusal', async () => {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    const peer = '30000000-0000-4000-8000-000000000002';
+    const receipts = createQueuedDispatchReceipts();
+    const refusal = 'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.';
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } };
+      if (route === '/mask/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'chat', mask_owner_id: selfId, mask_kind: 'reply', requester_id: peer,
+          maskOwner: { id: selfId, name: 'Represented member', avatarUrl: null } };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route === `/conversations/${roomId}/mask/executions/${execution.id}` && method === 'POST') return { body: {} };
+      if (route.endsWith('/mask')) return { body: { self: { id: selfId }, revision: 1, settings: { access: 'chat', companionId: botId } } };
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async input => {
+      const queuedId = `welcome:${input.targetSessionId}`;
+      await input.onQueued?.(queuedId);
+      const accepted = await receipts.dispatch(input.targetSessionId, queuedId, () => {
+        void settleUndispatchedBotGroupTurn(service, input.targetSessionId, queuedId, 'failed', refusal).catch(() => undefined);
+        receipts.settle(input.targetSessionId, queuedId, false);
+      });
+      return accepted ? { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' }
+        : { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: 'Welcome turn was not accepted by the runtime.' };
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const input = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(input.toolsDisabled).toBe(true);
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(0);
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual(['fail']);
+  });
+
+  it('fails instead of silently completing an AI reply-mode direct chat-only refusal', async () => {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    const peer = '30000000-0000-4000-8000-000000000002';
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } };
+      if (route === '/mask/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'chat', mask_owner_id: selfId, mask_kind: 'reply', requester_id: peer,
+          maskOwner: { id: selfId, name: 'Represented member', avatarUrl: null } };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route === `/conversations/${roomId}/mask/executions/${execution.id}` && method === 'POST') return { body: {} };
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async () => ({
+      ok: false as const, errorCode: 'SEND_FAILED', message: 'The ACP engine cannot enforce a tool-free turn.',
+    }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).toHaveBeenCalledWith(expect.objectContaining({ toolsDisabled: true }));
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(0);
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual(['fail']);
+  });
+
   it.each(['failure', 'success'] as const)('starts attachment downloads only after lane preparation: %s', async (outcome) => {
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
     const files = Array.from({ length: 12 }, (_, n) => ({ type: 'media', mediaId: `60000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, caption: `f${n}.pdf` }));
@@ -7238,7 +7408,7 @@ describe('Chat Server result delivery and refresh', () => {
     let attempts = 0;
     fixture.handle.mockImplementation(route => {
       if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
-      if (route.endsWith('/executions') && ++attempts === 1)
+      if (route.endsWith('/snapshot') && ++attempts === 1)
         return { status: 429, body: { error: { code: 'RATE_LIMITED' } } };
       return response(route);
     });
@@ -7991,6 +8161,72 @@ describe('Chat Server result delivery and refresh', () => {
       expect(result.ok && result.groups.map(group => group.id)).toEqual([roomId, second]);
       expect(routesSince(moved).filter(call => call.includes(roomId))).toEqual([]);
       expect(routesSince(moved).filter(call => call.includes(`${second}/snapshot`))).toHaveLength(1);
+    });
+
+    it('loads bounded summary metadata for an uncached group list so pending work remains visible', async () => {
+      const second = '10000000-0000-4000-8000-000000000002';
+      const waitingExecution = { ...execution, status: 'needs_input' };
+      const waitingPlan = { id: '60000000-0000-4000-8000-000000000001', revision: 1, kind: 'work', source_message_id: execution.source_message_id,
+        request_text: 'Make a draft', organizer_id: botId, creator_id: selfId, status: 'waiting', current_step: 0,
+        created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:01Z', steps: [] };
+      fixture.handle.mockImplementation(route => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId), room(second)] };
+        if (route.endsWith('/executions')) return { body: [waitingExecution] };
+        if (route.endsWith('/plans')) return { body: [waitingPlan] };
+        if (route.endsWith('/snapshot')) return { body: { ...snapshotOf().body, room: room(route.split('/')[2]!) } };
+        return response(route);
+      });
+      const beforeList = fixture.handle.mock.calls.length;
+      const listed = await service.listGroups();
+      expect(listed.ok && listed.groups[0]?.teammateActivity).toMatchObject({ phase: 'needs-interaction' });
+      const listRoutes = routesSince(beforeList);
+      expect(listRoutes.filter(call => call.includes('/executions'))).toHaveLength(2);
+      expect(listRoutes.filter(call => call.includes('/plans'))).toHaveLength(2);
+
+      const beforeDetail = fixture.handle.mock.calls.length;
+      const opened = await service.getGroup(roomId);
+      expect(opened.ok).toBe(true);
+      const detailRoutes = routesSince(beforeDetail);
+      expect(detailRoutes.some(call => call.includes(`/conversations/${roomId}/executions`))).toBe(true);
+      expect(detailRoutes.some(call => call.includes(`/conversations/${roomId}/plans`))).toBe(true);
+    });
+
+    it('caches remote listGroups within TTL, serves SWR after TTL, and invalidates on write', async () => {
+      const { runDeviceLinkInvokeContext } = await import('../../device-link/invoke-context.js');
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) return { body: { ...snapshotOf().body, room: room(roomId) } };
+        if (method === 'PATCH' && route === `/conversations/${roomId}`) return { body: { ...room(roomId), title: 'Renamed Remote Cache Group' } };
+        return response(route);
+      });
+      const remoteList = () => runDeviceLinkInvokeContext(
+        { controllerDeviceId: 'peer-mac', channel: 'maker:remote-resources:list' },
+        () => service.listGroups(),
+      );
+      const beforeCold = fixture.handle.mock.calls.length;
+      const cold = await remoteList();
+      expect(cold.ok).toBe(true);
+      expect(routesSince(beforeCold).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
+
+      await remoteList();
+
+      const beforeHit = fixture.handle.mock.calls.length;
+      const hit = await remoteList();
+      expect(hit.ok).toBe(true);
+      expect(routesSince(beforeHit).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      const beforeSwr = fixture.handle.mock.calls.length;
+      const stale = await remoteList();
+      expect(stale.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routesSince(beforeSwr).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
+
+      await service.updateGroup({ groupId: roomId, name: 'Renamed Remote Cache Group' });
+      const beforeAfterWrite = fixture.handle.mock.calls.length;
+      const afterWrite = await remoteList();
+      expect(afterWrite.ok).toBe(true);
+      expect(routesSince(beforeAfterWrite).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
     });
 
     it('claims newly queued work from its realtime notice instead of waiting for the poll', async () => {
@@ -9539,6 +9775,35 @@ describe('Chat Server result delivery and refresh', () => {
       expect(detail.ok && detail.group.readSequence).toBe('2');
     });
 
+    it('clears a thread mention from the group list after marking it read with a warm history cache', async () => {
+      let mentionReadIds: string[] = [];
+      let savedHistory: ChatHistoryState | undefined;
+      deps.chatHistoryStore = () => ({
+        read: async () => savedHistory ? structuredClone(savedHistory) : undefined,
+        write: async (_room, state) => { savedHistory = state ? structuredClone(state) : undefined; },
+      });
+      const mention = msg('70000000-0000-4000-8000-0000000000ab', 4, aliceId, { threadRootId: rootId, mentions: [selfId] });
+      fixture.handle.mockImplementation(async (route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [mention, root], cursor: '4',
+          reads: [{ thread_key: 'main', read_seq: '4' }, { thread_key: rootId, read_seq: '1' }], mentionReadIds } };
+        if (route.startsWith('/changes?')) return { body: { cursor: new URLSearchParams(route.split('?')[1]).get('after'), changes: [], hasMore: false } };
+        if (route === `/conversations/${roomId}/mentions/read` && method === 'POST') {
+          mentionReadIds = [...(body as { messageIds: string[] }).messageIds];
+          return { body: {} };
+        }
+        if (route.startsWith(`/conversations/${roomId}/mentions?`)) return { body: { messages: [], hasMore: false } };
+        return threadResponse(route, method, body);
+      });
+      const opened = await service.getGroup(roomId);
+      expect(opened.ok && opened.group.serverUnread).toEqual({ count: 1, mentioned: true });
+      expect(await service.chatServer!.mentions!({ groupId: roomId, readIds: [mention.id], operationId: 'op-12345678' })).toMatchObject({ ok: true });
+      await vi.advanceTimersByTimeAsync(200);
+      const listed = await service.listGroups();
+      expect(listed.ok && listed.groups.find(group => group.id === roomId)?.serverUnread).toEqual({ count: 0, mentioned: false });
+    });
+
     it('applies optimistic main read immediately on transient failure and replays with same operationId on recovery', async () => {
       let serverReadSeq = '2';
       let readFailing = true;
@@ -10408,6 +10673,56 @@ describe('Chat Server result delivery and refresh', () => {
         await expect(lock).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_LOCK_FORBIDDEN' });
         expect(lockCalls()).toHaveLength(0);
       }
+    });
+
+    it('projects topic rename permission and enforces creator/manager authority and empty-title rejection', async () => {
+      const members = [makeMember(selfId, 'human', 'CreatorSelf', 'member'), makeMember(peerId, 'human', 'OwnerPeer', 'owner')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const ownUntitledTopic = makeMessage(rootMsgId, 1, selfId, { entry_mode: 'topic', title: null });
+      const peerTopic = makeMessage(ownerMsgId, 2, peerId, { entry_mode: 'topic', title: '他人话题' });
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicRename: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [peerTopic, ownUntitledTopic], cursor: '2' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [peerTopic, ownUntitledTopic] };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}/title` && method === 'PATCH') return { body: { id: rootMsgId, title: '2026-正式合同' } };
+        return response(route);
+      });
+
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error('Expected group detail');
+      expect(detail.group.supportsTopicRename).toBe(true);
+      const byId = new Map(detail.group.messages.map(m => [m.id, m]));
+      expect(byId.get(rootMsgId)?.canRenameTopic).toBe(true);
+      expect(byId.get(ownerMsgId)?.canRenameTopic).toBeUndefined();
+
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: '   ' } })).toMatchObject({ ok: false, errorCode: 'TOPIC_TITLE_REQUIRED' });
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: ownerMsgId, title: '越权修改' } })).toMatchObject({ ok: false, errorCode: 'TOPIC_RENAME_FORBIDDEN' });
+
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: '  2026-正式合同  ' } })).toEqual({ ok: true });
+      const renameCall = fixture.handle.mock.calls.find(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/title` && m === 'PATCH');
+      expect(renameCall?.[2]).toMatchObject({ title: '2026-正式合同' });
+      expect(renameCall?.[3]).toBeUndefined();
+    });
+
+    it('blocks renameTopic when server lacks groupTopicRename capability', async () => {
+      const members = [makeMember(selfId, 'human', 'AdminSelf', 'admin')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const topicRoot = makeMessage(rootMsgId, 1, selfId, { entry_mode: 'topic', title: '原标题' });
+      fixture.handle.mockImplementation((route) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [topicRoot], cursor: '1' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [topicRoot] };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error('Expected group detail');
+      expect(detail.group.supportsTopicRename).toBeUndefined();
+      expect(detail.group.messages[0]?.canRenameTopic).toBeUndefined();
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: '旧服拒绝' } })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
     });
 
     it('isolates 429 SLOWMODE_LIMITED from global rate-limit retry and surfaces TOPIC_LOCKED on thread replies', async () => {

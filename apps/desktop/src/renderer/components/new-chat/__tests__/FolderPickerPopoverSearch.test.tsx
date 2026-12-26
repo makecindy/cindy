@@ -64,6 +64,14 @@ describe('filterFolderPickerOptions', () => {
     expect(filterFolderPickerOptions(manyProjects, '')).toBe(manyProjects);
   });
 
+  it('matches folder names stored in decomposed form', () => {
+    const stored = ['Café', 'プロジェクト', '项目说明'].map((name) => project(name.normalize('NFD')));
+    for (const [index, query] of ['café', 'プロジェクト', '项目说明'].entries()) {
+      expect(filterFolderPickerOptions(stored, query)).toEqual([stored[index]]);
+    }
+    expect(filterFolderPickerOptions(stored, 'cafe')).toEqual([stored[0]]);
+  });
+
   it('folds case the same way regardless of the system locale', () => {
     const turkish = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (
       this: string,

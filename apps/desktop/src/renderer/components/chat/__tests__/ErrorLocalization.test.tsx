@@ -159,6 +159,22 @@ describe('companion default model hint', () => {
     return shown;
   };
 
+  it.each(SUPPORTED_LOCALES)('names both models only for unknown usage in %s', async locale => {
+    const details = 'private RPC response models=["Current","Pool target"]';
+    const { text } = await show(locale, '[MODEL_CONTEXT_USAGE_UNKNOWN] ' + details, 'live', {});
+    expect(text).toMatch(/Current.*Pool target/);
+    expect(text).not.toMatch(/private|models=|{{/);
+    const window = await show(locale, '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] ' + details, 'tail', {});
+    expect(window.text).toContain(locales[locale].ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN);
+    expect(window.text).not.toContain('Pool target');
+  });
+
+  it('omits unsafe labels while retaining a known target', async () => {
+    const { text } = await show('zh-CN', unknown + ' models=["Bearer private","Pool target"]', 'tail', {});
+    expect(text).toContain('目标模型：Pool target');
+    expect(text).not.toMatch(/Bearer|private|cannot be verified/);
+  });
+
   it.each(SUPPORTED_LOCALES)('follows the original notice and names the real settings path in %s', async locale => {
     const { ipcError, settings, bots } = locales[locale];
     for (const surface of ['live', 'tail'] as const) {
@@ -265,6 +281,39 @@ it.each([
     { inputNotDispatched: false }, { isRecoverable: true }, { agentKind: 'pi' as const },
     { onReselectFailedModel: undefined }, { error: 'LAZY_CREATE_FAILED: The agent did not select model "premium"' },
     { error: 'SEND_FAILED: The agent does not offer model "premium"' },
+  ]) {
+    rerender(banner(props));
+    expect(picker()).toBeNull();
+  }
+});
+
+it.each([
+  "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.",
+  "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog. Choose a different model for this task.",
+])('offers a separate model picker and queue retry for undispatched Pi catalog failures (%s)', async error => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const choose = vi.fn();
+  const retry = vi.fn();
+  const banner = (props: Partial<React.ComponentProps<typeof ErrorBanner>> = {}) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner agentKind="pi" error={error} inputNotDispatched queuedSendRecovery retryText="original"
+      onRetry={retry} onReselectFailedModel={choose} {...props} />
+  </I18nextProvider>;
+  const { rerender } = render(banner());
+  const picker = () => screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel });
+  expect(screen.getByText(zhCN.chat.errorBanner.piModelUnavailable)).toBeTruthy();
+  expect(screen.getByText(zhCN.chat.errorBanner.queuedSendRecovery)).toBeTruthy();
+  fireEvent.click(picker()!);
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('original');
+  for (const props of [
+    { inputNotDispatched: false }, { isRecoverable: true }, { agentKind: 'acp' as const },
+    { onReselectFailedModel: undefined },
+    { error: `Upstream said: ${error}` },
+    { error: error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
+    { error: `${error}\n` },
   ]) {
     rerender(banner(props));
     expect(picker()).toBeNull();

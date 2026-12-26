@@ -1190,11 +1190,11 @@ export function useDeviceLinkRemoteProjects(
       }
     }).catch((err) => log.debug('initial remote cache read failed', err));
 
-    setRemoteSessionBootstrapRetryImpl((deviceId) => {
+    setRemoteSessionBootstrapRetryImpl((deviceId, mode = 'full') => {
       const name = eligible.get(deviceId);
       if (!name || disposed) return;
-      resumeDeviceSessionSync(deviceId);
-      void subscribeAndBootstrap(deviceId, name, true);
+      if (mode === 'full') resumeDeviceSessionSync(deviceId);
+      void subscribeAndBootstrap(deviceId, name, true, mode);
     });
 
     const reseedArchived = (deviceId: string, name: string, automatic: boolean): void => {
@@ -1333,7 +1333,8 @@ export function useDeviceLinkRemoteProjects(
     const refreshDueSessions = limitReconcilerScope(periodicReconcile, () => {
       const selection = getEffectiveSelectedMachineId();
       return (id) => selection === MACHINE_ALL || selection.includes(id) || isDeviceSessionViewed(id)
-        || hasPendingRemoteReceiptRetry(id) || remoteProjectsStore.getPendingScheduleRunReads(id).length > 0;
+        || hasPendingRemoteReceiptRetry(id) || remoteProjectsStore.getPendingScheduleRunReads(id).length > 0
+        || (scheduleEventsMissed.get(id) ?? 0) > 0;
     });
     let scopedSelection = getEffectiveSelectedMachineId();
     let scopeCheckQueued = false;

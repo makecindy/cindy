@@ -10,3 +10,9 @@ it('keeps startup notifications off the opt-in daemon path and keeps the origina
   expect(service).not.toContain('taskActivityOnlineChanged');
   expect(service).toContain("taskActivityPublisher.setOnline(status === 'online');");
 });
+
+it('uploads startup question waits to the phone through the same projection as the foreground summary', () => {
+  const service = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  expect(service).toContain('interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer');
+  expect(service).toContain('setStartupInterruptedTasks?.(enabled ? activity.tasks : [], enabled ? activity.awaitingAnswer : [])');
+});

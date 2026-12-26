@@ -49,7 +49,13 @@ describe('Cindy Make Git progress', () => {
     const result = runSourceGit(environment, ['status'], workingDirectory, signal);
     expect(spawn).toHaveBeenCalledExactlyOnceWith('git', ['status'], {
       cwd: workingDirectory,
-      env: { ...environment, LC_ALL: 'C', LANG: 'C', GIT_TERMINAL_PROMPT: '0' },
+      env: {
+        ...environment,
+        LC_ALL: 'C',
+        LANG: 'C',
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_EDITOR: 'true',
+      },
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       signal,
@@ -181,5 +187,32 @@ describe('Cindy Make Git progress', () => {
       spawnCode: 'ENOENT',
       exitCode: null,
     });
+  });
+
+  it('overrides caller GIT_EDITOR so non-interactive rebase continue does not fail', async () => {
+    const child = mockGitProcess();
+    const signal = new AbortController().signal;
+    const result = runSourceGit(
+      { ...environment, GIT_EDITOR: 'false' },
+      ['rebase', '--continue'],
+      workingDirectory,
+      signal,
+    );
+    expect(spawn).toHaveBeenCalledExactlyOnceWith('git', ['rebase', '--continue'], {
+      cwd: workingDirectory,
+      env: {
+        ...environment,
+        LC_ALL: 'C',
+        LANG: 'C',
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_EDITOR: 'true',
+      },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      signal,
+    });
+    child.emit('close', 0, null);
+
+    await expect(result).resolves.toBe('');
   });
 });
