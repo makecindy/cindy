@@ -1777,22 +1777,30 @@ describe('agent task terminal persistence', () => {
   });
 
   it.each([
-    ['Background command "search" completed (exit code 1: No matches found)'],
-    ['Background command "compare" completed (exit code 1: Files differ)'],
-  ])('replays a completed Bash exit code when the summary carries an exit note: %s', async (summary) => {
+    ['completed', 'Background command "search" completed (exit code 1: No matches found)', 'exit code 1'],
+    ['completed', 'Background command "compare" completed (exit code 1: Files differ)', 'exit code 1'],
+    ['completed', 'Background command "sync" completed (exit code 0: No files copied (already in sync))', 'exit code 0'],
+    ['completed', 'Background command "sync" completed (exit code 2: Robocopy completed (no errors))', 'exit code 2'],
+    ['completed', 'Background command "check exit code 9: retry" completed (exit code 0)', 'exit code 0'],
+    ['completed', 'Background command "check exit code 9: retry" completed (exit code 1: No matches found)', 'exit code 1'],
+    ['failed', 'Background command "check exit code 9" failed with exit code 3', 'exit code 3'],
+    ['completed', 'Background command "check exit code 9" completed', undefined],
+    ['completed', 'Background command "check exit code 1: smoke" completed', undefined],
+    ['stopped', 'Background command "check exit code 9: retry" was stopped', undefined],
+  ] as const)('replays a %s Bash exit code from the summary: %s', async (status, summary, expected) => {
     const clientId = onToolUseEvent(SESSION, call, null)!;
     vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
-    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'completed', summary });
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status, summary });
     await flushWrites();
     const patch = vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2];
     expect(patch).toEqual({
-      agentTaskStatus: 'completed',
-      backgroundBashResult: { taskId, summary: 'exit code 1' },
+      agentTaskStatus: status,
+      backgroundBashResult: { taskId, ...(expected ? { summary: expected } : {}) },
     });
     clearSessionPersistState(SESSION);
     const replay = replayBash(patch ? JSON.parse(JSON.stringify(patch)) : null);
-    expect(replay.completed).toMatchObject([{ kind: 'bash', status: 'completed', toolUseId }]);
-    expect(replay.completed[0].update?.summary).toBe('exit code 1');
+    expect(replay.completed).toMatchObject([{ kind: 'bash', status, toolUseId }]);
+    expect(replay.completed[0].update?.summary).toBe(expected);
   });
 
   it('does not infer a terminal state from a Bash launch receipt alone', () => {
