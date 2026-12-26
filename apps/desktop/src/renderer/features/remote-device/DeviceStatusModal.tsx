@@ -52,11 +52,12 @@ function useConnectionResultToasts(active: boolean): void {
 
 function useFreshDevices(active: boolean, accountKey: string | null, highlighted: readonly string[]): ReadonlySet<string> {
   const { pendingNewDevices } = useNewDeviceArrival();
-  const [arrived, setArrived] = useState<readonly string[]>([]);
+  const [arrived, setArrived] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => () => setArrived(new Set()), [accountKey, active]);
   useEffect(() => {
     if (!active || !accountKey || pendingNewDevices.length === 0) return;
     const ids = pendingNewDevices.map(({ deviceId }) => deviceId);
-    setArrived((known) => [...known, ...ids]);
+    setArrived((known) => new Set([...known, ...ids]));
     acknowledgeNewDevices(accountKey, ids);
   }, [accountKey, active, pendingNewDevices]);
   return useMemo(() => new Set([...highlighted, ...arrived]), [arrived, highlighted]);

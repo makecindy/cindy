@@ -70,8 +70,11 @@ import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLink
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import type { SelfHostedRelayCommand } from '../../../../shared/selfHostedRelay';
 import { DeviceStatusModal } from '../DeviceStatusModal';
+import { __resetControlledBannerForTests } from '../ControlledBanner';
+import { __resetDeviceSeenRegistryForTests } from '../deviceSeenRegistry';
 import {
   __resetDeviceStatusModalStoreForTests,
+  closeDeviceStatusModal,
   isDeviceStatusModalOpen,
   openDeviceStatusModal,
 } from '../deviceStatusModalStore';
@@ -127,6 +130,7 @@ describe('status and devices dialog', () => {
   let runningTasks: number;
   let wol: Record<string, unknown>;
   let updates: Map<string, PeerAppUpdateStatus>;
+  let controllers: { deviceId: string; name: string }[];
   const asked: string[] = [];
   const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[] = []) => {
     if (channel === 'maker:machine:status') {
@@ -145,7 +149,7 @@ describe('status and devices dialog', () => {
     getWolStatus: vi.fn(async () => wol),
     wakeDevice: vi.fn(async () => ({ ok: true, alreadyOnline: false, packetsSent: 3 })),
     remotePowerDevice: vi.fn(async (_id: string, action: string) => ({ ok: true, action })),
-    getState: vi.fn(async () => ({ remotePowerControlEnabled: false, controlledBy: [] })),
+    getState: vi.fn(async () => ({ remotePowerControlEnabled: false, controlledBy: controllers })),
     onControlledState: () => () => undefined,
     setRemotePowerControlEnabled: vi.fn(async (enabled: boolean) => ({ remotePowerControlEnabled: enabled })),
   };
@@ -163,7 +167,9 @@ describe('status and devices dialog', () => {
       remotePowerEnabledDeviceIds: ['mini'], remotePowerActionsByDeviceId: { mini: ['sleep', 'restart', 'shutdown'] },
       outdatedProxyDeviceIds: [], trustedProxyDeviceIds: [],
     };
+    controllers = [];
     stubs.auth.mode = 'cloud';
+    stubs.auth.dataOwnerId = 'owner-1';
     stubs.links = LINKS;
     setDataOwnerGeneration('owner-1', (generation += 1));
     vi.stubGlobal('electronAPI', {
@@ -193,6 +199,8 @@ describe('status and devices dialog', () => {
   afterEach(() => {
     cleanup();
     __resetDeviceStatusModalStoreForTests();
+    __resetControlledBannerForTests();
+    __resetDeviceSeenRegistryForTests();
     changeUpdateQueue(() => null);
     peerUpdateStore.resetForTest();
     unresponsiveDevicesStore.clearAll();
@@ -277,6 +285,29 @@ describe('status and devices dialog', () => {
     };
     expect(await start(() => fireEvent.pointerDown(document.body))).toEqual([{ focusVisible: false }]);
     expect(await start(() => fireEvent.keyDown(document.body, { key: 'Enter' }))).toEqual([undefined]);
+  });
+
+  it.each([
+    ['is closed and opened again', async () => {
+      await act(async () => closeDeviceStatusModal());
+      await act(async () => openDeviceStatusModal());
+    }],
+    ['belongs to another account', async () => {
+      stubs.auth.dataOwnerId = 'owner-2';
+    }],
+  ])('calls a computer new only until the dialog %s', async (_name, change) => {
+    controllers = [{ deviceId: 'mini', name: 'Mac mini' }];
+    window.localStorage.setItem(
+      'cindy.remoteDevices.seen.v1:owner-1',
+      JSON.stringify({ initialized: true, seenIds: [] }),
+    );
+    const settings = deviceLinkSettings([SELF, MINI]);
+    const newBadge = () => within(row('mini')).queryByText('remoteDevice.statusModal.card.newBadge');
+    const { show } = await open(settings);
+    expect(newBadge()).toBeTruthy();
+    await change();
+    await show(settings);
+    expect(newBadge()).toBeNull();
   });
 
   it('walks through the list with the arrow keys and opens a page only when it is chosen', async () => {
