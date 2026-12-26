@@ -6220,8 +6220,6 @@ export class AgentInputCoordinator {
     state.steerBlockedDrainContext = null;
   }
 
-  // Ordinary closes must not displace recent clear and terminal guards. A failed
-  // clear write needs its boundary until the next input can retry persistence.
   private rememberEvictedBoundary(sessionId: string, state: InputBoundary): void {
     const { generation, clearBoundaryMs, fencedStaleTerminal } = state;
     if (generation === 0 && !fencedStaleTerminal) return;
