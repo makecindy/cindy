@@ -1,3 +1,4 @@
+import { GroupManagement } from './groupManagement';
 import { roomMentionRoster } from './roomMentions';
 import { CONTROLLER_CAPABILITIES, getControllerAppVersion, openControllerLink, setControllerAppVersion } from './controllerLink';
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
@@ -1434,6 +1435,10 @@ export class Workspace {
     if (!room || room.key !== key || (room.thread || '') !== thread) return;
     room.draft = draft;
     if (this.state.cloudPending && !this.state.cloudPending.signature) this.state.cloudPending = draft;
+  }
+  groupSettings(key) {
+    const c = this.companions;
+    return c?.open?.group && !c.open.thread && c.open.key === key ? new GroupManagement(c, c.open) : undefined;
   }
   groupChoices(member) { const c=this.companions; return c?.open ? c.actions.groupChoices(c.open,member) : []; }
   groupInvitation() { const c=this.companions; return c.actions.invitation(c.open); }

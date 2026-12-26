@@ -56,6 +56,8 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
       switchOutcome: models.switchOutcome,
       modelHiddenReselect: session.common.modelHiddenReselect,
     },
+    group: { ...group.groupSettings, settings: group.settings, lifecycle: group.lifecycle, mask: { catchup: group.mask.catchup }, errors: group.errors,
+      emptyTopics: group.thread.indexEmptyAll, memberCount: group.memberCount_other, memberCountOne: group.memberCount_one, external: group.externalBadge },
     mentions: { ambiguous: group.errors.mentionAmbiguous, all: group.mention.all, allBots: group.mention.allBots, allHint: group.mention.allHint,
       allBotsHint: group.mention.allBotsHint, assistant: group.mention.groupBuddyTag, buddy: group.groupSettings.teammateTag,
       owner: group.settings.roles.owner, admin: group.settings.roles.admin, member: group.settings.roles.member, guest: group.settings.roles.guest,
@@ -194,6 +196,11 @@ const bundle = await build({
       export function createRoomMemberSearch(members) {
         return require('./packages/maker-shared/src/botGroupMemberSearch.ts').createBotGroupMemberSearch(members);
       }
+      export { createBotGroupMemberSearch } from './packages/maker-shared/src/botGroupMemberSearch.ts';
+      export { chatGroupMembership, chatGroupInvitationActor, chatGroupCanInviteBots, sortBotGroupMembers } from './packages/maker-shared/src/botGroupPresentation.ts';
+      export { chatGroupNotificationPreference, resolveBotGroupMemberInvitePermission, resolveBotGroupBotInvitePermission,
+        BOT_GROUP_MIN_MEMBERS, BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS, BOT_GROUP_SLOWMODE_PRESET_SECONDS,
+        normalizeBotGroupSlowmodeSeconds } from './packages/maker-shared/src/botGroupChat.ts';
       export { chatGroupMentionRoster, chatGroupOwnerName, sortBotGroupMentionCandidates, botGroupMentionOptions, isActiveBotGroupMember } from './packages/maker-shared/src/botGroupPresentation.ts';
       export { botGroupMemberMentionLabels, botGroupMentionDisplayName, botGroupMentionMember, chatMessageMentions,
         LEGACY_BOT_GROUP_ALL_BOTS_LABELS, splitMobileBotGroupMentionSegments } from './apps/mobile/src/session/botGroupMentions.ts';
@@ -208,7 +215,7 @@ const bundle = await build({
       export { parseMobilePiSessionTree } from './apps/mobile/src/session/piSessionTreeModel.ts';
       export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
-      export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
+      export { resolveTeammateStatus, isUnreadGroupMentionForSelf } from './packages/maker-shared/src/teammateStatus.ts';
       export { isTeammateTask } from './apps/mobile/src/session/teammateTaskSource.ts';
       export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank, parseAutoRunStartedAt } from './packages/maker-shared/src/liveTaskPriority.ts';
       export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey, inboxAutoRunStartedAt } from './packages/maker-shared/src/sessionList.ts';

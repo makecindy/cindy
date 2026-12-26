@@ -1,10 +1,11 @@
 import { feedbackError } from './interfaceFeedback';
 import { REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES, botGroupResourceRef, resolveRemoteText,
   hasBotGroupCollection, botGroupMemberLinks, botGroupChatDataFromResource, botGroupMessageSummaryText, readBotGroupTaskCard, readBotGroupQuoteCard,
-  createConversationListState, botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName, chatGroupOwnerName, BOT_GROUP_ASSISTANT_AVATAR } from './protocol.generated';
+  createConversationListState, isUnreadGroupMentionForSelf, botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName, chatGroupOwnerName, BOT_GROUP_ASSISTANT_AVATAR } from './protocol.generated';
 
 import { messageTimestamp } from './taskModel';
-import { portraitFields } from './companionAvatar';
+import { serverGroupSettings } from './groupSettings';
+import { portraitFields, publicAvatar } from './companionAvatar';
 
 export const singleLinePreview = value => typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim().slice(0, 160) : '';
 export const chatId = value => typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value);
@@ -54,13 +55,14 @@ export async function hostGroupHistory(call, id, locale) {
       author: message.authorName, authorId: message.authorBotId, bot: message.authorKind === 'bot', media,
       interactive: message.kind === 'message', mentions: message.kind === 'message' && !message.threadShare ? message.mentions : undefined, quote: message.quote, taskCard: message.task, role: mine ? 'user' : 'assistant' }] : [];
   });
-  return { messages, profile: { title: group.name, topic: group.topic, description: group.description, members: group.members,
+  return { messages, profile: { local: true, title: group.name, replyMode: group.replyMode, speakingMode: group.speakingMode,
+    singleSpeaker: group.singleSpeaker, projectDirName: group.projectDirName, topic: group.topic, description: group.description, members: group.members,
     assistantEnabled: group.assistantEnabled === true, allowAll: true, allowBots: group.supportsMentionAudiences === true && group.allowMentionAllBots === true,
     running: group.round?.status === 'running', writable: !group.archived && !group.dissolvedAt, attachments: group.supportsAttachments === true } };
 }
 
-export const hostGroupSend = (call, id, input, locale) => call('maker:remote-resources:invoke', [{
-  client: client(locale), collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(id), input }]);
+export const hostGroupAction = (call, id, actionId, input, locale) => call('maker:remote-resources:invoke', [{
+  client: client(locale), collectionId: 'bot-groups', actionId, resourceRef: botGroupResourceRef(id), input }]);
 
 export function cloudMessageBody(message) {
   return (Array.isArray(message.content) ? message.content : []).flatMap(block => {
@@ -103,17 +105,20 @@ export function compareTopicRoots(group, messages) {
   }
 }
 
+function unreadMention(message, self, mentionReadIds) {
+  return message?.mentionAudience !== 'bots' && isUnreadGroupMentionForSelf(message, self, mentionReadIds);
+}
+
 export function unreadSequences(snapshot, self) {
   if (!Array.isArray(snapshot.reads)) return;
   const reads = new Map(snapshot.reads.map(read => [read.thread_key, read]));
-  const main = reads.get('main');
   const unread = new Map();
-  if (main?.muted || snapshot.room.archived || snapshot.room.dissolved_at) return unread;
+  if (snapshot.room.archived || snapshot.room.dissolved_at) return unread;
   for (const message of snapshot.messages) {
     const key = message.threadRootId || 'main', read = reads.get(key);
     if (!chatCursor(message.seq) || message.deleted || message.authorId === self ||
-      ['system','import'].includes(message.origin) || read?.muted ||
-      (message.threadRootId && !read?.following && !message.mentions?.includes(self))) continue;
+      ['system','import'].includes(message.origin) || (message.threadRootId && read?.muted) ||
+      (message.threadRootId && !read?.following && !unreadMention(message, self, snapshot.mentionReadIds))) continue;
     if (BigInt(message.seq) <= BigInt(chatCursor(read?.read_seq) ? read.read_seq : '0')) continue;
     if (!unread.has(key)) unread.set(key, []);
     unread.get(key).push(message.seq);
@@ -135,9 +140,51 @@ export class ServerGroups {
     this.personal = createConversationListState();
     this.ready = false;
   }
+  applySnapshot(row, snapshot, settingsOnly = false) {
+    const me = this.identity;
+    const members = snapshot.members.filter(m => m?.state === 'joined' && typeof m.name === 'string');
+    const roster = members.filter(m => chatId(m.id)).map(m => ({
+      key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members, this.self),
+      kind: m.kind, role: m.role, assistant: m.assistant === true, owned: m.ownerActorId === this.self,
+      guestAccess: m.guestAccess, accessRevision: m.accessRevision, customAvatar: !!m.groupAvatar,
+      displayName: m.displayName ?? m.name, nickname: m.nickname, ownerName: chatGroupOwnerName(m, members),
+      orgName: m.orgName, showOrgName: m.showOrgName, external: m.external, department: m.department, departmentPath: m.departmentPath,
+      ...portraitFields(m.name, m.assistant === true ? BOT_GROUP_ASSISTANT_AVATAR : m.groupAvatar ?? m.avatar ?? m.defaultAvatarUrl),
+    }));
+    if (!settingsOnly || !row.unreadByThread || snapshot.room.dissolved_at) {
+      row.unreadByThread = unreadSequences(snapshot, this.self);
+      row.unread = unreadCount(row.unreadByThread);
+      row.mentionedSeqs = new Set(snapshot.messages.filter(m => unreadMention(m, this.self, snapshot.mentionReadIds)).map(m => m.seq));
+      row.mentioned = hasUnreadMention(row);
+    }
+    row.external = snapshot.room.external ?? row.external ?? false;
+    row.title = snapshot.room.name ?? row.title;
+    row.cloudImage = publicAvatar(snapshot.room.avatar) || undefined;
+    row.avatar = row.cloudImage ? Array.from(row.title || '')[0] || 'C' : '';
+    const managers = roster.filter(m => (m.id === this.self || m.owned) && ['owner','admin'].includes(m.role));
+    const manager = managers.find(m => m.role === 'owner') || managers.find(m => m.id === this.self) || managers[0];
+    row.profile = { managerId: manager?.id, managerRole: manager?.role, title: row.title, topic: snapshot.room.topic,
+      self: this.self, revision: snapshot.room.revision, ...serverGroupSettings(snapshot, me, members),
+      audiences: me.capabilities?.groupMentionAudiences === 1, personalMentions: me.capabilities?.personalMentionHistory === 1,
+      supportsGroupAssistant: me.capabilities?.groupAssistant === 1 && chatId(me.groupAssistantActorId),
+      assistantEnabled: me.capabilities?.groupAssistant === 1 && chatId(me.groupAssistantActorId) && snapshot.room.assistant !== false,
+      allowAll: me.capabilities?.groupMemberMentionAll !== 1 || snapshot.room.allow_member_mention_all === true ||
+        members.some(m => m.id === this.self && ['owner','admin'].includes(m.role)),
+      allowBots: me.capabilities?.groupMentionAudiences === 1 && snapshot.room.allow_mention_all_bots === true,
+      description: snapshot.room.description, writable: !snapshot.room.archived && !snapshot.room.dissolved_at, attachments: true, members: roster };
+    row.memberNames = new Map(roster.map(member => [member.id, member.title]));
+    if (!settingsOnly || !!row.topicReplies !== (snapshot.room.chat_mode === 'topic')) {
+      row.topicReplies = snapshot.room.chat_mode === 'topic' ? topicReplies(snapshot.messages, row.memberNames) : undefined;
+      row.topicRoots = new Map();
+      if (row.topicReplies) compareTopicRoots(row, snapshot.messages.filter(m => m?.replyCount !== undefined));
+    }
+    row.searchText = roster.map(member => member.title).join('\n');
+    row.faces = roster.slice(0, 5);
+  }
   async read(api, me, { publishInitial, savedActivity } = {}) {
     if (!chatId(me?.actor?.id) || me.actor.kind !== 'human') throw feedbackError('room_actor_invalid');
     this.self = me.actor.id;
+    this.identity = { actor: { id: this.self }, capabilities: me.capabilities, groupAssistantActorId: me.groupAssistantActorId };
     const [firstPage] = await Promise.all([
       api('/conversations?limit=100'),
       me.capabilities?.conversationListStateVersion === 1 ? this.personal.sync(path => api(path)) : undefined,
@@ -193,7 +240,6 @@ export class ServerGroups {
               if (next.delete(room.id) && initial) publishInitial?.();
               continue;
             }
-            const members = snapshot.members.filter(m => m?.state === 'joined' && typeof m.name === 'string');
             const snapshotPost = lastGroupPost(snapshot.messages);
             const needsMainPage = !snapshotPost && snapshot.messages.length > 0;
             let previewReady = true;
@@ -211,35 +257,7 @@ export class ServerGroups {
               }
             }
             row.previewFromMainPage = needsMainPage && previewReady;
-            const roster = members.filter(m => chatId(m.id)).map(m => ({
-              key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members, this.self),
-              kind: m.kind, role: m.role, assistant: m.assistant === true, owned: m.ownerActorId === this.self,
-              displayName: m.displayName ?? m.name, nickname: m.nickname, ownerName: chatGroupOwnerName(m, members),
-              orgName: m.orgName, showOrgName: m.showOrgName, external: m.external, department: m.department, departmentPath: m.departmentPath,
-              ...portraitFields(m.name, m.assistant === true ? BOT_GROUP_ASSISTANT_AVATAR : m.groupAvatar ?? m.avatar ?? m.defaultAvatarUrl),
-            }));
-            row.unreadByThread = unreadSequences(snapshot, this.self);
-            row.unread = unreadCount(row.unreadByThread);
-            row.mentionedSeqs = new Set(snapshot.messages.filter(m => m?.mentions?.includes(this.self)).map(m => m.seq));
-            row.mentioned = hasUnreadMention(row);
-            row.external = snapshot.room.external === true || room.external === true;
-            const managers = roster.filter(m => (m.id === this.self || m.owned) && ['owner','admin'].includes(m.role));
-            const manager = managers.find(m => m.role === 'owner') || managers.find(m => m.id === this.self) || managers[0];
-            row.profile = { managerId: manager?.id, managerRole: manager?.role, title: snapshot.room.name ?? room.name, topic: snapshot.room.topic,
-              self: this.self, revision: snapshot.room.revision, allowInvites: snapshot.room.allow_member_invites === true && me.capabilities?.groupMemberInvites === 1,
-              audiences: me.capabilities?.groupMentionAudiences === 1, personalMentions: me.capabilities?.personalMentionHistory === 1,
-              supportsGroupAssistant: me.capabilities?.groupAssistant === 1,
-              assistantEnabled: me.capabilities?.groupAssistant === 1 && chatId(me.groupAssistantActorId) && snapshot.room.assistant !== false,
-              allowAll: me.capabilities?.groupMemberMentionAll !== 1 || snapshot.room.allow_member_mention_all === true ||
-                members.some(m => m.id === this.self && ['owner','admin'].includes(m.role)),
-              allowBots: me.capabilities?.groupMentionAudiences === 1 && snapshot.room.allow_mention_all_bots === true,
-              description: snapshot.room.description, writable: !snapshot.room.archived && !snapshot.room.dissolved_at, attachments: true, members: roster };
-            row.memberNames = new Map(roster.map(member => [member.id, member.title]));
-            row.topicReplies = snapshot.room.chat_mode === 'topic' ? topicReplies(snapshot.messages, row.memberNames) : undefined;
-            row.topicRoots = new Map();
-            if (row.topicReplies) compareTopicRoots(row, snapshot.messages.filter(m => m?.replyCount !== undefined));
-            row.searchText = roster.map(member => member.title).join('\n');
-            row.faces = roster.slice(0, 5);
+            this.applySnapshot(row, snapshot);
             row.head = previewReady ? room.head : undefined;
             row.revision = room.revision;
           } catch (error) {
