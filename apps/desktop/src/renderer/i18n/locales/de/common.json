@@ -29514,6 +29514,10 @@
       "title": "Der UI-Prozess von Cindy ist abgestürzt",
       "description": "Der UI-Prozess des Hauptfensters ist abgestürzt, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
     },
+    "rendererOom": {
+      "title": "Der UI-Prozess von Cindy hatte nicht genügend Arbeitsspeicher",
+      "description": "Der UI-Prozess des Hauptfensters wurde wegen Speichermangels beendet, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
+    },
     "diagnose": "Problem untersuchen",
     "later": "Nicht jetzt",
     "logExcerpt": "Relevante Protokolle (Auszug, möglicherweise unvollständig)",
