@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { isGhostCardPendingLocking, GHOST_CARD_ACTION_ACK_TYPE } from '@cindy/maker-shared/ghost-card-action';
+import { ghostCardOffersAction, isGhostCardPendingLocking, GHOST_CARD_ACTION_ACK_TYPE } from '@cindy/maker-shared/ghost-card-action';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import { GhostCardActionDispatcher, type CardActionDispatchDeps } from '../../../../../desktop/src/main/cindy-brain/cardActionDispatch.js';
@@ -183,9 +183,12 @@ export function createPluginCards(ports: PluginCardPorts) {
     if (!affected.length || affected.some(([key]) => flights.get(key)?.attachment) || !affected.every(([, f]) => matches(f, id, generation))) return;
     for (const [key] of affected) {
       const flight = flights.get(key);
-      if (!flight || key === call || flight.spawn !== call) continue;
+      if (!flight || flight.accepted) continue;
       const pending = tracker.view(key);
-      if (pending?.clickId === flight.click && isGhostCardPendingLocking(pending) && valid(flight.write)) flight.resolve(true);
+      if (pending?.clickId !== flight.click || !isGhostCardPendingLocking(pending)) continue;
+      // Only labeled actions distinguish an in-place answer from a background refresh.
+      if (key === call && (!pending.label || ghostCardOffersAction(html, pending.actionId))) continue;
+      if (valid(flight.write)) flight.resolve(true);
     }
     tracker.cardUpdated(call, html);
   }

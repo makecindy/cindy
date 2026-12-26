@@ -280,6 +280,27 @@ test('a matching result card confirms a slow labeled action without an ACK', asy
   assert.equal(f.timers.size, 0);
 });
 
+test('an in-place result confirms a labeled action without an ACK', async t => {
+  const f = await fixture(t), win = await f.window();
+  const action = win.call();
+  await f.wait(action);
+  f.api.updated(id, f.state.run, 'call', '<p>Done</p>');
+  assert.deepEqual((await action).result, { ok: true });
+  assert.deepEqual((await win.snapshot()).result, {});
+  assert.equal(f.state.used, 0);
+  assert.equal(f.state.activities, 0);
+  assert.equal(f.timers.size, 0);
+});
+
+test('an in-place refresh still offering the labeled action cannot mask rejection', async t => {
+  const f = await fixture(t), win = await f.window();
+  const action = win.call(), { clickId } = await f.wait(action);
+  f.api.updated(id, f.state.run, 'call', '<button data-ghost-action="go">Go again</button>');
+  assert.ok(f.api.isPendingLocked('call'));
+  assert.ok(f.ack(clickId, 'rejected'));
+  assert.deepEqual((await action).result, { ok: false });
+});
+
 for (const scenario of ['original', 'timeout', 'stale', 'hold']) test('a card update cannot confirm an unmatched action: ' + scenario, async t => {
   const f = await fixture(t), win = await f.window();
   await f.save('<button data-ghost-action="go">Go</button>');
