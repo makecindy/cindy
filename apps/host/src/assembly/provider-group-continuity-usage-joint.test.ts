@@ -8,6 +8,7 @@ import {
   PROVIDER_GROUP_REMOTE_CHANNEL, providerShareGuestPeer, sharedTaskGuestPeer,
 } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createRemoteControlAccess } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { createProviderGroupExternalLoad } from '../../../desktop/src/main/provider-group/externalLoad.js';
@@ -27,7 +28,7 @@ import {
 import {
   createHostProviderGroupRemote, createHostProviderGroupRemoteSource, type HostProviderGroupRemoteBundle,
 } from './provider-group-remote.js';
-import { createHostPartyUsageGrant, inspectPartyUsageFile } from './provider-share-attribution.js';
+import { createHostPartyUsageGrant, hostPartyUsageAccount, inspectPartyUsageFile } from './provider-share-attribution.js';
 import { createHostShareWriter } from './provider-share-writer.js';
 
 const SELF = 'host-self';
@@ -57,7 +58,7 @@ function setup(t: TestContext, options: { withUsage?: boolean; withContinuity?: 
   t.after(() => { configureHostOwner({ userDataDir: dir, ownerId: null }); fs.rmSync(dir, { recursive: true, force: true }); });
 
   const state = {
-    held: false, generation: 0, alive: true, connected: true, writable: true, ownerGeneration: 1,
+    held: false, generation: 0, alive: true, connected: true, writable: true,
     scopeCurrent: true, disconnected: new Set<string>(),
   };
   const holdHooks = createHostProviderGroupContinuityHoldHooks();
@@ -70,19 +71,25 @@ function setup(t: TestContext, options: { withUsage?: boolean; withContinuity?: 
   const lease: ShareWriteLease = { profile: dir, assertCurrent() {}, assertDeliveryCurrent() {} };
   const authoritySources = {
     lease: () => lease, leaseProfile: () => dir,
-    ownerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: state.ownerGeneration }),
+    ownerStamp: getActiveDataOwnerPushStamp,
     shareScope: () => (state.connected && !isHeld() ? `scope-${holdGen()}` : null),
     holdGeneration: holdGen, policyGeneration: () => 0,
-    isAuthenticated: () => true, isBoundaryPending: () => false, isProfileHeld: isHeld,
-    deliveryScope: () => 'owner-a:0',
+    isAuthenticated: () => true, isBoundaryPending: isAppSessionBoundaryPending, isProfileHeld: isHeld,
+    deliveryScope: () => {
+      const now = hostPartyUsageAccount();
+      return now ? `${now.key}:0` : null;
+    },
   };
-  const file = path.join(dir, 'owners', 'owner-a', 'provider-usage-by-party.json');
-  const account = () => ({ key: `cloud:owner-a:${state.ownerGeneration}`, file });
+  const currentFile = () => {
+    const now = hostPartyUsageAccount();
+    assert.ok(now, 'active party usage account must exist');
+    return now.file;
+  };
   const grant = createHostPartyUsageGrant({
     share: createShareWriteAuthority(authoritySources),
     sources: authoritySources,
     authority: createShareWriteAuthority,
-    account,
+    account: hostPartyUsageAccount,
   });
   const admission = { profile: dir, assertCurrent() {} };
   const writer = createHostShareWriter({ authority: grant.authority, admission: () => admission, userDataDir: dir });
@@ -101,7 +108,10 @@ function setup(t: TestContext, options: { withUsage?: boolean; withContinuity?: 
   const party = createSharePartyUsage({
     writer,
     account: grant.writes(writer),
-    scope: () => ({ ...account(), self: SELF }),
+    scope: () => {
+      const now = hostPartyUsageAccount();
+      return now ? { ...now, self: SELF } : null;
+    },
     holdGeneration: holdGen,
     isProfileHeld: isHeld,
     open(target, openOptions) {
@@ -267,13 +277,13 @@ function setup(t: TestContext, options: { withUsage?: boolean; withContinuity?: 
     { channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: controller },
     () => remote.handler.handle(controller, raw),
   );
-  const disk = () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
-  const parties = () => fs.existsSync(file)
-    ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { rows: Array<{ party: string; deviceId: string | null; inputTokens: number }> }).rows
+  const disk = (target = currentFile()) => fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
+  const parties = (target = currentFile()) => fs.existsSync(target)
+    ? (JSON.parse(fs.readFileSync(target, 'utf8')) as { rows: Array<{ party: string; deviceId: string | null; inputTokens: number }> }).rows
       .map(entry => [entry.party, entry.deviceId, entry.inputTokens])
     : [];
-  const reported = () => fs.existsSync(file)
-    ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { rows: Array<{ party: string; deviceId: string | null; inputTokens: number }> }).rows
+  const reported = (target = currentFile()) => fs.existsSync(target)
+    ? (JSON.parse(fs.readFileSync(target, 'utf8')) as { rows: Array<{ party: string; deviceId: string | null; inputTokens: number }> }).rows
       .filter(entry => entry.party === 'reported').map(entry => [entry.deviceId, entry.inputTokens])
     : [];
   const pause = () => {
@@ -289,11 +299,10 @@ function setup(t: TestContext, options: { withUsage?: boolean; withContinuity?: 
   };
   const reattach = () => { detach = remote.attach(makeSource()); };
   const switchOwner = (ownerId: string) => {
-    state.ownerGeneration++;
     configureHostOwner({ userDataDir: dir, ownerId });
   };
   return {
-    dir, file, state, party, hooks, queue, sentContinuity, detach: () => detach(), reattach,
+    dir, currentFile, state, party, hooks, queue, sentContinuity, detach: () => detach(), reattach,
     send, disk, reported, parties, pause, replaceBundle, rotateScope, switchOwner,
   };
 }
@@ -342,7 +351,7 @@ test('pre-commit and post-commit hold with real X3 beforeProfileHold: pre-commit
   assert.equal(f.hooks.flushes, flushesUnderHold);
   assert.equal(f.hooks.acceptCalls, acceptUnderHold);
 
-  const desktopStore = createProviderPartyUsageStore(f.file);
+  const desktopStore = createProviderPartyUsageStore(f.currentFile());
   desktopStore.record({ kind: 'local' }, {
     kind: 'claude-code',
     providerId: 'anthropic',
@@ -396,23 +405,38 @@ test('pre-commit and post-commit disconnect and owner switch: pre-commit leaves 
   assert.deepEqual(await f.send(usage(2, 25)), {});
   assert.deepEqual(f.reported(), [[PEER, 25]]);
 
+  const fileA = f.currentFile();
+  const rawABeforeSwitch = f.disk(fileA);
+  assert.ok(rawABeforeSwitch !== null);
+
   const ownerGate = f.pause();
   const preOwner = f.send(usage(3, 35));
   await ownerGate.reached;
   f.switchOwner('owner-b');
+  const fileB = f.currentFile();
+  assert.notEqual(fileB, fileA);
   ownerGate.release();
   await assert.rejects(preOwner, { code: 'PRECONDITION_FAILED' });
-  assert.deepEqual(f.reported(), [[PEER, 25]]);
+  assert.equal(f.disk(fileA), rawABeforeSwitch);
+  assert.deepEqual(f.reported(fileA), [[PEER, 25]]);
+  assert.equal(f.disk(fileB), null);
 
   assert.deepEqual(await f.send(usage(3, 35)), {});
-  assert.deepEqual(f.reported(), [[PEER, 35]]);
+  assert.equal(f.disk(fileA), rawABeforeSwitch);
+  assert.deepEqual(f.reported(fileA), [[PEER, 25]]);
+  assert.deepEqual(f.reported(fileB), [[PEER, 35]]);
 
   f.hooks.afterFlush = () => {
     f.hooks.afterFlush = null;
     f.switchOwner('owner-c');
   };
   await assert.rejects(f.send(usage(4, 45)), { code: 'PRECONDITION_FAILED' });
-  assert.deepEqual(f.reported(), [[PEER, 45]]);
+  const fileC = f.currentFile();
+  assert.notEqual(fileC, fileB);
+  assert.notEqual(fileC, fileA);
+  assert.equal(f.disk(fileA), rawABeforeSwitch);
+  assert.deepEqual(f.reported(fileB), [[PEER, 45]]);
+  assert.equal(f.disk(fileC), null);
 
   f.state.writable = false;
   const acceptWhileRevoked = f.hooks.acceptCalls;
@@ -420,6 +444,8 @@ test('pre-commit and post-commit disconnect and owner switch: pre-commit leaves 
   await assert.rejects(f.send(usage(5, 55)), { code: 'PERMISSION_DENIED' });
   assert.equal(f.hooks.acceptCalls, acceptWhileRevoked);
   assert.equal(f.hooks.flushes, flushesWhileRevoked);
+  assert.equal(f.disk(fileA), rawABeforeSwitch);
+  assert.equal(f.disk(fileC), null);
 });
 
 test('D7 committed-receipt semantics stay intact alongside Package B usage: committed conditionalWrite, rebalance, usage and usage-part survive post-commit bundle swap or detach while pre-commit and non-final chunks refuse', async t => {
