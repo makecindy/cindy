@@ -2430,7 +2430,7 @@ export function createInputQueue(deps) {
               }
               return stamped;
             }, sessionRefDevices);
-          return request ? applyEdit(id, assertEditAdmitted, edit) : edit();
+          return request ? applyEdit(id, checkRestore, edit) : edit();
         }, boundary, false, checkRestore && { checkRestore });
       },
       updateContent(id, clientId, item, expectedHost = undefined, request = undefined) {
@@ -2504,7 +2504,7 @@ export function createInputQueue(deps) {
               }
               return stamped;
             }, item.attachmentEditApproval);
-            const result = request ? applyEdit(id, assertEditAdmitted, edit) : edit();
+            const result = request ? applyEdit(id, checkRestore, edit) : edit();
             await flushed(id);
             accepted = result.updated;
             if (accepted) {

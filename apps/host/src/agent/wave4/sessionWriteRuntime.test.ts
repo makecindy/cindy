@@ -357,3 +357,45 @@ test('workerPermission read enforces write-level hold on reply and reset updates
   assert.equal(after.override, null);
   assert.equal(getWorkerPermissionOverrideMirror(owner), null);
 });
+
+test('stopping a session while a window queue edit is waiting to persist does not invalidate the queue', async t => {
+  for (const mode of ['text', 'content'] as const) {
+    for (const keepQueue of [true, false] as const) {
+      await t.test(`${mode}-keepQueue-${keepQueue}`, async t => {
+        const f = await setup(t);
+        const id = `stop-during-edit-${mode}-${keepQueue}`;
+        await f.session(id, true);
+        const item = f.queue.projection(id).pendingQueue[0];
+        const { exec } = f.db;
+        let stopPromise: Promise<unknown> | undefined;
+        const trap = t.mock.method(f.db, 'exec', (...args: Parameters<typeof exec>) => {
+          if (!stopPromise && args[0].includes('insert into "agent_input_queue_snapshots"') && JSON.stringify(args[1]).includes('edited')) {
+            stopPromise = f.queue.stop(id, { keepQueue, pauseQueue: true });
+          }
+          return exec(...args);
+        });
+        const controls = f.call().actions.queue();
+        const editing = mode === 'text'
+          ? controls.updateText(id, 'head', 'edited')
+          : controls.updateContent(id, 'head', { ...item, text: 'edited', persistedContent: 'edited' });
+        try {
+          await editing;
+          assert.ok(stopPromise);
+          await stopPromise;
+        } finally {
+          trap.mock.restore();
+        }
+        const saved = await loadAgentInputQueueSnapshot(id);
+        if (keepQueue) {
+          assert.equal(saved[0]?.text, 'edited');
+          await f.call('two').actions.queue().updateText(id, 'head', 'after-stop');
+          assert.equal((await loadAgentInputQueueSnapshot(id))[0]?.text, 'after-stop');
+        } else {
+          assert.deepEqual(saved, []);
+          await f.queue.enqueue(id, { clientId: 'after', text: 'after-stop' });
+          assert.equal((await loadAgentInputQueueSnapshot(id))[0]?.text, 'after-stop');
+        }
+      });
+    }
+  }
+});
