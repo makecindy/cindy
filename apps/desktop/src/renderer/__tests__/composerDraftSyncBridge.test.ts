@@ -3544,6 +3544,197 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(otherDoc);
   });
 
+  it.each(['host-client-text', 'host-client-empty', 'embedded-text'] as const)(
+    'preserves local edits acknowledged before a skipped remote snapshot resolves ownership: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: mode !== 'embedded-text' });
+      const sessionKey = `skipped-remote-snapshot-local-edit-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now();
+      const savedDoc = plainTextToComposerDocument('older offline snapshot text');
+      const edited = mode === 'host-client-empty' ? null : plainTextToComposerDocument('newer typed before remote index');
+      const editedPlain = edited ? 'newer typed before remote index' : '';
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: 'mac-mini',
+        sessionKey,
+        text: savedDoc,
+        dirtyText: true,
+        revision: 2,
+        updatedAt: savedAt,
+      })).toBe(true);
+
+      localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
+      let resolvedRemoteDevice: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
+      });
+
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey) ?? null).toBeNull();
+
+      activeText.set(sessionKey, edited);
+      bridge.stageLocalTextEdit(sessionKey, edited);
+      localMutate.mockResolvedValueOnce({
+        applied: true,
+        revision: 2,
+        draft: edited
+          ? {
+              sessionKey,
+              text: editedPlain,
+              richDoc: edited,
+              richDocText: editedPlain,
+              attachments: [],
+              revision: 2,
+              updatedAt: Date.now(),
+            }
+          : null,
+      });
+      await bridge.pushText(sessionKey, edited);
+      expect(readMissingHostDrafts(ownerPrefix)).toHaveLength(1);
+
+      resolvedRemoteDevice = 'mac-mini';
+      const channels: string[] = [];
+      let currentRemote: ComposerDraftRecord | null = {
+        sessionKey,
+        text: 'stale remote text',
+        richDoc: plainTextToComposerDocument('stale remote text'),
+        richDocText: 'stale remote text',
+        attachments: [],
+        revision: 1,
+        updatedAt: savedAt - 5000,
+      };
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        channels.push(channel);
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          const mutation = args[0] as ComposerDraftMutation;
+          if (mutation.op === 'setText') {
+            currentRemote = mutation.text.trim()
+              ? {
+                  sessionKey,
+                  text: mutation.text,
+                  richDoc: mutation.richDoc ?? plainTextToComposerDocument(mutation.text),
+                  richDocText: mutation.text,
+                  attachments: [],
+                  revision: 3,
+                  updatedAt: Date.now(),
+                }
+              : null;
+            return { applied: true, revision: 3, draft: currentRemote };
+          }
+        }
+        return { sessionKey, revision: currentRemote?.revision ?? 3, draft: currentRemote };
+      });
+
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+
+      expect(channels[0]).toBe(COMPOSER_DRAFT_MUTATE_CHANNEL);
+      expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+        expect.objectContaining({
+          op: 'setText',
+          text: editedPlain,
+          richDoc: edited,
+        }),
+      ]);
+      expect(activeText.get(sessionKey) ?? null).toEqual(edited);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    },
+  );
+
+  it.each(['resolves-snapshot-owner', 'resolves-other-device'] as const)(
+    'isolates other-device remote pushes while a skipped remote snapshot awaits ownership: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `skipped-remote-snapshot-other-push-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() - 1000;
+      const savedDoc = plainTextToComposerDocument('mac-mini unsent snapshot');
+      const otherDoc = plainTextToComposerDocument('other-peer pushed text');
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: 'mac-mini',
+        sessionKey,
+        text: savedDoc,
+        dirtyText: true,
+        revision: 2,
+        updatedAt: savedAt,
+      })).toBe(true);
+
+      localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
+      let resolvedRemoteDevice: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
+      });
+
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey) ?? null).toBeNull();
+
+      remotePushCb?.({
+        deviceId: 'other-peer',
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: {
+          sessionKey,
+          op: 'setText',
+          draft: {
+            sessionKey,
+            text: 'other-peer pushed text',
+            richDoc: otherDoc,
+            richDocText: 'other-peer pushed text',
+            attachments: [],
+            revision: 3,
+            updatedAt: savedAt + 500,
+          },
+          revision: 3,
+          updatedAt: savedAt + 500,
+        },
+      });
+
+      expect(activeText.get(sessionKey) ?? null).toBeNull();
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([
+        expect.objectContaining({
+          localKey: sessionKey,
+          snapshot: expect.objectContaining({
+            deviceId: 'mac-mini',
+            text: savedDoc,
+            dirtyText: true,
+          }),
+        }),
+      ]);
+
+      resolvedRemoteDevice = mode === 'resolves-snapshot-owner' ? 'mac-mini' : 'other-peer';
+      bridge.resumeLegacyDrafts();
+
+      if (mode === 'resolves-snapshot-owner') {
+        await vi.waitFor(() => expect(activeText.get(sessionKey)).toEqual(savedDoc));
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([
+          expect.objectContaining({
+            localKey: sessionKey,
+            snapshot: expect.objectContaining({
+              deviceId: 'mac-mini',
+              text: savedDoc,
+              dirtyText: true,
+            }),
+          }),
+        ]);
+      } else {
+        await vi.waitFor(() => expect(activeText.get(sessionKey)).toEqual(otherDoc));
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([
+          expect.objectContaining({
+            localKey: sessionKey,
+            snapshot: expect.objectContaining({
+              deviceId: 'other-peer',
+              text: otherDoc,
+            }),
+          }),
+        ]);
+      }
+    },
+  );
+
   it.each(['older-clear', 'covering-clear'] as const)(
     'handles observed Host clear timestamps during failed scoped peer importLegacy: %s',
     async (mode) => {
