@@ -62,13 +62,20 @@ function destination(request: HostIpcHandlerContext, directory: string, sessionI
   if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) unavailable();
   const grant = () => readAtResourceRootGrants([directory])
     .find(item => !item.attachmentScope && isRecordedRootSpelling(item.root.path, directory))?.root;
-  const original = grant();
-  if (!original) {
+  function pickedDirectory() {
     const selection = capturePickedDirectory(request, sessionId, directory) ?? unavailable();
     selection.assertCurrent();
     return () => selection.assertCurrent();
   }
-  const live = resolvePersistedProjectRootSync(original);
+  const original = grant();
+  if (!original) return pickedDirectory();
+  let live: typeof original;
+  try {
+    live = resolvePersistedProjectRootSync(original);
+  } catch {
+    // A directory recreated at the same path needs a fresh selection.
+    return pickedDirectory();
+  }
   return () => {
     assertProjectRootSync(live);
     const current = grant() ?? unavailable();

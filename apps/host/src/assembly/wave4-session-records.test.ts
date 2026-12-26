@@ -328,6 +328,22 @@ test('relocate requires an approved directory and delivers the committed change 
   assert.equal(f.hooks.writes, 1);
 });
 
+test('relocate accepts a fresh selection after a registered directory is recreated', { timeout }, async t => {
+  const f = await relocation(t);
+  await f.grant(f.workingDir);
+  await rename(f.workingDir, f.workingDir + '-old');
+  await mkdir(f.workingDir);
+  assert.notEqual((await f.move()).status, 200);
+  assert.equal(f.read(), 'old');
+  const writableSelections = await f.a.pick(f.sessionId, f.workingDir);
+  const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+    documentTicket: f.a.ticket, writableSelections };
+  assert.deepEqual(await result(f.a.post(prefix + 'relocate', body)), { ok: true });
+  assert.equal(f.read(), normalizeWorkingDirForStorage(f.workingDir));
+  assert.notEqual((await f.a.post(prefix + 'relocate', body)).status, 200);
+  assert.equal(f.hooks.writes, 1);
+});
+
 test('relocate accepts the folder just picked in the original window and consumes the selection once', { timeout }, async t => {
   const f = await relocation(t);
   const [selection] = await f.a.pick(f.sessionId, f.workingDir);
