@@ -279,7 +279,7 @@ function RichDocumentView({
 }: Props) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const palette = richPalette(colors);
+  const palette = useMemo(() => richPalette(colors), [colors]);
   const [rootWidth, setRootWidth] = useState(0);
   const baseStyles = useThemedStyles(makeStyles);
   const styles = baseStyles;
@@ -891,8 +891,10 @@ export function AnswerVector({
   rawColors?: boolean;
 }) {
   const [width, setWidth] = useState(0);
-  const vector = richVector(node, palette, { rawColors });
-  const dims = vector.viewBox.split(" ").map(Number);
+  const { viewBox, dims, drawing } = useMemo(
+    () => prepareAnswerVector(node, palette, rawColors),
+    [node, palette, rawColors],
+  );
   const box = StyleSheet.flatten(style) ?? {};
   const height = Math.min(
     typeof box.maxHeight === "number" ? box.maxHeight : Infinity,
@@ -901,6 +903,22 @@ export function AnswerVector({
       typeof box.height === "number" ? box.height : (width * dims[3]) / dims[2],
     ),
   );
+  return (
+    <View style={style} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+      <Svg
+        width="100%"
+        height={height}
+        viewBox={viewBox}
+        fill={palette.primary}
+        accessibilityLabel={richString(node, "label", richString(node, "alt"))}
+      >
+        {drawing}
+      </Svg>
+    </View>
+  );
+}
+function prepareAnswerVector(node: RichNode, palette: RichPalette, rawColors: boolean) {
+  const { viewBox, shapes } = richVector(node, palette, { rawColors });
   const types = {
     path: Path,
     rect: Rect,
@@ -911,31 +929,20 @@ export function AnswerVector({
     polygon: Polygon,
     text: SvgText,
   };
-  return (
-    <View style={style} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
-      <Svg
-        width="100%"
-        height={height}
-        viewBox={vector.viewBox}
-        fill={palette.primary}
-        accessibilityLabel={richString(node, "label", richString(node, "alt"))}
-      >
-        {vector.shapes.map((shape, index) =>
-          createElement(
-            types[shape.type] as React.ComponentType<any>,
-            { ...shape.props, key: index },
-            shape.runs
-              ? shape.runs.map((run, at) => (
-                  <TSpan key={at} fill={run.fill}>
-                    {run.text}
-                  </TSpan>
-                ))
-              : shape.text,
-          ),
-        )}
-      </Svg>
-    </View>
+  const drawing = shapes.map((shape, index) =>
+    createElement(
+      types[shape.type] as React.ComponentType<any>,
+      { ...shape.props, key: index },
+      shape.runs
+        ? shape.runs.map((run, at) => (
+            <TSpan key={at} fill={run.fill}>
+              {run.text}
+            </TSpan>
+          ))
+        : shape.text,
+    ),
   );
+  return { viewBox, dims: viewBox.split(" ").map(Number), drawing };
 }
 function AnswerLayout({
   node,
