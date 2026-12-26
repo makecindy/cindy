@@ -4790,6 +4790,20 @@ describe('mobile group threads', () => {
       await click('botGroup.message.selectionQuoteToggle');
       expect(fragments()[0]).toMatch(/第 6 行…$/);
     });
+
+    it('copies and opens select-text with the visible fragment text instead of its stored markup', async () => {
+      const clipboard = vi.mocked((await import('expo-clipboard')).setStringAsync);
+      const content = formatBotGroupSelectionQuotes([quoted('@阿布 去订 @')], '就这班');
+      await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf: true, authorName: 'Ann', content })] }), 'ready', undefined, '');
+      await openTopicMenu(rootId);
+      await click(`botGroup.thread.context.${rootId}.action.copy`);
+      expect(clipboard).toHaveBeenCalledWith('咪咪: @阿布 去订 @\n\n就这班');
+      await openTopicMenu(rootId);
+      await click(`botGroup.thread.context.${rootId}.action.selectText`);
+      const sheetText = byId('botGroup.selectText.sheet')!.textContent ?? '';
+      expect(sheetText).toContain('咪咪: @阿布 去订 @');
+      expect(sheetText).not.toContain('> 咪咪');
+    });
   });
 
   it.each(['user', 'bot'] as const)('shows copy feedback inside the long-press menu for a %s message and closes when copied', async authorKind => {
@@ -7955,6 +7969,29 @@ describe('main group timeline unread divider', () => {
     expect(summaries('msg201')).toEqual(['Older reply']);
     expect(row('msg201')?.textContent).not.toContain('Newest reply');
     expect(summaries('msg202')).toEqual([]);
+  });
+
+  it('drops the stale topic reply preview when a deleted reply refreshes the root without a preview', async () => {
+    const reply = (id: string, authorBotId: string, authorName: string, text: string) => ({ id, authorKind: 'user' as const, authorBotId, authorName, isSelf: false, text, attachments: [], createdAt: 5_000 });
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    const deletedReply = reply('r-2', 'u-bob', 'Bob', 'Deleted latest reply');
+    readingRows[0] = { ...readingRows[0]!, replyCount: 2, threadPreview: { replies: [deletedReply], responders: [deletedReply] } };
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta: { shares: {}, readSeq: '200' } });
+    const data = (messageUpdates: BotGroupRemoteChatData['messages']) => group({
+      serverBacked: true, messages: rows(1101, 100), messageUpdates, hasMoreBefore: true, pageOldestSequence: 1101,
+    });
+    const entry = () => byId('botGroup.thread.msg201');
+    const avatars = () => entry()?.firstElementChild?.children.length ?? 0;
+    await render(data([]), 'ready', undefined, '');
+    expect(avatars()).toBe(1);
+    expect(entry()?.getAttribute('aria-description')).toContain('Deleted latest reply');
+
+    await render(data([{ ...readingRows[0]!, replyCount: 1, threadPreview: undefined }]), 'ready', undefined, '');
+    expect(avatars()).toBe(0);
+    expect(entry()?.getAttribute('aria-description')).toBeNull();
   });
 
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {

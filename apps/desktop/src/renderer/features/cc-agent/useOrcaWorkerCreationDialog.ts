@@ -262,6 +262,7 @@ export function useOrcaWorkerCreationDialog({
       const previous = latest.workers.filter(worker => isActiveWorkerStatus(worker.status));
       if (active.length === previous.length && active.every(worker => previous.some(item =>
         item.workerId === worker.workerId && item.role === worker.role && item.label === worker.label
+        && item.status === worker.status
         && rosterWorkerTaskKey(item) === rosterWorkerTaskKey(worker)
         && (item.executionDevice?.reachable === false) === (worker.executionDevice?.reachable === false)))) return;
       updateRoster(snapshot.workers, latest.limits && { ...latest.limits, activeCount: active.length });
