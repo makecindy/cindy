@@ -1,6 +1,8 @@
 import { BUNDLED_CATALOG, classifyModel } from '@cindy/model-providers';
 import { stripFlattenedVendor } from '@cindy/model-providers/model-identity';
 
+const bareKimiCodeId = /^k3(?:\.\d+)?(?:-|$)/;
+
 const families: ReadonlyArray<readonly [RegExp, string]> = [
   [/^gpt-.*\[1m\]$/, 'longContext'],
   [/^gpt-.*-cyber(?:-|$)/, 'security'],
@@ -21,7 +23,7 @@ const families: ReadonlyArray<readonly [RegExp, string]> = [
   [/^deepseek-/, 'reasoning'],
   [/^qwen(?:\d|[-/])/, 'writingAndCoding'],
   [/^kimi-.*-code(?:-|$)/, 'coding'],
-  [/^k3(?:\.\d+)?(?:-|$)/, 'coding'],
+  [bareKimiCodeId, 'coding'],
   [/^kimi-/, 'readingAndWriting'],
   [/^glm-/, 'writingAndCoding'],
   [/^(?:doubao-)?seed-\d/, 'everydayWork'],
@@ -91,5 +93,9 @@ export function modelDescriptionKey(model: { id: string; group?: string; mode?: 
     xdRouteIds.has(`${vendor}/${candidate}`) && familyDescriptionKey(candidate) !== undefined);
   if (routed !== id) return familyDescriptionKey(routed);
   const unflattened = stripFlattenedVendor(id, (candidate) => familyDescriptionKey(candidate) !== undefined);
+  if (bareKimiCodeId.test(unflattened)) {
+    const fullKimiId = stripFlattenedVendor(id, (candidate) => candidate === `kimi-${unflattened}`);
+    if (fullKimiId !== id) return familyDescriptionKey(fullKimiId);
+  }
   return familyDescriptionKey(unflattened);
 }

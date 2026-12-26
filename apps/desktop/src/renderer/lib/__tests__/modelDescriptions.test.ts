@@ -82,6 +82,22 @@ describe('local model descriptions', () => {
       .toBe(cn.modelDescriptions.coding);
   });
 
+  it.each(['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3.2-flash'])(
+    'keeps the full model name for the discovered XD route moonshot/%s',
+    (id) => {
+      const route = { id: `moonshot/${id}` };
+      const flattened = { id: `xd/moonshot-${id}` };
+      expect(modelDescriptionKey(flattened)).toBe(modelDescriptionKey(route));
+      expect(modelDescriptionKey(flattened)).toBe('readingAndWriting');
+    },
+  );
+
+  it('keeps the coding description for a bare K3 model name under a vendor', () => {
+    expect(modelDescriptionKey({ id: 'xd/moonshotai-k3.1-pro' }))
+      .toBe(modelDescriptionKey({ id: 'moonshot-kimi-code/k3.1-pro' }));
+    expect(modelDescriptionKey({ id: 'xd/moonshotai-k3.1-pro' })).toBe('coding');
+  });
+
   it('keeps the long-context variant warning instead of replacing it with a general blurb', () => {
     const t = i18n.getFixedT('zh-CN');
     expect(localizedModelDescription({ id: 'chatgpt/gpt-5.6-sol[1m]' }, t)).toBe(cn.modelDescriptions.longContext);
