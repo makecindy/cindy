@@ -606,7 +606,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       removalGeneration,
       abort: new AbortController(),
       stopReason: null,
-      digests: new Set<string>(),
+      digests: new Set<string>(restored?.digests ?? []),
     };
     actives.set(name, op);
     let checkpointTimer: ReturnType<typeof setTimeout> | null = null;
@@ -623,7 +623,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       const write = () => {
         checkpointTimer = null;
         if (!persistCheckpoints) return;
-        pendingCheckpoint = rememberPaused(op.lastProgress, [...op.digests], identity, check).catch((error) => {
+        pendingCheckpoint = rememberPaused(op.lastProgress, [...op.digests], identity && partials ? { ...identity, partials: partials([...op.digests]) } : identity, check).catch((error) => {
           log.warn('checkpoint in-flight pull failed', {
             name,
             error: error instanceof Error ? error.message : String(error),
