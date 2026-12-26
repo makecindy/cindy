@@ -11,12 +11,16 @@ primitives. It deliberately does not own:
 - filesystem paths or temporary files;
 - Electron, Renderer, SQLite, or Maker integration;
 - logging or telemetry;
-- retry queues and task execution.
+- message retry queues and task execution.
 
 The host must inject `fetch`, an `AbortSignal` for every operation, and any
 verification-code UX. Authorization challenges expose only the QR content
 needed for display; the polling token and prior bot tokens remain in package
 memory and are erased when authorization finishes.
+
+While waiting for a scan, network failures and HTTP 5xx responses are retried up
+to five times in a row with short backoff, within the five-minute authorization
+limit. Cancellation and every other failure end the wait immediately.
 
 ```ts
 const transport = new TencentIlinkTransport({
