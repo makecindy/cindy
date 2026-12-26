@@ -109,6 +109,7 @@ function readFilteredBadgeCounts(
     cloudTeammateIds,
     cindyTeammateIds,
     homeMetadata,
+    scheduleIndex: homeMetadata?.scheduleIndex,
     readActivity: (session) => remoteSessionStore.getSessionLiveActivity(session.id, session.deviceLinkDeviceId),
     pendingInteractionCount: (session) =>
       remoteSessionStore.getPendingInteractions(session.id, session.deviceLinkDeviceId).length,

@@ -130,7 +130,10 @@ export function createMobileLiveActivityScopeMatcher(
   options?: Pick<
     ProjectAgentActivityOptions,
     'nowMs' | 'visibleWorkerIds' | 'cloudTeammateIds' | 'cindyTeammateIds' | 'homeMetadata' | 'pendingInteractionCount'
-  > & { readActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null },
+  > & {
+    readActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null;
+    scheduleIndex?: HomeTaskFilterMetadata['scheduleIndex'];
+  },
 ) {
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
@@ -158,6 +161,7 @@ export function createMobileLiveActivityScopeMatcher(
     return matchesContent({
       session,
       lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
+      scheduleInfo: options?.scheduleIndex?.get(session.id) ?? null,
       liveActivity: options?.readActivity?.(session) ?? null,
       pendingInteractionCount: options?.pendingInteractionCount?.(session) ?? 0,
     }, () => options?.homeMetadata?.teammateKey?.(session) ?? taskCreatorTeammateKey(session, cloudIds, cindyIds),
