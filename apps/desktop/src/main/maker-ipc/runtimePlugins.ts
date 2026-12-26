@@ -140,7 +140,8 @@ export function createTaskRuntimePlugins(deps: {
             if (outcome.kind === 'block') {
               throw new RuntimePluginControlError('block', outcome.pluginId, outcome.failure, outcome.reason);
             }
-            return { request: outcome.kind === 'transformed' ? outcome.request : input.request };
+            const request = outcome.kind === 'transformed' ? outcome.request : input.request;
+            return request ? { request, requestMode: 'replace' } : { request };
           }
           if (!ordinaryTargets?.length) return {};
           let changedRoute = false;
