@@ -77,6 +77,7 @@ async function fixture(t: TestContext) {
 
 const boundOpen = !!fs.constants.O_NOFOLLOW || process.platform === 'win32';
 const needsNoFollow = { skip: boundOpen ? false : 'Runtime lacks a no-follow or pinned outbox open' };
+
 function pinRefusal(error: unknown, codes: readonly string[]) {
   return process.platform === 'win32' && codes.includes((error as NodeJS.ErrnoException).code ?? '') ? error : undefined;
 }
@@ -173,12 +174,18 @@ test('an existing account queue opens through its bound file identity, with no-f
   const open = t.mock.method(fs, 'openSync');
   if (boundOpen) {
     assert.deepEqual(await f.actions['desktop:remote-outbox:list'](), []);
-    await f.actions['desktop:remote-outbox:upsert'](pending);
+    const saved = await f.actions['desktop:remote-outbox:upsert'](pending);
+    assert.equal(saved.localSeq, 1);
+    assert.deepEqual(await f.actions['desktop:remote-outbox:list'](), [saved]);
     const flags = open.mock.calls.filter(c => path.basename(String(c.arguments[0])).startsWith(queueFile)).map(c => Number(c.arguments[1]));
-    assert.ok(flags.length >= 3);
-    if (fs.constants.O_NOFOLLOW) assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
-    const saved = JSON.parse(await readFile(file, 'utf8'));
-    assert.deepEqual(saved.records.map((record: { clientId: string }) => record.clientId), ['c']);
+    if (fs.constants.O_NOFOLLOW) {
+      assert.ok(flags.length >= 3);
+      assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
+    } else {
+      assert.deepEqual(flags, []);
+    }
+    const persisted = JSON.parse(await readFile(file, 'utf8'));
+    assert.deepEqual(persisted.records.map((record: { clientId: string }) => record.clientId), ['c']);
   } else {
     await assert.rejects(f.actions['desktop:remote-outbox:list'](), /No-follow outbox open unavailable/);
     await assert.rejects(f.actions['desktop:remote-outbox:upsert'](pending), /No-follow outbox open unavailable/);
@@ -198,17 +205,17 @@ for (const swap of ['file', 'link'] as const) {
       try { await fs.promises.symlink(other, file + '.link', 'file'); }
       catch (error) {
         if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
-          t.skip('Windows runner cannot create file symbolic links');
-          return;
-        }
-        throw error;
+          await fs.promises.link(other, file + '.link');
+          t.diagnostic('Windows denied symlink creation; exercising a hard link to the other queue');
+        } else throw error;
       }
     } else await writeFile(file + '.link', original);
     for (const run of [() => f.actions['desktop:remote-outbox:list'](), () => f.actions['desktop:remote-outbox:upsert']({ ...pending, clientId: 'late' })]) {
-      const openFile = fs.openSync;
+      const stat = fs.lstatSync;
       let swapped = 0;
       let blocked: unknown;
-      const opens = t.mock.method(fs, 'openSync', (...args: Parameters<typeof openFile>) => {
+      const stats = t.mock.method(fs, 'lstatSync', (...args: Parameters<typeof stat>) => {
+        const identity = stat(...args);
         if (!swapped && path.basename(String(args[0])) === queueFile) {
           swapped++;
           try { fs.renameSync(file, file + '.held'); }
@@ -218,10 +225,10 @@ for (const swap of ['file', 'link'] as const) {
           }
           fs.renameSync(file + '.link', file);
         }
-        return openFile(...args);
+        return identity;
       });
-      const refused = await run().then(() => assert.fail('published'), (error: NodeJS.ErrnoException) => error);
-      opens.mock.restore();
+      const refused = await run().then(() => assert.fail('published'), (error: NodeJS.ErrnoException) => error)
+        .finally(() => stats.mock.restore());
       assert.equal(swapped, 1);
       assert.equal(await readFile(other, 'utf8'), sentinel);
       assert.deepEqual(await temporaries(f.a.directory), []);
@@ -289,31 +296,44 @@ test('physical account directory and queue file must remain bound for reads and 
   assert.equal(publishes.mock.callCount(), 0);
 });
 
-test('revocation at the temporary descriptor or final replace leaves the old queue intact', needsNoFollow, async t => {
-  const f = await fixture(t), file = path.join(f.a.directory, queueFile);
-  await f.actions['desktop:remote-outbox:upsert'](pending);
-  const original = await readFile(file, 'utf8');
-  for (const stage of ['empty', 'written']) {
-    f.admit();
-    const openFile = fs.openSync, writeFile = fs.writeFileSync;
-    const opens = t.mock.method(fs, 'openSync', (...args: Parameters<typeof openFile>) => {
-      const fd = openFile(...args);
-      if (stage === 'empty' && String(args[0]).endsWith('.tmp')) f.retire();
-      return fd;
+for (const stage of ['empty', 'written'] as const) {
+  test(`revocation with an ${stage === 'empty' ? 'empty' : 'already written'} temporary file leaves the old queue intact`, needsNoFollow, async t => {
+    const f = await fixture(t), file = path.join(f.a.directory, queueFile);
+    await f.actions['desktop:remote-outbox:upsert'](pending);
+    const original = await readFile(file, 'utf8');
+    const stat = fs.fstatSync, writeFile = fs.writeFileSync;
+    let revoked = 0;
+    const stats = t.mock.method(fs, 'fstatSync', (...args: Parameters<typeof stat>) => {
+      const identity = stat(...args);
+      if (stage === 'empty' && identity.isFile() && identity.size === 0n) {
+        const temporary = fs.readdirSync(f.a.directory).filter(name => name.endsWith('.tmp'));
+        assert.equal(temporary.length, 1);
+        const entry = fs.lstatSync(path.join(f.a.directory, temporary[0]), { bigint: true });
+        const descriptor = stat(args[0], { bigint: true });
+        assert.equal(entry.ino, descriptor.ino);
+        assert.equal(entry.dev, descriptor.dev);
+        revoked++;
+        f.retire();
+      }
+      return identity;
     });
     const writes = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof writeFile>) => {
       writeFile(...args);
-      if (stage === 'written') f.retire();
+      if (stage === 'written') {
+        revoked++;
+        f.retire();
+      }
     });
     const renames = t.mock.method(fs, 'renameSync');
     await assert.rejects(f.actions['desktop:remote-outbox:remove-session']('s'), /lease retired/);
+    assert.equal(revoked, 1);
     assert.equal(writes.mock.callCount(), stage === 'empty' ? 0 : 1);
     assert.equal(renames.mock.callCount(), 0);
-    opens.mock.restore(); writes.mock.restore(); renames.mock.restore();
+    stats.mock.restore(); writes.mock.restore(); renames.mock.restore();
     assert.equal(await readFile(file, 'utf8'), original);
     assert.deepEqual(await fs.promises.readdir(f.a.directory), [queueFile]);
-  }
-});
+  });
+}
 
 test('a changed file after its descriptor read or a redirected directory at publication invalidates the operation', needsNoFollow, async t => {
   const f = await fixture(t), file = path.join(f.a.directory, queueFile), other = path.join(f.b.directory, queueFile);
