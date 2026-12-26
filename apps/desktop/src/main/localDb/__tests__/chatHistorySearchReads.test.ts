@@ -76,6 +76,10 @@ function countVisits(sql: string): string {
   return sql.replace(/(WHERE|AND) (m\.rewind_at IS NULL)/g, '$1 count_visit(m.id) AND $2');
 }
 
+function totalVisits(rows: Read[]): number {
+  return rows.reduce((sum, read) => sum + read.visits, 0);
+}
+
 function rankedReference(args: SearchArgs, match: string, limit: number): string[] {
   const conds = ['m.rewind_at IS NULL'];
   const params: unknown[] = [];
@@ -160,12 +164,15 @@ describeWithDb.each(['none', 'collected'] as const)('history search reads (plann
     expect(result.hits.map((hit) => hit.messageId)).toEqual(rankedReference(args, match, 50));
     const rowReads = reads.filter(({ sql }) => sql.includes('messages_fts') && !sql.includes('m.client_id >='));
     expect(rowReads.length).toBeGreaterThan(0);
+    expect(totalVisits(rowReads)).toBeGreaterThanOrEqual(result.hits.length);
     for (const read of rowReads) expect(read.visits).toBeLessThanOrEqual(500);
   });
 
   it('checks the task before reading message rows', async () => {
-    await searchChatHistoryHybrid({ ...defaults, source: 'telegram' });
-    expect(reads.reduce((sum, read) => sum + read.visits, 0)).toBeLessThanOrEqual(120);
+    const result = await searchChatHistoryHybrid({ ...defaults, source: 'telegram' });
+    expect(result.hits).toHaveLength(50);
+    expect(totalVisits(reads)).toBeGreaterThanOrEqual(50);
+    expect(totalVisits(reads)).toBeLessThanOrEqual(120);
   });
 
   it('keeps every ranked row across filtered pages', async () => {
@@ -175,6 +182,30 @@ describeWithDb.each(['none', 'collected'] as const)('history search reads (plann
     expect(result.hits.map((hit) => hit.messageId))
       .toEqual(rankedReference({ ...defaults, fromMs: NEWEST }, '"common"', 40));
     expect(result.poolCapped).toBe(true);
+  });
+
+  it('continues after the last returned row when a page holds hidden messages', async () => {
+    const args = { ...defaults, fromMs: NEWEST };
+    const addHidden = sqlite.prepare(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'rare', 'user', ?, ?)`,
+    );
+    sqlite.exec('SAVEPOINT hidden');
+    try {
+      for (let index = 0; index < 10; index++) {
+        const content = JSON.stringify({ text: 'note', files: [{ name: 'common.txt', path: `/tmp/${index}/common.txt` }] });
+        addHidden.run(`hidden-${index}`, `client-hidden-${index}`, content, NEWEST + 500 + index);
+      }
+      const ranked = rankedReference(args, '"common"', 81);
+      expect(ranked.slice(0, 40).some((id) => id.startsWith('hidden-'))).toBe(true);
+      const result = await searchChatHistoryHybrid({
+        ...args, limit: 200, ftsPoolLimit: 40, filterVisibleConversationHits: true,
+      });
+      expect(result.hits.map((hit) => hit.messageId))
+        .toEqual(ranked.filter((id) => !id.startsWith('hidden-')).slice(0, 40));
+      expect(result.poolCapped).toBe(true);
+    } finally {
+      sqlite.exec('ROLLBACK TO hidden; RELEASE hidden');
+    }
   });
 
   it('leaves out messages edited or removed after the ranking was read', async () => {
@@ -229,6 +260,9 @@ describeWithDb.each(['none', 'collected'] as const)('history search reads (plann
     const material = await regenerateTitleMaterial('long', 6);
     expect(material.recent.length).toBeGreaterThan(0);
     expect(reads.length).toBeGreaterThan(0);
-    for (const read of reads) expect(read.visits, read.sql).toBeLessThan(200);
+    for (const read of reads) {
+      expect(read.visits, read.sql).toBeGreaterThan(0);
+      expect(read.visits, read.sql).toBeLessThan(200);
+    }
   });
 });
