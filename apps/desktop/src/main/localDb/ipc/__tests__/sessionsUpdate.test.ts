@@ -3170,10 +3170,12 @@ it('keeps a new local task in an existing visible project folder that is not reg
   const projectDir = `${root}/existing-project`;
   const fallbackDir = `${root}/legacy-project`;
   const slashDir = `${root}/slash-project`;
+  const promotedSideChatDir = `${root}/promoted-side-chat-project`;
   const plainDir = `${root}/plain-folder`;
   await mkdir(projectDir);
   await mkdir(fallbackDir);
   await mkdir(slashDir);
+  await mkdir(promotedSideChatDir);
   await mkdir(plainDir);
   db.prepare(`
     INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
@@ -3187,11 +3189,31 @@ it('keeps a new local task in an existing visible project folder that is not reg
     INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
     VALUES (?, ?, ?, 'codex', 'project', 1, 1)
   `).run('slash-project-task', `${slashDir}/`, `${slashDir}/`);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, side_chat_promoted, created_at, updated_at)
+    VALUES (?, ?, ?, 'codex', 'project', 'side-chat', 1, 1, 1)
+  `).run('promoted-side-chat-task', promotedSideChatDir, promotedSideChatDir);
   expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+  expect(await h.handlers.get('local-db:sessions:list')!({}, 20, 'active')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: 'promoted-side-chat-task', projectDir: promotedSideChatDir })]),
+  );
   expect(await readNewTaskWorkspaceKind(projectDir)).toBe('project');
   expect(await readNewTaskWorkspaceKind(fallbackDir)).toBe('project');
   expect(await readNewTaskWorkspaceKind(`${slashDir}/`)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(promotedSideChatDir)).toBe('project');
+  const prepareSpy = vi.spyOn(db, 'prepare');
   expect(await readNewTaskWorkspaceKind(plainDir)).toBe('dialogue');
+  const fallbackQueries = prepareSpy.mock.calls
+    .map(([query]) => query)
+    .filter((query) => query.includes('session_imports'));
+  prepareSpy.mockRestore();
+  expect(fallbackQueries).toHaveLength(2);
+  for (const query of fallbackQueries) {
+    const normalized = query.toLowerCase();
+    expect(normalized).toMatch(/^select "sessions"\."id" from /);
+    expect(normalized).toContain('limit');
+    expect(normalized).toMatch(/working_dir|project_dir/);
+  }
   await expect(invokeCreate({
     id: 'from-existing-project', workingDir: projectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
   })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: projectDir, projectDir });
@@ -3202,11 +3224,16 @@ it('keeps a new local task in an existing visible project folder that is not reg
     id: 'from-slash-project', workingDir: `${slashDir}/`, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
   })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: slashDir, projectDir: slashDir });
   await expect(invokeCreate({
+    id: 'from-promoted-side-chat', workingDir: promotedSideChatDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: promotedSideChatDir, projectDir: promotedSideChatDir });
+  await expect(invokeCreate({
     id: 'from-plain-folder', workingDir: plainDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
   })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
   expect(await projectForNewTask(projectDir)).toEqual({ workspaceKind: 'dialogue', projectDir: null });
   expect(await resolveSessionProject({ callerSessionId: 'from-existing-project' })).toEqual({ ok: true, projectDir });
+  expect(await resolveSessionProject({ callerSessionId: 'legacy-project-task' })).toEqual({ ok: true, projectDir: fallbackDir });
   expect(await resolveSessionProject({ callerSessionId: 'from-legacy-project' })).toEqual({ ok: true, projectDir: fallbackDir });
+  expect(await resolveSessionProject({ callerSessionId: 'promoted-side-chat-task' })).toEqual({ ok: true, projectDir: promotedSideChatDir });
   expect(await resolveSessionProject({ callerSessionId: 'from-existing-project', projectDir }))
     .toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${projectDir}`] }));
