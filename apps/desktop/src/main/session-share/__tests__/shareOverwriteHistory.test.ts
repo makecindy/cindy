@@ -326,3 +326,80 @@ it('rebuilds worker context from package messages when a shared worker has no na
   expect(resumeId(worker)).toBeNull();
   contextRebuildOf(worker);
 });
+
+async function rawMessageOnlyShare(
+  kind: MessageOnlyKind,
+  rows: Array<{ id: string; role: string; content: unknown; rewindAt?: number | null }>,
+) {
+  const zip = new JSZip();
+  zip.file('session.json', JSON.stringify({ model: 'model', createdAt: 1, userSendAt: 1 }));
+  zip.file(
+    'messages.jsonl',
+    rows
+      .map((row, index) =>
+        JSON.stringify({
+          id: row.id,
+          clientId: row.id,
+          role: row.role,
+          content: JSON.stringify(row.content),
+          toolUseId: null,
+          agentMeta: '{}',
+          agentKind: kind,
+          rewindAt: row.rewindAt ?? null,
+          createdAt: 100 + index,
+        }),
+      )
+      .join('\n'),
+  );
+  zip.file('media-map.json', JSON.stringify({ entries: [] }));
+  zip.file(
+    'manifest.json',
+    JSON.stringify({
+      formatVersion: 1,
+      minReaderVersion: 1,
+      appVersion: '9.9.9',
+      platform: 'linux',
+      exportedAt: '2026-07-04T00:00:00.000Z',
+      agentKind: kind,
+      title: 'Shared',
+      workspaceKind: 'project',
+      originalWorkingDir: '/original',
+      sdkSessionIds: [],
+      activeSdkSessionId: null,
+      exportFidelity: 'db-only',
+      counts: { messages: rows.length, media: 0 },
+      entries: [],
+      transcripts: [],
+    }),
+  );
+  const file = path.join(state.root, `${Math.random()}.xdtshare`);
+  fs.writeFileSync(file, buildPlainFile(await zip.generateAsync({ type: 'nodebuffer' })));
+  return file;
+}
+
+it('omits refused turn fragments and error rows when rebuilding message-only history', async () => {
+  const file = await rawMessageOnlyShare('codex', [
+    { id: 'u1', role: 'user', content: 'first question' },
+    { id: 'a1', role: 'assistant', content: 'completed answer' },
+    { id: 'e-plain', role: 'error', content: { message: 'transient network timeout' } },
+    { id: 'u2', role: 'user', content: 'second question' },
+    { id: 'a2-partial', role: 'assistant', content: 'partial refused output' },
+    { id: 'e-refusal', role: 'error', content: { reason: 'provider-safety-refusal', message: 'Blocked' } },
+    { id: 'u3', role: 'user', content: 'third question' },
+    { id: 'a3-partial', role: 'assistant', content: 'switched refused output' },
+    { id: 'sw-refusal', role: 'agent_switch', content: { refusedTurnClientId: 'u3' } },
+  ]);
+  const task = await importShare(file);
+
+  const marker = raw
+    .prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'context_rebuild'")
+    .pluck()
+    .get(task) as string | undefined;
+  expect(marker).toBeDefined();
+  const payload = JSON.parse(marker!) as { handoff?: string };
+  expect(payload.handoff).toContain('completed answer');
+  expect(payload.handoff).not.toContain('partial refused output');
+  expect(payload.handoff).not.toContain('switched refused output');
+  expect(payload.handoff).not.toContain('transient network timeout');
+  expect(payload.handoff).not.toContain('Blocked');
+});
