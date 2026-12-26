@@ -856,6 +856,20 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       if (record.cancelRequested) {
         if (isDurableOutboxUnsent(record) && state === "unknown")
           return await finish(true);
+        if ((state === 'accepted' || state === 'unknown') && cancellingSent(record)) {
+          const observed = deps.observedHistory?.(record);
+          if (isDurableHistoryAnchor(observed)) return await finishHistory(false, observed);
+          if (observed) {
+            if (record.historyAnchor || !deps.cacheHistory) return await finishHistory();
+            if (await deps.cacheHistory(record)) return await finishHistory(true);
+            if (!current(record) || !deps.canRun(record)) return;
+            const history = await readHistoryForSettlement(record).catch((error: unknown) => {
+              if (current(record)) traceAnchorFailure(error);
+              return undefined;
+            });
+            return await finishHistory(false, history?.kind === 'found' ? history.anchor : undefined);
+          }
+        }
         if (projection.inputDeliveryVersion === 1) {
           const cancelled = await deps.cancel(record);
           if (!current(record)) return;
@@ -874,11 +888,6 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         } else if (state === "pending") {
           await update({ state: "failed", error: deps.confirmationMessage });
         } else {
-          const observed = cancellingSent(record) && deps.observedHistory?.(record);
-          if (observed) {
-            await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
-            return;
-          }
           let history: Awaited<ReturnType<typeof readHistory>>;
           try {
             history = await readHistory(record);

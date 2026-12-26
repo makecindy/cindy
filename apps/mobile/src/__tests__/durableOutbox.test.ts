@@ -3212,6 +3212,38 @@ describe("app-owned delivery and reconciliation", () => {
     expect(deps.enqueue).not.toHaveBeenCalled();
     expect(deps.cancel).not.toHaveBeenCalled();
   });
+  it.each(['accepted', 'unknown'] as const)('settles a restored v1 cancellation from synced history despite remove timeout (%s)', async (state) => {
+    const first = await setup();
+    await first.store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
+      sendAtMs: 1, retrySafe: true, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    first.deactivate();
+    const { store, deps } = await setup(first.storage);
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 48 };
+    deps.projection.mockResolvedValue(projection('id-1', state));
+    deps.cancel.mockRejectedValue(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+    const runner = createDurableOutboxDelivery({
+      ...deps, observedHistory: () => anchor, cacheHistory: async () => true,
+    });
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+    expect(deps.cancel).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+  it('keeps the remote anchor when a cancelled legacy send is visible without a rowid', async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
+      sendAtMs: 1, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 49 };
+    deps.projection.mockResolvedValue({ pendingQueue: [] } as unknown as DeliveryProjection);
+    deps.history.mockResolvedValue(anchor);
+    await createDurableOutboxDelivery({
+      ...deps, observedHistory: () => true, cacheHistory: async () => false,
+    }).run();
+    expect(store.getSnapshot()[0]).toMatchObject({
+      state: 'host-owned', historyConfirmed: true, historyAnchor: anchor, cancelRequested: false,
+    });
+  });
   it('clears cancelRequested on a pre-confirmed cancelled send when history caching lags', async () => {
     const { store, deps } = await setup();
     await store.add({ ...message(), state: 'confirming', cancelRequested: true, historyConfirmed: true,
