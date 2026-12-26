@@ -90,8 +90,10 @@ import {
 } from './active-catalog.js';
 import {
   createCodexModelBackfillCoordinator,
+  type CodexBackfillOutcome,
   type CodexModelBackfillCoordinator,
 } from './codex-model-backfill.js';
+import { unobservedStage, type ReadinessStageObserver } from './readiness-stage-timings.js';
 import { createOrcaWorkerBridgeMcpProvider, type OrcaBridgeMcpDeps } from '@cindy/orca-workflow';
 import { createWorkerBatchStore, LspServerPool } from '@cindy/mcps';
 import { listCustomMcpRuntimeGenerations } from './custom-mcp-store.desktop.js';
@@ -2360,9 +2362,7 @@ export function getMaker(): Maker {
       toolLoopReviewer: reviewToolLoop,
       lifecycleHooks: {
         beforeTurn: async (session, signal, start) => {
-          if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
-            await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
-          }
+          await WorktreeManager.ensureLocalTurnCheckoutReady(session, signal);
           await applyProjectDirectoriesForTurn(session, start);
         },
         assertUserInputSupported: (session, message) => {
@@ -2736,9 +2736,10 @@ export function getMaker(): Maker {
         (getActiveCatalog().providers.find((p) => p.id === 'openai')?.models.codex?.length ?? 0) >
         0,
       isModelListStale: () => isDesktopCodexModelsCacheStale(codexCatalogVersion()),
-      refreshLive: () =>
+      refreshLive: (observePhases) =>
         makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'oauth-bearer',
+          ...(observePhases ? { observePhases } : {}),
         }),
       onApplied: () => refreshSelectableModelsAndBroadcast({}),
       log: desktopMakerLogger,
@@ -2780,17 +2781,25 @@ export function getMaker(): Maker {
   return _maker;
 }
 
-export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
+async function settleCodexModelBackfill(
+  options?: Parameters<CodexModelBackfillCoordinator['request']>[0],
+): Promise<CodexBackfillOutcome | undefined> {
   const coordinator = _codexModelBackfill;
-  if (!coordinator) return;
+  if (!coordinator) return undefined;
   try {
     const outcome = await coordinator.request(options);
     desktopMakerLogger.debug('codex model backfill request settled', { outcome });
+    return outcome;
   } catch (err) {
     desktopMakerLogger.warn('codex model backfill request threw', {
       error: err instanceof Error ? err.message : String(err),
     });
+    return 'error';
   }
+}
+
+export async function requestCodexModelBackfill(options?: { liveModelsApplied?: boolean }): Promise<void> {
+  await settleCodexModelBackfill(options);
 }
 
 export function resetCodexModelBackfillState(): void {
@@ -2986,12 +2995,17 @@ export function cancelCodexAuthModeChange(): void {
   guard?.release();
 }
 
-export async function finalizeCodexAfterAuthModeChange(options: { prepareMcpEnvironment?: boolean } = {}): Promise<void> {
+export async function finalizeCodexAfterAuthModeChange(
+  options: { prepareMcpEnvironment?: boolean; observe?: ReadinessStageObserver } = {},
+): Promise<void> {
+  const observe = options.observe ?? unobservedStage;
   const guard = _codexCredentialChangeGuard;
   const agent = _codexAgent;
   try {
     if (options.prepareMcpEnvironment && _mcpProviders.codex) {
-      await getCodexExtraSpawnConfig({ mcpProviders: _mcpProviders.codex, logger: desktopMakerLogger });
+      const mcpProviders = _mcpProviders.codex;
+      await observe('codex-environment-start', () =>
+        getCodexExtraSpawnConfig({ mcpProviders, logger: desktopMakerLogger }));
     }
   } catch (error) {
     if (_codexCredentialChangeGuard === guard) _codexCredentialChangeGuard = null;
@@ -3005,11 +3019,13 @@ export async function finalizeCodexAfterAuthModeChange(options: { prepareMcpEnvi
   _codexCredentialChangeGuard = null;
   if (guard || agent) {
     try {
-      if (guard) {
-        await guard.finalize();
-      } else {
-        await agent?.disposeLocalHostForCredentialChange();
-      }
+      await observe('codex-host-dispose', async () => {
+        if (guard) {
+          await guard.finalize();
+        } else {
+          await agent?.disposeLocalHostForCredentialChange();
+        }
+      });
       clearCodexProxyAuthInjection();
       await broadcastCodexRuntimeRoute();
     } catch (e) {
@@ -3020,24 +3036,30 @@ export async function finalizeCodexAfterAuthModeChange(options: { prepareMcpEnvi
     }
   }
   clearChatgptBridgeCredentialCache();
-  await refreshDiscoveredCodexModels();
+  await observe('codex-model-snapshot', async () => { await refreshDiscoveredCodexModels(); });
   resetCodexModelBackfillState();
-  await requestCodexModelBackfill();
+  await observe(
+    'codex-model-backfill',
+    (observePhases) => settleCodexModelBackfill(observePhases ? { observePhases } : undefined),
+    { outcome: (outcome) => outcome },
+  );
   syncOpenAiMediaAfterCodexAuthChange();
   await broadcastCodexAuthStateChanged();
 }
 
 export async function restartCodexAfterAuthModeChange(
   refreshEnvironment?: () => Promise<void | boolean>,
+  observe: ReadinessStageObserver = unobservedStage,
 ): Promise<void> {
-  await prepareCodexForAuthModeChange({ allLocalHosts: !!refreshEnvironment });
+  await observe('codex-prepare', () =>
+    prepareCodexForAuthModeChange({ allLocalHosts: !!refreshEnvironment }));
   const ownedGuard = _codexCredentialChangeGuard;
   try {
     if (refreshEnvironment) {
-      if (await refreshEnvironment() === false) return;
+      if (await observe('codex-environment-shutdown', refreshEnvironment) === false) return;
     }
     if (_codexCredentialChangeGuard !== ownedGuard) return;
-    await finalizeCodexAfterAuthModeChange({ prepareMcpEnvironment: !!refreshEnvironment });
+    await finalizeCodexAfterAuthModeChange({ prepareMcpEnvironment: !!refreshEnvironment, observe });
   } finally {
     if (_codexCredentialChangeGuard === ownedGuard) cancelCodexAuthModeChange();
   }

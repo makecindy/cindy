@@ -43,6 +43,7 @@ interface NegativeRefusal {
   untilWall: number;
   untilMono: number;
   kind: NegativeRefusalKind;
+  message: string;
 }
 
 interface RouteEntry {
@@ -223,6 +224,7 @@ export function noteRoutedCatalogRefusal(ticket: RoutedCatalogReadTicket | null,
       untilWall: Date.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
       untilMono: performance.now() + ROUTED_CATALOG_NEGATIVE_TTL_MS,
       kind,
+      message: errorMessageOf(error),
     };
     return;
   }
@@ -240,6 +242,7 @@ export function noteRoutedCatalogRefusal(ticket: RoutedCatalogReadTicket | null,
     untilWall: Date.now() + ttlMs,
     untilMono: performance.now() + ttlMs,
     kind: 'unavailable',
+    message: errorMessageOf(error),
   };
 }
 
@@ -387,6 +390,18 @@ export function isRoutedCatalogNegativelyCached(routeKey: string): boolean {
 
 export function isRoutedCatalogBackgroundRefreshSuppressed(routeKey: string): boolean {
   return isRoutedCatalogAuthoritativelyAbsent(routeKey) || isRoutedCatalogNegativelyCached(routeKey);
+}
+
+export function routedCatalogSuppressionError(routeKey: string): string {
+  if (isRoutedCatalogAuthoritativelyAbsent(routeKey)) return MODEL_CATALOG_SOURCE_UNAVAILABLE;
+  const entry = owners.get(getDataOwnerGeneration())?.routes.get(routeKey);
+  const refusal = entry?.refusal;
+  if (!refusal) return MODEL_CATALOG_SOURCE_UNAVAILABLE;
+  if (!isRefusalLive(refusal)) {
+    delete entry.refusal;
+    return MODEL_CATALOG_SOURCE_UNAVAILABLE;
+  }
+  return refusal.message || MODEL_CATALOG_SOURCE_UNAVAILABLE;
 }
 
 export function resetRoutedCatalogAvailability(): void {

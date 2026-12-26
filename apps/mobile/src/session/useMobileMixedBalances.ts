@@ -7,7 +7,9 @@ import {
   isMobileAuthOwnerCurrent,
   subscribeMobileAuthOwner,
 } from '@/auth/authOwnerGeneration';
-import { subscribeRemoteSubscriptionAccountsChanged, useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { subscribeRemoteSubscriptionAccountsChanged } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   getSelfHostedRelayRouteGeneration,
   subscribeSelfHostedRelayRoute,
@@ -55,7 +57,8 @@ export function useMixedBalanceSnapshot<T>(
   deviceId: string, routeIds: readonly string[], visible: boolean,
   calculate: (nowMs: number, readings: ReadonlyMap<string, number>, sharedQuotaAccounts?: SharedQuotaAccounts) => { value: T; nextResetAtMs: number | null },
 ): T | null {
-  const { invoke, status, connectionEpoch } = useDeviceLink(deviceId || undefined);
+  const { invoke } = useDeviceLinkActions();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection(deviceId || undefined);
   const cacheRevision = useSyncExternalStore(
     subscribeModelQuotaCache,
     getModelQuotaCacheRevision,
@@ -234,7 +237,8 @@ export function useBalancePools(hostDeviceId: string, targets: readonly BalanceP
   pools: ReadonlyMap<string, BalancePool>;
   settled: boolean;
 } {
-  const { invoke, status, connectionEpoch } = useDeviceLink(hostDeviceId || undefined);
+  const { invoke } = useDeviceLinkActions();
+  const { status, connectionEpoch } = useDeviceLinkPeerConnection(hostDeviceId || undefined);
   const cacheRevision = useSyncExternalStore(
     subscribeModelQuotaCache,
     getModelQuotaCacheRevision,
