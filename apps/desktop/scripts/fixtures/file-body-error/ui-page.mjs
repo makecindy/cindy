@@ -11,6 +11,11 @@ export default {
       about: 'Retargeting to a large remote file retains the dirty editor; rejected save explains how to reopen safely',
       viewport: { width: 360, height: 320 },
     },
+    'not-utf8': {
+      about: 'Text in another encoding opens read-only with the reason above it',
+      viewport: { width: 520, height: 260 },
+      data: { content: 'name = example\ntitle = \uFFFD\uFFFD\uFFFD\uFFFD\n' },
+    },
     default: {
       about: 'Continuous Windows path wraps in a narrow pane and scrolls from start to end',
       data: { message: `Error: ENOENT: no such file or directory, realpath 'C:\\projects\\${'VeryLongDirectoryName'.repeat(12)}\\missing.txt'` },
@@ -38,6 +43,11 @@ export default {
         message: await ui.t('ccAgent.workdirBrowse.fileBody.targetChanged'),
       }));
       assert.equal(await editor.textContent(), 'Unsaved draft');
+      return;
+    }
+    if (ui.case === 'not-utf8') {
+      await page.getByText(await ui.t('ccAgent.workdirBrowse.fileBody.notUtf8Notice')).waitFor({ state: 'visible' });
+      assert.equal(await page.locator('.cm-content').getAttribute('contenteditable'), 'false');
       return;
     }
     const viewport = page.locator('[data-error-viewport]');

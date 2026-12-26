@@ -190,6 +190,18 @@ describe('fileBrowserTransport gzip read decode', () => {
   });
 });
 
+describe('fileBrowserTransport text encoding', () => {
+  it.each([
+    { from: 'reported by the device', data: { content: 'a\uFFFD', notUtf8: false }, expected: false },
+    { from: 'missing from an older device with damaged text', data: { content: 'a\uFFFD' }, expected: true },
+    { from: 'missing from an older device with clean text', data: { content: '你好' }, expected: false },
+  ])('uses the encoding flag $from', async ({ data, expected }) => {
+    invokeMock.mockResolvedValue({ ok: true, data: { relPath: 'a.txt', size: 1, mtimeMs: 1, truncated: false, ...data } });
+    const res = await transport.fileBrowserApiFor(freshDevice()).readFile({ workdir: '/w', relPath: 'a.txt' });
+    expect(res).toMatchObject({ ok: true, data: { content: data.content, notUtf8: expected } });
+  });
+});
+
 describe('fileBrowserTransport owner fence', () => {
   it('rejects stale local-owner frames before they can advance the remote fence', () => {
     const cb = vi.fn();

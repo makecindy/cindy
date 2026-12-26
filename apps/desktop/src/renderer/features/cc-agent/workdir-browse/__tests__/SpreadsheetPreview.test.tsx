@@ -182,6 +182,21 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(writeFileMock).not.toHaveBeenCalled();
   });
 
+  it('explains above the table that a CSV that is not UTF-8 is read-only', () => {
+    render(
+      <FileBodyView
+        workdir="/workspace"
+        relPath="legacy.csv"
+        content={{
+          kind: 'text', relPath: 'legacy.csv', content: 'Name\n\uFFFD', size: 7, mtimeMs: 0, truncated: false, notUtf8: true,
+        }}
+      />,
+    );
+    const [notice] = screen.getAllByText(/notUtf8Notice/);
+    expect(notice.compareDocumentPosition(screen.getByRole('table')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.closest('.invisible')).toBeNull();
+  });
+
   it('keeps the CSV preview mounted and defers hidden text changes', () => {
     const view = (visible: boolean, text: string) => (
       <FileBodyView
