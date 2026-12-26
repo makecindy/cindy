@@ -23,12 +23,14 @@ function artifactHarness() {
   const emitDownload = (
     item: ReturnType<typeof downloadItem>,
     event: { preventDefault?: () => void } = {},
+    target: WebContents = wc,
   ) => {
     for (const listener of listeners.get('will-download') ?? []) {
-      listener(event, item, wc);
+      listener(event, item, target);
     }
   };
-  return { wc, emitDownload };
+  const anotherTab = (): WebContents => ({ session }) as unknown as WebContents;
+  return { wc, emitDownload, anotherTab };
 }
 
 function downloadItem(
@@ -67,8 +69,11 @@ function downloadItem(
 
 let root = '';
 
-function createArtifacts(downloadGraceMs = 0): RsbWebviewArtifacts {
-  return new RsbWebviewArtifacts(() => root, { warn: vi.fn() }, downloadGraceMs);
+function createArtifacts(
+  downloadGraceMs = 0,
+  isAgentTab: (wc: WebContents) => boolean = () => true,
+): RsbWebviewArtifacts {
+  return new RsbWebviewArtifacts(() => root, { warn: vi.fn() }, downloadGraceMs, isAgentTab);
 }
 
 beforeEach(() => {
@@ -155,6 +160,24 @@ describe('RsbWebviewArtifacts', () => {
 
     expect(event.preventDefault).toHaveBeenCalledTimes(1);
     expect(item.setSavePath).not.toHaveBeenCalled();
+  });
+
+  it('spares a manual download in a tab the agent does not own but still cancels it on the agent tab (#24615)', async () => {
+    const harness = artifactHarness();
+    const userTab = harness.anotherTab();
+    const artifacts = createArtifacts(0, (wc) => wc === harness.wc);
+    await artifacts.capture(harness.wc, { sessionId: 'agent-tab' }, async () => undefined);
+
+    const item = downloadItem('completed');
+    const event = { preventDefault: vi.fn() };
+    harness.emitDownload(item, event, userTab);
+
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(item.setSavePath).not.toHaveBeenCalled();
+    expect(item.cancel).not.toHaveBeenCalled();
+
+    harness.emitDownload(item, event);
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
   });
 
   it('captures a download that starts after the action returns', async () => {

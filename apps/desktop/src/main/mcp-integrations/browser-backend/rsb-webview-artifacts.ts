@@ -181,6 +181,7 @@ export class RsbWebviewArtifacts {
     private readonly rootDir: () => string,
     private readonly logger: ArtifactLogger,
     private readonly downloadGraceMs = DOWNLOAD_GRACE_MS,
+    private readonly isAgentTab: (wc: WebContents) => boolean = () => true,
   ) {}
 
   async capture<T>(
@@ -324,15 +325,16 @@ export class RsbWebviewArtifacts {
       const wc = args[2] as WebContents | undefined;
       if (!item) return;
       const capture = wc ? this.captures.get(wc) : undefined;
-      if (!capture?.accepting) {
-        event?.preventDefault?.();
-        this.logger.warn('browser download cancelled: no active action is capturing downloads', {
-          fileName: safeFileName(item.getFilename()),
-          url: originOnly(item.getURL()),
-        });
+      if (capture?.accepting) {
+        this.trackDownload(capture, item);
         return;
       }
-      this.trackDownload(capture, item);
+      if (!wc || !this.isAgentTab(wc)) return;
+      event?.preventDefault?.();
+      this.logger.warn('browser download cancelled: no active action is capturing downloads', {
+        fileName: safeFileName(item.getFilename()),
+        url: originOnly(item.getURL()),
+      });
     };
     session.on('will-download', listener);
     this.sessionListeners.set(session, listener);

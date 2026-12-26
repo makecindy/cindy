@@ -171,6 +171,7 @@ export class RsbWebviewBackend implements BrowserBackend {
         opts.artifactRoot,
         opts.logger,
         opts.artifactDownloadGraceMs,
+        (wc) => opts.registry.findByWebContentsId(wc.id) !== null,
       )
       : undefined;
     this.dialogs = new RsbWebviewDialogs(opts.logger);
