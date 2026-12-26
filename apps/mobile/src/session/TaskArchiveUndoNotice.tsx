@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { archiveUndoPressKey } from './archiveUndoPressKey';
 
 const TASK_ARCHIVE_UNDO_MS = 8000;
 
@@ -74,7 +75,8 @@ function ArchiveUndoPill({ notice }: { notice: Notice }) {
   return (
     <View style={styles.pill} accessibilityLiveRegion="polite" testID="taskArchiveUndo">
       <Text style={styles.text} numberOfLines={1} ellipsizeMode="tail">{t('plugins.taskArchive.archived', { title: notice.title })}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={t('plugins.taskArchive.undo')}
+      <Pressable key={archiveUndoPressKey(notice.id)}
+        accessibilityRole="button" accessibilityLabel={t('plugins.taskArchive.undo')}
         hitSlop={spacing.sm}
         style={({ pressed }) => [styles.undo, pressed && styles.pressed]}
         onPress={() => { dismiss(notice.id); notice.undo(); }}>
