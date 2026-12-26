@@ -2722,6 +2722,26 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     }
   });
 
+  it('cancels the idle head recheck when closing without waking queued input', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness(), sid = 'idle-head-close';
+      h.setHasPendingCredentialSwitch(() => true);
+      h.coordinator.enqueue(sid, makeItem('first', 'queued', {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'queued' },
+      }));
+      await flush();
+      await vi.advanceTimersByTimeAsync(59000);
+      h.coordinator.onSessionClosed(sid, { wakeQueuedInput: false });
+      h.setHasPendingCredentialSwitch(null);
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.coordinator.getQueueInspection(sid)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the idle head recheck deadline across directory and text changes', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
