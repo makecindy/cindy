@@ -36,6 +36,16 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   {
+    owner: 'B', kind: 'invoke', onlyModule: 'git-review/ipc.ts',
+    channel: /^git-review:(preview-local-merge|local-merge)$/,
+    reason: '本机桌面任务工作树与本地分支间的快进预览与执行，Host 客户端明确拒绝，设备链路不转发',
+  },
+  {
+    owner: 'B', reason: '可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列',
+    kind: 'invoke', onlyModule: 'maker-ipc/register.ts',
+    channel: /^maker:withdraw-failed-agent-switch$/,
+  },
+  {
     owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
     kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
     channel: /^orca:suggest-worker-labels$/,
@@ -71,7 +81,9 @@ export const OWNERSHIP_RULES = [
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
   { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口在本机浏览器授权 MCP，凭据只留在执行电脑', channel: /^desktop:mcp:authorize$/ },
+  { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口断开本机 MCP 的 OAuth 授权，只清除本机凭据', channel: /^desktop:mcp:disconnect$/ },
   { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
+  { owner: 'W', kind: 'invoke', reason: '仅桌面本机选择和保存托管引擎目录，连接 Host 时不注册', channel: /^engine-root:(get|choose|reset)$/ },
   { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
   { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },
   { owner: 'W', reason: '窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器', channel: /^local-themes:list$/ },
@@ -123,6 +135,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', kind: 'invoke', reason: '窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态', channel: /^legacy-migration:confirm$/ },
 
   { owner: 'W', kind: 'invoke', reason: '外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读', channel: /^local-themes:write$/ },
+  { owner: 'W', kind: 'invoke', reason: '外观设置页移除一套已导入的本机主题包主题，更新安装索引并仅清理无引用的包目录；主题目录只由桌面加载，Host 不读', channel: /^local-themes:remove$/ },
   { owner: 'W', kind: 'invoke', reason: '添加 SSH 主机时按窗口填写的用户、主机名与公钥路径拼出安装命令，不读写本机或 Host 状态；客户端模式也由本机窗口注册', channel: /^maker:remote-ssh:build-install-cmd-inline$/ },
   {
     owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',

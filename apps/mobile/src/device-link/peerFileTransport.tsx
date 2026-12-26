@@ -44,9 +44,13 @@ import {
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
 } from "@cindy/device-link";
 import { useAuth } from "@/auth/AuthContext";
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
 import { errorText, nextFileTrace } from "@/debug/fileDiagnostics";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
-import { useDeviceLink } from "./DeviceLinkContext";
+import { useDeviceLinkPeerConnection } from "./deviceLinkStateStore";
+import { useDeviceLinkActions } from "./useDeviceLinkActions";
+import { revokedDevicesStore } from "./revokedDevicesStore";
+import { getSelfHostedRelayRouteGeneration } from "./selfHostedRelayRouting";
 import {
   DEVICE_LINK_API_BASE_URL,
   getActiveMobileSessionRealm,
@@ -123,7 +127,8 @@ export function encodePeerAttachmentChunkBase64(bytes: Uint8Array): string {
 
 export function PeerFileTransport() {
   const auth = useAuth(),
-    link = useDeviceLink();
+    link = useDeviceLinkActions(),
+    { status, connectionEpoch } = useDeviceLinkPeerConnection();
   const view = useRef<WebView>(null);
   const peerClosed = useRef<((id: string) => void) | null>(null);
   const [foreground, setForeground] = useState(
@@ -167,11 +172,13 @@ export function PeerFileTransport() {
   const cacheOwner = JSON.stringify([getActiveMobileSessionRealm(), auth.user?.id]);
   const fileCache = useMemo(() => createPeerFileCache(cacheOwner).catch(() => null), [cacheOwner]);
   const account = `${auth.user?.id ?? ""}:${getActiveMobileSessionRealm()}:${auth.isAuthenticated}:${auth.accountGeneration}`;
+  const liveAccount = useRef(account);
+  liveAccount.current = account;
   useEffect(() => () => {
     peerDownloadResumes.clearAll();
   }, [account]);
-  const owner = `${account}:${link.connectionEpoch}:${link.status}`;
-  const enabled = foreground && auth.isAuthenticated && link.status === "online";
+  const owner = `${account}:${connectionEpoch}:${status}`;
+  const enabled = foreground && auth.isAuthenticated && status === "online";
   const transportOwner = `${owner}:${crashes}`;
   const liveOwner = useRef(transportOwner);
   liveOwner.current = transportOwner;
@@ -1207,6 +1214,12 @@ export function PeerFileTransport() {
         return queueRead(
           "connection",
           async () => {
+            const deliveryAccount = liveAccount.current;
+            const deliveryRealm = getActiveMobileSessionRealm();
+            const deliveryOwner = getMobileAuthOwner();
+            const deliveryRoute = getSelfHostedRelayRouteGeneration();
+            const deliveryRevocation = revokedDevicesStore.getRevocationToken(device);
+            const deliveryUserClose = link.getUserCloseEpoch?.(device) ?? 0;
             const check = () => {
               if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
               options?.assertCurrent?.();
@@ -1243,6 +1256,7 @@ export function PeerFileTransport() {
             options?.assertCurrent?.();
             if (requireStream && !requireStream()) return null;
             let handle: ReturnType<File["open"]> | undefined;
+            let deliveryRejected: unknown;
             try {
               await transfer(
                 device,
@@ -1353,7 +1367,7 @@ export function PeerFileTransport() {
                       .catch(() => {});
                   }
                   const raw = await awaitUpload(sent);
-                  check();
+                  if (request.op !== "finish") check();
                   const response = JSON.parse(String(raw));
                   if (!response.ok) throw new Error("FILE_PEER_UPLOAD");
                   return response.result;
@@ -1367,6 +1381,27 @@ export function PeerFileTransport() {
                     }
                   : undefined,
                 active.streamAttachments === true,
+                () => {
+                  try {
+                    if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
+                    options?.assertCurrent?.();
+                    if (
+                      liveAccount.current !== deliveryAccount ||
+                      getActiveMobileSessionRealm() !== deliveryRealm ||
+                      !isMobileAuthOwnerCurrent(deliveryOwner) ||
+                      getSelfHostedRelayRouteGeneration() !== deliveryRoute ||
+                      !available.current ||
+                      revokedDevicesStore.has(device) ||
+                      revokedDevicesStore.getRevocationToken(device) !== deliveryRevocation ||
+                      (link.getUserCloseEpoch?.(device) ?? 0) !== deliveryUserClose
+                    ) {
+                      throw new Error("FILE_PEER_CANCELLED");
+                    }
+                  } catch (error) {
+                    deliveryRejected = error ?? new Error("FILE_PEER_CANCELLED");
+                    throw deliveryRejected;
+                  }
+                },
               );
               const ms = Date.now() - transferStartedAt;
               mobileDebugLog("debug", "files", "peer attachment uploaded", {
@@ -1378,7 +1413,8 @@ export function PeerFileTransport() {
                 ),
               });
               return result;
-            } catch {
+            } catch (error) {
+              if (deliveryRejected) throw deliveryRejected;
               if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
               if (!current()) {
                 if (requireStream) return null;

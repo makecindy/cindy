@@ -20,6 +20,15 @@
     "unavailable": "设置助手未能开启",
     "manual": "请核管理员已装同版 Cindy 后台服务于 /opt/cindy-host，且终端可用。亦可于已核之安装目录运行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "后台服务之时，暂不可于他机运行",
+      "share": "后台服务之时，暂不可用共享之模型",
+      "shareCrossRegion": "后台服务之时，暂不可用跨区共享之模型",
+      "ssh": "后台服务之时，暂不可用 SSH 远程项目"
+    },
+    "providerGroup": "后台服务之时，暂不可用电脑组"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已接本机 Cindy 后台",
     "SERVICE_HISTORY": "桌面与远端共用诸务。虽退桌面，后台仍行。旧录另存，停用开机服务，重启 Cindy 即可阅之。",
@@ -223,7 +232,9 @@
     "connectMessage": "许「{{app}}」用 Cindy 乎？",
     "connectDetail": "此应用程序可览模型与供方之目录、自立运行并供工具。原生运行可依今系统用户之权柄读写文件、运行命令；工作目录不限其访问之范围。供方凭证留于 Cindy。可于 规制 → 远程连接 → 此机应用程序之连接 中逐一撤其连接。",
     "cancel": "罢",
-    "allow": "许连",
+    "allowAlways": "永许",
+    "allowOnce": "暂许一次",
+    "deny": "却之",
     "revokeMessage": "撤所有此机应用程序之连接乎？",
     "revokeDetail": "此机应用程序之连接将尽失效，方行之接入差事将止。需时可再请连接。",
     "clientIdentity": "应用程序自报编号：{{id}}\n版本：{{version}}\n名与编号皆申请方自供，非 Cindy 已验其发行者。",
@@ -1422,6 +1433,7 @@
     "disconnectRevokeHint": "撤之则彼不能再远程连此机，须于「规制 → 远程连接」中复之。",
     "back": "归",
     "connect": "连",
+    "reconnect": "重连",
     "connecting": "方连…",
     "disconnected": "已断",
     "compatibility": "兼容之式 · 帧率稍低",
@@ -1696,7 +1708,7 @@
     "INVALID_PARAMS": "参数无效，请察之而后再试。",
     "PRECONDITION_FAILED": "今之状态下不能行此操作，请稍后再试。",
     "PROVIDER_GROUP_CHANGED": "机组已于他处修改，此番操作未行。请察最新设置而后重为之",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：不能确知今差事已用之上下文。请留今模型，或新开差事后再择",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：今差事已用上下文之长短未明，故不知所欲用者能否容之。请留今模型，或新开差事后再择",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未易：不能确知今模型之上下文窗口。请察自订模型之窗口设置；若不能改，请留今模型或新开差事",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能确知目标模型之上下文窗口。若为自订模型，请于设此连接之机，往「规制 → 模型供方」，择其连接，于该模型之「高级之设」中，以模型实有之窗口填「上下文上限」，再择该模型。若不能改，请另择模型或新开差事",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未易：远程差事不能为较小之上下文窗口安全整理上下文。请留今模型，或新开差事后择目标模型",
@@ -2747,7 +2759,18 @@
         "importWriteError": "主题无法保存，请查磁盘空间与权柄",
         "importInternalError": "此卷无法读取或处理，请重择之",
         "openDirFailed": "启目录未成：{{error}}",
-        "refreshed": "此机主题已重整"
+        "refreshed": "此机主题已重整",
+        "installed": "已纳之主题",
+        "installedNote": "每主题可独去；同包他主题仍存，待其包无余主题方清包文件。",
+        "remove": "去 {{name}}（{{type}}）",
+        "removeConfirm": "去 {{name}}（{{type}}）乎？",
+        "removeDetail": "所去者仅此一主题。同包他主题仍可用；此包无余主题时，并清其包文件。",
+        "removeConfirmAction": "去此主题",
+        "removeSuccess": "已去 {{name}}（{{type}}）",
+        "removeFailed": "未能去 {{name}}（{{type}}），请察主题目录之权而后试",
+        "removeNotFound": "{{name}}（{{type}}）已不在所纳之列，已重整其目",
+        "removeBusy": "别有主题之务方行，少顷再试",
+        "removeInvalid": "此主题不可于此去之"
       },
       "font": {
         "reset": "复预设",
@@ -3516,6 +3539,10 @@
       "storage": {
         "dialogueDirectoryTitle": "言谈工作区",
         "dialogueDirectoryDescription": "仅用于新开差事，旧卷仍居原处。",
+        "engineRoot": "Claude Code 与 Codex 下载之所",
+        "engineRootHint": "重启乃效，旧档不移。",
+        "engineRootUnavailable": "引擎或其目录未能核验。请重接磁盘，或于「设置 → 关于」易其目录，再启应用。",
+        "engineRootError": "此处不可用，请择可写之空目录。",
         "projectsRootTitle": "新案存放处",
         "projectsRootInferred": "荐",
         "projectsRootDefault": "常例",
@@ -5957,6 +5984,10 @@
         "reset": "复常例",
         "unavailable": "所择目录今不可达；新言谈暂用 Cindy 所掌之专用目录。"
       },
+      "syncDesktopReplies": {
+        "title": "同步电脑端之覆于微信",
+        "hint": "开之，则所系个人微信言谈中自电脑端所起之轮，助手终稿亦送达对应微信联系人；惟不并传中间进度、工具调用及误。"
+      },
       "unbind": {
         "title": "解系个人微信？",
         "description": "解系则止收遣、删此机微信凭证，并清未竟之行。已立之 Cindy 差事、旧讯与已存附件皆留。",
@@ -5970,7 +6001,8 @@
         "unbindFailed": "解系未成，请稍后再试",
         "workingDirSaved": "微信新言谈之工作目录已更",
         "workingDirReset": "微信新言谈已复用常例目录",
-        "workingDirFailed": "工作目录更之未成，请重择"
+        "workingDirFailed": "工作目录更之未成，请重择",
+        "syncDesktopRepliesFailed": "电脑端回复同步之开关未成，请重试"
       },
       "companion": {
         "assigned": "由所系同伴应答",
@@ -6504,6 +6536,27 @@
           "idle": "诸忆录技艺皆已清整，无须更易",
           "skipped": "暂无待理之伴",
           "failed": "理辑未成"
+        },
+        "history": {
+          "title": "近次理辑之录",
+          "empty": "尚无所录",
+          "period": "始于 {{start}}，终于 {{end}}",
+          "triggers": {
+            "manual": "手启",
+            "scheduled": "依期"
+          },
+          "outcomes": {
+            "idle": "无须更易",
+            "updated": "已更",
+            "error": "未成"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已尽。请稍后再试，或易他模型。",
+            "timeout": "历时过久，已止。请稍后再试。",
+            "notReady": "Cindy 尚未备妥，请稍后再试。",
+            "noModel": "无可用之模型。请察模型设置而后再试。",
+            "failed": "理辑未竟，请稍后再试。"
+          }
         }
       }
     },
@@ -7173,7 +7226,7 @@
         "description": "令 Agent 藉 ADB 察看并操作已连之 Android 设备",
         "toggleAria": "切换代操 Android",
         "refresh": "再察",
-        "toggleHint": "及于此机，仅于新开之 Agent 会话生效",
+        "toggleHint": "施于此机诸案。新开 Agent 会话用今之设定，支持热同步之方行会话俟闲或下一轮自动同步更易。",
         "status": {
           "checking": "方察 ADB 之状…",
           "disabled": "代操 Android 未启。启之则侦测 ADB 与设备。",
@@ -7311,7 +7364,7 @@
           "windowsHint": "Windows 无须另授系统权限。使用时请令目标应用见于当前活动桌面，Agent 将接管前台操作。",
           "linuxHint": "Linux 无须 macOS 之 TCC 授权；请确保当前桌面会话许可窗口读取与输入自动化。"
         },
-        "toggleHint": "此开关仅于此后新开之 Agent 会话生效；方行之 Agent 会话不受其扰。",
+        "toggleHint": "新开 Agent 会话用今之设定，支持热同步之方行会话俟闲或下一轮自动同步更易；不支持自动更新之会话需新开会话。",
         "noProjectHint": "自案中差事开「规制」，可为该案开关径操此机。",
         "update": {
           "available": "新版 v{{version}} 已出，更新后若系统权限失效，须重新授权。",
@@ -8728,6 +8781,11 @@
         "modelLabel": "模型",
         "effortLabel": "思之深浅",
         "permissionLabel": "权柄模式",
+        "worktreeModeLabel": "Git 别院隔离",
+        "worktreeModeOnDemand": "按需辟院",
+        "worktreeModeOnDemandHint": "初启唯读，俟须改撰代码或行本机令策时，乃另辟 Git worktree。",
+        "worktreeModeDirect": "直入正院",
+        "worktreeModeDirectHint": "略唯读与别院之隔，IM 新务直于项目目录中行之。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9117,6 +9175,7 @@
         },
         "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。",
         "added": "已添",
+        "wechatOnlyOne": "此机一次仅可连一微信号。既连，退回上页，开「{{bot}}」，于「{{target}}」择一同伴代答。",
         "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于同伴之「消息平台」为同伴添之。"
       },
       "rows": {
@@ -10641,7 +10700,6 @@
         "debugTitle": "确认用 Cindy 调试身分",
         "debugDescription": "纳后，此开发副本向下列网域发请求时，将附以君当前个人身分所签之调试令牌。请确认此即君方才所建之法器；不确认亦照常纳之，唯不用调试身分。",
         "debugHostsLabel": "收调试令牌之网域",
-        "typedIdLabel": "输入法器 id <strong>{{id}}</strong> 以确认",
         "confirm": "纳之并许自测",
         "cancel": "罢",
         "debugConfirm": "纳之并用调试身分",
@@ -10971,6 +11029,11 @@
         "uiHost": "于 Cindy 提供界面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "点法器时，读此答。",
+            "append": "点法器时，读此答，旁附新文。",
+            "transform": "点法器时，读此答，可暂隐其文、易其次序或改其所示。"
+          },
           "composerPet": "置宠于输入框上，知指针相移、录入动静、光标所在与任务之态，不取文辞。",
           "viewScope": "提供法器页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
@@ -12061,7 +12124,14 @@
         "saveFailed": "未能存之，连接或已变更。请依今之清单重择。",
         "keepThis": "留此连接",
         "keepThese": "留此诸连接"
-      }
+      },
+      "oauthNotAuthorized": "未授权",
+      "oauthNeedsRelogin": "须复登入",
+      "oauthAuthorize": "授权",
+      "oauthRelogin": "复登入",
+      "oauthDisconnect": "断之",
+      "oauthDisconnected": "已断 OAuth 授权",
+      "oauthActionFailed": "OAuth 授权未成，请再试。"
     },
     "remotePermission": {
       "label": "权柄之式",
@@ -13669,6 +13739,14 @@
         "unified": "合观",
         "split": "并列"
       },
+      "addComment": "加批注",
+      "removeComment": "删批注",
+      "oldSide": "旧本",
+      "newSide": "新本",
+      "requestChanges": "请依下列批注修订代码。",
+      "commentFailed": "批注未达，请查任务再试。",
+      "clearComments": "发后清空",
+      "sendComments": "发送批注",
       "noNewlineAtEof": "\\ 卷末无换行符",
       "commitMenu": {
         "loading": "方载提交…",
@@ -13733,6 +13811,22 @@
         "label": "提交或推送",
         "disabledWriteGate": "当前之态不许提交或推送。",
         "disabledWriteGateWithReasons": "此时暂不能提交或推送：{{reasons}}。"
+      },
+      "localMerge": {
+        "target": "合并到本地分支",
+        "preview": "预览合并",
+        "confirm": "确认快进",
+        "summary": "{{commits}} 个提交 · {{files}} 个文件",
+        "excluded": "未提交的改动不会合入。",
+        "merged": "已在本地合并，未推送远端，已保留 worktree。",
+        "stale": "状态已变化，请重新预览。",
+        "blocked": "请检查分支和读写权限后重新预览。",
+        "dirty": "请先处理目标工作区的改动，再重新预览。",
+        "operation": "请先结束正在进行的 Git 操作，再重新预览。",
+        "diverged": "分支已分叉，未检测到冲突。请手动变基或合并。",
+        "conflict": "请先手动解决以下冲突再重试。",
+        "current": "没有新提交需要合并。",
+        "running": "请等待任务结束。"
       },
       "push": {
         "submit": "推送",
@@ -14337,6 +14431,7 @@
       "showLess": "收",
       "doneCount_other": "已毕 {{count}}",
       "recentTasks": "近日差事",
+      "silentTasks": "默行差事",
       "activeTasksHint": "览果不竟差事",
       "unread": "未读之果",
       "outputs": "所出",
@@ -14992,6 +15087,13 @@
         "lockTopic": "封此话题",
         "unlockTopic": "启此话题",
         "lockTopicFailed": "封启话题未果。",
+        "topicMoreActions": "更多事宜",
+        "renameTopic": "更易话题名",
+        "renameTopicTitle": "更易话题名",
+        "renameTopicHint": "仅更其题名，原言、答复与旧录皆如故。",
+        "renameTopicPlaceholder": "输入话题名",
+        "renameTopicEmpty": "话题名不可为空。",
+        "renameTopicFailed": "更易话题名未果。",
         "chatModeSwitchedToTopic": "自此始行话题之制",
         "chatModeSwitchedToStandard": "自此复归常言",
         "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
@@ -15052,7 +15154,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之机今无在线之 Cindy，暂未能代君行事。\n请启机上 Cindy 并连之，而后重试。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未择定本群执行之机。\n先择一机，既择即自续此事。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为本群所择之机已离线。\n请先确其机上 Cindy 已在线，或改择他机。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以只读观项目，此番无以回应。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以只读观项目，此番无以回应。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能作不调用工具之纯言谈回复，他群成员提问则无以应答。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型，或改群成员之权限。"
         }
       },
       "settings": {
@@ -15137,7 +15240,9 @@
         "messageDeleteForbidden": "无权删此一言。",
         "slowmodeLimited": "缓发之制已启，须俟冷却毕再发。",
         "topicLocked": "此话题已封，不可复答。",
-        "topicLockForbidden": "唯群主与执事可封启话题。"
+        "topicLockForbidden": "唯群主与执事可封启话题。",
+        "topicRenameForbidden": "唯话题发起者、群主与执事可更易此话题名。",
+        "topicTitleRequired": "话题名不可为空。"
       },
       "organizer": "主事",
       "plan": {
@@ -15497,7 +15602,7 @@
           "manageHintOwner": "接话之式、主事、分工、封存与解散",
           "manageHintAdmin": "接话之式、主事、分工、封存",
           "manageCaption": "此页唯群主与执事可见。",
-          "hideHint": "不退出群议，但不显于君之列表",
+          "hideHint": "不退出群议，然自诸机之录移除",
           "leaveRowHint": "君之同伴将随君退出",
           "leaveRowHintAlone": "退出后不复收新讯，亦不能览群中旧录",
           "leaveBlocked": "须先将群主转让他人，方可退出",
@@ -17350,7 +17455,10 @@
           "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。",
           "worktreeRetry": "独立 worktree 未备，项目未改。可重发再试。",
           "preparingWorktree": "方备 worktree…",
-          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 之模型今不可用，此讯未行。请于 {{appName}} 之「规制 → 模型供方 → 智能路由」为其另择一模型，再遣一次。",
+          "companionNoModel": "{{name}} 尚无可用之模型，此讯未行。请于 {{appName}} 之「规制 → 模型供方 → 智能路由」为其择一模型，再遣一次。",
+          "companionUnavailable": "司答之同伴今不可用，此讯未行。请于 {{appName}} 之「规制 → IM 机器人」重择「得讯之后」所付，再遣一次。"
         }
       },
       "wecom": {
@@ -18759,6 +18867,7 @@
         "overflowDescriptionRemote": "今远程差事之上下文已用 {{used}} / {{total}}（约 {{pct}}%），不能安然切换至此小窗口模型。请留今之模型，或新开差事后再择。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "仍用今模",
         "engineNotReady": "引擎已切换，然新引擎启动未成；遣讯时将自再试",
         "waitingForCompaction": "俟上下文压缩毕，再登记切换模型…",
         "failed": "引擎切换未成，未生效",
@@ -19673,6 +19782,8 @@
       "failed": "图生成未成，请再试"
     },
     "errorBanner": {
+      "currentModelLabel": "今用模型：{{model}}",
+      "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之默认模型，可于「模型供方 → 智能路由」复其原模型。若仍不能易，可至同伴之设置择「重启同伴」以重构上下文（言谈录与待发之讯皆存，败而待易之选则清），重启后再择可用或窗更小之模而发。",
       "companionRequestTooLarge": "此同伴之往来已逾本机 Proxy 所限。可压缩或重建当前对话，以留文字进度与待发队列而续之。",
@@ -20521,6 +20632,11 @@
       "openInCurrentWindow": "于此窗口开",
       "locateProject": "定位其案",
       "shiftClick": "Shift+点"
+    },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "录之",
+      "copied": "已录"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
@@ -22361,6 +22477,9 @@
           "reviewRequired": "待审"
         },
         "checksTotal": "凡 {{count}} 项",
+        "cancelled": "已撤",
+        "timedOut": "逾时",
+        "notPassed": "未过",
         "failed": "未成",
         "passed": "已过",
         "pending": "方行",
@@ -22518,6 +22637,7 @@
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已为外部所改，自动保存已暂停。确认后可亲手存之以覆盖。",
         "targetChanged": "档案指向已变更，目前的草稿仍保留在编辑器中。请先复制草稿，再重新开启档案",
+        "notUtf8": "档案并非 UTF-8 编码，保存将损坏原文，故未写入。请只复制新增之文，再用支持原编码的编辑器修改",
         "tableMenu": {
           "addRowAbove": "上增一行",
           "addRowBelow": "下增一行",
@@ -24724,6 +24844,7 @@
       "visibilityPublicTitle": "公",
       "visibilityPublicDesc": "凡用户皆可见 · 预设",
       "versionLabel": "版号",
+      "numericVersionHint": "SKILL.md 版本号为数字，末尾零或失。发布前请核正版本号；于 SKILL.md 中为版本号加引号可保留原值。",
       "versionFormatHint": "格式：x.y.z (如 1.0.1)",
       "categoryLabel": "标签",
       "categoryPlaceholder": "请择标签（可略）",
@@ -25355,6 +25476,8 @@
         "saveChanges": "存改",
         "saving": "存改中…",
         "saved": "已存",
+        "openSession": "赴差事",
+        "openSessionAria": "赴{{name}}之差事",
         "saveAndContinue": "存改而后继续",
         "editingMember": "正修 {{name}}",
         "remainingChanges": "部分已存，请再试余项。",
@@ -26175,8 +26298,9 @@
         "description": "请将下列信息寄至客服信箱 {{email}}，以请开立发票。",
         "requiredInfo": "邮件中请具下列信息：",
         "emailSubject": "请开订单 {{orderId}} 之发票",
-        "personalInvoicePolicy": "Cindy 个人版储值，预设开立<strong>个人抬头发票</strong>，抬头可书姓名或「个人」。如需企业抬头发票以供公司报销，请具<strong>加盖公司公章之报销说明</strong>，并于说明中注明开票抬头。",
-        "invoiceTitleHint": "填写说明：个人抬头请书姓名或「个人」；如需企业抬头以供公司报销，请随邮件附加盖公司公章、注明开票抬头之报销说明。",
+        "personalApplication": "Cindy 个人版",
+        "invoiceTitleHint": "个人抬头，书姓名或“个人”；企业抬头，书企业名及税号。",
+        "overseasTitleHint": "个人抬头，书姓名或“个人”；企业抬头，书企业名、注册地址及税号（如有）。",
         "emailBody": "敬启者：\n\n欲请开立下列订单之发票：\n\n────────────────────\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用程序：{{application}}\n付款方式：{{paymentMethod}}\n开票金额：{{amount}}\n发票抬头：\n{{invoiceTitleHint}}\n\n联系人：\n联系电话：\n信箱：\n────────────────────\n\n谨谢。",
         "sendAction": "寄开票之请",
         "emailCopied": "客服信箱已录",
@@ -26192,6 +26316,8 @@
           "application": "应用",
           "paymentMethod": "支付方式",
           "amount": "开票金额",
+          "companyAddress": "注册地址",
+          "taxId": "税号",
           "invoiceTitle": "发票抬头",
           "contact": "联系人",
           "phone": "联系电话",
@@ -26211,7 +26337,9 @@
           "phoneOptional": "电话（可略）",
           "phonePlaceholder": "电话号码",
           "holdHint": "付款满七日，自呈司库开具，成则发至上列邮址。",
-          "companyMailHint": "请以钤盖公章之报销说明并单据寄至",
+          "companyName": "企业名称",
+          "taxIdOptional": "税号（可不填）",
+          "domesticInvoiceOnly": "惟开增值税普通发票。",
           "submitAction": "呈递开票",
           "submitting": "呈递中…",
           "detailTitle": "开票进度",
@@ -26232,7 +26360,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款满七日自呈司库，未呈之前皆可撤回更易。",
-            "SENT": "已呈司库开具，成则径发至收票邮址。",
+            "SENT": "已交财务，预计三工作日内开具，寄至所指定之邮箱。",
             "ISSUED": "发票既成，已发至收票邮址。",
             "VOID_REQUESTED": "方候司库红冲作废。",
             "VOIDED": "此票已作废。",
@@ -26246,6 +26374,7 @@
             "numberCopyFailed": "誊录编号未成，请重试"
           },
           "errors": {
+            "taxIdInvalid": "请书十五至二十位字母或数字之纳税人识别号。",
             "titleRequired": "请填发票抬头",
             "emailInvalid": "请填有效之收票邮址",
             "invalidParams": "请核抬头与邮址后再试",
@@ -27639,6 +27768,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "复原文",
     "settings": "法器设定",
     "save": "存定",
     "settingsFailed": "法器设定未能读取或存定，请重开此页。",
@@ -27695,7 +27825,11 @@
     "customMcp": "自定 MCP",
     "sourceLabel": "来源",
     "signatureLabel": "签名",
-    "fullscreen": "满屏"
+    "fullscreen": "满屏",
+    "unauthorized": "MCP 服务器须授权（HTTP 401）。请于设置中授之。",
+    "httpClientError": "MCP 服务器拒其请，请核其址与设置。",
+    "httpServerError": "MCP 服务器返服务器之谬，请稍后再试。",
+    "networkError": "未能达 MCP 服务器，请核其网而后试。"
   },
   "richAnswer": {
     "rejection": {
@@ -28040,6 +28174,7 @@
       "SETUP_TRANSFER_BUSY": "那台电脑正在处理另一个迁移请求，请稍后重试",
       "SETUP_TRANSFER_INVALID": "那台电脑的回复无法识别",
       "SETUP_SOURCE_OUTDATED": "那台电脑的 Cindy 版本过旧，更新后才能复制",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本机未能连上。请察本机之连接，而后再试。",
       "SETUP_SOURCE_UNAVAILABLE": "那台电脑现在没有回应",
       "SSH_AUTHORIZE_FAILED": "那台电脑没能把新密钥加到这台服务器上",
       "SSH_KEYGEN_FAILED": "这台电脑没能生成 SSH 密钥（需要系统自带的 ssh-keygen）",
@@ -29748,5 +29883,11 @@
     "pickUiUnsupported": "远程法器调用暂不支持在本机选择文件或目录，请到法器安装设备操作",
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "闭之",
+    "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
+    "return": "返回原差事"
   }
 }

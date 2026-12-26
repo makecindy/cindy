@@ -101,6 +101,24 @@ it('attributes only the unclassified terminal disconnect corroborated by the pro
   ]) expect(classifyCodexError(error, undefined, true).reason).not.toBe('upstream-server-error');
 });
 
+it('restricts the no-replay signal to the exact terminal Codex error', async () => {
+  const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  for (const [candidate, willRetry, info] of [
+    [message, false, 'other'], [message, true, 'other'],
+    [message + ' Quoted in a diagnostic.', false, 'other'],
+    [message, false, 'serverOverloaded'],
+    ['stream disconnected before completion: stream closed before response.completed', false, 'other'],
+  ] as const) {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(makeParams({ message: candidate, willRetry, codexErrorInfo: info }), q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    const e = events.find(ev => ev.type === 'error');
+    expect(e?.data).toMatchObject({ willRetry, isTerminal: !willRetry });
+    expect((e?.data as { reason?: string })?.reason === 'codex-unrecoverable-tool-call')
+      .toBe(candidate === message && !willRetry && info === 'other');
+  }
+});
+
 describe('Codex assistant text streaming contract', () => {
   it.each(['completed', 'failed', 'interrupted'])('isolates failed sampling items when the retry turn is %s', async (status) => {
     const rt = newCodexRuntimeState();
@@ -472,6 +490,21 @@ describe('Cindy call_tool translation', () => {
     } }, q, makeCtx(newCodexRuntimeState()));
     const events = await collect(q);
     expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName } });
+  });
+
+  it.each([
+    [{ name: 'create_workers', args: { workers: [] } }, 'mcp:cindy_orca:create_workers', { workers: [] }],
+    [{ name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } }, 'mcp:cindy_orca:send_to_worker', { target_session_id: 'w-1', message: 'hi' }],
+    [{ name: ' list_workers', args: {} }, 'mcp:cindy_orca:call_tool', { name: ' list_workers', args: {} }],
+    [{ name: 'create_workers', args: {}, extra: true }, 'mcp:cindy_orca:call_tool', { name: 'create_workers', args: {}, extra: true }],
+    [{ name: 'call_tool', args: {} }, 'mcp:cindy_orca:call_tool', { name: 'call_tool', args: {} }],
+  ] as const)('unwraps only strict cindy_orca call_tool envelopes', async (arguments_, expectedName, expectedInput) => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateItemNotification('started', { threadId: 't', turnId: 'u', item: {
+      type: 'mcpToolCall', id: 'm-orca', server: 'cindy_orca', tool: 'call_tool', arguments: arguments_,
+    } }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName, input: expectedInput } });
   });
 });
 
@@ -1038,6 +1071,8 @@ describe('translateErrorNotification', () => {
     { message: 'HTTP 401: user not allowed to access model' },
     { message: 'HTTP 429: user not allowed to access model' },
     { message: 'HTTP 503: user not allowed to access model' },
+    { message: 'HTTP 503: Access to Anthropic models is not allowed for this account.' },
+    { message: 'HTTP 400: {"error":{"type":"invalid_request_error","message":"max_tokens is too large"}}' },
     { message: 'HTTP 403: authentication_failed user not allowed to access model' },
     { message: 'Reconnecting... 1/5', additionalDetails: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: 'unauthorized' },
     { message: 'Reconnecting... 1/5', additionalDetails: 'HTTP 403: user not allowed to access model',
@@ -1087,6 +1122,24 @@ describe('translateErrorNotification', () => {
     });
     expect(notFound).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
     expect(notFound.message).not.toMatch(/access denied|cannot access/i);
+  });
+
+  it.each([
+    { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
+    { message: '{"code":"user_model_access_denied"}' },
+    { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+    { message: 'unexpected status 400 Bad Request: {"type":"error","error":{"type":"invalid_request_error","message":"Access to Anthropic models is not allowed for this account."}}' },
+  ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', isTerminal: true, willRetry: false,
+      message: expect.stringMatching(/access denied|cannot access/i),
+    }) })]);
   });
 
   it('classifies only the nested account-denial envelope and preserves its safe explanation', () => {
@@ -1223,6 +1276,22 @@ describe('translateErrorNotification', () => {
       expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE|EOF/);
     },
   );
+
+  it('preserves a structured payment-required status without forwarding upstream details', async () => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({
+      threadId: 'thread-1', turnId: 'turn-1', willRetry: false,
+      error: { message: '{"code":"400"}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 402 } } as never,
+        additionalDetails: 'https://private.invalid/?token=secret PRIVATE_RESPONSE' },
+    }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: {
+      message: '{"code":"400"} (HTTP 402)', errorStatus: 402,
+      codexErrorInfo: 'responseTooManyFailedAttempts', isTerminal: true, willRetry: false,
+    } })]);
+    expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE/);
+  });
 
   it.each([undefined, null, 200, 401, 403, 429, 529, 502.5, '502', NaN])(
     'does not invent gateway diagnostics for an absent or other status: %s', status => {
