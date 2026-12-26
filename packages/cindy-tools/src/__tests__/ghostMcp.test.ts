@@ -3127,6 +3127,72 @@ describe('Cindy MCP transport', () => {
     expect(hostSignal.aborted).toBe(true);
   });
 
+  it('coerces stringified JSON and null args in progressive call_tool without drifting schema or weakening validation', async ({ onTestFinished }) => {
+    const deps = fakeDeps({ progressiveDisclosure: true });
+    const callGhostTool = vi.spyOn(deps, 'callGhostTool');
+    const listAwakeGhosts = vi.spyOn(deps, 'listAwakeGhosts');
+    const { client, close } = await connected(deps);
+    onTestFinished(close);
+
+    const callToolDef = (await client.listTools()).tools.find(tool => tool.name === 'call_tool');
+    expect(JSON.stringify(callToolDef?.inputSchema)).toBe(JSON.stringify({
+      type: 'object',
+      properties: {
+        name: { type: 'string', minLength: 1 },
+        args: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: {} },
+      },
+      required: ['name'],
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      additionalProperties: false,
+    }));
+
+    const longPrompt = 'p'.repeat(2500);
+    const stringifiedRes = await client.callTool({
+      name: 'call_tool',
+      arguments: {
+        name: 'ghost_call',
+        args: JSON.stringify({ ghost_id: 'art', tool: 'gen_image', args: { prompt: longPrompt } }),
+      },
+    });
+    expect(payload(stringifiedRes)).toMatchObject({ ok: true, result: { done: true } });
+    expect(callGhostTool).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ghostId: 'art', tool: 'gen_image', args: { prompt: longPrompt },
+    }));
+
+    const nullRes = await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'ghost_list', args: null },
+    });
+    expect(payload(nullRes)).toMatchObject({ ok: true, ghosts: [ART_GHOST] });
+    expect(listAwakeGhosts).toHaveBeenCalledOnce();
+
+    callGhostTool.mockClear();
+    listAwakeGhosts.mockClear();
+    expect(payload(await client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'ghost_call', args: null },
+    }), true)).toMatchObject({ errorCode: 'INVALID_ARGS' });
+
+    for (const badArguments of [
+      { name: 'ghost_list', args: 'not json' },
+      { name: 'ghost_list', args: '[]' },
+      { name: 'ghost_list', args: '42' },
+      { name: 'ghost_list', args: 'true' },
+      { name: 'ghost_list', args: 'null' },
+      { name: 'ghost_list', args: '"text"' },
+      { name: 'ghost_list', args: [] },
+      { name: 'ghost_list', args: 42 },
+      { name: 'ghost_list', args: true },
+      { name: 'ghost_list', args: '{}', extra: true },
+      { name: 'ghost_list', args: null, extra: true },
+    ] as Record<string, unknown>[]) {
+      const rejected = await client.callTool({ name: 'call_tool', arguments: badArguments });
+      expect(rejected.isError, JSON.stringify(badArguments)).toBe(true);
+    }
+    expect(callGhostTool).not.toHaveBeenCalled();
+    expect(listAwakeGhosts).not.toHaveBeenCalled();
+  });
+
   it('rejects misplaced ghost_call arguments before invoking the plugin', async () => {
     const callGhostTool = vi.fn<CindyGhostsMcpDeps['callGhostTool']>(async ({ args }) => ({ ok: true, result: args }));
     const { client, close } = await connected(fakeDeps({ callGhostTool }));

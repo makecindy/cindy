@@ -1558,6 +1558,28 @@ describe('interaction shared model', () => {
     })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'ghost_market_install {"slug":"demo"}' });
     expect(describePermissionAction('mcp:cindy:call_tool', { name: 'deliver_files', args: { path: '/tmp/a' } })).toMatchObject({ kind: 'mcp', subject: 'cindy' });
     expect(describePermissionAction('mcp__cindy__call_tool', { name: 'media', args: {} })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'media' });
+
+    const longBody = 'x'.repeat(600);
+    const stringifiedRemoteInput = {
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: {
+        name: 'ghost_call',
+        args: JSON.stringify({ ghost_id: 'demo', tool: 'send', args: { body: longBody }, device: 'other-mac' }),
+      },
+    };
+    expect(describePermissionAction('mcp:cindy', stringifiedRemoteInput)).toMatchObject({
+      kind: 'plugin',
+      subject: 'demo',
+      device: 'other-mac',
+    });
+    const remoteTitle = permissionTitle({ toolName: 'mcp:cindy', input: stringifiedRemoteInput });
+    expect(remoteTitle).toContain('demo');
+    expect(remoteTitle).toContain('other-mac');
+    expect(describePermissionAction('mcp:cindy:call_tool', {
+      name: 'ghost_list',
+      args: null,
+    })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'ghost_list' });
   });
 
   it('does not unwrap malformed Cindy call_tool envelopes', () => {
@@ -1568,6 +1590,10 @@ describe('interaction shared model', () => {
       { name: 'list_tools', args: {} },
       { name: 'ghost_start_demo', args: {} },
       { name: 'deliver_files', args: [] },
+      { name: 'ghost_call', args: '{bad-json' },
+      { name: 'ghost_call', args: '[]' },
+      { name: 'ghost_call', args: '123' },
+      { name: 'ghost_call', args: 'null' },
     ]) {
       expect(describePermissionAction('mcp:cindy:call_tool', input)).toEqual({ kind: 'mcp', subject: 'cindy', preview: `call_tool ${JSON.stringify(input)}` });
     }
@@ -1590,6 +1616,8 @@ describe('interaction shared model', () => {
       { name: 'call_tool', args: {} },
       { name: 'list_tools', args: {} },
       { name: 'create_workers', args: [] },
+      { name: 'send_to_worker', args: JSON.stringify({ target_session_id: 'w-1' }) },
+      { name: 'list_workers', args: null },
     ]) {
       expect(describePermissionAction('mcp:cindy_orca:call_tool', input)).toEqual({
         kind: 'mcp',

@@ -62,6 +62,15 @@ describe('message normalize shared model', () => {
     expect(parseMessageToolUse(message({ id: 'codex', role: 'tool_use', content: {
       toolName, input: { name: 'ghost_call', args },
     } }))).toMatchObject({ toolName: 'mcp:cindy:ghost_call', input: args });
+    expect(parseMessageToolUse(message({ id: 'codex-str', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_call', args: JSON.stringify(args) },
+    } }))).toMatchObject({ toolName: 'mcp:cindy:ghost_call', input: args });
+    expect(parseMessageToolUse(message({ id: 'codex-null', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_list', args: null },
+    } }))).toMatchObject({ toolName: 'mcp:cindy:ghost_list', input: {} });
+    expect(parseMessageToolUse(message({ id: 'codex-bad-json', role: 'tool_use', content: {
+      toolName, input: { name: 'ghost_call', args: '{bad' },
+    } }))).toMatchObject({ toolName, input: { name: 'ghost_call', args: '{bad' } });
     expect(parseMessageToolUse(message({ id: 'bad', role: 'tool_use', content: {
       toolName, input: { name: 'ghost_call', args, extra: true },
     } }))).toMatchObject({ toolName, input: { name: 'ghost_call', args, extra: true } });
@@ -72,6 +81,12 @@ describe('message normalize shared model', () => {
     expect(parseMessageToolUse(message({ id: 'orca-ok', role: 'tool_use', content: {
       toolName, input: { name: 'send_to_worker', args },
     } }))).toMatchObject({ toolName: 'mcp:cindy_orca:send_to_worker', input: args });
+    expect(parseMessageToolUse(message({ id: 'orca-str', role: 'tool_use', content: {
+      toolName, input: { name: 'send_to_worker', args: JSON.stringify(args) },
+    } }))).toMatchObject({ toolName, input: { name: 'send_to_worker', args: JSON.stringify(args) } });
+    expect(parseMessageToolUse(message({ id: 'orca-null', role: 'tool_use', content: {
+      toolName, input: { name: 'list_workers', args: null },
+    } }))).toMatchObject({ toolName, input: { name: 'list_workers', args: null } });
     expect(parseMessageToolUse(message({ id: 'orca-bad', role: 'tool_use', content: {
       toolName, input: { name: 'send_to_worker', args, extra: true },
     } }))).toMatchObject({ toolName, input: { name: 'send_to_worker', args, extra: true } });

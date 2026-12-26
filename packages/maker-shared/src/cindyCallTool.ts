@@ -4,12 +4,22 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
+function readCindyCallArgs(value: unknown): unknown {
+  if (value === null) return {};
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
 export function unwrapCindyCallToolEnvelope(value: unknown): { name: string; args: Record<string, unknown> } | null {
   if (!isPlainObject(value)) return null;
   if (Object.keys(value).some(key => key !== 'name' && key !== 'args')) return null;
   const name = value.name;
   if (typeof name !== 'string' || name.length === 0 || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || name.startsWith('ghost_start_')) return null;
-  const args = value.args;
+  const args = readCindyCallArgs(value.args);
   if (args !== undefined && !isPlainObject(args)) return null;
   return { name, args: args ?? {} };
 }

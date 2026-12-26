@@ -325,6 +325,46 @@ describe('desktop Claude read-only allowlist', () => {
     }
   });
 
+  it('enforces approval consistently when cindy call_tool receives stringified args', () => {
+    setGhostToolApprovalResolver(({ ghostId, tool }) => {
+      if (ghostId === 'demo' && tool === 'read') return { declared: 'auto' };
+      if (ghostId === 'demo' && tool === 'write') return { declared: 'each-call' };
+      return null;
+    });
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: { name: 'ghost_call', args: JSON.stringify({ ghost_id: 'demo', tool: 'write', args: { body: 'secret' } }) },
+    })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: { name: 'ghost_call', args: JSON.stringify({ ghost_id: 'demo', tool: 'read', device: 'other-mac' }) },
+    })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: { name: 'ghost_market_install', args: JSON.stringify({ ghost_id: 'demo' }) },
+    })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: { name: 'ghost_plugin_settings', args: JSON.stringify({ operation: { action: 'update' } }) },
+    })).toBe('prompt-each-time');
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: { name: 'ghost_call', args: JSON.stringify({ ghost_id: 'demo', tool: 'read' }) },
+    })).toBe('auto-approve');
+    for (const args of ['not json', '[]', '42', 'true', 'null']) {
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy',
+        toolName: 'call_tool',
+        toolParams: { name: 'ghost_info', args },
+      })).toBe('prompt-each-time');
+    }
+  });
+
   it('stays consistent with the shared approval policy', () => {
     for (const tool of getDesktopClaudeReadOnlyAllowedTools()) {
       const [serverName, ...rest] = tool.slice('mcp__'.length).split('__');
