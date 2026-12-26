@@ -229,7 +229,7 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         if (this.socket === socket) {
           this.socket = undefined;
           this.connected = false;
-          this.started = false;
+          this.stopKeepAlive();
         }
         if (terminateSocket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
           socket.terminate();
@@ -587,6 +587,7 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
 
   private resetState(): void {
     this.stopRequested = false;
+    this.started = false;
     this.stopKeepAlive();
     this.sequence = 1;
     this.sentAudioMs = 0;

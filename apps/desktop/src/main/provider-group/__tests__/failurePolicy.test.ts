@@ -1,7 +1,7 @@
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator';
-import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator';
+import { classifyCodexError, newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
 import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
 import type { AgentEvent } from '../../../../../../packages/maker-core/src/types/events';
@@ -46,6 +46,7 @@ it.each([
   [`HTTP 429: ${gatewayBody}`, switchTo('usage-limit')],
   ['400: upstream connection reset', switchTo('failed')],
   [`Connection reset after 400: ${gatewayBody}`, switchTo('failed')],
+  ['invalid_authentication_error: The API Key appears to be invalid or may have expired', switchTo('auth')],
 ] as const)('settles one Pi failure and routes it by cause (%s)', async (errorMessage, expected) => {
   const ctx = createPiTranslateContext(createConsoleLogger());
   const queue = createAsyncQueue<AgentEvent>();
@@ -93,6 +94,21 @@ it('switches source when Codex reports the selected model missing with HTTP 400'
 
 describe('decideProviderGroupFailure — the account on that computer', () => {
   it.each([
+    ['invalid_request_error: The API Key appears to be invalid or may have expired', 'failed'],
+    ['other_invalid_authentication_error: The API Key appears to be invalid or may have expired', 'failed'],
+  ])('classifies unstructured provider errors by their exact type (%s)', (message, cause) => {
+    expect(decideProviderGroupFailure({ message }, 'run')).toEqual(switchTo(cause));
+  });
+
+  it.each([
+    { sdkError: 'invalid_authentication_error', message: 'The API Key appears to be invalid or may have expired' },
+    { message: '{"error":{"type":"invalid_authentication_error","message":"The API Key appears to be invalid or may have expired"}}' },
+  ])('recognizes the provider authentication error type without an HTTP status', signals => {
+    expect(decideProviderGroupFailure(signals, 'run')).toEqual(switchTo('auth'));
+    expect(decideProviderGroupFailure({ ...signals, errorStatus: 503 }, 'run')).toEqual(switchTo('failed'));
+  });
+
+  it.each([
     'Check settings',
     'Check quota or usage limit settings',
     'authentication failed',
@@ -114,6 +130,7 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     ['legacy quota text', { message: 'quota exhausted' }, switchTo('usage-limit')],
     ['usage limit (Claude tag)', { sdkError: 'rate_limit' }, switchTo('usage-limit')],
     ['usage limit (Codex tag)', { codexErrorInfo: 'usageLimitExceeded' }, switchTo('usage-limit')],
+    ['structured payment required', classifyCodexError({ message: '{"code":"400"}', codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 402 } } as never }).data, switchTo('usage-limit')],
     ['rate limit (Codex 0.156 tag)', { codexErrorInfo: 'rateLimitExceeded' }, switchTo('usage-limit')],
     ['billing depleted', { sdkError: 'billing_error' }, switchTo('usage-limit')],
     ['confirmed Codex request budget', { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' }, switchTo('usage-limit')],

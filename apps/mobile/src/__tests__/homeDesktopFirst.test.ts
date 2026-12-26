@@ -554,7 +554,7 @@ describe('mobile home desktop-first surface', () => {
     expect(vendorIconSource).not.toContain('viewBox="136 137 282 158"');
     expect(vendorIconSource).not.toContain('transform="translate(');
     expect(vendorIconSource).toContain('tracks={RUNNING_BREATH_TRACKS}');
-    expect(homeSource).toContain('const sessionIsRunning = useSessionRunning(latestItem.session.id) || orcaWorkerRunning;');
+    expect(homeSource).toContain('const sessionIsRunning = useSessionRunningOrStarting(latestItem.session.id) || orcaWorkerRunning;');
     expect(homeSource).not.toContain('useRemoteSessionStoreVersion();');
     expect((homeSource.match(/useRemoteHomeStatusVersion\(\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
     expect(homeSource).toContain('remoteSessionStore.subscribeHomeStatus');
