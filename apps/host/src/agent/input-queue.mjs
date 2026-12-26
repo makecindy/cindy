@@ -1170,7 +1170,7 @@ export function createInputQueue(deps) {
             coordinator.cancelUsageLimitWait(id);
             await cancelStartupWait(id, assertWritable);
             assertOwner();
-            return coordinator.getProjection(id);
+            return project(coordinator.getProjection(id));
           },
           clearSession: (id, clearedAt) => api.clearSession(id, clearedAt, request),
           compactInput: (id, options, userName) => api.compactInput(id, options, userName, request),
