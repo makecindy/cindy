@@ -73,6 +73,7 @@ import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInter
 import { uiText } from '../../../desktop/src/main/uiText.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { isGatewayProxyTokenRecoveryErrorEventForProvider } from '../../../desktop/src/main/maker-ipc/gatewayProxyTokenRecovery.ts';
+import { rememberRotationContext } from '../../../desktop/src/main/maker-ipc/botRotationContext.ts';
 import { contextSnapshotForEvent } from '../../../desktop/src/main/maker-ipc/sessionContextSnapshot.ts';
 import { recordHostContextSnapshot } from './context-usage.ts';
 import { readTerminalTurnErrorSignals } from '../../../desktop/src/main/maker-ipc/terminalTurnErrorSignals.ts';
@@ -778,7 +779,9 @@ export function createTurnExecutor(deps) {
       if (!turn || turn.session !== session || !deps.isCurrent()) return;
       const contextSnapshot = contextSnapshotForEvent(session, event);
       const recordContextSnapshot = () => {
-        if (contextSnapshot) void recordHostContextSnapshot(sessionId, contextSnapshot.contextTokens, contextSnapshot.contextWindow);
+        if (!contextSnapshot) return;
+        rememberRotationContext(session, event, contextSnapshot.contextTokens);
+        void recordHostContextSnapshot(sessionId, contextSnapshot.contextTokens, contextSnapshot.contextWindow);
       };
       if (event.turnScope !== 'background') {
         if (event.hostProjection) return;
