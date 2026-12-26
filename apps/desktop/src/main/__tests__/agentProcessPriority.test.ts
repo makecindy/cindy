@@ -466,6 +466,8 @@ describe('agent process discovery', () => {
 
     const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
     const script = String(argv[argv.indexOf('-Command') + 1] ?? '');
+    expect(script.split(/\r?\n/, 1)[0]).toBe('[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)');
+    expect(cpMock.lastArgs[2]).toMatchObject({ encoding: 'utf8' });
     expect(script).toContain(`ProcessId=${codexPid} OR ProcessId=${claudePid} OR ProcessId=${recycledPid}`);
     expect(script).not.toContain(codexExe);
     expect(script).not.toContain(claudeExe);

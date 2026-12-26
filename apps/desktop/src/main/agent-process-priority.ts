@@ -225,6 +225,7 @@ export function buildWindowsScanScript(
 ): string {
   const filter = WINDOWS_AGENT_PROCESS_NAMES.map((name) => `Name='${name}'`).join(' OR ');
   const lines = [
+    '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
     `Get-CimInstance Win32_Process -Filter "${filter}" |`,
     'ForEach-Object {',
     '  $cmd = ([string]$_.CommandLine) -replace "`r|`n", " "',
