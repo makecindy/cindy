@@ -269,13 +269,24 @@ function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string
     const child = execFile(
       'git',
       ['check-ignore', '--stdin', '-z'],
-      { cwd: workdir, timeout: 5_000, windowsHide: true, encoding: 'buffer', maxBuffer: MAX_IGNORE_BYTES },
+      {
+        cwd: workdir, timeout: 5_000, windowsHide: true, encoding: 'buffer', maxBuffer: MAX_IGNORE_BYTES,
+        env: { ...process.env, LC_ALL: 'C' },
+      },
       (error, stdout, stderr) => {
         if (!failed && retry && error?.code === 128 && batch.length > 1) {
           const message = stderr.toString('utf8');
           const rejected = batch.find((file) => message.includes(`'${file}'`));
           if (rejected) {
-            resolve(runGitCheckIgnore(workdir, batch.filter((file) => file !== rejected), ignored, false));
+            // Git stops at the first path inside a submodule. Drop its descendants together.
+            const marker = `'${rejected}' is in submodule '`;
+            const start = message.indexOf(marker);
+            const modulePath = start < 0 ? '' : message.slice(start + marker.length, message.lastIndexOf("'"));
+            const segment = path.sep + modulePath.split('/').join(path.sep) + path.sep;
+            const index = modulePath ? rejected.lastIndexOf(segment) : -1;
+            const prefix = index < 0 ? null : rejected.slice(0, index + segment.length);
+            const remaining = batch.filter((file) => prefix ? !file.startsWith(prefix) : file !== rejected);
+            resolve(remaining.length ? runGitCheckIgnore(workdir, remaining, ignored, prefix !== null) : undefined);
             return;
           }
         }

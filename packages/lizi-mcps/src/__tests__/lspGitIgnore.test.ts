@@ -117,6 +117,22 @@ describe('filterGitIgnoredUris', () => {
     expect(git).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['sub/a.ts', 'sub/b.ts'],
+    ['sub/a.ts', 'other/b.ts'],
+    ['sub/a.ts', 'sub/deep/b.ts'],
+  ])('keeps filtering ignored files alongside %s and %s', async (a, b) => {
+    init();
+    for (const dir of ['sub', 'other']) {
+      execFileSync('git', ['update-index', '--add', '--cacheinfo', '160000,' + '1'.repeat(40) + ',' + dir], {
+        cwd: root, windowsHide: true,
+      });
+    }
+    const ignored = uri('vendor/generated.ts');
+    expect(await filterGitIgnoredUris(root, [uri(a), ignored, uri(b), uri('visible.ts')])).toEqual(new Set([ignored]));
+    expect(git).toHaveBeenCalledTimes(b.startsWith('other/') ? 3 : 2);
+  });
+
   it('retains all paths when nothing matches, outside Git or with no Git executable', async () => {
     const files = [uri('a.ts')];
     expect(await filterGitIgnoredUris(root, [])).toEqual(new Set());
