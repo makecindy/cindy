@@ -128,7 +128,8 @@ async function settleDeviceRequest(request: TaskMigrationRequest, admission: Tas
     delivery();
     const projects = await taskProjects(scope, receiver, input.profile);
     delivery();
-    return { supported: true, deviceId: self, projects, ...(request.peerMove === 1 && { taskMove: true }),
+    return { supported: true, deviceId: self, projects,
+      ...(request.peerMove === 1 && { taskMove: true, peerMove: 1 as const }),
       agents: acpProviders.length ? ['acp'] : [], acpProviders };
   }
   if (request.action === 'preflight') {

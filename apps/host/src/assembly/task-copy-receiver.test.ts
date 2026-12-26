@@ -112,7 +112,7 @@ test('Host receiver offers plain ACP copies only and refuses other requests befo
   const f = await fixture(t);
   const { invoke, request, journal } = target(f);
   assert.deepEqual(await invoke({ action: 'caps', peerMove: 1 }),
-    { supported: true, deviceId: 'self', projects: [], taskMove: true, agents: ['acp'], acpProviders: [f.providerId] });
+    { supported: true, deviceId: 'self', projects: [], taskMove: true, peerMove: 1, agents: ['acp'], acpProviders: [f.providerId] });
   const resources = { transferBytes: 1, unpackedBytes: 1, contextBytes: 1, manifestBytes: 1, repositoryBytes: 0, entries: 1 };
   assert.deepEqual(await invoke({ action: 'preflight', targetProject: null, resources }),
     { supported: true, deviceId: 'self', peerCopy: 1, peerMove: 1, peerProject: 1, peerMedia: 1 });

@@ -169,7 +169,7 @@ export function createTaskCopySource(input: {
         const reason = taskPeerRefusal(reply.error);
         throw new Error(waitJob && reason === 'MIGRATION_PEER_REJECTED' ? taskWaitFailure(reply.error) : reason);
       }
-      const view = reply.result as TaskMigrationView;
+      const view = reply.result as TaskMigrationView & { peerMove?: unknown };
       if (view?.supported !== true || view.deviceId !== id) unsupported();
       return view;
     };
@@ -180,7 +180,7 @@ export function createTaskCopySource(input: {
         return {
           supported: true, deviceId: id,
           ...(view.copyEstimate && { copyEstimate: true }),
-          ...(view.taskMove === true && { taskMove: true }),
+          ...(view.taskMove === true && view.peerMove === 1 && { taskMove: true }),
           ...(Array.isArray(view.agents) && { agents: view.agents.filter(agent => agent === 'acp') }),
           ...(Array.isArray(view.acpProviders) && { acpProviders: view.acpProviders }),
           ...(Array.isArray(view.projects) && { projects: view.projects.filter(item => typeof item === 'string') }),

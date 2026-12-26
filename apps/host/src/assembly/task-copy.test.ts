@@ -41,7 +41,7 @@ function fakePeer() {
   const stored = new Map<string, Buffer>();
   const state = {
     refusal: undefined as { action: 'caps' | 'preflight' | 'receive' | 'receipt' | 'cancel-receive'; error: object; stage?: 'receiving' | 'active' | 'unavailable' } | undefined,
-    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[], taskMove: true as unknown,
+    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[], taskMove: true as unknown, peerMove: 1 as unknown,
     onUpload: undefined as ((signal: AbortSignal, size: number, progress: (bytes: number) => void) => void | Promise<void>) | undefined,
     onInvoke: undefined as ((action: TaskMigrationRequest['action']) => void | Promise<void>) | undefined,
     onReceive: undefined as (() => Promise<void>) | undefined, received: undefined as Receive | undefined,
@@ -72,7 +72,8 @@ function fakePeer() {
       if (request.action === 'caps') {
         if (state.capsError) throw state.capsError;
         return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects,
-          ...(state.taskMove !== undefined && { taskMove: state.taskMove }) });
+          ...(state.taskMove !== undefined && { taskMove: state.taskMove }),
+          ...(state.peerMove !== undefined && { peerMove: state.peerMove }) });
       }
       if (request.action === 'preflight') return ok(state.plan);
       if (request.action === 'receive') {
@@ -1177,6 +1178,14 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   const caps = await call(null, { action: 'caps' });
   assert.equal(caps.taskMove, true);
   assert.equal((await call('peer', { action: 'caps' })).taskMove, true);
+  assert.equal('peerMove' in await call('peer', { action: 'caps' }), false);
+  f.remote.peerMove = undefined;
+  assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  for (const invalidPeerMove of [false, true, '1', 2]) {
+    f.remote.peerMove = invalidPeerMove;
+    assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  }
+  f.remote.peerMove = 1;
   f.remote.taskMove = undefined;
   assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
   for (const nonTrue of [false, 1, 'true']) {
