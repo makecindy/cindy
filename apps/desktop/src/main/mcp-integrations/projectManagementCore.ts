@@ -229,17 +229,12 @@ async function hasImportedProject(context: LocalProjectContext, directory: strin
     .innerJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
     .where(and(
       or(
-        and(
-          isNull(sessions.projectDir),
-          workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
-        ),
-        and(
-          workingDirSqlGroupsToProject(sessions.projectDir, logical.workingDir),
-          or(
-            workingDirSqlEquals(sessions.workingDir, logical.workingDir),
-            workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
-          ),
-        ),
+        isNull(sessions.projectDir),
+        workingDirSqlGroupsToProject(sessions.projectDir, logical.workingDir),
+      ),
+      or(
+        workingDirSqlEquals(sessions.workingDir, logical.workingDir),
+        workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
       ),
       eq(sessions.workspaceKind, 'project'),
       isNull(sessions.remoteHostId),

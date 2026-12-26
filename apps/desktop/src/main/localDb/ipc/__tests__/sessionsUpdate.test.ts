@@ -3345,6 +3345,76 @@ it.each([
     .resolves.toMatchObject({ workspaceKind: 'project', projectDir, workingDir: projectDir });
 });
 
+it.each([
+  ['.claude/worktrees/x', 'active'],
+  ['.worktrees/x', 'active'],
+  ['.claude/worktrees/x', 'archived'],
+] as const)('keeps imported null-project_dir worktree sessions as projects directly and from the main directory (%s, %s)', async (suffix, status) => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const projectDir = `${root}/imported-wt-repo`;
+  const workingDir = `${projectDir}/${suffix}`;
+  await mkdir(workingDir, { recursive: true });
+  runSessionImportTransaction(db, {
+    action: 'begin',
+    now: 3,
+    session: {
+      id: 'imported-wt',
+      title: 'Imported worktree',
+      workingDir,
+      workspaceKind: 'project',
+      agentKind: 'codex',
+      model: 'fixture',
+      status,
+      createdAt: 1,
+      updatedAt: 2,
+      userSendAt: 2,
+    },
+    record: {
+      source: 'claude-code',
+      sourceSessionId: `src-${suffix}-${status}`,
+      originalCwd: workingDir,
+      mode: 'handoff',
+    },
+  });
+  runSessionImportTransaction(db, {
+    action: 'commit',
+    sessionId: 'imported-wt',
+    now: 4,
+    unhide: true,
+    status: 'ready',
+  });
+  expect(db.prepare("SELECT project_dir FROM sessions WHERE id = 'imported-wt'").get())
+    .toEqual({ project_dir: null });
+
+  const settings = path.join(root, 'sidebar-settings.json');
+  const task = { workspaceKind: 'project' as const, agentKind: 'codex' as const, model: 'fixture' };
+  try {
+    expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
+    expect(await readNewTaskWorkspaceKind(projectDir)).toBe('project');
+
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${projectDir}`] }));
+    expect(await readNewTaskWorkspaceKind(projectDir)).toBe('dialogue');
+    await expect(invokeCreate({ ...task, id: 'hidden-main', workingDir: projectDir }))
+      .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${workingDir}`] }));
+    expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+    await expect(invokeCreate({ ...task, id: 'hidden-wt', workingDir }))
+      .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [] }));
+    await expect(invokeCreate({ ...task, id: 'direct-wt', workingDir }))
+      .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir, workingDir });
+    db.prepare("DELETE FROM sessions WHERE id = 'direct-wt'").run();
+
+    await expect(invokeCreate({ ...task, id: 'main-dir', workingDir: projectDir }))
+      .resolves.toMatchObject({ workspaceKind: 'project', projectDir, workingDir: projectDir });
+  } finally {
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [] }));
+  }
+});
+
 it('keeps a new local task in an existing visible project when only null-project_dir worktree sessions exist', async () => {
   const db = h.sqlite!;
   const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
