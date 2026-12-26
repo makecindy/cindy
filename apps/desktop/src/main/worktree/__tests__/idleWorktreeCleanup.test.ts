@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import promisesFs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,7 @@ import {
   listWorktreeStorageOverview,
   logRepositoryCheckFailure,
   readWorktreeDiskSnapshot,
+  readVolumeDiskSpace,
   runIdleWorktreeAutoCleanupIfEnabled,
   setWorktreeAutoCleanupPolicy,
   type IdleCleanupDeps,
@@ -50,6 +52,37 @@ function makeMemoryPolicyStore() {
 
 beforeAll(() => {
   root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-idle-cleanup-unit-')));
+});
+
+describe('readVolumeDiskSpace', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('uses macOS important-usage capacity when available', async () => {
+    vi.spyOn(promisesFs, 'statfs').mockResolvedValue({ bsize: 1n, blocks: 200n, bavail: 16n } as never);
+    const readImportantCapacity = vi.fn(() => 160);
+
+    await expect(readVolumeDiskSpace('/repo', { platform: 'darwin', readImportantCapacity }))
+      .resolves.toEqual({ freeBytes: 160, totalBytes: 200 });
+    expect(readImportantCapacity).toHaveBeenCalledExactlyOnceWith('/repo');
+  });
+
+  it('falls back to statfs when the macOS API is unavailable', async () => {
+    vi.spyOn(promisesFs, 'statfs').mockResolvedValue({ bsize: 1n, blocks: 200n, bavail: 16n } as never);
+
+    await expect(readVolumeDiskSpace('/repo', { platform: 'darwin', readImportantCapacity: () => null }))
+      .resolves.toEqual({ freeBytes: 16, totalBytes: 200 });
+  });
+
+  it('keeps statfs as the non-macOS fallback', async () => {
+    vi.spyOn(promisesFs, 'statfs').mockResolvedValue({ bsize: 1n, blocks: 200n, bavail: 16n } as never);
+    const readImportantCapacity = vi.fn(() => 160);
+
+    await expect(readVolumeDiskSpace('/repo', { platform: 'linux', readImportantCapacity }))
+      .resolves.toEqual({ freeBytes: 16, totalBytes: 200 });
+    expect(readImportantCapacity).not.toHaveBeenCalled();
+  });
 });
 
 afterAll(() => {

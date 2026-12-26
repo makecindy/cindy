@@ -252,6 +252,20 @@ describe('worktreeStorageModel', () => {
     expect(healthyVm.isDiskLow).toBe(false);
     expect(healthyVm.isDiskCritical).toBe(false);
 
+    const lowBoundaryVm = computeWorktreeStorageViewModel({
+      response: makeCandidatesResponse({
+        diskFreeBytes: 20 * GB,
+        diskTotalBytes: 200 * GB,
+      }),
+      isWorktreeSession: false,
+      currentWorktreePath: null,
+      currentSessionId: null,
+      activeSessions: [],
+      runningSessionIds: new Set(),
+    });
+    expect(lowBoundaryVm.isDiskLow).toBe(false);
+    expect(lowBoundaryVm.isDiskCritical).toBe(false);
+
     const lowDiskVm = computeWorktreeStorageViewModel({
       response: makeCandidatesResponse({
         diskFreeBytes: 18 * GB,
@@ -314,6 +328,20 @@ describe('worktreeStorageModel', () => {
     });
     expect(criticalVm.isDiskLow).toBe(true);
     expect(criticalVm.isDiskCritical).toBe(true);
+
+    const criticalBoundaryVm = computeWorktreeStorageViewModel({
+      response: makeCandidatesResponse({
+        diskFreeBytes: 10 * GB,
+        diskTotalBytes: 200 * GB,
+      }),
+      isWorktreeSession: false,
+      currentWorktreePath: null,
+      currentSessionId: null,
+      activeSessions: [],
+      runningSessionIds: new Set(),
+    });
+    expect(criticalBoundaryVm.isDiskLow).toBe(true);
+    expect(criticalBoundaryVm.isDiskCritical).toBe(false);
   });
 
   it.each([

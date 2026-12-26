@@ -1,6 +1,8 @@
 import { STORAGE_CHECKOUT_SAMPLE, STORAGE_OVERVIEW_PROBE_CANDIDATES, STORAGE_PROBE_CANDIDATES, startWorktreeProbeMetric, withWorktreeProbeEntry, readWorktreeStorageCursor, writeWorktreeStorageCursor, shareWorktreeProbeScan } from './worktreeProbeDemand.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import nodeFs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -67,6 +69,91 @@ type RuntimeGuard = <T>(task: (isHeld: () => boolean) => Promise<T>) => Promise<
 let runtimeGuard: RuntimeGuard = (task) => task(() => false);
 export function configureWorktreeCleanupRuntimeGuard(next: RuntimeGuard): void { runtimeGuard = next; }
 const log = createLogger('idleWorktreeCleanup');
+
+interface MacImportantCapacityNative {
+  volumeAvailableCapacityForImportantUsage(path: string): number | null;
+}
+
+let macImportantCapacityNative: MacImportantCapacityNative | null | undefined;
+let macImportantCapacityNativePath: string | null | undefined;
+
+export function configureMacImportantCapacityNativePath(next: string | null): void {
+  macImportantCapacityNativePath = next;
+  macImportantCapacityNative = undefined;
+}
+
+function macNativeErrorCode(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : null;
+}
+
+function macNativeFailureReason(error: unknown, modulePath?: string): string {
+  const code = macNativeErrorCode(error);
+  const message = error instanceof Error ? error.message.toLowerCase() : '';
+  const firstLine = message.split('\n', 1)[0] ?? '';
+  if (
+    (code === 'ENOENT' || code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND') &&
+    modulePath &&
+    firstLine.includes(modulePath.toLowerCase())
+  ) {
+    return 'optional-module-missing';
+  }
+  if (code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND') return 'native-dependency-missing';
+  if (code === 'CINDY_MACOS_DISK_SPACE_QUERY_FAILED') return 'capacity-query-failed';
+  if (code === 'ERR_DLOPEN_FAILED') {
+    if (/(?:wrong|invalid|unsupported).*(?:arch|architecture)|mach-o/.test(message)) return 'architecture-mismatch';
+    if (/sign|library validation/.test(message)) return 'code-signature-validation';
+    return 'native-loader-rejected-module';
+  }
+  if (code === 'EACCES' || code === 'EPERM') return 'native-module-access-denied';
+  return 'native-module-unavailable';
+}
+
+function readMacImportantCapacity(pathname: string): number | null {
+  if (process.platform !== 'darwin') return null;
+  if (macImportantCapacityNative === undefined) {
+    const modulePath = macImportantCapacityNativePath !== undefined
+      ? macImportantCapacityNativePath
+      : typeof process.resourcesPath === 'string'
+        ? path.join(process.resourcesPath, 'tools/macos-disk-space/cindy-macos-disk-space.node')
+        : null;
+    if (!modulePath) {
+      macImportantCapacityNative = null;
+    } else {
+      try {
+        const moduleFile = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+        const native = createRequire(moduleFile)(modulePath) as Partial<MacImportantCapacityNative>;
+        if (typeof native.volumeAvailableCapacityForImportantUsage !== 'function') {
+          macImportantCapacityNative = null;
+          log.warn('macOS disk-space native module fallback', {
+            stage: 'validate',
+            reason: 'missing-capacity-export',
+          });
+        } else {
+          macImportantCapacityNative = native as MacImportantCapacityNative;
+        }
+      } catch (error) {
+        macImportantCapacityNative = null;
+        if (macNativeFailureReason(error, modulePath) !== 'optional-module-missing') {
+          log.warn('macOS disk-space native module fallback', {
+            stage: 'load',
+            reason: macNativeFailureReason(error, modulePath),
+          });
+        }
+      }
+    }
+  }
+  try {
+    return macImportantCapacityNative?.volumeAvailableCapacityForImportantUsage(pathname) ?? null;
+  } catch (error) {
+    macImportantCapacityNative = null;
+    log.warn('macOS disk-space native module fallback', {
+      stage: 'invoke',
+      reason: macNativeFailureReason(error),
+    });
+    return null;
+  }
+}
 
 const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
 const DU_TIMEOUT_MS = 2_000;
@@ -778,6 +865,10 @@ export async function readWorktreeDiskSnapshot(baseRepo: string, includeSpace = 
 
 export async function readVolumeDiskSpace(
   dirPath: string,
+  options?: {
+    platform?: NodeJS.Platform;
+    readImportantCapacity?: (path: string) => number | null;
+  },
 ): Promise<{ freeBytes: number; totalBytes: number } | null> {
   const statfsFn = (fs as { statfs?: typeof nodeFs.statfs }).statfs;
   if (typeof statfsFn !== 'function') return null;
@@ -785,8 +876,24 @@ export async function readVolumeDiskSpace(
     const stats = await statfsFn(dirPath, { bigint: true });
     const bsize = BigInt(stats.bsize);
     const total = bsize * BigInt(stats.blocks);
-    const free = bsize * BigInt(stats.bavail);
-    if (total <= 0n || free < 0n) return null;
+    const fallbackFree = bsize * BigInt(stats.bavail);
+    if (total <= 0n || fallbackFree < 0n) return null;
+    const platform = options?.platform ?? process.platform;
+    let free = fallbackFree;
+    if (platform === 'darwin') {
+      const readImportantCapacity = options?.readImportantCapacity ?? readMacImportantCapacity;
+      let importantCapacity: number | null = null;
+      try {
+        importantCapacity = readImportantCapacity(dirPath);
+      } catch {
+        importantCapacity = null;
+      }
+      if (importantCapacity !== null && Number.isFinite(importantCapacity) && importantCapacity >= 0) {
+        const important = BigInt(Math.min(Math.floor(importantCapacity), Number.MAX_SAFE_INTEGER));
+        free = important > total ? total : important;
+      }
+    }
+    if (free < 0n) return null;
     const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
     return {
       freeBytes: Number(free > maxSafe ? maxSafe : free),

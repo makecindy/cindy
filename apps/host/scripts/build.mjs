@@ -16,6 +16,7 @@ import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
 import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } from '../src/release-region.mjs';
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
+import { buildMacosDiskSpace } from '../../desktop/native/macos-disk-space/build.mjs';
 import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
 const { releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
@@ -225,6 +226,10 @@ try {
     path.join(resources, 'native', vec), process.env.CINDY_HOST_SQLITE_VEC_PATH);
   await stageHostTreeObserver({ destination: path.join(resources, 'native', 'cindy-tree-observer'),
     platform: process.platform, arch: process.arch });
+  if (process.platform === 'darwin') {
+    const macosDiskSpaceBinary = path.join(resources, 'tools', 'macos-disk-space', 'cindy-macos-disk-space.node');
+    buildMacosDiskSpace(macosDiskSpaceBinary, process.arch);
+  }
 
   metadata.harnesses = harnessSelection.harnesses;
   for (const name of harnessSelection.harnesses) {

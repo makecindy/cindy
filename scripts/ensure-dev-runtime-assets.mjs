@@ -13,12 +13,14 @@ import { fixNodePtyExecutables } from './fix-node-pty-perms.mjs';
 import { buildDesktopBlur } from '../apps/desktop/native/desktop-blur/build.mjs';
 import { buildTrackpad } from '../apps/desktop/native/trackpad/build.mjs';
 import { buildMacGpuCapture } from '../apps/desktop/native/remote-desktop/build-macos-gpu.mjs';
+import { buildMacosDiskSpace } from '../apps/desktop/native/macos-disk-space/build.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 if (process.platform === 'darwin') {
   buildDesktopBlur(path.join(ROOT, 'apps/desktop/resources/tools/desktop-blur/cindy-desktop-blur.node'));
   buildTrackpad(path.join(ROOT, 'apps/desktop/resources/tools/trackpad/cindy-trackpad.node'));
   buildMacGpuCapture(path.join(ROOT, 'apps/desktop/resources/tools/remote-desktop/cindy-macos-gpu.node'));
+  buildMacosDiskSpace(path.join(ROOT, 'apps/desktop/resources/tools/macos-disk-space/cindy-macos-disk-space.node'));
 }
 const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
 const MIN_EXPECTED_BYTES = 1024;

@@ -51,8 +51,32 @@ test('release layout reads built-in plugin seeds staged by the packager', async 
   const { builtinGhostsDir } = layout;
   assert.equal(layout.packaged, true);
   assert.equal(bundled.hostSavedTeamsToolsEnabled(layout, '1'), false);
+  assert.equal(layout.macosDiskSpaceBinary, path.join(releaseResources, 'tools', 'macos-disk-space', 'cindy-macos-disk-space.node'));
   assert.equal(builtinGhostsDir, path.join(releaseResources, 'builtin-ghosts'));
   assert.equal(fs.readFileSync(path.join(builtinGhostsDir, 'official', 'demo', 'ghost.json'), 'utf8'), manifest);
+});
+
+test('Host ESM bundles can load the shared disk-capacity reader without __filename', async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-esm-disk-space-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const addon = path.join(root, 'disk-space-fixture.cjs');
+  fs.writeFileSync(addon, 'module.exports = { volumeAvailableCapacityForImportantUsage: () => 123 };\n');
+  const entry = path.join(root, 'idle-worktree-cleanup.mjs');
+  await build({
+    entryPoints: [fileURLToPath(new URL('../../desktop/src/main/worktree/idleWorktreeCleanup.ts', import.meta.url))],
+    outfile: entry,
+    platform: 'node',
+    target: 'node22',
+    format: 'esm',
+    bundle: true,
+    define: { 'process.platform': JSON.stringify('darwin') },
+  });
+  const bundled = await import(pathToFileURL(entry).href);
+  bundled.configureMacImportantCapacityNativePath(addon);
+  const snapshot = await bundled.readVolumeDiskSpace(root);
+  assert.ok(snapshot);
+  assert.equal(snapshot.freeBytes, 123);
+  assert.ok(snapshot.totalBytes > 123);
 });
 
 test('source Host exposes saved-team tools only with team mode enabled', () => {
