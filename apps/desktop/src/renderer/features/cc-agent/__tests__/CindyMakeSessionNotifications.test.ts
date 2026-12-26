@@ -315,18 +315,25 @@ describe('bot lane notification dispatch', () => {
 });
 
 describe('sidebar system attention consumers', () => {
+  const localReadArgs = (sessionId: string) => [
+    sessionId,
+    'passive',
+    undefined,
+    { dismissReadCompletions: true },
+  ];
+
   it('clears the viewed task on opening and window focus, replacing and removing its focus listener', () => {
     const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const { Component, clearAttention } = attentionSidebar();
     const view = render(createElement(Component, { viewedSessionId: 'first' }));
-    expect(clearAttention.mock.calls).toEqual([['first']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('first')]);
     fireEvent(window, new Event('focus'));
-    expect(clearAttention.mock.calls).toEqual([['first'], ['first']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('first'), localReadArgs('first')]);
 
     view.rerender(createElement(Component, { viewedSessionId: 'second' }));
     clearAttention.mockClear();
     fireEvent(window, new Event('focus'));
-    expect(clearAttention.mock.calls).toEqual([['second']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('second')]);
 
     view.rerender(createElement(Component, { viewedSessionId: null }));
     clearAttention.mockClear();
@@ -355,7 +362,7 @@ describe('sidebar system attention consumers', () => {
     expect(bindings.markAutomationSessionRunsRead).not.toHaveBeenCalled();
     hasFocus.mockReturnValue(true);
     fireEvent(window, new Event('focus'));
-    expect(clearAttention).toHaveBeenCalledExactlyOnceWith('shown');
+    expect(clearAttention).toHaveBeenCalledExactlyOnceWith(...localReadArgs('shown'));
     expect(bindings.markAutomationSessionRunsRead).toHaveBeenCalledTimes(1);
     hasFocus.mockRestore();
   });
@@ -390,15 +397,15 @@ describe('sidebar system attention consumers', () => {
 
     islandActivity.set('shown', { phase: 'completed', attention: true, completionToken: 'turn-1' });
     view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
-    expect(clearAttention.mock.calls).toEqual([['shown']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('shown')]);
     view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
-    expect(clearAttention.mock.calls).toEqual([['shown']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('shown')]);
 
     islandActivity.set('shown', { phase: 'completed', attention: false, completionToken: 'turn-1' });
     view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
     islandActivity.set('shown', { phase: 'completed', attention: true, completionToken: 'turn-2' });
     view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
-    expect(clearAttention.mock.calls).toEqual([['shown'], ['shown']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('shown'), localReadArgs('shown')]);
     hasFocus.mockRestore();
   });
 
@@ -414,7 +421,7 @@ describe('sidebar system attention consumers', () => {
 
     hasFocus.mockReturnValue(true);
     fireEvent(window, new Event('focus'));
-    expect(clearAttention.mock.calls).toEqual([['shown']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('shown')]);
     hasFocus.mockRestore();
   });
 
@@ -438,12 +445,12 @@ describe('sidebar system attention consumers', () => {
     const view = render(createElement(Component, { viewedSessionId: 'shown' }));
     clearAttention.mockClear();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open task' })));
-    expect(clearAttention.mock.calls).toEqual([['clicked']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('clicked')]);
 
     view.rerender(createElement(Component, { viewedSessionId: 'shown', clickedSessionId: 'shown' }));
     clearAttention.mockClear();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open task' })));
-    expect(clearAttention.mock.calls).toEqual([['shown']]);
+    expect(clearAttention.mock.calls).toEqual([localReadArgs('shown')]);
   });
 });
 

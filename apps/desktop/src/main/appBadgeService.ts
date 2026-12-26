@@ -170,6 +170,7 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
       sessionId: unknown,
       intent: unknown,
       expectedCompletionToken?: unknown,
+      options?: unknown,
     ): Promise<void> => {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return;
       const token =
@@ -179,8 +180,13 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
           ? expectedCompletionToken
           : undefined;
       const fromRemote = isDeviceLinkInvoke();
-      const localWindowsRead = !fromRemote && process.platform === 'win32';
-      if (localWindowsRead) assertTrustedAppRendererEvent(event);
+      const localWindowsInvoke = !fromRemote && process.platform === 'win32';
+      if (localWindowsInvoke) assertTrustedAppRendererEvent(event);
+      const dismissCompletions =
+        localWindowsInvoke &&
+        typeof options === 'object' &&
+        options !== null &&
+        (options as { dismissReadCompletions?: unknown }).dismissReadCompletions === true;
       const confirmed = clearSessionAttention(
         sessionId,
         intent === 'explicit' ? 'explicit' : 'passive',
@@ -188,7 +194,7 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
         fromRemote ? { fromRemote: true } : undefined,
       );
       if (
-        localWindowsRead &&
+        dismissCompletions &&
         confirmed &&
         getActiveAppSession().dataOwnerId !== null &&
         event.sender.isFocused()

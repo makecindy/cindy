@@ -631,6 +631,7 @@ export function clearSystemSessionAttention(
   sessionId: string,
   intent: AttentionClearIntent = 'passive',
   deviceId?: string | null,
+  options?: { dismissReadCompletions?: boolean },
 ): void {
   const explicitDeviceId = deviceId || undefined;
   const indexedDeviceId = getSessionDeviceId(sessionId);
@@ -641,7 +642,12 @@ export function clearSystemSessionAttention(
   if (typeof window === 'undefined') return;
   if (!explicitDeviceId) {
     const clear = window.electronAPI?.notificationClearSessionAttention;
-    if (clear) void clear(sessionId, intent).catch(() => undefined);
+    if (clear) {
+      const request = options?.dismissReadCompletions && indexedDeviceId === undefined
+        ? clear(sessionId, intent, undefined, { dismissReadCompletions: true })
+        : clear(sessionId, intent);
+      void request.catch(() => undefined);
+    }
   }
   if (explicitDeviceId && indexedDeviceId !== explicitDeviceId) {
     if (intent === 'explicit' || getRemoteSessionActivity(sessionId, explicitDeviceId)?.attention) {

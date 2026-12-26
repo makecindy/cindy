@@ -263,7 +263,7 @@ function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSes
     if (viewedSessionDeviceId) {
       clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
     } else {
-      clearSystemSessionAttention(viewedSessionId);
+      clearSystemSessionAttention(viewedSessionId, 'passive', undefined, { dismissReadCompletions: true });
     }
   }, [
     viewedSessionId,
@@ -281,7 +281,7 @@ function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSes
       if (viewedSessionDeviceId) clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
       else {
         markAutomationSessionRunsRead(viewedSessionId);
-        clearSystemSessionAttention(viewedSessionId);
+        clearSystemSessionAttention(viewedSessionId, 'passive', undefined, { dismissReadCompletions: true });
       }
     };
     window.addEventListener('focus', handler);
@@ -295,7 +295,7 @@ function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSes
   useEffect(() => {
     if (!viewedSessionId || viewedSessionDeviceId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
     if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
-    clearSystemSessionAttention(viewedSessionId);
+    clearSystemSessionAttention(viewedSessionId, 'passive', undefined, { dismissReadCompletions: true });
   }, [viewedSessionId, viewedSessionDeviceId, viewingOrdinarySession, activeLocalUnreadCompletion]);
   return null;
 }

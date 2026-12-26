@@ -158,7 +158,8 @@ function installElectronApi() {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: api });
 }
 
-beforeEach(() => {  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+beforeEach(() => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   clearAttention.mockClear();
   markRunRead.mockClear();
   mocks.scheduleIndex = new Map([
@@ -214,7 +215,9 @@ describe('viewed task attention sync without mounted sidebar feature content', (
     );
 
     await waitFor(() => {
-      expect(clearAttention).toHaveBeenCalledWith('task-1', 'passive');
+      expect(clearAttention).toHaveBeenCalledWith('task-1', 'passive', undefined, {
+        dismissReadCompletions: true,
+      });
     });
     expect(markRunRead).toHaveBeenCalledWith('run-1');
   });
@@ -225,7 +228,9 @@ describe('viewed task attention sync with sidebar feature content mounted', () =
     render(<SidebarMountHarness show />);
 
     await waitFor(() => {
-      expect(clearAttention).toHaveBeenCalledWith('task-1', 'passive');
+      expect(clearAttention).toHaveBeenCalledWith('task-1', 'passive', undefined, {
+        dismissReadCompletions: true,
+      });
     });
     await waitFor(() => {
       expect(markRunRead).toHaveBeenCalledWith('run-1');

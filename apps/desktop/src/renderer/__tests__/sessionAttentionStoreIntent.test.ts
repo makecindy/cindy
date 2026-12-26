@@ -1285,3 +1285,55 @@ describe('markSessionUnread manual unread and active-view hold', () => {
     removeRemoteSessionActivityEntry('mu-remote-hold-race', 'dev-a');
   });
 });
+
+describe('clearSystemSessionAttention dismissReadCompletions opt-in', () => {
+  beforeEach(() => {
+    setDataOwnerGeneration('dismiss-read-owner', 1);
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    clearSessionAttentionMany(['local-view', 'remote-idx', 'held-view', 'exp-focus', 'exp-timer'], { intent: 'explicit' });
+    remoteProjectsStore.setDeviceSessions('dev-dismiss', 'Remote', []);
+    vi.clearAllMocks();
+  });
+
+  it('forwards dismissReadCompletions only for unheld local sessions', () => {
+    remoteProjectsStore.setDeviceSessions('dev-dismiss', 'Remote', [
+      { id: 'remote-idx', title: 'Remote', updatedAt: 1 } as never,
+    ]);
+    clearSystemSessionAttention('local-view', 'passive', undefined, { dismissReadCompletions: true });
+    expect(ipcClearMock).toHaveBeenCalledWith('local-view', 'passive', undefined, { dismissReadCompletions: true });
+
+    ipcClearMock.mockClear();
+    clearSystemSessionAttention('remote-idx', 'passive', undefined, { dismissReadCompletions: true });
+    expect(ipcClearMock).toHaveBeenCalledWith('remote-idx', 'passive');
+
+    ipcClearMock.mockClear();
+    const leaveView = registerActiveViewedSession('held-view');
+    markSessionUnread('held-view');
+    clearSystemSessionAttention('held-view', 'passive', undefined, { dismissReadCompletions: true });
+    expect(ipcClearMock).not.toHaveBeenCalled();
+    leaveView();
+  });
+
+  it('omits dismissReadCompletions on stale error expiry triggered by timer or window focus', () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    addSessionAttention('exp-timer', 'error', undefined, { occurredAtMs: now });
+    ipcClearMock.mockClear();
+    vi.advanceTimersByTime(4 * 60 * 60 * 1000);
+    expect(ipcClearMock).toHaveBeenCalledExactlyOnceWith('exp-timer', 'explicit');
+
+    addSessionAttention('exp-focus', 'error', undefined, { occurredAtMs: Date.now() });
+    ipcClearMock.mockClear();
+    vi.setSystemTime(Date.now() + 4 * 60 * 60 * 1000);
+    window.dispatchEvent(new Event('focus'));
+    expect(ipcClearMock).toHaveBeenCalledExactlyOnceWith('exp-focus', 'explicit');
+  });
+});
