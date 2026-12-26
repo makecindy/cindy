@@ -165,6 +165,7 @@ export function readAgentHandoffHistoryPage(
     before?: HistoryCursor;
     detectTruncation?: boolean;
     client?: DbClient;
+    assertCurrent?: () => void;
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor }> {
   return readHistoryPage(sessionId, options);
@@ -422,7 +423,7 @@ export async function readLatestVisibleLeadGuest(db: HistoryDb, sessionId: strin
 
 async function readHistoryPage(
   sessionId: string,
-  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, client, ownerEpoch }: {
+  { limit, role, after, before, detectTruncation, allowOrcaLeadInheritance, client, ownerEpoch, assertCurrent }: {
     limit: number | null;
     role?: HistoryRole;
     after?: HistoryCursor;
@@ -430,12 +431,14 @@ async function readHistoryPage(
     detectTruncation?: boolean;
     allowOrcaLeadInheritance?: boolean;
     client?: DbClient;
+    assertCurrent?: () => void;
     ownerEpoch?: number;
   },
 ): Promise<{ messages: AgentHandoffHistoryRow[]; complete: boolean; overflowCursor?: HistoryCursor; orcaLeadRevocation?: OrcaLeadRevocation }> {
   const dbClient = client ?? getDbClient();
   const db = dbClient.drizzle;
   const [sessRow] = await readHistorySession(db, sessionId);
+  assertCurrent?.();
   const afterWatermark =
     after === undefined
       ? undefined
@@ -698,6 +701,7 @@ async function readHistoryPage(
       }
     }
     if (allowLegacyHistory && missingRefusedUserIds.size > 0) {
+      assertCurrent?.();
       const starts = await db.select(selectColumns).from(messages)
         .where(and(scope, eq(messages.role, 'user'), isNull(messages.agentMeta), inArray(messages.clientId, [...missingRefusedUserIds])));
       const refusedUsers = starts.filter(row => {
@@ -716,6 +720,7 @@ async function readHistoryPage(
       .map(row => [row.clientId, { createdAt: row.createdAt, rowid: row.rowid }]));
     const missingStartIds = [...new Set(refusedUserBySwitch.values())].filter(id => !userStarts.has(id));
     if (missingStartIds.length > 0) {
+      assertCurrent?.();
       const starts = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt, rowid: messageRowid })
         .from(messages)
         .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'message_tombstone']), inArray(messages.clientId, missingStartIds)));

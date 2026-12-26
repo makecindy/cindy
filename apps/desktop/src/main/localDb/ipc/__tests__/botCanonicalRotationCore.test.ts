@@ -1563,6 +1563,82 @@ describe('startBotCanonicalRotationMaintenance', () => {
     expect(closeSession).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['soft', 'provider_id', 1],
+    ['hard', 'provider_id', 1],
+    ['group', 'provider_id', 1],
+    ['restore', 'WHERE bot_id = ?', 1],
+    ['restore', 'provider_id', 1],
+    ['restore', 'provider_id', 2],
+    ['soft', '"archived_at" from "sessions"', 1],
+    ['restore', '"archived_at" from "bot_session_links"', 1],
+    ['soft', 'select "cleared_at", "source"', 1],
+    ['restore', 'from "messages"', 1],
+    ['soft', 'from "messages"', 1],
+    ['soft', 'SELECT s.source AS source', 1],
+    ['soft', 'SELECT l.session_id AS sessionId', 1],
+  ] as const)('stops reading during %s maintenance at %s (match %i)', async (mode, fragment, occurrence) => {
+    vi.useFakeTimers();
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, {
+      botId: 'bot', sessionId: 'session', createdAt: 1, lastActivityAt: 2,
+      messageCount: mode === 'hard' ? BOT_CANONICAL_ROTATE_HARD_MESSAGES : BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+    });
+    if (mode === 'group') {
+      sqlite.exec("UPDATE bot_session_links SET role = 'group', route_key = 'room'");
+    }
+    if (mode === 'restore') {
+      sqlite.exec(`
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('old', 'archived', 1, 2);
+        INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('history', 'bot', 'old', 'history', 1);
+        INSERT INTO bot_lifecycle_events VALUES ('event', 'bot', 'session', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 2);
+      `);
+    }
+    const closeSession = vi.fn(async () => {});
+    const hasDraft = vi.fn(async () => false);
+    const stop = startBotCanonicalRotationMaintenance(() => ({
+      ...idleRestorePorts(), client, closeSession, hasDraft, assertCurrent() {},
+    }));
+    onTestFinished(stop);
+    const prepare = sqlite.prepare.bind(sqlite);
+    const afterStop: string[] = [];
+    let matches = 0;
+    vi.spyOn(sqlite, 'prepare').mockImplementation(sql => {
+      if (matches === occurrence) afterStop.push(sql);
+      else if (sql.includes(fragment) && ++matches === occurrence) {
+        stop();
+        hasDraft.mockClear();
+      }
+      return prepare(sql);
+    });
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(matches).toBe(occurrence);
+    expect(afterStop).toEqual([]);
+    expect(hasDraft).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
+  it('stops reading and closing further sessions when stopped during restore close', async () => {
+    vi.useFakeTimers();
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, { botId: 'bot', sessionId: 'session', createdAt: 1, lastActivityAt: 2, messageCount: 1 });
+    sqlite.exec(`
+      INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('old', 'archived', 1, 2);
+      INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('history', 'bot', 'old', 'history', 1);
+      INSERT INTO bot_lifecycle_events VALUES ('event', 'bot', 'session', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 2);
+    `);
+    const closeSession = vi.fn(async () => { stop(); });
+    const stop = startBotCanonicalRotationMaintenance(() => ({
+      ...idleRestorePorts(), client, closeSession, assertCurrent() {},
+    }));
+    onTestFinished(stop);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(closeSession).toHaveBeenCalledTimes(1);
+  });
+
   function createRestoreMaintenanceHarness(options: {
     count: number;
     historyDelayMs?: number;

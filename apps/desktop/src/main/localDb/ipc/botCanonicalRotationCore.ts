@@ -412,6 +412,7 @@ export async function restoreRotatedBotCanonicalSessions(
       candidate.currentSessionId,
       candidate.payloadJson,
     );
+    ports.assertCurrent();
     if (!chain) continue;
 
     if (await hasAnySessionDraft(ports, chain.transientSessionIds)) continue;
@@ -437,6 +438,7 @@ export async function restoreRotatedBotCanonicalSessions(
             .from(sessions)
             .where(eq(sessions.id, chain.targetSessionId))
             .limit(1);
+          ports.assertCurrent();
           const [currentRow] = await ports.client.drizzle
             .select({
               id: sessions.id,
@@ -463,6 +465,7 @@ export async function restoreRotatedBotCanonicalSessions(
           let handoffMarker = null;
           try {
             const built = await buildBotNativeRotationHandoff({
+              assertCurrent: ports.assertCurrent,
               client: ports.client,
               botId: candidate.botId,
               sessionId: chain.targetSessionId,
@@ -485,9 +488,10 @@ export async function restoreRotatedBotCanonicalSessions(
           ports.assertCurrent();
           for (const sessionIdToClose of [...chain.transientSessionIds, chain.targetSessionId]) {
             await ports.closeSession(sessionIdToClose).catch(() => undefined);
+            ports.assertCurrent();
           }
-          ports.assertCurrent();
           if (await hasAnySessionDraft(ports, chain.transientSessionIds)) return null;
+          ports.assertCurrent();
 
           if (ports.hasPendingInput(candidate.currentSessionId)) return null;
           const txResult = await ports.client.tx<BotsRestoreRotatedCanonicalSessionResult>(
@@ -708,6 +712,7 @@ export async function rotateOversizedBotCanonicalSessions(
         }
 
         const built = await buildBotNativeRotationHandoff({
+          assertCurrent: ports.assertCurrent,
           client: ports.client,
           sessionId: row.sessionId,
           agentKind: current.agentKind,

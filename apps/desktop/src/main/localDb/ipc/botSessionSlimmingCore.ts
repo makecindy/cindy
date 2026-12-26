@@ -403,6 +403,7 @@ export async function rotateOversizedBotGroupMainLanes(
         }
 
         const built = await buildBotNativeRotationHandoff({
+          assertCurrent: ports.assertCurrent,
           client: ports.client,
           sessionId: row.sessionId,
           agentKind: current.agentKind,
