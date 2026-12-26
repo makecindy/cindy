@@ -136,7 +136,6 @@ export function usePendingOutboxActions({
             } catch (initialError) {
               let error = initialError;
               let previous = latest;
-              // Enqueue and its receipt can each replace the record during cancellation.
               for (;;) {
                 if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()) throw error;
                 const current = findDurableOutboxRecord(clientId);
