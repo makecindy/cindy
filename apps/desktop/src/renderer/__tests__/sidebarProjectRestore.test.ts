@@ -7,6 +7,7 @@ import {
   requestSidebarProjectRestore,
   restoreHiddenProjectIfPresent,
   restoreSelectedHiddenProject,
+  settleUnfulfilledSidebarProjectRestoreRequests,
 } from '@/features/cc-agent/lib/sidebarProjectRestore';
 import type { Session } from '@/lib/ccAgent.types';
 
@@ -502,5 +503,14 @@ describe('sidebar project restore coordinator', () => {
     expect(currentHandler).toHaveBeenCalledOnce();
 
     unregisterCurrent();
+  });
+
+  it('ignores unfulfilled settle calls when no request is pending or a handler is mounted', async () => {
+    settleUnfulfilledSidebarProjectRestoreRequests();
+    const handler = vi.fn().mockResolvedValue(true);
+    const unregister = registerSidebarProjectRestoreHandler(handler);
+    settleUnfulfilledSidebarProjectRestoreRequests();
+    await expect(requestSidebarProjectRestore(PROJECT_KEY)).resolves.toBe(true);
+    unregister();
   });
 });

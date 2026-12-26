@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { __ingestGhostBadgeForTest, __resetGhostUnreadForTest } from '@/cindy-brain/ghostUnreadStore';
 
 const items = [
   {
@@ -15,7 +16,7 @@ const items = [
   },
   {
     ghostId: 'workspace',
-    instanceId: 'workspace',
+    instanceId: '_ns__team__workspace',
     title: 'Workspace',
     icon: 'globe',
     manifest: { id: 'workspace', name: 'Workspace Plugin' },
@@ -57,6 +58,8 @@ vi.mock('react-i18next', () => ({
 
 import { GhostMainViewNavEntries } from '../GhostMainViewNavEntries';
 
+afterEach(__resetGhostUnreadForTest);
+
 function LocationProbe() {
   const location = useLocation();
   return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
@@ -91,12 +94,46 @@ describe('GhostMainViewNavEntries', () => {
     expect(alphaButton.querySelector('img')).toBeNull();
 
     fireEvent.click(workspaceButton);
-    expect(screen.getByTestId('location').textContent).toBe('/apps/workspace');
+    expect(screen.getByTestId('location').textContent).toBe('/apps/_ns__team__workspace');
 
     const manageAlphaButton = screen.getByRole('button', { name: 'Manage Alpha Plugin' });
     expect(manageAlphaButton.querySelector('.lucide-sliders-horizontal')).toBeTruthy();
     fireEvent.click(manageAlphaButton);
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=ghosts&ghost=alpha');
+  });
+
+  it.each(['row', 'rail'] as const)('tracks the exact plugin instance badge in the %s', (variant) => {
+    render(
+      <MemoryRouter initialEntries={['/apps/alpha']}>
+        <GhostMainViewNavEntries variant={variant} />
+      </MemoryRouter>,
+    );
+    const workspace = screen.getByRole('button', { name: 'Workspace' });
+    const alpha = screen.getByRole('button', { name: 'Alpha' });
+    const dot = '[class*="--card-status-done"]';
+    expect(workspace.querySelector(dot)).toBeNull();
+
+    act(() => {
+      __ingestGhostBadgeForTest(items[1].ghostId, { unread: true, summary: 'Wrong instance' });
+    });
+    expect(workspace.querySelector(dot)).toBeNull();
+
+    act(() => {
+      __ingestGhostBadgeForTest(items[1].instanceId, { unread: true, summary: 'Two new updates' });
+    });
+    expect(workspace.querySelector(dot)).toBeTruthy();
+    expect(alpha.querySelector(dot)).toBeNull();
+    expect(workspace.getAttribute('aria-description')).toBe('bots.avatarStatus.unread');
+    if (variant === 'row') expect(workspace.getAttribute('title')).toBe('Workspace');
+
+    fireEvent.click(workspace);
+    expect(workspace.querySelector(dot)).toBeTruthy();
+
+    act(() => {
+      __ingestGhostBadgeForTest(items[1].instanceId, { unread: false });
+    });
+    expect(workspace.querySelector(dot)).toBeNull();
+    expect(workspace.getAttribute('aria-description')).toBeNull();
   });
 
   it('offers page / sidebar / window from the context menu and resets placement when remembered', () => {
@@ -154,7 +191,7 @@ describe('GhostMainViewNavEntries', () => {
 
     placementMock.target = 'page';
     fireEvent.click(entry());
-    expect(screen.getByTestId('location').textContent).toBe('/apps/workspace');
+    expect(screen.getByTestId('location').textContent).toBe('/apps/_ns__team__workspace');
     view.unmount();
   });
 

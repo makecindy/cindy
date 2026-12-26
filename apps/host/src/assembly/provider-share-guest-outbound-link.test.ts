@@ -1,12 +1,13 @@
 import '../boot-settings.ts';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { DeviceLinkClient, REMOTE_AGENT_CHANNEL, providerShareHostPeer } from '@cindy/device-link';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import type { ShareGuestOutboundLink } from '../device-link/shareGuestOutboundLinkCore.ts';
 import { owner } from '../test-support/provider-group-fixture.ts';
 import { shareDirectoryFixture, until } from '../test-support/share-directory-fixture.ts';
-import { shareOutboundOwner, waitFor } from '../test-support/share-guest-outbound-owner.ts';
+import { outboundPayload, shareOutboundOwner, waitFor } from '../test-support/share-guest-outbound-owner.ts';
 import { createHostShareGuestOutbound } from './provider-share-guest-outbound.ts';
 
 const message = (content: string) => [{ type: 'user', content }];
@@ -184,4 +185,61 @@ test('the same-account remote agent path still refuses the share owner peer', { 
   const live = j.f.current()!;
   await assert.rejects(live.invokeRemoteAgent(providerShareHostPeer('a', 'desk'), REMOTE_AGENT_CHANNEL, [{ op: 'caps' }]), /PERMISSION_DENIED|authorization/);
   assert.equal(j.frames().length, 0);
+});
+
+test('a large payload (>64 KiB) starts on a cold link and recovers after link loss without breaking small opens', { timeout: 90_000 }, async t => {
+  const j = await joint(t);
+  if (!j.f.trusted) return t.skip('profile directory identity unavailable');
+  const largeInput = (sessionId: string) => ({
+    ...j.remote.input('a', sessionId),
+    payload: { ...outboundPayload(sessionId), padding: randomBytes(200_000).toString('base64') },
+  });
+
+  assert.equal(j.shareHost.linkOpens(), 0);
+  const first = await j.outbound.start(largeInput('cold-big'));
+  assert.equal(j.shareHost.linkOpens(), 1);
+  assert.equal(j.remote.state.starts, 1);
+  const firstOps = j.nonPoll();
+  assert.ok(firstOps.filter(op => op === 'upload').length >= 2, 'large payload uploaded in chunks before open');
+  assert.equal(firstOps.at(-1), 'open');
+  await j.outbound.send('cold-big', message('after cold big open'), { runId: first.runId });
+  await waitFor(() => j.remote.state.sends.length === 1, 'owner received send after cold large open');
+  await j.outbound.close('cold-big');
+
+  await j.f.scopedClose('a', 'desk', 'peer-closed');
+  const recovered = await j.outbound.start(largeInput('recovered-big'));
+  assert.equal(j.shareHost.linkOpens(), 2);
+  assert.equal(j.remote.state.starts, 2);
+  assert.notEqual(recovered.runId, first.runId);
+  await j.outbound.close('recovered-big');
+
+  const uploadsBeforeSmall = j.frames().filter(frame => frame.op === 'upload').length;
+  const small = await j.outbound.start(j.remote.input('a', 'small-session'));
+  assert.equal(j.remote.state.starts, 3);
+  assert.equal(j.frames().filter(frame => frame.op === 'upload').length, uploadsBeforeSmall);
+  await j.outbound.close('small-session');
+  assert.ok(small.runId);
+});
+
+test('revoking share access mid-upload stops remaining chunks and never writes open', { timeout: 60_000 }, async t => {
+  const j = await joint(t);
+  if (!j.f.trusted) return t.skip('profile directory identity unavailable');
+  let revoked = false;
+  const originalHandle = j.shareHost.remote.handle!;
+  j.shareHost.remote.handle = async (src, request) => {
+    const result = await originalHandle(src, request);
+    if (!revoked && (request as { op?: string } | undefined)?.op === 'upload') {
+      revoked = true;
+      await j.f.closeSetting(['share', 'a']);
+    }
+    return result;
+  };
+  const large = {
+    ...j.remote.input('a', 'revoked-big'),
+    payload: { ...outboundPayload('revoked-big'), padding: randomBytes(400_000).toString('base64') },
+  };
+  await assert.rejects(j.outbound.start(large), refused);
+  assert.equal(revoked, true);
+  assert.equal(j.writes('open'), 0);
+  assert.equal(j.remote.state.starts, 0);
 });

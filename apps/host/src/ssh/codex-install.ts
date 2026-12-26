@@ -4,6 +4,7 @@ import {
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { pathRevision, type createHostSshPool } from './pool.js';
 import { waitForAction, type SharedAction } from './explicit-action.js';
@@ -99,9 +100,9 @@ export function createHostCodexInstaller(pool: ReturnType<typeof createHostSshPo
     }
   }
 
-  return async (id: string, signal?: AbortSignal, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply']) => {
+  return async (id: string, signal?: AbortSignal, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply'], requestLocale?: SupportedLocale) => {
     const assertAdmitted = pool.captureAdmission();
-    const host = await pool.connectForExplicitAction(id, signal);
+    const host = await pool.connectForExplicitAction(id, signal, requestLocale);
     assertAdmitted();
     signal?.throwIfAborted();
     const config = host.config;
