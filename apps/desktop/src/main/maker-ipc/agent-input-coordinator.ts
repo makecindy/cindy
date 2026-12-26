@@ -13,7 +13,7 @@ import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
-import { FORWARDED_REQUEST_RECEIPT, readForwardedRequestSource, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -106,6 +106,7 @@ import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
   isAttachmentOnlyContent,
+  isSessionAgentRequestReceipt,
   isUntrustedInputSource,
   readAutoReviewUserText,
 } from './autoReviewUserIntent.js';
@@ -114,6 +115,7 @@ import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import { isQueueEditConfirmation, sameEditDocument, type QueueEditConfirmation, type QueueEditHandle, type QueueEditHolder } from './queueEditConfirmation.js';
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
+import { recordUnsentInputDiagnostic } from '../localDb/unsentInputDiagnostics.js';
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
 import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
 import {
@@ -147,7 +149,7 @@ import {
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   visibleReplayClientId,
 } from './queuedInputOrigin.js';
-import { DEVICE_INPUT_ORIGIN, type DeviceInputOrigin } from './mobileClientPromptNote.js';
+import { DEVICE_INPUT_ORIGIN, isDeviceInputSource, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import type {
   DesktopSessionDispatchFailure,
   HostSendFailureCode,
@@ -239,23 +241,6 @@ function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
   return !isUntrustedInputSource(item)
     && typeof item.autoReviewUserText === 'string'
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
-}
-
-function isSessionAgentRequestReceipt(item: AgentInputQueuedMessage, sessionId: string): boolean {
-  const receipt = item.autoReviewUserText;
-  const origin = item.origin;
-  if (!receipt || typeof receipt !== 'object'
-    || receipt.kind !== 'agent-request'
-    || origin?.kind !== 'session'
-    || !origin.dispatchReceipt
-    || isUntrustedInputSource(item)
-    || verifiedOwnerRequestText(receipt) !== undefined) return false;
-  const request = readForwardedRequestSource(receipt.request);
-  return !!request?.plainBody
-    && request.delegatedText === undefined
-    && request.sessionId === sessionId
-    && typeof request.clientId === 'string'
-    && request.clientId.length > 0;
 }
 
 function isMakerImageAttachment(file: Pick<QueuedAttachment, 'category' | 'ext'>): boolean {
@@ -508,6 +493,8 @@ export interface AgentInputCoordinatorDeps {
   abortSession: (sessionId: string) => Promise<void>;
   isTurnRunning: (sessionId: string) => boolean;
   supportsSameTurnSteer?: (sessionId: string) => boolean | null | undefined;
+  isAwaitingBackgroundTasks?: (sessionId: string) => boolean;
+  hasPendingAgentSwitch?: (sessionId: string) => boolean;
   isLiveTurnRunning?: (sessionId: string) => boolean | undefined;
   isLiveSessionPresent?: (sessionId: string) => boolean | undefined;
   getTurnGeneration?: (sessionId: string) => number | null;
@@ -1504,6 +1491,7 @@ export class AgentInputCoordinator {
   private readonly localAcpRetryGenerations = new WeakMap<AgentInputQueuedMessage, number>();
   private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
+  private readonly backgroundWaitSteerAttempts = new WeakSet<AgentInputQueuedMessage>();
   private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
   private readonly botCapabilityRefreshWaits = new WeakMap<AgentInputQueuedMessage, {
     waiting: boolean;
@@ -2172,6 +2160,7 @@ export class AgentInputCoordinator {
         restoredQueue.push(queued);
       }
     }
+    if (hasRestoredUnsent) recordUnsentInputDiagnostic('restore', 'snapshot');
     const appliedSavedQueuePause = savedQueuePausedByUser && (!state.queuePaused || state.queuePausedByRestore)
       && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)
       && (restoredQueue.length > 0 || boundaryFilteredItems.some(item =>
@@ -3499,7 +3488,7 @@ export class AgentInputCoordinator {
           sessionId,
           clientId: item.clientId,
         });
-        if (opts?.fallbackToTurn === false || (steersStoredQueueItem && latest.recovery?.kind === 'active-turn')) {
+        if (opts?.fallbackToTurn === false || latest.recovery?.kind === 'active-turn') {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);
@@ -3520,7 +3509,7 @@ export class AgentInputCoordinator {
         const imagePromptRejected = err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large';
         const imageRejected = imagePromptRejected || isImageInputUnsupportedError(err);
         const uncertain = !imageRejected && isSteerDeliveryUncertainError(err);
-        const keepTurnFailure = steersStoredQueueItem && latest.recovery?.kind === 'active-turn'
+        const keepTurnFailure = latest.recovery?.kind === 'active-turn'
           && !imageRejected && !uncertain;
         if (!keepTurnFailure) {
           latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
@@ -4773,6 +4762,7 @@ export class AgentInputCoordinator {
       state.queueEditLocks.delete(clientId);
       if (canKeepUnsentInput(failed)) {
         this.keepUnsentInput(sessionId, state, { generation: crypto.randomUUID(), item: failed });
+        recordUnsentInputDiagnostic('retain', 'failed_head_retired');
       } else {
         this.discardQueuedMessage(sessionId, failed);
         this.discardReplayFollowers(sessionId, failed);
@@ -4806,6 +4796,9 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     const entry = state.unsentInputs.get(mutation.clientId);
     if (!entry || entry.generation !== mutation.generation) {
+      recordUnsentInputDiagnostic('mutate', !entry
+        ? (mutation.action === 'delete' ? 'delete_missing' : 'retry_missing')
+        : (mutation.action === 'delete' ? 'delete_stale' : 'retry_stale'));
       await this.deps.awaitQueuePersistence?.(sessionId);
       return { ...this.getProjection(sessionId), ...(mutation.action === 'delete' ? { inputDeliveryCancelled: false } : {}) };
     }
@@ -4813,11 +4806,22 @@ export class AgentInputCoordinator {
     if (mutation.action === 'delete') {
       this.discardUnsentInput(sessionId, state, item);
       this.emit(sessionId);
-      await this.deps.awaitQueuePersistence?.(sessionId);
+      try {
+        await this.deps.awaitQueuePersistence?.(sessionId);
+      } catch (error) {
+        recordUnsentInputDiagnostic('mutate', 'delete_failed');
+        throw error;
+      }
+      recordUnsentInputDiagnostic('mutate', 'delete_applied');
       return { ...this.getProjection(sessionId), inputDeliveryCancelled: true };
     }
 
-    this.deps.assertQueuedInputAdmissible?.(item);
+    try {
+      this.deps.assertQueuedInputAdmissible?.(item);
+    } catch (error) {
+      recordUnsentInputDiagnostic('mutate', 'retry_failed');
+      throw error;
+    }
     const lock = `unsent-retry:${entry.generation}`;
     state.queueInteractionLocks = toggleQueueLock(state.queueInteractionLocks, lock, true);
     this.cancelPreparedAutoResume(sessionId, state);
@@ -4846,10 +4850,12 @@ export class AgentInputCoordinator {
         this.keepUnsentInput(sessionId, state, entry);
         this.emit(sessionId);
       }
+      recordUnsentInputDiagnostic('mutate', 'retry_failed');
       throw error;
     } finally {
       if (this.states.get(sessionId) === state) this.setInteractionLock(sessionId, lock, false);
     }
+    recordUnsentInputDiagnostic('mutate', 'retry_queued');
     return this.getProjection(sessionId);
   }
 
@@ -7024,6 +7030,58 @@ export class AgentInputCoordinator {
     return first;
   }
 
+  private isOwnerChatInput(item: AgentInputQueuedMessage): boolean {
+    return this.isOwnerTakeoverInput(item)
+      && isDeviceInputSource(item)
+      && !item.originalSyntheticTrigger
+      && !isHostGeneratedSteerItem(item)
+      && !isRemoteExecBackgroundWakeupClientId(item.clientId)
+      && item.silent !== true
+      && !item.directSessionRecovery && !item.peerInbox && !item.channelGuestInput && !item.feishuGuestScope;
+  }
+
+  private getBackgroundWaitSteerHead(
+    sessionId: string,
+    state: SessionInputState,
+  ): AgentInputQueuedMessage | null {
+    if (this.deps.isAwaitingBackgroundTasks?.(sessionId) !== true) return null;
+    if (this.deps.hasPendingAgentSwitch?.(sessionId) === true) return null;
+    if (this.deps.supportsSameTurnSteer?.(sessionId) === false) return null;
+    const head = this.drainQueueHead(sessionId, state);
+    if (!head || this.backgroundWaitSteerAttempts.has(head) || !this.isOwnerChatInput(head)) return null;
+    if (this.explainDrainBlockGate(sessionId, state, undefined, head) !== 'dispatch-boundary-busy') return null;
+    if (this.isControlSteerBlocked(sessionId, state, head, { fromQueue: true, ownSteer: false })) return null;
+    if (this.botRouteIdleWaits.has(head) || this.botCapabilityRefreshWaits.has(head)) return null;
+    if (state.pendingCompacts.some((compact) => this.isCompactRunnable(state, compact))) return null;
+    if (state.activeTurn?.pendingTerminalEvent || state.activeTurn?.stopped) return null;
+    if (head.createOpts.planMode === true && state.activeTurn?.item?.createOpts.planMode !== true) return null;
+    return head;
+  }
+
+  private async steerDuringBackgroundWait(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+  ): Promise<void> {
+    this.backgroundWaitSteerAttempts.add(item);
+    const expectedTurnSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? undefined;
+    const expectedTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? undefined;
+    const accepted = await this.steer(sessionId, item, {
+      removeFromQueue: true,
+      fallbackToTurn: false,
+      expectedTurnSession,
+      expectedTurnGeneration,
+    }).catch((error: unknown) => {
+      log.warn('background-wait steer failed', {
+        sessionId,
+        clientId: item.clientId,
+        error: errorMessage(error),
+      });
+      return false;
+    });
+    log.info('background-wait steer settled', { sessionId, clientId: item.clientId, accepted });
+    if (!accepted) this.scheduleDrain(sessionId, 'background-wait-steer-not-accepted');
+  }
+
   private scheduleDrain(sessionId: string, reason: string): void {
     const state = this.getState(sessionId);
     if (state.drainScheduled) return;
@@ -7113,6 +7171,11 @@ export class AgentInputCoordinator {
     }
     const drainHead = this.getDrainableHead(sessionId, state);
     if (!drainHead) {
+      const backgroundWaitHead = this.getBackgroundWaitSteerHead(sessionId, state);
+      if (backgroundWaitHead) {
+        await this.steerDuringBackgroundWait(sessionId, backgroundWaitHead);
+        return;
+      }
       const hasRunnableWork =
         this.drainQueueHead(sessionId, state) !== undefined ||
         state.pendingCompacts.some((item) => this.isCompactRunnable(state, item));
@@ -8135,6 +8198,7 @@ export class AgentInputCoordinator {
             ...(routeUnchanged && startupRevocation === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON
               ? { byokBindingRemoved: true as const } : {}),
           });
+          recordUnsentInputDiagnostic('retain', 'startup_revoked');
         } else {
           this.discardQueuedMessage(sessionId, item);
           this.discardReplayFollowers(sessionId, item);

@@ -1,7 +1,6 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
-import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
-import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead, parseAutoRunStartedAt } from './protocol.generated';
-import { hostGroups, hostGroupHistory } from './groupChats';
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, inboxAutoRuns, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead, parseAutoRunStartedAt } from './protocol.generated';
+import { hostGroups, hostGroupHistory, hostGroupSend } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
 import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
@@ -31,17 +30,20 @@ function scheduleIndex(bindings, snapshot) {
     unreadRunIds: Array.isArray(info.unreadRunIds) ? info.unreadRunIds : [],
     allStopped: info.allSchedulesStopped === true,
     following: info.hasActiveFollowUp === true,
+    autoRuns: inboxAutoRuns(info),
     running: info.running === true,
     unreadCount: info.unreadCount || 0,
     hasUnreadFailedRun: info.hasUnreadFailedRun === true,
   }]));
 }
 
+const sameAutoRuns = (a, b) => (a?.length || 0) === (b?.length || 0) &&
+  (a || []).every((run, index) => run.scheduleId === b[index]?.scheduleId && run.nextFireAt === b[index]?.nextFireAt);
 const sameScheduleInfo = (a, b) => a === b || (!!a && !!b &&
   a.scheduleId === b.scheduleId && a.scheduleName === b.scheduleName &&
   a.scheduleStatus === b.scheduleStatus && a.nextFireAt === b.nextFireAt &&
   a.latestRunAt === b.latestRunAt && a.allStopped === b.allStopped &&
-  a.following === b.following && a.running === b.running &&
+  a.following === b.following && sameAutoRuns(a.autoRuns, b.autoRuns) && a.running === b.running &&
   a.unreadCount === b.unreadCount && a.hasUnreadFailedRun === b.hasUnreadFailedRun &&
   (a.unreadRunIds?.length || 0) === (b.unreadRunIds?.length || 0) &&
   (a.unreadRunIds || []).every((id, index) => id === b.unreadRunIds?.[index]));
@@ -234,8 +236,7 @@ export class HomeDevices {
           const last = taskPage(visible, sessionId).reverse().find(hasMessageContent);
           return !!last?.voiceCall;
         };
-        peer.groupSend = (groupId, input) => call('maker:remote-resources:invoke', [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-          primitives: BOT_GROUP_CLIENT_PRIMITIVES, locale: app.locale }, collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(groupId), input }]);
+        peer.groupSend = (groupId, input) => hostGroupSend(call, groupId, input, app.locale);
         peer.groupHistory = groupId => hostGroupHistory(call, groupId, app.locale);
         peer.bots.refresh();
         peer.groups.refresh().then(() => {

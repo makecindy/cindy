@@ -4,7 +4,8 @@ import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../loc
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { resolveWorktreeGitDirFast } from './conflictSnapshot.js';
 import { isRepositorySubdirectory } from './detectCwd.js';
-import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup.js';
+import { estimateYieldingDiskBytes } from './idleWorktreeCleanup.js';
+import { WINDOWS_PASSIVE_SIZE_BUDGET_MS } from './worktreeProbeDemand.js';
 import type { WorktreeMeta } from './types.js';
 
 type LocalSessionCheckout = { worktreePath: string | null; workingDir: string | null; projectDir: string | null };
@@ -113,8 +114,12 @@ async function measureSessionWorktree(
         && matchesAbsolutePath(current.baseRepo, meta.baseRepo));
     };
     const identity = `${original.dev}:${original.ino}:${original.birthtimeNs}`;
-    const size = await estimateDirectoryDiskBytes(directory, 'background', undefined, signal, false, identity, async () =>
-      await stillAdmitted() && await matchesRegisteredGitCheckout(directory, meta.baseRepo, signal));
+    const budget = process.platform === 'win32'
+      ? AbortSignal.any([signal, AbortSignal.timeout(WINDOWS_PASSIVE_SIZE_BUDGET_MS)]) : signal;
+    const size = await estimateYieldingDiskBytes(directory, budget, {
+      expectedIdentity: identity,
+      admit: async () => await stillAdmitted() && await matchesRegisteredGitCheckout(directory, meta.baseRepo, signal),
+    });
     if (!size || !(await stillAdmitted()) || signal.aborted) return null;
     return { bytes: size.bytes, measuredAt: size.measuredAt };
   } catch {

@@ -547,6 +547,36 @@ describe('agent-facing Composer projection', () => {
     expect(projected).toContain('[Content truncated]');
   });
 
+  it('keeps referenced message truncation on whole code points and repairs lone surrogates', () => {
+    const href = 'cindy://session/session-a?message=message-a';
+    const prefix = 'a'.repeat(AGENT_MESSAGE_REFERENCE_MAX_CHARS - 1);
+    const reference = rangeFor(href, href, {
+      kind: 'message' as const,
+      href,
+      sessionId: 'session-a',
+      messageClientId: 'message-a',
+      text: `${prefix}😀tail`,
+    });
+
+    const projected = projectAgentFacingText({ text: href, agentReferences: [reference] });
+
+    expect(projected).not.toMatch(/[\uD800-\uDFFF]/u);
+    expect(projected).toContain(prefix);
+    expect(projected).not.toContain('😀');
+    expect(projected).toContain('[Content truncated]');
+
+    const legacy = rangeFor(href, href, {
+      kind: 'message' as const,
+      href,
+      sessionId: 'session-a',
+      messageClientId: 'message-a',
+      text: 'old\ud83dbroken\ud83d',
+    });
+    const repaired = projectAgentFacingText({ text: href, agentReferences: [legacy] });
+    expect(repaired).not.toMatch(/[\uD800-\uDFFF]/u);
+    expect(repaired).toContain('old\ufffdbroken\ufffd');
+  });
+
   it('strips long trailing slash runs from untrusted session and project links', () => {
     const slashes = '/'.repeat(50_000);
     const messageHref = `cindy://session/session-a${slashes}?message=message-a`;

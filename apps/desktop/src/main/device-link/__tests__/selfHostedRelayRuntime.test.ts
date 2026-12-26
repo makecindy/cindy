@@ -2581,3 +2581,27 @@ it('after a Desktop restart, taking back a handover Host left behind clears it a
     await dispose();
   }
 });
+
+it('starts the original account relay again after an account switch during handover close', async () => {
+  const closeGate = deferred<void>();
+  const close = vi.fn(async () => { await closeGate.promise; });
+  h.startServer.mockResolvedValue({ port: 47820, close });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'existing-relay' };
+  expect(await resumeSelfHostedRelayHost('no-handover')).toBe('resumed');
+  expect(getState().host.running).toBe(true);
+  const handing = handOverSelfHostedRelayHost({ owner: 'account-a' });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(handoverPhase('account-a')).toBe('stopping');
+  h.invalidated();
+  h.owner = 'account-b';
+  h.generation += 1;
+  h.authChanged();
+  closeGate.resolve();
+  await expect(handing).rejects.toThrow();
+  await vi.runAllTimersAsync();
+  await switchOwner('account-a');
+  expect(handoverPhase('account-a')).toBe('none');
+  expect(getState().host.running).toBe(true);
+  expect(h.relayLock.held).toBe(true);
+});

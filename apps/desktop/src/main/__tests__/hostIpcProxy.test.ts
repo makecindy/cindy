@@ -1481,3 +1481,71 @@ it('negotiates model-context-limit v2 for remote agentDeviceId targets and rejec
     .resolves.toEqual(resultPayload);
   expect(legacy.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v1));
 });
+
+it('negotiates shared-prefs v2 for worktreeMode and fails closed on legacy Host', async () => {
+  const getV1 = findHostIpcEntry('maker:hook-control:shared-prefs-get')!;
+  const getV2 = findHostIpcEntry('maker:hook-control:shared-prefs-get:v2')!;
+  const setV1 = findHostIpcEntry('maker:hook-control:shared-prefs-set')!;
+  const setV2 = findHostIpcEntry('maker:hook-control:shared-prefs-set:v2')!;
+  const v2Result = {
+    prefs: {
+      prefs: [{
+        workspace: 'p4repo', teamId: null, model: null, effort: null, agentKind: null, permissionMode: null,
+        worktreeMode: 'direct',
+      }],
+    },
+  };
+  const makeConnectionProxy = (offered: readonly HostIpcEntry[], replyResult: unknown) => {
+    const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true };
+    const controller = new AbortController();
+    const stream = { id: 'stream', instance: 'host-a', owner, signal: controller.signal };
+    const ipc: Array<{ channel: string; contract: string | null }> = [];
+    const proxy = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: stream.instance,
+      readOwner: () => owner, applyAuthState() {}, modelConnection: () => stream,
+      fetch: async (url, init) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === '/control/ipc-manifest') {
+          return Response.json({
+            protocol: 1, instanceId: stream.instance,
+            entries: offered.map((entry) => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
+          });
+        }
+        if (pathname.endsWith('document-lifetime')) {
+          return Response.json({ ok: true, result: 'ticket' });
+        }
+        const channel = decodeURIComponent(pathname.slice('/api/ipc/'.length));
+        ipc.push({ channel, contract: new Headers(init?.headers).get(HOST_IPC_CONTRACT_HEADER) });
+        return Response.json({ ok: true, result: replyResult });
+      },
+    });
+    const doc = { id: 'window', signal: controller.signal };
+    return { proxy, doc, ipc, close: () => controller.abort() };
+  };
+
+  const current = makeConnectionProxy([getV1, getV2, setV1, setV2], v2Result);
+  try {
+    await expect(current.proxy.invoke(setV1, [{ workspace: 'p4repo', patch: { worktreeMode: 'direct' } }], current.doc))
+      .resolves.toEqual(v2Result);
+    await expect(current.proxy.invoke(getV1, [], current.doc)).resolves.toEqual(v2Result);
+    expect(current.ipc).toEqual([
+      { channel: setV2.channel, contract: hostIpcFingerprint(setV2) },
+      { channel: getV2.channel, contract: hostIpcFingerprint(getV2) },
+    ]);
+  } finally {
+    current.close();
+  }
+
+  const v1Result = { prefs: { prefs: [] } };
+  const legacy = makeConnectionProxy([getV1, setV1], v1Result);
+  try {
+    await expect(legacy.proxy.invoke(setV1, [{ workspace: 'p4repo', patch: { worktreeMode: 'direct' } }], legacy.doc))
+      .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(legacy.ipc).toHaveLength(0);
+    await expect(legacy.proxy.invoke(setV1, [{ workspace: 'p4repo', patch: { model: 'm1' } }], legacy.doc))
+      .resolves.toEqual(v1Result);
+    expect(legacy.ipc).toEqual([{ channel: setV1.channel, contract: hostIpcFingerprint(setV1) }]);
+  } finally {
+    legacy.close();
+  }
+});
