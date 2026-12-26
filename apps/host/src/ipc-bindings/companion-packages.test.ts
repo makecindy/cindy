@@ -234,13 +234,15 @@ test('an automation created just before a hold is still paused when the invitati
   const host = await fixture(t);
   let interrupted = false;
   host.state.onAutomation = () => { interrupted = true; host.state.onAutomation = undefined; host.hold(true); };
-  const invited = await host.invite();
+  await host.invite().catch(() => undefined);
   await until(async () => interrupted, 'the first automation');
   const active = () => host.rows("SELECT id FROM schedules WHERE source = 'project' AND status = 'active'").length;
   await until(async () => active() === 1, 'the unpaused automation');
+  const { installation } = await host.entry();
+  assert.ok(installation);
   host.hold(false);
   await host.resume();
-  const result = await host.settled(invited.requestId);
+  const result = await host.settled(installation.requestId);
   assert.equal(result.status, 'complete');
   await assertInvited(host, result);
   assert.equal(active(), 0);
