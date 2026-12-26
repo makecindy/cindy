@@ -21,6 +21,10 @@ import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from '../pre-run-hook.js';
+
+configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
+configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
 
 const mocks = vi.hoisted(() => ({
   createMessage: vi.fn(),
@@ -70,6 +74,11 @@ vi.mock('../../maker-ipc/register.js', () => ({
   isSessionInTurn: mocks.isSessionInTurn,
   noteSilentStopUserSend: vi.fn(),
   onSilentStopSettled: vi.fn(() => () => {}),
+}));
+
+vi.mock('../billingHolds.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../billingHolds.js')>(),
+  scheduledBillingHold: vi.fn(() => null),
 }));
 
 vi.mock('../workdir-resolver', () => ({
@@ -1536,6 +1545,9 @@ describe('MakerScheduleRunner model selection', () => {
         return scheduleToCamel(row);
       },
     } as unknown as ScheduleStorage });
+    const updateFromCurrent = scheduler.updateFromCurrent.bind(scheduler);
+    vi.spyOn(scheduler, 'updateFromCurrent').mockImplementation((id, buildPatch, expected) =>
+      updateFromCurrent(id, buildPatch, expected));
     harness.runner.attachScheduler(scheduler);
     harness.createSession.mockImplementationOnce(async () => {
       await scheduler.update(previous.id, {
@@ -2008,6 +2020,9 @@ describe('MakerScheduleRunner model selection', () => {
         get: async () => scheduleToCamel(row),
         update: updateRow,
       } as unknown as ScheduleStorage });
+      const updateFromCurrent = scheduler.updateFromCurrent.bind(scheduler);
+      vi.spyOn(scheduler, 'updateFromCurrent').mockImplementation((id, buildPatch, expected) =>
+        updateFromCurrent(id, buildPatch, expected));
       harness.runner.attachScheduler(scheduler);
       const saved = structuredClone(schedule);
       const opts = await fireToCompletion(harness, h, schedule);

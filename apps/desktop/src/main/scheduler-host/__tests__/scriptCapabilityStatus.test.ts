@@ -16,6 +16,9 @@ describe('resolveScriptCapabilityStatusesFromGhostStates', () => {
       { capability: 'feishu.read', state: 'ok' },
       { capability: 'settings.read', state: 'ok' },
       { capability: 'usage.read', state: 'ok' },
+      { capability: 'state.get', state: 'ok' },
+      { capability: 'state.set', state: 'ok' },
+      { capability: 'notify', state: 'ok' },
     ]);
   });
 

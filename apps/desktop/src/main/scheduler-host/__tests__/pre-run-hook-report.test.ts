@@ -1,7 +1,17 @@
 import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { executePreRunHook, type PreRunHookInput, type PreRunHookResult } from '../pre-run-hook.js';
+import {
+  configurePreRunPosixLauncher,
+  configurePreRunWindowsJobAddon,
+  executePreRunHook,
+  type PreRunHookInput,
+  type PreRunHookResult,
+} from '../pre-run-hook.js';
 import { PRE_RUN_REPORT_FILE_ENV, runPreRunHookWithReport } from '../pre-run-hook-report.js';
+
+configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
+configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
 
 const input: PreRunHookInput = {
   command: 'legacy-unchanged',

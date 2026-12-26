@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,7 @@ import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } 
 import { OwnerSessionStorage } from '../../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
 import { DrizzleScheduleStorage } from '../../../../desktop/src/main/scheduler-host/storage.js';
+import { configurePreRunNodeScriptSpawner } from '../../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
 import {
   getWorkerRolesMirror,
@@ -44,6 +46,10 @@ import {
 
 const getRoles = ORCA_WORKER_ROLES_GET;
 const applyRoles = ORCA_WORKER_ROLES_APPLY;
+
+configurePreRunNodeScriptSpawner((script, cwd, env) => spawn(process.execPath, [script], {
+  cwd, stdio: ['pipe', 'pipe', 'pipe'], env, windowsHide: true, detached: process.platform !== 'win32',
+}));
 
 async function setup(t: TestContext) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'worker-collab-core-')));

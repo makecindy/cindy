@@ -852,6 +852,7 @@ let coexistenceMonitor: CoexistenceMonitor | null = null;
 const profileHolds = createProfileHoldNotifier();
 let resumeGeneratedImageRecovery: () => Promise<void>;
 let telegramPausing: Promise<void> | null = null;
+let residentsPausing: Promise<void> | null = null;
 const profileWritableListeners = new Set<() => void>();
 const notifyProfileWritable = () => { for (const listener of profileWritableListeners) listener(); };
 
@@ -876,12 +877,17 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       },
       holds: profileHolds,
       afterHold() {
+        residentsPausing ??= hostScheduler.holdResidents()
+          .catch(error => hostLog.warn('Resident shutdown during profile hold failed', { error }))
+          .finally(() => { residentsPausing = null; });
         telegramPausing ??= telegram?.pause()
           .catch(() => hostLog.warn('Telegram shutdown during profile hold failed'))
           .finally(() => { telegramPausing = null; }) ?? null;
       },
       async mayRelease() {
         await telegramPausing;
+        await residentsPausing;
+        await hostScheduler.holdResidents();
         return !agentGraph?.piPackages.store.hasActiveMutation();
       },
     }),
@@ -889,6 +895,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
+      void hostScheduler.resumeResidents().catch(error => hostLog.warn('Resident recovery after profile hold failed', { error }));
       resumeAssembledGitWatches(hostAssemblyContext);
       hostLearn.recover();
       publishMemorySettingsChanged();
@@ -3347,7 +3354,9 @@ const hostScheduler = createHostScheduler({
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
   ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
-  scriptBroker: createHostSchedulerScriptBroker({
+  scriptBroker: residentLeaseStore => createHostSchedulerScriptBroker({
+    residentLeaseStore,
+    scriptStateDir: ownerScopedPath(profileDir, runtime.owner!, 'automation-state'),
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
@@ -5196,6 +5205,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   currentProtection = null;
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;
+  await hostScheduler.stop();
   stopBotCanonicalRotation?.();
   stopBotCanonicalRotation = undefined;
   projectSearch.reset();
@@ -5234,7 +5244,6 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     receiverPorts = null;
     await attempt(wiredMaintenance.retire);
     await attempt(() => hostRegionalIm.closeOwner());
-    await attempt(() => hostScheduler.stop());
     await attempt(() => hostLearn.retire());
     const drainingOrca = orca?.close();
     orca = null;
