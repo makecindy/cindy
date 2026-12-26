@@ -66,7 +66,7 @@ export async function verifyDesktopReleasePin(bundle: Buffer, pin: ReleasePin) {
   const checker = program.getTypeChecker();
   const launches: CallExpression[] = [];
   function find(node: Node) {
-    if (ts.isCallExpression(node) && node.arguments.length === 3) {
+    if (ts.isCallExpression(node) && (node.arguments.length === 3 || node.arguments.length === 4)) {
       const launch = node.arguments[2];
       if (ts.isObjectLiteralExpression(launch)) {
         const fields = new Set(launch.properties.map(p => p.name?.getText(source)));
@@ -81,7 +81,9 @@ export async function verifyDesktopReleasePin(bundle: Buffer, pin: ReleasePin) {
   const call = launches[0];
   const verifier = checker.getSymbolAtLocation(call.expression);
   const fn = verifier?.valueDeclaration;
-  requirePin(fn && ts.isFunctionDeclaration(fn) && fn.parameters.length === 3 && fn.body);
+  requirePin(fn && ts.isFunctionDeclaration(fn) &&
+    (fn.parameters.length === 3 || fn.parameters.length === 4) &&
+    call.arguments.length <= fn.parameters.length && fn.body);
   const parameter = checker.getSymbolAtLocation(fn.parameters[1].name);
   function verifiesCommit(node: Node): boolean {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
