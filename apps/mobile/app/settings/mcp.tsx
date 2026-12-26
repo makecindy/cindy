@@ -61,7 +61,14 @@ function isDesktopCandidate(device: DeviceView): boolean {
   return !isMobilePlatform(device.platform);
 }
 
+export function mcpCandidateSignature(devices: DeviceView[]): string {
+  return devices
+    .map((device) => `${device.deviceId}:${device.online ? 1 : 0}:${device.remoteControlEnabled !== false ? 1 : 0}:${device.name}`)
+    .join('|');
+}
+
 const MAX_MCP_CACHE_DEVICES = 32;
+const MCP_RELOAD_DEBOUNCE_MS = 1600;
 
 interface McpCacheScope {
   owner: MobileAuthOwnerGeneration;
@@ -254,12 +261,23 @@ export default function McpSettingsScreen() {
   const editDraftRef = useRef<RemoteMcpEditDraft>({ name: '', url: '', transport: 'http' });
   editDraftRef.current = { name: nameInput, url: urlInput, transport: transportInput };
   const pendingReloadRef = useRef(false);
+  const mcpCandidateSignatureRef = useRef<string | null>(null);
+  const directoryRequestSeqRef = useRef(0);
+  const appliedDirectorySeqRef = useRef(0);
+  const settledDirectorySeqRef = useRef(0);
+  const directoryEpochRef = useRef(0);
+  const pendingReloadFreshRef = useRef(false);
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       generationRef.current += 1;
+      if (reloadTimerRef.current !== null) {
+        clearTimeout(reloadTimerRef.current);
+        reloadTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -293,6 +311,7 @@ export default function McpSettingsScreen() {
     try {
       const snap = await listRemoteMcpForDevice(invoke, deviceId, { preSend: scopeGuard });
       if (!mountedRef.current || generationRef.current !== gen) return null;
+      if (snap.status === 'unavailable') mcpCandidateSignatureRef.current = null;
       writeCachedMcpSnapshot(cacheScope, accountGenAtStart, deviceId, snap);
       setSnapshots((prev) => ({ ...prev, [deviceId]: snap }));
       return snap;
@@ -304,16 +323,37 @@ export default function McpSettingsScreen() {
   }, [auth.accountGeneration, invoke]);
 
   const loadAll = useCallback(async (fresh = false) => {
-    const gen = ++generationRef.current;
-    if (devicesRef.current.length === 0) setDevicesLoading(true);
-    setDevicesError(null);
+    let gen = generationRef.current;
+    const epochAtStart = directoryEpochRef.current;
+    const requestSeq = ++directoryRequestSeqRef.current;
+    const mustLoad = fresh || mcpCandidateSignatureRef.current === null;
+    if (mustLoad) {
+      if (devicesRef.current.length === 0) setDevicesLoading(true);
+      setDevicesError(null);
+    }
     try {
       const res = await readDeviceList({ fresh });
-      if (!mountedRef.current || generationRef.current !== gen) return;
+      if (!mountedRef.current || directoryEpochRef.current !== epochAtStart) return;
+      if (appliedDirectorySeqRef.current > requestSeq) return;
       const candidates = res.devices
         .filter(isDesktopCandidate)
         .filter((device) => !focusedDeviceId || device.deviceId === focusedDeviceId)
         .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+      const signature = mcpCandidateSignature(candidates);
+      if (!fresh && signature === mcpCandidateSignatureRef.current) {
+        settledDirectorySeqRef.current = Math.max(settledDirectorySeqRef.current, requestSeq);
+        return;
+      }
+      if (editorRef.current !== null) {
+        pendingReloadRef.current = true;
+        if (fresh) pendingReloadFreshRef.current = true;
+        return;
+      }
+      gen = ++generationRef.current;
+      appliedDirectorySeqRef.current = requestSeq;
+      settledDirectorySeqRef.current = requestSeq;
+      mcpCandidateSignatureRef.current = signature;
+      setDevicesError(null);
       setDevices(candidates);
       setSnapshots((prev) => {
         const cached = readCachedMcpSnapshots(auth.accountGeneration, candidates);
@@ -324,7 +364,8 @@ export default function McpSettingsScreen() {
       const online = candidates.filter((device) => device.online && device.remoteControlEnabled !== false);
       await Promise.all(online.map((device) => loadDeviceSnapshot(device.deviceId, gen)));
     } catch {
-      if (!mountedRef.current || generationRef.current !== gen) return;
+      if (!mountedRef.current || generationRef.current !== gen || settledDirectorySeqRef.current > requestSeq) return;
+      mcpCandidateSignatureRef.current = null;
       setDevicesError(t('settings.mcp.errors.loadDevicesFailed'));
       setDevicesLoading(false);
     }
@@ -335,13 +376,21 @@ export default function McpSettingsScreen() {
     if (accountChanged) {
       accountGenerationRef.current = auth.accountGeneration;
       generationRef.current += 1;
+      directoryEpochRef.current += 1;
       pendingReloadRef.current = false;
+      pendingReloadFreshRef.current = false;
+      if (reloadTimerRef.current !== null) {
+        clearTimeout(reloadTimerRef.current);
+        reloadTimerRef.current = null;
+      }
+      mcpCandidateSignatureRef.current = null;
       setDevices([]);
       setDevicesError(null);
       setSnapshots({});
       setLoadingByDevice({});
       setBannerMessage(null);
       resetEditorDrafts();
+      editorRef.current = null;
       void loadAll(false);
       return;
     }
@@ -350,13 +399,27 @@ export default function McpSettingsScreen() {
       return;
     }
     pendingReloadRef.current = false;
-    void loadAll(false);
+    if (mcpCandidateSignatureRef.current === null) {
+      void loadAll(false);
+      return;
+    }
+    if (reloadTimerRef.current !== null) clearTimeout(reloadTimerRef.current);
+    reloadTimerRef.current = setTimeout(() => {
+      reloadTimerRef.current = null;
+      if (editorRef.current !== null) {
+        pendingReloadRef.current = true;
+        return;
+      }
+      void loadAll(false);
+    }, MCP_RELOAD_DEBOUNCE_MS);
   }, [auth.accountGeneration, linkStatus, presenceVersion, loadAll, resetEditorDrafts]);
 
   useEffect(() => {
     if (editor === null && pendingReloadRef.current) {
       pendingReloadRef.current = false;
-      void loadAll(false);
+      const fresh = pendingReloadFreshRef.current;
+      pendingReloadFreshRef.current = false;
+      void loadAll(fresh);
     }
   }, [editor, loadAll]);
 
