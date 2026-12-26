@@ -11,6 +11,7 @@ import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import { inferBotTemplatePresetId } from '../../../shared/botTemplatePreset.js';
 import { botProfileDir } from '../../maker-ipc/botProfileFolder.js';
+import { projectBotInvitationProgress } from '../../maker-ipc/botInvitationCore.js';
 import { collectTaskResponsibilityScopes, readBotResponsibilityScope } from '../../maker-ipc/botTaskResponsibility.js';
 import type { DbClient } from '../client/DbClient.js';
 import { extractMessagePreview } from '../mapper.js';
@@ -243,7 +244,7 @@ export async function readBotProfileProjection(
   const config = normalizeBotToolCapabilities(parseJson(version?.capabilitiesJson ?? '{}'));
   const modelChain = await ports.readModelChain(config);
   const primaryModelRoute = modelChain[0];
-  const invitation = botInvitationProgress(config.invitation);
+  const invitation = projectBotInvitationProgress(botId, botInvitationProgress(config.invitation), owner.client);
   if (invitation && isManagedBotAvatarUrl(profile.avatar)) invitation.avatarSkipped = false;
   const failureReason = BOT_FAILURE_REASONS.includes(profile.attentionReason as BotFailureReason)
     ? (profile.attentionReason as BotFailureReason)

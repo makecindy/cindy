@@ -81,6 +81,7 @@ const PERSIST_BACKOFF_MS = [2_000, 10_000] as const;
 interface PersistFailureState {
   count: number;
   nextRetryAt: number;
+  retrying: boolean;
 }
 const persistFailuresByClient = new WeakMap<DbClient, Map<string, PersistFailureState>>();
 let modelRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -99,13 +100,49 @@ function clearPersistFailure(client: DbClient, key: string): void {
   persistFailuresByClient.get(client)?.delete(key);
 }
 
-function recordPersistFailure(client: DbClient, key: string): PersistFailureState {
+function isPersistFailurePaused(state: PersistFailureState | undefined): boolean {
+  return Boolean(state && state.count >= MAX_PERSIST_FAILURES && !state.retrying);
+}
+
+export function isBotInvitationPersistencePaused(
+  botId: string,
+  client?: DbClient,
+  owner = activeOwnerScopeKey(),
+): boolean {
+  let resolvedClient = client;
+  if (!resolvedClient) {
+    try {
+      resolvedClient = getDbClient();
+    } catch {
+      return false;
+    }
+  }
+  return isPersistFailurePaused(persistFailuresByClient.get(resolvedClient)?.get(`${owner}:${botId}`));
+}
+
+export function projectBotInvitationProgress(
+  botId: string,
+  invitation: BotInvitationProgress | undefined,
+  client?: DbClient,
+  owner?: string,
+): BotInvitationProgress | undefined {
+  if (!invitation || invitation.stage === 'ready' || invitation.stage === 'failed') {
+    return invitation;
+  }
+  if (!isBotInvitationPersistencePaused(botId, client, owner)) {
+    return invitation;
+  }
+  return { ...invitation, stage: 'failed' };
+}
+
+function recordPersistFailure(client: DbClient, key: string): { state: PersistFailureState; becamePaused: boolean } {
   let map = persistFailuresByClient.get(client);
   if (!map) {
     map = new Map();
     persistFailuresByClient.set(client, map);
   }
   const previous = map.get(key);
+  const wasPaused = isPersistFailurePaused(previous);
   const count = Math.min((previous?.count ?? 0) + 1, MAX_PERSIST_FAILURES);
   const delay = count >= MAX_PERSIST_FAILURES
     ? Number.POSITIVE_INFINITY
@@ -113,9 +150,10 @@ function recordPersistFailure(client: DbClient, key: string): PersistFailureStat
   const next: PersistFailureState = {
     count,
     nextRetryAt: Number.isFinite(delay) ? Date.now() + delay : Number.POSITIVE_INFINITY,
+    retrying: false,
   };
   map.set(key, next);
-  return next;
+  return { state: next, becamePaused: !wasPaused && isPersistFailurePaused(next) };
 }
 
 const CJK_SPACED_LOCALES = new Set<SupportedLocale>([
@@ -201,6 +239,9 @@ export function queueBotInvitation(
       return;
     }
   }
+  if (retry && failureState) {
+    failureState.retrying = true;
+  }
   const assertOwner = () => {
     if (
       isAppSessionBoundaryPending() ||
@@ -249,6 +290,18 @@ export function queueBotInvitation(
         : undefined;
       return { profile, version, config, invitation };
     };
+    const recordAndNotifyPersistFailure = () => {
+      const { state, becamePaused } = recordPersistFailure(client, key);
+      if (becamePaused) {
+        try {
+          assertOwner();
+          callbacks.broadcastProfileChanged({ botId, change: 'updated' });
+        } catch {
+          clearPersistFailure(client, key);
+        }
+      }
+      return state;
+    };
     let first: Awaited<ReturnType<typeof load>>;
     try {
       first = await load();
@@ -257,7 +310,7 @@ export function queueBotInvitation(
         clearPersistFailure(client, key);
         return;
       }
-      const failure = recordPersistFailure(client, key);
+      const failure = recordAndNotifyPersistFailure();
       log.warn('companion preparation paused', {
         botId,
         error: error instanceof Error ? error.name : typeof error,
@@ -493,7 +546,7 @@ export function queueBotInvitation(
         return;
       }
       if (error === lastPersistError) {
-        const failure = recordPersistFailure(client, key);
+        const failure = recordAndNotifyPersistFailure();
         log.warn('companion preparation paused', {
           botId,
           error: error instanceof Error ? error.name : typeof error,
@@ -510,7 +563,7 @@ export function queueBotInvitation(
         await save({ stage: 'failed' });
       } catch (saveError) {
         if (!isAbortedInvitationError(saveError)) {
-          recordPersistFailure(client, key);
+          recordAndNotifyPersistFailure();
         }
       }
     }

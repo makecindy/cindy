@@ -44,6 +44,10 @@ import {
   queueBotInvitation as enqueueBotInvitation,
   setBotInvitationRuntimeReady,
 } from '../botInvitation.js';
+import {
+  isBotInvitationPersistencePaused,
+  projectBotInvitationProgress,
+} from '../botInvitationCore.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn.js';
 import { readBotSkill, seedBotSkillIfMissing } from '../botSkillStore.js';
 import { readBotProfileFolder } from '../botProfileFolder.js';
@@ -648,6 +652,10 @@ describe('companion invitation with SQLite and real skill files', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(txSpy).toHaveBeenCalledTimes(1);
       expect(state().stage).toBe('profile');
+      expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
+      expect(projectBotInvitationProgress('bot-1', { stage: 'profile', avatarRequested: false }))
+        .toEqual({ stage: 'profile', avatarRequested: false });
+      expect(h.broadcast).not.toHaveBeenCalled();
 
       for (let i = 0; i < 10; i++) {
         await vi.advanceTimersByTimeAsync(150);
@@ -660,6 +668,8 @@ describe('companion invitation with SQLite and real skill files', () => {
       queueBotInvitation('bot-1');
       await vi.advanceTimersByTimeAsync(0);
       expect(txSpy).toHaveBeenCalledTimes(2);
+      expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
+      expect(h.broadcast).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(9999);
       queueBotInvitation('bot-1');
@@ -670,6 +680,11 @@ describe('companion invitation with SQLite and real skill files', () => {
       queueBotInvitation('bot-1');
       await vi.advanceTimersByTimeAsync(0);
       expect(txSpy).toHaveBeenCalledTimes(3);
+      expect(isBotInvitationPersistencePaused('bot-1')).toBe(true);
+      expect(projectBotInvitationProgress('bot-1', { stage: 'profile', avatarRequested: false }))
+        .toEqual({ stage: 'failed', avatarRequested: false });
+      expect(h.broadcast).toHaveBeenCalledTimes(1);
+      expect(h.broadcast).toHaveBeenCalledWith({ botId: 'bot-1', change: 'updated' });
 
       await vi.advanceTimersByTimeAsync(60_000);
       for (let i = 0; i < 5; i++) {
@@ -677,6 +692,22 @@ describe('companion invitation with SQLite and real skill files', () => {
         await vi.advanceTimersByTimeAsync(10_000);
       }
       expect(txSpy).toHaveBeenCalledTimes(3);
+      expect(h.broadcast).toHaveBeenCalledTimes(1);
+
+      queueBotInvitation('bot-1', true);
+      expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
+      expect(projectBotInvitationProgress('bot-1', { stage: 'profile', avatarRequested: false }))
+        .toEqual({ stage: 'profile', avatarRequested: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(txSpy).toHaveBeenCalledTimes(4);
+      expect(isBotInvitationPersistencePaused('bot-1')).toBe(true);
+      expect(projectBotInvitationProgress('bot-1', { stage: 'profile', avatarRequested: false }))
+        .toEqual({ stage: 'failed', avatarRequested: false });
+      expect(h.broadcast).toHaveBeenCalledTimes(2);
+
+      queueBotInvitation('bot-1');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(txSpy).toHaveBeenCalledTimes(4);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -685,6 +716,7 @@ describe('companion invitation with SQLite and real skill files', () => {
     failWrites = false;
     queueBotInvitation('bot-1', true);
     await waitForIo(() => expect(state().stage).toBe('ready'));
+    expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
     expect(h.createMessage).toHaveBeenCalledOnce();
   });
 });

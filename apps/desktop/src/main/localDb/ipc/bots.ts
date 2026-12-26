@@ -107,6 +107,7 @@ import type { BotPackageOpening } from '../../../shared/botMarket.js';
 import { parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
 import { ensureBotGroupLane, type BotGroupLaneInput } from './botGroupLaneCore.js';
 import { queueBotInvitation as enqueueBotInvitation } from '../../maker-ipc/botInvitation.js';
+import { projectBotInvitationProgress } from '../../maker-ipc/botInvitationCore.js';
 import { getAuthState, isPassiveSharedUserDataInstance } from '../../authManager.js';
 import { getMakerIfReady, validateBotCapabilityAdditions } from '../../maker-host/index.js';
 import { getResolvedMainLocale } from '../../i18n.desktop.js';
@@ -489,7 +490,11 @@ async function readBotRemoteResourceSource(
   const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null);
   const [version] = await db.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
     .from(botProfileVersions).where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion))).limit(1);
-  const invitation = botInvitationProgress(parseJson(version?.capabilitiesJson ?? '{}').invitation);
+  const invitation = projectBotInvitationProgress(
+    botId,
+    botInvitationProgress(parseJson(version?.capabilitiesJson ?? '{}').invitation),
+    client,
+  );
   const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
   const followingSessionIds = profile.status === 'active' ? await readFollowedTaskIds(db, owner.userDataDir, botId) : [];
   owner.assertCurrent();
