@@ -415,7 +415,7 @@ import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/p
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
 import { admitMobileBoundByokSelection } from './mobileBoundByok.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
-import { admitLocalPluginEngineSwitchTarget } from './pluginEngineLocalAdmission.js';
+import { admitLocalPluginEngineSwitchTarget, admitLocalPluginEngineSwitchTargetFromEngines } from './pluginEngineLocalAdmission.js';
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
@@ -14935,7 +14935,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const engines = deviceId ? [] : await listPluginEngineViewsForAdmission(target.providerId);
           const admitted = deviceId
             ? await agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, target)
-            : admitPluginEngineSwitchTarget(target, engines, readModelDisableOverrides());
+            : admitLocalPluginEngineSwitchTargetFromEngines(target, engines);
           return recordScheduledBoundByokModel({
             agentKind: 'acp',
             agentDeviceId: deviceId,
@@ -18418,6 +18418,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             throw error;
           }
         };
+        const admitGroupLocalPluginEngineTarget = async (target: Parameters<typeof admitLocalPluginEngineSwitchTarget>[0]) => {
+          try {
+            return await admitLocalPluginEngineSwitchTarget(target);
+          } catch (error) {
+            if (isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') {
+              throw new SessionModelUnavailableError(error.message);
+            }
+            throw error;
+          }
+        };
         const openAvailableModel = async (from: string) => {
           const { available } = await inspectAppDefaultModel();
           assertOwner();
@@ -18478,7 +18488,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             const tuning = engine === 'acp'
               ? (picked.agentDeviceId
                 ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, target)
-                : await admitLocalPluginEngineSwitchTarget(target))
+                : await admitGroupLocalPluginEngineTarget(target))
               : { effort: picked.effort, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(engine).permissionMode) };
             const body: Parameters<typeof openSession>[0]['body'] = {
               title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
@@ -18509,7 +18519,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   if (!agentSwitchDeps.admitRemotePluginEngineTarget) throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
                   return agentSwitchDeps.admitRemotePluginEngineTarget(agentDeviceId, target);
                 })
-                : await admitLocalPluginEngineSwitchTarget(target);
+                : await admitGroupLocalPluginEngineTarget(target);
               return await openSession({ assertCurrent: assertOwner, body: { title, projectDir,
                 workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined, agentKind: 'acp', providerId: target.providerId,
                 model, effort, permissionMode, ...(agentDeviceId ? { agentDeviceId } : {}) } });
