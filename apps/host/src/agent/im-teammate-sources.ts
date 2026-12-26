@@ -402,7 +402,7 @@ export function captureRegionalLive(name: string, payload: unknown, runtime: Tea
       };
     },
     async run() {
-      const refresh = () => { if (target) expected = readBotImConnection(id) ?? changed(); };
+      const refresh = () => { expected = readBotImConnection(id) ?? changed(); };
       refresh();
       check();
       if (discord) return core.listDiscordChannels(id);
@@ -416,6 +416,7 @@ export function captureRegionalLive(name: string, payload: unknown, runtime: Tea
       });
       if (!edit) return previous;
       return serializeTeammateChange(async () => {
+        refresh();
         check();
         const live = new Map(listBotImConnections().map(row => [row.id, runtime.live(row.id)]));
         const update = createBotImConnectionAdd({ ...connections,
