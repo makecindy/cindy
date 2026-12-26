@@ -145,6 +145,17 @@ function areSyncedAttachmentListsEqual(
   );
 }
 
+const spilledInlineImageUrls = new WeakMap<AttachedFile, string>();
+
+function isSpilledInlineFileMatch(fragmentFile: AttachedFile, currentFile: AttachedFile): boolean {
+  const url = spilledInlineImageUrls.get(fragmentFile);
+  if (!url || fragmentFile.url || !fragmentFile.base64 || currentFile.url !== url || currentFile.base64) {
+    return false;
+  }
+  const { base64: _payload, ...metadata } = fragmentFile;
+  return areAttachedFileSnapshotsEqual({ ...metadata, url }, currentFile);
+}
+
 export function removeRemoteOptimisticDraftFragment(
   current: RemoteOptimisticDraftSnapshot,
   fragment: RemoteOptimisticDraftSnapshot,
@@ -185,7 +196,11 @@ export function removeRemoteOptimisticDraftFragment(
     text: nextText,
     attachments: current.attachments.filter((file) => {
       const fragmentFile = fragmentAttachmentsById.get(file.id);
-      return !fragmentFile || !areAttachedFileSnapshotsEqual(file, fragmentFile);
+      return (
+        !fragmentFile ||
+        (!areAttachedFileSnapshotsEqual(file, fragmentFile) &&
+          !isSpilledInlineFileMatch(fragmentFile, file))
+      );
     }),
     browserComments: current.browserComments.filter(
       (comment) => !fragmentCommentIds.has(comment.id),
@@ -256,6 +271,7 @@ const imageBudget = createDraftImageBudget({
     const draft = drafts.get(key)!;
     const { base64: _payload, ...metadata } = file;
     const spilled = { ...metadata, url };
+    spilledInlineImageUrls.set(file, url);
     const generation = draftImageGenerations.get(key)?.get(file.id) ?? startImageGeneration(key, file.id);
     generation.url = url;
     const attachments = draft.attachments.map((item) => item === file ? spilled : item);
