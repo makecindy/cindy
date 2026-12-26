@@ -59,7 +59,7 @@ export function createHostSessionUpdate(deps: {
   isBusyForArchive(sessionId: string): boolean;
   persistSessionFields(sessionId: string, patch: Record<string, unknown>): Promise<void>;
   publish(event: Record<string, unknown>): void;
-  restoreTaskToActive(sessionId: string, options?: { publish?: boolean }): Promise<void>;
+  restoreTaskToActive(sessionId: string, options?: { publish?: boolean; assertAdmitted?: () => void }): Promise<void>;
   onSoftDelete?(sessionId: string, owner: CurrentDbClientSnapshot): Promise<void>;
   onManualTitleWrite?(sessionId: string): void;
   onPinned(sessionId: string): void;
@@ -192,7 +192,7 @@ export function createHostSessionUpdate(deps: {
       if (typeof update.title === 'string') deps.onManualTitleWrite?.(sessionId);
       await db.update(sessionTable).set(update).where(eq(sessionTable.id, sessionId));
     }
-    if (patch.status === 'active') await deps.restoreTaskToActive(sessionId, { publish: false });
+    if (patch.status === 'active') await deps.restoreTaskToActive(sessionId, { publish: false, assertAdmitted: assertWriteAllowed });
     const rows = await db.select().from(sessionTable)
       .where(eq(sessionTable.id, sessionId)).limit(1);
     const row = rows[0];

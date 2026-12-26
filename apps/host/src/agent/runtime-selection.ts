@@ -1595,6 +1595,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         return result.switched;
       });
     },
+    applyPendingAgentSwitchForControl: (sessionId: string, assertCurrent: () => void) =>
+      applyPendingPick(sessionId, undefined, assertCurrent, pendingSwitches.revision?.(sessionId), true),
     async applyPendingAgentSwitch(sessionId: string, options?: HostPendingSwitchOptions) {
       if (!deps.inputQueue.isHeldForDesktop()) {
         const previous = pendingSwitches.get(sessionId);

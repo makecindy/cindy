@@ -27,7 +27,10 @@ export function createHostImProjectPorts(deps: HostImProjectPortsDeps): ImProjec
       deps.assertCurrent();
       await deps.syncWorkspaces();
     },
-    projectPermissionMode: alias => (deps.isCurrent() ? getSharedProjectPref(alias).permissionMode : null),
+    projectPermissionMode(alias) {
+      deps.assertCurrent();
+      return getSharedProjectPref(alias).permissionMode;
+    },
     projectFingerprint: alias => sharedImProjectDefaultsFingerprint(alias),
     async resolveProject(alias, providers, options) {
       deps.assertCurrent();
