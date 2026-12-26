@@ -4,11 +4,11 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ root: '', owner: 'owner-a' }));
+const h = vi.hoisted(() => ({ root: '', owner: 'owner-a', warn: vi.fn() }));
 
 vi.mock('electron', () => ({ app: { getPath: () => h.root } }));
 vi.mock('../../../maker-host/logger-adapter.js', () => ({
-  desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
+  desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: (...args: unknown[]) => h.warn(...args) }) },
 }));
 vi.mock('../../ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', h.owner, ...parts),
@@ -27,6 +27,7 @@ import {
   personalFeishuReply,
   readBotImConnection,
   removeBotImConnectionRecord,
+  removeDelegatedIMessageGroups,
   secretKeyPrefixFor,
   setBotImConnectionDiscordChannelAccess,
   setBotImConnectionFeishuReplySetting,
@@ -40,6 +41,7 @@ describe('bot im connection store', () => {
   beforeEach(() => {
     h.root = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-im-connections-'));
     h.owner = 'owner-a';
+    h.warn.mockReset();
   });
 
   afterEach(() => {
@@ -446,5 +448,156 @@ describe('bot im connection store', () => {
     await archiveBotImTaskRow(observed, '__proto__', [], activity);
     expect(readBotImConnection(record.id)?.archivedTaskActivity?.['__proto__']).toEqual(activity);
     expect(readBotImConnection(record.id)?.archivedTaskActivity?.other).toEqual(activity);
+  });
+
+  it('preserves bot-im-connections.json, blocks writes during transient read errors, and recovers once readable', async () => {
+    const saved = await addBotImConnectionRecord(
+      { botId: 'bot-a', channel: 'discord' },
+      { now: () => 10, id: () => 'a1b2c3d4e5f6' },
+    );
+    const target = file();
+    const before = fs.readFileSync(target, 'utf8');
+
+    h.owner = 'owner-b';
+    expect(listBotImConnections()).toEqual([]);
+    h.owner = 'owner-a';
+
+    const origReadFileSync = fs.readFileSync.bind(fs);
+    let failRead = true;
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (failRead && p === target) {
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      }
+      return origReadFileSync(p, opts as never);
+    }) as typeof fs.readFileSync);
+
+    try {
+      expect(listBotImConnections()).toEqual([]);
+      expect(fs.existsSync(target)).toBe(true);
+      expect(origReadFileSync(target, 'utf8')).toBe(before);
+
+      await expect(addBotImConnectionRecord({ botId: 'bot-b', channel: 'telegram' }, { id: () => 'b2c3d4e5f6a1' }))
+        .rejects.toThrow(/unreadable/);
+      await expect(updateBotImConnectionRecord(saved.id, { botContextId: 'ctx-1' }))
+        .rejects.toThrow(/unreadable/);
+      await expect(setBotImConnectionGroupActivation(saved.id, '-1001', 'always'))
+        .rejects.toThrow(/unreadable/);
+      await expect(setBotImConnectionDiscordChannelAccess(saved.id, { channels: [] }))
+        .rejects.toThrow(/unreadable/);
+      await expect(setBotImConnectionFeishuReplySetting({ id: 'personal', setting: 'reactions', enabled: false }))
+        .rejects.toThrow(/unreadable/);
+      await expect(removeBotImConnectionRecord(saved.id))
+        .rejects.toThrow(/unreadable/);
+      expect(origReadFileSync(target, 'utf8')).toBe(before);
+
+      failRead = false;
+      expect(listBotImConnections().map((r) => r.id)).toEqual([saved.id]);
+      expect(readBotImConnection(saved.id)?.channel).toBe('discord');
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('refuses to skip delegated iMessage group cleanup while bot-im-connections.json is unreadable and cleans up once readable', async () => {
+    await expect(removeDelegatedIMessageGroups('bot-guest')).resolves.toBeUndefined();
+    const record = await addBotImConnectionRecord(
+      { botId: 'bot-owner', channel: 'imessage' },
+      { now: () => 10, id: () => 'a1b2c3d4e5f6' },
+    );
+    const target = file();
+    const doc = JSON.parse(fs.readFileSync(target, 'utf8'));
+    const chat = 'iMessage;+;chat123';
+    doc.connections[record.id].iMessageGroupRoutes = {
+      [chat]: { botId: 'bot-guest', revision: '111111111111', authorization: 'a'.repeat(64), replyMode: 'always' },
+    };
+    fs.writeFileSync(target, JSON.stringify(doc, null, 2), 'utf8');
+    const before = fs.readFileSync(target, 'utf8');
+
+    h.owner = 'owner-b';
+    expect(listBotImConnections()).toEqual([]);
+    h.owner = 'owner-a';
+
+    const origRead = fs.readFileSync.bind(fs);
+    let failRead = true;
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (failRead && p === target) {
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      }
+      return origRead(p, opts as never);
+    }) as typeof fs.readFileSync);
+
+    try {
+      await expect(removeDelegatedIMessageGroups('bot-guest')).rejects.toThrow(/unreadable/);
+      expect(origRead(target, 'utf8')).toBe(before);
+
+      failRead = false;
+      await removeDelegatedIMessageGroups('bot-guest');
+      expect(readBotImConnection(record.id)?.iMessageGroupRoutes).toBeUndefined();
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('does not skip delegated group cleanup when the file turns unreadable right after the check', async () => {
+    const record = await addBotImConnectionRecord(
+      { botId: 'bot-owner', channel: 'imessage' },
+      { now: () => 10, id: () => 'a1b2c3d4e5f6' },
+    );
+    const target = file();
+    const doc = JSON.parse(fs.readFileSync(target, 'utf8'));
+    doc.connections[record.id].iMessageGroupRoutes = {
+      'iMessage;+;chat123': { botId: 'bot-guest', revision: '111111111111', authorization: 'a'.repeat(64), replyMode: 'always' },
+    };
+    fs.writeFileSync(target, JSON.stringify(doc, null, 2), 'utf8');
+    expect(readBotImConnection(record.id)?.iMessageGroupRoutes).toBeDefined();
+
+    const origStat = fs.statSync.bind(fs);
+    let calls = 0;
+    const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, opts?: unknown) => {
+      if (p === target && ++calls > 1) throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      return origStat(p, opts as never);
+    }) as typeof fs.statSync);
+    try {
+      await expect(removeDelegatedIMessageGroups('bot-guest')).rejects.toThrow(/unreadable/);
+    } finally {
+      statSpy.mockRestore();
+    }
+    await removeDelegatedIMessageGroups('bot-guest');
+    expect(readBotImConnection(record.id)?.iMessageGroupRoutes).toBeUndefined();
+  });
+
+  it('keeps corrupt bot-im-connections.json intact, refuses writes, avoids leaking contents in logs, and recovers once repaired', async () => {
+    const target = file();
+    const secretSentinel = 'bot-secret-sentinel-9f8e7d6c';
+    const corrupt = `{"connections": ${secretSentinel}`;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, corrupt, 'utf8');
+
+    expect(listBotImConnections()).toEqual([]);
+    expect(fs.readFileSync(target, 'utf8')).toBe(corrupt);
+    expect(fs.readdirSync(path.dirname(target))).toEqual(['bot-im-connections.json']);
+    expect(JSON.stringify(h.warn.mock.calls)).not.toContain(secretSentinel);
+
+    const addErr = await addBotImConnectionRecord({ botId: 'bot-a', channel: 'telegram' }, { id: () => 'a1b2c3d4e5f6' })
+      .catch((error: unknown) => String(error));
+    expect(addErr).toMatch(/unreadable/);
+    expect(addErr).not.toContain(secretSentinel);
+    await expect(updateBotImConnectionRecord('a1b2c3d4e5f6', { botContextId: 'ctx-1' }))
+      .rejects.toThrow(/unreadable/);
+    await expect(removeBotImConnectionRecord('a1b2c3d4e5f6'))
+      .rejects.toThrow(/unreadable/);
+    await expect(removeDelegatedIMessageGroups('bot-a')).resolves.toBeUndefined();
+    expect(fs.readFileSync(target, 'utf8')).toBe(corrupt);
+
+    fs.writeFileSync(
+      target,
+      JSON.stringify({
+        connections: {
+          a1b2c3d4e5f6: { botId: 'bot-a', channel: 'telegram', createdAt: 10, botContextId: null },
+        },
+      }),
+      'utf8',
+    );
+    expect(listBotImConnections().map((r) => r.id)).toEqual(['a1b2c3d4e5f6']);
   });
 });
