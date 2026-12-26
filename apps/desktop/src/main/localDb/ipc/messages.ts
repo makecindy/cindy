@@ -347,11 +347,8 @@ export function registerMessageIpc(
           and(
             eq(messages.sessionId, sid),
             isNull(messages.rewindAt),
+            sql`(${messages.createdAt}, ${messageRowid}) < (${anchor.createdAt}, ${anchorRowid})`,
             ...visibleConds,
-            or(
-              lt(messages.createdAt, anchor.createdAt),
-              and(eq(messages.createdAt, anchor.createdAt), lt(messageRowid, anchorRowid)),
-            ),
           ),
         )
         .orderBy(desc(messages.createdAt), desc(messageRowid))
@@ -367,11 +364,8 @@ export function registerMessageIpc(
           and(
             eq(messages.sessionId, sid),
             isNull(messages.rewindAt),
+            sql`(${messages.createdAt}, ${messageRowid}) > (${anchor.createdAt}, ${anchorRowid})`,
             ...visibleConds,
-            or(
-              gt(messages.createdAt, anchor.createdAt),
-              and(eq(messages.createdAt, anchor.createdAt), gt(messageRowid, anchorRowid)),
-            ),
           ),
         )
         .orderBy(asc(messages.createdAt), asc(messageRowid))

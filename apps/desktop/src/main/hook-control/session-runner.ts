@@ -866,7 +866,7 @@ async function collectOutboundForFinalText(
         throw new Error('Remote media is not available on this host');
       },
       allowedFileRoots,
-      provider: provider ?? (transfer?.uploadAttachment ? 'slack' : undefined),
+      provider: provider ?? 'slack',
       ...(canReadLocal && transfer?.uploadAttachment ? {
         uploadAttachment: transfer.uploadAttachment, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
       } : {}),
@@ -2050,7 +2050,7 @@ export function createMakerHookSessionRunner(
         ...(req.source?.im ? { surface: 'im' as const } : {}),
       } as const;
 
-      const attachmentKey = req.isNew ? undefined : req.attachmentPreparationKey;
+      const attachmentKey = req.attachmentPreparationKey;
       let preparation = attachmentKey ? attachmentWriteReceipts.get(attachmentKey) : undefined;
       if (attachmentKey && (preparation?.sessionId !== session.id || preparation.attachments !== req.attachments)) {
         preparation = { sessionId: session.id, attachments: req.attachments, writes: createAttachmentWriteReceipts() };

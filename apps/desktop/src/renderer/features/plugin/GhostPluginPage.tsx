@@ -317,6 +317,7 @@ function InstalledPluginDisclosure({
             >
               <GhostPluginIcon
                 iconDataUrl={item.iconDataUrl}
+                iconAbsent={!ghostPluginIconSource(item.iconDataUrl)}
                 iconId={item.id}
                 iconName={item.name}
                 onIconLoadError={onIconLoadError}
@@ -1987,8 +1988,13 @@ function LocalPluginCatalogSource({
     if (!contributor) {
       const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
       if (!ghost || localPublishingUnavailableKey(ghost) || ghost.publishingSource?.kind !== 'local') return false;
+      if (mode === 'local' && (await signInForContribution()) === 'cancelled') return false;
       const nonce = rememberContributionIntent(ghost);
       const next = new URLSearchParams(searchParams); next.set('myPlugins', '1'); next.set('contributionIntent', nonce);
+      if (mode === 'local') {
+        navigate('/login', { replace: true, state: { returnTo: `/plugins?${next}` } });
+        return false;
+      }
       setSearchParams(next);
       if (mode !== 'cloud') {
         await signInForContribution();
@@ -2597,6 +2603,7 @@ function LocalPluginCatalogSource({
                       <GhostPluginIcon key={item.pluginId} size="detail"
                         iconId={item.ghostId} iconName={item.name}
                         iconDataUrl={ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
+                        iconAbsent={!ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
                         onIconLoadError={handleMarketIconLoadError} />
                     ))}
                   </div>
@@ -2713,7 +2720,7 @@ function MarketRecommendationFace({
     {detailButton}
     <div className="plugin-recommendation-head pointer-events-none flex min-w-0 items-center gap-3">
       <GhostPluginIcon size={featured ? 'detail' : 'sm'} iconContainerRef={icon.containerRef} iconDataUrl={icon.iconDataUrl}
-        placeholderIconDataUrl={icon.placeholderIconDataUrl}
+        placeholderIconDataUrl={icon.placeholderIconDataUrl} iconAbsent={icon.iconAbsent}
         iconId={item.ghostId} iconName={item.name} officialCatalog={publisherFilter === 'official'} onIconLoad={icon.onIconLoad}
         onIconLoadError={() => icon.onIconLoadError(onIconLoadError)} />
       {layer ? <div className="plugin-recommendation-content min-w-0 flex-1">
@@ -2878,6 +2885,7 @@ export function MarketPluginCard({
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={rowIconUrl}
           placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
+          iconAbsent={marketIcon.iconAbsent}
           iconId={item.ghostId}
           iconName={item.name}
           officialCatalog={publisherFilter === 'official'}
