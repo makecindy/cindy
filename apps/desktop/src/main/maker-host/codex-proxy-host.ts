@@ -37,7 +37,7 @@ import {
 } from '@cindy/model-providers';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { createPiProviderFetch, handlePiProviderRequest, invocationModelRecord, nativeBridgeApiKey, PI_PROVIDER_HISTORY_PREFIX, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { compactOversizedCodexExec, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
+import { compactOversizedCodexExec, omitReplayReasoning, normalizeProviderRequest, normalizeAgnesResponsesSearch, normalizeUnsupportedCodexWebSearch, normalizeMiniMaxResponsesRequest, normalizeRepeatedResponseToolCallIdsFromBody, normalizeKimiToolHistory, resolveProviderCompatibilityProfile } from '@cindy/model-compat';
 import { createCodexResponsesCompatibilityAdapter, sanitizeXaiTools, hasCacheOnlySearchProhibition, sanitizeByteDanceSeedTools, normalizeByteDanceSeedInput, sanitizeByteDanceSeedReasoning, normalizeStrictGatewayHistory, normalizeDeepSeekV41ToolHistory, sanitizeDeepSeekV4CustomTools, replaceResponsesToolResultImagesWithNotice } from '@cindy/model-compat';
 import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation.js';
 import {
@@ -278,28 +278,11 @@ function stripIncompatibleOAuthReasoning(body: unknown): Record<string, unknown>
     || body.previous_response_id != null || body.conversation != null
   ) return null;
 
-  const incompatible = (item: unknown): item is Record<string, unknown> => (
-    isPlainObject(item) && item.type === 'reasoning'
-    && (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0
-      || item.encrypted_content.startsWith(PI_PROVIDER_HISTORY_PREFIX))
+  const input = omitReplayReasoning(body.input, item =>
+    typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0
+    || item.encrypted_content.startsWith(PI_PROVIDER_HISTORY_PREFIX),
   );
-  if (!body.input.some(incompatible)) return null;
-
-  const removedIds = new Set<string>();
-  const input = body.input.filter((item) => {
-    if (!incompatible(item)) return true;
-    if (typeof item.id === 'string') removedIds.add(item.id);
-    return false;
-  });
-  for (const item of input) {
-    if (isPlainObject(item) && item.type !== 'item_reference' && typeof item.id === 'string') {
-      removedIds.delete(item.id);
-    }
-  }
-  return { ...body, input: input.filter((item) => !(
-    isPlainObject(item) && item.type === 'item_reference' && typeof item.id === 'string'
-    && removedIds.has(item.id)
-  )) };
+  return input === body.input ? null : { ...body, input };
 }
 
 export function shouldCompactCodexWebSocketFrame(message: Buffer, limitBytes = CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES): boolean {

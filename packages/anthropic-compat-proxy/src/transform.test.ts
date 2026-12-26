@@ -239,6 +239,21 @@ describe('compactOversizedImageHistory', () => {
 });
 
 describe('stripEncryptedContentFromBody', () => {
+  it('drops only references whose last local reasoning target was removed from a stateless replay', () => {
+    const sealed = { type: 'reasoning', id: 'rs_sealed', encrypted_content: 'opaque' };
+    const ref = { type: 'item_reference', id: sealed.id };
+    const message = { type: 'message', id: 'msg_kept', content: 'hello' };
+    const keptRef = { type: 'item_reference', id: message.id };
+    const external = { type: 'item_reference', id: 'rs_external' };
+    const input = [ref, keptRef, sealed, { ...sealed, id: message.id }, message, external, ref];
+    const strip = (fields: Record<string, unknown>) =>
+      JSON.parse(stripEncryptedContentFromBody(buf({ input, ...fields }))!.toString()).input;
+    expect(strip({ store: false })).toEqual([keptRef, message, external]);
+    for (const fields of [{ store: false, previous_response_id: 'resp_1' }, { store: false, conversation: 'conv_1' }, { store: true }, {}]) {
+      expect(strip(fields)).toEqual([ref, keptRef, message, external, ref]);
+    }
+  });
+
   it('drops ciphertext from intermediate agent messages while preserving readable progress and completion', () => {
     const body = buf({
       model: 'gpt-5.6-sol',

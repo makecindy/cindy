@@ -707,6 +707,41 @@ it.each([true, false])('handles DeepSeek reasoning replay with silent encrypted 
   }
 });
 
+it('removes the rejected reasoning reference on direct retry after filtering unsealed history', async () => {
+  const stale = { type: 'reasoning', id: 'rs_old', encrypted_content: null, summary: [] };
+  const sealed = { type: 'reasoning', id: 'rs_gateway', encrypted_content: 'opaque-foreign', summary: [] };
+  const ref = { type: 'item_reference', id: sealed.id };
+  const message = { type: 'message', role: 'user', content: '继续' };
+  const replay = { model: 'gpt-6.2-sol', store: false, input: [stale, sealed, ref, message] };
+  const sent: unknown[][] = [];
+  const upstream = createServer(async (req, res) => {
+    const { input } = JSON.parse(await readBody(req)) as { input: Array<{ type: string; id?: string }> };
+    sent.push(input);
+    const hasSealed = input.some(item => item.type === 'reasoning' && item.id === sealed.id);
+    const dangling = input.some(item => item.type === 'item_reference' && item.id === sealed.id);
+    res.writeHead(hasSealed ? 400 : dangling ? 404 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(hasSealed ? ENCRYPTED_ERROR : dangling ? {
+      error: { message: "Item with id 'rs_gateway' not found. Items are not persisted when `store` is set to false." },
+    } : { output: [] }));
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  try {
+    setCodexProxyAuthInjection('oauth-bearer');
+    await ensureCodexProxyReady();
+    registerComposed('session-sealed', 'thread-sealed', 'PRODUCT_PROMPT');
+    expect((await postReplay(replay, 'thread-sealed')).status).toBe(200);
+    expect(sent).toEqual([[sealed, ref, message], [message]]);
+    expect((await postReplay(replay, 'thread-sealed')).status).toBe(200);
+    expect(sent.slice(2)).toEqual([[message]]);
+  } finally {
+    unregister('session-sealed');
+    await disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
+
 const BRIDGED_REASONING = {
   type: 'reasoning', id: 'rs_bridge', summary: [], encrypted_content: 'cindy-pi-history-v1:e30=',
 };
