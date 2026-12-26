@@ -13739,6 +13739,14 @@
         "unified": "통합",
         "split": "분할"
       },
+      "addComment": "댓글 추가",
+      "removeComment": "댓글 삭제",
+      "oldSide": "이전 파일",
+      "newSide": "새 파일",
+      "requestChanges": "다음 검토 의견에 따라 코드를 수정해 주세요.",
+      "commentFailed": "전송하지 못했습니다. 작업 상태를 확인하고 다시 시도하세요.",
+      "clearComments": "전송 후 지우기",
+      "sendComments": "댓글 보내기",
       "noNewlineAtEof": "\\ 파일 끝에 줄바꿈 없음",
       "commitMenu": {
         "loading": "커밋을 불러오는 중…",
@@ -18859,6 +18867,7 @@
         "overflowDescriptionRemote": "이 원격 작업의 컨텍스트는 더 작은 모델의 {{total}} 중 {{used}}(약 {{pct}}%)를 사용 중이므로 안전하게 전환할 수 없습니다. 현재 모델을 유지하거나 새 작업을 만든 뒤 이 모델을 선택하세요."
       },
       "agentSwitch": {
+        "keepCurrentModel": "현재 모델 유지",
         "engineNotReady": "엔진이 전환되었지만 새 엔진 시작에 실패했습니다. 메시지를 보낼 때 자동으로 재시도됩니다",
         "waitingForCompaction": "컨텍스트 압축이 끝나면 모델 전환을 예약합니다…",
         "failed": "엔진 전환 실패: 적용되지 않음",

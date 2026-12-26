@@ -1440,6 +1440,31 @@ describe('BotGroupChatView', () => {
     expect(mocks.createInvite).toHaveBeenCalledTimes(1);
   });
 
+  it('locks buddy invites and shows the join policy summary from the header invite menu', async () => {
+    const base = detail();
+    const group = detail({
+      serverBacked: true,
+      canInvite: true,
+      canInviteBots: false,
+      supportsJoinControl: true,
+      joinScope: 'org_only',
+      joinVerification: 'approval_required',
+      members: [
+        { ...base.members[0]!, actorId: 'self', actorKind: 'human', role: 'member', isSelf: true, isOwned: false, external: true },
+        base.members[1]!,
+      ],
+    });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    fireEvent.keyDown(await screen.findByTestId('chat-group-invite'), { key: 'Enter' });
+    const botsItem = await screen.findByRole('menuitem', { name: /inviteBotsItem/ });
+    expect(botsItem.getAttribute('aria-disabled')).toBe('true');
+    expect(within(botsItem).getByText('bots.groupChat.server.settings.inviteBotsLockedExternal')).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: /inviteFriendsItem/ }));
+    await screen.findByRole('dialog');
+    expect(screen.getByText('bots.groupChat.server.policyOrgOnlySummary · bots.groupChat.server.policyApprovalSummary')).toBeTruthy();
+  });
+
   it('clears the selected route when an authoritative personal hide unmounts settings', async () => {
     renderView();
     await screen.findByRole('textbox');
@@ -4440,6 +4465,25 @@ describe('BotGroupChatView', () => {
         const quote = await screen.findByTestId('bot-group-selection-quote');
         expect(quote.textContent).toBe('小满: <div>**原样**</div>\n@咪咪');
         expect(quote.parentElement!.querySelector('[data-selection-quote-body]')!.textContent).toBe('收到');
+      });
+
+      it('copies a sent fragment the way it is shown, without the stored quote markers', async () => {
+        const writeText = vi.fn(async () => {});
+        const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        try {
+          mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [msg({ id: 'mine', sequence: 1,
+            isSelf: true, authorName: 'Ann', content: formatBotGroupSelectionQuotes([{ authorName: '小满', text: '@咪咪 周六 8:10 有票' }], '就这班') })] }) });
+          renderView();
+          await screen.findByTestId('bot-group-selection-quote');
+          const article = screen.getByTestId('bot-group-self-bubble').closest('article')!;
+          fireEvent.pointerDown(within(article).getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+          fireEvent.click(await screen.findByRole('menuitem', { name: 'chat.messageActionBar.copy' }));
+          await waitFor(() => expect(writeText).toHaveBeenCalledWith('小满: @咪咪 周六 8:10 有票\n\n就这班'));
+        } finally {
+          if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+          else delete (navigator as { clipboard?: unknown }).clipboard;
+        }
       });
 
       it('keeps topic fragments in the topic composer', async () => {

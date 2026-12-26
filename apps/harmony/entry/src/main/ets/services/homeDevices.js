@@ -1,5 +1,5 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
-import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, inboxAutoRuns, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
 import { hostGroups, hostGroupHistory, hostGroupSend } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
@@ -30,17 +30,20 @@ function scheduleIndex(bindings, snapshot) {
     unreadRunIds: Array.isArray(info.unreadRunIds) ? info.unreadRunIds : [],
     allStopped: info.allSchedulesStopped === true,
     following: info.hasActiveFollowUp === true,
+    autoRuns: inboxAutoRuns(info),
     running: info.running === true,
     unreadCount: info.unreadCount || 0,
     hasUnreadFailedRun: info.hasUnreadFailedRun === true,
   }]));
 }
 
+const sameAutoRuns = (a, b) => (a?.length || 0) === (b?.length || 0) &&
+  (a || []).every((run, index) => run.scheduleId === b[index]?.scheduleId && run.nextFireAt === b[index]?.nextFireAt);
 const sameScheduleInfo = (a, b) => a === b || (!!a && !!b &&
   a.scheduleId === b.scheduleId && a.scheduleName === b.scheduleName &&
   a.scheduleStatus === b.scheduleStatus && a.nextFireAt === b.nextFireAt &&
   a.latestRunAt === b.latestRunAt && a.allStopped === b.allStopped &&
-  a.following === b.following && a.running === b.running &&
+  a.following === b.following && sameAutoRuns(a.autoRuns, b.autoRuns) && a.running === b.running &&
   a.unreadCount === b.unreadCount && a.hasUnreadFailedRun === b.hasUnreadFailedRun &&
   (a.unreadRunIds?.length || 0) === (b.unreadRunIds?.length || 0) &&
   (a.unreadRunIds || []).every((id, index) => id === b.unreadRunIds?.[index]));
