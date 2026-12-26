@@ -14,7 +14,7 @@ import { parseAgentMetaRecord } from '../messageMutations.js';
 import { throwIpcError, requireString } from '../../utils/ipcValidate';
 import { recoverGeneratedImagesForHistory } from '../../cindy-media/generatedImageRecovery';
 import type { restoreTaskImageRows } from '../../cindy-media/taskImageDelivery';
-import { buildTurnUsageDetails, normalizeTurnUsageDetails } from '../../../shared/turnUsageDetails.js';
+import { buildTurnUsageDetails, normalizeTurnUsageDetails, type TurnUsageDetails } from '../../../shared/turnUsageDetails.js';
 import { mediaValueEstimates } from '../../../shared/mediaValueEstimates.js';
 import {
   addCompatibleRegionalMoney,
@@ -57,6 +57,7 @@ function notAutoResumeAgentMetaSql() {
 
 export interface PriorUserRoundCost {
   targetCost?: RegionalMoney;
+  targetUsage?: TurnUsageDetails;
   amounts?: RegionalMoney[];
   conversationAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
@@ -762,10 +763,14 @@ export async function readPriorUserRoundCost(
   const amounts = sumUsageAmounts(values);
   const money = addCompatibleRegionalMoney(values);
   const hasEstimatedValue = money !== null && estimatedCurrencies.has(money.currency);
+  const hasMediaEstimate = additionalCosts.some(cost => cost.kind === 'value-estimate');
+  const targetMeta = hasMediaEstimate
+    ? parseAgentMetaRecord(target.agentMeta) : null;
   return {
     ...(amounts.length > 1 && { amounts }),
-    ...(additionalCosts.some(cost => cost.kind === 'value-estimate') && {
-      targetCost: assistantSegmentCost(parseAgentMetaRecord(target.agentMeta)),
+    ...(hasMediaEstimate && {
+      targetCost: assistantSegmentCost(targetMeta),
+      targetUsage: normalizeTurnUsageDetails(targetMeta?.turnUsageDetails, targetMeta?.turnCostIsEstimate === true),
       conversationAmounts: sumUsageAmounts(values.slice(additionalCosts.length)),
     }),
     money,

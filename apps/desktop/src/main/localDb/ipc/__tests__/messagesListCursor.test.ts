@@ -4177,7 +4177,7 @@ describe('media user-round costs', () => {
     expect(await read({}, 's1')).toMatchObject({ totalValueMoney: null });
   });
 
-  it.each([0, 15])('retains paid chat and estimated media on a usage-only update with %i tokens', async inputTokens => {
+  it.each<[number, boolean]>([[0, false], [15, false], [0, true]])('retains paid chat on usage update with %i tokens and supplemental estimate %s', async (inputTokens, supplemental) => {
     const { sqlite } = fixture();
     const chat = { amount: 1, currency: 'CNY', approximate: false, kind: 'actual-cost' } as const;
     const media = { amount: 0.26, currency: 'CNY', approximate: true, kind: 'value-estimate' };
@@ -4192,11 +4192,23 @@ describe('media user-round costs', () => {
       broadcast,
     };
     const target = { sessionId: 's1', clientId: 'answer' };
-    expect(await recordTurnCostOnMessage({ ...target, money: chat }, deps)).toBe(true);
+    const usd = { ...media, currency: 'USD', amount: 0.1, kind: 'value-estimate' } as const;
+    const initial = supplemental
+      ? buildTurnUsageDetails({ inputTokens: 100, outputTokens: 50, estimatedAmounts: [usd] })
+      : undefined;
+    expect(await recordTurnCostOnMessage({ ...target, money: chat, turnUsageDetails: initial }, deps)).toBe(true);
+    const readMeta = () => JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get('answer')));
+    const amounts = {
+      userTurnConversationAmounts: supplemental ? [chat, usd] : [chat],
+      additionalCosts: [media],
+      ...(supplemental && { estimatedAmounts: [usd], userTurnAmounts: [{ amount: 1.26 }, usd] }),
+    };
+    expect(readMeta().turnUsageDetails).toMatchObject(amounts);
+    expect(broadcast.mock.calls[0][0].turnUsageDetails).toMatchObject(amounts);
     const turnUsageDetails = buildTurnUsageDetails({ inputTokens, turnDurationMs: 6_500 });
     expect(await recordTurnUsageOnMessage({ ...target, turnUsageDetails }, deps)).toBe(true);
-    const meta = JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get('answer')));
-    const details = { userTurnConversationAmounts: [chat], additionalCosts: [media], turnDurationMs: 6_500 };
+    const meta = readMeta();
+    const details = { ...amounts, turnDurationMs: 6_500 };
     expect(meta).toMatchObject({ userTurnCost: { amount: 1.26 }, turnUsageDetails: details });
     expect(broadcast.mock.calls[1][0]).toMatchObject({ userTurnMoney: { amount: 1.26 }, turnUsageDetails: details });
   });

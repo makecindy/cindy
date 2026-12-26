@@ -48,6 +48,7 @@ export interface TurnCostDeps {
   ): Promise<void>;
   readPriorUserRoundCost(sessionId: string, clientId: string): Promise<{
     targetCost?: RegionalMoney;
+    targetUsage?: TurnUsageDetails;
     amounts?: RegionalMoney[];
     conversationAmounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
@@ -265,14 +266,25 @@ export async function recordTurnUsageOnMessage(
     let persistedTurnUsageDetails = turnUsageDetails;
     const outcome = await deps.enqueue(`turn-usage:${sessionId}:${clientId}`, async () => {
       const prior = await deps.readPriorUserRoundCost(sessionId, clientId);
+      const previous = prior.targetUsage;
+      const usage = previous && !turnUsageDetails.perModelCost
+        ? {
+            ...(previous.actualAmounts && { actualAmounts: previous.actualAmounts }),
+            ...(previous.estimatedAmounts && { estimatedAmounts: previous.estimatedAmounts }),
+            ...turnUsageDetails,
+          }
+        : turnUsageDetails;
       const round = prior.targetCost
-        ? userRoundCostProjection(prior, prior.targetCost, turnUsageDetails)
+        ? userRoundCostProjection(prior, prior.targetCost, {
+            perModelCost: previous?.perModelCost,
+            ...usage,
+          })
         : null;
       const amounts = round?.userTurnAmounts ?? prior.amounts;
       const conversationAmounts = round?.userTurnConversationAmounts ?? prior.conversationAmounts;
       const userTurnCostIsEstimate = round?.isEstimate ?? prior.hasEstimatedValue;
       const detailsWithAdditional = withFirstUserRound({
-        ...turnUsageDetails,
+        ...usage,
         ...(prior.additionalCosts?.length && { additionalCosts: prior.additionalCosts }),
         ...(prior.videoSettlements?.length && { videoSettlements: prior.videoSettlements }),
         ...(amounts && { userTurnAmounts: amounts }),
