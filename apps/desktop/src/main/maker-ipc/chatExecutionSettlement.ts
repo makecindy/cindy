@@ -129,11 +129,12 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
   }
   async function settleExecution(run: Running, terminal: BotGroupLaneTerminal, abort = false): Promise<void> {
     if (!current() || running.get(run.execution.id) !== run) return;
-    if (abort || terminal.outcome === 'error') textProgress.delete(run.sessionId);
+    const cancelled = terminal.interrupted === true;
+    if (abort || cancelled || terminal.outcome === 'error') textProgress.delete(run.sessionId);
     if (!run.settlement) {
-      run.lifecycle.beginSettlement(terminal);
+      run.lifecycle.beginSettlement(terminal, cancelled);
       run.durationMs = Math.max(0, Date.now() - run.started);
-      run.settlement = { terminal: { ...terminal }, retryAt: 0 };
+      run.settlement = { terminal: { ...terminal }, retryAt: 0, ...(cancelled ? { cancelled, payload: {} } : {}) };
       run.releaseToolAuthority?.();
       if (abort) await stopRunSession(run);
     }

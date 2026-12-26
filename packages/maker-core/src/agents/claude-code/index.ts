@@ -5077,7 +5077,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         reason,
         continuationId: claim.id,
       });
-      if (emitTurnBoundary('turn_continuation_cancelled', doneData, true)) {
+      const stoppedByUser = turnState.interruptRequested && turnState.interruptGeneration === turnState.generation;
+      const boundaryData = stoppedByUser ? { ...doneData, replyInterrupted: true } : doneData;
+      if (emitTurnBoundary('turn_continuation_cancelled', boundaryData, true)) {
         stopTerminalEmittedGeneration = turnState.generation;
         if (options.acceptLateContinuation) return;
         continuationCancellationGeneration = turnState.generation;
@@ -7017,9 +7019,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           preserveBridgeRetryTarget(abortedBridgeKind, abortedRewindResumeAt);
           emitTurnBoundary(
             'bridge_aborted',
-            discardedBridgeSteers.length > 0
-              ? { ...(suppressedDoneData ?? {}), discardedSteerMessageUuids: discardedBridgeSteers }
-              : suppressedDoneData,
+            {
+              ...suppressedDoneData,
+              ...(discardedBridgeSteers.length > 0 && { discardedSteerMessageUuids: discardedBridgeSteers }),
+              replyInterrupted: true,
+            },
             cancelledContinuation !== null,
           );
           return;
@@ -7078,7 +7082,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             retireContinuationTasks(cancelledContinuation);
             emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
           } else if (foregroundWasInFlight && !sendInAcceptPhase) {
-            emitTurnBoundary('user_stop_steered_query', steerDoneData);
+            emitTurnBoundary('user_stop_steered_query', { ...steerDoneData, replyInterrupted: true });
           } else {
             emitDiscardedSteersStatusIfNeeded(steerDoneData);
           }
@@ -7133,7 +7137,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 generation: turnState.generation,
               });
               if (foregroundWasInFlight && !sendInAcceptPhase) {
-                emitTurnBoundary('user_stop_unconfirmed_wake_tasks', steerDoneData);
+                emitTurnBoundary('user_stop_unconfirmed_wake_tasks', { ...steerDoneData, replyInterrupted: true });
               } else {
                 emitDiscardedSteersStatusIfNeeded(steerDoneData);
               }
