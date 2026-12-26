@@ -116,6 +116,74 @@ describe('Team member display effort', () => {
   });
 });
 
+describe('Team member display after reconciliation and retry', () => {
+  it.each([
+    { case: 'builtin role', botName: undefined, expectedExisting: [] as const },
+    { case: 'companion', botName: 'Alice', expectedExisting: [] as const },
+    {
+      case: 'companion alongside an existing namesake',
+      botName: 'Alice',
+      expectedExisting: [{
+        workerId: 'existing-alice', sessionId: 'existing-session', role: 'developer', label: 'developer',
+        bot: { id: 'alice', name: 'Alice', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' as const },
+        status: 'idle' as const,
+      }],
+    },
+  ])('does not collide a reconciled uncertain $case with itself after retrying another member', async ({ botName, expectedExisting }) => {
+    hostCreation();
+    setDataOwnerGeneration('reconciled-display');
+    const leadSessionId = 'reconciled-display-lead';
+    const appendTeam = {
+      id: 'old-team',
+      existingMembers: expectedExisting.map(worker => ({
+        id: worker.workerId,
+        name: botName ?? worker.role,
+        identity: { workerId: worker.workerId, role: worker.role, label: worker.label, bot: worker.bot },
+        executionDeviceId: null,
+      })),
+      occupiedLabels: expectedExisting.map(worker => worker.label),
+    };
+    const landed = {
+      workerId: 'landed-worker', sessionId: 'landed-session', role: 'reviewer', label: 'reviewer', status: 'idle' as const,
+      ...(botName ? { bot: { id: 'alice', name: botName, avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' as const } } : {}),
+    };
+    const readActiveTeamState = vi.fn<() => Promise<OrcaActiveTeamCreationState>>()
+      .mockResolvedValueOnce({ teamId: appendTeam.id, hardLimit: 5, workers: expectedExisting })
+      .mockResolvedValue({ teamId: appendTeam.id, hardLimit: 5, workers: [...expectedExisting, landed] });
+    const readRoster = vi.fn(async () => ({ teamId: appendTeam.id, workers: [...expectedExisting, landed] }));
+    const append = vi.fn(async ({ label }: { label: string }): Promise<OrcaMemberCreationResult> => (
+      label === 'reviewer'
+        ? { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('Connection dropped before receipt') } }
+        : append.mock.calls.length === 2
+          ? { status: 'not-created', leadSessionId, error: { code: 'OTHER', cause: new Error('Transient error') } }
+          : { status: 'created', leadSessionId, workerId: 'next-worker', workerSessionId: 'next-session', label, dispatched: true }
+    ));
+    const runMembers = [
+      { id: 'first', form: { ...form, role: 'reviewer', ...(botName ? { botId: 'alice' } : {}) }, displayName: botName ?? 'Reviewer', ...(botName ? { botName } : {}) },
+      { id: 'next', form: { ...form, role: 'developer' }, displayName: 'Developer' },
+    ];
+    const run = orcaTeamEnableRuns.start({
+      translate: (key: string) => key,
+      leadSessionId, expectedTeamId: appendTeam.id,
+      members: runMembers, readActiveTeamState, readRoster, append,
+    }, draft, undefined, { viewId, appendTeam })!;
+
+    await run.queue.start();
+    expect(run.queue.getSnapshot().reconciliation).toEqual([{ memberId: 'first', worker: landed }]);
+
+    await run.queue.retry(['next']);
+    const display = getTeamEnableDisplay(run, run.queue.getSnapshot(), i18n.t, []);
+    const expectedFirst = botName
+      ? (expectedExisting.length ? 'Alice #reviewer' : 'Alice')
+      : i18n.t('orca.createWorker.templates.reviewer.name');
+    expect(display.members[0].name).toBe(expectedFirst);
+    expect(display.existingNames.has(landed.workerId)).toBe(false);
+    if (expectedExisting.length) {
+      expect(display.existingNames.get('existing-alice')).toBe('Alice #developer');
+    }
+  });
+});
+
 describe('Orca team enable progress', () => {
   it.each(['close', 'continue'] as const)('keeps passive reveal intent scoped to the remote first run after %s', async action => {
     hostCreation();
