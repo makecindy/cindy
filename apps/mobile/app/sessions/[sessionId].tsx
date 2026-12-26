@@ -7346,6 +7346,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         presentationByClientId,
         getImagePreview: getSentImagePreview,
         outboxWaitingFor,
+        projection: inputProjection,
       });
     },
     [

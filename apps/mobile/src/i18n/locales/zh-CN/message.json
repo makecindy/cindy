@@ -425,6 +425,7 @@
     "targetModelWindowUnverified": "目标型号的窗口大小暂时无法核实，因此未切换型号。可在模型列表中改选可用的型号，再继续发送队列。",
     "acpModelNotOffered": "插件引擎未提供所选型号。任务所有者可尝试在输入框旁改选其他型号后重试。若没有可用型号，请检查引擎连接。",
     "workdirMissing": "该任务的工作目录已不存在，消息未发送。恢复原目录后重试，或新建任务继续。",
+    "workdirMissingStatus": "未发送，找不到工作目录",
     "credentialSwitchWait": "正在等待其它 Codex 任务结束，结束后自动发送",
     "aborting": "正在停止，排队消息会保留在这里",
     "paused": "队列已暂停，排队消息不会自动发送",

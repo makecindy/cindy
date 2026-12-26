@@ -26,10 +26,11 @@ import {
   buildVisibleSentInlineTokens,
   type SentInlineToken,
 } from '@/session/sentMessageAtoms';
-import type { QueuedRemoteMessage } from '@/session/types';
+import type { InputProjection, QueuedRemoteMessage } from '@/session/types';
 import type { RemoteSessionRunStatus } from '@/session/remoteSessionStore';
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { queuedMessageReplyQuote } from '@/session/inputProjection';
+import { workdirBlockedQueueHeadClientId } from '@/session/inputProjectionError';
 import { sentImageGalleryKey, type GetSentMessageImagePreview } from '@/session/sentMessageImagePreviews';
 import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
 import {
@@ -85,6 +86,7 @@ export interface MobilePendingSendItem {
   dispatchedOutbox?: true;
   waitingForRemoteAccount?: true;
   held?: true;
+  workdirMissing?: true;
   holdAction?: MobilePendingSendHoldAction;
   queueIndex: number | null;
   thumbs: MobileOutboxThumb[];
@@ -492,6 +494,7 @@ export interface BuildPendingSendItemsInput {
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
+  projection?: Pick<InputProjection, 'error' | 'recovery' | 'pendingQueue' | 'queueHoldPerMessage'>;
 }
 
 export type MobilePendingSendWaitingFor = 'network' | 'computer' | 'previous';
@@ -513,6 +516,7 @@ function queuedSharedAuthorName(item: QueuedRemoteMessage): string | undefined {
 export function buildPendingSendItems(input: BuildPendingSendItemsInput): MobilePendingSendItem[] {
   const items: MobilePendingSendItem[] = [];
   const seen = new Set<string>();
+  const workdirBlockedClientId = input.projection ? workdirBlockedQueueHeadClientId(input.projection) : null;
   const acceptedIds = new Set(input.outbox.filter((item) => item.deliveryAccepted
     && !item.failed && !item.historyConfirmation).map((item) => item.clientId));
   const outboxByClientId = new Map(input.outbox.map((item) => [item.clientId, item]));
@@ -554,6 +558,8 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
         ? { dispatchedOutbox: true as const } : {}),
       ...(phase === 'queued' && item.waitingForRemoteAccount === true ? { waitingForRemoteAccount: true as const } : {}),
       ...(phase === 'queued' && item.held === true ? { held: true as const } : {}),
+      ...(phase === 'queued' && item.held !== true && item.waitingForRemoteAccount !== true
+        && item.clientId === workdirBlockedClientId ? { workdirMissing: true as const } : {}),
       ...(phase === 'queued' && presentation?.holdAction ? { holdAction: presentation.holdAction } : {}),
       queueIndex,
       thumbs: attachments.thumbs,
