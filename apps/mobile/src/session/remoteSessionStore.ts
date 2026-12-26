@@ -58,6 +58,7 @@ import { reconcileLegacySessionErrorDeadline, resolveSessionErrorAttentionDeadli
 import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
+  isProductTurnCompletionTailEvent,
   isProductTurnDoneEvent,
   isTurnContinuationBoundaryEvent,
 } from '@cindy/maker-shared/turn-continuation';
@@ -1312,6 +1313,15 @@ function scheduleErrorLiveActivityExpiryTimer(): void {
     errorLiveActivityExpiryTimer = null;
     expireStaleErrorLiveActivities();
   }, delay);
+}
+
+function hasPendingActivityAfterTurn(sessionId: string, event: Record<string, unknown>): boolean {
+  const projection = inputProjections.get(sessionId);
+  if (!projection) return false;
+  if (event.type === 'error') return !!projection.autoResumePending;
+  const data = isRecord(event.data) ? event.data : null;
+  if (data?.cancelled === true || data?.status === 'cancelled') return false;
+  return !!projection.autoResumePending || projection.pendingQueue.length > 0;
 }
 
 function deleteSessionLiveActivity(
@@ -6796,6 +6806,11 @@ export const remoteSessionStore = {
       : sessionHostTurns.observe(sessionId, event, endsHostTurn);
     const staleHostTurn = hostTurn === 'stale';
     if (staleHostTurn && !turnBoundaryEvent) return;
+    const endedRunningActivity = endsHostTurn && !staleHostTurn && event.turnScope !== 'background'
+      && (turnBoundaryEvent || isProductTurnCompletionTailEvent(event))
+      && sessionLiveActivity.get(sessionId)?.phase === 'running'
+      && !hasPendingActivityAfterTurn(sessionId, event)
+      && deleteSessionLiveActivity(sessionId);
     const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
     const previousTurnEndSeen = sessionMakerTurnRunning.get(sessionId) !== true;
     const hostTurnReset = newHostTurn
@@ -6930,17 +6945,17 @@ export const remoteSessionStore = {
             ? { clientId: persistId, message: readString(event.data, 'message')! }
             : null,
         });
-      if (!staleHostTurn) {
-        this.setSessionRunning(
-          sessionId,
-          false,
-          isRecord(event.agentMeta) ? event.agentMeta : null,
-        );
-      }
-      if (terminalPlanChanged) {
-        bumpMessageVersion(sessionId);
-      }
-      if (terminalPlanChanged || terminalErrorChanged || hostTurnReset) emit();
+      this.batch(() => {
+        if (!staleHostTurn) {
+          this.setSessionRunning(
+            sessionId,
+            false,
+            isRecord(event.agentMeta) ? event.agentMeta : null,
+          );
+        }
+        if (terminalPlanChanged) bumpMessageVersion(sessionId);
+        if (endedRunningActivity || terminalPlanChanged || terminalErrorChanged || hostTurnReset) emit();
+      });
       return;
     }
 
@@ -7152,6 +7167,7 @@ export const remoteSessionStore = {
       };
       if (
         writeSessionRunStatus(sessionId, next)
+        || endedRunningActivity
         || taskUpdatesCleared
         || turnBoundaryChanged
         || textFlushed

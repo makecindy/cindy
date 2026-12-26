@@ -55,6 +55,74 @@ function buildLiveActivityIndex(sessions: readonly RemoteSession[]): Map<string,
 describe('mobile Home live activity', () => {
   beforeEach(() => remoteSessionStore.clear());
 
+  it.each([
+    { type: 'status', data: { status: 'Done', isRunning: false } },
+    { type: 'error', data: { isTerminal: true } },
+  ])('clears the running activity on a terminal $type without clearing other tasks', event => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('a'), session('b')]);
+    for (const sessionId of ['a', 'b']) {
+      remoteSessionStore.applySessionActivity('dev-1', { sessionId, phase: 'running' });
+    }
+    remoteSessionStore.applyMakerEvent('a', event, undefined, 'dev-1');
+    expect(remoteSessionStore.getSessionLiveActivity('a')).toBeNull();
+    expect(remoteSessionStore.getSessionLiveActivity('b')?.phase).toBe('running');
+  });
+
+  const queuedFollowUp = {
+    clientId: 'next', text: 'next', persistedContent: 'next', model: 'claude', workingDir: '/repo/xdt-maker',
+    createOpts: {}, chatMessage: { role: 'user' },
+  };
+
+  it.each([
+    {
+      scenario: 'automatic resume',
+      projection: { autoResumePending: { reason: 'rate_limit', attempt: 1 } },
+      event: { type: 'error', data: { isTerminal: true } },
+    },
+    {
+      scenario: 'queued follow-up',
+      projection: { pendingQueue: [queuedFollowUp] },
+      event: { type: 'done' },
+    },
+  ])('keeps the running activity through a pending $scenario until final completion', ({ projection, event }) => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('a')]);
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'a', phase: 'running' });
+    remoteSessionStore.setInputProjection('a', projection);
+    remoteSessionStore.applyMakerEvent('a', event);
+    expect(remoteSessionStore.getSessionLiveActivity('a')?.phase).toBe('running');
+    remoteSessionStore.applyMakerEvent('a', { type: 'status', data: { status: 'Done', isRunning: false } });
+    expect(remoteSessionStore.getSessionLiveActivity('a')?.phase).toBe('running');
+    remoteSessionStore.setInputProjection('a', {});
+    remoteSessionStore.applyMakerEvent('a', { type: 'status', data: { isRunning: true } });
+    remoteSessionStore.applyMakerEvent('a', { type: 'done' });
+    expect(remoteSessionStore.getSessionLiveActivity('a')).toBeNull();
+  });
+
+  it.each([
+    { type: 'done', data: { cancelled: true } },
+    { type: 'error', data: { isTerminal: true } },
+  ])('clears running on $type when queued work is cancelled or blocked by an error', event => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('a')]);
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'a', phase: 'running' });
+    remoteSessionStore.setInputProjection('a', { pendingQueue: [queuedFollowUp] });
+    remoteSessionStore.applyMakerEvent('a', event);
+    expect(remoteSessionStore.getSessionLiveActivity('a')).toBeNull();
+  });
+
+  it('keeps newer activity, continuations and unread results when a turn ends', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('a')]);
+    const hostTurn = { runtime: 'rt', seq: 2 };
+    remoteSessionStore.applyMakerEvent('a', { type: 'status', hostTurn, data: { isRunning: true } });
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'a', phase: 'running' });
+    remoteSessionStore.applyMakerEvent('a', { type: 'done', hostTurn: { runtime: 'rt', seq: 1 } });
+    expect(remoteSessionStore.getSessionLiveActivity('a')?.phase).toBe('running');
+    remoteSessionStore.applyMakerEvent('a', { type: 'done', hostTurn, turnContinuationId: 1 });
+    expect(remoteSessionStore.getSessionLiveActivity('a')?.phase).toBe('running');
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'a', phase: 'completed', attention: true });
+    remoteSessionStore.applyMakerEvent('a', { type: 'done', hostTurn });
+    expect(remoteSessionStore.getSessionLiveActivity('a')).toMatchObject({ phase: 'completed', attention: true });
+  });
+
   it('keeps disconnected activity stale, renews identical live state and ends only on an empty list', () => {
     vi.useFakeTimers();
     try {

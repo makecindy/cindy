@@ -16,6 +16,8 @@ const fixture = vi.hoisted(() => ({
   echoPushTokenReads: 0,
   pushEnabled: true,
   chatBackgroundEnabled: true,
+  relay: null as { baseUrl: string } | null,
+  t: (key: string) => key,
   auth: {
     initialized: true,
     isAuthenticated: true,
@@ -73,13 +75,13 @@ vi.mock('@/config/env', () => ({
   getMobileEndpointForRealm: () => 'https://example.test',
 }));
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({
-  getActiveSelfHostedRelay: () => null,
+  getActiveSelfHostedRelay: () => fixture.relay,
   getSelfHostedRelayRouteGeneration: () => 0,
   subscribeSelfHostedRelayRoute: () => () => undefined,
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: fixture.t }),
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -213,6 +215,7 @@ describe('Android 16 Live Updates', () => {
     fixture.echoPushTokenReads = 0;
     fixture.pushEnabled = true;
     fixture.chatBackgroundEnabled = true;
+    fixture.relay = null;
     remoteSessionStore.clear();
     resetLiveActivityPreferenceForTests();
     setMobileAuthOwner('account-android', 'global');
@@ -272,6 +275,30 @@ describe('Android 16 Live Updates', () => {
       runningCount: 1,
       attentionCount: 1,
     });
+  });
+
+  it('ends a self-hosted live update on turn completion before the next activity snapshot', async () => {
+    fixture.relay = { baseUrl: 'https://relay.example.invalid' };
+    const row = makeSession('run-1', 'Android Build');
+    remoteSessionStore.setDeviceSessions('mac-1', 'Mac', [row]);
+    remoteSessionStore.applyRemotePush('mac-1', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: row.id, phase: 'running', attention: false,
+    });
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => { root!.render(createElement(AgentActivityBridge)); });
+    await vi.waitFor(() => {
+      expect(fixture.native.setState).toHaveBeenLastCalledWith(expect.stringContaining('"status":"running"'));
+    });
+
+    await act(async () => {
+      remoteSessionStore.applyRemotePush('mac-1', 'maker:event', {
+        sessionId: row.id, event: { type: 'done', data: {} },
+      });
+    });
+    expect(remoteSessionStore.isSessionRunning(row.id, 'mac-1')).toBe(false);
+    expect(fixture.native.setState).toHaveBeenLastCalledWith(null);
   });
 
   it('projects ongoingSelected in foreground ongoingOnly mode and falls back cleanly for older hosts', async () => {
