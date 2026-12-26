@@ -6,7 +6,7 @@ import {
   forgetGrant, grantPath, markDeviceRemoved, readGrant, removedScopePath, stopRequestPath, turnAuthorizationId, type RecoveryGrant,
 } from '../../../../remote-daemon/src/credentials/recovery.js';
 import { rememberWindowsStandby, windowsStandbyRemoved } from '../../../../remote-daemon/src/service/windowsStandby.js';
-import { MacStandbyRecovery, migrateMacStandby } from '../../../../remote-daemon/src/service/macStandby.js';
+import { MacStandbyRecovery, migrateMacStandby, type MacStandbyStateDiagnostic } from '../../../../remote-daemon/src/service/macStandby.js';
 import { runServiceCommand, uninstallPlatformService } from '../../../../remote-daemon/src/service/serviceManager.js';
 import type { RemoteDaemonEdgeConfig, RemoteDaemonSettings } from '../../../../remote-daemon/src/protocol.js';
 import {
@@ -122,7 +122,11 @@ export function startDesktopStandby(options: {
       }
       if (!attached && !await ensureAndAttachIndependentRemoteDaemon({
         rootDir, desktopStandby: true, registerService: true, serviceName: options.serviceName,
-        macStandby: process.platform === 'darwin' ? { recovery: macRecovery ??= new MacStandbyRecovery(), authorized } : undefined,
+        macStandby: process.platform === 'darwin' ? {
+          recovery: macRecovery ??= new MacStandbyRecovery((state: MacStandbyStateDiagnostic) =>
+            log.warn('macOS remote desktop standby state', state)),
+          authorized,
+        } : undefined,
         authorized, getSettings: options.settings, loadDesktopVideoIce: options.loadIce,
         onRemoteDesktopChanged: options.onActivity,
         onInvoke: async () => { throw new Error('DESKTOP_ONLY'); },

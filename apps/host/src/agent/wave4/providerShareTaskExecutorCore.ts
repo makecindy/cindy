@@ -4,7 +4,7 @@ import {
 import { providerShareIdOfAgentDeviceId } from '../../../../desktop/src/shared/providerShare.js';
 import {
   probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError as recoveryError,
-  type SharedTaskRecoveryStage,
+  type SharedTaskRecoveryReason, type SharedTaskRecoveryStage,
 } from '../../../../desktop/src/shared/sharedTaskRecovery.js';
 import type {
   ShareExecutorGrant, ShareExecutorLinkTarget, ShareLinkTarget, ShareOwnerLinkTarget,
@@ -20,6 +20,7 @@ export interface ShareTaskTarget {
 export interface ShareTaskSpec {
   readonly agentKind: RemoteAgentKind;
   readonly model: string;
+  readonly nativeSessionId?: string | null;
 }
 
 export interface ShareTaskAccess {
@@ -36,6 +37,11 @@ export interface ShareTaskAllocateRequest {
   readonly agentKind: RemoteAgentKind;
   readonly model: string;
   readonly preferredExecutorDeviceId?: string;
+}
+
+export interface ShareTaskLocateRequest {
+  readonly op: 'direct-locate';
+  readonly sessionId: string;
 }
 
 export interface ShareTaskReleaseRequest {
@@ -56,7 +62,8 @@ export interface ShareTaskExecutorPorts {
   connectionStamp(peer: string): string | null;
   sameRegion(shareId: string): boolean;
   connect(target: ShareLinkTarget, signal: AbortSignal): Promise<string>;
-  allocate(target: ShareOwnerLinkTarget, request: ShareTaskAllocateRequest, signal: AbortSignal): Promise<unknown>;
+  locate?(target: ShareOwnerLinkTarget, request: ShareTaskLocateRequest, signal: AbortSignal, beforeWrite: () => void): Promise<unknown>;
+  allocate(target: ShareOwnerLinkTarget, request: ShareTaskAllocateRequest, signal: AbortSignal, beforeWrite?: () => void): Promise<unknown>;
   release(target: ShareOwnerLinkTarget, request: ShareTaskReleaseRequest, signal: AbortSignal): Promise<void>;
   caps(target: ShareLinkTarget, signal: AbortSignal): Promise<unknown>;
   crossRegion?(): ShareTaskRegionLink | null;
@@ -100,6 +107,7 @@ interface Lease {
   readonly region: Region;
   readonly agentKind: RemoteAgentKind;
   readonly model: string;
+  readonly historyChecked?: true;
   readonly hostDeviceId: string;
   readonly ownerPeer: string;
   readonly executorDeviceId: string;
@@ -151,6 +159,28 @@ function linkChanged(stage: SharedTaskRecoveryStage): Error {
   return Object.assign(recoveryError(stage, 'relay'), { closeReason: CLOSE_REASONS.revoked });
 }
 
+const SHARE_STATE_ERROR = /^\[REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)\]/;
+const LOCATE_UNSUPPORTED: ReadonlySet<string> = new Set(['REMOTE_AGENT_INVALID', 'REMOTE_AGENT_PEER_TOO_OLD', 'PEER_TOO_OLD', 'CHANNEL_NOT_ALLOWED']);
+const LOCATE_TRANSIENT: Readonly<Record<string, SharedTaskRecoveryReason>> = Object.freeze({
+  DEVICE_LINK_NOT_CONNECTED: 'relay', NOT_CONNECTED: 'relay', LINK_NOT_OPEN: 'relay', LINK_CLOSED: 'relay', PEER_RESET: 'relay',
+  DEVICE_LINK_DEVICE_OFFLINE: 'offline', REMOTE_AGENT_OFFLINE: 'offline', DEVICE_OFFLINE: 'offline',
+  REMOTE_AGENT_TIMEOUT: 'timeout', REMOTE_AGENT_UNRESPONSIVE: 'timeout', TIMEOUT: 'timeout', INVOKE_TIMEOUT: 'timeout', DEVICE_UNRESPONSIVE: 'timeout',
+});
+const LOCATE_CODE = /^(?:\[REMOTE_AGENT_(?:UNAVAILABLE|OFFLINE|ACCESS_DENIED|TIMEOUT|UNRESPONSIVE)\]\s+)?\[([A-Z_]+)\]/;
+
+function locateFailure(error: unknown): unknown {
+  const message = error instanceof Error ? error.message : '';
+  if (SHARE_STATE_ERROR.test(message)) return error;
+  const explicit = (error as { code?: unknown } | null)?.code;
+  const code = typeof explicit === 'string' && explicit !== 'IPC_ERROR' ? explicit : LOCATE_CODE.exec(message)?.[1] ?? '';
+  return LOCATE_UNSUPPORTED.has(code) ? recoveryError('allocation', 'unsupported', error)
+    : recoveryError('owner', LOCATE_TRANSIENT[code] ?? sharedTaskFailureReason(error), error);
+}
+
+function holdsHistory(lease: Lease, nativeSessionId: string | null | undefined): boolean {
+  return !nativeSessionId || lease.historyChecked === true;
+}
+
 function defaultTimer(delayMs: number, fire: () => void): () => void {
   const handle = setTimeout(fire, Math.max(0, delayMs));
   handle.unref?.();
@@ -172,7 +202,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
   const regionLink = (region: Region): ShareTaskRegionLink | null =>
     region === 'same' ? { connectionStamp: ports.connectionStamp, connect: ports.connect } : ports.crossRegion?.() ?? null;
 
-  const executorStampOf = (region: Region, peer: string): string | null => {
+  const stampOf = (region: Region, peer: string): string | null => {
     try {
       return regionLink(region)?.connectionStamp(peer) ?? null;
     } catch {
@@ -197,7 +227,8 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
   const ownerTarget = (shareId: string, ownerPeer: string, access: ShareTaskAccess): ShareOwnerLinkTarget =>
     Object.freeze({ role: 'owner', shareId, wirePeer: ownerPeer, access });
 
-  const releaseQuiet = (shareId: string, hostDeviceId: string, sessionId: string, generation: string): Promise<void> => {
+  const releaseQuiet = (shareId: string, hostDeviceId: string, region: Region, sessionId: string,
+    generation: string): Promise<void> => {
     const warn = (error: unknown) => {
       ports.log?.warn('shared task slot release did not reach the owner; the owner lease will expire it', {
         error: String(error),
@@ -205,6 +236,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     };
     let access: ShareTaskAccess;
     try {
+      if (regionNow(shareId) !== region) throw new Error('the share region changed');
       access = ports.capture(shareId);
       access.assertCurrent();
       if (access.hostDeviceId !== hostDeviceId) throw new Error('the share owner changed');
@@ -243,8 +275,8 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     if (now() >= current.wallDeadline || monotonic() >= current.leaseDeadline) throw revoked('expired');
     current.access.assertCurrent();
     if (regionNow(lease.shareId) !== lease.region) throw linkChanged('executor');
-    if (ports.connectionStamp(lease.ownerPeer) !== current.ownerStamp) throw linkChanged('owner');
-    if (executorStampOf(lease.region, lease.executorPeer) !== current.executorStamp) throw linkChanged('executor');
+    if (stampOf(lease.region, lease.ownerPeer) !== current.ownerStamp) throw linkChanged('owner');
+    if (stampOf(lease.region, lease.executorPeer) !== current.executorStamp) throw linkChanged('executor');
   };
 
   const usable = (grant: Grant): boolean => {
@@ -286,7 +318,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     renewing?.abort(revoked(reason));
     if (leases.get(lease.key) === lease) leases.delete(lease.key);
     const releasing = release
-      ? releaseQuiet(lease.shareId, lease.hostDeviceId, lease.sessionId, lease.latest ?? lease.current.generation)
+      ? releaseQuiet(lease.shareId, lease.hostDeviceId, lease.region, lease.sessionId, lease.latest ?? lease.current.generation)
       : Promise.resolve();
     notify(lease, reason);
     return releasing;
@@ -333,6 +365,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     generation: allocation.generation,
     expiresAt: allocation.wallDeadline,
     phase,
+    ...(lease.historyChecked ? { historyChecked: true as const } : {}),
     assertCurrent,
   });
 
@@ -377,6 +410,22 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     const stamp = await step(stage, signal, () => link.connect(target, signal));
     if (typeof stamp !== 'string' || !stamp || link.connectionStamp(target.wirePeer) !== stamp) throw linkChanged(stage);
     return stamp;
+  };
+
+  const locateHistory = async (owner: ShareOwnerLinkTarget, sessionId: string, signal: AbortSignal, current: () => void): Promise<string> => {
+    if (!ports.locate) throw recoveryError('allocation', 'unsupported');
+    let found: unknown;
+    try {
+      found = await ports.locate(owner, { op: 'direct-locate', sessionId }, signal, current);
+    } catch (error) {
+      current();
+      throw locateFailure(error);
+    }
+    current();
+    if (found === null) throw recoveryError('allocation', 'history');
+    const deviceId = record(found)?.deviceId;
+    if (typeof deviceId !== 'string' || !deviceId) throw recoveryError('allocation', 'unknown');
+    return deviceId;
   };
 
   const remember = async (lease: Lease) => {
@@ -445,8 +494,8 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       if (disposed || attempts.get(key) !== attempt) throw revoked();
       access.assertCurrent();
       if (regionNow(shareId) !== region) throw linkChanged('executor');
-      if (ownerStamp !== null && ports.connectionStamp(ownerPeer) !== ownerStamp) throw linkChanged('owner');
-      if (executorPeer !== undefined && executorStamp !== null && executorStampOf(region, executorPeer) !== executorStamp) {
+      if (ownerStamp !== null && stampOf(region, ownerPeer) !== ownerStamp) throw linkChanged('owner');
+      if (executorPeer !== undefined && executorStamp !== null && stampOf(region, executorPeer) !== executorStamp) {
         throw linkChanged('executor');
       }
     };
@@ -474,29 +523,39 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     }
     const existing = leases.get(key);
     const reuse = existing && existing.shareId === shareId && existing.agentKind === task.agentKind
-      && existing.model === task.model && usable(existing.current) ? existing : undefined;
+      && existing.model === task.model && holdsHistory(existing, task.nativeSessionId) && usable(existing.current) ? existing : undefined;
     if (existing && !reuse) {
       await endLease(existing, 'replaced', true);
       current();
     }
-    ownerStamp = await connectPinned('owner', signal, { connectionStamp: ports.connectionStamp, connect: ports.connect }, owner);
+    const ownerLink = regionLink(region);
+    if (!ownerLink) throw linkChanged('owner');
+    ownerStamp = await connectPinned('owner', signal, ownerLink, owner);
     current();
     if (!reuse && ports.restarting?.(ownerPeer)) {
       await probeSharedTask('owner', () => ports.caps(owner, signal), current, signal, {
         isRestarting: () => ports.restarting?.(ownerPeer) === true,
       });
     }
+    const required = reuse?.executorDeviceId
+      ?? (task.nativeSessionId ? await locateHistory(owner, sessionId, signal, current) : undefined);
     const request: ShareTaskAllocateRequest = {
       op: 'allocate', sessionId, agentKind: task.agentKind, model: task.model,
-      ...(reuse ? { preferredExecutorDeviceId: reuse.executorDeviceId } : {}),
+      ...(required ? { preferredExecutorDeviceId: required } : {}),
     };
     const requestedAt = monotonic();
     const wallAt = now();
     let row: Record<string, unknown> | null;
+    let refused = false;
+    const beforeWrite = () => {
+      refused = true;
+      current();
+      refused = false;
+    };
     try {
-      row = record(await ports.allocate(owner, request, signal));
+      row = record(await ports.allocate(owner, request, signal, beforeWrite));
     } catch (error) {
-      if (reuse) await endLease(reuse, 'replaced', false);
+      if (reuse && !refused) await endLease(reuse, 'replaced', false);
       throw error;
     }
     const generation = generationOf(row);
@@ -504,12 +563,13 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     try {
       current();
       const allocation = allocationOf(row, generation, requestedAt, wallAt);
-      if (reuse && allocation.executorDeviceId !== reuse.executorDeviceId) throw recoveryError('allocation', 'history');
+      if (required && allocation.executorDeviceId !== required) throw recoveryError('allocation', 'history');
       const peer = providerShareHostPeer(shareId, allocation.executorDeviceId);
       const link = regionLink(region);
       if (!link) throw linkChanged('executor');
       const base = {
         key, sessionId, memberKey: target.memberKey, shareId, region, agentKind: task.agentKind, model: task.model,
+        ...(task.nativeSessionId === undefined ? {} : { historyChecked: true as const }),
         hostDeviceId: access.hostDeviceId, ownerPeer, executorDeviceId: allocation.executorDeviceId, executorPeer: peer,
       };
       const marker = { done: false };
@@ -542,7 +602,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       if (lease && lease.current.generation === generation) void endLease(lease, 'revoked', false);
       if (reuse) await endLease(reuse, 'replaced', false);
       if (generation) {
-        const releasing = releaseQuiet(shareId, access.hostDeviceId, sessionId, generation);
+        const releasing = releaseQuiet(shareId, access.hostDeviceId, region, sessionId, generation);
         if (!signal.aborted) await releasing;
       }
       throw error;
@@ -603,10 +663,17 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
         throw recoveryError('owner', 'denied', error);
       }
       if (access.hostDeviceId !== lease.hostDeviceId || access.accessEpoch !== previous.access.accessEpoch) throw revoked();
+      const assertAccess = () => {
+        current();
+        access.assertCurrent();
+        if (regionNow(lease.shareId) !== lease.region) throw linkChanged('owner');
+      };
+      assertAccess();
+      const ownerLink = regionLink(lease.region);
+      if (!ownerLink) throw linkChanged('owner');
       const owner = ownerTarget(lease.shareId, lease.ownerPeer, access);
-      const ownerStamp = await connectPinned('owner', signal,
-        { connectionStamp: ports.connectionStamp, connect: ports.connect }, owner);
-      current();
+      const ownerStamp = await connectPinned('owner', signal, ownerLink, owner);
+      assertAccess();
       const requestedAt = monotonic();
       const wallAt = now();
       const row = record(await ports.allocate(owner, {
@@ -614,8 +681,8 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
         preferredExecutorDeviceId: lease.executorDeviceId,
       }, signal));
       generation = generationOf(row);
-      current();
-      if (ports.connectionStamp(lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
+      assertAccess();
+      if (stampOf(lease.region, lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
       let allocation: Allocation;
       try {
         allocation = allocationOf(row, generation, requestedAt, wallAt, true);
@@ -631,15 +698,16 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       let executorStamp: string | null = null;
       const pendingView = makeView(lease, allocation, 'pending', () => {
         if (marker.done) throw revoked('replaced');
-        current();
-        access.assertCurrent();
-        if (ports.connectionStamp(lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
+        assertAccess();
+        if (stampOf(lease.region, lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
         if (executorStamp !== null && link.connectionStamp(lease.executorPeer) !== executorStamp) throw linkChanged('executor');
       });
       try {
         executorStamp = await connectPinned('executor', signal, link,
           Object.freeze({ role: 'executor', shareId: lease.shareId, wirePeer: lease.executorPeer, grant: pendingView }));
-        current();
+        assertAccess();
+        if (stampOf(lease.region, lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
+        if (stampOf(lease.region, lease.executorPeer) !== executorStamp) throw linkChanged('executor');
         if (monotonic() >= allocation.leaseDeadline) throw revoked('expired');
         lease.current = grantOf(lease, access, ownerStamp, executorStamp, allocation);
         lease.latest = null;
@@ -657,7 +725,9 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       if (generation && lease.current.generation !== generation) {
         const successor = leases.get(lease.key);
         if (keep) lease.latest = generation;
-        else if (!successor || successor === lease) void releaseQuiet(lease.shareId, lease.hostDeviceId, lease.sessionId, generation);
+        else if (!successor || successor === lease) {
+          void releaseQuiet(lease.shareId, lease.hostDeviceId, lease.region, lease.sessionId, generation);
+        }
       }
       if (!live) return;
       if (!keep) {

@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DeviceLinkError,
@@ -7,6 +8,7 @@ import {
 } from '@cindy/device-link';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type {
+  HostCrossRegionCapturePeerOptions,
   HostCrossRegionLiveCore,
   HostCrossRegionLivePeerRequest,
   HostCrossRegionPeerHandle,
@@ -27,7 +29,18 @@ export interface HostCrossRegionInvokeOptions {
   assertScheduledModelCurrent?: () => void;
   skipScheduledModelRetry?: true;
   cancelBeforeWrite?: AbortSignal;
+  cancelWait?: AbortSignal;
   liveProviderMetadata?: true;
+  expectedHostDeviceId?: string;
+  requireCredential?: boolean;
+}
+
+export interface HostCrossRegionRenewOptions {
+  preWait?: () => void;
+  preSend?: () => void;
+  signal?: AbortSignal;
+  expectedHostDeviceId?: string;
+  requireCredential?: boolean;
 }
 
 export interface HostCrossRegionAvailabilityOptions {
@@ -48,7 +61,8 @@ export type HostCrossRegionContinuityWrapper = (
 export interface HostCrossRegionInvokeSession {
   hasShare(shareId: string): boolean;
   hasReadyLink(peerKey: string): boolean;
-  capturePeerHandle(peerKey: string): HostCrossRegionPeerHandle;
+  onStateChanged?(listener: () => void): () => void;
+  capturePeerHandle(peerKey: string, options?: HostCrossRegionCapturePeerOptions): HostCrossRegionPeerHandle;
   captureAvailabilityContext(shareId: string): {
     signal: AbortSignal;
     assertSession(): void;
@@ -65,6 +79,17 @@ function linkOpenPayload(handle: HostCrossRegionPeerHandle) {
   };
 }
 
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const off = addAbortListener(signal, () => {
+    aborted.reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+  });
+  void promise.catch(() => undefined);
+  return Promise.race([promise, aborted.promise]).finally(() => { off[Symbol.dispose](); });
+}
+
 export function createHostCrossRegionInvokePorts(
   session: HostCrossRegionInvokeSession | HostCrossRegionLiveCore,
   wrapContinuity?: HostCrossRegionContinuityWrapper,
@@ -79,13 +104,48 @@ export function createHostCrossRegionInvokePorts(
   const canCancelCrossRegionInvokeBeforeWrite = (peerKey: string): boolean =>
     session.hasReadyLink(peerKey);
 
-  async function renewCrossRegionProviderShareLink(peerKey: string): Promise<void> {
-    const handle = session.capturePeerHandle(peerKey);
-    handle.assertActive();
-    await handle.client.waitUntilOnline(handle.onlineWaitMs);
-    handle.assertActive();
-    await handle.client.openLink(peerKey, linkOpenPayload(handle), undefined, { preSend: handle.assertActive });
-    handle.assertActive();
+  async function renewCrossRegionProviderShareLink(peerKey: string, options?: HostCrossRegionRenewOptions): Promise<void> {
+    const signal = options?.signal;
+    const captureOpts = options?.expectedHostDeviceId !== undefined || options?.requireCredential
+      ? {
+          ...(options.expectedHostDeviceId !== undefined ? { expectedHostDeviceId: options.expectedHostDeviceId } : {}),
+          ...(options.requireCredential ? { requireCredential: true, allowPendingSocket: true } : {}),
+        }
+      : undefined;
+    const handle = captureOpts ? session.capturePeerHandle(peerKey, captureOpts) : session.capturePeerHandle(peerKey);
+    const waitGuard = options?.preWait ?? options?.preSend;
+    const assertWaiting = () => {
+      signal?.throwIfAborted();
+      (handle.assertWaitable ?? handle.assertActive)();
+      waitGuard?.();
+    };
+    const assertReady = () => {
+      signal?.throwIfAborted();
+      handle.assertActive();
+      options?.preSend?.();
+    };
+    const waitAbort = new AbortController();
+    const waitSignal = signal ? AbortSignal.any([signal, waitAbort.signal]) : waitAbort.signal;
+    const offState = session.onStateChanged?.(() => {
+      if (waitAbort.signal.aborted) return;
+      try {
+        assertWaiting();
+      } catch (error) {
+        waitAbort.abort(error);
+      }
+    });
+    try {
+      assertWaiting();
+      await raceAbort(handle.client.waitUntilOnline(handle.onlineWaitMs, waitSignal), waitSignal);
+    } finally {
+      offState?.();
+    }
+    assertReady();
+    await raceAbort(
+      handle.client.openLink(peerKey, linkOpenPayload(handle), undefined, { preSend: assertReady }),
+      signal,
+    );
+    assertReady();
   }
 
   async function invokeLive(
@@ -108,6 +168,7 @@ export function createHostCrossRegionInvokePorts(
       ...(options?.assertScheduledModelCurrent ? { assertScheduledModelCurrent: options.assertScheduledModelCurrent } : {}),
       ...(options?.skipScheduledModelRetry ? { skipScheduledModelRetry: options.skipScheduledModelRetry } : {}),
       ...(options?.cancelBeforeWrite ? { cancelBeforeWrite: options.cancelBeforeWrite } : {}),
+      ...(options?.cancelWait ? { cancelWait: options.cancelWait } : {}),
       preSend,
       onRequestWritten,
     };
@@ -167,7 +228,13 @@ export function createHostCrossRegionInvokePorts(
     timeoutMs?: number,
     options?: HostCrossRegionInvokeOptions,
   ): Promise<InvokeResultPayload> {
-    const handle = session.capturePeerHandle(peerKey);
+    const captureOpts = options?.expectedHostDeviceId !== undefined || options?.requireCredential
+      ? {
+          ...(options.expectedHostDeviceId !== undefined ? { expectedHostDeviceId: options.expectedHostDeviceId } : {}),
+          ...(options.requireCredential ? { requireCredential: true } : {}),
+        }
+      : undefined;
+    const handle = captureOpts ? session.capturePeerHandle(peerKey, captureOpts) : session.capturePeerHandle(peerKey);
     const preSend = () => {
       handle.assertActive();
       options?.preSend?.();

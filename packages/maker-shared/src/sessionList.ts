@@ -5,7 +5,7 @@ import { isSyntheticTriggerText } from './syntheticTrigger.js';
 import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionActivitySource, type SessionErrorAttentionDeadline, type SessionInterruptionState } from './sessionActivity.js';
 import type { RemoteSchedule, RemoteScheduleRun } from './scheduleTypes.js';
 import { toMillis, isUnreadScheduleRun, isUnreadFailedScheduleRun, activeScheduleFailures, classifyScheduleFailure, compareFailedScheduleRuns, scheduleRunMissingPlugin, readPrecheckContext, readPrCheckDiagnosis, type FailedScheduleRunSnapshot } from './scheduleModel.js';
-import { isTimedAutoRun } from './liveTaskPriority.js';
+import { isTimedAutoRun, parseAutoRunStartedAt } from './liveTaskPriority.js';
 import { sessionCollaborationLabel, sessionWorktreeLabel } from './sessionIdentity.js';
 import { isDefaultDraftSessionTitle } from './sessionTitle.js';
 import { getSessionListCollapseView } from './sessionListCollapse.js';
@@ -107,6 +107,7 @@ export interface RemoteSessionLiveActivity {
   errorAttention?: SessionErrorAttentionDeadline;
   completionToken?: string;
   turnInboxPolicy?: 'silent' | 'notify';
+  autoRunStartedAtMs?: number;
   workingPhase?: string;
   sessionId: string;
   phase: RemoteSessionLiveActivityPhase;
@@ -762,6 +763,16 @@ export function inboxAutoRuns(
   info: Pick<RemoteSessionScheduleInfo, 'autoRuns' | 'latestFailedRun' | 'hasUnreadFailedRun'> | null | undefined,
 ): readonly RemoteScheduleAutoRun[] | undefined {
   return info?.latestFailedRun || info?.hasUnreadFailedRun ? undefined : info?.autoRuns;
+}
+
+export function inboxAutoRunStartedAt(
+  info: Pick<RemoteSessionScheduleInfo, 'running' | 'runningBeforeOffline' | 'latestRunAt'> | null | undefined,
+  live: Pick<RemoteSessionLiveActivity, 'phase' | 'autoRunStartedAtMs'> | null | undefined,
+  offline?: { running?: boolean; autoRunStartedAtMs?: number },
+): number | undefined {
+  if (live?.phase === 'running') return live.autoRunStartedAtMs;
+  if (offline?.running) return offline.autoRunStartedAtMs;
+  return info?.running || info?.runningBeforeOffline ? parseAutoRunStartedAt(info.latestRunAt) : undefined;
 }
 
 export function applyAutoRunTimings(

@@ -106,6 +106,7 @@ export interface UseMobileLocalAttachmentsResult {
   hasPastePlaceholders: () => boolean;
   getPendingUploadCount: () => number;
   hasAttachmentInput: () => boolean;
+  watchForNewAttachments: (getAttachments: () => readonly Pick<RemoteSerializedAttachment, 'id'>[]) => () => boolean;
 }
 
 export function useMobileLocalAttachments(
@@ -127,6 +128,7 @@ export function useMobileLocalAttachments(
   const [pastePlaceholderCount, setPastePlaceholderCount] = useState(0);
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
   const pastePlaceholderBatchesRef = useRef<number[]>([]);
+  const pastePlaceholdersBegunRef = useRef(0);
   const pastePlaceholderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
   const optionsRef = useRef(options);
@@ -178,6 +180,7 @@ export function useMobileLocalAttachments(
   const beginPastePlaceholders = (count: number) => {
     if (count <= 0 || !isAttachmentScopeActive()) return;
     pastePlaceholderBatchesRef.current.push(count);
+    pastePlaceholdersBegunRef.current += count;
     setImageSelectionRevision((revision) => revision + 1);
     syncPastePlaceholders();
   };
@@ -652,5 +655,17 @@ export function useMobileLocalAttachments(
     hasPastePlaceholders: () => isAttachmentScopeActive() && getPastePlaceholderTotal() > 0,
     getPendingUploadCount: () => (isAttachmentScopeActive() ? getPendingSlotCount() : 0),
     hasAttachmentInput: () => isAttachmentScopeActive() && (pickerBusyRef.current || getPendingSlotCount() > 0),
+    watchForNewAttachments: (getAttachments) => {
+      const currentKeys = () => new Set([
+        ...getAttachments().map(({ id }) => uploadedSourcesRef.current.get(id)?.localId ?? id),
+        ...controller.claimableTasks().map(({ localId }) => localId),
+      ]);
+      const initialKeys = currentKeys();
+      const initialBegun = pastePlaceholdersBegunRef.current;
+      return () => (
+        [...currentKeys()].some((key) => !initialKeys.has(key))
+        || pastePlaceholdersBegunRef.current > initialBegun
+      );
+    },
   };
 }

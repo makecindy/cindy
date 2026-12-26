@@ -85,6 +85,7 @@ it('publishes restart status only to trusted windows for the current owner and a
   const send = vi.fn();
   let owner = 'owner';
   const gate = new PluginRetirement({
+    log: { warn() {} },
     scopeOwner: () => owner,
     identity: () => ({ owner, revision: 'fixture' }),
     invalidate() {},

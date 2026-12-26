@@ -374,6 +374,7 @@ type VoiceInputModelSelectionResultData = {
   }>;
 };
 type LocalThemeOpenDirResult = import('../shared/local-themes').LocalThemeOpenDirResult;
+type LocalThemeRemoveResult = import('../shared/local-themes').LocalThemeRemoveResult;
 type LocalThemesResult = import('../shared/local-themes').LocalThemesResult;
 type LocalThemeWriteRequest = import('../shared/local-themes').LocalThemeWriteRequest;
 type LocalThemeWriteResult = import('../shared/local-themes').LocalThemeWriteResult;
@@ -618,6 +619,7 @@ interface WechatChannelSettingsState {
   workingDir: string | null;
   workingDirAvailable: boolean;
   companionBotId?: string;
+  syncDesktopReplies?: boolean;
 }
 
 /** 服务器频道白名单：默认不开放；个人 bot 只认绑定用户，伙伴连接可显式允许成员。 */
@@ -1455,6 +1457,9 @@ interface ElectronAPI {
   onSystemTransientNetworkError: (
     callback: (payload: { code: string; address?: string; port?: number }) => void,
   ) => () => void;
+  onMainRendererOomRecovery?: (
+    callback: (payload: { reason: 'oom'; route?: string }) => void,
+  ) => () => void;
 
   // Renderer 日志转发到 main.log（全级别 + scope，main 端按 LOG_LEVEL 过滤）
   logToMain: (
@@ -1478,6 +1483,7 @@ interface ElectronAPI {
     openDir: () => Promise<LocalThemeOpenDirResult>;
     /** 导入 VSCode / Obsidian 主题文件；对话框与读文件都在 main 侧。 */
     importExternal: () => Promise<import('../shared/theme-import/types').LocalThemeImportResult>;
+    remove: (id: string) => Promise<LocalThemeRemoveResult>;
     onChanged: (cb: (payload: LocalThemesResult) => void) => () => void;
   };
 
@@ -2343,6 +2349,8 @@ interface ElectronAPI {
     setAwayGuardAppearance: (
       appearance: import('../shared/awayGuard').AwayGuardAppearance,
     ) => Promise<import('../shared/awayGuard').AwayGuardState>;
+    chooseAwayGuardCustomImage: () => Promise<import('../shared/awayGuard').AwayGuardState>;
+    clearAwayGuardCustomImage: () => Promise<import('../shared/awayGuard').AwayGuardState>;
     previewAwayGuard: () => Promise<import('../shared/awayGuard').AwayGuardPreviewResult>;
     setSwallowActivationClick: (enabled: boolean) => Promise<{ ok: true }>;
     getWindowsCloseBehavior: () => Promise<'quit' | 'tray' | null>;
@@ -2585,6 +2593,8 @@ interface ElectronAPI {
     previewSound: (sound: AgentIslandSoundChoice) => Promise<{ ok: true }>;
     selectSoundFile: () => Promise<{ ok: true; path: string | null; name: string | null }>;
     onSessionActivity: (cb: (list: AgentIslandSessionActivity[]) => void) => () => void;
+    listRestoredAwaitingQuestions?: () => Promise<string[]>;
+    onRestoredAwaitingQuestionsChanged?: (cb: () => void) => () => void;
   };
 
   // ── Find in Page (F-FIP-1) ──
@@ -3058,6 +3068,7 @@ interface ElectronAPI {
     unbind: () => Promise<{ ok: true }>;
     getChannelSettings: () => Promise<WechatChannelSettingsState>;
     setCompanion: (botId: string | null, options?: { allowReassign?: boolean }) => Promise<WechatChannelSettingsState>;
+    setSyncDesktopReplies?: (enabled: boolean) => Promise<WechatChannelSettingsState>;
     onChannelSettingsChange: (callback: (state: WechatChannelSettingsState) => void) => () => void;
     chooseWorkingDirectory: () => Promise<{
       canceled: boolean;
@@ -3947,6 +3958,8 @@ interface ElectronAPI {
   ) => Promise<string>;
   cancelCindyMakeTask: (runId: string) => Promise<{ success: boolean }>;
 
+  canRevealChatFile: (filePath: string) => Promise<boolean>;
+
   /**
    * Reveal a file in the OS file manager (Explorer / Finder). Accepts either
    * an `xdt-image://` URL (resolved on the main side) or an absolute file
@@ -3955,6 +3968,7 @@ interface ElectronAPI {
   showItemInFolder: (params: {
     url?: string;
     filePath?: string;
+    chatFile?: boolean;
   }) => Promise<{ success: boolean; error?: string }>;
 
   /** Copy an in-memory PNG export to the local native clipboard. */
@@ -4621,6 +4635,11 @@ interface ElectronAPI {
     choose(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
     reset(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
   };
+  engineRoot: {
+    get(): Promise<string>;
+    choose(): Promise<string>;
+    reset(): Promise<string>;
+  };
   projectsRoot: {
     get(): Promise<import('../shared/projectsRoot').ProjectsRootState>;
     choose(): Promise<import('../shared/projectsRoot').ProjectsRootState>;
@@ -4929,6 +4948,7 @@ interface ElectronAPI {
   deviceLink: {
     cloudComputerEntry(): Promise<unknown>;
     cloudComputerList(): Promise<import('../shared/cloudComputer').CloudComputerListResult>;
+    cloudComputerRestoredModel?(previous: string): Promise<{ deviceId: string | null }>;
     cloudComputerPower(
       request: import('../shared/cloudComputer').CloudComputerPowerRequest,
     ): Promise<import('../shared/cloudComputer').CloudComputerPowerResult>;
@@ -5679,6 +5699,8 @@ interface ElectronAPI {
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
     ) => Promise<import('@/lib/gitReview.types').ReviewCommitResult>;
+    previewLocalMerge?: (params: import('../shared/gitReviewWire').LocalMergeRequest) => Promise<import('../shared/gitReviewWire').LocalMergeResult>;
+    localMerge?: (params: import('../shared/gitReviewWire').LocalMergeRequest & { lease: string }) => Promise<import('../shared/gitReviewWire').LocalMergeResult>;
     push: (params: {
       sessionId: string;
       confirmForce?: import('@/lib/gitReview.types').ReviewPushConfirmForce;
@@ -6374,7 +6396,7 @@ interface ElectronAPI {
     messages: {
       historyView: (
         sessionId: string,
-        opts?: { before?: string | null; lazyDetails?: boolean },
+        opts?: { before?: string | null; lazyDetails?: boolean; retryPending?: boolean },
       ) => Promise<
         import('@cindy/maker-shared/message-window').HistoryViewPage<
           import('@/lib/ccAgent.types').Message
@@ -6976,6 +6998,7 @@ interface ElectronAPI {
     /** token-only 后置刷新：safeStorage write/remove 完成后调用，消除竞态窗口。 */
     refreshCustomMcpCodex: () => Promise<{ ok: true }>;
     authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>) => Promise<boolean>;
+    disconnectCustomMcp: (mcpId: string) => Promise<boolean>;
     listMcpDuplicates: () => Promise<import('../shared/customMcp').McpDuplicateReport>;
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }) => Promise<{ ok: true }>;
     /** 自定义 MCP 变更广播订阅（返回 off）。 */
@@ -7937,6 +7960,13 @@ interface ElectronAPI {
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
+      recentRuns?: Array<{
+        trigger: 'manual' | 'scheduled';
+        startedAt: number;
+        finishedAt: number;
+        outcome: 'idle' | 'updated' | 'error';
+        reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+      }>;
     }>;
     memoryTidySetCadence: (
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off' | null,
@@ -7949,6 +7979,13 @@ interface ElectronAPI {
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
+      recentRuns?: Array<{
+        trigger: 'manual' | 'scheduled';
+        startedAt: number;
+        finishedAt: number;
+        outcome: 'idle' | 'updated' | 'error';
+        reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+      }>;
     }>;
     memoryTidyRun: () => Promise<{
       outcome: 'idle' | 'updated' | 'skipped' | 'error';

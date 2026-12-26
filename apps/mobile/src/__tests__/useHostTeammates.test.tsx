@@ -99,3 +99,17 @@ it('does not send a search request after closing while the link opens', async ()
   await act(async () => finish());
   expect(h.link.invoke).not.toHaveBeenCalled();
 });
+
+it('reports a failed refresh over cached rows without turning it into an empty failure, then recovers on retry', async () => {
+  h.snapshot.mockResolvedValue({ items: { teammates: [{ host, key: 'cached', item: item('cached') }] } });
+  let fail!: (error: Error) => void;
+  h.link.invoke.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+  await render();
+  await act(async () => fail(new Error('down')));
+  expect(result).toMatchObject({ loading: false, failed: false, readFailed: true });
+  expect(result.rows.map(row => row.item.ref.id)).toEqual(['cached']);
+  h.link.invoke.mockResolvedValue({ items: [item('fresh')] });
+  await act(async () => result.retry());
+  expect(result).toMatchObject({ loading: false, failed: false, readFailed: false });
+  expect(result.rows.map(row => row.item.ref.id)).toEqual(['fresh']);
+});

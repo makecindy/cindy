@@ -1,128 +1,33 @@
 import { createCompanionLiveReadCore } from './companionLiveReadCore.js';
-import { COMPANION_LIVE_CHANNEL, COMPANION_LIVE_VERSION, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
-import { resolveTeammateStatus, TEAMMATE_STATUS_ORDER, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
-import { answerKey, describePermissionAction, encodeMultiSelectAnswer, normalizeAskQuestions } from '@cindy/maker-shared/interaction';
 import type { PluginCompanionAdapter } from '../cindy-brain/pluginCompanionSlot.js';
-import type {
-  PluginCompanion, PluginCompanionAnswer, PluginCompanionHistory, PluginCompanionInteraction, PluginCompanionInteractionDetail, PluginCompanionInteractionKind,
-  PluginCompanionMessage,
-} from '../../shared/pluginCompanions.js';
 import type { BotReadIdentity } from '../../shared/botReadStateStorage.js';
 import { isSingleBotAvatarGrapheme } from '../../shared/botAvatarValue.js';
 import { listBotRemoteResourceSources, mergeHostReadPositions } from '../localDb/ipc/bots.js';
 import { rosterBotActivityCandidates } from '../localDb/ipc/botRemoteResourceProvider.js';
-import { companionHomes } from '../companion-cloud/homes.js';
 import { companionAvatarThumbnail } from '../agent-island/companionIdentity.js';
-import { summarizeInteraction } from '../mcp-integrations/taskPhase.js';
+import { createCompanionLiveLocalCore } from './companionLiveLocalCore.js';
 import {
-  companionInteractionKind, createCompanionLiveLocalCore, interactionRef, PLUGIN_COMPANION_MESSAGE_MAX, PLUGIN_COMPANION_REPLY_MAX, type CompanionView,
-} from './companionLiveLocalCore.js';
+  companionInteractionDecision, companionInteractionDetail, needsCompanionOwnerConfirmation, type PluginCompanionAllowPrompt,
+} from './pluginCompanionInteractionCore.js';
+import {
+  createPluginCompanionRemote, matchingCompanionRequest, type PluginCompanionRemoteDeps, type RemoteCompanionRequest,
+} from './pluginCompanionRemoteCore.js';
 
 export { PLUGIN_COMPANION_HISTORY_MAX } from './companionLiveReadCore.js';
 export { companionInteractionKind, PLUGIN_COMPANION_MESSAGE_MAX, PLUGIN_COMPANION_REPLY_MAX } from './companionLiveLocalCore.js';
-export const REMOTE_COMPANION_CACHE_MS = 800;
-export const REMOTE_COMPANION_READ_TIMEOUT_MS = 4000;
-const MAX_REMOTE_COMPANIONS = 200;
-const MAX_TEXT = 200;
-export const PLUGIN_COMPANION_PLAN_MAX = 20000;
-const PREVIEW_MAX = 4000;
-export const PLUGIN_COMPANION_CONFIRM_MAX = 1200;
-const WHOLE_ARGUMENTS_MAX = 500;
-const RESOLVE_INTERACTION_CHANNEL = 'maker:resolve-interaction';
-const PENDING_INTERACTIONS_CHANNEL = 'maker:get-pending-interactions';
+export {
+  companionInteractionDecision, companionInteractionDetail, PLUGIN_COMPANION_CONFIRM_MAX, PLUGIN_COMPANION_PLAN_MAX, type PluginCompanionAllowPrompt,
+} from './pluginCompanionInteractionCore.js';
+export { REMOTE_COMPANION_CACHE_MS, REMOTE_COMPANION_READ_TIMEOUT_MS, type PluginCompanionRemoteDeps } from './pluginCompanionRemoteCore.js';
 
 const unavailable = (): never => { throw Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' }); };
 const notReady = (): never => { throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' }); };
 const invalid = (): never => { throw Object.assign(new Error('INVALID_PARAMS'), { code: 'INVALID_PARAMS' }); };
 const busy = (): never => { throw Object.assign(new Error('TASK_BUSY'), { code: 'TASK_BUSY' }); };
 const allowInCindy = (): never => { throw Object.assign(new Error('ALLOW_IN_CINDY'), { code: 'ALLOW_IN_CINDY' }); };
-const errorCode = (error: unknown) => {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === 'string' ? code : error instanceof Error ? /^\[([A-Z_]+)\]/.exec(error.message)?.[1] ?? '' : '';
-};
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-const text = (value: unknown, max = MAX_TEXT) => typeof value === 'string' ? Array.from(value).slice(0, max).join('') : '';
-const time = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
-const STATUSES: ReadonlySet<string> = new Set(TEAMMATE_STATUS_ORDER);
-const KINDS: ReadonlySet<string> = new Set<PluginCompanionInteractionKind>(['question', 'permission', 'plan', 'other']);
-
-function permissionShownWhole(action: string, input: unknown): boolean {
-  if (action === 'command' || action === 'file-read') return true;
-  if (action !== 'browser' && action !== 'plugin' && action !== 'mcp' && action !== 'tool') return false;
-  if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) return false;
-  return (JSON.stringify(input ?? {}, null, 2) ?? '').length <= WHOLE_ARGUMENTS_MAX;
-}
-
-export function companionInteractionDetail(raw: unknown, ref: string): PluginCompanionInteractionDetail {
-  const request = record(raw);
-  const kind = companionInteractionKind(raw);
-  if (kind === 'question') {
-    return {
-      ref, kind,
-      questions: normalizeAskQuestions(request.questions).slice(0, 20).map(question => ({
-        question: text(question.question, 2000),
-        header: question.header ? text(question.header) : null,
-        options: (question.options ?? []).slice(0, 20).map(option => ({ label: text(option.label, 400), description: option.description ? text(option.description, 1000) : null })),
-        multiSelect: question.multiSelect === true,
-      })),
-    };
-  }
-  if (kind === 'permission') {
-    const toolName = text(request.toolName, 400);
-    const action = describePermissionAction(toolName, record(request.input));
-    return {
-      ref, kind, action: action.kind === 'mcp' ? 'tool' : action.kind, tool: text(request.displayName, 400) || text(request.title, 400) || toolName,
-      subject: action.subject ? text(action.subject, 400) : null, preview: text(action.preview, PREVIEW_MAX),
-      allowHere: permissionShownWhole(action.kind, request.input) && Array.from(action.preview).length <= PLUGIN_COMPANION_CONFIRM_MAX,
-    };
-  }
-  if (kind === 'plan') {
-    const chars = Array.from(String(request.plan));
-    return {
-      ref, kind, plan: chars.slice(0, PLUGIN_COMPANION_PLAN_MAX).join(''), truncated: chars.length > PLUGIN_COMPANION_PLAN_MAX,
-      allowHere: chars.length <= PLUGIN_COMPANION_CONFIRM_MAX,
-    };
-  }
-  return { ref, kind, title: summarizeInteraction(raw)?.summary ?? null };
-}
-
-export function companionInteractionDecision(raw: unknown, answer: PluginCompanionAnswer): Record<string, unknown> {
-  const request = record(raw);
-  const kind = companionInteractionKind(raw);
-  if (answer.kind !== kind) return invalid();
-  if (answer.kind === 'permission') return { kind: 'permission', behavior: answer.decision };
-  if (answer.kind === 'plan') {
-    const feedback = answer.decision === 'deny' ? answer.feedback?.trim() : undefined;
-    return { kind: 'plan_review', behavior: answer.decision, ...(feedback ? { reason: feedback } : {}) };
-  }
-  const questions = normalizeAskQuestions(request.questions);
-  if (answer.answers.length !== questions.length) return invalid();
-  const answers: Record<string, string> = {};
-  questions.forEach((question, index) => {
-    const { choices, text: own = '' } = answer.answers[index]!;
-    const labels = new Set((question.options ?? []).map(option => option.label));
-    if (choices.some(choice => !labels.has(choice)) || (!question.multiSelect && choices.length > 1)) invalid();
-    const value = question.multiSelect ? encodeMultiSelectAnswer(question.options ?? [], new Set(choices), own) : own.trim() || choices[0] || '';
-    if (!value || value === '[]') invalid();
-    answers[answerKey(question)] = value;
-  });
-  return { kind: 'ask_user_question', answers };
-}
-
-const needsOwnerConfirmation = (answer: PluginCompanionAnswer) => answer.kind !== 'question' && answer.decision === 'allow';
-
-export interface PluginCompanionAllowPrompt {
-  ghostId: string;
-  companion: string;
-  detail: Extract<PluginCompanionInteractionDetail, { kind: 'permission' | 'plan' }>;
-}
-
-export interface PluginCompanionRemoteDeps {
-  devices(): Promise<ReadonlyArray<{ deviceId: string; name: string; online: boolean; reachable: boolean }> | null>;
-  invoke(deviceId: string, channel: string, args: unknown[]): Promise<unknown>;
-  write?(deviceId: string, channel: string, args: unknown[]): Promise<unknown>;
-}
+const text = (value: unknown, max: number) => typeof value === 'string' ? Array.from(value).slice(0, max).join('') : '';
 
 export interface PluginCompanionHostDeps {
   readPosition(identity: BotReadIdentity): Promise<number | undefined | null>;
@@ -135,195 +40,42 @@ export interface PluginCompanionHostDeps {
   now?: () => number;
 }
 
-interface RemoteHomeView extends CompanionView {
-  reachable: boolean;
-  live: boolean;
-}
-
-const offlineCompanion = (id: string, name: string, deviceName: string | null): PluginCompanion => ({
-  id, name, description: '', home: { isSelf: false, online: false, deviceName }, status: 'offline',
-  activity: { phase: 'unknown', workingPhase: null, summary: null, startedAt: null, lastActivityAt: null },
-  interactions: [], lastReplyAt: null,
-});
-
-function parseRemoteCompanion(value: unknown, deviceName: string | null): PluginCompanion | null {
-  const item = record(value);
-  const activity = record(item.activity);
-  const id = text(item.id, 256);
-  const status = typeof item.status === 'string' && STATUSES.has(item.status) ? item.status as TeammateStatus : null;
-  if (!id || !status) return null;
-  const interactions = (Array.isArray(item.interactions) ? item.interactions : []).flatMap((raw): PluginCompanionInteraction[] => {
-    const interaction = record(raw);
-    const ref = text(interaction.ref, 64);
-    const kind = KINDS.has(String(interaction.kind)) ? interaction.kind as PluginCompanionInteractionKind : 'other';
-    return ref ? [{ ref, kind, title: typeof interaction.title === 'string' ? text(interaction.title, 400) : null }] : [];
-  }).slice(0, 20);
-  return {
-    id,
-    name: text(item.name),
-    description: text(item.description, 400),
-    home: { isSelf: false, online: true, deviceName },
-    status,
-    activity: {
-      phase: text(activity.phase, 64) || 'unknown',
-      workingPhase: typeof activity.workingPhase === 'string' ? text(activity.workingPhase, 64) : null,
-      summary: typeof activity.summary === 'string' ? text(activity.summary, 400) : null,
-      startedAt: time(activity.startedAt),
-      lastActivityAt: time(activity.lastActivityAt),
-    },
-    interactions,
-    lastReplyAt: time(item.lastReplyAt),
-  };
-}
-
-const stringMap = (value: unknown): Record<string, string> =>
-  Object.fromEntries(Object.entries(record(value)).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== ''));
-
-function parseTeammateList(value: unknown, deviceName: string | null): CompanionView {
-  const response = record(value);
-  const conversations: Record<string, string> = {};
-  const companions = (Array.isArray(response.items) ? response.items : []).slice(0, MAX_REMOTE_COMPANIONS).flatMap((raw): PluginCompanion[] => {
-    const item = record(raw);
-    const ref = record(item.ref);
-    const display = record(item.display);
-    const id = text(ref.id, 256);
-    if (ref.collectionId !== 'teammates' || !id) return [];
-    const phase = text(record(display.teammateActivity).phase, 64) || 'idle';
-    const generation = record(display.generation);
-    const attention = Array.isArray(display.badges) && display.badges.length > 0;
-    const link = (Array.isArray(item.links) ? item.links : []).map(record)
-      .find(entry => entry.rel === 'conversation' && record(entry.target).kind === 'session');
-    const sessionId = text(record(link?.target).sessionId, 256);
-    if (sessionId) conversations[id] = sessionId;
-    return [{
-      id, name: text(display.title), description: text(display.subtitle, 400),
-      home: { isSelf: false, online: true, deviceName },
-      status: resolveTeammateStatus({ activities: [{ phase }], unread: attention || phase === 'completed' }),
-      activity: {
-        phase, workingPhase: phase === 'running' && typeof generation.phase === 'string' ? text(generation.phase, 64) : null,
-        summary: null, startedAt: time(generation.startedAt), lastActivityAt: time(display.timestamp),
-      },
-      interactions: [], lastReplyAt: time(display.lastReplyAt) || null,
-    }];
-  });
-  return { companions, sessions: {}, conversations };
-}
-
 export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
-  const now = deps.now ?? Date.now;
   const { localSources, localView, localReply, localHistory } = createCompanionLiveLocalCore({
     listSources: () => listBotRemoteResourceSources(),
     candidates: sources => rosterBotActivityCandidates(sources),
     pending: sessionId => deps.pending(sessionId),
     flushMessages: () => deps.flushMessages(),
   });
-
-  const remoteActors = (exclude: ReadonlySet<string>) => {
-    const view = companionHomes.snapshot();
-    const byHome = new Map<string, Array<{ id: string; name: string }>>();
-    if (!view.enabled) return byHome;
-    for (const actor of view.actors) {
-      if (!actor.homeDeviceId || actor.homeDeviceId === view.selfDeviceId || exclude.has(actor.externalId)) continue;
-      byHome.set(actor.homeDeviceId, [...(byHome.get(actor.homeDeviceId) ?? []), { id: actor.externalId, name: actor.name }]);
-    }
-    return byHome;
-  };
-
-  const homeCache = new Map<string, { at: number; view: Promise<RemoteHomeView> }>();
-  const unreachableHome = (): RemoteHomeView => ({ companions: [], sessions: {}, conversations: {}, reachable: false, live: false });
-
-  const fetchHome = async (deviceId: string, deviceName: string): Promise<RemoteHomeView> => {
-    const remote = deps.remote ?? notReady();
-    try {
-      const value = record(await remote.invoke(deviceId, COMPANION_LIVE_CHANNEL, [{ version: COMPANION_LIVE_VERSION, kind: 'list' }]));
-      const companions = (Array.isArray(value.companions) ? value.companions : []).slice(0, MAX_REMOTE_COMPANIONS)
-        .flatMap(item => parseRemoteCompanion(item, deviceName) ?? []);
-      return { companions, sessions: stringMap(value.sessions), conversations: stringMap(value.conversations), reachable: true, live: true };
-    } catch (error) {
-      if (errorCode(error) !== 'CHANNEL_NOT_ALLOWED') throw error;
-    }
-    const list = await remote.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [{
-      client: { protocolVersion: 1, primitives: ['status', 'session-link'] }, collectionId: 'teammates', limit: MAX_REMOTE_COMPANIONS,
-    }]);
-    return { ...parseTeammateList(list, deviceName), reachable: true, live: false };
-  };
-
-  const readHome = (deviceId: string, deviceName: string, fresh = false): Promise<RemoteHomeView> => {
-    const cached = homeCache.get(deviceId);
-    if (!fresh && cached && now() - cached.at < REMOTE_COMPANION_CACHE_MS) return cached.view;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const view = Promise.race([
-      fetchHome(deviceId, deviceName),
-      new Promise<RemoteHomeView>(resolve => { timer = setTimeout(() => resolve(unreachableHome()), REMOTE_COMPANION_READ_TIMEOUT_MS); }),
-    ]).catch(unreachableHome).finally(() => clearTimeout(timer));
-    homeCache.set(deviceId, { at: now(), view });
-    return view;
-  };
-
-  const homeDevices = async (guard: () => void) => {
-    const devices = deps.remote ? await deps.remote.devices().catch(() => null) : null;
-    guard();
-    return new Map((devices ?? []).map(device => [device.deviceId, device]));
-  };
-
-  const remoteHome = async (companionId: string, guard: () => void) => {
-    const [deviceId] = [...remoteActors(new Set())].find(([, actors]) => actors.some(actor => actor.id === companionId)) ?? unavailable();
-    const device = (await homeDevices(guard)).get(deviceId);
-    return device?.online && device.reachable ? device : unavailable();
-  };
+  const remote = createPluginCompanionRemote({
+    ...(deps.remote ? { remote: deps.remote } : {}),
+    readPosition: identity => deps.readPosition(identity),
+    ...(deps.now ? { now: deps.now } : {}),
+  });
 
   const isLocal = async (companionId: string, guard: () => void) =>
     (await localSources(guard)).some(source => source.id === companionId);
 
-  interface FoundRequest { requestId: string; request: unknown; companion: string; device?: { deviceId: string; name: string } }
-  const matching = (sessionId: string, ref: string, entries: unknown[]) =>
-    entries.map(entry => record(entry).request).find(request => {
-      const requestId = text(record(request).requestId, 512);
-      return !!requestId && interactionRef(sessionId, requestId) === ref;
-    });
+  interface FoundRequest { requestId: string; request: unknown; companion: string; device?: RemoteCompanionRequest['device'] }
 
   const localRequest = async (companionId: string, ref: string, guard: () => void): Promise<FoundRequest> => {
     const view = await localView(guard);
     const owner = view.companions.find(item => item.id === companionId);
     const sessionId = view.sessions[ref];
     if (!sessionId || !owner?.interactions.some(item => item.ref === ref)) return unavailable();
-    const request = matching(sessionId, ref, deps.pending(sessionId)) ?? unavailable();
+    const request = matchingCompanionRequest(sessionId, ref, deps.pending(sessionId)) ?? unavailable();
     return { requestId: text(record(request).requestId, 512), request, companion: owner.name };
   };
 
-  const remoteRequest = async (companionId: string, ref: string, guard: () => void): Promise<FoundRequest> => {
-    const device = await remoteHome(companionId, guard);
-    const view = await readHome(device.deviceId, device.name, true);
-    guard();
-    const owner = view.companions.find(item => item.id === companionId);
-    const sessionId = view.sessions[ref];
-    if (!view.reachable || !sessionId || !owner?.interactions.some(item => item.ref === ref)) return unavailable();
-    let pending: unknown;
-    try {
-      pending = await (deps.remote ?? notReady()).invoke(device.deviceId, PENDING_INTERACTIONS_CHANNEL, [sessionId]);
-    } catch (error) {
-      throw errorCode(error) === 'PERMISSION_DENIED' ? error : Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' });
-    }
-    guard();
-    const request = matching(sessionId, ref, Array.isArray(pending) ? pending : []) ?? unavailable();
-    return { requestId: text(record(request).requestId, 512), request, companion: owner.name, device };
-  };
-
-  const findRequest = async (companionId: string, ref: string, guard: () => void) =>
-    await isLocal(companionId, guard) ? localRequest(companionId, ref, guard) : remoteRequest(companionId, ref, guard);
+  const findRequest = async (companionId: string, ref: string, guard: () => void): Promise<FoundRequest> =>
+    await isLocal(companionId, guard) ? localRequest(companionId, ref, guard) : remote.request(companionId, ref, guard);
 
   let confirming = false;
 
   const adapter: PluginCompanionAdapter = {
     async list(guard) {
       const local = await localView(guard);
-      const byHome = remoteActors(new Set(local.companions.map(companion => companion.id)));
-      const devices = byHome.size ? await homeDevices(guard) : null;
-      const homes = await Promise.all([...byHome].map(async ([deviceId, actors]) => {
-        const device = devices?.get(deviceId);
-        const view = device?.online && device.reachable ? await readHome(deviceId, device.name) : unreachableHome();
-        return { deviceId, actors, view, deviceName: device?.name ?? null };
-      }));
+      const homes = await remote.homes(new Set(local.companions.map(companion => companion.id)), guard);
       guard();
       const localPositions = await Promise.all(local.companions.map(({ id }) => deps.readPosition({ kind: 'bot', id })));
       guard();
@@ -337,26 +89,14 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
           ...companion, unread: readAt !== undefined && (companion.lastReplyAt ?? 0) > readAt,
         };
       });
-      const remote = await Promise.all(homes.flatMap(({ deviceId, actors, view, deviceName }) => actors.map(async (actor) => {
-        if (!view.reachable) return offlineCompanion(actor.id, actor.name, deviceName);
-        const companion = view.companions.find(item => item.id === actor.id);
-        if (!companion) return null;
-        const readAt = await deps.readPosition({ kind: 'remote-bot', deviceId, botId: actor.id });
-        return {
-          ...companion, name: companion.name || actor.name,
-          ...(readAt !== null && companion.lastReplyAt !== null ? {
-            unread: readAt !== undefined && companion.lastReplyAt > readAt,
-          } : {}),
-        };
-      })));
+      const remoteCompanions = await remote.companions(homes);
       guard();
-      return [...localCompanions, ...remote.filter(companion => companion !== null)];
+      return [...localCompanions, ...remoteCompanions];
     },
 
     async avatar(companionId, guard) {
       const local = (await localSources(guard)).find(source => source.id === companionId);
-      const view = companionHomes.snapshot();
-      const actor = local ? null : view.actors.find(item => item.externalId === companionId && item.homeDeviceId !== view.selfDeviceId);
+      const actor = local ? null : remote.actor(companionId);
       if (!local && !actor) return unavailable();
       const avatar = (local?.avatar ?? actor?.avatar ?? '').trim();
       const name = local?.name ?? actor?.name ?? '';
@@ -368,20 +108,7 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
 
     async reply(companionId, guard) {
       if (await isLocal(companionId, guard)) return localReply(companionId, guard);
-      const device = await remoteHome(companionId, guard);
-      try {
-        const value = record(await (deps.remote ?? notReady()).invoke(device.deviceId, COMPANION_LIVE_CHANNEL,
-          [{ version: COMPANION_LIVE_VERSION, kind: 'reply', companionId }]));
-        guard();
-        const reply = record(value.reply);
-        const createdAt = time(reply.createdAt);
-        if (typeof reply.text !== 'string' || createdAt === null) return null;
-        const chars = Array.from(reply.text);
-        return { text: chars.slice(0, PLUGIN_COMPANION_REPLY_MAX).join(''), createdAt, truncated: reply.truncated === true || chars.length > PLUGIN_COMPANION_REPLY_MAX };
-      } catch (error) {
-        if (errorCode(error) === 'CHANNEL_NOT_ALLOWED') return null;
-        throw errorCode(error) === 'PERMISSION_DENIED' ? error : Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' });
-      }
+      return remote.reply(companionId, guard);
     },
 
     async open(companionId, ref, guard) {
@@ -397,41 +124,13 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
         deps.openSession(view.conversations[companionId] ?? unavailable());
         return;
       }
-      const device = await remoteHome(companionId, guard);
-      const view = await readHome(device.deviceId, device.name, true);
-      guard();
-      if (!view.reachable) return unavailable();
-      if (ref !== undefined) {
-        const owner = view.companions.find(item => item.id === companionId);
-        const sessionId = view.sessions[ref];
-        if (!sessionId || !owner?.interactions.some(item => item.ref === ref)) return unavailable();
-        deps.openSession(sessionId, device.deviceId);
-        return;
-      }
-      deps.openSession(view.conversations[companionId] ?? unavailable(), device.deviceId);
+      const target = await remote.openTarget(companionId, ref, guard);
+      deps.openSession(target.sessionId, target.deviceId);
     },
 
     async history(companionId, limit, guard) {
       if (await isLocal(companionId, guard)) return localHistory(companionId, limit, guard);
-      const device = await remoteHome(companionId, guard);
-      try {
-        const value = record(await (deps.remote ?? notReady()).invoke(device.deviceId, COMPANION_LIVE_CHANNEL,
-          [{ version: COMPANION_LIVE_VERSION, kind: 'history', companionId, limit }]));
-        guard();
-        const history = record(value.history);
-        if (!Array.isArray(history.messages)) return null;
-        const messages = history.messages.slice(-limit).flatMap((raw): PluginCompanionMessage[] => {
-          const item = record(raw);
-          const createdAt = time(item.createdAt);
-          if ((item.role !== 'user' && item.role !== 'assistant') || typeof item.text !== 'string' || createdAt === null) return [];
-          const chars = Array.from(item.text);
-          return [{ role: item.role, text: chars.slice(0, PLUGIN_COMPANION_MESSAGE_MAX).join(''), createdAt, truncated: item.truncated === true || chars.length > PLUGIN_COMPANION_MESSAGE_MAX }];
-        });
-        return { messages, more: history.more === true || history.messages.length > limit };
-      } catch (error) {
-        if (['CHANNEL_NOT_ALLOWED', 'INVALID_PARAMS'].includes(errorCode(error))) return null;
-        throw errorCode(error) === 'PERMISSION_DENIED' ? error : Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' });
-      }
+      return remote.history(companionId, limit, guard);
     },
 
     async interaction(companionId, ref, guard) {
@@ -442,7 +141,7 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
     async answer(companionId, ref, answer, ctx) {
       const found = await findRequest(companionId, ref, ctx.guard);
       const decision = companionInteractionDecision(found.request, answer);
-      if (needsOwnerConfirmation(answer)) {
+      if (needsCompanionOwnerConfirmation(answer)) {
         const confirmAllow = deps.confirmAllow ?? notReady();
         const detail = companionInteractionDetail(found.request, ref) as PluginCompanionAllowPrompt['detail'];
         if (!detail.allowHere) return allowInCindy();
@@ -464,15 +163,7 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
         if (!(deps.resolve ?? notReady())(found.requestId, decision)) return unavailable();
         return { answered: true };
       }
-      const write = deps.remote?.write ?? notReady();
-      let result: unknown;
-      try {
-        result = await write(found.device.deviceId, RESOLVE_INTERACTION_CHANNEL, [found.requestId, decision]);
-      } catch (error) {
-        throw errorCode(error) === 'PERMISSION_DENIED' ? error : Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' });
-      }
-      ctx.guard();
-      if (record(result).accepted !== true) return unavailable();
+      await remote.resolve({ ...found, device: found.device }, decision, ctx.guard);
       return { answered: true };
     },
   };

@@ -230,6 +230,17 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it('keeps a result in Pending during a background follow-up, offline and after reopening the app', async () => {
+  remoteSessionStore.applySessionActivity(MAC, {
+    sessionId: 'idle', phase: 'running', compactDetail: 'Checking', attention: false, autoRunStartedAtMs: NOW,
+  });
+  expectSectionsUnchanged();
+  disconnect();
+  expectSectionsUnchanged();
+  await reopenWithoutNetwork();
+  expectSectionsUnchanged();
+});
+
 it('keeps every task in its section while its computer is offline, however often it drops', () => {
   disconnect();
   expectSectionsUnchanged();
@@ -363,4 +374,22 @@ it.each(['connected', 'offline'])('keeps sections and filters when reopened with
 
   connect(TASKS, [], new Map());
   expect(readInbox().working).toEqual([]);
+});
+
+it('keeps an unread result in progress across an offline reopen while the next automatic run is due soon', async () => {
+  const recent = new Date(NOW - 60_000).toISOString();
+  const tasks = TASKS.map(row => row.id === 'unread' ? { ...row, userSendAt: recent, lastActivityAt: recent } : row);
+  const automations = new Map(AUTOMATIONS);
+  automations.set('unread', automation({
+    hasActiveFollowUp: true,
+    autoRuns: [{ scheduleId: 'follow-up', nextFireAt: NOW + 5 * 60_000 }],
+  }));
+  connect(tasks, LIVE, automations);
+  expect(readInbox().working).toContain('unread');
+
+  disconnect();
+  expect(readInbox().working).toContain('unread');
+
+  await reopenWithoutNetwork();
+  expect(readInbox().working).toContain('unread');
 });

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, ne, sql, type SQL } from 'drizzle-orm';
 import { capReferenceMessageRows, clampAroundRadius, requireReferenceContentCharLimit } from '../../../desktop/src/main/localDb/ipc/history.js';
 import { createLocalHistoryViewReader, type LocalHistoryViewReaderPorts } from '../../../desktop/src/main/localDb/ipc/localHistoryViewReader.js';
 import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from '../../../desktop/src/main/localDb/ipc/historyViewReader.js';
@@ -61,28 +61,24 @@ export async function readMessagesList(sessionId: string, opts: HistoryListOptio
     if (row) afterCursor = row;
   }
 
+  const readsForwardFromCursor = afterCursor !== null
+    && (clearedAt === null || afterCursor.createdAt > clearedAt);
   const conds: Array<SQL | undefined> = [
     eq(messageTable.sessionId, sessionId),
     isNull(messageTable.rewindAt),
   ];
-  if (clearedAt !== null) {
-    conds.push(gt(messageTable.createdAt, clearedAt));
-  }
 
   if (beforeCursor) {
     conds.push(
-      or(
-        lt(messageTable.createdAt, beforeCursor.createdAt),
-        and(eq(messageTable.createdAt, beforeCursor.createdAt), lt(messageRowid, beforeCursor.rowid)),
-      ),
+      sql`(${messageTable.createdAt}, ${messageRowid}) < (${beforeCursor.createdAt}, ${beforeCursor.rowid})`,
     );
-  } else if (afterCursor) {
+  } else if (afterCursor && readsForwardFromCursor) {
     conds.push(
-      or(
-        gt(messageTable.createdAt, afterCursor.createdAt),
-        and(eq(messageTable.createdAt, afterCursor.createdAt), gt(messageRowid, afterCursor.rowid)),
-      ),
+      sql`(${messageTable.createdAt}, ${messageRowid}) > (${afterCursor.createdAt}, ${afterCursor.rowid})`,
     );
+  }
+  if (clearedAt !== null && !readsForwardFromCursor) {
+    conds.push(gt(messageTable.createdAt, clearedAt));
   }
 
   const rows = await db
@@ -269,11 +265,8 @@ export async function readMessagesAroundClientId(
     .where(and(
       eq(messageTable.sessionId, sessionId),
       isNull(messageTable.rewindAt),
+      sql`(${messageTable.createdAt}, ${messageRowid}) < (${anchor.createdAt}, ${anchor.rowid})`,
       ...visibleConds,
-      or(
-        lt(messageTable.createdAt, anchor.createdAt),
-        and(eq(messageTable.createdAt, anchor.createdAt), lt(messageRowid, anchor.rowid)),
-      ),
     ))
     .orderBy(desc(messageTable.createdAt), desc(messageRowid))
     .limit(radius);
@@ -296,11 +289,8 @@ export async function readMessagesAroundClientId(
     .where(and(
       eq(messageTable.sessionId, sessionId),
       isNull(messageTable.rewindAt),
+      sql`(${messageTable.createdAt}, ${messageRowid}) > (${anchor.createdAt}, ${anchor.rowid})`,
       ...visibleConds,
-      or(
-        gt(messageTable.createdAt, anchor.createdAt),
-        and(eq(messageTable.createdAt, anchor.createdAt), gt(messageRowid, anchor.rowid)),
-      ),
     ))
     .orderBy(asc(messageTable.createdAt), asc(messageRowid))
     .limit(radius);

@@ -42,6 +42,10 @@ async function zipFiles(files: File[], directory: Directory, check: () => void) 
       const reader = source.open(FileMode.ReadOnly);
       try {
         let remaining = source.size;
+        if (remaining === 0) {
+          check();
+          entry.push(new Uint8Array(0), true);
+        }
         while (remaining > 0) {
           const data = await reader.readBytes(Math.min(256 * 1024, remaining));
           check();
@@ -98,7 +102,8 @@ export async function shareDeliveredFiles(
         release = resolved.protectLocalFile?.();
         const target = await copyRemoteFile(resolved.url, new File(directory, names[index]!), signal, undefined, onProgress);
         check();
-        if (!target.size || (resolved.size && target.size !== resolved.size)) throw new Error('FILE_TRUNCATED');
+        const stagedSize = target.size;
+        if (!target.exists || !Number.isSafeInteger(stagedSize) || stagedSize < 0 || stagedSize !== resolved.size) throw new Error('FILE_TRUNCATED');
         staged.push(target);
       } finally {
         release?.();

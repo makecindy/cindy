@@ -9,7 +9,7 @@ import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionSta
 import { listPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
-import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.js';
+import { recordSessionTurnDeliveredElsewhere } from '../../../desktop/src/main/localDb/sessionActiveTurn.js';
 import { openSession, type SessionOpenBody } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotGroupWorkDir } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.js';
@@ -20,7 +20,7 @@ import { markGroupCindyTask } from '../../../desktop/src/main/maker-ipc/groupCol
 import { refineGroupTopic } from '../../../desktop/src/main/maker-ipc/groupTaskNaming.js';
 import { findRepositoryFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
 import { prepareHandoffWorktree, type HandoffWorktreeDeps } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
-import { SessionModelUnavailableError } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
+import { SessionEffortUnsupportedError, SessionModelUnavailableError } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { listVisibleRegisteredProjectPaths, projectForNewTask, registeredTaskProject, validateGroupProjectDir } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { hostHandoffSourceResolvers } from './handoff-source-resolvers.js';
 import { gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
@@ -135,9 +135,10 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
       ) {
         return;
       }
+      const handledAt = Date.now();
       await ports.acknowledgeAttention?.(sessionId).catch(() => undefined);
       assertCurrent();
-      await recordSessionTurnInboxPolicy(sessionId, 'silent');
+      await recordSessionTurnDeliveredElsewhere(sessionId, handledAt);
     },
     projectOfWorkDir: async dir => (await projectForNewTask(dir)).projectDir,
     async ensureGroupAssistantSession({ sessionId, title, projectDir }) {
@@ -146,12 +147,16 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
         const stored = row?.workspaceKind === 'project' ? row.projectDir ?? row.workingDir : null;
         if (row?.status === 'active' && stored === projectDir && !row.remoteHostId && !row.agentDeviceId)
           return { ok: true, sessionId: row.id, created: false };
-        const open = async (fallback = false) => openSession({ assertCurrent, body: {
-          ...(await ports.openDefaults(fallback)), title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue',
+        const open = async (fallback = false, omitEffort = false) => openSession({ assertCurrent, body: {
+          ...(await ports.openDefaults(fallback)), ...(omitEffort ? { effort: undefined } : {}),
+          title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue',
           workingDir: projectDir ?? undefined,
         } });
         let modelFallback: { name?: string } | undefined;
-        const { row: created } = await open().catch(async error => {
+        const { row: created } = await open().catch(error => {
+          if (error instanceof SessionEffortUnsupportedError) return open(false, true);
+          throw error;
+        }).catch(async error => {
           if (!(error instanceof SessionModelUnavailableError)) throw error;
           const fallback = await open(true);
           modelFallback = { name: fallback.row.model };

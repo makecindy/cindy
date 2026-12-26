@@ -856,7 +856,13 @@ describe('makerChatStore text delta batching', () => {
     if (!sidebar) expect(sessionService.update).toHaveBeenCalledWith(SESSION_ID, { sdkSessionId: 'sdk-live-1' });
   });
 
-  it.each([46703, 0])('applies a running Pi compaction snapshot (%s) through the event subscription', async (postTokens) => {
+  it.each([
+    { reason: 'manual', postTokens: 46_703 },
+    { reason: 'manual', postTokens: 0 },
+    { reason: 'threshold', postTokens: 46_703 },
+    { reason: 'threshold', postTokens: 0 },
+  ] as const)('keeps the Pi $reason compaction snapshot ($postTokens) when history arrives late', async ({ reason, postTokens }) => {
+    const running = reason === 'threshold';
     const logger = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() } as unknown as Logger;
     const ctx = createPiTranslateContext(logger);
     ctx.contextTokens = 579216;
@@ -872,17 +878,29 @@ describe('makerChatStore text delta batching', () => {
       await iterator.return?.();
     };
     try {
-      translatePiEvent({ type: 'agent_start' }, queue, ctx);
+      if (running) {
+        translatePiEvent({ type: 'agent_start' }, queue, ctx);
+        await deliver();
+        expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.contextTokens).toBe(579216);
+      }
+      translatePiEvent({ type: 'compaction_start', reason }, queue, ctx);
       await deliver();
       expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.contextTokens).toBe(579216);
-      translatePiEvent({ type: 'compaction_start', reason: 'threshold' }, queue, ctx);
-      translatePiEvent({ type: 'compaction_end', reason: 'threshold', result: {
+      const stale = Promise.withResolvers<Session>();
+      vi.mocked(sessionService.get).mockReturnValueOnce(stale.promise);
+      makerChatStore.ensureInitialMessages(SESSION_ID);
+      translatePiEvent({ type: 'compaction_end', reason, result: {
         tokensBefore: 579216, estimatedTokensAfter: postTokens,
       } }, queue, ctx);
       await deliver();
+      const reading = { contextTokens: postTokens, contextWindow: 272000, isRunning: running };
+      expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject(reading);
+      stale.resolve({ agentKind: 'pi', contextTokens: 579216, contextWindow: 1_000_000, totalCostUsd: 3 } as Session);
+      await flushPromises();
       expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({
-        contextTokens: postTokens, contextWindow: 272000, isRunning: true,
+        ...reading, costUsd: 3,
       });
+      if (!running) return;
       translatePiEvent({ type: 'tool_execution_start', toolCallId: 'after-compact', toolName: 'read', args: { path: 'README.md' } }, queue, ctx);
       await deliver();
       expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(true);
@@ -891,6 +909,20 @@ describe('makerChatStore text delta batching', () => {
       queue.end();
       disposePiTranslateContext(ctx);
     }
+  });
+
+  it.each([0, 272_000])('restores history after an unknown Pi startup reading of 0/%i', async (contextWindow) => {
+    const pending = Promise.withResolvers<Session>();
+    vi.mocked(sessionService.get).mockReturnValueOnce(pending.promise);
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'status', source: 'pi', data: {
+      status: 'Working…', isRunning: true, tokenUsage: 0, contextTokens: 0, contextWindow,
+    } } });
+    pending.resolve({ agentKind: 'pi', contextTokens: 150_000, contextWindow: 272_000 } as Session);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus).toMatchObject({
+      contextTokens: 150_000, contextWindow: 272_000, isRunning: true,
+    });
   });
 
   it.each([false, true])('preserves restored usage through Pi startup statuses (already running=%s)', async (isRunning) => {

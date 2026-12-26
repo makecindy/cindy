@@ -153,7 +153,7 @@ import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInter
 import { installSleepAware } from '../../sleepAware.js';
 import { withScheduleLock } from '../scheduleLock';
 import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../replyOrigin';
-import { scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
+import { scheduledReplyRequest, shouldSendScheduleOwnerNotification, scheduleReplyOrigins } from '../replyOrigin.desktop';
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.desktop.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
@@ -768,6 +768,9 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       h.emit({ type: 'text', data: { text: result, isFinal: true, isFullText: true }, source: 'claude-code' });
       h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code' });
       expect((await fire).resultText).toBe(stop ? undefined : result);
+      const prompt = enqueueLast(queue).text;
+      expect(prompt.includes('Reply with exactly NO_REPLY')).toBe(group);
+      expect(prompt.includes('NO_REPLY would appear in chat')).toBe(!group);
       expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
       if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
       else expect(beginCindy).not.toHaveBeenCalled();
@@ -1206,6 +1209,83 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
   });
 
+  it('delivers the owner notification for a recovered standalone task after unbound reply origin', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const ctx = { ...createFireContext(), resumeSessionId: SESSION_ID };
+    const schedule = heartbeatSchedule({
+      targetSessionId: undefined, silentWhenIdle: false,
+      notify: { desktop: false, feishu: true },
+    });
+    let record: string | null = null;
+    const origins = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {}, async read() { return record; }, async write(_, next) { record = next; },
+    }));
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'input' } }, async () => {
+      await (await origins.prepare(schedule.id, 'old'))();
+    });
+    await (await origins.prepare(schedule.id, undefined, true))();
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockImplementation((id, target, isActive) => origins.read(id, target, isActive));
+    const { runner, notifier } = createRunnerHarness(h.session, queue.deps, { replyRequest: scheduledReplyRequest });
+    runner.attachScheduler({
+      isActiveStandaloneRun: () => true, isRunSilenced: () => false,
+    } as unknown as Scheduler);
+    let ownerNotified = false;
+    notifier.notify.mockImplementation(async (notifiedSchedule) => {
+      if (await shouldSendScheduleOwnerNotification(notifiedSchedule)) ownerNotified = true;
+    });
+    const fire = runner.fireManualContinuation(schedule, ctx, queue.deps.enqueuePrompt);
+    const outcome = fire.catch(error => error);
+    try {
+      await Promise.race([vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1)), fire]);
+      await queue.accept();
+      h.emit({ type: 'done', data: {}, source: 'claude-code' });
+      await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(ownerNotified).toBe(true);
+    } finally {
+      read.mockRestore();
+      ctx.abortController.abort();
+      await outcome;
+    }
+  });
+
+  it('delivers the failure notification for a recovered standalone task after unbound reply origin', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const ctx = { ...createFireContext(), resumeSessionId: SESSION_ID };
+    const schedule = heartbeatSchedule({
+      targetSessionId: undefined, silentWhenIdle: false,
+      notify: { desktop: false, feishu: true },
+    });
+    let record: string | null = null;
+    const origins = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {}, async read() { return record; }, async write(_, next) { record = next; },
+    }));
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'input' } }, async () => {
+      await (await origins.prepare(schedule.id, 'old'))();
+    });
+    await (await origins.prepare(schedule.id, undefined, true))();
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockImplementation((id, target, isActive) => origins.read(id, target, isActive));
+    mocks.getSessionRowSnapshot.mockResolvedValue(null);
+    const { runner, notifier } = createRunnerHarness(h.session, queue.deps, { replyRequest: scheduledReplyRequest });
+    runner.attachScheduler({
+      isActiveStandaloneRun: () => true, isRunSilenced: () => false, isRunAbandoned: () => false,
+      pause: vi.fn(async () => undefined),
+    } as unknown as Scheduler);
+    let ownerNotified = false;
+    notifier.notify.mockImplementation(async (notifiedSchedule) => {
+      if (await shouldSendScheduleOwnerNotification(notifiedSchedule)) ownerNotified = true;
+    });
+    try {
+      await expect(runner.fireManualContinuation(schedule, ctx, queue.deps.enqueuePrompt))
+        .rejects.toThrow('target session not available');
+      expect(ownerNotified).toBe(true);
+    } finally {
+      read.mockRestore();
+      ctx.abortController.abort();
+    }
+  });
+
   it('resumes the original task without replaying its initial prompt or precheck', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: false });
@@ -1482,11 +1562,29 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(failed).toMatchObject({ id: 'missing', sessionId: SESSION_ID, status: 'failed' });
     expect(scheduleFailureMessageKey({ ...failed, runId: failed.id })).toBe('modelCatalogUnconfirmed');
     expect(failed.errorMsg).not.toMatch(/没有开放|重新选择/);
+    expect(failed.errorMsg).not.toContain('重新选择模型');
     view = engine;
     await complete('after');
     expect(queue.enqueueCalls.map(call => call.origin.runId)).toEqual(['before', 'after']);
     expect(h.session.setModel).not.toHaveBeenCalled();
     expect(h.session.model).toBe(model);
+  });
+
+  it('keeps the MODEL_CATALOG_UNCONFIRMED code for an unbound local plugin schedule', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
+    const queue = createQueueHarness({ busy: false });
+    const admitPluginEngine = vi.fn(() => {
+      throw Object.assign(
+        new Error('[MODEL_CATALOG_UNCONFIRMED] The model list could not be confirmed. The saved model selection has been kept.'),
+        { code: 'MODEL_CATALOG_UNCONFIRMED' },
+      );
+    });
+    const { runner } = createRunnerHarness(h.session, queue.deps, { admitPluginEngine });
+    await expect(runner.fire(heartbeatSchedule({
+      agentKind: 'acp', modelAgentKind: 'acp', targetSessionId: undefined, workingDir: '/work',
+      model: 'plugin-model', providerId: 'acp-plugin:test:engine',
+    }), createFireContext())).rejects.toMatchObject({ code: 'MODEL_CATALOG_UNCONFIRMED' });
   });
 
   it.each([
@@ -2855,6 +2953,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(req.text).toContain('firedAtUtc: 2023-11-14T22:13:20.100Z');
       expect(req.text).toContain('firedAtInScheduleTimezone: 2023-11-15T06:13:20[Asia/Hong_Kong]');
       expect(req.text).toContain('[Silent scheduled run]');
+      expect(req.text.includes('briefly state what you checked and what you found')).toBe(source === 'user');
+      expect(req.text.includes('NO_REPLY would appear in chat')).toBe(source === 'user');
       expect(req.inheritTargetPlanMode).toBe(true);
       expect(req.persistedContent).toContain('PR #971 heartbeat prompt');
       expect(req.persistedContent).toBe(
@@ -5838,12 +5938,20 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       cause: 'unobserved',
     },
     {
-      signal: 'Windows 未观测电源事件',
+      signal: 'Windows 间隔内没有收到休眠事件',
       platform: 'win32',
       suspend: false,
+      level: 'warn',
+      message: '[runner] absorbed event-loop stall gap into queued dispatch wait',
+      cause: 'event-loop-stall',
+    },
+    {
+      signal: 'Windows 间隔内收到休眠与唤醒',
+      platform: 'win32',
+      suspend: true,
       level: 'info',
-      message: '[runner] absorbed unobserved gap into queued dispatch wait',
-      cause: 'unobserved',
+      message: '[runner] absorbed system-suspend gap into queued dispatch wait',
+      cause: 'system-suspend',
     },
     {
       signal: 'macOS 间隔内收到休眠与唤醒',
@@ -5896,7 +6004,7 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       expect(gapLogs).toEqual([{
         level,
         message,
-        meta: expect.objectContaining({ cause, suspendGapMs: 49 * 60_000 }),
+        meta: { stage: 'queued-dispatch-wait', reason: cause },
       }]);
       expect(queue.removeCalls).toEqual([]);
 

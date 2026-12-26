@@ -239,9 +239,13 @@ describe('projectTaskInboxView', () => {
     expect(topIds.slice(2)).toEqual(['canonical-unread', 'running-task']);
   });
 
-  it('keeps a quiet in-flight turn working and excludes a settled silent turn', async () => {
+  it('keeps a quiet in-flight turn working and preserves only prior deliveries on silent completion', async () => {
     const res = await projectTaskInboxView(
-      [makeRow('quiet-in-flight'), makeRow('silent-turn')],
+      [
+        makeRow('quiet-in-flight'),
+        makeRow('silent-turn', { userSendAt: null, lastActivityAt: null }),
+        makeRow('silent-after-delivery', { lastTurnEndedAt: NOW }),
+      ],
       { view: 'all' },
       {
         now: () => NOW,
@@ -253,14 +257,16 @@ describe('projectTaskInboxView', () => {
     const sections = new Map(res.tasks.map((task) => [task.id, task.section]));
     expect(sections.get('quiet-in-flight')).toBe('working');
     expect(sections.get('silent-turn')).toBeNull();
-    expect(res.counts).toMatchObject({ inbox: 0, working: 1 });
+    expect(sections.get('silent-after-delivery')).toBe('inbox');
+    expect(res.counts).toMatchObject({ inbox: 1, working: 1 });
   });
 
   it('keeps a settled silent turn out of Pending from the persisted policy after live activity is lost', async () => {
     const res = await projectTaskInboxView(
       [
-        makeRow('silent-after-restart', { lastTurnInboxPolicy: 'silent' }),
-        makeRow('silent-then-notify', { lastTurnInboxPolicy: 'silent' }),
+        makeRow('silent-after-restart', { lastTurnInboxPolicy: 'silent', userSendAt: null, lastActivityAt: null }),
+        makeRow('delivery-after-restart', { lastTurnInboxPolicy: 'silent', lastTurnEndedAt: NOW }),
+        makeRow('silent-then-notify', { lastTurnInboxPolicy: 'silent', userSendAt: null, lastActivityAt: null }),
         makeRow('ordinary', { lastTurnInboxPolicy: null }),
       ],
       { view: 'all' },
@@ -273,6 +279,7 @@ describe('projectTaskInboxView', () => {
     );
     const sections = new Map(res.tasks.map((task) => [task.id, task.section]));
     expect(sections.get('silent-after-restart')).toBeNull();
+    expect(sections.get('delivery-after-restart')).toBe('inbox');
     expect(sections.get('silent-then-notify')).toBe('inbox');
     expect(sections.get('ordinary')).toBe('inbox');
   });

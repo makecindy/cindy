@@ -133,7 +133,9 @@
     "retry": "部分內容未能讀取，點此再試。",
     "noMatches": "無相合之去向",
     "clearSearch": "清除尋文",
-    "loadingDevices": "方讀機錄…"
+    "loadingDevices": "方讀機錄…",
+    "openFailedTitle": "無法接收分享",
+    "openFailedMessage": "請從原應用程式重新分享。"
   },
   "holdToTalk": {
     "releaseToSend": "釋指 則發",

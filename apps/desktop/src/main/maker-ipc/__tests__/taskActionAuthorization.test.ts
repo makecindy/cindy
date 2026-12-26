@@ -1602,6 +1602,25 @@ describe('restorable local task action delivery authorization', () => {
     })).toThrow('OWNER_SCOPE_CHANGED');
   });
 
+  it('keeps the persisted digest of queued task messages stable and binds the group reply flag', () => {
+    const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
+    const queued: AgentInputQueuedMessage = {
+      clientId: 'queued-before-upgrade',
+      text: 'Approved body',
+      persistedContent: 'Approved body',
+      chatMessage: { clientId: 'queued-before-upgrade', role: 'user', content: 'Approved body' },
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+      taskActionRequiresAuthorization: true,
+    } as AgentInputQueuedMessage;
+    const flagged: AgentInputQueuedMessage = {
+      ...queued,
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body', groupReplyUnavailable: true },
+    };
+    const digest = localTaskActionAuthDigest('target', queued, baseline);
+    expect(digest).toBe('230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7');
+    expect(localTaskActionAuthDigest('target', flagged, baseline)).not.toBe(digest);
+  });
+
   it('rejects digest mismatch when baseline sender or item metadata is altered and excludes botTaskCoordination', async () => {
     const h = desktopFixture('automatic');
     h.caller.role = 'canonical';

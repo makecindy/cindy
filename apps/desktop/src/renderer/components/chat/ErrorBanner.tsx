@@ -62,6 +62,7 @@ import { AlertCircle, ArrowRightLeft, Check, Split, Play, RotateCcw, RefreshCw, 
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildCodexSyncWarning } from '@/utils/codexAuthSync';
@@ -151,6 +152,10 @@ interface ErrorBannerProps {
   sessionSource?: string | null;
   style?: React.CSSProperties;
   className?: string;
+}
+
+function isPiModelUnavailableStartupError(message: string): boolean {
+  return /^LAZY_CREATE_FAILED: Model '[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)*' is unavailable in the current Pi catalog\.(?: Choose a different model for this task\.)?(?![\s\S])/.test(message);
 }
 
 function OpenAiConnectionSettingsAction({ providerId }: { providerId: string }) {
@@ -432,8 +437,10 @@ export function ErrorBanner({
   const turnPolicyUnsupported = errorReasonI18nKey === 'chat.errorBanner.turnPolicyUnsupported';
   const acpModelNotOffered = agentKind === 'acp' && inputNotDispatched && !isRecoverable
     && isAcpModelNotOfferedStartupError(error);
+  const piModelUnavailable = agentKind === 'pi' && inputNotDispatched && !isRecoverable
+    && isPiModelUnavailableStartupError(error);
   const reselectRequired = windowRefused || companionModelRequired || byokBindingRemoved || turnPolicyUnsupported;
-  const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered ? onReselectFailedModel : undefined;
+  const reselectModel = reselectRequired || usageUnknown || acpModelNotOffered || piModelUnavailable ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
@@ -659,10 +666,13 @@ export function ErrorBanner({
   } else if (acpModelNotOffered) {
     displayError = t('chat.errorBanner.acpModelNotOffered');
     showQueuedSendRecovery = canRetryQueueHead;
+  } else if (piModelUnavailable) {
+    displayError = t('chat.errorBanner.piModelUnavailable');
+    showQueuedSendRecovery = canRetryQueueHead;
   } else if (companionModelRequired) {
     displayError = t('chat.errorBanner.companionModelRequired');
   } else if (windowRefused || usageUnknown) {
-    displayError = t(`ipcError.${ipcRefusal.code}`);
+    displayError = modelSwitchErrorText(new Error(error), t);
     if (usageUnknown && sessionSource === 'bot' && !isAnyRemoteSession && !agentDeviceId) {
       displayError = t('chat.errorBanner.companionDefaultModelHint', { message: displayError });
     }
@@ -1145,7 +1155,7 @@ export function ErrorBanner({
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} pluginInstanceId={pluginManagedSignIn?.ghostId} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
-              {t(byokBindingRemoved || turnPolicyUnsupported || acpModelNotOffered ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
+              {t(byokBindingRemoved || turnPolicyUnsupported || acpModelNotOffered || piModelUnavailable ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
             </Button>
           )}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (
