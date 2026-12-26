@@ -8,6 +8,7 @@ import {
   AtomicBackupUnrecoverableError,
   atomicWriteFileSync,
   readAtomicFileSync,
+  writeExclusiveFilesSync,
 } from '../atomicWriteFile';
 
 const roots: string[] = [];
@@ -215,5 +216,60 @@ describe('readAtomicFileSync', () => {
       existsSpy.mockRestore();
       readSpy.mockRestore();
     }
+  });
+});
+
+describe('writeExclusiveFilesSync', () => {
+  it('writes all entries exclusively with exact bytes', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exclusive-write-'));
+    roots.push(root);
+    const first = path.join(root, 'a.corrupt');
+    const second = path.join(root, 'a.corrupt.bak');
+
+    writeExclusiveFilesSync([
+      { filePath: second, contents: Buffer.from([0xff, 0x00, 0x41]) },
+      { filePath: first, contents: Buffer.from('corrupt-body') },
+    ]);
+
+    expect(fs.readFileSync(second).equals(Buffer.from([0xff, 0x00, 0x41]))).toBe(true);
+    expect(fs.readFileSync(first, 'utf8')).toBe('corrupt-body');
+  });
+
+  it('removes partial and earlier files when a write fails without touching pre-existing files', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-exclusive-write-'));
+    roots.push(root);
+    const existing = path.join(root, 'existing.corrupt');
+    fs.writeFileSync(existing, 'keep-me');
+    const first = path.join(root, 'first.bak');
+
+    expect(() =>
+      writeExclusiveFilesSync([
+        { filePath: first, contents: Buffer.from('rolled-back') },
+        { filePath: existing, contents: Buffer.from('must-not-overwrite') },
+      ]),
+    ).toThrow(/EEXIST/);
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.readFileSync(existing, 'utf8')).toBe('keep-me');
+
+    const second = path.join(root, 'second.corrupt');
+    const writeFile = fs.writeFileSync;
+    const diskFull = Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    let fdWrites = 0;
+    const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((target, data, options) => {
+      if (typeof target === 'number' && ++fdWrites === 2) throw diskFull;
+      return writeFile(target, data, options);
+    });
+    try {
+      expect(() =>
+        writeExclusiveFilesSync([
+          { filePath: first, contents: Buffer.from('first-bytes') },
+          { filePath: second, contents: Buffer.from('second-bytes') },
+        ]),
+      ).toThrow(diskFull);
+    } finally {
+      writeSpy.mockRestore();
+    }
+    expect(fs.existsSync(first)).toBe(false);
+    expect(fs.existsSync(second)).toBe(false);
   });
 });
