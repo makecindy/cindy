@@ -2705,3 +2705,50 @@ test('a save-error rejection render does not republish after a concurrent edit',
   const shown = f.cards.findLast((card) => card.draft).draft.fields;
   assert.equal(shown.find((field) => field.name === 'subject').value, 'New subject');
 });
+
+test('an attachment pick rejected by a save error during its waiting render is not accepted', async () => {
+  const held = [];
+  let holdAfter = -1;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    appContext: async () => {
+      if (holdAfter < 0) return;
+      if (holdAfter > 0) { holdAfter--; return; }
+      holdAfter = -1;
+      await new Promise((resolve) => held.push(resolve));
+    },
+    write: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return { ok: false, execution: 'not_executed', message: '保存失败' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Local edit' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdAfter = 1;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-save-error-render',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'race.txt', bytes: 8 },
+  });
+  while (held.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  releaseWrite.resolve();
+  await saving;
+  held.shift()();
+  await pending;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-save-error-render');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /保存失败/);
+  assert.equal(f.writes.filter((write) => write.send).length, 0);
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'race.txt'), false);
+});

@@ -1492,6 +1492,9 @@ var cindyMail = (function () {
             return tooLargeError;
           }
         }
+        const previousAdditions = edit.additions;
+        const previousBodyHtml = edit.fields.bodyHtml;
+        const previousRevision = edit.revision;
         edit.additions = [...(edit.additions || []), message.mailAttachment];
         edit.fields.bodyHtml = nextBodyHtml;
         edit.revision++;
@@ -1506,10 +1509,19 @@ var cindyMail = (function () {
           true,
           false,
           undefined,
-          () => liveForAttachment() && edit.revision === attachmentRevision,
+          () => liveForAttachment() && !edit.error && edit.revision === attachmentRevision,
         );
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (edit.error) {
+          if (edit.revision === attachmentRevision) {
+            edit.revision = previousRevision;
+            edit.additions = previousAdditions;
+            edit.fields.bodyHtml = previousBodyHtml;
+          }
+          const currentError = edit.error;
+          return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };
+        }
         scheduleMailSave(key, record.callId, copy.failed);
         return { ok: true, accepted: true };
       }
