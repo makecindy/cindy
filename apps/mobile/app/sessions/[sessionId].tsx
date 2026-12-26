@@ -305,7 +305,7 @@ import {
   type SideChatCloseOutcome,
 } from '@/session/sideChatClose';
 import { SideChatsSheet } from '@/session/SideChatsSheet';
-import { resolveSideChatEntry } from '@/session/sideChatEntry';
+import { canSwitchSideChatInPlace, resolveSideChatEntry } from '@/session/sideChatEntry';
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
 import { buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
@@ -477,6 +477,7 @@ import {
   type HostModelGroupSwitchOffer,
 } from '@/session/hostModelGroups';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
+import { SharedRemoteModelMark } from '@/session/SharedRemoteModelMark';
 import { getModel, type ProviderView } from '@cindy/model-providers/registry';
 import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/agent-capabilities';
 import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
@@ -6320,9 +6321,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!cached) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, row);
     Keyboard.dismiss();
     const target = { sessionId: row.id, deviceId, deviceName };
-    const switchesPeer = insideSideChat && row.source === 'side-chat' && row.id !== sessionId
-      && !hasAttachmentInput() && attachmentsRef.current.length === 0
-      && !(queueEditingRef.current?.stashedAttachments.length) && !findStackedSessionRoute(navigation.getState(), target);
+    const switchesPeer = canSwitchSideChatInPlace({
+      insideSideChat,
+      row,
+      currentSessionId: sessionId,
+      hasAttachmentInput: hasAttachmentInput(),
+      hasAttachments: attachmentsRef.current.length > 0,
+      hasQueueEdit: !!queueEditingRef.current,
+      hasMessageEdit: !!messageEditingRef.current || messageEditSubmittingRef.current,
+      hasStackedTarget: findStackedSessionRoute(navigation.getState(), target),
+    });
     if (!switchesPeer) {
       openCollabSession(row.id, undefined, row.pendingLocalCreation);
       return;
@@ -9144,6 +9152,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 customIcon={composerPillSourceProvider?.customIcon}
                 remote={Boolean(nextAgentDeviceId)}
                 routed={Boolean(activeSessionModelGroupBinding)}
+              />
+            ) : sharedRemoteModelDisplay?.modelName ? (
+              <SharedRemoteModelMark
+                display={sharedRemoteModelDisplay}
+                providerId={composerDisplaySession?.providerId}
+                remote={Boolean(nextAgentDeviceId)}
               />
             ) : null}
             onPress={toggleComposerModelPicker}

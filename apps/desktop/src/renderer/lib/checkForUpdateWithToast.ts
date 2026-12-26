@@ -14,13 +14,29 @@ const LATEST_TOAST_DURATION_MS = 3000;
 
 let inFlightManifestCheck: Promise<void> | null = null;
 
+export function isSameVersionAppUpdate(version: string | undefined): boolean {
+  return Boolean(version) && version === window.electronAPI?.appVersion;
+}
+
+export function readyUpdateWarningKey(errorCode: string | undefined): string | undefined {
+  switch (errorCode) {
+    case 'windows_vc_runtime_missing':
+      return 'update.windowsRuntimeMissing.description';
+    case 'linux_installation_unsupported':
+      return 'update.linuxInstallation.description';
+    default:
+      return undefined;
+  }
+}
+
 function formatDownloadingMessage(t: Translate, version?: string): string {
-  return version
+  return version && !isSameVersionAppUpdate(version)
     ? t('titleBar.updateCheckToast.downloadingVersion', { version })
     : t('titleBar.updateCheckToast.downloading');
 }
 
 function formatReadyMessage(t: Translate, version?: string): string {
+  if (isSameVersionAppUpdate(version)) return t('update.banner.nativeBuildTitle');
   return version
     ? t('titleBar.updateCheckToast.readyVersion', { version })
     : t('titleBar.updateCheckToast.ready');
@@ -85,12 +101,26 @@ export function checkForUpdateWithToast(
             options?.onDownloading?.(latestVersion);
           }
           break;
-        case 'ready':
+        case 'ready': {
           requestUpdateBannerReveal();
-          toast.success(formatReadyMessage(t, latestVersion), {
+          let snapshot: { status: string; version?: string; errorCode?: string } | undefined;
+          try {
+            snapshot = await window.electronAPI.getUpdateStatus?.();
+          } catch {
+            snapshot = undefined;
+          }
+          const warningKey = readyUpdateWarningKey(snapshot?.errorCode);
+          if (warningKey) {
+            toast.warning(t(warningKey));
+            break;
+          }
+          const readyVersion = latestVersion
+            ?? (snapshot?.status === 'ready' ? snapshot.version : undefined);
+          toast.success(formatReadyMessage(t, readyVersion), {
             duration: INFO_TOAST_DURATION_MS,
           });
           break;
+        }
         case 'manifest_failed':
           toast.error(t('titleBar.updateCheckToast.manifestFailed'));
           break;
