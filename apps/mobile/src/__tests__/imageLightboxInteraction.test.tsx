@@ -3115,6 +3115,18 @@ describe('gallery failure copy', () => {
     expect(resolver).not.toHaveBeenCalled();
   });
 
+  it('tells the video when its header menu opens and closes', async () => {
+    const url = 'https://example.invalid/menu.mp4';
+    await act(async () => { mount({ images: [{ ...video, url,
+      payload: { ...video.payload, media: { kind: 'video', url, previewable: true } } }], initialUrl: url }); });
+    const menuOpen = () => runtime.nodes.get('message.imageLightboxVideoPlayer').preview.menuOpen;
+    expect(menuOpen()).toBe(false);
+    press('preview.more');
+    expect(menuOpen()).toBe(true);
+    act(() => runtime.nodes.get('preview.menu').onAction('preview.fileInfo'));
+    expect(menuOpen()).toBe(false);
+  });
+
   it('keeps the retry for a direct video that fails to play', async () => {
     const url = 'https://example.invalid/direct.mp4';
     await act(async () => { mount({ images: [{ ...video, url,
