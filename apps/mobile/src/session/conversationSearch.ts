@@ -360,6 +360,7 @@ export type ConversationSearchListItem = RemoteSessionListItem & {
   searchFocusClientId?: string;
   searchCompanion?: ConversationSearchSessionSummary['companion'];
   searchLocallyCached: boolean;
+  searchProjectDirectory: string | null;
 };
 
 export function conversationSearchSessionCacheKey(
@@ -439,6 +440,7 @@ export function toSearchListItem(
       searchCompanion: item.session.companion,
     } : {}),
     searchLocallyCached: !!cached,
+    searchProjectDirectory: sessionTaskProjectDirectory(item.session),
     ...(searchFocusClientId ? { searchFocusClientId } : {}),
   };
 }

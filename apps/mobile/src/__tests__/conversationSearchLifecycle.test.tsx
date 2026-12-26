@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HomeViewSession } from '@/session/homeViewSession';
+import { dispatchConversationSearchFilterAction, SEARCH_FILTER_PROJECT_ITEM_PREFIX } from '@/session/conversationSearchFilterMenu';
 import { taskListSessionTarget } from '@/session/sessionDrawerNavigation';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import {
@@ -34,7 +35,8 @@ const { searchConversationsAcrossDevices: realSearch } = await vi.importActual<t
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let search: ReturnType<typeof useConversationSearch>;
-function Probe({ count = 1, reachable = true, retainedState, origins, pluginSources }: {
+function Probe({ count = 1, reachable = true, retainedState, origins, pluginSources, lockedWorkingDirs }: {
+  lockedWorkingDirs?: string[];
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   count?: number; reachable?: boolean; retainedState?: HomeViewSession;
   origins?: ConversationSearchDeviceOrigin[];
@@ -43,6 +45,7 @@ function Probe({ count = 1, reachable = true, retainedState, origins, pluginSour
     enabled: true,
     pluginSources,
     retainedState,
+    lockedWorkingDirs,
     origins: origins ?? [{ deviceId: 'mac', deviceName: 'Mac', reachable }],
     projects: [
       {
@@ -262,6 +265,48 @@ describe('mobile search keeps the previous page while typing', () => {
 });
 
 describe('mobile search scope refresh', () => {
+  it.each(['project menu', 'locked directory'] as const)('keeps only hits and row presses for the same-device project: %s', async mode => {
+    vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
+    const replies: ((page: ConversationSearchResponse) => void)[] = [];
+    invoke.mockImplementation(() => new Promise<ConversationSearchResponse>(resolve => replies.push(resolve)));
+    const debounce = () => act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    const a = page.results[0]!;
+    const all = { ...page, results: [
+      { ...a, session: { ...a.session, id: 'keep', workingDir: '/scratch/subtask', projectDir: '/repo/' } },
+      { ...a, session: { ...a.session, id: 'omit', workingDir: '/repo-sibling' } },
+    ] };
+    await render();
+    act(() => search.setQuery('needle'));
+    await debounce();
+    await act(async () => replies.shift()!(all));
+    const [keep, omit] = search.results;
+    const canOpen = search.canOpenSession;
+    const target = (hit: (typeof search.results)[number]) => canOpen(hit) ? taskListSessionTarget(hit, () => null)?.sessionId : null;
+    expect([target(keep!), target(omit!)]).toEqual(['keep', 'omit']);
+    act(() => search.setSortBy('activityDesc'));
+    await debounce();
+    const oldReply = replies.shift()!;
+    if (mode === 'project menu') {
+      act(() => dispatchConversationSearchFilterAction(SEARCH_FILTER_PROJECT_ITEM_PREFIX + 'mac:/repo', search, {
+        onProjectsChange: search.setProjectSelection, onAgentKindChange: search.setAgentFilter,
+        onLastActivityChange: search.setLastActivityFilter, onSortChange: search.setSortBy,
+        onStatusChange: search.setStatusFilter, onReset: search.resetFilters,
+      }));
+    } else {
+      await act(async () => root.render(<Probe lockedWorkingDirs={['/repo']} />));
+    }
+    expect(search.status).toBe('searching');
+    expect.soft(search.results.map(row => row.session.id)).toEqual(['keep']);
+    expect.soft(target(keep!)).toBe('keep');
+    expect.soft(target(omit!)).toBeNull();
+    await act(async () => oldReply(all));
+    expect(search.results.map(row => row.session.id)).toEqual(['keep']);
+    await debounce();
+    await act(async () => replies.shift()!({ ...all, results: [all.results[0]!] }));
+    expect(search.status).toBe('ready');
+    expect(target(omit!)).toBeNull();
+  });
+
   it.each(['mac', null])('limits retained hits and presses to the selected device when switching from %s', async (selectedDeviceId) => {
     vi.mocked(searchConversationsAcrossDevices).mockImplementation(realSearch);
     const devices = [
