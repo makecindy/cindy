@@ -388,7 +388,6 @@ export function selectPluginWindowsForModel(
     const tightest = pickTightest(rows)!;
     const matched = matchGroupNameForModel(groupNames, model);
     const named = matched ?? parsePluginQuotaWindowLabel(tightest.label).groupName;
-    // Compare against the original scope so a shared limit cannot join disjoint pools.
     const scope = new Set(named ? byGroup.get(named)?.flatMap((row) => row.models ?? []) : tightest.models);
     const overlaps = (row: PluginQuotaWindow) => row.models?.some((id) => scope.has(id));
     const names = named ? [named] : groupNames.filter((name) => byGroup.get(name)?.some(overlaps));
