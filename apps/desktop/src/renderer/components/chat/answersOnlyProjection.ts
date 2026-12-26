@@ -1,3 +1,8 @@
+import {
+  BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX,
+  INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+  isRemoteExecBackgroundWakeupClientId,
+} from '@cindy/maker-shared/synthetic-trigger';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { MessageRenderItem, RenderItem } from './messageWorkGroups';
 
@@ -22,7 +27,10 @@ function isPersonalInput(message: ChatMessage): boolean {
 }
 
 function isTurnContinuation(message: ChatMessage): boolean {
-  return message.isContinuationTrigger === true || message.clientId.startsWith('bot-authorization-resume:');
+  return message.isContinuationTrigger === true
+    || message.clientId.startsWith(BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX)
+    || message.clientId.startsWith(INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX)
+    || isRemoteExecBackgroundWakeupClientId(message.clientId);
 }
 
 function answerRow(item: MessageRenderItem): MessageRenderItem {
@@ -58,7 +66,7 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     if (item.type !== 'message') {
       if (item.type === 'bot_started_tasks' && item.replyAccess?.length) {
         result.push({ ...item, tasks: [] });
-      } else if ((item.type === 'generated_files' || item.type === 'tool_media') && personalTurn) {
+      } else if ((item.type === 'generated_files' || item.type === 'tool_media' || item.type === 'ghost_card') && personalTurn) {
         result.push(item);
       }
       continue;
@@ -173,4 +181,14 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
   }
   void isSessionStreaming;
   return result;
+}
+
+export function projectDensityTimeline(
+  items: RenderItem[],
+  displayDensity: 'standard' | 'detailed',
+  isSessionStreaming: boolean,
+  groupWorkRuns: (items: RenderItem[]) => RenderItem[],
+): RenderItem[] {
+  const grouped = groupWorkRuns(items);
+  return displayDensity === 'standard' ? projectDensityStandard(grouped, isSessionStreaming) : grouped;
 }

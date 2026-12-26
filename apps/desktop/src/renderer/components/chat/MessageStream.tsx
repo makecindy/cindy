@@ -4,7 +4,7 @@ import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { appendPendingQueueItems } from './pendingQueueItems';
-import { projectAnswersOnly, projectDensityStandard } from './answersOnlyProjection';
+import { projectAnswersOnly, projectDensityTimeline } from './answersOnlyProjection';
 import { useDisplayDensity } from './useAnswersOnly';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -3671,14 +3671,12 @@ export function MessageStream({
         isSessionStreaming,
       );
     }
-    const filteredUngrouped = displayDensity === 'standard'
-      ? projectDensityStandard(ungroupedRenderItems, isSessionStreaming)
-      : ungroupedRenderItems;
     const grouped = insertForkOriginItem(
-      workGroupProjection(
-        filteredUngrouped,
+      projectDensityTimeline(
+        ungroupedRenderItems,
+        displayDensity === 'standard' ? 'standard' : 'detailed',
         isSessionStreaming,
-        Boolean(historySnapshot?.ready),
+        (items) => workGroupProjection(items, isSessionStreaming, Boolean(historySnapshot?.ready)),
       ),
       forkOrigin,
     );

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { projectAnswersOnly } from '../components/chat/answersOnlyProjection';
+import { projectAnswersOnly, projectDensityTimeline } from '../components/chat/answersOnlyProjection';
+import { buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
 import type { MessageRenderItem, RenderItem } from '../components/chat/messageWorkGroups';
 import type { ChatMessage } from '../lib/makerChatStore';
 
@@ -217,5 +218,101 @@ describe('queue and streaming edge cases across densities', () => {
     const autoResume = row('ar-1', 'assistant', { systemCardType: 'auto-resume' });
     const items: RenderItem[] = [question, helpCard, contextCard, cmdCard, autoResume];
     expect(projectAnswersOnly(items, false)).toEqual([question, helpCard, contextCard, cmdCard]);
+  });
+});
+
+describe('codex review follow-ups', () => {
+  it('preserves personal answers resumed by input-handoff and background-wake continuations', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const handoff = row('input-handoff-result:req-1', 'user', {
+      isSyntheticTrigger: true,
+      systemCardType: 'input-handoff',
+      content: '',
+    });
+    const handoffAnswer = row('handoff-a', 'assistant', {
+      replyToClientId: 'input-handoff-result:req-1',
+      turnCompleted: true,
+    });
+    const background = row('remote-exec-bg:job-1', 'user', {
+      isSyntheticTrigger: true,
+      content: '',
+      succeededBackgroundCommandIds: 'job-1',
+    });
+    const backgroundAnswer = row('bg-a', 'assistant', {
+      replyToClientId: 'remote-exec-bg:job-1',
+      turnCompleted: true,
+    });
+    const items: RenderItem[] = [question, handoff, handoffAnswer, background, backgroundAnswer];
+    expect(projectDensityStandard(items, false)).toEqual([question, handoffAnswer, backgroundAnswer]);
+    expect(projectAnswersOnly(items, false)).toEqual([question, handoffAnswer, backgroundAnswer]);
+  });
+
+  it('keeps synthetic continuations hidden when they follow a machine turn', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const handoff = row('input-handoff-result:req-1', 'user', {
+      isSyntheticTrigger: true,
+      systemCardType: 'input-handoff',
+      content: '',
+    });
+    const handoffAnswer = row('handoff-a', 'assistant', {
+      replyToClientId: 'input-handoff-result:req-1',
+      turnCompleted: true,
+    });
+    const background = row('remote-exec-bg:job-1', 'user', { isSyntheticTrigger: true, content: '' });
+    const backgroundAnswer = row('bg-a', 'assistant', {
+      replyToClientId: 'remote-exec-bg:job-1',
+      turnCompleted: true,
+    });
+    const items: RenderItem[] = [internal, receipt, handoff, handoffAnswer, background, backgroundAnswer];
+    expect(projectDensityStandard(items, false)).toEqual([]);
+    expect(projectAnswersOnly(items, false)).toEqual([]);
+  });
+
+  it('retains user-facing ghost tool cards for personal turns in minimal density', () => {
+    const ghostCard: RenderItem = {
+      type: 'ghost_card',
+      key: 'ghostcard-call-1',
+      callId: 'call-1',
+      ghostId: 'mail',
+      tool: 'draft_mail',
+      toolCall: row('call-1', 'tool_use').message,
+      settled: true,
+      html: '<button>Send</button>',
+      placement: 'inline',
+      ghostCardPlacement: 'inline',
+    };
+    expect(projectAnswersOnly([question, ghostCard, reply], false)).toEqual([question, ghostCard, reply]);
+    expect(projectAnswersOnly([internal, ghostCard, receipt], false)).toEqual([]);
+  });
+
+  it('groups raw machine work before standard density removes top-level machine messages', () => {
+    const messages: ChatMessage[] = [
+      {
+        clientId: 'machine-input',
+        role: 'user',
+        content: 'continue',
+        isStreaming: false,
+        automationOrigin: { kind: 'session' },
+      },
+      {
+        clientId: 'machine-thinking',
+        role: 'thinking',
+        content: 'checking',
+        isStreaming: false,
+        thinkingDurationMs: 1000,
+      },
+      {
+        clientId: 'machine-reply',
+        role: 'assistant',
+        content: 'Task finished',
+        isStreaming: false,
+        replyToClientId: 'machine-input',
+        turnCompleted: true,
+      },
+    ];
+    const raw = buildRenderItems(messages).items;
+    expect(raw.map((item) => item.type)).toEqual(['message', 'message', 'message']);
+    const result = projectDensityTimeline(raw, 'standard', false, (items) => groupWorkRuns(items, false));
+    expect(result.map((item) => item.type)).toEqual(['work_group']);
   });
 });
