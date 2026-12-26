@@ -17,6 +17,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import { checkMigrationCompatibility, listMigrations, readSchemaVersion, runMigrationReplay } from '../migrationRunner';
 import { configureMigrationRuntime } from '../migrationRuntime';
 import * as tables from '../schema';
+import { getTaskInboxIngress } from '../taskInboxIngress';
 import { configureSqliteVecExtPath } from '../sqliteVecLoader';
 import { loadSqliteVec } from './sqliteVecTestUtils';
 
@@ -265,4 +266,54 @@ it('never treats a corrupt backup as a request for an empty database', async () 
   const before = fingerprint(backup);
   await expect(stageBetaDatabase(target, backup, schema)).rejects.toThrow();
   expect(fingerprint(backup)).toEqual(before);
+});
+
+it('settles pending and claimed task inbox ingress rows and cancels waits during recovery', async () => {
+  const { dir, target, backup } = fixture();
+  await stageBetaDatabase(target, backup, schema);
+  const previous = new Database(target);
+  try {
+    previous.exec(`
+      INSERT INTO agent_input_queue_snapshots(source, message_id, authority, payload, updated_at, phase)
+        VALUES ('im:telegram', '["bot","1"]', 'auth-1', '[{"type":"task-inbox-ingress","value":"{\\"version\\":1}"}]', 10, 'pending');
+      INSERT INTO agent_input_queue_snapshots(source, message_id, authority, payload, updated_at, phase, target_session_id, target_client_id)
+        VALUES ('im:telegram', '["bot","2"]', 'auth-1', '[{"type":"task-inbox-ingress","value":"{\\"version\\":1}"}]', 11, 'claimed', 's', 'client-2');
+      INSERT INTO agent_input_queue_snapshots(source, message_id, authority, payload, updated_at, phase)
+        VALUES ('im:telegram', '["bot","3"]', 'auth-1', '[]', 12, 'settled');
+      INSERT INTO task_inbox_waits(session_id, wait_id, cleared_at, executor_id, event_type, state, matched_event_id, created_at)
+        VALUES ('s', 'w-waiting', NULL, 'exec-1', 'execution:terminal', 'waiting', NULL, 13);
+      INSERT INTO task_inbox_waits(session_id, wait_id, cleared_at, executor_id, event_type, state, matched_event_id, created_at)
+        VALUES ('s', 'w-matched', NULL, 'exec-2', 'execution:terminal', 'waiting', NULL, 14);
+      INSERT INTO task_inbox_observations(session_id, wait_id, event_id, cleared_at, executor_id, event_type, result, received_at)
+        VALUES ('s', 'w-matched', 'evt-1', NULL, 'exec-2', 'execution:terminal', '{"outcome":"completed","result":"ok"}', 15);
+    `);
+  } finally {
+    previous.close();
+  }
+  const next = path.join(dir, 'recovered.db');
+  await stageBetaDatabase(next, target, schema);
+  const db = new Database(next);
+  try {
+    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema: tables }) });
+    setCurrentDbClient(client, 'test');
+    try {
+      const inbox = getTaskInboxIngress();
+      expect(await inbox.pending('im:telegram', true)).toEqual([]);
+      expect(await inbox.retainedIdentities('im:telegram', ['["bot","1"]', '["bot","2"]', '["bot","3"]']))
+        .toEqual(['["bot","1"]', '["bot","2"]', '["bot","3"]']);
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(db.prepare('SELECT wait_id, state, matched_event_id FROM task_inbox_waits ORDER BY wait_id').all())
+        .toEqual([
+          { wait_id: 'w-matched', state: 'cancelled', matched_event_id: null },
+          { wait_id: 'w-waiting', state: 'cancelled', matched_event_id: null },
+        ]);
+      expect(db.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE source = 'im:telegram' ORDER BY message_id").pluck().all())
+        .toEqual(['[]', '[]', '[]']);
+    } finally {
+      clearCurrentDbClient(client);
+    }
+    await checkQueue(db, true);
+  } finally {
+    db.close();
+  }
 });

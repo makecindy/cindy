@@ -73,11 +73,14 @@ export async function taskCopyHost(context: TestContext, peer: object = {}, opti
   `);
   for (const table of [schema.mediaRefs, schema.mediaBlobs, schema.sessions, schema.messages, schema.sessionPrRefs, schema.ghostCards,
     schema.schedules, schema.sessionGoals, schema.imBindings, schema.sharedTaskEvents, schema.agentInputQueueSnapshots, schema.recentWorkdirs] as SQLiteTable[]) {
-    const { name, columns } = getTableConfig(table);
+    const { name, columns, indexes } = getTableConfig(table);
     raw.exec('CREATE TABLE "' + name + '" (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType() +
       (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+    for (const index of indexes) {
+      const indexColumns = index.config.columns.map(column => '"' + (column as { name: string }).name + '"').join(', ');
+      raw.exec('CREATE ' + (index.config.unique ? 'UNIQUE ' : '') + 'INDEX "' + index.config.name + '" ON "' + name + '" (' + indexColumns + ')');
+    }
   }
-  raw.exec('CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id)');
   const client = createDbClientForHandle({ db: raw, drizzle: drizzle(raw, { schema }) });
   setCurrentDbClient(client, owner.dataOwnerId!);
   t.after(async () => { clearCurrentDbClient(client); await client.dispose(); });

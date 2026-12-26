@@ -67,6 +67,11 @@ export class TelegramGroupAdmission {
     return !!this.ownerId && this.groups[String(chatId)]?.status === 'approved';
   }
 
+  authorityStamp(chatId: string): string {
+    const entry = this.groups[chatId];
+    return entry ? `${entry.status}:${entry.token}` : 'unseen';
+  }
+
   statusOf(chatId: string): GroupDecision['status'] | null {
     return this.groups[chatId]?.status ?? null;
   }

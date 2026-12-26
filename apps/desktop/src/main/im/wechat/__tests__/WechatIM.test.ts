@@ -723,6 +723,7 @@ describe('WechatIM host boundary', () => {
       };
     }) as DbClient['tx']);
     const dispatchAgentTurn = vi.fn(async (_input: {
+      inputClientId?: string;
       turnPermissionPolicy?: { confirmationSurface: string; autoReviewContext?: { requesterAuthority: string; source: string } };
       onInteractionStateChange?: (state: unknown) => void;
       requesterIsOwner?: boolean;
@@ -752,6 +753,7 @@ describe('WechatIM host boundary', () => {
     try {
       await vi.waitFor(() => expect(dispatchAgentTurn).toHaveBeenCalledOnce());
       const input = dispatchAgentTurn.mock.calls[0]![0];
+      expect(input.inputClientId).toBe('permission-task');
       expect(input.inheritCompanionOwnerPermissions).toBe(true);
       expect(input.requesterIsOwner).toBe(peer === 'owner');
       expect(input.messageOrigin).toEqual(

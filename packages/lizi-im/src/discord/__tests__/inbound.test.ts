@@ -53,6 +53,16 @@ describe('normalizeInboundMessage', () => {
     });
   });
 
+  it.each([
+    { reference: { messageId: 'quoted', channelId: 'channel' } },
+    { message_reference: { message_id: 'quoted', channel_id: 'channel' } },
+  ])('normalizes reply reference %j without depending on raw message storage', async reference => {
+    const event = await normalizeInboundMessage({ ...message({ content: 'hello' }), ...reference }, {
+      contextId: 'app-1', download: vi.fn(),
+    });
+    expect(event?.discordReplyReference).toEqual({ messageId: 'quoted', channelId: 'channel' });
+  });
+
   it('returns null when channel id is missing so the transport suppresses it', async () => {
     const emptyString = await normalizeInboundMessage(
       message({ content: 'hello', channelId: '' }),

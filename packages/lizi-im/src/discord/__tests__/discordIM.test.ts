@@ -126,6 +126,22 @@ describe('DiscordIM teammate instance', () => {
 });
 
 describe('Discord completed-input delivery identity', () => {
+  it('restores only the current owner DM delivery anchor and rechecks it before final delivery', async () => {
+    const h = terminalHarness();
+    const im = h.create();
+    try {
+      await im.init();
+      const input: IMMessageEvent = { channelName: 'discord', contextId: '2', senderId: '1',
+        chatId: '30', messageId: '30|restored', text: 'hello', attachments: [], unsupported: [] };
+      expect(() => im.restoreInboxInput({ ...input, senderId: '3' })).toThrow('DISCORD_REPLY_ANCHOR_CHANGED');
+      expect(() => im.restoreInboxInput({ ...input, contextId: 'another-bot' })).toThrow('DISCORD_REPLY_ANCHOR_CHANGED');
+      im.restoreInboxInput(input);
+      h.revoke();
+      await expect(im.commitFinalText(input.messageId, input.senderId, 'answer')).rejects.toMatchObject({ code: 'DISCORD_REPLY_ANCHOR_CHANGED' });
+      expect(h.post).not.toHaveBeenCalled();
+    } finally { await im.dispose(); }
+  });
+
   it('keeps the original ingress grant on emitted channel messages', async () => {
     const h = terminalHarness(); const im = h.create(); await im.init();
     try {

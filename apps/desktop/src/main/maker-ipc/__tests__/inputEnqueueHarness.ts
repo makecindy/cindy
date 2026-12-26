@@ -13,7 +13,6 @@ import { createModelImageInputUnsupportedError } from '../../../shared/inputErro
 import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../maker-host/session-model-interface.js';
 import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
-import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
@@ -370,12 +369,10 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   const sameItem = (item: AgentInputQueuedMessage) => item;
   const owner = {};
   const acceptedCallbacks = new Map<string, () => void | Promise<void>>();
-  const preparations = new Map<string, SchedulerQueuedPreparation>();
-  const discardWatchers = new Map();
   const schedulerBridge = createSchedulerQueueBridge({
     coordinator, isSessionBusy: () => false, getSessionMeta: async () => null,
     getSessionRowSnapshot: async () => null, createId: () => 'unused-scheduler-id',
-    preparations, discardWatchers, discardAcceptedCallback: id => { acceptedCallbacks.delete(id); },
+    discardAcceptedCallback: id => { acceptedCallbacks.delete(id); },
     enqueue: async () => { throw new Error('Manual Continue must enqueue through its IPC handler'); },
   });
   const bindings = {
@@ -386,8 +383,6 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     resumeInterruptedScheduleRun,
     getSessionFsSnapshot: options.getSessionFsSnapshot ?? (async () => ({ planModeEnabled: false })),
     schedulerQueueBridgeHolder: schedulerBridge,
-    schedulerQueuedPromptDiscardWatchers: discardWatchers,
-    schedulerQueuedPromptPreparations: preparations,
     orcaInterAgentDispatcher: {
       registerQueuedOrcaInterAgentAcceptedCallback: (id: string, fn: () => void | Promise<void>) => acceptedCallbacks.set(id, fn),
       discardQueuedOrcaInterAgentAcceptedCallback: (id: string) => acceptedCallbacks.delete(id),
@@ -450,5 +445,5 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   new Function('ipcMain', 'MAKER_INVOKE', ...Object.keys(bindings), compiled)(ipcMain, MAKER_INVOKE, ...Object.values(bindings));
   const enqueue = handlers.get(MAKER_INVOKE.INPUT_ENQUEUE);
   if (!enqueue) throw new Error('INPUT_ENQUEUE handler was not registered');
-  return { enqueue, acceptedCallbacks, preparations, schedulerBridge };
+  return { enqueue, acceptedCallbacks, schedulerBridge };
 }

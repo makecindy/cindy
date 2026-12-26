@@ -292,7 +292,7 @@ export function buildTelegramAdapter(
               .collectGroupHistoryMedia(
                 lane.chatId,
                 assembly.messageIds ?? [],
-                event.raw as Parameters<TelegramIM['collectGroupHistoryMedia']>[2],
+                event.telegramHistoryTrigger ?? event.raw as Parameters<TelegramIM['collectGroupHistoryMedia']>[2],
                 {
                   provided: event.attachments,
                   imagesOnly: true,
@@ -307,7 +307,7 @@ export function buildTelegramAdapter(
             .collectGroupHistoryMedia(
               lane.chatId,
               assembly.messageIds ?? [],
-              event.raw as Parameters<TelegramIM['collectGroupHistoryMedia']>[2],
+              event.telegramHistoryTrigger ?? event.raw as Parameters<TelegramIM['collectGroupHistoryMedia']>[2],
               { attachmentMessageIds: assembly.attachmentMessageIds, provided: event.attachments },
             )
             .catch(() => ({ attachments: [], unavailable: ['历史附件读取失败，未提供原件'] }));
