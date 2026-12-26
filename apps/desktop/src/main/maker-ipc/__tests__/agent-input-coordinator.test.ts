@@ -22953,6 +22953,53 @@ describe('Orca report durable recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([
+    { mode: 'result', shutdown: false },
+    { mode: 'throw', shutdown: false },
+    { mode: 'result', shutdown: true },
+    { mode: 'throw', shutdown: true },
+  ])('recovers an unaccepted report only on service shutdown ($mode, shutdown=$shutdown)', async ({ mode, shutdown }) => {
+    const h = createHarness();
+    const failure = '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_owner]';
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>(resolve => { releaseSend = resolve; });
+    let releaseAbort!: () => void;
+    const abortGate = new Promise<void>(resolve => { releaseAbort = resolve; });
+    h.abortSession.mockImplementationOnce(() => abortGate);
+    const entered = vi.fn();
+    h.sendToAgent.mockImplementationOnce(async () => {
+      entered();
+      await sendGate;
+      if (mode === 'throw') throw new Error(failure);
+      return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED', message: failure };
+    });
+    h.onResumableTurnError.mockImplementation((_sid, signals) => {
+      if (!canRecoverUndeliveredOrcaReport(signals.message)) return null;
+      return { reason: 'orca-report-preparation', error: signals.message, attempt: 1, maxAttempts: 5, sessionTotal: 1 };
+    });
+    await h.coordinator.ensureQueueRestored('lead');
+    h.coordinator.enqueue('lead', report());
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce());
+    try {
+      if (shutdown) h.coordinator.enqueue('lead', makeItem('ordinary', 'queued manual input'));
+      h.coordinator.stop('lead', { keepQueue: true, pauseQueue: true }, shutdown ? 'service-shutdown' : undefined);
+      releaseSend();
+      await flush();
+      if (shutdown) {
+        expect(h.coordinator.getProjection('lead').autoResumePending).toMatchObject({ reason: 'orca-report-preparation' });
+      } else {
+        expect(h.onResumableTurnError).not.toHaveBeenCalled();
+        expect(h.coordinator.getProjection('lead').autoResumePending).toBeUndefined();
+      }
+    } finally {
+      releaseAbort();
+      await flush();
+    }
+    const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+    expect(saved[0].clientId).toBe('report-1');
+    expect(saved[0].orcaReportDelivery?.recoveryBlocked).toBe(shutdown ? undefined : true);
+  });
+
   it.each(['unknown', 'denied', 'budget', 'capacity', 'unsupported', 'history'])('retains a classified %s failure without automatic replay', async reason => {
     const h = createHarness();
     const failure = `[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_${reason}] [SHARED_TASK_STAGE_allocation]`;

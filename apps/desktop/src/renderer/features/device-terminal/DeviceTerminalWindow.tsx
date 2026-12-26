@@ -72,9 +72,15 @@ export function DeviceTerminalWindow() {
       const entry = terminalRef.current;
       if (!entry || generation !== generationRef.current) return;
       fit();
+      const { cols, rows } = entry.terminal;
       setPhase({ kind: 'starting' });
       void api
-        .start(generation, entry.terminal.cols, entry.terminal.rows)
+        .start(generation, cols, rows)
+        .then(() => {
+          if (generation !== generationRef.current || terminalRef.current !== entry) return;
+          const { cols: latestCols, rows: latestRows } = entry.terminal;
+          if (latestCols !== cols || latestRows !== rows) api.resize(generation, latestCols, latestRows);
+        })
         .then(() => {
           if (generation !== generationRef.current) return;
           setPhase({ kind: 'running' });

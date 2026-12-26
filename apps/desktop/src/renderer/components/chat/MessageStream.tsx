@@ -41,6 +41,8 @@ import {
   type HistoryViewSnapshot,
   type HistoryViewItem,
   renderHistoryView,
+  historyCacheReceiptFollows,
+  projectHistoryWorkLines,
   historyPrefetchThreshold,
   historyViewLeaves,
   isHistoryViewUnavailable,
@@ -2461,6 +2463,22 @@ export function buildCachedRenderItems(
 
 const isEphemeralHistoryRow = (row: ChatMessage) => row.isLocalSystemCard === true;
 
+function pendingRemoteTool(
+  snapshot: HistoryViewSnapshot<HistoryChatMessage>,
+  row: HistoryChatMessage | undefined,
+) {
+  if (row?.role !== 'tool_use' || !row.remoteToolReceipt || row.cacheHydrated) return;
+  if (!historyCacheReceiptFollows(row.remoteToolReceipt, snapshot.readReceipt, snapshot.stale)) return;
+  const last = snapshot.items.at(-1);
+  const receipt = row.remoteToolReceipt;
+  const sameRead = receipt.readReceipt?.run === snapshot.readReceipt?.run
+    && receipt.readReceipt?.order === snapshot.readReceipt?.order;
+  if (last?.type === 'work' && ((sameRead && last.summary.revision !== receipt.workRevision)
+    || last.summary.anchorClientId === row.clientId
+    || last.summary.lines?.some(line => line.key === row.clientId || line.key.startsWith(`${row.clientId}:action:`)))) return;
+  return row;
+}
+
 export function buildMessageStreamRenderProjection({
   historyView,
   historySnapshot,
@@ -2514,6 +2532,7 @@ export function buildMessageStreamRenderProjection({
           if (row.askUserRequestId) liveAnsweredAskByRequestId.set(row.askUserRequestId, row);
         }
       }
+      const pendingTool = isSessionStreaming ? pendingRemoteTool(historySnapshot, historyLiveMessages.at(-1)) : undefined;
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
         snapshot: historySnapshot,
@@ -2524,7 +2543,7 @@ export function buildMessageStreamRenderProjection({
         onOrderedOverlayTail: row => { orderedOverlayTail = row; },
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
-        isLocalMessage: isEphemeralHistoryRow,
+        isLocalMessage: row => row === pendingTool || isEphemeralHistoryRow(row),
         placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
         isLocalUser: (row) =>
           row.role === 'user' &&
@@ -2587,6 +2606,13 @@ export function buildMessageStreamRenderProjection({
           rebuild: (item, children, deferred) => {
             if (item.type !== 'work_group') return item;
             const nextChildren = children as WorkGroupChildItem[];
+            if (pendingTool && deferred?.lines && nextChildren.some(child =>
+              child.type === 'tool_segment' && child.toolCalls.includes(pendingTool))) {
+              const lines = projectHistoryWorkLines([{
+                ...pendingTool, content: { toolName: pendingTool.toolName, input: pendingTool.toolInput },
+              }], true);
+              deferred = { ...deferred, lines: [...deferred.lines, ...lines] };
+            }
             const foldedCount = item.key.startsWith('work-summary-')
               ? Math.max(0, nextChildren.length - Math.max(0, item.openTail ?? 0))
               : nextChildren.length;

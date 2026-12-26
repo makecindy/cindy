@@ -439,6 +439,16 @@ describe('outbound invoke admission', () => {
   });
 
   it.each([
+    ['get', 'mail-messages', { ref: { collectionId: 'mail-messages' } }],
+    ['get', 'plugin-identities', { ref: { collectionId: 'plugin-identities' } }],
+    ['list', 'session-import', { collectionId: 'session-import' }],
+  ] as const)('projects registered resource %s to collection %s', (op, collection, input) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+    expect(diagnosticResourceCollection({ channel, args: [input] })).toBe(collection);
+  });
+
+  it.each([
     ['local-db:sessions:list', [{ collectionId: 'teammates' }], undefined],
     ['maker:remote-resources:list', [], 'other'],
     ['maker:remote-resources:list', [null], 'other'],
