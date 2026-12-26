@@ -60,6 +60,7 @@ import {
 import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
 import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
 import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
+import { recordModelGroupStartFailure } from '../../../desktop/src/main/model-groups/startRetry.js';
 import { registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import {
@@ -355,18 +356,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
     isBound: (...args) => isModelGroupSessionBound(...args),
     bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
-    recordFailure: (target, options) => {
-      const scope = activeOwnerScopeKey();
-      if (options?.unavailableDeviceId) {
-        recordRouteSourceFailure(scope, { agentDeviceId: options.unavailableDeviceId }, 'device');
-      } else if (options?.connectionUnreachable) {
-        recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
-      } else if (options?.accountUnavailable) {
-        recordRouteSourceFailure(scope, target, 'connection');
-      } else {
-        recordRouteSourceFailure(scope, target, 'model');
-      }
-    },
+    recordFailure: (target, options) => recordModelGroupStartFailure(activeOwnerScopeKey(), target, options),
     writeNote: (sessionId, note, { clientId, anchorClientId }) => {
       void (async () => {
         const userAt = await readUserMessageAt(sessionId, anchorClientId).catch(() => null);

@@ -123,6 +123,14 @@ it.each(['queue', 'tail'] as const)('keeps the balance wording for an ordinary p
   expect(host.textContent).toContain(i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider: 'Example' }));
 });
 
+it.each(['queue', 'tail'])('shows a structured rate limit without billing guidance in the %s', async surface => {
+  const message = 'OpenAI API error (429): {"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}';
+  await (surface === 'queue' ? queue({ error: message, errorRetryText: 'original input' }) : tail(message));
+  expect(host.textContent).toContain(i18n.t('session.tail.providerRateLimited'));
+  expect(host.textContent).not.toContain(i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider: 'Example' }));
+  expect(host.querySelector('[data-testid="agentError.explain"]')).toBeNull();
+});
+
 it('shows the release time reported by the computer without replacing the explanation', async () => {
   onTestFinished(() => { vi.useRealTimers(); });
   vi.useFakeTimers({ toFake: ['Date'] });

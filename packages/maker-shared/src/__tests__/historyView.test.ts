@@ -11,6 +11,23 @@ function row(id: number, role: string, content: unknown): HistoryMessageSource {
 }
 
 describe('history reading projection', () => {
+  it('preserves both sides of a delivered file receipt after completed work folds on reopen', () => {
+    const receipt = { ok: true, xdt_delivered_files: [
+      { url: 'xdt-file://open?path=%2Fexports%2Ffilm.mp4', title: 'Film', size: 74555240 },
+    ] };
+    const rows = [
+      row(0, 'user', 'Send the video'),
+      row(1, 'thinking', 'Export the video'),
+      row(2, 'tool_use', { toolName: 'mcp__cindy__deliver_files', toolUseId: 'send', input: {} }),
+      { ...row(3, 'tool_result', receipt), toolUseId: 'send' },
+      { ...row(4, 'assistant', 'Here it is'), agentMeta: { turnCompleted: true } },
+    ];
+    const items = projectHistoryView(rows, false, true);
+    const visible = historyViewLeaves(items).flatMap(item => item.type === 'messages' ? item.messages : []);
+    expect(visible.filter(item => item.role.startsWith('tool_')).map(item => item.content))
+      .toEqual([rows[2]!.content, receipt]);
+  });
+
   it('retains minimal completed plugin calls on leaf summaries without tool bodies', () => {
     const call = (id: number, namespace: string | null): HistoryMessageSource => row(id, 'tool_use', {
       toolName: 'mcp:cindy:ghost_call', toolUseId: `call-${id}`,

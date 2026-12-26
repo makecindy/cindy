@@ -1014,7 +1014,11 @@ test('received directory share session composition stays dormant with zero produ
   }).sort();
   assert.deepEqual(
     hits,
-    ['agent/wave4/receivedDirectoryShareSessionCore.ts', 'assembly/received-directory-share-session.ts'].map(item => path.normalize(item)),
+    [
+      'agent/wave4/receivedDirectoryShareSessionCore.ts',
+      'assembly/provider-share-directory.ts',
+      'assembly/received-directory-share-session.ts',
+    ].map(item => path.normalize(item)),
   );
   for (const file of hits) {
     assert.doesNotMatch(

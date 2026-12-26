@@ -185,6 +185,7 @@ interface UserMessageProps {
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
   isPendingPersist?: boolean;
+  cloudOnly?: boolean;
   simplifiedBotConversation?: boolean;
   replyQuote?: ChatReplyQuote;
   automationOrigin?: MessageAutomationOrigin;
@@ -756,6 +757,7 @@ export function UserMessage({
   isFirstUserMessage,
   isLastUserMessage,
   isPendingPersist,
+  cloudOnly = false,
   simplifiedBotConversation = false,
   replyQuote,
   automationOrigin,
@@ -955,8 +957,12 @@ export function UserMessage({
       return;
     }
     if (!sessionId || !messageDeepLink) return;
-    insertSessionLinkIntoComposer({ targetSessionId: sessionId, href: messageDeepLink });
-  }, [botQuote, content, files, images, automationOrigin, hookSource, messageClientId, messageDeepLink, sessionId]);
+    insertSessionLinkIntoComposer({
+      targetSessionId: sessionId,
+      href: messageDeepLink,
+      ...(cloudOnly ? { messageText: content } : {}),
+    });
+  }, [botQuote, cloudOnly, content, files, images, automationOrigin, hookSource, messageClientId, messageDeepLink, sessionId]);
 
   const handleShareAsImage = useMemo(
     () =>
@@ -983,6 +989,7 @@ export function UserMessage({
   const canFork =
     !sharedGuest &&
     !isPendingPersist &&
+    !cloudOnly &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(sessionId && messageClientId) &&
     !isFirstUserMessage &&
@@ -1027,6 +1034,7 @@ export function UserMessage({
   );
 
   const canRewindTarget =
+    !cloudOnly &&
     !sharedGuest &&
     Boolean(sessionId && messageClientId) &&
     rewindSupported &&
@@ -1124,7 +1132,7 @@ export function UserMessage({
       onFork={!isBlocked && canFork ? handleFork : undefined}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
-      onDelete={!sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
+      onDelete={!cloudOnly && !sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
       onEdit={canEdit ? handleEdit : undefined}
       editDisabledReason={batchEditDisabledReason}
       editInMenu={sessionRunning === true && !batchEditDisabledReason}

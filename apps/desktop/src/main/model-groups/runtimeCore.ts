@@ -23,6 +23,7 @@ import { clearModelGroupAlignments, readModelGroupBindingForDispatch, readModelG
 import { augmentRouteWithSameAccountRemoteFailovers, type SourceCatalogAccount } from './sourceRoutes.js';
 import { modelGroupCustomProviderDeletionVersion, modelGroupSourceStatus, readModelGroupCustomProviderDeletions, type ModelGroupSourceIdentity, type ModelGroupSourceStatusQuery, type ModelGroupPluginSourceView } from './sourceStatus.js';
 import { isModelGroupRecoverySource } from './recoveryPick.js';
+import { recordModelGroupStartFailure } from './startRetry.js';
 import { createSshModelGroupSupport } from './sshFilter.js';
 import { readModelGroupsConfigForSelected, setModelGroupSourceCatalog } from './store.js';
 import {
@@ -527,6 +528,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     readPermanentBinding: BoundScheduleModelGroupPorts['readPermanentBinding'],
   ): Promise<BoundScheduleModelGroupResolution> {
     const ownerScope = ports.scope();
+    if (request.retry) recordModelGroupStartFailure(ownerScope, request.retry.failed, request.retry);
     let waitedForRemote = false;
     let sourceStatus: ModelGroupSourceStatusQuery | undefined;
     const runResolve = (forceWaitRemote = false) => resolveBoundScheduleModelGroupCore(

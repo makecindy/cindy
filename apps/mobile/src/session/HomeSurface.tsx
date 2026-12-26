@@ -302,6 +302,7 @@ import {
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteDeviceProjectAliasSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { setRemoteProjectNotificationsMuted } from '@/session/remoteProjectNotificationMute';
 import { ProjectImportBanner } from '@/session/ProjectImportBanner';
 import {
   refreshMobileProjectImports,
@@ -311,7 +312,6 @@ import {
   HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT,
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
-  PROJECT_SETTINGS_SET_CHANNEL,
   resolveProjectNotificationsMuted,
 } from '@cindy/maker-shared/project-alias-sync';
 import {
@@ -4224,32 +4224,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     hostKey: string;
     nextMuted: boolean;
   }) => {
-    const owner = getMobileAuthOwner();
-    const snapshot = remoteProjectAliasesSnapshot().get(input.deviceId);
-    if (!snapshot?.ownerStamp) {
+    if (!(await setRemoteProjectNotificationsMuted(invoke, input))) {
       Alert.alert(t('settings.projectInfo.muteFailed'));
-      return;
-    }
-    try {
-      await invoke(input.deviceId, PROJECT_SETTINGS_SET_CHANNEL, [
-        {
-          projectKey: input.hostKey,
-          field: 'notificationsMuted',
-          value: input.nextMuted,
-          ...snapshot.ownerStamp,
-        },
-      ]);
-      if (!isMobileAuthOwnerCurrent(owner)) return;
-      await refreshRemoteProjectAliases(
-        input.deviceId,
-        () => invoke(input.deviceId, PROJECT_ALIASES_GET_CHANNEL, []),
-        () => isMobileAuthOwnerCurrent(owner),
-        true,
-      );
-    } catch {
-      if (isMobileAuthOwnerCurrent(owner)) {
-        Alert.alert(t('settings.projectInfo.muteFailed'));
-      }
     }
   }, [invoke, t]);
   const closeProjectOptions = useCallback(() => {

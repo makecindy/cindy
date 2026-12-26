@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
-import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import { ScheduleRemoteSourceError, type Schedule, type ScheduleRun } from '@cindy/maker-scheduler';
 import type { FeishuIM } from '@cindy/im';
 
 import { showDesktopSessionEvent } from '../../notificationService';
@@ -343,6 +343,20 @@ describe('DesktopNotifier desktop status mapping', () => {
     await expect(notifier.notify(groupSchedule, run('failed'))).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledWith('WeCom group notify failed', sendError);
     expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+  });
+
+  it('keeps the name of the refusing source out of WeCom group notifications', async () => {
+    const publishMarkdown = vi.fn().mockResolvedValue(undefined);
+    const { notifier } = createNotifier({ publishMarkdown });
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer';
+
+    await notifier.notify(
+      { ...schedule, notify: { desktop: false, feishu: false, wecomGroup: true } } as Schedule,
+      { ...run('failed'), errorMsg: new ScheduleRemoteSourceError(reason, 'Shared by Alex').message },
+    );
+
+    expect(publishMarkdown).toHaveBeenCalledWith(expect.stringContaining(reason));
+    expect(publishMarkdown).not.toHaveBeenCalledWith(expect.stringContaining('Alex'));
   });
 
   it('does not expose local attachment references in WeCom group notifications', async () => {

@@ -13,6 +13,33 @@ describe('terminal prompt card', () => {
     expect(field("Username for 'https://git.example':", 'git')).toMatchObject({ contentType: 'username' });
   });
 
+  it.each([
+    'https://demo@git.example/repo',
+    'https://demo@otp.example/repo',
+    'https://otp@git.example/repo',
+    'http://demo@git.example/otp/repo',
+    'https://demo@git.example/team one-time/repo',
+    "https://demo@git.example/team's/authenticator",
+  ])('keeps Git credential fields independent of the address %s', (address) => {
+    for (const field of ['Password', 'Username']) {
+      const prompt = `${field} for '${address}':`;
+      const step = buildTerminalPromptStep(prompt, 'git');
+      expect(step.controls[0].contentType).toBe(field.toLowerCase());
+      expect(step.purpose).toBe(prompt);
+      expect(step.source.origin).toBe(new URL(address).origin);
+    }
+  });
+
+  it('keeps an actual one-time password request visible for Git', () => {
+    expect(buildTerminalPromptStep("One-time password for 'https://git.example':", 'git').controls[0].contentType)
+      .toBe('one-time-code');
+  });
+
+  it('ignores verification words in unquoted Git addresses', () => {
+    expect(buildTerminalPromptStep("Password for https://otp.example/repo:", 'git').controls[0].contentType)
+      .toBe('password');
+  });
+
   it('shows where a git credential goes and warns about plain http', () => {
     expect(buildTerminalPromptStep("Password for 'https://someone@git.example':", 'git').source)
       .toEqual({ app: 'git', origin: 'https://git.example' });

@@ -61,6 +61,19 @@ function rowsFor(scenario: string): ChatMessage[] {
     const scheduleName = scenario === 'automation-long' ? 'Daily build verification and failure report' : 'PR #18522';
     return [{ ...rows[0], automationOrigin: { kind: 'scheduler', scheduleName, scheduleId: 'pr' } }, ...rows.slice(1)];
   }
+  if (scenario === 'delivery-video') {
+    const files = [
+      { path: '/exports/trailer.mp4', title: '游戏预告片 · 完整版', size: 74555240 },
+      { path: '/exports/teaser.mp4', title: '游戏预告片 · 预览版', size: 17152893 },
+    ];
+    const refs = files.map(({ path, title, size }) => ({ url: 'xdt-file://open?path=' + encodeURIComponent(path), title, size }));
+    return [
+      { ...say('ask-files', 0, '把两版预告片发给我。'), role: 'user' },
+      call('delivery', 1, 'mcp:cindy:deliver_files', { files }),
+      result('delivery', 2, JSON.stringify({ ok: true, xdt_delivered_files: refs })),
+      say('answer-files', 3, '两版都已导出，可以点开预览。', { assistantPhase: 'final_answer', turnCompleted: true }),
+    ];
+  }
   if (scenario === 'delivery') {
     const files = ['项目概览', '设计提案', '用户调研', '交互说明', '验收报告'].map(name => ({ path: '/repo/' + name + '.pdf' }));
     const refs = files.map(file => ({ url: 'xdt-file://open?path=' + encodeURIComponent(file.path), size: 962 }));
