@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const usageSink = vi.hoisted(() => ({ record: vi.fn(async () => {}), close: vi.fn(), begin: vi.fn() }));
-const utilityLog = vi.hoisted(() => ({ warn: vi.fn(), debug: vi.fn() }));
+const utilityLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn() }));
 vi.mock('../../logger.js', async (original) => {
   const logger = await original<typeof import('../../logger.js')>();
   return {
@@ -156,6 +156,8 @@ import { readCustomProviderKey } from '../../secrets/providerSecretStore.js';
 import { reportCindyGatewayKeyRejected } from '../../model-access/gatewayKeyRejection.js';
 import { getUtilityModelChainProfiles } from '../UtilityModelSelection.js';
 import { parseAutoPermissionReviewDecision } from '../../maker-host/auto-permission-reviewer.js';
+import { createUtilityTransportTrace } from '../utilityTransportTrace.js';
+import { createAutoReviewModelRouter } from '../../maker-host/auto-review-model-router.js';
 import { decodeCatalogPin } from '../textOneshotPinOptions.js';
 import {
   DEDICATED_AUTO_REVIEW_CANDIDATES,
@@ -4462,6 +4464,176 @@ describe('utility one-shot candidates', () => {
 
     await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  describe('Auto-review transport phase', () => {
+    type Stop = 'not_dispatched' | 'connecting' | 'awaiting_response' | 'reading_response';
+    const allow = JSON.stringify({
+      choices: [{ message: { content: '{"verdict":"allow"}' } }], usage: { prompt_tokens: 5, completion_tokens: 2 },
+    });
+    const setup = () => {
+      vi.useFakeTimers();
+      readKey.mockReturnValue('xd-key');
+      let openSocket = () => {};
+      let sendHeaders = () => {};
+      const dispatch = vi.spyOn(Agent.prototype, 'dispatch').mockImplementation((_opts, handler) => {
+        openSocket = () => handler.onRequestStart?.({} as Dispatcher.DispatchController, null);
+        return true;
+      });
+      const reply = (stop?: Stop) => fetchMock.mockImplementationOnce(async (_url, init) => {
+        const signal = init!.signal as AbortSignal;
+        const hang = () => new Promise<never>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+        if (stop === 'not_dispatched') return hang();
+        init!.dispatcher!.dispatch({ path: '/example', method: 'POST' }, { onRequestStart() {} });
+        if (stop === 'connecting' || stop === 'awaiting_response') return hang();
+        await new Promise<void>(resolve => { sendHeaders = resolve; });
+        if (stop) return new Response(new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode(allow.slice(0, 20)));
+            signal.addEventListener('abort', () => stream.error(new DOMException('Aborted', 'AbortError')), { once: true });
+          },
+        })) as never;
+        return { ok: true, status: 200, text: async () => allow } as never;
+      });
+      const advance = async (stop?: Stop, afterOpen = () => {}) => {
+        await vi.advanceTimersByTimeAsync(200);
+        if (stop === 'not_dispatched' || stop === 'connecting') return;
+        openSocket();
+        afterOpen();
+        await vi.advanceTimersByTimeAsync(300);
+        if (stop === 'awaiting_response') return;
+        sendHeaders();
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      const log = { debug: vi.fn(), warn: vi.fn() };
+      const route = createAutoReviewModelRouter({
+        logger: log, candidates: DEDICATED_AUTO_REVIEW_CANDIDATES.slice(0, 1), createAuxiliaryFallback: () => undefined,
+      });
+      const failures = () => log.warn.mock.calls
+        .filter(([message]) => message === 'auto-review model candidate failed').map(([, fields]) => fields);
+      return { reply, advance, route, failures, restore: () => { dispatch.mockRestore(); vi.useRealTimers(); } };
+    };
+
+    it.each([
+      ['not_dispatched', { transportPhase: 'not_dispatched' }],
+      ['connecting', { transportPhase: 'connecting', socketWaitMs: 12_000 }],
+      ['awaiting_response', { transportPhase: 'awaiting_response', socketWaitMs: 200, responseWaitMs: 11_800 }],
+      ['reading_response', { transportPhase: 'reading_response', socketWaitMs: 200, responseWaitMs: 300 }],
+    ] as const)('reports a timeout that stopped at %s and still fails closed', async (stop, expected) => {
+      const { reply, advance, route, failures, restore } = setup();
+      try {
+        reply(stop);
+        reply(stop);
+        const startedAt = Date.now();
+        const pending = route('classify');
+        await advance(stop);
+        await vi.advanceTimersByTimeAsync(startedAt + 12_100 - Date.now());
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await advance(stop);
+        await vi.advanceTimersByTimeAsync(12_000);
+        await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(failures()).toEqual([1, 2].map(attempt => ({
+          candidateId: 'cindy-gateway', providerId: 'xd', model: 'cindy/auto-review',
+          attempt, reason: 'timeout', retrying: attempt === 1 ? 'in_place' : false, durationMs: 12_000, ...expected,
+        })));
+      } finally {
+        restore();
+      }
+    });
+
+    it('records the same timings for an accepted request', async () => {
+      const { reply, advance, route, failures, restore } = setup();
+      try {
+        reply();
+        const pending = route('classify');
+        await advance(undefined, () => vi.setSystemTime(Date.now() - 60_000));
+        await expect(pending).resolves.toBe('{"verdict":"allow"}');
+        expect(failures()).toEqual([]);
+        expect(utilityLog.info).toHaveBeenCalledWith('utility text request accepted', expect.objectContaining({
+          transportPhase: 'processing_response', socketWaitMs: 200, responseWaitMs: 300,
+        }));
+      } finally {
+        restore();
+      }
+    });
+
+    it('separates a slow local usage write from reading the response', async () => {
+      const { reply, advance, route, failures, restore } = setup();
+      const releases: Array<() => void> = [];
+      const hold = () => new Promise<void>(resolve => { releases.push(resolve); });
+      try {
+        usageSink.record.mockImplementationOnce(hold).mockImplementationOnce(hold);
+        utilityLog.info.mockClear();
+        reply();
+        reply();
+        const startedAt = Date.now();
+        const pending = route('classify');
+        await advance();
+        await vi.advanceTimersByTimeAsync(startedAt + 12_100 - Date.now());
+        await advance();
+        await vi.advanceTimersByTimeAsync(12_000);
+        await expect(pending).resolves.toMatchObject({ failure: 'timeout' });
+        const expected = { reason: 'timeout', transportPhase: 'processing_response', socketWaitMs: 200, responseWaitMs: 300 };
+        expect(failures()).toEqual([expect.objectContaining(expected), expect.objectContaining(expected)]);
+        expect(releases).toHaveLength(2);
+        releases.forEach(release => release());
+        await vi.advanceTimersByTimeAsync(0);
+        const accepted = utilityLog.info.mock.calls.filter(([message]) => message === 'utility text request accepted');
+        expect(accepted).toHaveLength(2);
+        for (const [, fields] of accepted) expect(fields).not.toHaveProperty('transportPhase');
+      } finally {
+        restore();
+      }
+    });
+
+    it('keeps transport fields off failures that are not timeouts', async () => {
+      const { route, failures, restore } = setup();
+      try {
+        reportKeyRejected.mockClear();
+        fetchMock.mockResolvedValueOnce({ ok: false, status: 401, text: async () => '' } as never);
+        const pending = route('classify');
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(pending).resolves.toMatchObject({ failure: 'http_error' });
+        expect(failures()).toHaveLength(1);
+        expect(failures()[0]).toMatchObject({ reason: 'http_error' });
+        expect(failures()[0]).not.toHaveProperty('transportPhase');
+        expect(reportKeyRejected).toHaveBeenCalledTimes(1);
+      } finally {
+        restore();
+      }
+    });
+
+    it('omits waits it did not observe and restarts them for every request', () => {
+      vi.useFakeTimers();
+      try {
+        const trace = createUtilityTransportTrace();
+        trace.observe('prepare');
+        trace.observe('dispatch');
+        vi.advanceTimersByTime(500);
+        trace.observe('response');
+        expect(trace.fields()).toEqual({ transportPhase: 'reading_response' });
+        trace.observe('prepare');
+        expect(trace.fields()).toEqual({ transportPhase: 'not_dispatched' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('omits transport fields when the candidate never reaches the HTTP request', async () => {
+      const { route, failures, restore } = setup();
+      try {
+        readKey.mockReturnValue(null);
+        await expect(route('classify')).resolves.toMatchObject({ failure: 'no_available_model' });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(failures()).toHaveLength(1);
+        expect(failures()[0]).not.toHaveProperty('transportPhase');
+      } finally {
+        restore();
+      }
+    });
   });
 
   it('does not use the Gateway alias outside a Cindy cloud session', async () => {

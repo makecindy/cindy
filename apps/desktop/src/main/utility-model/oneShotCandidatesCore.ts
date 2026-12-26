@@ -34,6 +34,7 @@ import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js'
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { parseAuxiliaryModelRef, type ParsedAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
 import { requestUtilityTextWithinTimeout } from './utilityTextTimeout.js';
+import type { UtilityTransportTrace } from './utilityTransportTrace.js';
 import {
   MAX_REASONING_REQUESTS,
   buildUtilityRequestPlan,
@@ -679,7 +680,7 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
 async function requestDedicatedAutoReviewCandidateText(
   prompt: string,
   candidate: DedicatedAutoReviewCandidate,
-  opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string },
+  opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string; transportTrace?: UtilityTransportTrace },
 ): Promise<UtilityTextResult> {
   const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
   const profile: UtilityModelProfile = {
@@ -727,6 +728,7 @@ async function requestDedicatedAutoReviewCandidateText(
         maxTokens: DEDICATED_AUTO_REVIEW_MAX_TOKENS,
         timeoutMs: requestOpts?.timeoutMs ?? opts.timeoutMs,
         signal: requestOpts?.signal ?? opts.signal,
+        transportTrace: opts.transportTrace,
         onUnauthorized: () => reportCindyGatewayKeyRejected(apiKey),
       }),
     }], evidence, [], {
@@ -1953,8 +1955,10 @@ async function requestProviderHttpText(input: {
   credentialStillCurrent?: () => boolean | Promise<boolean>;
   routeStillCurrent?: () => boolean;
   onUnauthorized?: () => void;
+  transportTrace?: UtilityTransportTrace;
 }): Promise<string> {
   const controller = utilityRequestDeadline(input.signal, input.timeoutMs ?? 90_000);
+  const trace = input.transportTrace;
   let currentWire: ProviderWire | undefined;
   let dispatches = 0;
   let started = false;
@@ -1979,7 +1983,10 @@ async function requestProviderHttpText(input: {
     const rejected = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
       observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions]);
     const read = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]), input.onText);
+      observedStream(response, step.wire, targetFor(step).model, raw => {
+        if (!controller.signal.aborted) trace?.observe('complete');
+        return checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]);
+      }, input.onText);
     const buildBody = (step: UtilityRequestStep, raisedBudget?: number): Record<string, unknown> => {
       const { model, defaultMaxTokens } = targetFor(step);
       const minimal = step.minimalBody === true;
@@ -2048,18 +2055,21 @@ async function requestProviderHttpText(input: {
       return !input.routeStillCurrent || input.routeStillCurrent();
     };
     const context = auxiliaryRequestContext.getStore();
-    const observe: Parameters<typeof undiciFetch>[2] = context ? event => {
+    const observe: Parameters<typeof undiciFetch>[2] = context || trace ? event => {
+      trace?.observe(event);
+      if (!context) return;
       if (event === 'dispatch') dispatches += 1;
       else started = true;
     } : undefined;
     const send = async (step: UtilityRequestStep, body: Record<string, unknown>) => {
       controller.signal.throwIfAborted();
+      trace?.observe('prepare');
       if (!(await canDispatch())) {
         throw new UtilityTextExecutionError({ reason: 'request_failed' });
       }
       controller.signal.throwIfAborted();
       const target = targetFor(step);
-      return undiciFetch(target.endpoint, {
+      const received = await undiciFetch(target.endpoint, {
         method: 'POST',
         signal: controller.signal,
         headers: {
@@ -2068,6 +2078,8 @@ async function requestProviderHttpText(input: {
         },
         body: JSON.stringify(body),
       }, observe);
+      trace?.observe('response');
+      return received;
     };
 
     const memoryKey = input.memoryKey
@@ -2173,6 +2185,7 @@ async function requestProviderHttpText(input: {
       wire: step.wire,
       step: utilityRequestStepKey(step),
       requests,
+      ...(text && !controller.signal.aborted ? trace?.fields() : {}),
     });
     if (!text) {
       if (step.wire === 'chat-completions') {
