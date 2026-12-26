@@ -1114,7 +1114,6 @@ export default {
       await ui.capture('hover-corner-row');
       await page.mouse.move(0, 0);
       const toolbar = row.locator('[data-bot-group-message-actions]');
-      // PluginUiSlot appends controls after the built-in actions.
       await toolbar.evaluate(bar => {
         for (const title of ['Translate this message', 'Save message to notebook']) {
           const button = document.createElement('button');
