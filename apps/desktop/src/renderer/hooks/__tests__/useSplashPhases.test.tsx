@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   totalSteps: undefined as 2 | undefined,
   checkEnvironment: vi.fn(async () => undefined),
   authInitializing: false,
+  mode: 'cloud' as 'cloud' | 'local',
   coverHeld: false,
   ownerBoundaryPending: false,
   updateErrorCode: undefined as string | undefined,
@@ -33,7 +34,7 @@ vi.mock('@/contexts/EnvCheckContext', () => ({
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ isInitializing: mocks.authInitializing }),
+  useAuth: () => ({ isInitializing: mocks.authInitializing, mode: mocks.mode }),
 }));
 
 vi.mock('@/hooks/useUpdateStatus', () => ({
@@ -57,6 +58,7 @@ describe('useSplash phase 表', () => {
     mocks.step = undefined;
     mocks.totalSteps = undefined;
     mocks.authInitializing = false;
+    mocks.mode = 'cloud';
     mocks.coverHeld = false;
     mocks.ownerBoundaryPending = false;
     mocks.updateErrorCode = undefined;
@@ -135,6 +137,28 @@ describe('useSplash phase 表', () => {
       vi.advanceTimersByTime(500);
     });
     expect(result.current.phase).toBe('splash_done');
+  });
+
+  it.each([false, true])('本地模式就绪后立即淡出，仍等待账号边界和数据库（持久会话 %s）', (persisted) => {
+    mocks.mode = 'local';
+    mocks.hasPersistedSession = persisted;
+    mocks.envStatus = 'checking';
+    const { result, rerender } = renderHook(() => useSplash());
+    expect(result.current.phase).toBe('splash_checking');
+    mocks.envStatus = 'passed';
+    mocks.ownerBoundaryPending = true;
+    rerender();
+    expect(result.current.phase).toBe('splash_passed');
+    mocks.ownerBoundaryPending = false;
+    mocks.coverHeld = true;
+    rerender();
+    expect(result.current.phase).toBe('splash_passed');
+    mocks.coverHeld = false;
+    rerender();
+    expect(result.current.phase).toBe('fading_out');
+    mocks.ownerBoundaryPending = true;
+    rerender();
+    expect(result.current.phase).toBe('splash_passed');
   });
 
   it('cancels an in-flight fade when the target returns to pending and preserves environment errors', () => {
