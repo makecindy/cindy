@@ -24,6 +24,7 @@ import { resolveBoundWorktreeBaseForSession, readWorktreeRegistryForScope, type 
 import { readOnlyWorktreeStatusArgs } from './worktree-status-read.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
+import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 
 export interface WorktreeBrowseRepository {
   physical: string;
@@ -170,7 +171,10 @@ export function createWorktreeBrowseReads(profileDir: string) {
       const parsed = parseManagedWorktreePath(row.worktreePath);
       if (!parsed) return scope;
       if (scope.roots.includes(parsed.baseRepo) || await resolveOwnedDirectory(parsed.baseRepo, scope)) return scope;
-      const base = await boundWorktreeBase(parsed.baseRepo, { scope, owner }, sessionId);
+      const base = await runBoundedWorkdirOperation(
+        parsed.baseRepo, Symbol('git-context-session-scope'), 5_000,
+        () => boundWorktreeBase(parsed.baseRepo, { scope, owner }, sessionId),
+      );
       return base ? { ...scope, roots: [...scope.roots, base] } : scope;
     },
     currentSize(sessionId: string, input: BrowseScope & { client: CurrentDbClientSnapshot }, signal: AbortSignal, isCurrent: () => boolean) {
