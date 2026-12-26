@@ -1336,6 +1336,7 @@ import {
 } from './backgroundTaskReadsCore.js';
 import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
 import type { AgentInputSendOpts } from './agent-input-coordinator.js';
+import { isFencedStaleTerminalEvent } from './fencedStaleTerminal.js';
 import { applyQueueHold } from './queueHoldHandler.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession, isStartupResumableBotSession } from './automaticContinueEligibility.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
@@ -8270,25 +8271,8 @@ async function handleSilentStopTurnEnd(
   });
 }
 
-function isFencedStaleProductTerminal(event: AgentEvent): boolean {
-  if (event.type === 'done') return true;
-  if (isTerminalTurnErrorEvent(event)) return true;
-  if (event.type !== 'status') return false;
-  const data = event.data as { isRunning?: unknown } | null | undefined;
-  return data?.isRunning === false;
-}
-
 function isFencedStaleSessionTerminal(sessionId: string, event: AgentEvent): boolean {
-  if (isTurnContinuationBoundaryEvent(event) || event.turnScope === 'background') {
-    return false;
-  }
-  return (
-    isFencedStaleProductTerminal(event) &&
-    agentInputCoordinatorHolder?.isFencedStaleTerminal(sessionId, {
-      sessionTurnGeneration: event.sessionTurnGeneration,
-      sessionInstanceId: event.sessionInstanceId,
-    }) === true
-  );
+  return isFencedStaleTerminalEvent(agentInputCoordinatorHolder, sessionId, event);
 }
 
 interface WiredSessionCloseContext {
