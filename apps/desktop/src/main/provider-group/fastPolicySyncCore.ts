@@ -3,6 +3,7 @@ import type { RemoteAgentFastPolicy } from '@cindy/device-link';
 import type { ProviderGroupConfig } from '../../shared/providerGroup.js';
 import { providerShareDelegationErrorKind } from '../device-link/providerShareDelegationChecks.js';
 import type { createGroupFastPolicyStore } from './fastPolicyStore.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
 type Store = Pick<ReturnType<typeof createGroupFastPolicyStore>, 'outgoing' | 'prepare' | 'acknowledge'>;
 type Reply = { ok: true; result?: unknown } | { ok: false; error: unknown };
@@ -185,6 +186,7 @@ export function createGroupFastPolicySync(ports: GroupFastPolicySyncPorts) {
 
   function start(): () => void {
     const tick = () => {
+      markMainLoopOperation('timer:provider-policy-sync');
       const outgoing = store.outgoing();
       const groups = ports.listGroups();
       for (const group of new Set([...Object.keys(outgoing), ...Object.keys(groups)])) {

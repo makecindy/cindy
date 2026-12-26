@@ -29875,4 +29875,10 @@
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
   }
+,
+  "rendererOomRecovery": {
+    "close": "闭之",
+    "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
+    "return": "返回原差事"
+  }
 }
