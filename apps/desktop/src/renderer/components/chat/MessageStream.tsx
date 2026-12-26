@@ -14,7 +14,7 @@ import { historyAfter } from './historyAfter';
 import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
+import { buddyLetterReplyTargets, botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds, type BuddyLetterReplyTarget } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '@/lib/pageTextAccess';
@@ -2637,6 +2637,25 @@ export function buildMessageStreamRenderProjection({
   };
 }
 
+export function resolveBuddyReplyTargets(
+  messages: readonly ChatMessage[],
+  historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null | undefined,
+  handoff: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null | undefined,
+  previous?: ReadonlyMap<string, BuddyLetterReplyTarget>,
+  historyClearedAtMs: number | null = null,
+): ReadonlyMap<string, BuddyLetterReplyTarget> {
+  const ready = historySnapshot?.ready === true;
+  const historyRows = ready && historySnapshot
+    ? [
+        ...historyViewLeaves(historySnapshot.items).flatMap((item) => item.type === 'messages' ? item.messages : []),
+        ...[...historySnapshot.details.values()].flatMap((detail) => detail.messages),
+      ]
+    : [];
+  return buddyLetterReplyTargets(messages, historyRows, previous,
+    ready && handoff ? { pending: handoff.pending, tail: handoff.tail } : undefined,
+    historyClearedAtMs);
+}
+
 function pruneMarkdownImageTargetCache(
   items: readonly RenderItem[],
   cache: MarkdownImageTargetCache | undefined,
@@ -3659,6 +3678,14 @@ export function MessageStream({
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
+  const buddyReplyTargetsRef = useRef<ReadonlyMap<string, BuddyLetterReplyTarget> | undefined>(undefined);
+  const buddyReplyTargets = useMemo(() => {
+    if (!simplifiedBotConversation) return undefined;
+    const targets = resolveBuddyReplyTargets(
+      displayMessages, historySnapshot, handoff, buddyReplyTargetsRef.current, historyClearedAtMs ?? null);
+    buddyReplyTargetsRef.current = targets;
+    return targets;
+  }, [displayMessages, historySnapshot, handoff, simplifiedBotConversation, historyClearedAtMs]);
   const allRenderItems = useMemo(() => {
     const grouped = insertForkOriginItem(
       workGroupProjection(
@@ -7861,6 +7888,7 @@ export function MessageStream({
                         assistantAvatar={botAvatarFor(item.key)}
                         simplifiedBotConversation={simplifiedBotConversation}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
+                        buddyLetterReplyTarget={buddyReplyTargets?.get(msg.clientId)}
                         sessionSource={sessionSource}
                         canConfigureAutoReview={canConfigureAutoReview}
                         canOpenPluginSettings={canOpenPluginSettings}
@@ -8072,6 +8100,7 @@ const MessageItem = memo(function MessageItem({
   starterOptionsLocked,
   sessionSource,
   canConfigureAutoReview,
+  buddyLetterReplyTarget,
   canOpenPluginSettings,
   readOnly = false,
   onDiagnoseError,
@@ -8109,6 +8138,7 @@ const MessageItem = memo(function MessageItem({
   assistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
   starterOptionsLocked?: boolean;
+  buddyLetterReplyTarget?: BuddyLetterReplyTarget;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
   canOpenPluginSettings?: boolean;
@@ -8271,6 +8301,7 @@ const MessageItem = memo(function MessageItem({
             memoryReads={simplifiedBotConversation || sessionSource !== 'bot' ? message.memoryReads : undefined}
             botStarterOptions={message.botStarterOptions}
             starterOptionsLocked={starterOptionsLocked}
+            buddyLetterReplyTarget={buddyLetterReplyTarget}
             botTaskResults={message.turnCompleted === true ? message.botTaskResults : undefined}
             botStartedTasks={message.botStartedTasks}
             replyAccess={message.replyAccess}

@@ -1,5 +1,6 @@
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
-import { BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
+import { BotBuddyReplyPill, BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
+import type { BuddyLetterReplyTarget } from '@/features/bots/botConversationPresentation';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasDraftFrame, hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -144,6 +145,7 @@ interface AssistantMessageProps {
   userTurnUsageDetails?: TurnUsageDetails;
   modelMismatch?: ModelMismatchInfo;
   ghostReplyPending?: boolean;
+  buddyLetterReplyTarget?: BuddyLetterReplyTarget;
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
@@ -183,6 +185,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   userTurnUsageDetails,
   modelMismatch,
   ghostReplyPending,
+  buddyLetterReplyTarget,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
   const renderCardEntry = useSyncExternalStore(subscribeGhostCards, () =>
@@ -190,6 +193,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
   const ghostRenderCard = renderCardEntry?.status === 'ready' ? renderCardEntry : null;
   const [showOriginal, setShowOriginal] = useState(false);
+  const [buddyReplyExpanded, setBuddyReplyExpanded] = useState(false);
 
   const makerKind: MakerAgentKind = agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
   const pluginEngineTask = isPluginEngineKind(agentKind);
@@ -270,6 +274,30 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   const botBubble = simplifiedBotConversation
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
+  const buddyReplyCapsule = simplifiedBotConversation
+    && Boolean(buddyLetterReplyTarget)
+    && !isStreaming
+    && !failedSamplingAttempt
+    && !ghostRenderCard
+    && !replyAccess?.length
+    && !(botStarterOptions && botStarterOptions.length > 0)
+    && Boolean(displayContent.trim());
+  const buddyReplyPreview = useMemo(
+    () => (buddyReplyCapsule
+      ? richAnswerText(displayContent).split('\n').find((line) => line.trim())?.trim() ?? ''
+      : ''),
+    [buddyReplyCapsule, displayContent],
+  );
+  const buddyReplyPill = buddyReplyCapsule && buddyLetterReplyTarget ? (
+    <BotBuddyReplyPill
+      senderSessionId={buddyLetterReplyTarget.senderSessionId}
+      senderTitle={buddyLetterReplyTarget.senderTitle ?? null}
+      hostSessionId={currentSessionId}
+      preview={buddyReplyPreview}
+      expanded={buddyReplyExpanded}
+      onToggle={() => setBuddyReplyExpanded((value) => !value)}
+    />
+  ) : null;
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
   const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
@@ -308,12 +336,19 @@ export const AssistantMessage = memo(function AssistantMessage({
     />
   ) : null;
 
+  const buddyReplyCollapsed = Boolean(buddyReplyCapsule) && !buddyReplyExpanded;
   return (
     <MessageActionContext.Provider value={surface}><div
       data-selection-quote-scope=""
-      className={cn('flex w-full flex-col items-start gap-1.5', 'group/message', botBubble && 'chat-bubble-layout')}
+      className={cn(
+        'flex w-full flex-col items-start gap-1.5',
+        !buddyReplyCollapsed && 'group/message',
+        !buddyReplyCollapsed && botBubble && 'chat-bubble-layout',
+      )}
       onCopy={handleAssistantCopy}
     >
+      {buddyReplyCapsule ? buddyReplyPill : null}
+      {buddyReplyCollapsed ? null : <>
       <ChatBubble
         data-plugin-appearance-region
         data-plugin-appearance-speaker="assistant"
@@ -424,6 +459,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         </div>
       ) : null}
       {!botBubble && actionBar}
+      </>}
     </div></MessageActionContext.Provider>
   );
 });

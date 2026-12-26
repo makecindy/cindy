@@ -8,6 +8,7 @@ import {
   isRealAutomationOrigin as isSharedRealAutomationOrigin,
   readMessageSourceGroupRequest,
   readMessageSourceGroupThread,
+  readMessageSourcePluginReply,
   sanitizeSourceMessageClientId,
 } from '@cindy/maker-shared/message-source';
 import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
@@ -38,21 +39,30 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
       ...(value.followUpEvent === true ? { orcaFollowUpEvent: true } : {}),
     };
   }
+  const pluginReply = readMessageSourcePluginReply(value);
   const senderBotId = readNonEmptyString(value.senderBotId);
   const senderBotName = readNonEmptyString(value.senderBotName);
   const groupRequest = readMessageSourceGroupRequest(value);
-  if (groupRequest) return { kind: 'session', groupRequest };
+  if (groupRequest) {
+    return { kind: 'session', groupRequest, ...(pluginReply ? { pluginReply } : {}) };
+  }
   const groupThread = readMessageSourceGroupThread(value);
   if (groupThread) {
-    return { kind: 'session', groupThread, ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}) };
+    return {
+      kind: 'session',
+      groupThread,
+      ...(pluginReply ? { pluginReply } : {}),
+      ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}),
+    };
   }
-  if (!senderSessionId) return { kind: 'session' };
+  if (!senderSessionId) return { kind: 'session', ...(pluginReply ? { pluginReply } : {}) };
   const senderSessionTitle = readNonEmptyString(value.senderSessionTitle);
   return {
     kind: 'session',
     senderSessionId,
     ...(senderMessageClientId ? { senderMessageClientId } : {}),
     ...(senderSessionTitle ? { senderSessionTitle } : {}),
+    ...(pluginReply ? { pluginReply } : {}),
     ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}),
   };
 }

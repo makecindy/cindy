@@ -1,12 +1,41 @@
 ﻿import { describe, expect, it } from 'vitest';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
-import { collectBotStartedTasks, currentBuddyName } from '../BotStartedTasks';
+import { collectBotStartedTasks, currentBuddyName, pickSessionPrLink } from '../BotStartedTasks';
+import type { PrStatusResult } from '@/lib/gitContext.types';
 
 type Bots = Parameters<typeof currentBuddyName>[2];
 const bots = (([
   { id: 'bot-1', name: 'Muffin', sessions: [{ id: 'session-1', role: 'canonical' }] },
 ]) as unknown) as Bots;
+
+describe('pickSessionPrLink', () => {
+  const okStatus = (prNumber: number, status: Extract<PrStatusResult, { ok: true }>['status'] = 'open'): PrStatusResult => ({
+    ok: true, owner: 'cyancity', repo: 'cindy', prNumber, status,
+    title: `PR ${prNumber}`, htmlUrl: `https://github.com/cyancity/cindy/pull/${prNumber}`,
+    branch: 'feat/x', unresolvedCount: 0,
+  });
+
+  it('returns the lowest-numbered successful PR with its real URL', () => {
+    const statuses = new Map<string, PrStatusResult>([
+      ['b', okStatus(12)],
+      ['a', okStatus(3, 'draft')],
+      ['bad', { ok: false, owner: 'cyancity', repo: 'cindy', prNumber: 1, reason: 'not-found' }],
+    ]);
+    expect(pickSessionPrLink(statuses)).toEqual({
+      prNumber: 3,
+      htmlUrl: 'https://github.com/cyancity/cindy/pull/3',
+      status: 'draft',
+    });
+  });
+
+  it('returns null when there is no successful PR status', () => {
+    expect(pickSessionPrLink(new Map())).toBeNull();
+    expect(pickSessionPrLink(new Map<string, PrStatusResult>([
+      ['bad', { ok: false, owner: 'o', repo: 'r', prNumber: 9, reason: 'gh-not-logged-in' }],
+    ]))).toBeNull();
+  });
+});
 
 describe('currentBuddyName', () => {
   it('uses the current name for a buddy chat on this computer', () => {
