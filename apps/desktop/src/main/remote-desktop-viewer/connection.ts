@@ -61,7 +61,9 @@ export class RemoteViewerConnection {
   private caps: RemoteDesktopCapabilities | null = null;
   private currentDisplayValue: { id: string; name: string } | null = null;
   private preferencesValue = { ...DEFAULT_VIEWER_PREFERENCES };
-  private safetyState = new ViewerSafety();
+  private readonly safetyState: ViewerSafety = new ViewerSafety(
+    () => this.macClipboardPeers().map(peer => peer.safetyState),
+  );
   private clipboardProgress: number | null = null;
   private clipboardGrace = 0;
   private channelRequests = new Map<string, (outcome: RemoteViewerChannelOutcome) => void>();
@@ -688,8 +690,7 @@ export class RemoteViewerConnection {
           },
         );
         check();
-        if (pasted && transfer.macPaste)
-          this.safetyState.recordMacPaste(pasted, this.macClipboardPeers().map(peer => peer.safetyState));
+        if (pasted && transfer.macPaste) this.safetyState.recordMacPaste(pasted);
       } else if (action === 'copy') {
         const result = (await this.deps.request(
           this.target!.deviceId,

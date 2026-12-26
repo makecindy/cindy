@@ -198,6 +198,60 @@ describe('standalone remote viewer authority', () => {
       connection.deactivate();
     },
   );
+  it.each(['inline', 'chunked', 'during write', 'reverse', 'failed', 'other device'])(
+    'keeps an automatic Mac sync distinct from a new copy across monitor windows: %s',
+    async scenario => {
+      const viewers: RemoteViewerConnection[] = [];
+      const first = syncFixture(() => true, viewers);
+      const second = syncFixture(() => true, viewers);
+      const rich = JSON.stringify({ text: 'one', html: '<b>one</b>', rtf: 'one' });
+      let localVersion = '1', remoteVersion = '1', remote = JSON.stringify({ text: 'one' });
+      const write = vi.fn(async () => (localVersion = '3'));
+      const send = vi.fn(async () => {
+        if (scenario === 'failed') throw new Error('DESKTOP_CLIPBOARD_CHANGED');
+        remoteVersion = '3';
+        if (scenario === 'during write') await second.connection.focusChanged();
+        return { version: remoteVersion };
+      });
+      for (const viewer of [first, second]) {
+        viewer.clipboard.version = async () => localVersion;
+        viewer.clipboard.read = async () => rich;
+        viewer.clipboard.write = write;
+        const original = viewer.request.getMockImplementation()!;
+        viewer.request.mockImplementation(async (target, message, check) => {
+          check();
+          if (message.op === 'capabilities')
+            return { platform: 'darwin', clipboardSync: true, clipboardInline: scenario !== 'chunked' };
+          if (message.op === 'clipboardVersion') return { version: remoteVersion };
+          if (message.op === 'clipboardContent') {
+            if (message.action === 'begin') return { id: 'sync' };
+            if (message.action === 'paste' || message.action === 'commit') return send();
+            if (message.action === 'copy') return message.inline
+              ? { length: remote.length, data: remote } : { length: remote.length, id: 'copy' };
+            if (message.action === 'read') return { data: remote };
+          }
+          return original(target, message, check);
+        });
+      }
+      await first.connection.safety(await first.control());
+      if (scenario === 'reverse') remoteVersion = '2';
+      else localVersion = '2';
+      await second.connection.safety(await second.control(scenario === 'other device' ? 'other' : 'target'));
+      await first.connection.focusChanged();
+      if (scenario === 'failed') remoteVersion = '3';
+      await second.connection.focusChanged();
+      expect(send).toHaveBeenCalledTimes(scenario === 'reverse' ? 0 : 1);
+      const writes = ['reverse', 'other device', 'failed'].includes(scenario) ? 1 : 0;
+      expect(write).toHaveBeenCalledTimes(writes);
+      remote = JSON.stringify({ text: 'a real new copy' });
+      remoteVersion = '4';
+      await second.connection.focusChanged();
+      expect(write).toHaveBeenCalledTimes(writes + 1);
+      expect(write).toHaveBeenLastCalledWith(remote, expect.any(String), expect.any(Function));
+      first.connection.deactivate();
+      second.connection.deactivate();
+    },
+  );
   it('keeps the computer sync on across focus changes: one last pass on blur, an immediate one on focus', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     let focused = true;
