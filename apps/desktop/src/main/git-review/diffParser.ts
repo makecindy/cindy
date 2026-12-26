@@ -181,6 +181,14 @@ function parseDiffGit(line: string): { oldPath: string | null; path: string | nu
       path: stripGitPathPrefix(unquoteGitPathToken(newToken)),
     };
   }
+  const middle = (body.length - 1) / 2;
+  if (
+    body[middle] === ' ' && body.startsWith('a/') && body.startsWith('b/', middle + 1)
+    && body.slice(2, middle) === body.slice(middle + 3)
+  ) {
+    const path = stripGitPathPrefix(body.slice(0, middle));
+    return { oldPath: path, path };
+  }
   const quotedMarker = ' "b/';
   const quotedIdx = body.indexOf(quotedMarker);
   const marker = ' b/';

@@ -93,6 +93,19 @@ describe('git-review diffParser', () => {
     });
   });
 
+  it.each(['plan b/notes.txt', 'team b/draft b/notes.txt', '资料 b/概览.md'])(
+    'keeps a repeated unquoted path in a turn patch without raw metadata: %s',
+    (path) => {
+      const patch = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`;
+      const opts = { source: 'turn', idPrefix: 'review' } as const;
+      const diff = parseGitDiff(patch, opts);
+
+      expect(diff).toMatchObject({ path, id: `turn:review:${path}`, additions: 1, deletions: 1, rawPatch: patch });
+      expect(parseGitDiffs(patch, opts)).toEqual([diff]);
+      expect(parseGitDiff(patch, { ...opts, pathHint: 'selected.txt' }).path).toBe('selected.txt');
+    },
+  );
+
   it('uses textual rename paths when an unquoted diff header is ambiguous', () => {
     const diff = parseGitDiff(
       'diff --git a/plan b/old.txt b/plan b/new.txt\n' +
