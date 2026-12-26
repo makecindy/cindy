@@ -61,6 +61,7 @@ import { GitFork } from 'lucide-react';
 import { SelectionQuoteButton } from './SelectionQuoteButton';
 import { copyChatSelection } from './chatSelectionClipboard';
 import {
+  collectRunningAgentTaskKeys,
   groupWorkRuns,
   isCompletedAssistantMessage,
   messageTs,
@@ -3112,6 +3113,10 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
     };
   };
   const childItems = item.children.map(toWorkGroupChild);
+  const pinnedKeys = useMemo(
+    () => item.teammateJournal ? collectRunningAgentTaskKeys(item.children) : [],
+    [item.teammateJournal, item.children],
+  );
   const block = (
     <WorkGroupBlock
       pluginUi={context.pluginUi}
@@ -3130,6 +3135,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
       onJumpToMessage={summary ? onJumpToMessage : undefined}
       highlightClientId={highlightClientId}
       journal={item.teammateJournal}
+      pinnedKeys={pinnedKeys}
       journalTitle={item.isStreaming ? (elapsed) => (
               <TeammateProcessStatus sessionId={context.sessionId}>{elapsed}</TeammateProcessStatus>
             )

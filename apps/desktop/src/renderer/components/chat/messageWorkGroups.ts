@@ -151,6 +151,7 @@ function isWorkChild(it: RenderItem): it is WorkChildItem {
 
 function isRunningAgentTask(it: RenderItem): boolean {
   if (it.type !== 'agent_task') return false;
+  if (isWorkflowTaskItem(it)) return it.update?.status ? it.update.status === 'running' : !it.result;
   const status = deriveAgentTaskStatus(it.update?.status, it.result, {
     persistedStatus: it.persistedStatus,
     durableStatus: it.durableStatus,
@@ -159,6 +160,16 @@ function isRunningAgentTask(it: RenderItem): boolean {
         undefined || subagentSpawnResultIndicatesRunning(it.toolCall?.toolName, it.result, it.update?.provider),
   });
   return status === 'running';
+}
+
+export function collectRunningAgentTaskKeys(items: readonly (RenderItem | WorkGroupChildItem)[]): string[] {
+  const keys: string[] = [];
+  const visit = (item: RenderItem | WorkGroupChildItem) => {
+    if (item.type === 'work_group') item.children.forEach(visit);
+    else if (item.type === 'agent_task' && isRunningAgentTask(item)) keys.push(item.key);
+  };
+  items.forEach(visit);
+  return keys;
 }
 
 function isWorkflowTaskItem(it: RenderItem): boolean {
