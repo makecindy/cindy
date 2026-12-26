@@ -128,23 +128,32 @@ export function usePendingOutboxActions({
             endOutboxBackgroundSend(latest);
           } else {
             endOutboxBackgroundSend(latest);
-            let target = latest;
-            for (;;) {
-              try {
-                await mobileDurableOutbox.update(target, isDurableOutboxUnsent(target)
-                  ? { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined }
-                  : { cancelRequested: true, state: 'confirming', suspended: false, error: undefined });
-                return;
-              } catch (error) {
+            const localCancellation = { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined } as const;
+            const cancellation = { cancelRequested: true, state: 'confirming', suspended: false, error: undefined } as const;
+            try {
+              if (isDurableOutboxUnsent(latest)) await mobileDurableOutbox.update(latest, localCancellation);
+              else await mobileDurableOutbox.update(latest, cancellation);
+            } catch (initialError) {
+              let error = initialError;
+              let previous = latest;
+              // Enqueue and its receipt can each replace the record during cancellation.
+              for (;;) {
                 if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()) throw error;
                 const current = findDurableOutboxRecord(clientId);
                 if (!current || current.historyConfirmed || current.cancelRequested) return;
-                if (current === target || current.item !== latest.item || hasUncreatedHostSession(current) || isDurableCreationDraft(current)) throw error;
+                if (current === previous || current.item !== latest.item || hasUncreatedHostSession(current) || isDurableCreationDraft(current)) throw error;
                 if (current.historyConfirmation) {
                   if (current.historyConfirmation === 'unconfirmed') showConfirm(current);
                   return;
                 }
-                target = current;
+                try {
+                  if (isDurableOutboxUnsent(current)) await mobileDurableOutbox.update(current, localCancellation);
+                  else await mobileDurableOutbox.update(current, cancellation);
+                  return;
+                } catch (retryError) {
+                  previous = current;
+                  error = retryError;
+                }
               }
             }
           }
