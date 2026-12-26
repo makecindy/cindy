@@ -13,6 +13,7 @@ import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, 
 import type { SubscriptionAccountView, SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { CHATGPT_MODEL_PREFIX } from '../../../desktop/src/shared/subscriptionModels.js';
 import type { HostChatgptAccounts } from './chatgptAccountsCore.js';
+import type { HostSubscriptionAccountCommands } from './subscriptionAccountCommandsCore.js';
 import { defaultAccountBound, type createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFacts, HostSubscriptionAccountFactsSource } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
 
@@ -354,7 +355,8 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
   };
 }
 
-export type HostSubscriptionAccounts = ReturnType<typeof createHostSubscriptionAccountsCore>;
+export type HostSubscriptionAccounts = ReturnType<typeof createHostSubscriptionAccountsCore>
+  & Pick<HostSubscriptionAccountCommands, 'signingIn'> & { change: HostSubscriptionAccountCommands['run'] };
 
 let active: HostSubscriptionAccounts | null = null;
 

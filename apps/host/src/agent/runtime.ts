@@ -1029,7 +1029,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }))
     : null;
   const { subscriptionAccounts } = config;
-  subscriptionAccounts?.attachCodex(codex);
+  subscriptionAccounts?.attachCodex(codex, codexAuth);
   const onAccounts = <T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T => subscriptionAccounts?.wrap(agent, {
     readProviderGroupBinding: options.readProviderGroupBinding, routedAccount: readModelGroupRoutedAccount, ...routing,
   }) ?? agent;

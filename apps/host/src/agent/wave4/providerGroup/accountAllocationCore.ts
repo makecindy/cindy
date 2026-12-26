@@ -9,6 +9,7 @@ export interface GroupAccountAllocator {
   readonly readSubscriptionPoolScheduling: ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'];
   canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void): Promise<boolean>;
   memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined;
+  load?(accountId: string): number;
   close(): Promise<void>;
 }
 
@@ -77,7 +78,8 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
     allocator: (): GroupAccountAllocator | null => current(),
     memoryCooling: (provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined =>
       current()?.memoryCooling(provider, accountId),
-    invalidateAccount(provider: SubscriptionProvider, accountId: string, reason: 'quota-reset'): void {
+    load: (accountId: string): number => live?.allocator.load?.(accountId) ?? 0,
+    invalidateAccount(provider: SubscriptionProvider, accountId: string, reason: 'quota-reset' | 'login' | 'logout'): void {
       if (!closed) adopted?.facts.invalidate(provider, accountId, reason);
     },
     async close(): Promise<void> {

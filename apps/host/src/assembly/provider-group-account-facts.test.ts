@@ -9,6 +9,7 @@ import { activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushSt
 import { accountOwnerPrefix, defaultPool, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { setActiveHostSubscriptionAccounts } from '../agent/subscriptionAccountsCore.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import type { SubscriptionAccountChange, HostSubscriptionAccountFactsSource,
   SubscriptionAccountFactsOwner } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
@@ -137,10 +138,19 @@ test('an explicit account switch notice during a read voids it too', async t => 
   assert.equal(await f.below(), true);
 });
 
+test('groups see an account that is being signed in from the account settings', async t => {
+  const f = await fixture(t);
+  let running: string | null = f.accountId;
+  t.after(setActiveHostSubscriptionAccounts({ signingIn: (kind: string, id: string) => kind === 'anthropic' && id === running } as never));
+  assert.equal((await f.pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, true);
+  running = null;
+  assert.notEqual((await f.pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, true);
+});
+
 test('during a hold the facts are refused and nothing is read; after the hold they are read again', async t => {
   const f = await fixture(t);
   assert.equal(await f.below(), true);
-  assert.equal((await f.pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, undefined, 'the production ports never report a sign-in, so only the hold refuses');
+  assert.equal((await f.pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, undefined, 'no sign-in is running, so only the hold refuses');
   f.state.held = true;
   f.state.hold++;
   await assert.rejects(f.pool.accountFacts.facts('anthropic', f.accountId, ok), /PRECONDITION_FAILED|unavailable/i);

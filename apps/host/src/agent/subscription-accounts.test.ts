@@ -42,7 +42,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const configDir = process.env.CLAUDE_CONFIG_DIR ?? '';
 const args = process.argv.slice(2);
-const account = JSON.parse(fs.readFileSync(path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'), 'utf8'));
+if (args.includes('login')) {
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind: 'login', configDir, email: args.includes('--email') ? args[args.indexOf('--email') + 1] : null }) + '\\n');
+  fs.copyFileSync(path.join(process.env.HOME, 'next-claude.json'), path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'));
+  process.exit(0);
+}
+const signedOut = !fs.existsSync(path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'));
+const account = signedOut ? { signedIn: false } : JSON.parse(fs.readFileSync(path.join(configDir || path.join(process.env.HOME, '.claude'), 'fake-account.json'), 'utf8'));
 const record = kind => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, configDir, resume: args.find(arg => arg.startsWith('--resume='))?.slice('--resume='.length) ?? null }) + '\\n');
 const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
 if (args.includes('status')) {
@@ -148,10 +154,12 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
         message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } },
     ].map(row => JSON.stringify({ ...row, sessionId, isSidechain: false, cwd: project, timestamp: '2026-01-01T00:00:00.000Z' })).join('\n') + '\n');
   };
+  const nextLogin = (email: string) => fs.writeFileSync(path.join(home, 'next-claude.json'), JSON.stringify({ signedIn: true, email,
+    rateLimits: { five_hour: { utilization: 10, resets_at: new Date(Date.now() + 3_600_000).toISOString() } } }));
   const fork = () => graph.agent!.forkSdkSession({ sourceSdkSessionId: HISTORY, upToMessageId: undefined, model: MODEL, providerId: 'anthropic', workingDir: project });
   const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'claude-code', model: MODEL, held: () => held,
     started: (id, sdkSessionId) => writeHistory(readAccountBinding(`task:${id}`, 'anthropic')!.accountId, sdkSessionId) });
-  return { config, graph, historyOf, writeHistory, fork, setAccount, launchedAs, calls, editStore, ...tasks, hold: (value: boolean) => { held = value; } };
+  return { config, graph, historyOf, writeHistory, fork, setAccount, nextLogin, directoryOf, launchedAs, calls, editStore, ...tasks, hold: (value: boolean) => { held = value; } };
 }
 
 test('a task on a separately added Claude account starts Claude in that account\'s folder and stays bound to it', unix, async t => {
@@ -555,4 +563,38 @@ test('a companion task on an extra Claude account waits for servicePath, resolve
   assert.deepEqual(f.launchedAs(), [SECOND]);
   assert.deepEqual(resolvedSessions, ['companion-extra-account']);
   assert.ok(assertCurrentCalls > 0);
+});
+
+test('an account added on Host signs in to its own folder and the next task starts with it', unix, async t => {
+  const f = await fixture(t);
+  f.nextLogin('work@example.com');
+
+  const connection = await f.config.subscriptionAccounts.change({ action: 'create', providerId: 'anthropic', loginKey: 'one' });
+
+  const view = await readDefaultSubscriptionPoolView(connection, { localView: true });
+  assert.deepEqual(view.accounts.map(account => [account.identity, account.status]), [['work@example.com', 'ready']]);
+  const folder = f.directoryOf(view.accounts[0]!.id);
+  assert.deepEqual(f.calls('login').map(call => call.configDir), [folder]);
+  assert.equal((await f.config.publicViews()).find((row: { id: string }) => row.id === connection)?.name, 'Claude · work@example.com');
+  await f.runTask('new-task', connection);
+  assert.deepEqual(f.launchedAs(), [folder]);
+});
+
+test('an account signed in again as someone else keeps its task stopped until the right person signs in', unix, async t => {
+  const f = await fixture(t, { [SECOND]: { signedIn: false } });
+  await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === SECOND
+    ? { ...account, lastConfirmedIdentity: `${SECOND}@example.com` } : account) }));
+  await writeAccountBindings(['task:old-task'], 'anthropic', SECOND);
+  const signInAgain = () => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'anthropic', accountId: SECOND, loginKey: 'one' });
+
+  f.nextLogin('someone-else@example.com');
+  await assert.rejects(signInAgain(), { message: 'account_mismatch' });
+  await assert.rejects(f.runTask('old-task', 'anthropic'));
+  assert.deepEqual(f.launchedAs(), []);
+
+  f.nextLogin(`${SECOND}@example.com`);
+  await signInAgain();
+  await f.runTask('old-task', 'anthropic');
+  assert.deepEqual(f.launchedAs(), [SECOND]);
+  assert.deepEqual(f.calls('login').map(call => call.email), [`${SECOND}@example.com`, `${SECOND}@example.com`]);
 });

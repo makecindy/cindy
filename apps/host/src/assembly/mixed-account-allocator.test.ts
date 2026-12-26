@@ -38,6 +38,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.js';
 import { manualTimers } from '../test-support/providerGroupManualTimers.js';
 import { createHostMixedAccountAllocator, createHostSubscriptionCoolingStore } from './mixed-account-allocator.js';
+import { createHostSubscriptionAccountCommands } from '../agent/subscriptionAccountCommandsCore.js';
 import { createHostProviderGroupAccountPorts, type HostProviderGroupAccountPortsDeps } from './provider-group-account-ports.js';
 import { createHostProviderGroupStore, hostProviderGroupOwnerExecution, hostProviderGroupOwnerPool } from './provider-group-owner.js';
 import { hostProviderGroupScheduling } from './provider-group-scheduling.js';
@@ -1456,6 +1457,37 @@ test('occupancy notices from the production ports carry the stamp of the owner t
   assert.deepEqual(tried, [s1]);
   assert.ok(loads().length >= 2);
   assert.ok(loads().every(notice => JSON.stringify(notice.ownerStamp) === JSON.stringify(second)), 'the new owner allocator notifies with its own stamp');
+});
+
+test('an account a group turn holds cannot be removed from the account settings, and one signed in again is read afresh by groups', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const commands = createHostSubscriptionAccountCommands({
+    facts: { facts: async () => null, known: () => null, invalidate() {} }, running: () => 0, clearCooling() {}, captureCheck: () => () => {},
+    signIn: async () => ({}), setConnectionPaused() {}, retire: async () => {}, changed: async () => {},
+  });
+  const remove = (accountId: string) => commands.run({ action: 'remove', providerId: 'openai', accountId });
+  const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
+  const lease = await reserveMixedAccount({ sessionId: randomUUID(), providerId: 'openai', model: MODEL,
+    nativeId: null, agent: 'codex', remote: false, resuming: false, exclude: new Set() }, acquire, ok);
+  assert.equal(lease?.accountId, s1);
+
+  await assert.rejects(remove(s1), { message: 'Account is in use' });
+  assert.deepEqual(readPool('openai')?.accounts.map(account => account.id), [s1, s2]);
+  lease!.release();
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id === s1
+    ? { ...account, linkedLogin: { directory: path.join(path.sep, 'fixture-login'), identity: 'linked@example.invalid', accountKey: 'a'.repeat(64) } } : account) }));
+  assert.equal(await f.run(await f.session(), f.fails('none', [])), 'sent');
+  const reads = f.state.reads;
+  await commands.run({ action: 'login', providerId: 'openai', accountId: s1, loginKey: 'one' });
+  assert.equal(await f.run(await f.session(), f.fails('none', [])), 'sent');
+  assert.ok(f.state.reads > reads, 'the saved sign-in is not reused after a new one');
+  await remove(s1);
+  assert.deepEqual(readPool('openai')?.accounts.map(account => account.id), [s2]);
+
+  await f.allocation.close();
+  await remove(s2);
+  assert.deepEqual(readPool('openai')?.accounts, [], 'closed groups no longer hold accounts back');
 });
 
 test('a quota reset for one account heard on the event hub clears only that account through the production ports, other notices change nothing, and closing the ports stops listening and waits for a reset still being written', async t => {
