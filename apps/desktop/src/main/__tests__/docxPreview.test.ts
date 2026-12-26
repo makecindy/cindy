@@ -221,6 +221,31 @@ function patchZipEntryName(archive: Buffer, from: string, to: string): Buffer {
 }
 
 describe('readDocxPreview', () => {
+  it('resolves numeric heading styles and style-only numbering without guessing from IDs', async () => {
+    const paragraph = (id: string, text: string, extra = '') =>
+      `<w:p><w:pPr><w:pStyle w:val="${id}"/>${extra}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/styles.xml': `<w:styles>
+        <w:style w:type="paragraph" w:styleId="1"><w:name w:val="heading 1"/></w:style>
+        <w:style w:type="paragraph" w:styleId="2"><w:name w:val="章节"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
+        <w:style w:type="paragraph" w:styleId="3"><w:name w:val="正文"/></w:style>
+        <w:style w:type="paragraph" w:styleId="ListBullet"><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+      </w:styles>`,
+      'word/document.xml': `<w:document><w:body>
+        ${paragraph('1', '第一章')}${paragraph('2', '第一节')}${paragraph('3', '说明')}
+        ${paragraph('ListBullet', '要点')}${paragraph('ListBullet', '取消编号', '<w:numPr><w:numId w:val="0"/></w:numPr>')}
+      </w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'heading', level: 1, text: '第一章' },
+      { kind: 'heading', level: 2, text: '第一节' },
+      { kind: 'paragraph', text: '说明' },
+      { kind: 'listItem', ordered: false, level: 0, text: '要点' },
+      { kind: 'paragraph', text: '取消编号' },
+    ]);
+  });
+
   afterAll(() => {
     _testHooks.terminateActiveWorker();
   });

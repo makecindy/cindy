@@ -19,13 +19,14 @@ export interface DocxPreviewProps {
   mtimeMs: number;
   visible?: boolean;
   remote?: boolean;
+  invalidDocumentFallback?: ReactNode;
   localCopyPath?: string | null;
 }
 
 type LoadState =
   | { kind: 'loading' }
   | { kind: 'ready'; key: string; data: DocxPreviewData }
-  | { kind: 'error'; key: string };
+  | { kind: 'error'; key: string; invalidDocument?: boolean };
 
 const HEADING_CLASS: Record<number, string> = {
   1: 'text-20 font-semibold',
@@ -135,6 +136,7 @@ export function DocxPreview({
   mtimeMs,
   visible = true,
   remote = false,
+  invalidDocumentFallback,
   localCopyPath = null,
 }: DocxPreviewProps) {
   const { t } = useTranslation();
@@ -166,11 +168,10 @@ export function DocxPreview({
       })
       .catch((error: unknown) => {
         if (requestIdRef.current !== requestId) return;
-        log.warn('readDocxPreview failed', {
-          relPath,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        setState({ kind: 'error', key: fileKey });
+        const message = error instanceof Error ? error.message : String(error);
+        const invalidDocument = message.includes('[INVALID_PARAMS]');
+        log.warn('readDocxPreview failed', { invalidDocument });
+        setState({ kind: 'error', key: fileKey, invalidDocument });
       });
     return () => {
       requestIdRef.current += 1;
@@ -178,6 +179,7 @@ export function DocxPreview({
   }, [absPath, fileKey, relPath, visible]);
 
   if (state.kind === 'error' && state.key === fileKey) {
+    if (state.invalidDocument && invalidDocumentFallback) return invalidDocumentFallback;
     return (
       <UnrenderablePlaceholder
         workdir={workdir}

@@ -216,6 +216,26 @@ describe('DocxPreview', () => {
     expect(readCached).not.toHaveBeenCalled();
   });
 
+  it('recovers plain text from a cached copy with a docx extension', async () => {
+    readDocxPreview.mockRejectedValue(new Error('[INVALID_PARAMS] Invalid or unsupported document archive'));
+    readCached.mockResolvedValue({ ok: true, kind: 'text', content: 'PLAINBODY', truncated: true });
+    render(
+      <FileBodyView
+        workdir="/remote/work"
+        relPath="report.docx"
+        deviceId="device-a"
+        content={{
+          kind: 'cached',
+          stat: { relPath: 'report.docx', type: 'file', size: 1234, mtimeMs: 1000 },
+          cachePath: '/cache/report.docx',
+        }}
+      />,
+    );
+    expect(await screen.findByText('PLAINBODY')).toBeTruthy();
+    expect(screen.getByText('ccAgent.workdirBrowse.fileBody.cachedTruncatedNotice')).toBeTruthy();
+    expect(readCached).toHaveBeenCalledWith({ cachePath: '/cache/report.docx' });
+  });
+
   it('falls back to the cached placeholder when a remote docx cannot be parsed', async () => {
     readDocxPreview.mockRejectedValue(new Error('[PRECONDITION_FAILED] document content exceeds the size limit'));
     render(

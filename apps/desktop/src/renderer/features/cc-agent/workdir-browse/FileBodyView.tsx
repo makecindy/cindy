@@ -1439,36 +1439,22 @@ function CachedFileBody({
   const sep = Math.max(cachePath.lastIndexOf('/'), cachePath.lastIndexOf('\\'));
   const cacheDir = cachePath.slice(0, sep);
   const cacheBase = cachePath.slice(sep + 1);
-  const { t } = useTranslation();
-  const [text, setText] = useState<string | null>(null);
-  const [textTruncated, setTextTruncated] = useState(false);
-  const [probed, setProbed] = useState(false);
   const isImg = isImagePath(stat.relPath);
   const isPdf = isPdfPath(stat.relPath);
   const isXlsx = isXlsxPath(stat.relPath);
   const isDocx = isDocxPath(stat.relPath);
   const isVideo = isVideoPath(stat.relPath);
-  const showLoading = useDelayedFlag(!probed && !isImg && !isPdf && !isXlsx && !isDocx);
-
-  useEffect(() => {
-    setText(null);
-    setTextTruncated(false);
-    setProbed(false);
-    if (isImg || isPdf || isVideo || isXlsx || isDocx) return;
-    let cancelled = false;
-    void window.electronAPI.fileBrowser.readCached({ cachePath }).then((res) => {
-      if (cancelled) return;
-      if (res.ok && res.kind === 'text') {
-        setText(res.content);
-        setTextTruncated(res.truncated === true);
-      }
-      setProbed(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [cachePath, isImg, isPdf, isVideo, isXlsx, isDocx]);
-
+  const textFallback = (
+    <CachedTextBody
+      key={JSON.stringify([cachePath, stat.size, stat.mtimeMs])}
+      workdir={workdir}
+      stat={stat}
+      cachePath={cachePath}
+      cacheDir={cacheDir}
+      cacheBase={cacheBase}
+      visible={visible}
+    />
+  );
   if (isImg) {
     return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
   }
@@ -1491,6 +1477,7 @@ function CachedFileBody({
   if (isDocx) {
     return (
       <DocxPreview
+        invalidDocumentFallback={visible ? textFallback : null}
         workdir={cacheDir}
         relPath={cacheBase}
         size={stat.size}
@@ -1509,6 +1496,45 @@ function CachedFileBody({
       />
     );
   }
+  return textFallback;
+}
+
+function CachedTextBody({
+  workdir, stat, cachePath, cacheDir, cacheBase, visible,
+}: {
+  workdir: string;
+  stat: { relPath: string; size: number; mtimeMs: number };
+  cachePath: string;
+  cacheDir: string;
+  cacheBase: string;
+  visible: boolean;
+}) {
+  const { t } = useTranslation();
+  const [text, setText] = useState<string | null>(null);
+  const [textTruncated, setTextTruncated] = useState(false);
+  const [probed, setProbed] = useState(false);
+  const showLoading = useDelayedFlag(!probed);
+
+  useEffect(() => {
+    setText(null);
+    setTextTruncated(false);
+    setProbed(false);
+    let cancelled = false;
+    void window.electronAPI.fileBrowser.readCached({ cachePath }).then((res) => {
+      if (cancelled) return;
+      if (res.ok && res.kind === 'text') {
+        setText(res.content);
+        setTextTruncated(res.truncated === true);
+      }
+      setProbed(true);
+    }, () => {
+      if (!cancelled) setProbed(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [cachePath]);
+
   const isCachedSvg = /\.svg$/i.test(stat.relPath) && !isDrawioPath(stat.relPath);
   const isCachedCsv = isCsvPath(stat.relPath);
   if (text !== null && (isCachedSvg || isCachedCsv)) {

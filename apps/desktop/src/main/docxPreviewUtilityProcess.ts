@@ -19,7 +19,7 @@ const MIN_DOCX_RATIO_CHECK_BYTES = 1024 * 1024;
 const MAX_DOCX_COMPRESSION_RATIO = 100;
 const MAX_DOCX_ZIP_ENTRIES = 4096;
 const MAX_DOCUMENT_XML_BYTES = 16 * 1024 * 1024;
-const MAX_NUMBERING_XML_BYTES = 4 * 1024 * 1024;
+const MAX_METADATA_XML_BYTES = 4 * 1024 * 1024;
 const MAX_DOCX_TEXT_ENTRIES = 50_000;
 const MAX_DOCX_TEXT_LENGTH = 500_000;
 const MAX_DOCX_BLOCKS = 5_000;
@@ -48,6 +48,7 @@ interface ZipEntryInfo {
 }
 
 interface ParseContext {
+  styles: Map<string, ParagraphStyle>;
   deadline: number;
   truncated: boolean;
   textEntries: number;
@@ -449,41 +450,64 @@ function parseNumberingFormats(xml: string): Map<string, string> {
   return formats;
 }
 
+interface ParagraphStyle {
+  headingLevel?: number;
+  numId?: string;
+  ilvl?: string;
+}
+
+function paragraphProperties(properties: string): ParagraphStyle {
+  const outline = /<w:outlineLvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(properties)?.[2];
+  const numPr = firstElementContent(properties, 'numPr') ?? '';
+  return {
+    headingLevel: outline === undefined ? undefined : Number(outline) < 9 ? Number(outline) + 1 : 0,
+    numId: /<w:numId\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(numPr)?.[2],
+    ilvl: /<w:ilvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(numPr)?.[2],
+  };
+}
+
+function namedHeadingLevel(name: string): number | undefined {
+  if (/^title$/i.test(name)) return 1;
+  const match = /^heading\s*([1-9])$/i.exec(name);
+  return match ? Number(match[1]) : undefined;
+}
+
+function parseParagraphStyles(xml: string): Map<string, ParagraphStyle> {
+  const styles = new Map<string, ParagraphStyle>();
+  iterateElements(xml, 'style', (openTag, content) => {
+    const id = readAttr(openTag, 'styleId');
+    const type = readAttr(openTag, 'type');
+    if (!id || (type && type !== 'paragraph')) return;
+    const style = paragraphProperties(firstElementContent(content, 'pPr') ?? '');
+    const name = /<w:name\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
+    if (name) style.headingLevel ??= namedHeadingLevel(name.trim());
+    styles.set(id, style);
+  });
+  return styles;
+}
+
 function parseParagraphBlock(
   paragraphXml: string,
   numbering: Map<string, string>,
   ctx: ParseContext,
 ): DocxPreviewBlock | null {
   const properties = firstElementContent(paragraphXml, 'pPr') ?? '';
-  const style = /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(properties)?.[2]?.trim() ?? '';
-  let headingLevel = 0;
-  const headingMatch = /^heading\s*([1-9])$/i.exec(style);
-  if (headingMatch) {
-    headingLevel = Number(headingMatch[1]);
-  } else if (/^title$/i.test(style)) {
-    headingLevel = 1;
-  } else {
-    const outlineMatch = /<w:outlineLvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(properties);
-    if (outlineMatch) {
-      const outlineLevel = Number(outlineMatch[2]);
-      if (outlineLevel >= 0 && outlineLevel <= 8) headingLevel = outlineLevel + 1;
-    }
-  }
+  const id = /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(properties)?.[2]?.trim() ?? '';
+  const style = ctx.styles.get(id);
+  const direct = paragraphProperties(properties);
+  const headingLevel = direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(id) ?? 0;
   const text = extractParagraphText(paragraphXml, ctx);
   if (!text) return null;
   if (headingLevel > 0) {
     return { kind: 'heading', level: Math.min(headingLevel, MAX_HEADING_LEVEL), text };
   }
-  const numPr = firstElementContent(properties, 'numPr');
-  if (numPr) {
-    const numId = /<w:numId\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(numPr)?.[2];
-    if (numId && numId !== '0') {
-      const ilvl = Number(/<w:ilvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(numPr)?.[2] ?? '0');
-      const level = Number.isFinite(ilvl) ? Math.max(0, Math.min(8, ilvl)) : 0;
-      const format = numbering.get(`${numId}:${level}`) ?? numbering.get(`${numId}:0`);
-      const ordered = format !== undefined && format !== 'bullet' && format !== 'none';
-      return { kind: 'listItem', ordered, level, text };
-    }
+  const numId = direct.numId ?? style?.numId;
+  if (numId && numId !== '0') {
+    const ilvl = Number(direct.ilvl ?? style?.ilvl ?? '0');
+    const level = Number.isFinite(ilvl) ? Math.max(0, Math.min(8, ilvl)) : 0;
+    const format = numbering.get(`${numId}:${level}`) ?? numbering.get(`${numId}:0`);
+    const ordered = format !== undefined && format !== 'bullet' && format !== 'none';
+    return { kind: 'listItem', ordered, level, text };
   }
   return { kind: 'paragraph', text };
 }
@@ -607,18 +631,19 @@ export async function parseDocxBuffer(
     checkDeadline(deadline);
     const documentBytes = readZipEntryBytes(bytes, documentEntry, MAX_DOCUMENT_XML_BYTES);
     checkDeadline(deadline);
-    let numbering = new Map<string, string>();
-    const numberingInfo = entries.find(
-      (entry) => entry.name.toLowerCase() === 'word/numbering.xml' && !entry.name.endsWith('/'),
-    );
-    if (numberingInfo && numberingInfo.uncompressedSize <= MAX_NUMBERING_XML_BYTES) {
-      const numberingBytes = readZipEntryBytes(bytes, numberingInfo, MAX_NUMBERING_XML_BYTES);
-      checkDeadline(deadline);
-      numbering = parseNumberingFormats(new TextDecoder('utf-8').decode(numberingBytes));
-    }
     const decoder = new TextDecoder('utf-8');
+    function readMetadata(name: string): string {
+      const entry = entries.find((item) => item.name.toLowerCase() === name);
+      if (!entry || entry.uncompressedSize > MAX_METADATA_XML_BYTES) return '';
+      const xml = decoder.decode(readZipEntryBytes(bytes, entry, MAX_METADATA_XML_BYTES));
+      checkDeadline(deadline);
+      return xml;
+    }
+    const numbering = parseNumberingFormats(readMetadata('word/numbering.xml'));
+    const styles = parseParagraphStyles(readMetadata('word/styles.xml'));
     const documentXml = decoder.decode(documentBytes).replace(/^\uFEFF/, '');
     const ctx: ParseContext = {
+      styles,
       deadline,
       truncated: false,
       textEntries: 0,
