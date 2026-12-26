@@ -223,17 +223,16 @@ export function hasRebaseReflogAction(repoRoot: string, action: string): Promise
   });
 }
 
-// A failed signed pick is rescheduled without an unmerged index or stopped-sha.
 export function signedRebasePick(dir: string, backend: string): string | undefined {
-  if (!lstatSync(path.join(dir, 'gpg_sign_opt'), { throwIfNoEntry: false })?.isFile()) return;
+  if (!lstatSync(path.join(dir, 'gpg_sign_opt'), { bigint: true, throwIfNoEntry: false })?.isFile()) return;
   const file = path.join(dir, backend === 'merge' ? 'done' : 'original-commit');
-  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
+  if (!lstatSync(file, { bigint: true, throwIfNoEntry: false })?.isFile()) return;
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
-    const stat = fstatSync(fd);
+    const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile()) return;
     const tail = Buffer.alloc(8192);
-    const count = readSync(fd, tail, 0, tail.length, Math.max(0, stat.size - tail.length));
+    const count = readSync(fd, tail, 0, tail.length, Math.max(0, Number(stat.size) - tail.length));
     const text = tail.toString('utf8', 0, count).trimEnd();
     const oid = backend === 'merge' ? /(?:^|\n)pick ([0-9a-f]+) [^\n]*$/.exec(text)?.[1] : text;
     return oid && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid) ? oid : undefined;
