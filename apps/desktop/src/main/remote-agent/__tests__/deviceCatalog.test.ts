@@ -186,7 +186,7 @@ it('treats refused remote plugins as absent only for catalog discovery and keeps
     await expect(readRemotePluginEngines('device-b', { catalog: true })).resolves.toEqual([]);
   }
   expect(deviceLink.remoteBackgroundInvoke).toHaveBeenLastCalledWith(
-    'device-b', expect.any(String), [], { emptyPluginListOnShareRefusal: true },
+    'device-b', expect.any(String), [{ includeIcons: false, staleWhileRevalidate: true }], { emptyPluginListOnShareRefusal: true },
   );
   deviceLink.remoteBackgroundInvoke.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'ACCESS_REVOKED' }));
   await expect(readRemotePluginEngines('device-b', { catalog: true })).resolves.toEqual([]);
@@ -196,6 +196,18 @@ it('treats refused remote plugins as absent only for catalog discovery and keeps
   await expect(readRemotePluginEngines('device-b', { catalog: true })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
   deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
   await expect(readRemotePluginEngines('device-b')).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+});
+
+it('uses stale-while-revalidate only for display reads and forces fresh models for admission', async () => {
+  deviceLink.remoteBackgroundInvoke.mockResolvedValue({ ok: true, result: { engines: [] } });
+  await readRemotePluginEngines('device-b');
+  expect(deviceLink.remoteBackgroundInvoke).toHaveBeenLastCalledWith(
+    'device-b', expect.any(String), [{ includeIcons: false, staleWhileRevalidate: true }],
+  );
+  await readRemotePluginEngines('device-b', { forAdmission: true });
+  expect(deviceLink.remoteBackgroundInvoke).toHaveBeenLastCalledWith(
+    'device-b', expect.any(String), [{ includeIcons: false, forceRefresh: true }],
+  );
 });
 
 it.each(['builtin', 'acp'] as const)(

@@ -2491,6 +2491,46 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('publishes a saved GIF buddy avatar to the cloud actor profile', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { readFile: readMedia } = await import('../../../cindy-media/blobStore.desktop');
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar-publish.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      const profile = await readCompanionActorProfile('bot-1');
+      const name = profile.profile.displayName;
+      const actor = { id: 'cloud-actor', name, avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const { api, calls } = fakeApi(() => ({}));
+      const uploaded: Array<{ mimeType: string; byteLength: number }> = [];
+      await publishCompanionActorProfile({
+        actor,
+        ...profile,
+        api,
+        assertCurrent() {},
+        readAvatar: readMedia,
+        async uploadAvatar(media) {
+          uploaded.push({ mimeType: media.mimeType, byteLength: media.buffer.byteLength });
+          return 'https://cdn.example/companion.gif';
+        },
+      });
+      expect(uploaded).toEqual([{ mimeType: 'image/gif', byteLength: gif.byteLength }]);
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name, avatar: 'https://cdn.example/companion.gif', avatarSource: expect.any(String) },
+        actorId: undefined,
+      });
+      expect(actor).toMatchObject({ name, avatar: 'https://cdn.example/companion.gif' });
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
   it('rejects an untrusted source chooser before opening a file dialog', async () => {
     h.showOpenDialog.mockClear();
     vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
@@ -3038,6 +3078,21 @@ describe('Bot canonical Session lifecycle', () => {
     } finally {
       modelSettings.setBotModelGroupPreview(null);
     }
+  });
+
+  it('reuses a group lane when the bot profile follows an ultrafast route', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary', providerId: 'openai', fastMode: 'ultrafast' }));
+    const ensure = () => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    const first = await ensure();
+    if (!first.ok) throw new Error(first.message);
+    expect(first.created).toBe(true);
+    expect(h.sqlite!.prepare('SELECT fast_mode FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ fast_mode: 2 });
+    await expect(ensure()).resolves.toMatchObject({ ok: true, sessionId: first.sessionId, created: false });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
   });
 
   it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {

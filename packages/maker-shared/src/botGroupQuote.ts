@@ -159,12 +159,17 @@ export type BotGroupQuoteDisplay =
   | { state: 'snapshot'; authorName: string; excerpt: string; attachmentCount: number; attachmentName: string | null }
   | { state: 'deleted'; authorName: string };
 
+type BotGroupQuoteSourceMessage = Pick<BotGroupMessageView, 'id' | 'deleted' | 'threadRootId' | 'authorName' | 'content' | 'attachments' | 'task'>;
+
 export function resolveBotGroupQuote(
   quote: BotGroupQuoteView,
-  loaded: readonly Pick<BotGroupMessageView, 'id' | 'deleted' | 'threadRootId' | 'authorName' | 'content' | 'attachments' | 'task'>[],
+  loaded: readonly BotGroupQuoteSourceMessage[] | ReadonlyMap<string, BotGroupQuoteSourceMessage>,
   rootId?: string | null,
 ): BotGroupQuoteDisplay {
-  const original = loaded.find((message) => message.id === quote.messageId && isBotGroupQuoteSource(message, rootId));
+  const candidate = 'get' in loaded
+    ? loaded.get(quote.messageId)
+    : loaded.find((message) => message.id === quote.messageId && isBotGroupQuoteSource(message, rootId));
+  const original = candidate && isBotGroupQuoteSource(candidate, rootId) ? candidate : undefined;
   if (quote.originalDeleted) return { state: 'deleted', authorName: original?.authorName || quote.authorName };
   if (!original) return { state: 'snapshot', authorName: quote.authorName, excerpt: botGroupQuoteExcerpt(quote.excerpt),
     attachmentCount: quote.attachmentCount, attachmentName: quote.attachmentName };

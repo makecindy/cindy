@@ -83,6 +83,7 @@ describe('Chat Server cloud companions', () => {
   let service: BotGroupChatService;
   let deps: BotGroupChatServiceDeps;
   let host: CompanionCloudHost & { deliverToCanonical: ReturnType<typeof vi.fn> };
+  let info: ReturnType<typeof vi.fn>;
   let me: Record<string, unknown>;
   let home: string | null;
   let patch: (body: unknown) => { status?: number; body: unknown };
@@ -125,7 +126,8 @@ describe('Chat Server cloud companions', () => {
       readValues: async () => [], canonicalSession: async () => null, rowsAfter: async () => [], latestRows: async () => [],
       deliverToCanonical: vi.fn(async () => ({ ok: true as const })),
     };
-    deps = { ensureLane: vi.fn(), abortLane: vi.fn(async () => {}), dispatch: vi.fn(), companionCloud: host } as unknown as BotGroupChatServiceDeps;
+    info = vi.fn();
+    deps = { ensureLane: vi.fn(), abortLane: vi.fn(async () => {}), dispatch: vi.fn(), companionCloud: host, log: { info, warn: vi.fn() } } as unknown as BotGroupChatServiceDeps;
     service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.restoreAllMocks(); });
@@ -649,6 +651,7 @@ describe('Chat Server cloud companions', () => {
     expect(results[0]![2]).toMatchObject({ action: 'complete', continueDiscussion: false });
     expect(results[0]![2]).not.toHaveProperty('content');
     expect(results[0]![3]).toBe(botActor);
+    expect(info.mock.calls.filter(([text]) => text === 'Group execution completed without a reply')).toEqual([]);
   });
 
   it('preserves direct-room completion when the canonical task accepts during cancellation', async () => {

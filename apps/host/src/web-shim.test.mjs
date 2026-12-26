@@ -607,6 +607,51 @@ test('sidebar changes reach the Host as single operations, never as the page mir
   assert.deepEqual(Array.from(b.api.sidebarSettings.loadSnapshot().hiddenProjectKeys), saved.hiddenProjectKeys);
 });
 
+test('interaction_dismissed events forward string withdrawalReason to browser subscribers without decision', async () => {
+  const frames = [
+    {
+      seq: 1,
+      type: 'interaction_dismissed',
+      sessionId: 'task',
+      requestId: 'ask-1',
+      reason: 'question_withdrawn',
+      withdrawalReason: '已从日志确认',
+      decision: { kind: 'ask_user_question', answers: { q1: 'private-draft' } },
+    },
+    {
+      seq: 2,
+      type: 'interaction_dismissed',
+      sessionId: 'task',
+      requestId: 'ask-empty',
+      reason: 'question_withdrawn',
+      withdrawalReason: '',
+    },
+    {
+      seq: 3,
+      type: 'interaction_dismissed',
+      sessionId: 'task',
+      requestId: 'ask-nonstring',
+      reason: 'question_withdrawn',
+      withdrawalReason: 123,
+    },
+  ];
+  const b = browser(() => ({}), source, () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+  } })));
+  const dismissed = [];
+  const agentEvents = [];
+  b.api.maker.onEvent(event => agentEvents.push(event));
+  b.api.maker.onInteractionDismissed(payload => dismissed.push(payload));
+  for (let n = 0; n < 40; n++) await Promise.resolve();
+  b.close();
+  assert.deepEqual(agentEvents, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(dismissed)), [
+    { sessionId: 'task', requestId: 'ask-1', reason: 'question_withdrawn', withdrawalReason: '已从日志确认' },
+    { sessionId: 'task', requestId: 'ask-empty', reason: 'question_withdrawn', withdrawalReason: '' },
+    { sessionId: 'task', requestId: 'ask-nonstring', reason: 'question_withdrawn' },
+  ]);
+});
+
 test('synchronous preload reads stay synchronous when the Host has no value for them', () => {
   const b = browser();
   for (const read of [b.api.voiceInput.getHistory, b.api.voiceInput.getHistoryForRefinement]) {
