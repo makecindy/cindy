@@ -299,8 +299,35 @@ describe("PiAgent native auto-compaction ownership", () => {
       expect((await handle.getContextUsage!()).totalTokens).toBe(12_000);
       expect(handle.getUsageSnapshot().contextTokens).toBe(12_000);
       knobs.contextTokens = 0;
-      knobs.contextTree = { leafId: 'compact', tree: [{ entry: { id: 'compact', type: 'compaction', parentId: null }, children: [] }] };
       expect((await handle.getContextUsage!()).totalTokens).toBe(0);
+    } finally { await handle.close(); }
+  });
+
+  it.each(['rejection', 'compaction'] as const)('keeps the newer %s measurement when native stats omit usage', async (measurement) => {
+    knobs.contextTree = { leafId: 'valid', tree: [{ entry: { id: 'valid', parentId: null, type: 'message',
+      message: { role: 'assistant', usage: { input: 33_375 } } }, children: [] }] };
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'newer-usage', workingDir: cwd, model: 'm', providerId: 'xd',
+    });
+    try {
+      expect((await handle.getContextUsage!()).totalTokens).toBe(33_375);
+      const measuredTokens = measurement === 'rejection' ? 47_011 : 12_000;
+      if (measurement === 'rejection') {
+        knobs.onEvent?.({ type: 'agent_start' });
+        knobs.onEvent?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', content: [],
+          errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)' } });
+        knobs.onEvent?.({ type: 'agent_settled' });
+      } else {
+        knobs.onEvent?.({ type: 'compaction_start', reason: 'manual' });
+        knobs.onEvent?.({ type: 'compaction_end', reason: 'manual', result: { estimatedTokensAfter: measuredTokens } });
+      }
+      expect(handle.getUsageSnapshot().contextTokens).toBe(measuredTokens);
+      knobs.rpcCalls = [];
+      expect((await handle.getContextUsage!()).totalTokens).toBe(measuredTokens);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(measuredTokens);
+      expect(knobs.rpcCalls.some(call => call.type === 'get_tree')).toBe(false);
+      knobs.contextStatsFailure = true;
+      expect((await handle.getContextUsage!()).totalTokens).toBe(measuredTokens);
     } finally { await handle.close(); }
   });
 

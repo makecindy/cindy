@@ -676,6 +676,85 @@ describe('DrizzleScheduleStorage queue overload retries', () => {
     }
   });
 
+  async function waitForRule(rule: FailRule): Promise<void> {
+    for (let i = 0; i < 500 && !rule.fired; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(rule.fired).toBe(true);
+  }
+
+  it('pause during a manual runNow insert retry waits and cancels dispatch before the task runs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const harness = createOverloadHarness();
+    try {
+      await seedScheduledRun(harness);
+      const fire = vi.fn(async () => ({ sessionId: 'sess-run', resultText: 'done' }));
+      const scheduler = new Scheduler({
+        storage: harness.storage,
+        runner: { fire },
+        tickIntervalMs: 60_000_000,
+        suspendGapMs: 0,
+      });
+      await scheduler.start();
+      const rule = harness.failNext(isInsertScheduleRun);
+      const runNow = scheduler.runNow('sch-1').then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      );
+      for (let i = 0; i < 100 && !rule.fired; i += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rule.fired).toBe(true);
+      let pauseSettled = false;
+      const pausing = scheduler.pause('sch-1').then((value) => {
+        pauseSettled = true;
+        return value;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const settledBeforeRetry = pauseSettled;
+      await vi.advanceTimersByTimeAsync(150);
+      const paused = await pausing;
+      expect(settledBeforeRetry).toBe(false);
+      expect(paused.status).toBe('paused');
+      const result = await runNow;
+      expect(result.ok).toBe(false);
+      expect(fire).not.toHaveBeenCalled();
+      expect(harness.sqlite.prepare('SELECT status FROM schedule_runs').all()).toEqual([
+        { status: 'aborted' },
+      ]);
+      await scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+      harness.close();
+    }
+  });
+
+  it('pause during a webhook dispatch get retry defers instead of running the paused schedule', async () => {
+    const harness = createOverloadHarness();
+    try {
+      await seedScheduledRun(harness);
+      const fire = vi.fn(async () => ({ sessionId: 'sess-run', resultText: 'done' }));
+      const scheduler = new Scheduler({
+        storage: harness.storage,
+        runner: { fire },
+        tickIntervalMs: 60_000_000,
+        suspendGapMs: 0,
+      });
+      await scheduler.start();
+      const rule = harness.failNext(isGetSchedule);
+      const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
+      const dispatch = scheduler.dispatchEvent('sch-1', { kind: 'webhook', webhook });
+      await waitForRule(rule);
+      const paused = await scheduler.pause('sch-1');
+      expect(paused.status).toBe('paused');
+      await expect(dispatch).resolves.toMatchObject({ deferred: true });
+      expect(fire).not.toHaveBeenCalled();
+      expect(harness.sqlite.prepare('SELECT COUNT(*) AS n FROM schedule_runs').get()).toEqual({ n: 0 });
+      await scheduler.stop();
+    } finally {
+      harness.close();
+    }
+  });
+
   it('stops after two retries and surfaces a third queue overload', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const harness = createOverloadHarness();

@@ -2557,7 +2557,7 @@ export class PiAgent extends BaseAgent {
           resumeSessionId: opts.resumeSessionId,
         });
         nativeProviders = (resolved?.providers ?? []).filter(provider =>
-          !provider.nativeAuth || (!remote && !hosted && !reviewMode));
+          !provider.nativeAuth || (!remote && !hosted));
         nativeEnv = resolved?.env ?? {};
       } catch (err) {
         if (err instanceof PiNativeProviderProxyNotReadyError) throw err;
@@ -8864,9 +8864,9 @@ export class PiAgent extends BaseAgent {
         )?.contextUsage;
         const nativeTokens = contextUsage?.tokens;
         const validNativeTokens = typeof nativeTokens === 'number' && Number.isFinite(nativeTokens) && nativeTokens >= 0;
-        const recoveredTokens = validNativeTokens && nativeTokens > 0
+        const recoveredTokens = validNativeTokens
           ? nativeTokens
-          : (await restoreContextTokensFromTree()) || (validNativeTokens ? nativeTokens : ctx.contextTokens);
+          : previousContextTokens > 0 ? previousContextTokens : await restoreContextTokensFromTree();
         const totalTokens = generation === ctx.turnGeneration && previousContextTokens === ctx.contextTokens
           ? recoveredTokens : ctx.contextTokens;
         ctx.contextTokens = totalTokens;
