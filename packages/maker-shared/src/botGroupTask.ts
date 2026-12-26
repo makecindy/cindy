@@ -141,12 +141,24 @@ function stripMarkdownBlockPrefixes(raw: string): string {
 function replyDelimiterEnds(input: string): Map<number, number> {
   const ends = new Map<number, number>();
   const parens: number[] = [];
-  const delimiters = /\\[\\()]|\((?:[ \t]*<(?:\\.|[^<>\\])*>)?|[ \t](?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))|\)/g;
-  for (const { 0: token, index } of input.matchAll(delimiters)) {
-    if (token.startsWith('(')) parens.push(index);
-    else if (token === ')') {
+  const delimiters = /\\[\\()]|\(|\)|[ \t]["']/g;
+  const angle = /[ \t]*<(?:\\.|[^<>\\])*>/y;
+  const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))/y;
+  for (let match; (match = delimiters.exec(input)); ) {
+    const { 0: token, index } = match;
+    if (token === '(') {
+      parens.push(index);
+      angle.lastIndex = index + 1;
+      if (input[index - 1] === ']' && angle.test(input)) delimiters.lastIndex = angle.lastIndex;
+    } else if (token === ')') {
       const open = parens.pop();
       if (open !== undefined) ends.set(open, index);
+    } else if (!token.startsWith('\\')) {
+      const open = parens.at(-1);
+      title.lastIndex = index + 1;
+      if (open !== undefined && input[open - 1] === ']' && title.test(input)) {
+        delimiters.lastIndex = title.lastIndex;
+      }
     }
   }
   const ticks = new Map<number, number>();
@@ -172,7 +184,8 @@ function plainReplyLine(input: string): string {
   const labels: number[] = [];
   const ends = replyDelimiterEnds(input);
   let cursor = 0;
-  const tokens = /\\[\\!`\[\]$]|(\${1,2})(?=\S)(?:\\[^`]|[^\\`$])+(?<!\s)\1(?!\d)|!?\[|\]|`+/g;
+  const tokens =
+    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’])+|\\[\\!`\[\]$]|(\${1,2})(?=\S)(?:\\[^`]|(?!https?:\/\/)[^\\`$])+(?<!\s)\1(?!\d)|!?\[|\]|`+/gi;
   while (cursor < input.length) {
     tokens.lastIndex = cursor;
     const match = tokens.exec(input);

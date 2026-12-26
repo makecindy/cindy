@@ -131,6 +131,14 @@ describe('live group task card (revision 2)', () => {
     ['**X _Y_ https://example.test/x**!', 'X Y https://example.test/x!'],
     ['*Read https://example.test/a__b*。', 'Read https://example.test/a__b。'],
     ['（_See https://example.test/a__b_）', '（See https://example.test/a__b）'],
+    ['Done (see "[report](report.md)").', 'Done (see "report").'],
+    ['See https://example.test/$a and [guide](guide.md) at https://example.test/$b', 'See https://example.test/$a and guide at https://example.test/$b'],
+    ['Done (see \'[report](rep "size (")\').', 'Done (see \'report\').'],
+    ['See ("[a](x)" and "[b](y)")', 'See ("a" and "b")'],
+    ['Check [docs](page "see \\"notes\\" (")', 'Check docs'],
+    ['See [https://example.test/$a](guide) and [B](ref) https://example.test/$b', 'See https://example.test/$a and B https://example.test/$b'],
+    ['$3 for [docs](a) https://example.test/$a', '$3 for docs https://example.test/$a'],
+    ['See https://example.test/$a。**[表](ref)**，再读 https://example.test/$b', 'See https://example.test/$a。表，再读 https://example.test/$b'],
   ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
