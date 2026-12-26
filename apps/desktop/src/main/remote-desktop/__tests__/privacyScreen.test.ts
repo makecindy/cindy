@@ -2092,6 +2092,101 @@ it('keeps the current appearance without persisting custom when the custom image
   }
 });
 
+it('does not let an earlier custom appearance validation overwrite a later appearance change or clear', async () => {
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' },
+    getSystemVersion: { value: () => '15.0' },
+    execPath: { value: '/Applications/Cindy.app/Contents/MacOS/Cindy' },
+  }));
+  setSharpForTest(sharp);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-away-cover-'));
+  const source = path.join(userDataDir, 'source.png');
+  await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: 20, g: 80, b: 160 } } })
+    .png()
+    .toFile(source);
+  state.userDataDir = userDataDir;
+  state.pickImage.mockResolvedValue({ canceled: false, filePaths: [source] });
+  away.permission.mockResolvedValue('granted');
+  const settings: {
+    enabled: boolean;
+    delaySeconds: 30;
+    appearance: AwayGuardAppearance;
+    customImage: string | null;
+  } = { enabled: true, delaySeconds: 30, appearance: 'black', customImage: null };
+  try {
+    vi.mocked(ipcMain.handle).mockClear();
+    registerAwayGuardIpc({
+      read: () => settings,
+      writeEnabled: (next) => { settings.enabled = next; },
+      writeDelay: vi.fn(),
+      writeAppearance: (next) => { settings.appearance = next; },
+      writeCustomImage: (next, appearance) => {
+        settings.customImage = next;
+        settings.appearance = appearance;
+      },
+    });
+    const handler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === channel)![1];
+    const event = {} as Electron.IpcMainInvokeEvent;
+    const setAppearance = handler(AWAY_GUARD_SET_APPEARANCE_CHANNEL);
+    const choose = handler(AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL);
+    const clear = handler(AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL);
+    const stored = path.join(userDataDir, 'away-guard', AWAY_GUARD_CUSTOM_IMAGE_FILE);
+
+    await choose(event);
+    await setAppearance(event, 'black');
+
+    let step = 0;
+    const replaceWithUncachedWebp = async () => {
+      step += 1;
+      const webp = await sharp({
+        create: { width: 32, height: 32, channels: 3, background: { r: step * 40, g: 80, b: 160 } },
+      })
+        .webp()
+        .toBuffer();
+      fs.writeFileSync(stored, webp);
+    };
+
+    await replaceWithUncachedWebp();
+    const customBeforeDefault = setAppearance(event, 'custom');
+    const defaultAfterCustom = setAppearance(event, 'default');
+    const [staleCustomForDefault, latestDefault] = await Promise.all([customBeforeDefault, defaultAfterCustom]);
+    expect(latestDefault).toMatchObject({ appearance: 'default' });
+    expect(staleCustomForDefault).toMatchObject({ appearance: 'default' });
+    expect(settings.appearance).toBe('default');
+
+    await replaceWithUncachedWebp();
+    const customBeforeBlack = setAppearance(event, 'custom');
+    const blackAfterCustom = setAppearance(event, 'black');
+    const [staleCustomForBlack, latestBlack] = await Promise.all([customBeforeBlack, blackAfterCustom]);
+    expect(latestBlack).toMatchObject({ appearance: 'black' });
+    expect(staleCustomForBlack).toMatchObject({ appearance: 'black' });
+    expect(settings.appearance).toBe('black');
+
+    await replaceWithUncachedWebp();
+    const customBeforeMissing = setAppearance(event, 'custom');
+    fs.rmSync(stored);
+    const missingAfterCustom = setAppearance(event, 'custom');
+    const [staleCustomForMissing, latestMissing] = await Promise.all([customBeforeMissing, missingAfterCustom]);
+    expect(latestMissing).toMatchObject({ appearance: 'black' });
+    expect(staleCustomForMissing).toMatchObject({ appearance: 'black' });
+    expect(settings.appearance).toBe('black');
+
+    await replaceWithUncachedWebp();
+    const customBeforeClear = setAppearance(event, 'custom');
+    const clearAfterCustom = clear(event);
+    const [staleCustomForClear, cleared] = await Promise.all([customBeforeClear, clearAfterCustom]);
+    expect(cleared).toMatchObject({ appearance: 'default' });
+    expect(staleCustomForClear).toMatchObject({ appearance: 'default' });
+    expect(settings).toMatchObject({ appearance: 'default', customImage: null });
+  } finally {
+    setSharpForTest(null);
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    state.userDataDir = '';
+    vi.unstubAllGlobals();
+  }
+});
+
 it('steps privacy mask drift from main process every interval, removes previous CSS keys, syncs new displays, and resets on replacePage and stop', async () => {
   usePlatform('darwin');
   vi.useFakeTimers();
