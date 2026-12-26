@@ -152,19 +152,28 @@ function replyDelimiterEnds(input: string): Map<number, number> {
   }
   const parens: number[] = [];
   let destination = -1;
-  const delimiters = /\\[\\()`]|`+|\(|\)|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
+  let mathStart = -1;
+  const delimiters = /\\[\\()\[\]`]|`+|\(|\)|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
   const angle = /[ \t]*<(?:\\.|[^<>\\])*>/y;
   const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?=[ \t]*\))/y;
   for (let match; (match = delimiters.exec(input)); ) {
     const { 0: token, index } = match;
     if (token.startsWith('<')) {
+      mathStart = -1;
       ends.set(index, delimiters.lastIndex - 1);
     } else if (token.startsWith('`')) {
+      mathStart = -1;
       const close = ends.get(index);
       if (destination < 0 && close !== undefined) delimiters.lastIndex = close + token.length;
+    } else if (destination < 0 && (token === '\\(' || token === '\\[')) {
+      mathStart = index;
+    } else if (mathStart >= 0 && token === (input[mathStart + 1] === '(' ? '\\)' : '\\]')) {
+      ends.set(mathStart, index + 1);
+      mathStart = -1;
     } else if (token === '(') {
       parens.push(index);
       if (destination < 0 && input[index - 1] === ']') {
+        mathStart = -1;
         destination = index;
         angle.lastIndex = index + 1;
         if (angle.test(input)) delimiters.lastIndex = angle.lastIndex;
@@ -195,7 +204,7 @@ function plainReplyLine(input: string): string {
   const ends = replyDelimiterEnds(input);
   let cursor = 0;
   const tokens =
-    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’])+|\\[\\!`\[\]$]|<|\$\$(?:\\[^`]|(?!https?:\/\/)[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|(?!https?:\/\/)[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
+    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’])+|\\[\\!`(\[\]$]|<|\$\$(?:\\[^`]|(?!https?:\/\/)[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|(?!https?:\/\/)[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
   while (cursor < input.length) {
     tokens.lastIndex = cursor;
     const match = tokens.exec(input);
@@ -203,7 +212,7 @@ function plainReplyLine(input: string): string {
     const { 0: token, index } = match;
     parts.push(input.slice(cursor, index));
     cursor = tokens.lastIndex;
-    if (token === '<') {
+    if (token === '<' || token === '\\(' || token === '\\[') {
       const close = ends.get(index);
       if (close !== undefined) {
         cursor = close + 1;

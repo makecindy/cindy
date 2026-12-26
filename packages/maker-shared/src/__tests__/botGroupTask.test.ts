@@ -175,6 +175,19 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 
+  it.each([
+    String.raw`\(\begin{pmatrix}1\\2\end{pmatrix}\)`,
+    String.raw`\[ \begin{pmatrix}1\\2\end{pmatrix} \]`,
+  ])('preserves TeX row separators in %s alongside Markdown', (formula) => {
+    expect(botGroupLiveTaskReplyLine('**Vector** ' + formula + ' [next](doc)')).toBe('Vector ' + formula + ' next');
+  });
+
+  it('keeps ordinary escapes and Markdown outside paired math', () => {
+    expect(botGroupLiveTaskReplyLine(String.raw`\\(a\\b\\) **next**`)).toBe(String.raw`\(a\b\) next`);
+    expect(botGroupLiveTaskReplyLine(String.raw`\[a\\b\) [next](doc)`)).toBe(String.raw`\[a\b\) next`);
+    expect(botGroupLiveTaskReplyLine('\\( `__code__` **next** \\)')).toBe('\\( __code__ next \\)');
+  });
+
   it('keeps backticks inside email autolinks separate from code and link labels', () => {
     const first = '<' + ['a`b', 'example.test'].join('@') + '>';
     const second = '<' + ['c`d', 'example.test'].join('@') + '>';
