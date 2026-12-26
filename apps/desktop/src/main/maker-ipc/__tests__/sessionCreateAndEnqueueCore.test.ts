@@ -151,6 +151,25 @@ describe('runSessionCreateAndEnqueue', () => {
     }));
   });
 
+  it('resumes an interrupted on-demand worktree with the stored session engine', async () => {
+    const ports = makePorts({
+      getExistingSession: vi.fn(async () => ({
+        id: 'session-atomic-1', status: 'active', workingDir: '/repo', projectDir: '/repo',
+        agentKind: 'codex', model: 'gpt-5',
+      })),
+      hasAcceptedInput: vi.fn(async () => false),
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, repoRoot: '/repo' })),
+      beginWorktreeProvisioning: vi.fn(async () => ({ state: 'provisioning' as const })),
+    });
+    await runSessionCreateAndEnqueue(baseRequest({
+      workingDir: '/repo',
+      worktree: { workingDir: '/repo', onDemand: true, agentKind: 'claude-code', sourceBranch: 'topic' },
+    }), ports);
+    expect(ports.beginWorktreeProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+      onDemand: true, agentKind: 'codex', sourceRef: 'topic', reconcileExistingRegistration: true,
+    }));
+  });
+
   it('starts async worktree provisioning without blocking acceptance', async () => {
     const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
     const ports = makePorts({
