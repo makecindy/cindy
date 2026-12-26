@@ -81,7 +81,8 @@ export function bindChatInviteReceipts(auth: RoomAuthority, transport: ChatRecei
         return run('react', id, input.groupId, input, () => undefined, c => c.react(input, id, check));
       },
       manage(input, id, check, effects) {
-        return run('manage', id, input.groupId, input, value => managed.parse(value), c => c.manage(input, id, check, effects));
+        const room = input.action.type === 'withdrawJoinRequest' ? undefined : input.groupId;
+        return run('manage', id, room, input, value => managed.parse(value), c => c.manage(input, id, check, effects));
       },
     };
   }
