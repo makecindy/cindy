@@ -295,8 +295,11 @@ export function ShortcutsRuntimeBridge() {
           const response = await executeShortcutBackgroundRequest(
             request,
             {
-              isAuthenticated: () => mounted && isMobileAuthOwnerCurrent(owner)
-                && cur.auth.isAuthenticated && !!cur.accountId,
+              isAuthenticated: () => {
+                const latest = latestRef.current;
+                return mounted && isMobileAuthOwnerCurrent(owner)
+                  && latest.auth.isAuthenticated && !!latest.accountId && owner.accountId === latest.accountId;
+              },
               readDeviceList: async () => {
                 const res = await cur.deviceLink.readDeviceList?.();
                 return res?.devices ?? [];
@@ -372,15 +375,59 @@ export function ShortcutsRuntimeBridge() {
                   isCurrent,
                 );
               },
-              readUsageWidgetStore,
+              readUsageWidgetStore: () => {
+                const store = readUsageWidgetStore();
+                return store?.accountId === cur.accountId ? store : null;
+              },
               createSessionId: createNewSessionId,
             },
             { untilMs, signal: abort.signal, isRequestPending },
           );
+          if (request.kind === 'get_task_status' || request.kind === 'get_quota_summary') {
+            const latest = latestRef.current;
+            const ownerValid = isMobileAuthOwnerCurrent(owner)
+              && latest.auth.isAuthenticated
+              && !!latest.accountId
+              && owner.accountId === latest.accountId;
+            const stillValid = mounted
+              && !abort.signal.aborted
+              && isRequestPending()
+              && ownerValid
+              && Date.now() < untilMs;
+            if (response.ok) {
+              if (!stillValid) {
+                const errorCode = !ownerValid
+                  ? 'not_signed_in'
+                  : (abort.signal.aborted || Date.now() >= untilMs ? 'timed_out' : 'failed');
+                await native.resolveRequest(request.id, JSON.stringify({ ok: false, errorCode })).catch(() => undefined);
+                return;
+              }
+            } else if (response.errorCode === 'failed') {
+              if (stillValid) {
+                await native
+                  .resolveRequest(request.id, JSON.stringify({ ...response, accountId: latest.accountId }))
+                  .catch(() => undefined);
+                return;
+              }
+              const errorCode = !ownerValid
+                ? 'not_signed_in'
+                : (abort.signal.aborted || Date.now() >= untilMs ? 'timed_out' : 'failed');
+              await native.resolveRequest(request.id, JSON.stringify({ ok: false, errorCode })).catch(() => undefined);
+              return;
+            }
+          }
           await native.resolveRequest(request.id, JSON.stringify(response)).catch(() => undefined);
         } catch {
+          const latest = latestRef.current;
+          const ownerValid = isMobileAuthOwnerCurrent(owner)
+            && latest.auth.isAuthenticated
+            && !!latest.accountId
+            && owner.accountId === latest.accountId;
+          const errorCode = !ownerValid
+            ? 'not_signed_in'
+            : (abort.signal.aborted || Date.now() >= untilMs ? 'timed_out' : 'failed');
           await native
-            .resolveRequest(request.id, JSON.stringify({ ok: false, errorCode: 'failed' }))
+            .resolveRequest(request.id, JSON.stringify({ ok: false, errorCode }))
             .catch(() => undefined);
         } finally {
           clearTimeout(timeoutTimer);

@@ -264,8 +264,8 @@ public enum CindyShortcutsStore {
     return String(data: data, encoding: .utf8)
   }
 
-  public static func loadCatalog() -> CindyShortcutCatalog? {
-    guard let root = containerURL() else { return nil }
+  public static func loadCatalog(in root: URL? = containerURL()) -> CindyShortcutCatalog? {
+    guard let root else { return nil }
     let url = root.appendingPathComponent(catalogFileName)
     guard let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(CindyShortcutCatalog.self, from: data)
@@ -291,12 +291,51 @@ public enum CindyShortcutsStore {
     loadCatalog()?.companions ?? []
   }
 
-  public static func loadCachedTaskStatus() -> CindyShortcutTaskStatus? {
-    loadCatalog()?.taskStatus
+  private static func currentCatalogAccountId(in root: URL?) -> String? {
+    guard let accountId = loadCatalog(in: root)?.accountId?
+      .trimmingCharacters(in: .whitespacesAndNewlines),
+      !accountId.isEmpty
+    else {
+      return nil
+    }
+    return accountId
   }
 
-  public static func loadCachedQuota(deviceId: String?) -> CindyShortcutQuotaReading? {
-    guard let envelope = loadUsageEnvelope() else { return nil }
+  public static func loadCachedTaskStatus(
+    expectedAccountId: String? = nil,
+    in root: URL? = containerURL()
+  ) -> CindyShortcutTaskStatus? {
+    guard let catalog = loadCatalog(in: root),
+          let currentAccountId = catalog.accountId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+          !currentAccountId.isEmpty
+    else {
+      return nil
+    }
+    if let expectedAccountId {
+      let trimmedExpected = expectedAccountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedExpected.isEmpty, trimmedExpected == currentAccountId else { return nil }
+    }
+    return catalog.taskStatus
+  }
+
+  public static func loadCachedQuota(
+    deviceId: String?,
+    expectedAccountId: String? = nil,
+    in root: URL? = containerURL()
+  ) -> CindyShortcutQuotaReading? {
+    guard let currentAccountId = currentCatalogAccountId(in: root) else { return nil }
+    if let expectedAccountId {
+      let trimmedExpected = expectedAccountId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedExpected.isEmpty, trimmedExpected == currentAccountId else { return nil }
+    }
+    guard let envelope = loadUsageEnvelope(in: root),
+          let envelopeAccountId = envelope.accountId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+          envelopeAccountId == currentAccountId
+    else {
+      return nil
+    }
     let requested = (deviceId?.isEmpty == false && deviceId != "auto") ? deviceId : nil
     let chosenId = requested
       ?? envelope.autoDeviceId
@@ -353,8 +392,8 @@ public enum CindyShortcutsStore {
     )
   }
 
-  private static func loadUsageEnvelope() -> StoredUsageWidgetEnvelope? {
-    guard let root = containerURL() else { return nil }
+  private static func loadUsageEnvelope(in root: URL? = containerURL()) -> StoredUsageWidgetEnvelope? {
+    guard let root else { return nil }
     let url = root.appendingPathComponent(usageSnapshotFileName)
     guard let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(StoredUsageWidgetEnvelope.self, from: data)
