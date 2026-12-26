@@ -2347,6 +2347,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const createRemoteMediaQueue = useCallback(() => createCachedRemoteMediaQueue(() => {
     const deps = remoteMediaDepsRef.current;
     return {
+      deviceId: deviceIdRef.current,
       apiFetch: deps.auth.apiFetch,
       fetchRemoteMedia: deps.maker.fetchRemoteMedia,
       diskSource: diskCacheSourceOf,
@@ -14940,6 +14941,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
                   <SessionMessageHistory boundByokLoginEngine={currentPluginEngine} sessionId={sessionId} modelProviders={currentAgentCatalog.providers}
                     modelCatalogDeviceId={currentAgentDeviceId ?? deviceId} parentIsPi={currentSession?.agentKind === 'pi'}
+                    sessionAgentKind={currentSession?.agentKind}
                     companion={companionChat} companionQuote={companionQuoteOptions}
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings}

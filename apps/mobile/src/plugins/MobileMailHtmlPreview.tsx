@@ -147,18 +147,23 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     model.current.edits = {};
     setRecovery(allowAutomaticRetry && attempt === 0 ? { revision, attempt: 1, failed: false } : { revision, attempt, failed: true });
   };
+  const rendererKey = `${revision}:${attempt}`;
   const largeHtml = useAndroidLargeHtmlSource(
     currentRecovery?.failed ? '' : documentHtml,
     {
       csp: MAIL_PREVIEW_CSP,
       baseUrl: 'about:blank',
-      reloadKey: `${revision}:${attempt}`,
+      reloadKey: rendererKey,
       isCurrent: renderer.isCurrent,
       onFailure: () => failMailRecovery(false),
     },
   );
-  const settled = useRef(false), lastSource = useRef(largeHtml.source);
-  if (lastSource.current !== largeHtml.source) { lastSource.current = largeHtml.source; settled.current = false; }
+  const settled = useRef(false), lastSource = useRef(largeHtml.source), lastRendererKey = useRef(rendererKey);
+  if (lastSource.current !== largeHtml.source || lastRendererKey.current !== rendererKey) {
+    lastSource.current = largeHtml.source;
+    lastRendererKey.current = rendererKey;
+    settled.current = false;
+  }
   const appearance = editable ? '' : mailReadingThemeScript(mode === 'dark', { surface: colors.surface, text: colors.textPrimary });
   const refresh = mailInlineRefreshScript(Boolean(onChange) && !disabled, images) + appearance + MAIL_FIT_SCRIPT + (editable ? MAIL_CARET_SCRIPT : '');
   useEffect(() => { web.current?.injectJavaScript(refresh); }, [refresh]);
@@ -171,13 +176,14 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
       onPress: () => setRecovery(current => current === currentRecovery ? { revision, attempt: attempt + 1, failed: false } : current),
     }]}
   />;
-  return <View ref={frame} collapsable={false} style={{ width: '100%' }}>{largeHtml.source ? <WebView key={`${revision}:${attempt}`} ref={web} source={largeHtml.source} javaScriptEnabled
+  return <View ref={frame} collapsable={false} style={{ width: '100%' }}>{largeHtml.source ? <WebView key={rendererKey} ref={web} source={largeHtml.source} javaScriptEnabled
     originWhitelist={['*']} onShouldStartLoadWithRequest={request => interceptHtmlNavigation(request, settled.current, largeHtml.bootstrapUrl)}
     setSupportMultipleWindows={false} allowFileAccess={false} mediaCapturePermissionGrantType="deny"
     keyboardDisplayRequiresUserAction scrollEnabled={false} bounces={false}
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
     onRenderProcessGone={() => failMailRecovery(true)}
+    onContentProcessDidTerminate={() => failMailRecovery(true)}
     onLoadEnd={event => {
       largeHtml.handleLoadEnd(event, () => {
         settled.current = true;
