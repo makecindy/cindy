@@ -14819,7 +14819,7 @@
   },
   "update": {
     "banner": {
-      "title": "Updated to {{version}}",
+      "title": "Update {{version}} is ready",
       "subtitle": "Relaunch to apply",
       "nativeBuildTitle": "Apple silicon version ready",
       "nativeBuildSubtitle": "Restart to switch; your sessions and settings stay",

@@ -14720,7 +14720,7 @@
   },
   "update": {
     "banner": {
-      "title": "已更新到 {{version}}",
+      "title": "版本 {{version}} 已就绪",
       "subtitle": "重启以应用更新",
       "nativeBuildTitle": "Apple 芯片版已就绪",
       "nativeBuildSubtitle": "重启即可切换，任务和设置都会保留",

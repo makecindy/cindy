@@ -14771,7 +14771,7 @@
   },
   "update": {
     "banner": {
-      "title": "Sudah diperbarui ke {{version}}",
+      "title": "Versi {{version}} siap",
       "subtitle": "Mulai ulang untuk menerapkan",
       "nativeBuildTitle": "Versi Apple silicon sudah siap",
       "nativeBuildSubtitle": "Mulai ulang untuk beralih; tugas dan pengaturan tetap tersimpan",

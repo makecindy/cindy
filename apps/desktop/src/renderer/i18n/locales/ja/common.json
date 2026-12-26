@@ -14720,7 +14720,7 @@
   },
   "update": {
     "banner": {
-      "title": "{{version}} に更新済み",
+      "title": "{{version}} の準備ができました",
       "subtitle": "再起動して適用",
       "nativeBuildTitle": "Apple シリコン版の準備ができました",
       "nativeBuildSubtitle": "再起動すると切り替わります。タスクと設定はそのまま残ります",
