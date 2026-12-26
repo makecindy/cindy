@@ -196,7 +196,6 @@ describe('NativeVideoPlayer', () => {
       }
       act(() => root.render(el(Preview)));
       act(() => chrome.onMenuOpenChange(true, mode === 'rail' ? 'rail' : undefined));
-      // A native menu dismissed without a selection sends no action callback.
       if (mode === 'action') act(() => chrome.onMenuOpenChange(false));
       expect(chrome.visible).toBe(true);
       act(() => container.querySelector<HTMLButtonElement>('[aria-label="files.preview.videoControls"]')!.click());
