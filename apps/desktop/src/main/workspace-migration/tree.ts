@@ -54,18 +54,23 @@ async function internalAbsoluteLink(
   if (inside(root, raw)) return path.relative(root, raw);
   if (inside(realRoot, raw)) return path.relative(realRoot, raw);
   if (inside(logicalRoot, raw)) return undefined;
+  let candidate = raw;
   if (!raw.split(process.platform === 'win32' ? /[\\/]/ : '/').includes('..')) {
     const name = path.basename(logicalRoot);
     for (let dir = path.resolve(raw); dir !== path.dirname(dir); dir = path.dirname(dir)) {
       if (path.relative(dir, path.join(path.dirname(dir), name)) !== '') continue;
       const home = resolveApprovedUserDataRoot(path.dirname(dir));
       if (home.status === 'approved' && path.relative(home.physicalPath, path.dirname(logicalRoot)) === '') {
-        return path.relative(dir, raw);
+        // After cutover the alias points at the new tree, even when inspecting the backup.
+        const relative = path.relative(dir, raw);
+        if (!relative) return '';
+        candidate = path.join(realRoot, relative);
+        break;
       }
     }
   }
-  const parent = await fs.realpath(path.dirname(raw)).catch(() => null);
-  const physical = parent && path.join(parent, path.basename(raw));
+  const parent = await fs.realpath(path.dirname(candidate)).catch(() => null);
+  const physical = parent && path.join(parent, path.basename(candidate));
   return physical && inside(realRoot, physical) ? path.relative(realRoot, physical) : undefined;
 }
 

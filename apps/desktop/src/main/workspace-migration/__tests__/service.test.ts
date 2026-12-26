@@ -369,6 +369,31 @@ describe('offline workspace relocation', () => {
       await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it.runIf(process.platform !== 'win32')('cleans a pre-upgrade backup with external and dangling alias links', async () => {
+      const external = path.join(temporary, 'external');
+      await fs.mkdir(external);
+      await fs.writeFile(path.join(external, 'in.js'), 'external-script');
+      await linkSkills();
+      await fs.symlink(external, path.join(source, 'bridge'));
+      await requestWorkspaceMove(owner, bot, target, current);
+      const { backup } = await workspaceMoveStatus(owner, bot);
+      await copyTree(physicalSource, target);
+      // Older copies kept both alias paths verbatim. Before cutover they resolve outside the copy.
+      for (const dir of [source, target]) {
+        await fs.symlink(path.join(source, 'bridge', 'in.js'), path.join(dir, 'external-link'));
+        await fs.symlink(path.join(source, 'none', 'x'), path.join(dir, 'dangling-link'));
+      }
+      const { digest } = await inspectTree(target);
+      const targetIdentity = await directoryIdentity(target);
+      await fs.rename(source, backup!);
+      await fs.symlink(target, source, linkType);
+      await previousProcess({ phase: 'switching', digest, targetIdentity });
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      await expectMoved();
+      await expect(fs.lstat(backup!)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readFile(path.join(target, 'external-link'), 'utf8')).toBe('external-script');
+    });
+
     it('cleans an unchanged backup after a crash following cutover', async () => {
       await linkSkills();
       await requestWorkspaceMove(owner, bot, target, current);
