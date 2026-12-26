@@ -268,7 +268,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     if (available && this.active && this.transport.refreshOnResume !== false) void this.refresh();
   }
   getSnapshot = (): HistoryViewSnapshot<T> => this.state;
-  isBridgingGap = (): boolean => this.pendingGap !== null && !this.pendingGap.paused;
+  isBridgingGap = (): boolean => this.pendingGap !== null && !this.pendingGap.paused
+    && !this.pendingGap.awaitingLatest;
   private earlierWindows(): HistoryEarlierWindows<T> | undefined {
     const pending = this.pendingGap;
     if (!pending) return undefined;
@@ -769,7 +770,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         ...(older ? {} : { stale: false, readReceipt }),
         hasMore: retained.hasMore, nextCursor: retained.nextCursor }, older ? 'older' : 'latest', undefined, gapDiagnostic);
       if (!older) this.latestReadOkStartedAtMs = readStartedAt;
-      for (const summary of historyWorkSummaries(stableItems)) {
+      for (const summary of this.loadedSummaries(stableItems)) {
         if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);
       }
       this.sendIntent();

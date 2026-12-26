@@ -1052,6 +1052,57 @@ describe('history read ahead', () => {
       expect(controller.getSnapshot().nextCursor).toBe('before-cached');
     });
 
+    it('stops reporting a gap fill while the newest page failed to refresh', async () => {
+      let failing = false;
+      const controller = await open({
+        latest: () => {
+          if (failing) throw new Error('[TIMEOUT] slow');
+          return [12];
+        },
+        older: async (before) => [before - 1],
+      });
+      await controller.refresh();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      controller.setActive(false);
+      controller.setActive(true);
+      failing = true;
+      await controller.refresh();
+      expect(controller.getSnapshot().earlier?.loading).toBe(false);
+      expect(controller.isBridgingGap()).toBe(false);
+      failing = false;
+      await controller.refresh();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+    });
+
+    it('reloads work details inside a retained window after leaving mid-load', async () => {
+      let release!: (ids: number[]) => void;
+      const detailReads = vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }));
+      const page = (ids: number[]): HistoryViewPage<HistoryMessageSource> => ({
+        version: 1, items: ids.map((id) => timedWork(id)), hasMore: ids[0] > 0, nextCursor: String(ids[0]),
+      });
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        refreshOnResume: false,
+        maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+        publishLatestBeforeGap: true,
+        fallbackOnGapError: true,
+        page: async (before) => before ? new Promise<HistoryViewPage<HistoryMessageSource>>((resolve) => {
+          release = (ids) => resolve(page(ids));
+        }) : page([9]),
+        details: detailReads,
+        expanded: vi.fn(async () => undefined),
+      });
+      await controller.restoreCachedView(async () => cached([timedWork(1), timedWork(2)]));
+      await controller.refresh();
+      controller.setExpanded('w-1', true);
+      controller.setActive(false);
+      controller.setActive(true);
+      detailReads.mockClear();
+      await controller.refresh();
+      await vi.waitFor(() => expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true));
+      expect(detailReads).toHaveBeenCalled();
+      expect(release).toBeDefined();
+    });
+
     it('keeps both windows when the newest page jumps ahead again', async () => {
       let latest = [20];
       let held: Array<() => void> | null = [];
