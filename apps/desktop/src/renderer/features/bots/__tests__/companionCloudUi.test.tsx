@@ -865,6 +865,33 @@ describe('BotHomeComputerSetting', () => {
     expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', 'desk', undefined);
   });
 
+  it('offers model settings when an online handover succeeds but local recovery needs a model', async () => {
+    maker.getCompanionHomeChoices.mockResolvedValue({ homeDeviceId: 'laptop', mode: 'remote', targets: [thisComputer] });
+    maker.switchCompanionHome.mockResolvedValue({ ok: true });
+    const waiting = snapshot('desk');
+    waiting.demotedBotIds = ['mia'];
+    waiting.actors[0]!.needsModelSetup = true;
+    show(snapshot('laptop'));
+    openMenu();
+    fireEvent.click(await screen.findByText('bots.cloud.switchHere'));
+    const confirm = await screen.findByRole('button', { name: 'bots.cloud.switchAction:{"device":"bots.cloud.thisComputer"}' });
+    vi.useFakeTimers();
+    try {
+      h.ensureLoaded.mockImplementation(async () => {
+        resetCompanionCloudStoreForTests(waiting);
+        return [];
+      });
+      maker.getCompanionCloudState.mockResolvedValue(waiting);
+      fireEvent.click(confirm);
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(h.toast).not.toHaveBeenCalledWith(expect.stringContaining('bots.cloud.arrivingLater'));
+      expect(h.ensureLoaded).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert').textContent).toContain('bots.cloud.modelSetupHint');
+      fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+      expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('explains when the main computer runs an older Cindy', async () => {
     maker.getCompanionHomeChoices.mockResolvedValue({ homeDeviceId: 'laptop', mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] });
     show(snapshot('laptop'));
