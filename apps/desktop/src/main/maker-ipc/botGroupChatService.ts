@@ -95,6 +95,7 @@ export interface BotGroupLaneTerminal {
   resultMessageClientId?: string | null;
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
+  capabilityNotice?: import('../../shared/botGroupChat.js').BotGroupCapabilityNoticeCode;
   undispatched?: boolean;
   workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
@@ -2137,6 +2138,8 @@ export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => crea
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
+  hasTaskReturnAuthorization?(taskId: string): boolean;
+  taskReturnTarget?(taskId: string, openerTaskId: string): import('./groupTaskReturn.js').GroupTaskReturnTarget | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

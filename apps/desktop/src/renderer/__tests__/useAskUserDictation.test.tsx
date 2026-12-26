@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { VoiceInputRendererEvent } from '@cindy/voice-input-core';
 
 import { useAskUserDictation } from '../components/new-chat/useAskUserDictation';
 import { resolveVoiceInputStartGuards } from '@/voice-input/startGuards';
 import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
 import { playVoiceInputStartCue } from '@/voice-input/startCue';
+import type { PcmChunk } from '@/voice-input/WebMicAudioEngine';
+import { toast } from '@/lib/toast';
 
 vi.mock('@/voice-input/startGuards', () => ({
   resolveVoiceInputStartGuards: vi.fn(async () => ({
@@ -37,6 +39,81 @@ vi.mock('@/voice-input/startCue', async (importOriginal) => ({
 vi.mock('@/voice-input/workletUrl', () => ({
   getVoiceInputWorkletUrl: () => '/worklet.js',
 }));
+
+type CaptureSessionOptionsStub = {
+  appendAudioChunk: (chunk: PcmChunk) => void;
+  onSoundDetected?: () => void;
+  onStateChange?: (event: string, details?: Record<string, unknown>) => void;
+};
+
+const VOICE_INPUT_SETTINGS = {
+  playInteractionSound: false,
+  muteSystemAudio: false,
+  refinementEnabled: false,
+  dictionaryEntries: [],
+  language: 'auto',
+  refinementInstructions: '',
+};
+
+function makeSilentChunk(index: number, startCueEchoWindow = false): PcmChunk {
+  return {
+    pcm16k: new Int16Array(640).buffer,
+    trace: {
+      capturedAt: index * 40,
+      convertedAt: index * 40,
+      chunkIndex: index,
+      sampleRate: 16_000,
+      durationMs: 40,
+      ...(startCueEchoWindow ? { startCueEchoWindow: true } : {}),
+    },
+  };
+}
+
+function appendSilentChunks(
+  options: CaptureSessionOptionsStub,
+  count: number,
+  startCueEchoWindow = false,
+): void {
+  for (let index = 0; index < count; index += 1) {
+    options.appendAudioChunk(makeSilentChunk(index, startCueEchoWindow));
+  }
+}
+
+function queueCaptureSession(onOptions: (options: CaptureSessionOptionsStub) => void): void {
+  vi.mocked(startVoiceInputCaptureSession).mockImplementationOnce(async (options) => {
+    onOptions(options as unknown as CaptureSessionOptionsStub);
+    options.setEngine({
+      drainBufferedAudio: async () => undefined,
+      stop: async () => undefined,
+    } as never);
+    return { ok: true, drainPendingChunks: () => undefined };
+  });
+}
+
+function installVoiceInputApi(options: {
+  start: Mock;
+  stop?: Mock;
+  cancel?: Mock;
+  logToMain?: Mock;
+  onEvent?: (callback: (event: VoiceInputRendererEvent) => void) => () => void;
+}): void {
+  window.electronAPI = {
+    platform: 'darwin',
+    logToMain: options.logToMain ?? vi.fn(),
+    voiceInput: {
+      onEvent: options.onEvent ?? (() => () => undefined),
+      getDataSnapshot: () => ({ settings: VOICE_INPUT_SETTINGS }),
+      getHistoryForRefinement: () => [],
+      start: options.start,
+      stop: options.stop ?? vi.fn(async () => ({ ok: true })),
+      cancel: options.cancel ?? vi.fn(async () => ({ ok: true })),
+      appendAudio: () => undefined,
+      drainAudioQueue: async () => ({ ok: true }),
+      muteSystemAudio: async () => ({ ok: true }),
+      restoreSystemAudio: async () => ({ ok: true }),
+    },
+  } as unknown as typeof window.electronAPI;
+}
 
 describe('useAskUserDictation', () => {
   afterEach(() => {
@@ -326,5 +403,304 @@ describe('useAskUserDictation', () => {
     await act(async () => { resolveCapture({ ok: true, drainPendingChunks: () => undefined }); });
     expect(cancel).toHaveBeenCalledTimes(1);
     hook.unmount();
+  });
+
+  it('prompts to check the microphone after stopping a long silent dictation', async () => {
+    let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
+    let captureOptions: CaptureSessionOptionsStub | undefined;
+    vi.mocked(startVoiceInputCaptureSession).mockImplementationOnce(async (options) => {
+      captureOptions = options as unknown as CaptureSessionOptionsStub;
+      options.setEngine({ drainBufferedAudio: async () => undefined, stop: async () => undefined } as never);
+      return { ok: true, drainPendingChunks: () => undefined };
+    });
+    const appendAudio = vi.fn();
+    const start = vi.fn(async () => ({ ok: true, runId: 'ask-silent-run' }));
+    const stop = vi.fn(async () => {
+      onEvent?.({ type: 'state', runId: 'ask-silent-run', state: 'done' } as VoiceInputRendererEvent);
+      return { ok: true };
+    });
+    const cancel = vi.fn(async () => ({ ok: true }));
+    window.electronAPI = {
+      platform: 'darwin',
+      voiceInput: {
+        onEvent: (callback: typeof onEvent) => { onEvent = callback; return () => { onEvent = undefined; }; },
+        getDataSnapshot: () => ({ settings: { playInteractionSound: false, muteSystemAudio: false, refinementEnabled: false, dictionaryEntries: [], language: 'auto', refinementInstructions: '' } }),
+        getHistoryForRefinement: () => [],
+        start, stop, cancel, appendAudio, drainAudioQueue: async () => ({ ok: true }),
+      },
+    } as unknown as typeof window.electronAPI;
+    const toastError = vi.spyOn(toast, 'error');
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    try {
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      expect(captureOptions).toBeDefined();
+      act(() => {
+        for (let i = 0; i < 75; i += 1) {
+          captureOptions!.appendAudioChunk({
+            pcm16k: new Int16Array(640).buffer,
+            trace: {
+              capturedAt: i * 40,
+              convertedAt: i * 40,
+              chunkIndex: i,
+              sampleRate: 16_000,
+              durationMs: 40,
+            },
+          });
+        }
+      });
+      expect(appendAudio).toHaveBeenCalledTimes(75);
+      let stopped: boolean | undefined;
+      await act(async () => {
+        stopped = await hook.result.current.stop();
+      });
+      expect(stop).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledWith({ runId: 'ask-silent-run' });
+      expect(hook.result.current.lastError).toBe('voiceInputOverlay.noSoundDetectedCheckMicrophone');
+      expect(toastError).toHaveBeenCalledWith('voiceInputOverlay.noSoundDetectedCheckMicrophone');
+      expect(stopped).toBe(false);
+    } finally {
+      toastError.mockRestore();
+      hook.unmount();
+    }
+  });
+
+  it('logs sanitized microphone capture diagnostics', async () => {
+    let captureOptions: CaptureSessionOptionsStub | undefined;
+    queueCaptureSession((options) => { captureOptions = options; });
+    const logToMain = vi.fn();
+    const start = vi.fn(async () => ({ ok: true, runId: 'ask-diagnostic-run' }));
+    installVoiceInputApi({ start, logToMain });
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    try {
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      expect(captureOptions).toBeDefined();
+      act(() => {
+        captureOptions!.onStateChange?.('audio_frame_stalled', {
+          elapsedMs: 2250,
+          contextState: 'suspended',
+          tracks: [
+            {
+              label: 'USB headset',
+              enabled: true,
+              muted: false,
+              readyState: 'live',
+              settings: { deviceId: 'secret-device' },
+            },
+          ],
+          error: 'raw error',
+        });
+      });
+      expect(logToMain).toHaveBeenCalledWith(
+        'warn',
+        'ask-user-dictation',
+        'ask-user microphone capture failed {"event":"audio_frame_stalled","elapsedMs":2250,"contextState":"suspended","tracks":[{"enabled":true,"muted":false,"readyState":"live"}]}',
+      );
+      expect(JSON.stringify(logToMain.mock.calls)).not.toMatch(/USB headset|secret-device|raw error/);
+      act(() => {
+        captureOptions!.onStateChange?.('track_ended', {
+          label: 'USB headset',
+          enabled: false,
+          muted: true,
+          readyState: 'ended',
+        });
+      });
+      expect(logToMain).toHaveBeenLastCalledWith(
+        'warn',
+        'ask-user-dictation',
+        'ask-user microphone capture failed {"event":"track_ended","track":{"enabled":false,"muted":true,"readyState":"ended"}}',
+      );
+      expect(JSON.stringify(logToMain.mock.calls)).not.toContain('USB headset');
+    } finally {
+      await act(async () => { await hook.result.current.cancel(); });
+      hook.unmount();
+    }
+  });
+
+  it.each([
+    {
+      name: 'a short silent recording',
+      send: (capture: CaptureSessionOptionsStub) => {
+        appendSilentChunks(capture, 25);
+      },
+    },
+    {
+      name: 'start cue echo frames',
+      send: (capture: CaptureSessionOptionsStub) => {
+        appendSilentChunks(capture, 75, true);
+        appendSilentChunks(capture, 74);
+      },
+    },
+    {
+      name: 'sound detected after long silence',
+      send: (capture: CaptureSessionOptionsStub) => {
+        appendSilentChunks(capture, 75);
+        capture.onSoundDetected?.();
+      },
+    },
+  ])('does not prompt after $name', async ({ send }) => {
+    let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
+    let captureOptions: CaptureSessionOptionsStub | undefined;
+    queueCaptureSession((options) => { captureOptions = options; });
+    const logToMain = vi.fn();
+    const start = vi.fn(async () => ({ ok: true, runId: 'ask-silence-run' }));
+    const stop = vi.fn(async () => {
+      onEvent?.({ type: 'state', runId: 'ask-silence-run', state: 'done' } as VoiceInputRendererEvent);
+      return { ok: true };
+    });
+    const cancel = vi.fn(async () => ({ ok: true }));
+    installVoiceInputApi({
+      start,
+      stop,
+      cancel,
+      logToMain,
+      onEvent: (callback) => { onEvent = callback; return () => { onEvent = undefined; }; },
+    });
+    const toastError = vi.spyOn(toast, 'error');
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    try {
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledOnce());
+      expect(captureOptions).toBeDefined();
+      act(() => { send(captureOptions!); });
+      let stopped: boolean | undefined;
+      await act(async () => { stopped = await hook.result.current.stop(); });
+      expect(stopped).toBe(true);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(cancel).not.toHaveBeenCalled();
+      expect(hook.result.current.state).toBe('done');
+      expect(hook.result.current.lastError).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+      expect(JSON.stringify(logToMain.mock.calls)).not.toContain('long_silent_recording');
+    } finally {
+      toastError.mockRestore();
+      hook.unmount();
+    }
+  });
+
+  it.each(['cancel', 'unmount'] as const)(
+    'ignores a late long-silence stop result after %s',
+    async (action) => {
+      let captureOptions: CaptureSessionOptionsStub | undefined;
+      queueCaptureSession((options) => { captureOptions = options; });
+      let resolveCancel!: (value: { ok: true }) => void;
+      const cancel = vi.fn()
+        .mockImplementationOnce(() => new Promise<{ ok: true }>((resolve) => { resolveCancel = resolve; }))
+        .mockResolvedValue({ ok: true });
+      const stop = vi.fn(async () => ({ ok: true }));
+      const start = vi.fn(async () => ({ ok: true, runId: 'ask-race-run' }));
+      installVoiceInputApi({ start, stop, cancel });
+      const toastError = vi.spyOn(toast, 'error');
+      const hook = renderHook(() => useAskUserDictation({
+        getText: () => '', setText: () => undefined,
+        getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+      }));
+      try {
+        await act(async () => { expect(hook.result.current.start()).toBe(true); });
+        await waitFor(() => expect(start).toHaveBeenCalledOnce());
+        expect(captureOptions).toBeDefined();
+        act(() => { appendSilentChunks(captureOptions!, 75); });
+        let stopping!: Promise<boolean>;
+        act(() => { stopping = hook.result.current.stop(); });
+        await waitFor(() => expect(cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'ask-race-run' }));
+        await act(async () => {
+          if (action === 'cancel') await hook.result.current.cancel();
+          else hook.unmount();
+        });
+        if (action === 'cancel') {
+          expect(hook.result.current.state).toBe('idle');
+          expect(hook.result.current.lastError).toBeNull();
+        }
+        expect(toastError).not.toHaveBeenCalled();
+        await act(async () => {
+          resolveCancel({ ok: true });
+          expect(await stopping).toBe(false);
+        });
+        if (action === 'cancel') {
+          expect(hook.result.current.state).toBe('idle');
+          expect(hook.result.current.lastError).toBeNull();
+        }
+        expect(toastError).not.toHaveBeenCalled();
+        expect(stop).not.toHaveBeenCalled();
+      } finally {
+        toastError.mockRestore();
+        if (action === 'cancel') hook.unmount();
+      }
+    },
+  );
+
+  it('resets silence tracking for later recordings in the same instance', async () => {
+    let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
+    const captures: CaptureSessionOptionsStub[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      queueCaptureSession((options) => { captures.push(options); });
+    }
+    let runNumber = 0;
+    const start = vi.fn(async () => ({ ok: true, runId: `ask-run-${(runNumber += 1)}` }));
+    const stop = vi.fn(async () => {
+      onEvent?.({ type: 'state', runId: `ask-run-${runNumber}`, state: 'done' } as VoiceInputRendererEvent);
+      return { ok: true };
+    });
+    const cancel = vi.fn(async () => ({ ok: true }));
+    installVoiceInputApi({
+      start,
+      stop,
+      cancel,
+      onEvent: (callback) => { onEvent = callback; return () => { onEvent = undefined; }; },
+    });
+    const toastError = vi.spyOn(toast, 'error');
+    const hook = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: () => undefined,
+      getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    try {
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      act(() => { appendSilentChunks(captures[0], 75); });
+      let firstStopped: boolean | undefined;
+      await act(async () => { firstStopped = await hook.result.current.stop(); });
+      expect(firstStopped).toBe(false);
+      expect(cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'ask-run-1' });
+      expect(hook.result.current.lastError).toBe('voiceInputOverlay.noSoundDetectedCheckMicrophone');
+      expect(toastError).toHaveBeenCalledTimes(1);
+
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+      expect(hook.result.current.state).toBe('listening');
+      expect(hook.result.current.lastError).toBeNull();
+      act(() => { appendSilentChunks(captures[1], 25); });
+      let secondStopped: boolean | undefined;
+      await act(async () => { secondStopped = await hook.result.current.stop(); });
+      expect(secondStopped).toBe(true);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(hook.result.current.state).toBe('done');
+      expect(hook.result.current.lastError).toBeNull();
+      expect(toastError).toHaveBeenCalledTimes(1);
+
+      await act(async () => { expect(hook.result.current.start()).toBe(true); });
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(3));
+      act(() => { appendSilentChunks(captures[2], 75); });
+      let thirdStopped: boolean | undefined;
+      await act(async () => { thirdStopped = await hook.result.current.stop(); });
+      expect(thirdStopped).toBe(false);
+      expect(cancel).toHaveBeenCalledTimes(2);
+      expect(cancel).toHaveBeenLastCalledWith({ runId: 'ask-run-3' });
+      expect(hook.result.current.lastError).toBe('voiceInputOverlay.noSoundDetectedCheckMicrophone');
+      expect(toastError).toHaveBeenCalledTimes(2);
+    } finally {
+      toastError.mockRestore();
+      hook.unmount();
+    }
   });
 });

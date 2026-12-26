@@ -39,9 +39,43 @@ const MINI_AVATAR_SIZE = iconSize.lg;
 const GLYPH_SLOT_SIZE = iconSize.md;
 const PARTNER_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
 
+function taskGroupName(session: RemoteSession): string | undefined {
+  return session.createdBySession?.botId ? session.createdBySession.groupName?.trim() || undefined : undefined;
+}
+
 function animateExpandToggle() {
   if (typeof LayoutAnimation?.configureNext === 'function' && LayoutAnimation.Presets?.easeInEaseOut) {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+  }
+}
+
+export function mobileTaskStatusLabelKey(
+  status: Exclude<MobileTeammateTaskStatus, null>,
+  unread?: boolean,
+): string;
+export function mobileTaskStatusLabelKey(
+  status: MobileTeammateTaskStatus,
+  unread?: boolean,
+): string | null;
+export function mobileTaskStatusLabelKey(
+  status: MobileTeammateTaskStatus,
+  unread = false,
+): string | null {
+  switch (status) {
+    case 'error':
+      return 'devices.companions.status.failed';
+    case 'awaiting':
+      return 'devices.companions.avatarStatus.awaiting';
+    case 'running':
+      return 'devices.list.a11y.running';
+    case 'pending':
+      return unread ? 'devices.glance.unread' : 'devices.glance.canContinue';
+    case 'snoozed':
+      return 'devices.list.menu.inbox.snoozed';
+    case 'done':
+      return 'devices.companions.avatarStatus.done';
+    case null:
+      return null;
   }
 }
 
@@ -173,12 +207,15 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
     >
       {visibleTasks.map((item) => {
         const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+        const groupName = taskGroupName(item.session);
+        const statusLabelKey = mobileTaskStatusLabelKey(item.status, item.unreadDone);
+        const statusLabel = statusLabelKey ? t(statusLabelKey) : null;
         const active = isNestedTaskActive(activeSelection, item.session);
         return (
           <Pressable
             key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
             accessibilityRole="button"
-            accessibilityLabel={title}
+            accessibilityLabel={[title, groupName, statusLabel].filter(Boolean).join(', ')}
             accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
             onPress={() => onOpenTask(item.session)}
             style={({ pressed }) => [
@@ -200,6 +237,11 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
             >
               {title}
             </Text>
+            {groupName ? (
+              <Text numberOfLines={1} style={styles.groupName}>
+                {groupName}
+              </Text>
+            ) : null}
             <TaskRowAge timestampMs={item.activityAtMs} />
           </Pressable>
         );
@@ -273,6 +315,12 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
       : workingCount > 0
         ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
         : t('devices.sessionImport.groupTasks', { count: entries.length });
+  const summaryStatusLabels = [
+    ...(hasError ? [t(mobileTaskStatusLabelKey('error'))] : []),
+    ...(hasAwaiting ? [t(mobileTaskStatusLabelKey('awaiting'))] : []),
+    ...(hasUnreadDone ? [t(mobileTaskStatusLabelKey('pending', true))] : []),
+  ];
+  const toggleAccessibilityLabel = [summaryLabel, ...summaryStatusLabels].filter(Boolean).join(', ');
 
   const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
   const hiddenCount = entries.length - visibleEntries.length;
@@ -283,7 +331,7 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={summaryLabel}
+        accessibilityLabel={toggleAccessibilityLabel}
         onPress={onToggleExpand}
         style={({ pressed }) => [styles.stripHeaderRow, pressed && mobileInteractionStyles.pressed]}
         testID="home.teammatesStripTasksToggle"
@@ -315,12 +363,15 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
           {visibleEntries.map((entry) => {
             const { item } = entry;
             const title = item.session.title?.trim() || t('devices.list.unnamedTitle');
+            const groupName = taskGroupName(item.session);
+            const statusLabelKey = mobileTaskStatusLabelKey(item.status, item.unreadDone);
+            const statusLabel = statusLabelKey ? t(statusLabelKey) : null;
             const active = isNestedTaskActive(activeSelection, item.session);
             return (
               <Pressable
                 key={`strip-task:${entry.teammateKey}:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
                 accessibilityRole="button"
-                accessibilityLabel={`${entry.teammateName}, ${title}`}
+                accessibilityLabel={[entry.teammateName, title, groupName, statusLabel].filter(Boolean).join(', ')}
                 accessibilityState={activeSelection.highlightSidebarSelection ? { selected: active } : undefined}
                 onPress={() => onOpenTask(item.session)}
                 style={({ pressed }) => [
@@ -351,6 +402,11 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
                 >
                   {title}
                 </Text>
+                {groupName ? (
+                  <Text numberOfLines={1} style={styles.groupName}>
+                    {groupName}
+                  </Text>
+                ) : null}
                 <TaskRowAge timestampMs={item.activityAtMs} />
               </Pressable>
             );
@@ -437,6 +493,14 @@ const makeStyles = (colors: ThemeColors) =>
     },
     taskTitleDone: {
       color: colors.textSecondary,
+    },
+    groupName: {
+      maxWidth: '45%',
+      flexShrink: 1,
+      color: colors.textTertiary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
     },
     age: {
       color: colors.textTertiary,

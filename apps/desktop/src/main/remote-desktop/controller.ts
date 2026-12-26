@@ -135,6 +135,7 @@ const HANDOFF_WINDOW_OPS = new Set([
   'control',
   'presentation',
   'input',
+  'editableClick',
   'switchInputSource',
   'offer',
   'ice',
@@ -215,7 +216,7 @@ export interface DesktopControllerDeps {
   ): Promise<string>;
   ice?(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply>;
   editableAvailable?(): Promise<boolean>;
-  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
+  editableAt?(displayId: string, x: number, y: number, window?: DesktopHandoffWindow): Promise<boolean>;
   displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
   displayPresent?(displayId: string): boolean | Promise<boolean>;
   resolution?(
@@ -252,6 +253,7 @@ export interface DesktopControllerDeps {
   clipboardVersion?(): Promise<string>;
   stopClipboardVersion?(): void;
   privacyScreen?(enabled: boolean, isCurrent: () => boolean, purpose?: 'protected-start'): Promise<void>;
+  recheckPrivacyScreen?(): Promise<void>;
   stopPrivacyScreen?(): void;
   hostMute?(enabled: boolean): Promise<void>;
   stopHostMute?(): Promise<void>;
@@ -2455,8 +2457,16 @@ export class RemoteDesktopController {
         active.privacyLockOnExit = request.lockOnExit === true;
         if (this.privacyInFlight?.enabled === request.enabled)
           return this.privacyInFlight.promise;
-        if (!this.privacyInFlight && this.privacyApplied === request.enabled)
+        if (!this.privacyInFlight && this.privacyApplied === request.enabled) {
+          if (request.enabled && this.deps.recheckPrivacyScreen) {
+            const generation = this.privacyGeneration;
+            await this.deps.recheckPrivacyScreen();
+            this.tick();
+            if (generation !== this.privacyGeneration || !this.hasActiveLease(active) || !active.controlling)
+              throw new Error('DESKTOP_LEASE_EXPIRED');
+          }
           return { enabled: request.enabled };
+        }
         const generation = ++this.privacyGeneration;
         this.privacyApplied = null;
         const current = () => {
@@ -2805,7 +2815,9 @@ export class RemoteDesktopController {
           !this.displayChanging;
         if (!(await click.delivered) || !isCurrent()) return { editable: false };
         this.require(peer, request.lease);
-        const editable = await this.deps.editableAt(display.id, click.x, click.y);
+        const editable = await (active.handoff
+          ? this.deps.editableAt(display.id, click.x, click.y, active.handoff)
+          : this.deps.editableAt(display.id, click.x, click.y));
         this.require(peer, request.lease);
         return { editable: editable && isCurrent() };
       }
