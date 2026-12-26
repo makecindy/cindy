@@ -42,6 +42,21 @@ describe('group selection quotes', () => {
     expect(summary(formatBotGroupSelectionQuotes(quotes, ''))).toBe('小满: 周六 8:10 有票');
   });
 
+  it.each(['\u2028', '\u2029'])('keeps a pasted separator in a selection quote: %j', (separator) => {
+    const text = clipBotGroupSelection('first' + separator + 'second\nthird');
+    const quotes = [
+      { authorName: 'A', text: 'older' },
+      { authorName: 'B', text },
+    ];
+    const content = formatBotGroupSelectionQuotes(quotes, 'reply');
+    expect(parseBotGroupSelectionQuotes(content)).toEqual({ quotes, body: 'reply' });
+    expect(botGroupOwnWords(content)).toBe('reply');
+    expect(botGroupMessageSummaryText({ content })).toBe('reply');
+
+    const typed = '> B: ' + text;
+    expect(parseBotGroupSelectionQuotes(typed)).toEqual({ quotes: [], body: typed });
+  });
+
   it('clips a long fragment without cutting a character in half', () => {
     const clipped = clipBotGroupSelection(`\n${'x'.repeat(BOT_GROUP_SELECTION_QUOTE_MAX_CHARS - 1)}😀尾巴`);
     expect(clipped).toBe(`${'x'.repeat(BOT_GROUP_SELECTION_QUOTE_MAX_CHARS - 1)}…`);

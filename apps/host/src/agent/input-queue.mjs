@@ -530,7 +530,14 @@ export function createInputQueue(deps) {
     const modelGroupInputs = new WeakMap();
     const sshInputs = new WeakMap();
     const workerInputs = new WeakSet();
+    const groupRecovery = deps.groupRecovery?.bindRuntime({
+      coordinator: () => coordinator,
+      isOwnerCurrent: isCurrent,
+      isWorker: item => workerInputs.has(item.createOpts),
+      acceptsAccountsExhausted: item => modelGroupInputs.get(item.createOpts) === 'enabled',
+    }) ?? null;
     const autoResume = createHostAutoResume({
+      ...(groupRecovery ? { recovery: groupRecovery.recovery } : {}),
       productTurn: () => productTurn,
       getOrcaTeam: () => deps.getOrca?.()?.team,
       workerInputs,
@@ -719,6 +726,7 @@ export function createInputQueue(deps) {
       remoteStartupRecovery,
       turnNotificationRegistry, noteQuietArchiveUserAction, takeQuietHandoff,
       pluginTaskLifecycle: () => pluginTaskLifecycle,
+      groupRecovery,
     });
     const coordinator = new AgentInputCoordinator(coordinatorDeps);
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -1253,6 +1261,7 @@ export function createInputQueue(deps) {
               ? { instanceId: live.instanceId, generation } : null;
           },
           enqueue: (id, item, handoff) => withInputAttempt(() => api.enqueue(id, item, handoff)),
+          drainHistory: id => executor.drainHistory(id),
           abort: (id, guard) => {
             guard();
             autoResume.resetForExplicitStop(id);
@@ -1363,6 +1372,16 @@ export function createInputQueue(deps) {
         return executor.workingDirectoryRecovery;
       },
       liveHistory: id => executor.liveHistory(id),
+      captureHeldTurnError: (id, data, agentMeta) => executor.autoResumeHistory(id).captureDeferredTurnError(id, data, agentMeta),
+      persistHeldTurnError(id, row) {
+        assertCurrent();
+        const history = executor.autoResumeHistory(id);
+        const persistId = history.persistDeferredTurnError(id, row);
+        const message = typeof row?.content?.message === 'string' ? row.content.message : '';
+        if (persistId && message) coordinator.bindErrorPersistId(id, persistId, message, { emit: true });
+        const landed = history.drain().then(() => Boolean(persistId) && !history.hasFailedWrites(), () => false);
+        return { persistId, landed, isCurrent };
+      },
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,
       sessionControlCommand(id, work, options) {
@@ -2748,6 +2767,7 @@ export function createInputQueue(deps) {
           autoResume.resetForExplicitStop(id);
           coordinator.clearSession(id);
           coordinator.onSessionClosed(id);
+          groupRecovery?.onSessionClosed?.(id);
           const close = executor.close(id, undefined, { deleted: true }).then(() => attachments?.closeSession(id));
           await Promise.all([close, state.commands.catch(() => {}), flushed(id)]);
           return;
@@ -2755,6 +2775,7 @@ export function createInputQueue(deps) {
         await stop(id);
         coordinator.clearSession(id);
         coordinator.onSessionClosed(id);
+        groupRecovery?.onSessionClosed?.(id);
         await executor.close(id);
         await attachments?.closeSession(id);
         await flushed(id);
@@ -2800,6 +2821,12 @@ export function createInputQueue(deps) {
         turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         routeStartup.abort(createIpcError('PRECONDITION_FAILED', 'Host account changed; runtime selection was not changed'));
+        try { groupRecovery?.onRuntimeStop?.(); }
+        catch (error) { settlementLog.warn('group recovery runtime stop failed', { error: errorText(error) }); }
+      },
+      async notifyGroupRecoveryReady() {
+        try { await groupRecovery?.onRuntimeReady?.(); }
+        catch (error) { settlementLog.warn('group recovery runtime ready failed', { error: errorText(error) }); }
       },
       settleAndWake, retryTurnSettlement,
       canSettleTurnControls: () => !ownerStopping && !closing && profileHold === null,
@@ -2947,6 +2974,7 @@ export function createInputQueue(deps) {
   };
   api.dispose = async () => {
     api.beginStop();
+    let rebuilt;
     try {
       if (releasing) await releasing;
       await runtime.dispose();
@@ -2955,7 +2983,11 @@ export function createInputQueue(deps) {
       deps.disposeTurnSettlements?.();
       profileHold = null;
       runtime = createRuntime();
+      rebuilt = runtime;
       ownerStopping = false;
+    }
+    if (profileHold === null && !ownerStopping && runtime === rebuilt) {
+      await rebuilt.notifyGroupRecoveryReady?.();
     }
   };
   let profileHoldGeneration = 0;
