@@ -217,6 +217,28 @@ describe('shortcut migration receipts', () => {
     expect(target().getOverrides()).toEqual(source.getOverrides());
   });
 
+  it('retries a partial shortcut migration after the target file rename fails', async () => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    target().clearOverride('open-terminal');
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (path.basename(String(to)) === 'target.json') {
+        throw Object.assign(new Error('No space left on device'), { code: 'ENOSPC' });
+      }
+      rename(from, to);
+    });
+    try {
+      expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'ENOSPC' }]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(target().getOverrides()).toEqual({ 'save-file': null });
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual(source.getOverrides());
+  });
+
   it('does not replay a shortcut reset after a retry published but lost its session before settling', async () => {
     const { source, target, migrate } = shortcuts();
     expect(source.setOverride('save-file', null)).toBeNull();
