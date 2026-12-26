@@ -432,6 +432,9 @@ export struct HistoryMessage {
         }.id('task-work-preview').width('100%').padding(0).backgroundColor(Color.Transparent)
           .accessibilityDescription($r('app.string.task_work_open')).onClick(this.toggleWork)
       }
+    } else if (this.item.role === 'auto-resume') {
+      Text(this.item.title).id('task-auto-resume-' + this.item.id)
+        .width('100%').textAlign(TextAlign.Center).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
     } else if (this.item.questionHistory) {
       TaskQuestionHistory({ receipt: this.item.questionHistory, rowId: this.item.id, writable: this.questionWritable,
         submit: this.followUp, jump: this.questionJump })

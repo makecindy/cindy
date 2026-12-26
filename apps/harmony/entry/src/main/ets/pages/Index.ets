@@ -236,6 +236,10 @@ struct Index {
   @State inputOpen: boolean = false;
   @State @Watch('scheduleRoutes') selectedFile: MediaInfo | undefined = undefined;
   @State previewSource: string = '';
+  @StorageProp('voiceAutoSend') private autoSendVoice: boolean = false;
+  @State private voiceHeld: boolean = false;
+  private holdX: number = 0;
+  private holdY: number = 0;
   @State voiceElapsed: number = 0;
   private voiceTimer: number = -1;
   @State private modes: ModeChoices = {plan:false,collab:false};
@@ -372,6 +376,7 @@ struct Index {
     if (this.view.cloudCompanion && (state.cloudCompanion?.key !== this.view.cloudCompanion.key || state.cloudThread !== this.view.cloudThread)) this.closePreview();
     if (this.cardIndex >= state.cards.length) this.cardIndex = 0;
     if (state.paused && !this.view.paused) this.inputOpen = true;
+    if (!state.voice) this.voiceHeld = false;
     if (state.voice !== this.view.voice) {
       clearInterval(this.voiceTimer);
       this.voiceElapsed = 0;
@@ -710,6 +715,28 @@ struct Index {
     else this.workspace.startVoice();
   }
 
+  private releaseVoice(cancel: boolean): void {
+    if (!this.voiceHeld) return;
+    this.voiceHeld = false;
+    if (cancel || !this.pageVisible || this.busy || this.panel || this.composing) {
+      this.workspace.cancelVoice();
+      return;
+    }
+    this.run(() => this.workspace.finishHeldVoice(this.autoSendVoice, async () => {
+      if (this.pageVisible && !this.panel && !this.composing && this.autoSendVoice) await this.sendFromComposer();
+    }));
+  }
+
+  private voiceTouch(event: TouchEvent): void {
+    const finger = event.touches[0];
+    if (event.type === TouchType.Down && finger) {
+      this.holdX = finger.windowX; this.holdY = finger.windowY;
+    } else if (this.voiceHeld && (event.type === TouchType.Cancel ||
+      (finger && Math.hypot(finger.windowX - this.holdX, finger.windowY - this.holdY) > 44))) {
+      this.releaseVoice(true);
+    }
+  }
+
   @Builder
   voiceMenu() {
     Menu() {
@@ -808,7 +835,7 @@ struct Index {
     if (this.view.running && (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending)) {
       this.stopAction()
     }
-    if (this.view.voice) {
+    if (this.view.voice && !this.voiceHeld) {
       Button({ type: ButtonType.Capsule }) {
         Row({ space: 4 }) {
           if (this.view.voice === '录音中') {
@@ -822,11 +849,16 @@ struct Index {
         .onClick(() => { if (this.view.voice === '录音中') this.workspace.finishVoice(); })
     } else {
       ComposerButton({ icon: $r('app.media.composer_mic'), label: $r('app.string.voice'), controlId: 'voice',
-        available: !this.busy && !this.composing && this.view.linked && !this.view.transfer, onTap: () => this.startDictation() })
+        prominent: this.voiceHeld, available: !this.busy && !this.composing && this.view.linked && !this.view.transfer,
+        onTap: () => this.startDictation() })
+        .onTouch((event: TouchEvent) => this.voiceTouch(event))
+        .priorityGesture(LongPressGesture({ duration: 350, repeat: false }).onAction(() => {
+          if (!this.voiceHeld && !this.busy && !this.composing && !this.panel && this.pageVisible) this.voiceHeld = this.workspace.startHeldVoice();
+        }).onActionEnd(() => this.releaseVoice(false)).onActionCancel(() => this.releaseVoice(true)))
     }
     if (this.view.running && !this.view.voice && !this.view.draft.trim() && !this.view.attachments.length && !this.view.uploadPending) {
       this.stopAction()
-    } else if (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending || (this.creating && this.view.shareLabel)) {
+    } else if (!this.voiceHeld && (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending || (this.creating && this.view.shareLabel))) {
       ComposerButton({ icon: $r('app.media.composer_send'), glyphSize: 18, label: this.view.voice ? $r('app.string.voice_send') :
         this.view.editingMessage ? $r('app.string.message_resend') : this.creating && this.view.shareLabel ? $r('app.string.share_new') : $r('app.string.send'),
         controlId: this.creating ? 'create-send' : 'send', prominent: true, available: !this.busy && !this.composing && this.view.linked &&
