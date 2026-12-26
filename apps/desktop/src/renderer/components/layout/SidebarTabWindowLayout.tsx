@@ -5,6 +5,7 @@ import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
 import { RightSidebarShell } from '@/features/right-sidebar/RightSidebarShell';
 import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
+import { isTabPinned } from '@/features/right-sidebar/tabPins';
 import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
@@ -309,6 +310,7 @@ export function SidebarTabWindowLayout() {
         if (findGlobalTab(tabId)) removeGlobalTab(tabId);
         return;
       }
+      if (isTabPinned(ref.sessionId, tabId)) return;
       await closeTab(ref.sessionId, tabId);
       setRecheck((n) => n + 1);
     },

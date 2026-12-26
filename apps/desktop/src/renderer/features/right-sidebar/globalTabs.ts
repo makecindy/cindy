@@ -7,7 +7,8 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
-import { clearTabGroup, getTabGroupAssignments, setTabGroup, type TabGroupId } from './tabGroups';
+import { clearTabGroup, getTabGroup, getTabGroupAssignments, setTabGroup, type TabGroupId } from './tabGroups';
+import { isTabHostedHere } from './lib/tabHosting';
 import type { TabState } from './types';
 
 const log = createLogger('rightSidebar.globalTabs');
@@ -479,6 +480,12 @@ export function reconcileGlobalPluginTabs(ghosts: readonly InstalledGhost[]): vo
     windowInstanceIds: windowed,
     maximizedInstanceIds: maximized,
   });
+}
+
+export function isGlobalTabDisplayedHere(tabId: string, groupId: TabGroupId = 'right'): boolean {
+  if (!findGlobalTab(tabId)) return false;
+  if (isTabPoppedOut(tabId) || !isTabHostedHere(tabId)) return false;
+  return getTabGroup(tabId) === groupId;
 }
 
 export function getActiveGlobalTabId(): string | null {

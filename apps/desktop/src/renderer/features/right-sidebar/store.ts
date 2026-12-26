@@ -12,7 +12,9 @@ import { closeNativePopupForTab } from './lib/nativePopupTabs';
 import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
-import { clearTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
+import { clearTabGroup, getTabGroupAssignments, setTabGroup, tabGroupOf, type TabGroupId } from './tabGroups';
+import { getActiveGlobalTabId, getGlobalTabs, isGlobalTabId, isSidebarSessionActive, setActiveGlobalTabId } from './globalTabs';
+import { tabStripOrder } from './tabPins';
 import type { TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
 import type { SidebarTabReturnSnapshot } from '../../../shared/sidebarTabWindow';
@@ -410,7 +412,9 @@ export function removeTabLocally(sessionId: string, tabId: string): void {
   const tab = bucket?.tabs.find((candidate) => candidate.id === tabId);
   if (!bucket || !tab) return;
   const tabs = bucket.tabs.filter((candidate) => candidate.id !== tabId);
-  const activeTabId = bucket.activeTabId === tabId ? (tabs[0]?.id ?? null) : bucket.activeTabId;
+  const activeTabId = bucket.activeTabId === tabId
+    ? activeNeighborAfterClose(sessionId, bucket.tabs, tabId)
+    : bucket.activeTabId;
   setBucket(sessionId, { tabs, activeTabId });
   forgetClosedTab(sessionId, tabId, tab.kind);
 }
@@ -507,6 +511,7 @@ export async function refreshSessionFromDb(
     }
     merged.push(dbTab);
   }
+  const removed: TabState[] = [];
   current.tabs.forEach((local, index) => {
     if (dbIds.has(local.id)) return;
     if (pendingTabCreates.has(local.id)) {
@@ -514,7 +519,7 @@ export async function refreshSessionFromDb(
       return;
     }
     if (closingTabIds.has(local.id)) return;
-    if (keepLocal(local.id)) forgetClosedTab(sessionId, local.id, local.kind);
+    if (keepLocal(local.id)) removed.push(local);
   });
   let activeTabId = current.activeTabId;
   if (
@@ -526,8 +531,11 @@ export async function refreshSessionFromDb(
     activeTabId = result.activeTabId;
   }
   if (activeTabId !== null && !merged.some((tab) => tab.id === activeTabId)) {
-    activeTabId = merged[0]?.id ?? null;
+    const remaining = new Set(merged.map((tab) => tab.id));
+    const previousStrip = current.tabs.filter((tab) => tab.id === activeTabId || remaining.has(tab.id));
+    activeTabId = activeNeighborAfterClose(sessionId, previousStrip, activeTabId) ?? merged[0]?.id ?? null;
   }
+  for (const tab of removed) forgetClosedTab(sessionId, tab.id, tab.kind);
   if (activeTabId === current.activeTabId && tabsEqual(current.tabs, merged)) return;
   setBucket(sessionId, { tabs: merged, activeTabId });
 }
@@ -828,6 +836,24 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   }
 }
 
+function activeNeighborAfterClose(
+  sessionId: string,
+  tabs: readonly TabState[],
+  tabId: string,
+  includeGlobalTabs = false,
+) {
+  const groups = getTabGroupAssignments();
+  const group = tabGroupOf(groups, tabId);
+  const solo = isSidebarTabWindow();
+  const ordered = tabStripOrder(sessionId, tabs, includeGlobalTabs ? getGlobalTabs() : []);
+  const hosted = ordered.filter((tab) => tab.id === tabId || isTabHostedHere(tab.id));
+  const local = solo ? hosted : hosted.filter((tab) => tabGroupOf(groups, tab.id) === group);
+  const strip = local.length > 1 ? local : hosted;
+  const index = strip.findIndex((tab) => tab.id === tabId);
+  if (index < 0) return null;
+  return strip[index + 1]?.id ?? strip[index - 1]?.id ?? null;
+}
+
 export async function closeTab(
   sessionId: string,
   tabId: string,
@@ -876,8 +902,27 @@ export async function closeTab(
     const closingKind = prev.tabs[idx].kind;
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
+    let chosenGlobalSuccessor: string | null = null;
+    let previousGlobalTabId: string | null = null;
     if (tabId === prev.activeTabId) {
-      nextActiveId = nextTabs[idx]?.id ?? nextTabs[idx - 1]?.id ?? null;
+      const sessionActive = isSidebarSessionActive(sessionId);
+      const activeGlobalId = getActiveGlobalTabId();
+      const globalDisplayed =
+        sessionActive && activeGlobalId !== null && isGlobalTabId(activeGlobalId);
+      const neighborId = activeNeighborAfterClose(
+        sessionId,
+        prev.tabs,
+        tabId,
+        sessionActive && !globalDisplayed,
+      );
+      if (sessionActive && !globalDisplayed && neighborId && isGlobalTabId(neighborId)) {
+        nextActiveId = null;
+        chosenGlobalSuccessor = neighborId;
+        previousGlobalTabId = activeGlobalId;
+        setActiveGlobalTabId(neighborId);
+      } else {
+        nextActiveId = neighborId;
+      }
     }
 
     setBucket(sessionId, { tabs: nextTabs, activeTabId: nextActiveId });
@@ -940,6 +985,9 @@ export async function closeTab(
         return;
       }
       log.error('closeTab IPC failed; rolling back cache', { sessionId, tabId, err });
+      if (chosenGlobalSuccessor && getActiveGlobalTabId() === chosenGlobalSuccessor) {
+        setActiveGlobalTabId(previousGlobalTabId);
+      }
       const now = getBucket(sessionId);
       if (now.hydrated && !now.tabs.some((t) => t.id === tabId)) {
         const restored = [...now.tabs];

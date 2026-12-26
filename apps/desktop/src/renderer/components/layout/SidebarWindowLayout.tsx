@@ -1,3 +1,4 @@
+import { isTabPinned } from '@/features/right-sidebar/tabPins';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PanelRight } from 'lucide-react';
@@ -12,7 +13,7 @@ import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSideba
 import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
-import { getGlobalTabs, setActiveSidebarSessionId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
+import { getActiveGlobalTabId, getGlobalTabs, isGlobalTabDisplayedHere, removeGlobalTab, setActiveSidebarSessionId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
@@ -217,8 +218,14 @@ export function SidebarWindowLayout() {
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
     if (interactiveSessionId) {
+      const activeGlobalId = getActiveGlobalTabId();
+      if (activeGlobalId && isGlobalTabDisplayedHere(activeGlobalId)) {
+        removeGlobalTab(activeGlobalId);
+        return true;
+      }
       const bucket = getBucket(interactiveSessionId);
       if (bucket.activeTabId) {
+        if (isTabPinned(interactiveSessionId, bucket.activeTabId)) return true;
         void closeTab(interactiveSessionId, bucket.activeTabId).catch((err) => {
           log.warn('close tab via shortcut failed', err);
         });
