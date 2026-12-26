@@ -1,4 +1,5 @@
 import type { Logger, Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import { imText } from '../im/shared/imText.js';
 
 export function buildForcedFailureRun(input: {
   scheduleId: string;
@@ -70,14 +71,22 @@ export async function deliverForcedFailureNotification(input: {
   run: ScheduleRun | undefined;
   now: number;
   autoPaused?: boolean;
+  permissionBlocks?: { count: number; tools: string[] };
   notifier: Notifier;
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   logger?: Logger;
 }): Promise<ScheduleRun> {
+  const blocks = input.permissionBlocks;
+  const errorMsg = input.autoPaused && blocks
+    ? imText('scheduler.permissionAutoPaused', {
+        runs: blocks.count,
+        tools: blocks.tools.length ? ` (${blocks.tools.join(', ')})` : '',
+      })
+    : input.errorMsg;
   const forcedRun = buildForcedFailureRun({
     scheduleId: input.schedule.id,
     runId: input.runId,
-    errorMsg: input.errorMsg,
+    errorMsg,
     run: input.run,
     now: input.now,
     ...(input.autoPaused ? { autoPaused: true } : {}),

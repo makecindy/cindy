@@ -8,7 +8,7 @@ import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device
 import { buildSessionNotifyPayload } from '../../device-link/mobileNotify';
 import { DesktopNotifier } from '../notifier.desktop';
 import { deliverForcedFailureNotification } from '../forcedFailureRun';
-import { getResolvedMainLocale, t } from '../../i18n.desktop';
+import { getResolvedMainLocale, setMainLocale, t } from '../../i18n.desktop';
 
 vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),
@@ -552,5 +552,26 @@ it('delivers auto-pause reason on desktop and bypasses project mute even when th
     sessionId: 'session-1',
     eventId: 'schedule-run:run-2:auto-paused',
     detail: `Could not run Shell.\n\n${reason}`,
+  }));
+});
+
+it('localizes the permission auto-pause reason and recovery steps in Chinese', async ({ onTestFinished }) => {
+  vi.clearAllMocks();
+  const locale = getResolvedMainLocale();
+  setMainLocale('zh-CN');
+  onTestFinished(() => setMainLocale(locale));
+  const { notifier } = createNotifier();
+  await deliverForcedFailureNotification({
+    schedule,
+    runId: 'run-1',
+    run: run('success'),
+    now: 3,
+    autoPaused: true,
+    permissionBlocks: { count: 2, tools: ['Shell'] },
+    errorMsg: 'Auto-paused after 2 consecutive runs blocked by unattended permission approval (Shell). Switch the task to Auto-review or approve the tool, then resume the schedule.',
+    notifier,
+  });
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
+    body: '连续 2 次运行时无人批准工具权限 (Shell)，任务已自动暂停。请切换到“自动审核”或批准工具权限，然后恢复任务。',
   }));
 });
