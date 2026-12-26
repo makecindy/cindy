@@ -157,7 +157,8 @@ const ready = async (input: HTMLElement) =>
 const general = async () => {
   fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
   await screen.findByText('settings.agentResource.title');
-  const input = within(document.querySelector('#settings-agent-resource')!).getByRole('spinbutton');
+  const section = document.querySelector('#settings-agent-resource')!;
+  const input = section.querySelector<HTMLInputElement>('[data-setting-id="settings.agentResource.maxConcurrent"]')!;
   await ready(input);
   return input;
 };
@@ -195,6 +196,7 @@ describe('shared native cloud settings', () => {
       maxConcurrentCommands: 4,
       processPriority: 'low',
       capToolchainThreads: true,
+      maxDelegationDepth: 4,
     });
     expect(
       screen

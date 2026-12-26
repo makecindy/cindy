@@ -100,7 +100,7 @@ void mountPage({
       listPiPackages: read({ available: true, packages: [] }), onPiPackagesChanged: subscription('pi-packages'),
       piKernel: { getState: read({ currentVersion: '0.0.0', restartRequired: false, operation: null, official: { release: null, checkedAt: null, error: false }, upstream: { release: null, checkedAt: null, error: false } }) },
       getCapabilities: read({ availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] }), listAvailableAgents: read([]), onAgentsChanged: subscription('agents'),
-      agentResourceSettingsGet: read(state({ maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false })),
+      agentResourceSettingsGet: read(state({ maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false, maxDelegationDepth: 4 })),
       gitSafetyGet: read(state({ enabled: true })),
       memoryGet: read({ enabled: true }), memoryGetSettingsState: read(state({ maker: true })),
       subagentModelSettingsGet: read(state(SUBAGENT_MODEL_SETTINGS_DEFAULTS)),
