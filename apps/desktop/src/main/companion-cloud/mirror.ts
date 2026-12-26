@@ -384,9 +384,10 @@ export function createCompanionMirror(deps: {
       .filter(row => behind(row) && !recent.has(row.id) && mirrorMessageText(row));
     if (missed.length) await importRows(botId, actorId, roomId, sessionId, missed, false, guard);
     let after: CompanionMirrorCursor = { createdAt: cursor.createdAt, id: cursor.id };
-    for (let page = 0; drain || page < MAX_PAGES; page += 1) {
+    for (let page = 0; drain || page < MAX_PAGES;) {
       const rows = await deps.rowsAfter(sessionId, after, PAGE);
       if (!rows.length) break;
+      if (rows.some(row => !row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX))) page += 1;
       const safeCount = await importRows(botId, actorId, roomId, sessionId, rows, true, guard);
       if (safeCount < rows.length) {
         if (drain) throw new Error('COMPANION_STILL_CHANGING');

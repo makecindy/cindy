@@ -1144,6 +1144,7 @@ describe('Provider device roster reads', () => {
       const roster = await context.readDeviceList({ fresh: true });
       expect(roster.devices).toEqual([device]);
       expect(roster.partial).toBe('partial' in source ? true : undefined);
+      expect(roster.encryptedOnly).toBe('encryptedOnly' in source ? true : undefined);
       expect(roster.accountDirectory).toBe(accountDirectory);
     });
   });

@@ -524,6 +524,7 @@ import {
   clearIssueConfirmDraftsForSession,
   type IssueConfirmDraft,
 } from '@/lib/issueConfirmDraftStore';
+import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
   canStartComposerSteer,
   canStartQueuedSteer,
@@ -3520,7 +3521,10 @@ function _purgeSession(
   sessionId: string,
   opts?: { keepPersistedOutbox?: boolean; remoteSession?: boolean; keepWindowCards?: boolean },
 ): void {
-  if (!opts?.keepWindowCards) windowSystemCards.delete(sessionId);
+  if (!opts?.keepWindowCards) {
+    windowSystemCards.delete(sessionId);
+    clearUserMessageEditDrafts(sessionId);
+  }
   localHistoryClears.delete(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
@@ -10746,11 +10750,11 @@ function subscribeToMessageRemovals(sessionId: string, listener: MessageRemovalL
 }
 
 function notifyMessageRemovals(sessionId: string, clientIds: Iterable<string>): void {
+  clearUserMessageEditDrafts(sessionId, clientIds);
   for (const listener of messageRemovalListeners.get(sessionId) ?? []) listener(clientIds);
 }
 
 function notifyRewoundMessages(sessionId: string, clientId: string): void {
-  if (!messageRemovalListeners.has(sessionId)) return;
   const messages = sessions.get(sessionId)?.messages ?? [];
   const index = messages.findIndex((message) => message.clientId === clientId);
   if (index >= 0) {

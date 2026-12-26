@@ -49,6 +49,7 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
+import { forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline, readPersistedLocalTaskActionAuth, tagLocalTaskActionDeliveryGuard, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
@@ -2579,6 +2580,22 @@ test('updateContent updates queued item text and preserves metadata', async () =
   assert.deepEqual(updatedItem.files, [{ id: 'f1' }]);
   assert.equal(updatedItem.chatMessage.text, 'updated text');
   assert.equal(updatedItem.chatMessage.content, 'updated text');
+});
+
+test('queued Worker input is visible to review until the owner withdraws it', async t => {
+  const h = createHarness();
+  const id = 'queued-worker-review';
+  markKnownOrcaWorkerSession(id);
+  t.after(() => forgetKnownOrcaWorkerSession(id));
+  await enqueue(h, id, { clientId: 'active', text: 'Write a report' });
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), false);
+  await enqueue(h, id, { clientId: 'new', text: 'Only inspect' });
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), true);
+  await h.queue.updateText(id, 'new', 'Do not write any files');
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), true);
+  await h.queue.remove(id, 'new');
+  assert.equal(h.queue.hasQueuedWorkerUserInput(id), false);
+  assert.equal(h.maker.getSession(id).sent.length, 1);
 });
 
 test('updateText and move modify pending queue entries', async () => {

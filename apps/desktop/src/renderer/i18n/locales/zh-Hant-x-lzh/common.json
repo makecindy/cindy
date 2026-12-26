@@ -17913,6 +17913,7 @@
           "previewTruncated": "…（已截）",
           "choiceReceived": "君之所擇，已收悉。",
           "allowedSession": "✅ 已許（此差事）",
+          "allowedAlways": "✅ 已許（恆許）",
           "allowedOnce": "✅ 已許（僅此一次）",
           "expired": "⌛ 此番確認已失效",
           "denied": "❌ 已拒",
