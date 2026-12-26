@@ -233,8 +233,15 @@ function plainReplyLine(input: string): string {
         }
         return token;
       }
-      const closer = /(\*\*|__|~~|[*_])(?=[.,;:!?)\]]*$)/.exec(token);
-      if (closer && open.delete(closer[0])) return keep(token.slice(0, closer.index)) + token.slice(closer.index);
+      let end = token.length;
+      while (end > 0 && '.,;:!?)]'.includes(token.charAt(end - 1))) end--;
+      const initial = end;
+      for (const marker of open) {
+        if (!token.endsWith(marker, end)) continue;
+        open.delete(marker);
+        end -= marker.length;
+      }
+      if (end !== initial) return keep(token.slice(0, end)) + token.slice(end);
       return keep(token);
     })
     .replace(/(\*\*|__|~~)/g, '')

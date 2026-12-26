@@ -139,6 +139,12 @@ describe('live group task card (revision 2)', () => {
     ['See [https://example.test/$a](guide) and [B](ref) https://example.test/$b', 'See https://example.test/$a and B https://example.test/$b'],
     ['$3 for [docs](a) https://example.test/$a', '$3 for docs https://example.test/$a'],
     ['See https://example.test/$a。**[表](ref)**，再读 https://example.test/$b', 'See https://example.test/$a。表，再读 https://example.test/$b'],
+    ['***Created https://example.test/a__b***', 'Created https://example.test/a__b'],
+    ['**_Created https://example.test/a__b_**.', 'Created https://example.test/a__b.'],
+    ['_**Created https://example.test/a__b**_!', 'Created https://example.test/a__b!'],
+    ['~~**Created https://example.test/a__b**~~', 'Created https://example.test/a__b'],
+    ['**See https://example.test/path_**!', 'See https://example.test/path_!'],
+    ['See https://example.test/item***', 'See https://example.test/item***'],
   ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
