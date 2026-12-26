@@ -611,7 +611,7 @@ it.each([
     expected: '任务所在电脑 上找不到这个目录或不允许使用。Worker 没有创建。',
     unexpected: '所选模型或协同配置已不可用',
   },
-])('shows remote guidance on the status card when adding a single Worker fails on a remote Lead ($name)', async ({ name, cause, formPatch, expected, unexpected }) => {
+])('shows remote guidance on the status card and progress panel when adding a single Worker fails on a remote Lead ($name)', async ({ name, cause, formPatch, expected, unexpected }) => {
   const lead = `remote-single-failure-${name}`;
   const run = orcaTeamEnableRuns.start({
     translate: key => key,
@@ -629,6 +629,19 @@ it.each([
   const row = within(screen.getByRole('listitem'));
   expect(row.getByText(text => text.includes(expected))).toBeTruthy();
   expect(row.queryByText(text => text.includes(unexpected))).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: '查看团队' }));
+  expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
+  const { result } = renderHook(() => useOrcaTeamCanvasProgress(run, {
+    appending: Boolean(run.appendTeam),
+    onBackground: vi.fn(),
+    onClose: vi.fn(),
+    onEscape: vi.fn(),
+    onDone: () => true,
+    onSwitchToSingle: vi.fn(),
+  }));
+  const panel = render(<>{result.current?.details()}</>);
+  expect(within(panel.container).getByText(expected)).toBeTruthy();
 });
 
 it('shows the remote Lead computer name when a rejected directory fails with a named canvas', async () => {
