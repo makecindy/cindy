@@ -69,9 +69,9 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     const current = () => !disposed && isDataOwnerGenerationCurrent(owner);
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!current()) return null;
+      if (Date.now() < vaultRetry.retryAt) return null;
       const bypassRemoteDisabledCooldown = bypassNextPoll;
       bypassNextPoll = false;
-      if (Date.now() < vaultRetry.retryAt) return null;
       try {
         const items = await window.electronAPI.sharedTask.account({
           action: 'owned',

@@ -595,3 +595,61 @@ it('retries on reconnect and on schedule after an unflagged vault error', async 
   await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
   expect(attempts()).toBe(4);
 });
+
+it.each(['clear', 'expire'] as const)('preserves owned-change bypass across sharing vault cooldown on %s and consumes it once', async mode => {
+  const emitVault = mockSharingVaultState();
+  vi.useFakeTimers();
+  try {
+    const ownedItem = {
+      sharedTaskId: 'owned-disabled',
+      sessionId: 'sess-disabled',
+      ownerAccountId: 'guest',
+      hostDeviceId: 'disabled-host',
+      local: false,
+      title: 'Disabled host share',
+    };
+    state.sessions = [];
+    state.devices = [{
+      deviceId: ownedItem.hostDeviceId,
+      name: 'Disabled host',
+      platform: 'darwin',
+      appVersion: null,
+      lastSeenAt: null,
+      online: true,
+      busy: false,
+      remoteControlEnabled: false,
+      controlEnabled: true,
+      isSelf: false,
+    }];
+    state.account.mockResolvedValue([ownedItem]);
+    state.invoke.mockRejectedValue(new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled'));
+    render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const ownedCalls = () => state.account.mock.calls.filter(([command]) => command.action === 'owned').length;
+    const invokes = () => state.invoke.mock.calls.filter(([peer]) => peer === ownedItem.hostDeviceId).length;
+    expect(ownedCalls()).toBe(1);
+    expect(invokes()).toBe(0);
+
+    await act(async () => { emitVault(true); });
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    expect(ownedCalls()).toBe(1);
+    expect(invokes()).toBe(0);
+
+    if (mode === 'clear') {
+      await act(async () => { emitVault(false); await Promise.resolve(); await Promise.resolve(); });
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000); });
+      expect(ownedCalls()).toBe(1);
+      expect(invokes()).toBe(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    }
+    expect(ownedCalls()).toBe(2);
+    expect(invokes()).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(ownedCalls()).toBe(3);
+    expect(invokes()).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

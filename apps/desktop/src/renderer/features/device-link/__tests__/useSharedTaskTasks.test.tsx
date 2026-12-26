@@ -493,3 +493,58 @@ it('retries on reconnect and on schedule after an unflagged vault error', async 
   await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
   expect(attempts()).toBe(4);
 });
+
+it.each([
+  'cindy:shared-task-membership-changed',
+  'cindy:shared-task-access-ended',
+])('preserves %s bypass across sharing vault cooldown and consumes it once after recovery', async eventName => {
+  const emitVault = mockSharingVaultState();
+  state.account.mockImplementation(async command => command.action === 'list' ? [task] : {});
+  state.invoke.mockRejectedValue(new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled'));
+  await render();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  const invokes = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === peer).length;
+  expect(lists()).toBe(1);
+  expect(invokes()).toBe(1);
+
+  await act(async () => { emitVault(true); });
+  await act(async () => { window.dispatchEvent(new Event(eventName)); await Promise.resolve(); });
+  expect(lists()).toBe(1);
+  expect(invokes()).toBe(1);
+
+  await act(async () => { emitVault(false); await Promise.resolve(); await Promise.resolve(); });
+  expect(lists()).toBe(2);
+  expect(invokes()).toBe(2);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(lists()).toBe(3);
+  expect(invokes()).toBe(2);
+});
+
+it('preserves membership-change bypass until sharing vault cooldown expires and consumes it once', async () => {
+  const emitVault = mockSharingVaultState();
+  state.account.mockImplementation(async command => command.action === 'list' ? [task] : {});
+  state.invoke.mockRejectedValue(new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled'));
+  await render();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); await Promise.resolve(); });
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  const invokes = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === peer).length;
+  expect(lists()).toBe(2);
+  expect(invokes()).toBe(2);
+
+  await act(async () => { emitVault(true); });
+  await act(async () => { notifySharedTaskMembershipChanged(); await Promise.resolve(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000); });
+  expect(lists()).toBe(2);
+  expect(invokes()).toBe(2);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(lists()).toBe(3);
+  expect(invokes()).toBe(3);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(lists()).toBe(4);
+  expect(invokes()).toBe(3);
+});

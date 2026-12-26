@@ -66,9 +66,9 @@ export function useSharedTaskTasks(): void {
     let bypassNextPoll = false;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!currentOwner()) return null;
+      if (Date.now() < vaultRetry.retryAt) return null;
       const bypassAllCooldown = bypassNextPoll;
       bypassNextPoll = false;
-      if (Date.now() < vaultRetry.retryAt) return null;
       try {
         const result = await window.electronAPI.sharedTask.account({
           action: 'list', includePendingGuests: true, ...(fresh ? { fresh: true } : {}),
