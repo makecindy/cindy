@@ -392,14 +392,18 @@ describe('renderer input queue facade', () => {
   });
 
   it.each([
-    ['queue', 'queue'],
-    ['steer', 'queue'],
-    ['queue', 'steer'],
-    ['steer', 'steer'],
-  ] as const)('after an earlier %s fails local outbox persistence, dispatches the waiting %s', async (firstMode, secondMode) => {
-    setDataOwnerGeneration(`outbox-fail-unblocks-next-${firstMode}-${secondMode}`);
+    ['queue', 'queue', 'successor persisted earlier'],
+    ['queue', 'queue', 'same turn'],
+    ['steer', 'queue', 'successor persisted earlier'],
+    ['steer', 'queue', 'same turn'],
+    ['queue', 'steer', 'successor persisted earlier'],
+    ['queue', 'steer', 'same turn'],
+    ['steer', 'steer', 'successor persisted earlier'],
+    ['steer', 'steer', 'same turn'],
+  ] as const)('after an earlier %s fails local outbox persistence, dispatches the waiting %s (%s)', async (firstMode, secondMode, timing) => {
+    setDataOwnerGeneration(`outbox-fail-unblocks-next-${firstMode}-${secondMode}-${timing}`);
     resetDesktopRemoteOutboxForTest();
-    const sid = `outbox-fail-unblocks-next-${firstMode}-${secondMode}`;
+    const sid = `outbox-fail-unblocks-next-${firstMode}-${secondMode}-${timing}`;
     remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
     let rejectFirst!: (error: Error) => void;
     let resolveSecond!: () => void;
@@ -429,16 +433,22 @@ describe('renderer input queue facade', () => {
     const secondSending = sendSecond(sid, 'second message', MODEL, EFFORT, PERM, WD);
     await vi.waitFor(() => expect(upsert).toHaveBeenCalledTimes(2));
 
-    resolveSecond();
-    expect(await secondSending).toBe(true);
-    expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
-    if (secondMode === 'queue') {
-      expect(makerChatStore.getSnapshot(sid).pendingQueue).toMatchObject([
-        { text: 'second message', remoteDelivery: { state: 'waiting' } },
-      ]);
-    }
+    if (timing === 'same turn') {
+      rejectFirst(new Error('ENOSPC'));
+      resolveSecond();
+      expect(await secondSending).toBe(true);
+    } else {
+      resolveSecond();
+      expect(await secondSending).toBe(true);
+      expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
+      if (secondMode === 'queue') {
+        expect(makerChatStore.getSnapshot(sid).pendingQueue).toMatchObject([
+          { text: 'second message', remoteDelivery: { state: 'waiting' } },
+        ]);
+      }
 
-    rejectFirst(new Error('ENOSPC'));
+      rejectFirst(new Error('ENOSPC'));
+    }
     expect(await firstSending).toBe(false);
 
     const expectedChannel = secondMode === 'steer' ? 'maker:input:steer' : 'maker:input:enqueue';

@@ -16386,7 +16386,7 @@ async function sendMessageCore(
 
   if (deviceLinkRemote && remoteRecord) {
     remoteRecord.composerResolvedOptimistically = true;
-    void pumpRemoteOptimisticSends(sessionId);
+    pumpRemoteOptimisticSendsAfterCurrent(sessionId);
     if (!opts?.authRetryPersistOnProjectionError) recordGithubStarPromptSend(sessionId, queued.clientId, starPromptOwner);
     return true;
   }
@@ -16778,7 +16778,7 @@ async function steerMessageCore(
     else commitAutoTitle();
     remoteRecord.composerResolvedOptimistically = true;
     _disposedLiveErrorIntents.delete(sessionId);
-    void pumpRemoteOptimisticSends(sessionId);
+    pumpRemoteOptimisticSendsAfterCurrent(sessionId);
     recordGithubStarPromptSend(sessionId, queued.clientId, starPromptOwner);
     return true;
   }
