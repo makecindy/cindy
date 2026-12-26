@@ -40,6 +40,8 @@ describe('history FTS ranking through production search', () => {
       CREATE TABLE messages(id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT,
         tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER);
       CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED,session_id UNINDEXED,role UNINDEXED,content,tokenize='porter unicode61');
+      CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id,client_id);
+      CREATE VIEW messages_fts_rows AS SELECT rowid AS fts_rowid, message_id FROM messages_fts;
       CREATE TABLE bot_profiles(id TEXT PRIMARY KEY, hidden_at INTEGER, status TEXT);
       CREATE TABLE bot_session_links(session_id TEXT PRIMARY KEY,bot_id TEXT,role TEXT DEFAULT 'channel',route_key TEXT);
       INSERT INTO sessions(id,working_dir) VALUES('a','E:/fixture/a'),('b','E:/fixture/a'),('c','E:/fixture/c'),
@@ -611,6 +613,74 @@ describe('history FTS ranking through production search', () => {
       ),
     ).rejects.toThrow();
   });
+
+  it.each([true, false])(
+    'ranks only imported replies with the same rows, order and pages as ranking every match (visible filter %s)',
+    async (filterVisibleConversationHits) => {
+      const blocks = (...texts: string[]) => JSON.stringify(texts.map((text) => ({ type: 'text', text })));
+      const addCloud = (id: string, sessionId: string, content: string, at: number, rewind: number | null = null) => {
+        db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+          .run(id, `cloud-history:${id}`, sessionId, 'assistant', content, at, rewind);
+        db.prepare('INSERT INTO messages_fts(message_id,session_id,role,content) VALUES(?,?,?,?)')
+          .run(id, sessionId, 'assistant', cjkSeg(content));
+      };
+      for (let i = 0; i < 200; i++) add(`common-${i}`, 'a', 'assistant', 3000 + i, '登录 失败 cloud target');
+      for (let i = 0; i < 47; i++) {
+        addCloud(`tied-${i}`, i % 2 ? 'a' : 'b', blocks('登 失 录 败', 'cloud target'), 6000 - i);
+        addCloud(`varied-${i}`, 'a', blocks('登录失', `败 cloud-target${' pad'.repeat(i % 5)}`), 7000 + (i % 3));
+      }
+      addCloud('cloud-outside', 'c', blocks('登录失', '败 cloud-target'), 9000);
+      addCloud('cloud-rewound', 'a', blocks('登录失', '败 cloud-target'), 9100, 9200);
+      db.exec(`
+        DROP VIEW messages_fts_rows;
+        CREATE TABLE messages_fts_rows(fts_rowid INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, message_id TEXT NOT NULL);
+        CREATE UNIQUE INDEX messages_fts_rows_message_id_idx ON messages_fts_rows(message_id);
+        INSERT INTO messages_fts_rows SELECT rowid, message_id FROM messages_fts;
+      `);
+
+      const calls: Array<{ sql: string; params: unknown[]; rows: unknown[] }> = [];
+      let issued = 0;
+      const baseClient = state.client!;
+      const client: DbClient = {
+        ...baseClient,
+        query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
+          const isCloudFts = sql.includes('messages_fts MATCH') && sql.includes('m.client_id >=');
+          if (isCloudFts) issued += 1;
+          const rows = await baseClient.query<T>(sql, params);
+          if (isCloudFts) calls.push({ sql, params, rows });
+          return rows;
+        },
+      };
+      const fetchPage = await prepareChatHistorySearch(
+        {
+          ...defaults, sessionIds: ['a', 'b'], query: '登录失败 cloud-target',
+          ftsPoolLimit: 10, filterVisibleConversationHits,
+        },
+        () => client,
+      );
+      await fetchPage({ limit: 10, offset: 0 });
+
+      expect(calls).toHaveLength(issued);
+      expect(new Set(calls.map((call) => call.params[1])).size).toBe(2);
+      expect(calls.some((call) => call.sql.includes('OFFSET'))).toBe(true);
+      for (const { sql, params, rows } of calls) {
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params)
+          .map((row) => (row as { detail: string }).detail);
+        expect(plan).toEqual(expect.arrayContaining([
+          expect.stringMatching(/^SEARCH candidate USING .*uniq_messages_session_client \(session_id=\? AND client_id>\? AND client_id<\?\)/),
+          expect.stringMatching(/^SEARCH candidate_row USING .*messages_fts_rows_message_id_idx \(message_id=\?\)/),
+        ]));
+        const everyMatchSql = sql
+          .replace(/\+messages_fts\.rowid IN \([^)]*\)/, '1')
+          .replaceAll('CROSS JOIN', 'JOIN')
+          .replace('+messages_fts.rank, messages_fts.rowid', 'messages_fts.rank');
+        expect(everyMatchSql).not.toContain('candidate');
+        expect(everyMatchSql).toContain('ORDER BY messages_fts.rank\n');
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows).toEqual(db.prepare(everyMatchSql).all(...params));
+      }
+    },
+  );
 
   it('runs one bounded cloud-history scan query and still reaches matches beyond the first page', async () => {
     const insertRaw = (id: string, clientId: string, content: string, createdAt: number) => {
