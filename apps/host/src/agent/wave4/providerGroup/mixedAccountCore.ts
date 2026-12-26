@@ -14,6 +14,7 @@ import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFu
 import { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
 import { apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { apiKeyEngineModel } from '../../../../../desktop/src/main/subscription-accounts/apiKeyModel.js';
+import type { LegacyCodexAccountRunOptions } from '../../../../../desktop/src/main/subscription-accounts/legacyAccountAccessCore.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readProviderStrategy, resolveSubscriptionPoolProvider,
   type SubscriptionPoolProviderRef } from '../../../../../desktop/src/main/subscription-accounts/placement.js';
 import { readAccountBinding, readLegacyCodexProviderId, readPool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
@@ -56,6 +57,7 @@ export interface MixedAccountPorts {
   coolingStore?: MixedCoolingStore;
   apiKeys: MixedApiKeyFacts;
   routeAllows(providerId: string, model: string, access: Access): boolean;
+  legacyCanRun(providerId: string, model: string, options: LegacyCodexAccountRunOptions): boolean;
   assertWritable(): void;
   now?(): number;
   changed?(providerId: string): void;
@@ -193,11 +195,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       && routeAdmits(request, connectionId, request.model);
   }
 
-  function legacyCanRun(request: Request, id: string, newRoute: boolean, model = request.model) {
+  function legacyCanRun(request: Request, id: string, change: { newRoute: boolean; modelSwitch?: boolean }, model = request.model) {
     const imported = readLegacyCodexProviderId(id);
-    if (!imported) return true;
-    if (request.remote && !ports.routeAllows(imported, model, request)) return false;
-    return !newRoute || ports.routeAllows(imported, model, request);
+    return !imported || ports.legacyCanRun(imported, model, { remote: request.remote, ownComputer: request.ownComputer, ...change });
   }
 
   function supportsModel(id: string, facts: MixedSubscriptionFacts | undefined, model: string) {
@@ -439,7 +439,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const info = facts.get(account.id);
     if (!info || info.signingIn || info.unavailable || !info.authenticated) return true;
     if (request.needsModels && !supportsModel(account.id, info, request.model)) return true;
-    return !legacyCanRun(request, account.id, true);
+    return !legacyCanRun(request, account.id, { newRoute: true });
   }
 
   function prepare(providerId: string, model: string, keys: readonly string[], options: AcquireOptions): Request {
@@ -547,7 +547,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       const cooled = info?.authenticated && (!binding || rebind) && distinct >= 2 ? coolingOf(account.id, request.model) : undefined;
       const admissible = !info?.signingIn && info?.authenticated === true && !info.unavailable
         && (!request.needsModels || supportsModel(account.id, info, request.model))
-        && legacyCanRun(request, account.id, (!binding || rebind) && !request.resuming);
+        && legacyCanRun(request, account.id, { newRoute: (!binding || rebind) && !request.resuming });
       const authHeld = cooled !== undefined && authCooled(account.id, at);
       const belowReserve = request.reservePercent > 0 && (usage.limited
         || (usage.minWindowLeft != null && usage.minWindowLeft <= request.reservePercent));
@@ -666,7 +666,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         return;
       }
       if (disconnected(readPool('openai'))) throw new Error(DISCONNECTED);
-      if ((request.remote || modelSwitch) && !legacyCanRun(request, selected, modelSwitch, model))
+      if ((request.remote || modelSwitch) && !legacyCanRun(request, selected, { newRoute: false, modelSwitch }, model))
         throw new Error(request.remote ? 'Subscription account remote access was revoked' : 'Subscription account does not allow this model');
     };
     const linkedLogin = () => readPool('openai')?.accounts.find(entry => entry.id === selected)?.linkedLogin;

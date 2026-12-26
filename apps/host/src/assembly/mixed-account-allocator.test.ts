@@ -123,6 +123,7 @@ async function fixture(t: TestContext, accounts: Partial<SubscriptionAccountConf
       ...(persist ? { coolingStore: coolingStore() } : {}),
       apiKeys: { hasKey: () => false, usable: () => false, unavailable: () => true, revision: () => 0 },
       routeAllows: () => true,
+      legacyCanRun: () => true,
       assertWritable() { if (persist && state.held) throw new Error('profile held'); },
       now: () => state.now,
       changed: () => { state.changed++; },
@@ -1372,6 +1373,50 @@ test('the production ports let a remote turn use a group API key only while remo
   assert.equal(legacy('openai', MODEL, { remote: false, newRoute: true }), false, 'but refuses a new route');
   f.disable({ disabledModels: { [`openai:${MODEL}`]: true } });
   assert.equal(legacy('openai', MODEL, { remote: false, newRoute: false, modelSwitch: true }), false, 'and a switch to a disabled model');
+});
+
+test('a legacy Codex account follows the desktop rule from selection to dispatch: an existing route keeps running with its provider disabled, only a switch to a disabled model or a revoked remote access refuses it', async t => {
+  const f = await ownerFixture(t);
+  const [s1] = f.rows as [string, string];
+  const LEGACY = 'codex-work', OTHER = 'gpt-5.1';
+  const pool = readPool('openai') ?? assert.fail('the seeded pool is there');
+  await updatePool('openai', () => ({ ...pool, accounts: pool.accounts.map(row => ({ ...row, limit: 4 })), legacyCodexAccounts: { [LEGACY]: s1 } }));
+  const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
+  const take = async (remote: boolean, resuming: boolean) => await acquire('openai', MODEL, [`task:${randomUUID()}`], false,
+    { includeApiKeys: true, agent: 'codex', remote, ownComputer: remote, resuming, exclude: new Set(), ...(resuming ? { accountId: s1 } : {}) }, ok)
+    ?? assert.fail('an account is taken');
+  const settings = {
+    'defaults': null,
+    'provider disabled': { disabledProviders: { [LEGACY]: true } },
+    'current model disabled': { disabledModels: { [`${LEGACY}:${MODEL}`]: true } },
+    'target model disabled': { disabledModels: { [`${LEGACY}:chatgpt/${OTHER}`]: true } },
+    'unreadable': '{',
+  };
+  const switches = { 'defaults': true, 'provider disabled': true, 'current model disabled': true, 'target model disabled': false, 'unreadable': false };
+  for (const remote of [false, true]) {
+    for (const [name, allowed] of Object.entries(switches) as [keyof typeof settings, boolean][]) {
+      const where = `${remote ? 'remote' : 'local'}, ${name}`;
+      f.disable(settings[name]);
+      const lease = await take(remote, true);
+      assert.equal(lease.accountId, s1, `${where}: resuming keeps the account`);
+      lease.assertDispatchable(MODEL);
+      const canRun = (modelSwitch: boolean) => f.ports.pool.legacyCanRun(LEGACY, modelSwitch ? OTHER : MODEL,
+        { remote, ownComputer: remote, newRoute: false, modelSwitch });
+      assert.deepEqual([canRun(false), canRun(true)], [true, allowed], `${where}: the shared rule`);
+      if (allowed) lease.assertDispatchable(OTHER);
+      else assert.throws(() => lease.assertDispatchable(OTHER), remote ? /remote access was revoked/ : /does not allow this model/, where);
+      if (remote) {
+        f.state.invocation = false;
+        assert.throws(() => lease.assertDispatchable(MODEL), /remote access was revoked/, `${where}: revoked`);
+        f.state.invocation = true;
+      }
+      lease.release();
+    }
+  }
+  f.disable(settings['provider disabled']);
+  const fresh = await take(false, false);
+  assert.notEqual(fresh.accountId, s1, 'a new route never starts on a disabled provider');
+  fresh.release();
 });
 
 test('occupancy notices from the production ports carry the stamp of the owner the allocator was built for, and none is sent during an owner boundary or after the owner changed', async t => {
