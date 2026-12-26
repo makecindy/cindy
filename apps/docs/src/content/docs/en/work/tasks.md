@@ -239,6 +239,8 @@ In a desktop chat with a buddy, hover over your message or your buddy’s reply 
 
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
 
+On mobile, tap the arrow beside a buddy in the Home list to see existing threads, then tap a title to open it. If the same buddy appears on multiple computers, expand the row for the computer where you started the thread.
+
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
