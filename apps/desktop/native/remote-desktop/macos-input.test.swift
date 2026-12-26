@@ -162,103 +162,30 @@ do {
   }
   precondition(textKeySteps("", strokes: us) == [])
 
-  precondition(textKeyPauses(steps)!.allSatisfy { $0.micros == 8_000 })
-  precondition(textKeyPauses([]) == [])
-
-  let longLowerSteps = textKeySteps(String(repeating: "a", count: 4096), strokes: us)!
-  let longLowerPauses = textKeyPauses(longLowerSteps)!
-  precondition(
-    longLowerPauses.reduce(0) { $0 + $1.micros + physicalTextStepOverheadMicros } <= physicalTextBudgetMicros,
-    "Long lowercase text including step overhead must fit within batch budget"
-  )
-  precondition(longLowerPauses.last == TextKeyPause(micros: 8_000, settle: true))
-
-  let moderateMixedSteps = textKeySteps(String(repeating: "aB", count: 100) + String(repeating: "c", count: 1000), strokes: us)!
-  let moderateMixedPauses = textKeyPauses(moderateMixedSteps)!
-  precondition(
-    moderateMixedPauses.filter(\.settle).allSatisfy { $0.micros == 8_000 },
-    "Modifier settle pauses must never shrink below 8 ms"
-  )
-  precondition(
-    moderateMixedPauses.reduce(0) { $0 + $1.micros + physicalTextStepOverheadMicros } <= physicalTextBudgetMicros,
-    "Mixed text pauses plus step overhead must fit within batch budget"
-  )
-
-  let excessiveMixedSteps = textKeySteps(String(repeating: "aB", count: 2048), strokes: us)!
-  precondition(
-    textKeyPauses(excessiveMixedSteps) == nil,
-    "Text that cannot preserve modifier settle within batch budget must be refused"
-  )
+  precondition(textStepCost([], modifierCount: 2, restoreCapsLock: true) == 0)
+  precondition(textStepCost(steps, modifierCount: 1, restoreCapsLock: true) == steps.count + 4)
 
   do {
-    var fakeNow: UInt64 = 1_000_000_000
-    let twoTextEvents: [[String: Any]] = [
-      ["kind": "text", "text": String(repeating: "a", count: 500)],
-      ["kind": "text", "text": String(repeating: "b", count: 500)],
-    ]
-    let batch = PhysicalTextBatch(events: twoTextEvents, clock: { fakeNow })
-    let startTime = fakeNow
-    fakeNow += 10_000_000
-    let firstSteps = textKeySteps(String(repeating: "a", count: 500), strokes: us)!
-    let firstPauses = batch.pausesForEvent(at: 0, steps: firstSteps, strokes: us, modifierOverhead: 0)!
-    postTextKeySteps(
-      firstSteps,
-      pauses: firstPauses,
-      deadline: batch.deadline,
-      clock: { fakeNow },
-      sleepMicros: { fakeNow += UInt64($0) * 1_000 },
-      post: { _ in fakeNow += 200_000 }
-    )
-    fakeNow += 10_000_000
-    let secondSteps = textKeySteps(String(repeating: "b", count: 500), strokes: us)!
-    let secondPauses = batch.pausesForEvent(at: 1, steps: secondSteps, strokes: us, modifierOverhead: 0)!
-    postTextKeySteps(
-      secondSteps,
-      pauses: secondPauses,
-      deadline: batch.deadline,
-      clock: { fakeNow },
-      sleepMicros: { fakeNow += UInt64($0) * 1_000 },
-      post: { _ in fakeNow += 200_000 }
-    )
-    precondition(
-      fakeNow - startTime <= UInt64(physicalTextBudgetMicros) * 1_000,
-      "Two 500-char text events in one batch must share a single budget"
-    )
-
-    var lateNow: UInt64 = 0
-    let lateBatch = PhysicalTextBatch(
-      events: [["kind": "text", "text": "a"], ["kind": "text", "text": "ok"]],
-      clock: { lateNow }
-    )
-    lateNow = UInt64(physicalTextBudgetMicros - 100_000) * 1_000
-    let lateSteps = textKeySteps("ok", strokes: us)!
-    precondition(
-      lateBatch.pausesForEvent(at: 1, steps: lateSteps, strokes: us, modifierOverhead: 0) != nil,
-      "Later text that still fits before the single batch deadline must not be dropped"
-    )
-  }
-
-  do {
-    var fakeNow: UInt64 = 0
-    var sleptMicros = 0
-    let batch = PhysicalTextBatch(events: [["kind": "text", "text": String(repeating: "a", count: 4096)]], clock: { fakeNow })
-    let slowSteps = textKeySteps(String(repeating: "a", count: 4096), strokes: us)!
-    let slowPauses = textKeyPauses(slowSteps)!
-    postTextKeySteps(
-      slowSteps,
-      pauses: slowPauses,
-      deadline: batch.deadline,
-      clock: { fakeNow },
-      sleepMicros: { sleptMicros += $0; fakeNow += UInt64($0) * 1_000 },
-      post: { _ in fakeNow += 950_000 }
-    )
-    precondition(sleptMicros == 0, "Overdue steps must not sleep an extra pause/2 floor")
-    precondition(fakeNow < 9_000_000_000, "Slow event posting must stay below the host timeout")
+    var budget = physicalTextMaxBatchSteps
+    var sleeps: [useconds_t] = []
+    let first = textKeySteps(String(repeating: "a", count: 150), strokes: us)!
+    let second = textKeySteps(String(repeating: "b", count: 150), strokes: us)!
+    precondition(postTextKeySteps(first, remainingSteps: &budget, sleepMicros: { sleeps.append($0) }, post: { _ in }))
+    precondition(budget == physicalTextMaxBatchSteps - 300)
+    precondition(!postTextKeySteps(second, remainingSteps: &budget, sleepMicros: { sleeps.append($0) }, post: { _ in }),
+                 "Second text exceeding remaining batch step budget must be refused without partial typing")
+    precondition(sleeps.count == 300 && sleeps.allSatisfy { $0 == physicalTextIntervalMicros },
+                 "Every emitted physical step must keep the full 8 ms interval")
+    let small = textKeySteps("ok", strokes: us)!
+    precondition(postTextKeySteps(small, remainingSteps: &budget, sleepMicros: { sleeps.append($0) }, post: { _ in }),
+                 "Small text fitting in remaining batch steps must still succeed")
+    precondition(Int(physicalTextIntervalMicros) * physicalTextMaxBatchSteps <= 4_000_000,
+                 "Full batch sleep bound must stay well below watchdog and host timeout")
   }
 
   do {
     var fakeTime = Date(timeIntervalSince1970: 1000)
-    let reply = applyEventBatch([["kind": "text", "text": "a"]], now: { fakeTime }) { _, _, _ in
+    let reply = applyEventBatch([["kind": "text", "text": "a"]], now: { fakeTime }) { _, _ in
       fakeTime = fakeTime.addingTimeInterval(6)
     }
     precondition(reply == "ok")
@@ -271,10 +198,14 @@ do {
   keys = [55]
   capsLockActive = true
   var posted: [(code: Int64, flags: CGEventFlags)] = []
-  postTextKeySteps(textKeySteps("aB", strokes: us)!, sleepMicros: { _ in }) { event in
+  var modBudget = physicalTextMaxBatchSteps
+  var modSleeps: [useconds_t] = []
+  precondition(postTextKeySteps(textKeySteps("aB", strokes: us)!, remainingSteps: &modBudget, sleepMicros: { modSleeps.append($0) }) { event in
     posted.append((event!.getIntegerValueField(.keyboardEventKeycode), event!.flags))
-  }
+  })
   precondition(posted.map(\.code) == [55, 57, 0, 0, 56, 11, 11, 56, 57, 55])
+  precondition(modSleeps.count == posted.count && modSleeps.allSatisfy { $0 == physicalTextIntervalMicros })
+  precondition(modBudget == physicalTextMaxBatchSteps - posted.count)
   for event in posted[2...3] {
     precondition(event.flags.intersection([.maskCommand, .maskShift, .maskAlphaShift]).isEmpty)
   }
@@ -284,7 +215,7 @@ do {
   }
   precondition(keys == [55] && capsLockActive, "Typing must restore held modifiers")
   var emptyPosted = 0
-  postTextKeySteps([], sleepMicros: { _ in }) { _ in emptyPosted += 1 }
+  precondition(postTextKeySteps([], remainingSteps: &modBudget, sleepMicros: { _ in }) { _ in emptyPosted += 1 })
   precondition(emptyPosted == 0, "Empty text must not toggle held modifiers")
   keys = []
   capsLockActive = false

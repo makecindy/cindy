@@ -348,19 +348,17 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
     return nil
   }
 }
-func apply(_ event: [String: Any], textBatch: PhysicalTextBatch, eventIndex: Int) {
+func apply(_ event: [String: Any], remainingSteps: inout Int) {
   if let c = confine, event["kind"] as? String != "release" {
     guard let allowed = confined(event, c) else { return }
-    applyEvent(allowed, textBatch: textBatch, eventIndex: eventIndex)
+    applyEvent(allowed, remainingSteps: &remainingSteps)
   } else {
-    applyEvent(event, textBatch: textBatch, eventIndex: eventIndex)
+    applyEvent(event, remainingSteps: &remainingSteps)
   }
 }
 let keycodeForwardingBundles: Set<String> = ["com.apple.ScreenSharing"]
-let physicalTextBudgetMicros = 7_000_000
-let physicalTextIntervalMicros = 8_000
-let physicalTextStepOverheadMicros = 250
-let physicalTextLayoutOverheadMicros = 12_000
+let physicalTextIntervalMicros: useconds_t = 8_000
+let physicalTextMaxBatchSteps = 500
 struct TextStroke: Equatable {
   let code: CGKeyCode
   let modifiers: Set<CGKeyCode>
@@ -369,12 +367,8 @@ struct TextKeyStep: Equatable {
   let code: CGKeyCode
   let down: Bool
 }
-struct TextKeyPause: Equatable {
-  let micros: Int
-  let settle: Bool
-}
 func currentKeyboardLayoutData() -> Data? {
-  CFRunLoopRunInMode(.defaultMode, 0.01, false)
+  CFRunLoopRunInMode(.defaultMode, 0, false)
   guard let layout = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
     let raw = TISGetInputSourceProperty(layout, kTISPropertyUnicodeKeyLayoutData) else { return nil }
   return Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
@@ -423,170 +417,37 @@ func textKeySteps(_ text: String, strokes: [Character: TextStroke]) -> [TextKeyS
   hold([])
   return steps
 }
-func textStepNeedsSettle(_ steps: [TextKeyStep], at index: Int) -> Bool {
-  index + 1 == steps.count
-    || modifierKeyCodes.contains(steps[index].code)
-    || modifierKeyCodes.contains(steps[index + 1].code)
-}
-func textStepCounts(_ steps: [TextKeyStep]) -> (settle: Int, other: Int) {
-  var settle = 0
-  for index in steps.indices where textStepNeedsSettle(steps, at: index) {
-    settle += 1
-  }
-  return (settle: settle, other: steps.count - settle)
-}
-func textModifierOverheadMicros(modifierCount: Int, restoreCapsLock: Bool) -> Int {
-  let changes = (modifierCount + (restoreCapsLock ? 1 : 0)) * 2
-  return changes * (physicalTextIntervalMicros + physicalTextStepOverheadMicros)
-}
-func textMinimumBudgetMicros(_ steps: [TextKeyStep]) -> Int {
-  let counts = textStepCounts(steps)
-  return counts.settle * physicalTextIntervalMicros + steps.count * physicalTextStepOverheadMicros
-}
-func textKeyPauses(
-  _ steps: [TextKeyStep],
-  budgetMicros: Int = physicalTextBudgetMicros,
-  reservedMicros: Int = 0,
-  sharedOtherSteps: Int = 0
-) -> [TextKeyPause]? {
-  if steps.isEmpty { return [] }
-  let counts = textStepCounts(steps)
-  let minimum = counts.settle * physicalTextIntervalMicros
-    + steps.count * physicalTextStepOverheadMicros
-    + reservedMicros
-  guard minimum <= budgetMicros else { return nil }
-  let totalOther = counts.other + max(0, sharedOtherSteps)
-  let otherPause = totalOther > 0
-    ? min(physicalTextIntervalMicros, (budgetMicros - minimum) / totalOther)
-    : 0
-  return steps.indices.map { index in
-    let settle = textStepNeedsSettle(steps, at: index)
-    return TextKeyPause(micros: settle ? physicalTextIntervalMicros : otherPause, settle: settle)
-  }
-}
-struct PhysicalTextBatch {
-  let textEvents: [(index: Int, text: String)]
-  let deadline: UInt64
-  let clock: () -> UInt64
-
-  init(
-    events: [[String: Any]],
-    budgetMicros: Int = physicalTextBudgetMicros,
-    clock: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
-  ) {
-    var extracted: [(index: Int, text: String)] = []
-    for (index, event) in events.enumerated() where event["kind"] as? String == "text" {
-      if let text = event["text"] as? String {
-        extracted.append((index: index, text: String(text.prefix(4096))))
-      }
-    }
-    self.textEvents = extracted
-    self.deadline = clock() + UInt64(max(0, budgetMicros)) * 1_000
-    self.clock = clock
-  }
-
-  func remainingMicros() -> Int {
-    let now = clock()
-    return deadline > now ? Int((deadline - now) / 1_000) : 0
-  }
-
-  func pausesForEvent(
-    at eventIndex: Int,
-    steps: [TextKeyStep],
-    strokes: [Character: TextStroke],
-    modifierOverhead: Int
-  ) -> [TextKeyPause]? {
-    if steps.isEmpty { return [] }
-    let remaining = remainingMicros()
-    let selfMin = textMinimumBudgetMicros(steps) + modifierOverhead
-    guard selfMin <= remaining else { return nil }
-    var reserved = modifierOverhead
-    var sharedOther = 0
-    var runningMin = selfMin
-    for item in textEvents where item.index > eventIndex {
-      if runningMin + physicalTextIntervalMicros + physicalTextLayoutOverheadMicros > remaining {
-        break
-      }
-      guard let nextSteps = textKeySteps(item.text, strokes: strokes), !nextSteps.isEmpty else { continue }
-      let nextCounts = textStepCounts(nextSteps)
-      let nextMin = nextCounts.settle * physicalTextIntervalMicros
-        + nextSteps.count * physicalTextStepOverheadMicros
-        + modifierOverhead
-        + physicalTextLayoutOverheadMicros
-      if runningMin + nextMin <= remaining {
-        runningMin += nextMin
-        reserved += nextMin
-        sharedOther += nextCounts.other
-      }
-    }
-    return textKeyPauses(
-      steps,
-      budgetMicros: remaining,
-      reservedMicros: reserved,
-      sharedOtherSteps: sharedOther
-    )
-  }
+func textStepCost(_ steps: [TextKeyStep], modifierCount: Int, restoreCapsLock: Bool) -> Int {
+  steps.isEmpty ? 0 : steps.count + (modifierCount + (restoreCapsLock ? 1 : 0)) * 2
 }
 func postTextKeySteps(
   _ steps: [TextKeyStep],
-  pauses: [TextKeyPause]? = nil,
-  deadline: UInt64? = nil,
-  clock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
-  sleepMicros: (Int) -> Void = { if $0 > 0 { usleep(useconds_t($0)) } },
+  remainingSteps: inout Int,
+  sleepMicros: (useconds_t) -> Void = { usleep($0) },
   post: (CGEvent?) -> Void = { deliver($0) }
-) {
-  guard !steps.isEmpty else { return }
+) -> Bool {
+  guard !steps.isEmpty else { return true }
   let modifiers = keys.intersection(modifierKeyCodes).subtracting([57]).sorted()
   let restoreCapsLock = capsLockActive
-  let modifierOverhead = textModifierOverheadMicros(
-    modifierCount: modifiers.count,
-    restoreCapsLock: restoreCapsLock
-  )
-  guard let resolvedPauses = pauses ?? textKeyPauses(
-    steps,
-    budgetMicros: physicalTextBudgetMicros,
-    reservedMicros: modifierOverhead
-  ), resolvedPauses.count == steps.count else { return }
-  let ceiling = deadline ?? (clock() + UInt64(physicalTextBudgetMicros) * 1_000)
+  let cost = textStepCost(steps, modifierCount: modifiers.count, restoreCapsLock: restoreCapsLock)
+  guard cost <= remainingSteps else { return false }
+  remainingSteps -= cost
   func press(_ code: CGKeyCode, _ down: Bool) {
     if down { keys.insert(code) } else { keys.remove(code) }
     post(makeKeyEvent(code, down))
-  }
-  func pauseUntil(_ target: UInt64, from now: UInt64) {
-    let clamped = min(target, ceiling)
-    if clamped > now { sleepMicros(Int((clamped - now) / 1_000)) }
-  }
-  func settle() {
-    let now = clock()
-    pauseUntil(now + UInt64(physicalTextIntervalMicros) * 1_000, from: now)
+    sleepMicros(physicalTextIntervalMicros)
   }
   func setCapsLock(_ active: Bool) {
     capsLockActive = active
     post(makeKeyEvent(57, active))
-    settle()
+    sleepMicros(physicalTextIntervalMicros)
   }
-  for code in modifiers { press(code, false); settle() }
+  for code in modifiers { press(code, false) }
   if restoreCapsLock { setCapsLock(false) }
-  var due = clock()
-  for (step, pause) in zip(steps, resolvedPauses) {
-    let stepStart = clock()
-    press(step.code, step.down)
-    let afterPress = clock()
-    if pause.settle {
-      pauseUntil(afterPress + UInt64(pause.micros) * 1_000, from: afterPress)
-      due = clock()
-    } else {
-      let period = UInt64(pause.micros + physicalTextStepOverheadMicros) * 1_000
-      due = max(due, stepStart) + period
-      if due > afterPress {
-        pauseUntil(due, from: afterPress)
-      } else {
-        due = afterPress
-      }
-    }
-  }
+  for step in steps { press(step.code, step.down) }
   if restoreCapsLock { setCapsLock(true) }
-  for code in modifiers { press(code, true); settle() }
+  for code in modifiers { press(code, true) }
+  return true
 }
 func forwardsKeycodes(
   target: pid_t?,
@@ -598,24 +459,12 @@ func forwardsKeycodes(
   if let target = target { return candidates.contains(target) }
   return candidates.contains(where: isFrontmost)
 }
-func typeText(_ text: String, textBatch: PhysicalTextBatch, eventIndex: Int) {
+func typeText(_ text: String, remainingSteps: inout Int) {
   if forwardsKeycodes(target: inputTargetPid) {
-    guard textBatch.remainingMicros() > 0,
-      let layout = currentKeyboardLayoutData() else { return }
-    let strokes = textStrokes(layout: layout)
-    guard let steps = textKeySteps(text, strokes: strokes), !steps.isEmpty else { return }
-    let modifiers = keys.intersection(modifierKeyCodes).subtracting([57])
-    let modifierOverhead = textModifierOverheadMicros(
-      modifierCount: modifiers.count,
-      restoreCapsLock: capsLockActive
-    )
-    guard let pauses = textBatch.pausesForEvent(
-      at: eventIndex,
-      steps: steps,
-      strokes: strokes,
-      modifierOverhead: modifierOverhead
-    ) else { return }
-    postTextKeySteps(steps, pauses: pauses, deadline: textBatch.deadline, clock: textBatch.clock)
+    guard !text.isEmpty, text.count * 2 <= remainingSteps,
+      let layout = currentKeyboardLayoutData(),
+      let steps = textKeySteps(text, strokes: textStrokes(layout: layout)) else { return }
+    _ = postTextKeySteps(steps, remainingSteps: &remainingSteps)
     return
   }
   for character in text {
@@ -627,7 +476,7 @@ func typeText(_ text: String, textBatch: PhysicalTextBatch, eventIndex: Int) {
     }
   }
 }
-func applyEvent(_ event: [String: Any], textBatch: PhysicalTextBatch, eventIndex: Int) {
+func applyEvent(_ event: [String: Any], remainingSteps: inout Int) {
   guard let kind = event["kind"] as? String else { return }
   if kind == "release" { releaseAll(); return }
   if kind == "move" || kind == "button" {
@@ -645,20 +494,20 @@ func applyEvent(_ event: [String: Any], textBatch: PhysicalTextBatch, eventIndex
   } else if kind == "scroll", let dy = event["dy"] as? Double, let dx = event["dx"] as? Double {
     deliver(CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: -Int32(dy), wheel2: -Int32(dx), wheel3: 0))
   } else if kind == "text", let text = event["text"] as? String {
-    typeText(String(text.prefix(4096)), textBatch: textBatch, eventIndex: eventIndex)
+    typeText(String(text.prefix(4096)), remainingSteps: &remainingSteps)
   }
 }
 func applyEventBatch(
   _ events: [[String: Any]],
   follower: RemoteWindowFollower? = nil,
   now: () -> Date = Date.init,
-  runEvent: ([String: Any], PhysicalTextBatch, Int) -> Void = { apply($0, textBatch: $1, eventIndex: $2) }
+  runEvent: ([String: Any], inout Int) -> Void = { apply($0, remainingSteps: &$1) }
 ) -> String {
   lastSeen = now()
   var applied = true
   var failureWord = "unmoved"
-  let textBatch = PhysicalTextBatch(events: events)
-  for (index, event) in events.enumerated() {
+  var remainingSteps = physicalTextMaxBatchSteps
+  for event in events {
     follower?.observe(event)
     if follower != nil, event["kind"] as? String == "moveWindowHere" {
       applied = (event["displayId"] as? String).flatMap { UInt32($0) }.map {
@@ -669,7 +518,7 @@ func applyEventBatch(
       applied = (confine.map { confineFocusedWindow($0) } ?? true) && switchInputSource()
       if !applied { failureWord = "unswitched" }
     } else {
-      runEvent(event, textBatch, index)
+      runEvent(event, &remainingSteps)
     }
   }
   lastSeen = now()
