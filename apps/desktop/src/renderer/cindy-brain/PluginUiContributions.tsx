@@ -24,7 +24,7 @@ import { ChevronDown, ChevronRight, FolderOpen, Languages, Puzzle, Sparkles } fr
 import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
-import { useSidebarSectionSize, useSidebarSpace } from './PluginUiSidebarSectionSize';
+import { useSidebarSectionSize, useSidebarSpace, type SetSectionBudget } from './PluginUiSidebarSectionSize';
 import { MAIN_VIEW_ICONS } from './mainViewIcons';
 import { isPluginUiElementVisible, subscribePluginUiRegions } from './pluginUiVisibility';
 import { registerPluginUiComposerAction, type ComposerActionOutcome } from './pluginUiContext';
@@ -836,20 +836,20 @@ export function PluginUiSidebarSections({ entries, sessionId, upperRef }: {
   entries: readonly PluginUiEntry[]; sessionId: string | null; upperRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const { list, available, limit } = useSidebarSpace(upperRef, dataOwnerId);
+  const { list, available, limit, maxHeight, setSectionBudget } = useSidebarSpace(upperRef, dataOwnerId);
   if (!dataOwnerId) return null;
-  return <div ref={list} style={{ '--plugin-section-limit': limit + 'px' } as React.CSSProperties}
-    className="max-h-[45%] shrink-0 overflow-y-auto px-3 pb-2 has-[[data-manual-height]]:max-h-[var(--plugin-section-limit)]">
+  return <div ref={list} style={{ maxHeight }} className="shrink-0 overflow-y-auto px-3 pb-2">
     {entries.map(entry => {
       const storageKey = sidebarOwnerStorageKey(`sidebar.pluginSection.v2:${entry.instanceId}:${entry.contribution.id}`, dataOwnerId);
       return <PluginUiSidebarSection key={storageKey} storageKey={storageKey} entry={entry} sessionId={sessionId}
-        availableHeight={available} limit={limit} viewportRef={list} />;
+        availableHeight={available} limit={limit} viewportRef={list} setSectionBudget={setSectionBudget} />;
     })}
   </div>;
 }
-function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight, limit, viewportRef }: {
+function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight, limit, viewportRef, setSectionBudget }: {
   entry: PluginUiEntry; sessionId: string | null; storageKey: string; availableHeight: number; limit: number;
   viewportRef: React.RefObject<HTMLDivElement | null>;
+  setSectionBudget: SetSectionBudget;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(() => {
@@ -876,7 +876,7 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight,
   const available = !!view && (view.scope !== 'task' || sessionId && !getStickySessionDeviceId(sessionId));
   const title = state?.title ?? entry.contribution.title;
   const size = useSidebarSectionSize('height.' + storageKey, availableHeight, limit,
-    !!(visible && available && expanded && state?.visible !== false), title, viewportRef);
+    !!(visible && available && expanded && state?.visible !== false), title, viewportRef, setSectionBudget);
   if (state?.visible === false) return null;
   return <div ref={root} className="min-w-0">
     {size.handle}

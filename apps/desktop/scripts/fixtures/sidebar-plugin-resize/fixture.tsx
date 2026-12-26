@@ -13,15 +13,18 @@ const ghost = { enabled: true, dir: '/fixture', installationSource: { kind: 'loc
       },
     } } };
 const entry = { ghost, instanceId: 'planner', contribution: ghost.manifest.mcpApps.host.contributions[0] };
+const secondEntry = { ...entry, contribution: { ...entry.contribution, id: 'details', title: 'Plan details' } };
 
 function Specimen() {
+  const multiple = window.__uiPage.ctx.case === 'multiple';
   useEffect(() => {
     setDataOwnerGeneration('fixture-owner');
     localStorage.setItem('sidebar.pluginSection.v2:planner:summary.owner.fixture-owner', 'true');
-  }, []);
+    if (multiple) localStorage.setItem('sidebar.pluginSection.v2:planner:details.owner.fixture-owner', 'true');
+  }, [multiple]);
   return <FeatureSidebarSlotProvider isCollapsed={false}>
     <div className="relative flex h-screen text-foreground" style={{ background: 'var(--surface)' }}>
-      <Sidebar isCollapsed={false} width={360} pluginSessionId={null} pluginSections={[entry]} />
+      <Sidebar isCollapsed={false} width={360} pluginSessionId={null} pluginSections={multiple ? [entry, secondEntry] : [entry]} />
       <main className="min-w-0 flex-1 p-8">
         <h1 className="text-16 font-medium">Project workspace</h1>
         <p className="mt-2 text-13 text-[var(--text-secondary)]">Fixture project content</p>

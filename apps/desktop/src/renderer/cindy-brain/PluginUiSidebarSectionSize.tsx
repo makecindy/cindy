@@ -1,8 +1,24 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
+type SectionBudget = { delta: number; restoredExtent: number };
+export type SetSectionBudget = (key: string, budget?: SectionBudget) => void;
+const AUTOMATIC_MAX_HEIGHT = '45%';
+const MIN_SECTION_HEIGHT = 80;
+const SECTION_CHROME = 32 + 12 + 8;
+
 export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | undefined, owner: string | null) {
   const list = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState(0);
+  const [budgets, setBudgets] = useState(() => new Map<string, SectionBudget>());
+  const setSectionBudget = useCallback<SetSectionBudget>((key, budget) => {
+    setBudgets(current => {
+      if (!budget && !current.has(key)) return current;
+      const next = new Map(current);
+      if (budget) next.set(key, budget);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
   useLayoutEffect(() => {
     const sections = list.current;
     const upper = upperRef?.current;
@@ -18,7 +34,18 @@ export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | und
     observer.observe(sections);
     return () => observer.disconnect();
   }, [upperRef, owner]);
-  return { list, available, limit: Math.floor(available * 0.8) };
+  const limit = Math.floor(available * 0.8);
+  let manualDelta = 0;
+  let restoredExtent = 0;
+  for (const budget of budgets.values()) {
+    manualDelta += budget.delta;
+    restoredExtent = Math.max(restoredExtent, budget.restoredExtent);
+  }
+  const minListHeight = Math.min(limit, MIN_SECTION_HEIGHT + SECTION_CHROME);
+  const maxHeight = budgets.size && available
+    ? `clamp(${minListHeight}px, calc(max(${AUTOMATIC_MAX_HEIGHT}, ${restoredExtent}px) + ${manualDelta}px), ${limit}px)`
+    : AUTOMATIC_MAX_HEIGHT;
+  return { list, available, limit, maxHeight, setSectionBudget };
 }
 
 export function readSavedRatio(storage: Pick<Storage, 'getItem'>, key: string) {
@@ -28,8 +55,6 @@ export function readSavedRatio(storage: Pick<Storage, 'getItem'>, key: string) {
   } catch { }
 }
 const readRatio = (key: string) => readSavedRatio(localStorage, key);
-
-const SECTION_CHROME = 32 + 12 + 8;
 
 function visibleBodyHeight(element: HTMLElement, viewport?: HTMLElement | null) {
   if (!viewport) return element.clientHeight;
@@ -41,29 +66,39 @@ function visibleBodyHeight(element: HTMLElement, viewport?: HTMLElement | null) 
 }
 
 export function useSidebarSectionSize(key: string, available: number, limit: number, active: boolean, label: string,
-  viewportRef?: RefObject<HTMLDivElement | null>) {
+  viewportRef?: RefObject<HTMLDivElement | null>, setSectionBudget?: SetSectionBudget) {
   const [ratio, setRatio] = useState(() => readRatio(key));
+  const [resizeOrigin, setResizeOrigin] = useState<number>();
   const latestKey = useRef(key);
   latestKey.current = key;
   const [preview, setPreview] = useState<number>();
   const [measured, setMeasured] = useState(0);
   const [viewViewport, setViewViewport] = useState<HTMLDivElement | null>(null);
-  const drag = useRef<{ pointer: number; start: number; height: number } | null>(null);
+  const drag = useRef<{ pointer: number; start: number; height: number; startRatio: number } | null>(null);
   const cancel = useCallback(() => {
     drag.current = null;
     setPreview(undefined);
   }, []);
   useLayoutEffect(() => {
     setRatio(readRatio(key));
+    setResizeOrigin(undefined);
     cancel();
   }, [key, cancel]);
   const maximum = Math.max(1, limit - SECTION_CHROME);
-  const minimum = Math.min(80, maximum);
+  const minimum = Math.min(MIN_SECTION_HEIGHT, maximum);
   const clamp = (value: number) => Math.max(minimum, Math.min(maximum, Math.round(value)));
   const height = available ? preview ?? (ratio === undefined ? undefined : clamp(available * ratio)) : undefined;
   const current = height ?? clamp(measured);
   const autoHeight = height === undefined;
   const resizeStart = (element: HTMLDivElement) => height ?? clamp(visibleBodyHeight(element, viewportRef?.current));
+  const origin = ratio === undefined ? drag.current?.startRatio : resizeOrigin;
+  const manualDelta = height !== undefined && origin !== undefined ? height - clamp(origin * available) : 0;
+  const restoredExtent = height !== undefined && origin === undefined ? height + SECTION_CHROME : 0;
+  useLayoutEffect(() => {
+    if (!active || !viewViewport || autoHeight || !setSectionBudget) return;
+    setSectionBudget(key, { delta: manualDelta, restoredExtent });
+    return () => setSectionBudget(key);
+  }, [active, autoHeight, key, manualDelta, restoredExtent, setSectionBudget, viewViewport]);
   useLayoutEffect(() => {
     if (!active || !viewViewport) {
       cancel();
@@ -84,9 +119,11 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     };
   }, [active, autoHeight, key, viewViewport, viewportRef, cancel]);
 
-  function commit(pixels?: number) {
+  function commit(pixels?: number, originRatio?: number) {
     if (!available) return;
     const next = pixels === undefined ? undefined : clamp(pixels) / available;
+    if (next === undefined) setResizeOrigin(undefined);
+    else if (ratio === undefined) setResizeOrigin(originRatio);
     setRatio(next);
     try {
       if (next === undefined) localStorage.removeItem(latestKey.current);
@@ -97,17 +134,18 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     <div role="separator" aria-orientation="horizontal" aria-label={label} tabIndex={0}
       aria-valuemin={Math.round(Math.min(minimum, current) / available * 100)}
       aria-valuemax={Math.round(maximum / available * 100)} aria-valuenow={Math.round(current / available * 100)}
-      data-manual-height={height !== undefined || undefined}
       className="group flex h-3 touch-none cursor-row-resize select-none items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
       onDoubleClick={() => commit()}
       onKeyDown={event => {
         if (event.key === 'Escape' && drag.current) cancel();
         else if (drag.current) return;
-        else if (event.key === 'ArrowUp') commit(resizeStart(viewViewport) + 8);
-        else if (event.key === 'ArrowDown') commit(resizeStart(viewViewport) - 8);
-        else if (event.key === 'Home') commit(minimum);
-        else if (event.key === 'End') commit(maximum);
         else if (event.key === 'Enter') commit();
+        else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          const start = resizeStart(viewViewport);
+          commit(start + (event.key === 'ArrowUp' ? 8 : -8), start / available);
+        } else if (event.key === 'Home' || event.key === 'End') {
+          commit(event.key === 'Home' ? minimum : maximum, resizeStart(viewViewport) / available);
+        }
         else return;
         event.preventDefault();
         event.stopPropagation();
@@ -115,17 +153,18 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       onPointerDown={event => {
         if (event.button !== 0 || drag.current) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { pointer: event.pointerId, start: event.clientY, height: resizeStart(viewViewport) };
+        const height = resizeStart(viewViewport);
+        drag.current = { pointer: event.pointerId, start: event.clientY, height, startRatio: height / available };
       }}
       onPointerMove={event => {
         const origin = drag.current;
-        if (origin?.pointer === event.pointerId && origin.start !== event.clientY)
-          setPreview(clamp(origin.height + origin.start - event.clientY));
+        if (origin?.pointer === event.pointerId)
+          setPreview(origin.start === event.clientY ? undefined : clamp(origin.height + origin.start - event.clientY));
       }}
       onPointerUp={event => {
         const origin = drag.current;
         if (origin?.pointer !== event.pointerId) return;
-        if (origin.start !== event.clientY) commit(origin.height + origin.start - event.clientY);
+        if (origin.start !== event.clientY) commit(origin.height + origin.start - event.clientY, origin.startRatio);
         cancel();
       }}
       onPointerCancel={cancel} onLostPointerCapture={cancel}>

@@ -8,12 +8,13 @@ export default {
   stubs: {
     'src/renderer/cindy-brain/PluginUiView': `
       import { useState } from 'react';
-      export function PluginUiView({ sidebarHeight, sidebarViewportRef }) {
+      export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement }) {
         const fixtureCase = window.__uiPage.ctx.case;
+        const details = composerPlacement === JSON.stringify(['details']);
         const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
         return <div>
           {approvalPending && <button type="button" style={{ display: 'block', height: 96 }} onClick={() => setApprovalPending(false)}>Approve tool</button>}
-          <div ref={sidebarViewportRef} data-plugin-page style={{ height: sidebarHeight ?? (fixtureCase === 'clipped' ? 420 : 132), overflowY: 'auto', padding: 12 }}>
+          <div ref={sidebarViewportRef} data-plugin-page={details ? 'details' : 'summary'} style={{ height: sidebarHeight ?? (fixtureCase === 'clipped' || details ? 420 : 132), overflowY: 'auto', padding: 12 }}>
             <div style={{ height: 600 }}>Fixture plugin content</div>
           </div>
         </div>;
@@ -31,12 +32,52 @@ export default {
     default: { about: 'Drag and keyboard resize of an expanded plugin sidebar section' },
     clipped: { about: 'First resize starts at the visible height of a clipped auto-sized section', viewport: { width: 900, height: 600 } },
     approval: { about: 'A pending approval occupies space without contributing to the saved plugin height', viewport: { width: 900, height: 600 } },
+    multiple: { about: 'Resizing one automatic section does not release extra space to its sibling', viewport: { width: 900, height: 600 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
-    const pageEl = page.locator('[data-plugin-page]');
+    const pageEl = page.locator('[data-plugin-page="summary"]');
     await pageEl.waitFor();
+    if (ui.case === 'multiple') {
+      const details = page.locator('[data-plugin-page="details"]');
+      await details.waitFor();
+      const list = () => separator.evaluate(el => el.parentElement.parentElement.getBoundingClientRect().height);
+      const expectHeight = height => page.waitForFunction(expected =>
+        Math.abs(document.querySelector('[data-plugin-page="summary"]').getBoundingClientRect().height - expected) < 1, height);
+      const automatic = await list();
+      assert.ok(automatic < 400);
+      await separator.press('ArrowDown');
+      await expectHeight(124);
+      assert.equal(Math.round(await list()), Math.round(automatic - 8));
+      assert.equal(Math.round((await details.boundingBox()).height), 420);
+      await separator.press('Enter');
+      await expectHeight(132);
+      assert.equal(await list(), automatic);
+
+      const handle = await separator.boundingBox();
+      const x = handle.x + handle.width / 2;
+      const y = handle.y + handle.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 8);
+      await expectHeight(124);
+      assert.equal(Math.round(await list()), Math.round(automatic - 8));
+      await page.mouse.move(x, y);
+      await expectHeight(132);
+      assert.equal(await list(), automatic);
+      await page.mouse.move(x, y + 8);
+      await expectHeight(124);
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await expectHeight(132);
+      assert.equal(await list(), automatic);
+      await separator.press('ArrowUp');
+      await expectHeight(140);
+      assert.equal(Math.round(await list()), Math.round(automatic + 8));
+      await ui.capture('multiple-sections');
+      return;
+    }
     if (ui.case === 'clipped' || ui.case === 'approval') {
       const automaticHeight = ui.case === 'clipped' ? 420 : 132;
       const approval = page.getByRole('button', { name: 'Approve tool' });
