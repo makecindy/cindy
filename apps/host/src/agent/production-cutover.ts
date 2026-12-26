@@ -13,7 +13,7 @@ import { localWriterBoot, prepareRetirementCutover } from './retirement-coordina
 import { createDesktopScanner } from './profile-coexistence.js';
 import { admitHostProfile } from './handover-admission.js';
 import { once } from 'node:events';
-import { chmodSync, lstatSync, unlinkSync, watch } from 'node:fs';
+import { chmodSync, lstatSync, realpathSync, unlinkSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
@@ -27,6 +27,7 @@ import { hostPackagedReleaseIdentity } from '../runtime-layout.mjs';
 import { knownHostLeaseFileState, type HostRuntimeLease } from '../runtime-lock.js';
 import { acquireDesktopStartupBarrier, type StartupBarrier } from './platform-startup-barrier.js';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
+import type { DomainAdmissionLease } from '../assembly/domain-admission.js';
 
 async function acquireClientBarrier(profile: string): Promise<StartupBarrier | undefined> {
   if (process.platform === 'darwin' || process.platform === 'win32') return acquireDesktopStartupBarrier(profile);
@@ -78,15 +79,37 @@ export async function listenForCutoverClient(lease: AdmissionLease, endpoint: Cu
   return listenForProfileClient(lease, endpoint, token, acquireBarrier, onLost);
 }
 
+function createServiceLockLease(profile: string, service: HostRuntimeLease): DomainAdmissionLease {
+  let canonicalProfile: string;
+  try {
+    canonicalProfile = realpathSync.native(profile);
+  } catch {
+    throw new AdmissionError('HANDOVER_UNVERIFIED');
+  }
+  const validLockPath = service.lockPath === join(profile, 'cindy-host-service.lock.db')
+    || service.lockPath === join(canonicalProfile, 'cindy-host-service.lock.db');
+  if (!validLockPath) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  const assertCurrent = () => {
+    let currentProfile: string;
+    let stamp: ReturnType<typeof lstatSync>;
+    try {
+      currentProfile = realpathSync.native(profile);
+      stamp = lstatSync(service.lockPath, { bigint: true });
+    } catch {
+      throw new AdmissionError('HANDOVER_UNVERIFIED');
+    }
+    if (currentProfile !== canonicalProfile || knownHostLeaseFileState(service.lockPath, stamp) !== 'held') {
+      throw new AdmissionError('HANDOVER_UNVERIFIED');
+    }
+  };
+  assertCurrent();
+  return { profile: canonicalProfile, assertCurrent };
+}
+
 export function listenForServiceClient(profile: string, service: HostRuntimeLease, endpoint: CutoverEndpoint,
   token: string, onLost: () => void) {
-  if (!parseCutoverReleaseIdentity(endpoint)?.region || service.lockPath !== join(profile, 'cindy-host-service.lock.db'))
-    throw new AdmissionError('HANDOVER_UNVERIFIED');
-  const assertCurrent = () => {
-    const stamp = lstatSync(service.lockPath, { bigint: true });
-    if (knownHostLeaseFileState(service.lockPath, stamp) !== 'held') throw new AdmissionError('HANDOVER_UNVERIFIED');
-  };
-  return listenForProfileClient({ profile, assertCurrent }, endpoint, token, async () => undefined, onLost);
+  if (!parseCutoverReleaseIdentity(endpoint)?.region) throw new AdmissionError('HANDOVER_UNVERIFIED');
+  return listenForProfileClient(createServiceLockLease(profile, service), endpoint, token, async () => undefined, onLost);
 }
 
 async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'assertCurrent'>,
@@ -431,9 +454,27 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
   const lease = occupancy.admission;
   if (lease && cutover && 'bindPluginTaskRetirement' in cutover && typeof cutover.bindPluginTaskRetirement === 'function')
     cutover.bindPluginTaskRetirement(lease);
+  let released = false;
+  let serviceAdmission: DomainAdmissionLease | null = null;
+  if (serviceClient && !startup && !lease) {
+    try {
+      const serviceLease = createServiceLockLease(profile, serviceClient);
+      serviceAdmission = {
+        profile: serviceLease.profile,
+        assertCurrent() {
+          if (released) throw new AdmissionError('HANDOVER_UNVERIFIED');
+          serviceLease.assertCurrent();
+        },
+      };
+    } catch (error) {
+      try { occupancy.release(); } finally { releaseServiceLease(); }
+      throw error;
+    }
+  }
   let opening: ReturnType<typeof listenForCutoverClient> | undefined;
   return {
     admission: lease,
+    serviceAdmission,
     bindSharedTaskRetirement: bind && lease ? (current: Parameters<typeof bind>[1]) => bind(lease, current) : undefined,
     signal: cutover?.signal,
     clientRegistry(directory: string) { return occupancy.admission || serviceClient ? join(directory, CLIENT_REGISTRY_DIRECTORY) : directory; },
@@ -452,14 +493,17 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
     },
     async finishCleanShutdown(removeEndpoint?: () => void) {
       if (!cutover || !('checkpoint' in cutover) || cutover.signal.aborted) return;
+      released = true;
       removeEndpoint?.();
       await cutover.checkpoint();
       await cutover.finishClean(() => { try { occupancy.release(); } finally { releaseServiceLease(); } });
     },
     async closeAfterShutdown(release: () => void) {
+      released = true;
       try { await cutover?.release(); } finally { release(); }
     },
     release() {
+      released = true;
       try { void cutover?.release(); } finally { occupancy.release(); }
     },
   };
