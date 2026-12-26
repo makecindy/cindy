@@ -2033,7 +2033,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const ext = path.posix.extname(file.path);
         if (!/^\.[a-z0-9_-]{1,64}$/i.test(ext) && ext !== '') continue;
         if (!privateImportDir) {
-          // Keep rewritten instructions stable on resume, even when personal imports occupy a candidate directory.
           const reserved = new Set<string>();
           for (const entry of payload.importFiles ?? []) {
             if (entry.base !== 'session') continue;
