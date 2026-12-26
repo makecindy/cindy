@@ -18,6 +18,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.js';
 import { snapshotRefForSession } from '../../../desktop/src/main/worktree/dirty.js';
 import { captureWorktreeContent } from '../../../desktop/src/main/worktree/contentSnapshot.js';
 import { newRecycleRecord, writeRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
@@ -179,8 +180,11 @@ async function fixture(context: TestContext, writable = false, nestedSession?: '
   const saved = { ...record, phase: 'removed',
     snapshot: { head: git('rev-parse', 'HEAD'), ref: snapshotRefForSession('missing'), untracked: true } };
   const remove = (id: string) => db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
-  return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, remove, registry, writeRegistry, saved, client,
-    routeResult: () => received, outcomes, branchSync, gitContext, meta, lifecycle, owner: () => owner,
+  return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, remove, registry, writeRegistry, saved, client, db,
+    routeResult: () => received, outcomes, branchSync, gitContext, gitContextForSession: (sessionId: string) =>
+      proxy.invoke(findHostIpcEntry('git-context:get-for-session')!, [{ sessionId }]),
+    findLinkedWorktree: (sessionId: string) => proxy.invoke(findHostIpcEntry('git-context:find-linked-worktree')!, [{ sessionId }]),
+    meta, lifecycle, owner: () => owner,
     snapshot: () => getCurrentDbClientSnapshot()!,
     changes: () => db.prepare('SELECT total_changes()').pluck().get(),
     switchOwner: (id: string) => { owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true }; },
@@ -767,3 +771,117 @@ for (const [reason, sessionId, dataOwnerId, extra] of [
     await assert.rejects(f.restore(sessionId), { code: 'PERMISSION_DENIED' });
   });
 }
+
+test('a nested project worktree task resolves its branch through Host session git context reads', async t => {
+  const f = await fixture(t, false, 'live');
+  const live = { ...f.meta('live', f.live), ownerStamp: { dataOwnerId: OWNER } };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { live } }));
+  const session = await f.gitContextForSession('live') as {
+    workdir: string | null; head: { kind: string; branch: string | null } | null; source: string | null;
+  };
+  assert.equal(session.workdir, f.live);
+  assert.equal(session.source, 'worktree');
+  assert.equal(session.head?.kind, 'branch');
+  assert.equal(session.head?.branch, live.branch);
+
+  f.db.exec('CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL, rewind_at INTEGER)');
+  f.db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    'message-1', 'client-1', 'live', 'tool_use',
+    JSON.stringify({ toolName: 'Bash', input: { command: `cd '${f.live}' && ls` } }), 1, null,
+  );
+  assert.deepEqual(await f.findLinkedWorktree('live'), { workdir: f.live, branch: live.branch });
+});
+
+function captureMainLog(scopes: string[]) {
+  if (!getCurrentMainLogPath()) {
+    const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-session-git-scope-log-'));
+    initLogger({ logDir, isPackaged: true, level: 'info' });
+    process.once('exit', () => fs.rmSync(logDir, { recursive: true, force: true }));
+  }
+  flushMainLogSync({ enterSyncMode: true });
+  const read = () => fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+  const start = read().length;
+  return () => {
+    flushMainLogSync({ enterSyncMode: true });
+    return read().slice(start).split('\n').filter(line => scopes.some(scope => line.includes(`[${scope}]`)));
+  };
+}
+
+test('concurrent nested project worktree session git context reads do not deadlock the probe queue', async t => {
+  const f = await fixture(t, false, 'live');
+  const second = path.join(f.repo, '.cindy-worktrees', 'live-2');
+  f.git('worktree', 'add', '-b', 'cindy/live-2', second);
+  const nestedProject = path.join(f.repo, 'packages', 'nested-2');
+  fs.mkdirSync(nestedProject, { recursive: true });
+  f.add('live-2', second, nestedProject);
+  const firstMeta = { ...f.meta('live', f.live), ownerStamp: { dataOwnerId: OWNER } };
+  const secondMeta = { ...f.meta('live-2', second, 'cindy/live-2'), ownerStamp: { dataOwnerId: OWNER } };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { live: firstMeta, 'live-2': secondMeta } }));
+
+  const [a, b] = await Promise.all([
+    f.gitContextForSession('live'),
+    f.gitContextForSession('live-2'),
+  ]) as Array<{ workdir: string | null; head: { kind: string; branch: string | null } | null; source: string | null }>;
+
+  assert.equal(a.workdir, f.live);
+  assert.equal(a.source, 'worktree');
+  assert.equal(a.head?.kind, 'branch');
+  assert.equal(a.head?.branch, firstMeta.branch);
+  assert.equal(b.workdir, second);
+  assert.equal(b.source, 'worktree');
+  assert.equal(b.head?.kind, 'branch');
+  assert.equal(b.head?.branch, secondMeta.branch);
+});
+
+test('nested session git scope logs corrupt registry failure once without leaking raw content or paths', async t => {
+  const readLog = captureMainLog(['host-ipc-git-worktree']);
+  const f = await fixture(t, false, 'live');
+  fs.writeFileSync(f.registry, '{"secret-canary-registry":');
+
+  const first = await f.gitContextForSession('live') as { workdir: string | null };
+  const second = await f.gitContextForSession('live') as { workdir: string | null };
+  assert.equal(first.workdir, null);
+  assert.equal(second.workdir, null);
+
+  const lines = readLog();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /"stage":"session-git-scope"/);
+  assert.match(lines[0], /"errorName":"SyntaxError"/);
+  assert.doesNotMatch(lines[0], /secret-canary-registry/);
+  assert.equal(lines[0].includes(f.registry), false);
+  assert.equal(lines[0].includes(f.live), false);
+});
+
+test('nested session git scope exempts AbortError and already-logged probe errors from duplicate warnings', async t => {
+  const readLog = captureMainLog(['host-ipc-git-worktree']);
+  const f = await fixture(t, false, 'live');
+  let nextError: unknown;
+  const bindings = gitWorktreeIpcBindings({
+    assertWritable() {},
+    profileHoldGeneration: () => 0,
+    getWorktree: () => ({
+      ...f.lifecycle,
+      browse: {
+        ...f.lifecycle.browse,
+        async sessionGitScope() { throw nextError; },
+      },
+    }),
+    isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false,
+  });
+  const ctx = {
+    owner: f.owner(),
+    signal: new AbortController().signal,
+    caller: 'local' as const,
+  };
+  for (const error of [
+    new DOMException('aborted', 'AbortError'),
+    Object.assign(new Error('timed out'), { code: 'WORKDIR_PROBE_TIMEOUT' }),
+    Object.assign(new Error('unavailable'), { code: 'WORKDIR_PROBE_UNAVAILABLE' }),
+  ]) {
+    nextError = error;
+    const result = await bindings['git-context:get-for-session']([{ sessionId: 'live' }], ctx) as { workdir: string | null };
+    assert.equal(result.workdir, null);
+  }
+  assert.deepEqual(readLog(), []);
+});
