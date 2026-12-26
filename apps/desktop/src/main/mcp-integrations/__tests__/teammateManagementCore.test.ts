@@ -43,6 +43,8 @@ function makePorts(overrides: Partial<TeammateManagementCorePorts> = {}): {
     affected: { sessions: 1, routes: 0, automations: 0, delegations: 0, deliveries: 0, worktrees: 0 },
   }));
   const updateProfile = vi.fn(async (input) => makeProfile({ ...input, currentVersion: 4 }));
+  const setAvatarFromMedia = vi.fn(async ({ botId, avatarUrl, expectedVersion }) =>
+    makeProfile({ id: botId, avatar: avatarUrl, currentVersion: expectedVersion }));
   const retryInvitation = vi.fn(async () => {});
   const projectRepository = vi.fn(async () => 'ready' as const);
   const deleteCompanion = vi.fn(async () => ({ ok: true as const }));
@@ -85,6 +87,7 @@ function makePorts(overrides: Partial<TeammateManagementCorePorts> = {}): {
     captureTaskActionSyncGuard: () => () => {},
     readProfile: async (botId) => (botId === 'bot-grok' ? makeProfile() : null),
     updateProfile,
+    setAvatarFromMedia,
     retryInvitation,
     runLifecycle,
     projectRepository,
@@ -184,6 +187,7 @@ function makePorts(overrides: Partial<TeammateManagementCorePorts> = {}): {
       assertTaskActionCurrent,
       runLifecycle,
       updateProfile,
+      setAvatarFromMedia,
       retryInvitation,
       projectRepository,
       deleteCompanion,
@@ -375,6 +379,108 @@ describe('teammateManagementCore', () => {
     }, 3);
     expect(result).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
     expect(spies.resetWallpaper).not.toHaveBeenCalled();
+  });
+
+  it('applies a managed cindy-media avatar URL through setAvatarFromMedia without calling updateProfile', async () => {
+    const avatarUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const { ports, spies } = makePorts();
+    const core = createTeammateManagementCore(ports);
+    const result = await core.manageProfile({
+      callerSessionId: 't1',
+      teammateId: 'bot-grok',
+      operation: {
+        action: 'update',
+        expected_version: 3,
+        avatar: avatarUrl,
+        expected_avatar: '🤖',
+      },
+    });
+    expect(result).toMatchObject({ ok: true, action: 'updated', version: 3 });
+    expect(spies.setAvatarFromMedia).toHaveBeenCalledWith({
+      callerSessionId: 't1',
+      botId: 'bot-grok',
+      avatarUrl,
+      expectedVersion: 3,
+      expectedAvatar: '🤖',
+      assertCurrent: expect.any(Function),
+    });
+    expect(spies.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('updates a managed avatar first and forwards its resulting version to remaining profile fields', async () => {
+    const avatarUrl = `cindy-media://blobs/${'b'.repeat(64)}.jpg`;
+    const { ports, spies } = makePorts();
+    spies.setAvatarFromMedia.mockResolvedValueOnce(makeProfile({ avatar: avatarUrl, currentVersion: 4 }));
+    spies.updateProfile.mockResolvedValueOnce(makeProfile({ avatar: avatarUrl, name: 'Grok 2', currentVersion: 5 }));
+    const result = await createTeammateManagementCore(ports).manageProfile({
+      callerSessionId: 't1',
+      teammateId: 'bot-grok',
+      operation: {
+        action: 'update',
+        expected_version: 3,
+        avatar: avatarUrl,
+        expected_avatar: '🤖',
+        name: 'Grok 2',
+        model_chain: [{ id: 'codex:gpt-5', effort: 'high' }],
+      },
+    });
+    expect(result).toMatchObject({ ok: true, action: 'updated', version: 5 });
+    expect(spies.setAvatarFromMedia).toHaveBeenCalledTimes(1);
+    expect(spies.updateProfile).toHaveBeenCalledWith(
+      {
+        id: 'bot-grok',
+        acceptSavedModelSelectionVersion: 4,
+        name: 'Grok 2',
+        capabilities: expect.objectContaining({
+          modelChainOverride: expect.any(Array),
+          modelOverride: null,
+        }),
+      },
+      4,
+    );
+  });
+
+  it('stops before profile or wallpaper edits when setAvatarFromMedia rejects', async () => {
+    const avatarUrl = `cindy-media://blobs/${'c'.repeat(64)}.webp`;
+    const { ports, spies } = makePorts();
+    spies.setAvatarFromMedia.mockRejectedValueOnce(Object.assign(new Error('No access'), { code: 'PERMISSION_DENIED' }));
+    const result = await createTeammateManagementCore(ports).manageProfile({
+      callerSessionId: 't1',
+      teammateId: 'bot-grok',
+      operation: {
+        action: 'update',
+        expected_version: 3,
+        avatar: avatarUrl,
+        name: 'Should not save',
+        wallpaper: { follow_app: true },
+      },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(spies.updateProfile).not.toHaveBeenCalled();
+    expect(spies.resetWallpaper).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing updateProfile path when managed avatar URL is unchanged', async () => {
+    const avatarUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const { ports, spies } = makePorts({
+      readProfile: async () => makeProfile({ avatar: avatarUrl, currentVersion: 3 }),
+    });
+    const result = await createTeammateManagementCore(ports).manageProfile({
+      callerSessionId: 't1',
+      teammateId: 'bot-grok',
+      operation: {
+        action: 'update',
+        expected_version: 3,
+        avatar: avatarUrl,
+        name: 'Same avatar',
+      },
+    });
+    expect(result).toMatchObject({ ok: true, action: 'updated', version: 4 });
+    expect(spies.setAvatarFromMedia).not.toHaveBeenCalled();
+    expect(spies.updateProfile).toHaveBeenCalledWith(
+      { id: 'bot-grok', avatar: avatarUrl, name: 'Same avatar' },
+      3,
+    );
   });
 
   it('manages capabilities, personal skills (including enable/disable), projects, memory, voice, and channels', async () => {
