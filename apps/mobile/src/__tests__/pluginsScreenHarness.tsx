@@ -12,6 +12,7 @@ import { forwardNavigationLock } from "@/utils/navigationLock";
 const fixture = vi.hoisted(() => ({
   props: new Map<string, any>(),
   keyboardDismiss: vi.fn(),
+  hardwareBack: null as (() => boolean | null | undefined) | null,
   originalSettingsMounts: 0,
   maker: { getCapabilities: async () => null, listPluginEngines: vi.fn(async (): Promise<any[]> => []) },
   catalogAccountId: undefined as string | undefined,
@@ -137,7 +138,10 @@ vi.mock("react-native", async () => {
     } },
     ActivityIndicator: view,
     Alert: { alert: fixture.alert },
-    BackHandler: { addEventListener: () => ({ remove() {} }) },
+    BackHandler: { addEventListener: (_event: string, callback: () => boolean | null | undefined) => {
+      fixture.hardwareBack = callback;
+      return { remove: () => { if (fixture.hardwareBack === callback) fixture.hardwareBack = null; } };
+    } },
     Image: view,
     Pressable: (p: any) => {
       if (p.accessibilityLabel) fixture.props.set("pressable." + p.accessibilityLabel, p);
@@ -333,7 +337,11 @@ vi.mock("@/session/SheetModal", () => ({
   },
 }));
 vi.mock("@/session/SheetSurface", () => ({ SheetSurface: (p: any) => p.children }));
-vi.mock("@/plugins/PluginPage", () => ({ PluginPage: () => null }));
+vi.mock("@/plugins/PluginPage", () => ({ PluginPage: (p: any) => {
+  fixture.props.set("pluginPage", p);
+  useEffect(() => () => p.registerBack?.(null), [p.registerBack]);
+  return null;
+} }));
 vi.mock("@/plugins/PluginTaskSettings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/plugins/PluginTaskSettings")>();
   return { PluginTaskSettings: (p: any) => {
@@ -393,6 +401,7 @@ beforeEach(() => {
   fixture.focused = true;
   fixture.owner = true;
   fixture.platform = "ios";
+  fixture.hardwareBack = null;
   fixture.width = 390;
   fixture.invoke
     .mockReset()
