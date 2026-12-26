@@ -94,6 +94,22 @@ describe('Expo Go sheet release boundary', () => {
     expect(sheet.input.onDismiss).toHaveBeenCalledOnce();
   });
 
+  it('does not dismiss an upward drag when the attachment panel grows mid-gesture', () => {
+    const sheet = mountSheet();
+    sheet.input.heights = { half: 320, full: 416 };
+    sheet.rerender();
+    sheet.begin();
+    sheet.input.heights = { half: 600, full: 640 };
+    sheet.rerender();
+    sheet.move(-24);
+    sheet.release();
+    expect(sheet.input.onDismiss).not.toHaveBeenCalled();
+    expect(sheet.input.onSnapChange).toHaveBeenCalledExactlyOnceWith('half');
+    expect(sheet.height).toBe(600);
+    sheet.begin(); sheet.move(250); sheet.release();
+    expect(sheet.input.onDismiss).toHaveBeenCalledOnce();
+  });
+
   it('restores the release target with new geometry and reduced motion', () => {
     runtime.reduceMotion = true;
     const sheet = mountSheet();
