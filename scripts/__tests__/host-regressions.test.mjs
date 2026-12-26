@@ -28,6 +28,8 @@ const shardArgs = count => Array.from({ length: count }, (_, index) => `${index 
 const tableColumn = { linux: 1, darwin: 2, win32: 3 };
 const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
 const shardPlan = fileURLToPath(new URL('../../apps/host/scripts/host-shard-plan.ts', import.meta.url));
+const { planHostShards, readShardSteps } = await tsImport('../../apps/host/scripts/host-shard-plan.ts', import.meta.url);
+const stepsFile = 'host-shard-step-durations.tsv';
 const durationsScript = fileURLToPath(new URL('../../apps/host/scripts/regression-durations.ts', import.meta.url));
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'host-regressions-'));
@@ -75,6 +77,7 @@ test('Host shards balance each platform by its own measured weights and assign n
   copyFileSync(runner, entry);
   copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
   writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\t2000\t8000\nsrc/c.test.ts\t9000\t9000\t3000\nsrc/d.test.ts\t500\n');
+  writeFileSync(join(cwd, stepsFile), 'acceptance\t3\t0\t0\t0\n');
   writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '# listed suites only change the Windows plan\nsrc/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
   for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts', 'e.test.ts', 'f.test.mjs', 'g.test.ts']) {
     writeFileSync(join(cwd, 'src', file), `console.log('FILE src/${file}')`);
@@ -83,7 +86,7 @@ test('Host shards balance each platform by its own measured weights and assign n
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
   const expected = {
     linux: [['src/c.test.ts'], ['src/b.test.mjs'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts', 'src/f.test.mjs', 'src/g.test.ts']],
-    darwin: [['src/c.test.ts'], ['src/b.test.mjs', 'src/g.test.ts'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts', 'src/f.test.mjs']],
+    darwin: [['src/c.test.ts'], ['src/b.test.mjs', 'src/f.test.mjs', 'src/g.test.ts'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts']],
     win32: [['src/b.test.mjs'], ['src/c.test.ts'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts', 'src/f.test.mjs', 'src/g.test.ts']],
   };
   for (const [platform, shards] of Object.entries(expected)) {
@@ -107,6 +110,7 @@ test('the duration plan simulates each platform with its own weights, test worke
   copyFileSync(durationsScript, script);
   copyFileSync(shardPlan, join(cwd, 'scripts/host-shard-plan.ts'));
   writeFileSync(join(cwd, 'scripts/host-windows-startup-mutex-tests.txt'), 'src/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
+  writeFileSync(join(cwd, 'scripts', stepsFile), 'smoke\t1\t0\t60000\t0\nroute\t1\t0\t60000\t0\n');
   const minutes = [['src/a.test.mjs', 1, 1, 1], ['src/b.test.mjs', 8, 2, 8], ['src/c.test.ts', 9, 9, 3], ['src/d.test.ts', 2],
     ['src/e.test.ts', 3, 3, 3], ['src/f.test.mjs', 4, 4, 4], ['src/g.test.ts', 5, 5, 5]];
   for (const [file] of minutes) writeFileSync(join(cwd, file), '');
@@ -116,13 +120,50 @@ test('the duration plan simulates each platform with its own weights, test worke
   assert.equal(result.status, 0, result.stderr);
   const blocks = Object.fromEntries([...result.stdout.matchAll(/^(\w+), (\d+) shards, (\d+) test workers\n((?: {2}.+\n?)+)/gm)].map(match => [
     `${match[1]} ${match[2]}x${match[3]}`,
-    [...match[4].matchAll(/^ {2}(\d+)\/\d+\tfiles (\d+)\tsum ([\d.]+)m\twall ([\d.]+)m$/gm)].map(row => row.slice(1).join(' ')),
+    [...match[4].matchAll(/^ {2}(\d+)\/\d+\tfiles (\d+)\tsum ([\d.]+)m\twall ([\d.]+)m\twith steps ([\d.]+)m$/gm)].map(row => row.slice(1).join(' ')),
   ]));
   assert.deepEqual(blocks, {
-    'ubuntu 2x3': ['1 1 9.0 9.0', '2 6 23.0 8.0'],
-    'macos 2x2': ['1 1 9.0 9.0', '2 6 17.0 9.0'],
-    'windows 3x3': ['1 1 8.0 8.0', '2 3 8.0 8.0', '3 3 10.0 7.0'],
+    'ubuntu 2x3': ['1 2 10.0 9.0 9.0', '2 5 22.0 8.0 8.0'],
+    'macos 2x2': ['1 4 13.0 7.0 9.0', '2 3 13.0 9.0 9.0'],
+    'windows 3x3': ['1 1 8.0 8.0 8.0', '2 3 8.0 8.0 8.0', '3 3 10.0 7.0 7.0'],
   });
+});
+test('Host shards that run extra CI steps get fewer tests, and the step table matches the workflow', () => {
+  const text = readFileSync(join(dirname(runner), stepsFile), 'utf8');
+  const rows = text.split(/\r?\n/).filter(line => line && !line.startsWith('#')).map(line => {
+    const [name, shard, ...ms] = line.split('\t');
+    return { name, shard: Number(shard), ms: ms.map(Number) };
+  });
+  const platforms = { '1,1,1': '', '1,0,0': "matrix.os == 'ubuntu-latest' && ", '1,1,0': "matrix.os != 'windows-latest' && " };
+  const expected = rows.map(({ name, shard, ms }) => [name, `${platforms[ms.map(value => (value > 0 ? 1 : 0))]}matrix.shard == ${shard}`]);
+  assert.ok(rows.every(({ ms }) => ms.length === 3 && ms.every(value => Number.isFinite(value) && value >= 0)), text);
+  const { steps } = load(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')).jobs['host-regressions'];
+  const afterTests = steps.slice(steps.findIndex(step => step.name === 'Run Host regressions') + 1);
+  const quick = ['Prepare channel comparison and report directory', 'Upload current Host channel inventory', 'Link current Host channel inventory'];
+  assert.deepEqual(afterTests.map(step => [step.name, step.if]).sort(),
+    [...expected, ...quick.map(name => [name, "matrix.os == 'ubuntu-latest' && matrix.shard == 2"])].sort());
+  assert.ok(afterTests.every(step => step['continue-on-error'] === undefined));
+
+  const files = Array.from({ length: 40 }, (_, index) => `src/${index}.test.ts`);
+  const steps3 = shard => (shard === 2 ? 60_000 : 0);
+  const shards = planHostShards(files, () => 15_000, 3, 'ubuntu', new Set(), steps3);
+  assert.equal(new Set(shards.flatMap(shard => shard.files)).size, files.length);
+  const loads = shards.map((shard, index) => shard.ms / 3 + steps3(index + 1));
+  assert.ok(Math.max(...loads) - Math.min(...loads) <= 15_000, loads.join(', '));
+});
+test('Host shards account for node --test running files by name, so a long file that starts last gets less work ahead of it', t => {
+  const cwd = fixture(t);
+  const names = ['src/z-long.test.mjs', 'src/B.test.mjs', 'src/a_b.test.mjs', 'src/a-b.test.mjs', 'src/a1.test.mjs'];
+  for (const name of names) writeFileSync(join(cwd, name), `console.log('FILE ${name}')`);
+  assert.deepEqual(selected(cwd, env, '--test', '--test-concurrency=1', '--test-reporter=tap', ...names), [...names].sort());
+
+  const minutes = new Map([['src/z-long.test.ts', 6], ...Array.from({ length: 48 }, (_, index) => [`src/${String(index).padStart(2, '0')}.test.ts`, 1])]);
+  const walls = planHostShards([...minutes.keys()], file => minutes.get(file), 3, 'ubuntu', new Set(), () => 0).map(({ files }) => {
+    const lanes = [0, 0, 0];
+    for (const file of [...files].sort()) lanes[lanes.indexOf(Math.min(...lanes))] += minutes.get(file);
+    return Math.max(...lanes);
+  });
+  assert.ok(Math.max(...walls) <= 8, walls.join(', '));
 });
 test('Windows isolates both live termination suites and preserves failures from every batch', t => {
   const cwd = fixture(t);
@@ -198,13 +239,15 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
     ran.push(...files.map(({ file }) => file));
     const serial = ({ file, mode }) => isolated.has(file) || mode === '--test-concurrency=1';
     const lanes = [0, 0, 0];
-    for (const { file } of files.filter(entry => !serial(entry)).sort((a, b) => weight(b.file) - weight(a.file))) {
+    for (const file of files.filter(entry => !serial(entry)).map(entry => entry.file).sort()) {
       lanes[lanes.indexOf(Math.min(...lanes))] += weight(file);
     }
     walls.push(Math.max(...lanes) + files.filter(serial).reduce((sum, { file }) => sum + weight(file), 0));
   }
   assert.equal(new Set(ran).size, ran.length);
   assert.deepEqual(ran.filter(file => listed.includes(file)).sort(), [...listed].sort());
+  const stepMs = readShardSteps(readFileSync(join(dirname(runner), stepsFile), 'utf8'), 'windows');
+  walls.forEach((wall, index) => { walls[index] = wall + stepMs(index + 1); });
   const mean = walls.reduce((sum, ms) => sum + ms, 0) / walls.length;
   assert.ok(Math.max(...walls) - Math.min(...walls) <= mean / 10, walls.map(ms => Math.round(ms / 1000)).join(', '));
 });
@@ -260,9 +303,10 @@ test('duration refresh reads CI logs with GitHub CLIs that do and do not know --
     }
     const endpoint = args.find(arg => arg.startsWith('repos/'));
     if (endpoint.endsWith('/runs/7')) process.stdout.write('abc123\\n');
-    else if (endpoint.includes('/runs/7/jobs')) process.stdout.write('11\\tHost regressions (windows-latest, 1/2)\\tsuccess\\n12\\tlint\\tsuccess\\n');
+    else if (endpoint.includes('/runs/7/jobs')) process.stdout.write('11\\tHost regressions (windows-latest, 1/2)\\tsuccess\\n12\\tlint\\tmissing\\n13\\tHost regressions (windows-latest, ' + (process.env.FAKE_SECOND ?? '2/2') + ')\\t' + (process.env.FAKE_STEP ?? 'success') + '\\n');
     else if (modern && !allow) { process.stderr.write('the response contains terminal escape sequences\\n'); process.exit(1); }
     else process.stdout.write([
+      '2026-12-20T03:00:00.0000000Z ##[group]Run pnpm --filter @cindy/host test:shard ' + (endpoint.includes('/jobs/11/') ? '1/2' : process.env.FAKE_SECOND ?? '2/2'),
       '2026-12-20T03:00:00.0000000Z \\x1b[36;1mpnpm test\\x1b[0m',
       '2026-12-20T03:00:00.5000000Z Host shard file: src/a.test.mjs',
       '2026-12-20T03:00:00.6000000Z Host shard file: src/b c.test.ts',
@@ -272,7 +316,11 @@ test('duration refresh reads CI logs with GitHub CLIs that do and do not know --
       '2026-12-20T03:00:02.0000000Z       duration_ms: 99',
       '2026-12-20T03:00:02.0000000Z not ok 2 - second',
       '2026-12-20T03:00:02.0000000Z   duration_ms: 250',
-      '2026-12-20T03:00:03.0000000Z # duration_ms 1800',
+      ...(process.env.FAKE_CUT === 'total' ? [] : ['2026-12-20T03:00:03.0000000Z # duration_ms 1800']),
+      ...(process.env.FAKE_CUT === 'end' ? [] : ['2026-12-20T03:00:04.0000000Z ##[group]Run pnpm --filter @cindy/host test:companion-integration']),
+      '2026-12-20T03:00:05.0000000Z ok 1 - companion',
+      '2026-12-20T03:00:05.0000000Z   duration_ms: 49000',
+      '2026-12-20T03:00:05.0000000Z # duration_ms 49000',
     ].join('\\n'));
   `, { mode: 0o755 });
   const script = durationsScript;
@@ -284,9 +332,17 @@ test('duration refresh reads CI logs with GitHub CLIs that do and do not know --
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), {
       run: '7', sha: 'abc123',
-      jobs: [{ os: 'windows', shard: 1, count: 2, tests: [{ name: 'has # hash', ms: 1500.5 }, { name: 'second', ms: 250 }], batchMs: [1800],
-        files: ['src/a.test.mjs', 'src/b c.test.ts'] }],
+      jobs: [1, 2].map(shard => ({ os: 'windows', shard, count: 2, tests: [{ name: 'has # hash', ms: 1500.5 }, { name: 'second', ms: 250 }], batchMs: [1800],
+        files: ['src/a.test.mjs', 'src/b c.test.ts'] })),
     });
+  }
+  for (const [broken, message] of [[{ FAKE_STEP: 'cancelled' }, /did not finish its tests \(cancelled\)/], [{ FAKE_CUT: 'total' }, /incomplete test log/],
+    [{ FAKE_CUT: 'end' }, /incomplete test log/], [{ FAKE_SECOND: '1/2' }, /missing windows Host shards/]]) {
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', script, 'ci', '7', join(cwd, 'broken.json'), 'owner/repo'], {
+      cwd, encoding: 'utf8', env: { ...env, ...broken, FAKE_GH_MODERN: '1', PATH: `${cwd}:${env.PATH}` },
+    });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, message);
   }
 });
 test('duration refresh writes each platform\'s per-file median over several runs and scales new files by that platform', t => {
@@ -334,6 +390,11 @@ test('duration refresh writes each platform\'s per-file median over several runs
   const out = join(cwd, 'out.tsv');
   const result = spawnSync(process.execPath, ['--experimental-strip-types', script, 'build', local, runs.join(','), out], { cwd, encoding: 'utf8', env: gitEnv });
   assert.equal(result.status, 0, result.stderr);
+  const failedLocal = join(cwd, 'failed.json');
+  writeFileSync(failedLocal, readFileSync(local, 'utf8').replace('"code":0', '"code":1'));
+  const refused = spawnSync(process.execPath, ['--experimental-strip-types', script, 'build', failedLocal, runs.join(','), out], { cwd, encoding: 'utf8', env: gitEnv });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /failed locally.*src\/a\.test\.mjs/);
   const lines = readFileSync(out, 'utf8').trim().split('\n');
   assert.match(lines[0], /^# Columns: test file, then its wall time in ms on the ubuntu, macos, windows CI runners/);
   assert.match(lines[1], /median over client-ci runs 1 \(\w+\), 2 \(\w+\), 3 \(\w+\)/);

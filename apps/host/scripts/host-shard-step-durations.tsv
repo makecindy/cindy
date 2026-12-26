@@ -1,0 +1,10 @@
+# Steps that ci.yml runs on one Host shard after its tests: step name, shard, then median ms on the ubuntu, macos, windows CI runners (0 where the step does not run).
+# test-regressions.ts gives those shards fewer tests. Keep names, shards and platforms in step with the host-regressions job.
+Host acceptance - lifecycle	1	82000	89000	0
+Typecheck Host	1	37000	0	0
+Check Host channel coverage invariants	2	99000	0	0
+Host acceptance - provider configuration	3	4000	5000	6000
+Host acceptance - IPC route	4	30000	44000	47000
+Run Host companion integration	5	32000	38000	45000
+Load Host acceptance scripts (imports only)	6	73000	0	0
+Host acceptance - scheduler runtime	6	29000	33000	44000

@@ -4,7 +4,7 @@ import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type HostPlatform, hostPlatforms, hostTestWorkers, planHostShards, predictedWall, serialOn, shardFileMarker } from './host-shard-plan.ts';
+import { type HostPlatform, hostPlatforms, hostTestWorkers, planHostShards, predictedWall, readShardSteps, serialOn, shardFileMarker } from './host-shard-plan.ts';
 
 type LocalFile = { file: string; wallMs: number; code: number | null; tests: { name: string; ms: number }[] };
 type CiJob = { os: string; shard: number; count: number; batchMs: number[]; tests: { name: string; ms: number }[]; files?: string[] };
@@ -16,6 +16,8 @@ const host = join(here, '..');
 const tablePath = join(here, 'host-regression-durations.tsv');
 const startupMutexName = 'host-windows-startup-mutex-tests.txt';
 const startupMutexPath = join(here, startupMutexName);
+const stepsPath = join(here, 'host-shard-step-durations.tsv');
+const testStep = 'Run Host regressions';
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
 
 function testFiles() {
@@ -155,18 +157,24 @@ function rawLogArgs(apiHelp: string) {
 
 function ci(runId: string, repo: string, out: string) {
   const sha = gh(['api', `repos/${repo}/actions/runs/${runId}`, '--jq', '.head_sha']).trim();
-  const jobs = gh(['api', '--paginate', `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`, '--jq', '.jobs[] | [.id, .name, .conclusion] | @tsv'])
+  const jobs = gh(['api', '--paginate', `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`, '--jq', `.jobs[] | [.id, .name, ([.steps[]? | select(.name == "${testStep}") | .conclusion][0] // "missing")] | @tsv`])
     .split('\n').filter(Boolean).map(line => line.split('\t'));
   const result: CiRun = { run: runId, sha, jobs: [] };
   const rawLogs = rawLogArgs(gh(['api', '--help']));
   for (const [id, name, conclusion] of jobs) {
     const match = /^Host regressions \(([a-z]+)-latest, (\d+)\/(\d+)\)$/.exec(name);
     if (!match) continue;
-    if (conclusion !== 'success') throw new Error(`${name} did not succeed (${conclusion}); pick a run where every Host shard passed`);
-    const parsed = parseTap(gh(['api', ...rawLogs, `repos/${repo}/actions/jobs/${id}/logs`]).replace(/\x1b\[[0-9;]*m/g, ''));
+    if (conclusion !== 'success') throw new Error(`${name} did not finish its tests (${conclusion}); pick a run where every Host shard ran all its tests`);
+    const log = gh(['api', ...rawLogs, `repos/${repo}/actions/jobs/${id}/logs`]).replace(/\x1b\[[0-9;]*m/g, '');
+    const [section, ended] = log.split(`##[group]Run pnpm --filter @cindy/host test:shard ${match[2]}/${match[3]}`)[1]?.split(/##\[group\]Run |Z Post job cleanup\./) ?? [];
+    const parsed = parseTap(section ?? '');
+    if (ended === undefined || !parsed.files || parsed.batchMs.length === 0) throw new Error(`${name} has an incomplete test log`);
     result.jobs.push({ os: match[1], shard: Number(match[2]), count: Number(match[3]), ...parsed });
   }
   if (result.jobs.length === 0) throw new Error(`run ${runId} has no Host regression jobs`);
+  for (const { os, count } of result.jobs) {
+    if (new Set(result.jobs.filter(job => job.os === os).map(job => job.shard)).size !== count) throw new Error(`run ${runId} is missing ${os} Host shards`);
+  }
   writeFileSync(out, JSON.stringify(result, null, 1));
 }
 
@@ -194,6 +202,8 @@ function shardsOf(run: CiRun) {
 
 function build(localPath: string, ciPaths: string[], out: string) {
   const local = JSON.parse(readFileSync(localPath, 'utf8')) as { node: string; platform: string; concurrency: number; files: LocalFile[] };
+  const failed = local.files.filter(entry => entry.code !== 0).map(entry => entry.file);
+  if (failed.length > 0) throw new Error(`these files failed locally, so their times are unusable; measure them again: ${failed.join(', ')}`);
   const runs = ciPaths.map(path => JSON.parse(readFileSync(path, 'utf8')) as CiRun);
   const owners = new Map<string, Set<string>>();
   for (const entry of local.files) for (const test of entry.tests) owners.set(test.name, (owners.get(test.name) ?? new Set()).add(entry.file));
@@ -273,9 +283,12 @@ function plan(tsv: string, spec: string, ciPaths: string[]) {
   for (const { platform, count } of shardCounts(spec)) {
     const weights = column(table, platform);
     const weight = (file: string) => weights.get(file) ?? 1000;
-    const shards = planHostShards(files, weight, count, platform, startupMutex);
-    const rows = shards.map((shard, index) => `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${minutes(shard.ms)}\t` +
-      `wall ${minutes(predictedWall(shard.files, weight, platform, serialOn(platform, startupMutex)))}`);
+    const stepMs = readShardSteps(readFileSync(stepsPath, 'utf8'), platform);
+    const shards = planHostShards(files, weight, count, platform, startupMutex, stepMs);
+    const rows = shards.map((shard, index) => {
+      const wall = predictedWall(shard.files, weight, platform, serialOn(platform, startupMutex));
+      return `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${minutes(shard.ms)}\twall ${minutes(wall)}\twith steps ${minutes(wall + stepMs(index + 1))}`;
+    });
     console.log(`${platform}, ${count} shards, ${hostTestWorkers[platform]} test workers\n${rows.join('\n')}`);
   }
   for (const run of ciPaths.map(path => JSON.parse(readFileSync(path, 'utf8')) as CiRun)) {
@@ -300,7 +313,8 @@ else if (command !== undefined) throw new Error(`unknown command ${command}`);
 else console.log([
   'Usage (run from apps/host with tsx, inside pnpm test:isolated for measure):',
   '  measure <local.json> [concurrency] [files] time each Host test file (default all) in its own node --test process',
-  '  ci <runId> <ci.json> [repo]              collect top-level TAP times of a fully green client-ci run',
+  '  ci <runId> <ci.json> [repo]              collect top-level TAP times of a client-ci run whose Host test steps all passed,\n'
+  + '                                           even if a job hit its time limit afterwards',
   '  build <local.json> <ci.json,...> [out.tsv]  write host-regression-durations.tsv from the per-file median over the runs',
   '  plan [tsv] [counts] [ci.json,...]        simulate each platform\'s shard sums and wall time, optionally against runs;',
   '                                           counts like 8,10 apply to every platform, ubuntu=8,macos=12,windows=14 to one each',
