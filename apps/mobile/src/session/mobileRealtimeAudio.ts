@@ -16,6 +16,7 @@ export type MobileRealtimeAudioChunk = {
 };
 
 type NativeAudioChunkEvent = {
+  startCueInputPortTypes?: string[];
   resumedAfterInterruption?: boolean;
   interruptionReason?: number;
   captureId?: string;
@@ -288,6 +289,9 @@ async function startCustomNativeRealtimeAudio(
   const deliver = (event: NativeAudioChunkEvent, drained = false): void => {
     if (event.captureId !== undefined && event.captureId !== activeCaptureId) return;
     if (event.chunkIndex <= lastChunkIndex) return;
+    if (enableStartCue && !drained && !currentCaptureDeliveredChunk && Array.isArray(event.startCueInputPortTypes)) {
+      settleStartCueRoute(event.startCueInputPortTypes.some(port => START_CUE_INPUT_PORT_TYPES.has(port)));
+    }
     currentCaptureDeliveredChunk = true;
     clearFirstChunkTimer();
     const captureId = activeCaptureId;
@@ -453,9 +457,6 @@ async function startCustomNativeRealtimeAudio(
       subscriptions.push(binding.module.addListener('onCaptureRouteChange', event => {
         tryMobileVoiceDiagnostics(() => {
           if (stoppingRequested || event.captureId !== activeCaptureId) return;
-          if (enableStartCue && (!startCueRequested || finishStartCueRouteWait) && Array.isArray(event.routeInputPortTypes)) {
-            settleStartCueRoute(event.routeInputPortTypes.some(port => START_CUE_INPUT_PORT_TYPES.has(port)));
-          }
           logMobileVoice('debug', 'capture route changed', {
             ...(event.reason === undefined ? {} : { reason: event.reason }),
             ...(event.previousInputPortTypes === undefined ? {} : { previousInputPortTypes: event.previousInputPortTypes }),

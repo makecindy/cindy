@@ -297,6 +297,10 @@ describe('mobileRealtimeAudio', () => {
     { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'after start', plays: false },
     { initial: 'MicrophoneBuiltIn', next: 'CarAudio', timing: 'during start', plays: true },
     { initial: 'MicrophoneBuiltIn', next: 'CarAudio', timing: 'stale', plays: false },
+    { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'queued', plays: true },
+    { initial: 'MicrophoneBuiltIn', next: 'BluetoothHFP', timing: 'queued', plays: false },
+    { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'legacy queued', plays: true },
+    { initial: 'MicrophoneBuiltIn', next: 'BluetoothLE', timing: 'no notification', plays: true },
   ])('uses the current input before the first frame ($initial to $next, $timing)', async ({
     initial, next, timing, plays,
   }) => {
@@ -324,8 +328,11 @@ describe('mobileRealtimeAudio', () => {
     const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
     const onChunk = vi.fn<(chunk: import('@/session/mobileRealtimeAudio').MobileRealtimeAudioChunk) => void>();
     const stop = await startMobileRealtimeAudio({ enableStartCue: true, onChunk });
-    if (timing !== 'during start') changeRoute();
+    if (timing !== 'during start' && timing !== 'no notification') changeRoute();
     listeners.get('onAudioChunk')!({
+      ...(timing === 'legacy queued' ? {} : {
+        startCueInputPortTypes: [timing === 'queued' || timing === 'stale' ? initial : next],
+      }),
       captureId, chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, durationMs: .125, sampleRate: 16000,
     });
     await onChunk.mock.calls[0][0].playStartCue?.();
