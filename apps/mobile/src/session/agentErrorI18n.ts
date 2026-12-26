@@ -33,6 +33,7 @@ import {
   isMobileOverloadError,
   isMobileQuotaExhaustedError,
   isMobileStreamInterruptedError,
+  mobileErrorPresentationText,
   mobileRequestBudgetGuidance,
   parseMobileUpstreamStatus,
   resolveMobileExternalProviderName,
@@ -253,7 +254,8 @@ export function localizeAgentError(
       ? i18n.t(retry ? 'session.tail.streamInterruptedRetryWithProvider' : 'session.tail.streamInterruptedWithProvider', { provider })
       : i18n.t(retry ? 'session.tail.streamInterruptedRetry' : 'session.tail.streamInterrupted');
   }
-  if (isMobileOverloadError(message, reason)) {
+  const presentationText = mobileErrorPresentationText(message);
+  if (isMobileOverloadError(presentationText, reason)) {
     return provider
       ? i18n.t(retry ? 'session.tail.overloadBusyRetryWithProvider' : 'session.tail.overloadBusyWithProvider', { provider })
       : i18n.t(retry ? 'session.tail.overloadBusyRetry' : 'session.tail.overloadBusy');
@@ -264,7 +266,7 @@ export function localizeAgentError(
       ? i18n.t('session.tail.upstreamStatusErrorWithProvider', { provider, status: upstreamStatus })
       : i18n.t('session.tail.upstreamStatusError', { status: upstreamStatus });
   }
-  if (!parseAgentErrorCode(message) && isMobileNetworkError(message)) {
+  if (!parseAgentErrorCode(message) && isMobileNetworkError(presentationText)) {
     return i18n.t(retry ? 'session.tail.networkUnreachableRetry' : 'session.tail.networkUnreachable');
   }
   if (isAccountUsageLimitReachedText(message) && provider) {

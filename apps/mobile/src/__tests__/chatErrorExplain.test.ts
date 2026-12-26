@@ -9,11 +9,43 @@ import {
   resolveMobileExternalProviderName,
 } from '@/session/chatErrorExplain';
 
+const piStartupWithTempDiagnostics = (unitLine: string, stderr = 'Failed to load extension: EDQUOT, write', probe = 'ok') =>
+  [
+    'LAZY_CREATE_FAILED: pi process exited',
+    'Pi startup stderr:',
+    stderr,
+    'Pi extension load reported a space or quota error; the failing location is unknown.',
+    '- Local system temp directory diagnostics (for reference):',
+    ...(unitLine ? [`- free space on that volume: ${unitLine}`] : []),
+    `- write probe: ${probe}`,
+    '- JITI_FS_CACHE=0 disables jiti filesystem caching for this Pi session; extensions may still write to other locations. Volume free space does not reflect per-user quotas.',
+  ].join('\n');
+
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
 describe('mobile chatErrorExplain & provider attribution', () => {
+  it.each(['502.25 MiB', '503.25 MiB', '504.25 GiB', '529.25 MiB', '503 B', ''])(
+    'does not present Pi temporary volume diagnostics as an upstream error (%s)',
+    (size) => {
+      const message = piStartupWithTempDiagnostics(size, undefined, 'failed (EDQUOT)');
+      expect(localizeAgentError(undefined, null, message)).toBeNull();
+      expect(resolveMobileErrorExplain({ message }, i18n.t.bind(i18n))).toBeNull();
+    },
+  );
+
+  it('retains typed and contextual upstream errors even when Pi diagnostics are attached', () => {
+    const message = piStartupWithTempDiagnostics('529.25 MiB');
+    expect(localizeAgentError('upstream-server-error', null, message)).toBe(i18n.t('session.tail.upstreamServerError'));
+    expect(localizeAgentError(undefined, null, piStartupWithTempDiagnostics('529.25 MiB', 'HTTP 503 Service Unavailable')))
+      .toBe(i18n.t('session.tail.networkUnreachable'));
+    const actualOverload = piStartupWithTempDiagnostics('503.25 MiB', 'HTTP 529 overloaded_error');
+    expect(localizeAgentError(undefined, null, actualOverload)).toBe(i18n.t('session.tail.overloadBusy'));
+    expect(resolveMobileErrorExplain({ message: actualOverload }, i18n.t.bind(i18n)))
+      .toMatchObject({ title: i18n.t('message.errorExplain.overload.title') });
+  });
+
   it('shows the mobile language variant with the plugin name instead of interpreting HTTP status in the text', () => {
     expect(localizeAgentError('acp-action-required', null, 'HTTP 529. Contact your administrator.', undefined, undefined, {
       pluginEngineName: 'Example Worker',
