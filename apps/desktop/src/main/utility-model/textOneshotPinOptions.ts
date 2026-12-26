@@ -194,3 +194,41 @@ export function resolveOneshotCatalogModel(
   }
   return null;
 }
+
+export function resolveOneshotSessionRoute(
+  catalog: Catalog,
+  overrides: ModelDisableOverrides | undefined,
+  session: { providerId?: string | null; agentKind?: string | null; model?: string | null },
+  hasCredential?: OneshotCredentialProbe,
+): { providerId: string; agentKind: AgentKind; model: string } | null {
+  const explicitProviderId = session.providerId?.trim() ?? '';
+  const wanted = session.model?.trim() ?? '';
+  if (!explicitProviderId || !wanted || !session.agentKind || session.agentKind === 'acp') return null;
+
+  const agentKind: AgentKind | null =
+    session.agentKind === 'cc' || session.agentKind === 'claude-code'
+      ? 'claude-code'
+      : session.agentKind === 'codex' || session.agentKind === 'pi'
+        ? session.agentKind
+        : null;
+  if (!agentKind) return null;
+
+  const provider = catalog.providers.find((p) => p.id === explicitProviderId);
+  if (!provider || isProviderDisabled(overrides, provider.id)) return null;
+  if (!isRoutableForOneshot(provider, agentKind)) return null;
+  if (hasCredential && !hasCredential(provider, agentKind)) return null;
+
+  const hit = (provider.models[agentKind] ?? []).find(
+    (m) => m.id === wanted && isChatModel(m, provider) && !isModelDisabled(overrides, provider.id, m.id),
+  );
+  if (!hit) return null;
+
+  if (usesDirectTextRoute(provider)) {
+    const directRoute = resolveDirectTextRoute(provider, agentKind, hit);
+    if (!directRoute || directRoute.disabled || !directRoute.upstream || directRoute.wireProtocol === 'google-generative-ai') {
+      return null;
+    }
+  }
+
+  return { providerId: provider.id, agentKind, model: hit.id };
+}
