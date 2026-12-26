@@ -11,7 +11,7 @@ export function localWindowsAgentKind(
 ): 'claude' | 'codex' | null {
   if (!registration || (registration.kind !== 'claude' && registration.kind !== 'codex')) return null;
   const entry = entries?.find(item => item.pid === row.pid && item.kind === registration.kind);
-  if (!entry?.executablePath || !matchesWindowsLocalExecutable(entry.executablePath, '', row.cmdLineLower)) return null;
+  if (!entry?.executablePath || !matchesWindowsLocalExecutable(entry.executablePath, row.executablePath ?? '', row.cmdLineLower)) return null;
   const identity = registration.osIdentity;
   if (identity) {
     if (!matchesWindowsLocalExecutable(entry.executablePath, identity.executable, '')) return null;
