@@ -739,6 +739,26 @@ function patchSession(
   return next;
 }
 
+function hasMessages(session: Pick<Session, '_count'>): boolean {
+  return (session._count?.messages ?? 0) > 0;
+}
+
+function hasPendingOverlay(sessionId: string): boolean {
+  return pendingTitlePreview.has(sessionId)
+    || pendingFirstSendAt.has(sessionId)
+    || pendingStatuses.has(sessionId)
+    || creationPreviews.has(sessionId);
+}
+
+function leavesVisibleSessionUnchanged(session: Session, patch: Partial<Session>): boolean {
+  if (hasPendingOverlay(session.id)) return false;
+  return (Object.keys(patch) as (keyof Session)[]).every((field) => {
+    if (Object.is(session[field], patch[field])) return true;
+    if (field === '_count') return hasMessages(session) === hasMessages(patch);
+    return JSON.stringify(session[field]) === JSON.stringify(patch[field]);
+  });
+}
+
 function uniqueSessionPosition(deviceId: string, sessionId: string): SessionPosition | undefined {
   const position = sessionPositions.get(sessionId);
   if (!position || position.duplicate || sessionDeviceIndex.get(sessionId) !== deviceId || creationPreviews.has(sessionId)) {
@@ -1324,15 +1344,22 @@ const actions = {
     }
     const shard = shards.get(deviceId);
     if (!shard) return;
-    const position = !changesDetail && uniqueSessionPosition(deviceId, sessionId);
-    if (position && shard.sessions[position.shardIndex]?.id === sessionId) {
-      const i = position.shardIndex;
-      const next = shard.sessions.slice();
-      next[i] = patchSession(shard, next[i], patch as Partial<Session>, false);
-      publishIndexedSessions(shard, next, i, i + 1);
+    const position = uniqueSessionPosition(deviceId, sessionId);
+    const indexed = position !== undefined && shard.sessions[position.shardIndex]?.id === sessionId;
+    const idx = indexed ? position.shardIndex : shard.sessions.findIndex((s) => s.id === sessionId);
+    if (idx !== -1 && leavesVisibleSessionUnchanged(shard.sessions[idx], patch as Partial<Session>)) {
+      shard.sessions = shard.sessions.with(
+        idx,
+        patchSession(shard, shard.sessions[idx], patch as Partial<Session>, changesDetail),
+      );
       return;
     }
-    const idx = shard.sessions.findIndex((s) => s.id === sessionId);
+    if (indexed && !changesDetail) {
+      const next = shard.sessions.slice();
+      next[idx] = patchSession(shard, next[idx], patch as Partial<Session>, false);
+      publishIndexedSessions(shard, next, idx, idx + 1);
+      return;
+    }
     if (idx === -1) {
       if (patch.status === 'active' || patch.sideChatPromoted === true) requestRemoteReseed(deviceId, 'active');
       if (patch.status === 'archived' && shard.loadedStatuses.has('archived')) {

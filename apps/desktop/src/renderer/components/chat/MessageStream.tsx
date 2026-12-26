@@ -5080,12 +5080,11 @@ export function MessageStream({
             resetSessionScrollToLatest(scrollKey);
             setActivityFollowLatestPending(true);
             requestFollowLatest(sessionId);
-          } else if (!entryTailReady && snap?.isNearBottom === false && !focusMessageClientId) {
-            activityTailValidationPendingRef.current = true;
           } else if (isNearBottomRef.current) {
             pinnedOnActivityRestoreRef.current = true;
             pinToBottomRef.current(true);
           } else if (snap && !snap.isNearBottom) {
+            activityTailValidationPendingRef.current = !entryTailReady && !focusMessageClientId;
             restoreSnapshotRef.current = snap;
             restoringRef.current = true;
             restoreCancelledRef.current = false;

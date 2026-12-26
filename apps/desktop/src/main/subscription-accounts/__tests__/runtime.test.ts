@@ -28,9 +28,13 @@ import {
   type AgentSessionHandle,
   type StartSessionOptions,
   type ForkSdkSessionOptions,
+  type LocalModelRefreshPhaseSource,
   type Logger,
   type SendOptions,
 } from '@cindy/maker-core';
+import { createCodexModelBackfillCoordinator } from '../../maker-host/codex-model-backfill.js';
+import { refreshBuiltinProviderModels } from '../../maker-host/provider-model-refresh.js';
+import { createReadinessStageTimings } from '../../maker-host/readiness-stage-timings.js';
 const h = vi.hoisted(() => ({
   afterPoolWrite: undefined as (() => void) | undefined,
   captureTunnelHttp: undefined as ((http: TunnelHandlers['http']) => void) | undefined,
@@ -476,7 +480,7 @@ import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.j
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
-import { createProviderGroupRouter, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
+import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
 import { createAutomaticContinueEligibility } from '../../maker-ipc/automaticContinueEligibility.js';
 import { createOrcaInterAgentDispatcher } from '../../maker-ipc/orcaInterAgentDispatcher.js';
 import { createOrcaTeamService, rebaseRestoredWorkerTerminal, type OrcaTeamServiceDeps, type OrcaWorkerRecordSnapshot, type WorkerTerminalTurnParams } from '../../maker-ipc/orcaTeamService.js';
@@ -3695,6 +3699,66 @@ describe('pooled Codex model discovery', () => {
     expect(h.bindings.size).toBe(0);
   });
 
+  it('keeps a late Codex phase under the backfill that started it once discovery is running', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('one'), account('two')],
+      legacyCodexAccounts: { 'openai-one': 'one', 'openai-two': 'two' } };
+    let at = 0;
+    const timings = createReadinessStageTimings(() => at);
+    const starts: Array<{ providerId?: string; resolve: () => void; reject: (error: Error) => void }> = [];
+    const refresh = vi.fn<BaseAgent['refreshLocalModels']>(async options => {
+      const observe = options!.observePhases!();
+      await observe('codex-host-start', () => new Promise<void>((resolve, reject) => {
+        starts.push({ providerId: options?.providerId, resolve, reject });
+      }));
+      await observe('codex-model-list', async () => undefined);
+      return true;
+    });
+    const agent = withSubscriptionAccounts({ kind: 'codex', refreshLocalModels: refresh } as unknown as BaseAgent);
+    const refreshModels = (observePhases?: LocalModelRefreshPhaseSource) =>
+      agent.refreshLocalModels({ credentialMode: 'oauth-bearer', observePhases });
+    const coordinator = createCodexModelBackfillCoordinator({
+      hasCodexLogin: async () => true, hasCodexModels: () => false, refreshLive: refreshModels,
+      onApplied: vi.fn(), log: { info: vi.fn(), warn: vi.fn() },
+    });
+
+    const backfill = timings.observe('codex-model-backfill',
+      observePhases => coordinator.request({ observePhases }), { outcome: outcome => outcome });
+    await vi.waitFor(() => expect(starts).toHaveLength(2));
+    const [failing, late] = ['openai-one', 'openai-two'].map(id => starts.find(start => start.providerId === id)!);
+    at = 100;
+    failing!.reject(new Error('account one failed'));
+    expect(await backfill).toBe('error');
+
+    at = 200;
+    const discovery = refreshBuiltinProviderModels('openai', {
+      refreshXd: async () => undefined, refreshAnthropic: async () => true, refreshOpenAi: refreshModels,
+      refreshOpenAiMedia: async () => true, refreshXai: async () => true, refreshXaiMedia: async () => true,
+    }, timings.observe);
+    await vi.waitFor(() => expect(starts).toHaveLength(4));
+    const lists = () => timings.snapshot().filter(({ stage }) => stage === 'codex-model-list');
+    at = 300;
+    late!.resolve();
+    await vi.waitFor(() => expect(lists()).toHaveLength(1));
+    at = 400;
+    for (const start of starts.slice(2)) start.resolve();
+    await discovery;
+
+    const [lateList, ...discoveryLists] = lists();
+    expect(lateList).toMatchObject({ atMs: 300, parent: 'codex-model-backfill' });
+    expect(discoveryLists).toEqual([
+      expect.objectContaining({ atMs: 400, parent: 'openai-chat-models' }),
+      expect.objectContaining({ atMs: 400, parent: 'openai-chat-models' }),
+    ]);
+    const phases = timings.snapshot().filter(({ parent }) => parent);
+    expect(phases.map(({ stage, parent, refresh: run }) => [run, parent, stage]).sort()).toEqual([
+      [1, 'codex-model-backfill', 'codex-host-start'],
+      [2, 'codex-model-backfill', 'codex-host-start'], [2, 'codex-model-backfill', 'codex-model-list'],
+      [3, 'openai-chat-models', 'codex-host-start'], [3, 'openai-chat-models', 'codex-model-list'],
+      [4, 'openai-chat-models', 'codex-host-start'], [4, 'openai-chat-models', 'codex-model-list'],
+    ]);
+    expect(JSON.stringify(timings.snapshot())).not.toMatch(/openai-one|openai-two/);
+  });
+
   it('does not refresh a paused legacy login during automatic account discovery', async () => {
     h.pools.openai = { strategy: 'order', accounts: [{ ...account('imported'), paused: true }],
       legacyCodexAccounts: { 'openai-old': 'imported' } };
@@ -6815,7 +6879,13 @@ describe('native account assignment on the executing computer', () => {
     }
   }, 30_000);
 
-  it.each(['HTTP 429: ', ''])('keeps the matching Pi subscription model limited with gateway prefix %j', async (prefix) => {
+  it.each([
+    { prefix: 'HTTP 429: ', errorStatus: undefined },
+    { prefix: '429: ', errorStatus: undefined },
+    { prefix: 'cindy API error (429): ', errorStatus: undefined },
+    { prefix: 'cindy API error (429): ', errorStatus: 429 },
+    { prefix: '', errorStatus: 429 },
+  ])('keeps the matching Pi subscription model limited with gateway prefix $prefix and status $errorStatus', async ({ prefix, errorStatus }) => {
     vi.useFakeTimers();
     const now = Date.now();
     const resetAt = now + 60 * 60_000;
@@ -6825,7 +6895,7 @@ describe('native account assignment on the executing computer', () => {
     try {
       expect(lease?.accountId).toBe('default');
       const message = `${prefix}{"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
-      expect(lease!.observeFailure({ message, errorStatus: 429 }, model, 'run')).toBe(true);
+      expect(lease!.observeFailure({ message, errorStatus }, model, 'run')).toBe(true);
       expect(h.writeCooling).toHaveBeenCalledWith(expect.objectContaining({
         openai: { default: { 'model:gpt-6.1-sol': resetAt } },
       }));
@@ -6837,6 +6907,50 @@ describe('native account assignment on the executing computer', () => {
         } finally {
           next?.release();
         }
+      }
+    } finally {
+      lease?.release();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { prefix: 'cindy API error (400): 429 ', errorStatus: undefined },
+    { prefix: 'cindy API error (400): 429 ', errorStatus: 400 },
+    { prefix: 'HTTP 402 (err 429): ', errorStatus: 402 },
+    { prefix: 'HTTP 500 request 429: ', errorStatus: undefined },
+    { prefix: 'HTTP 500 request 429: ', errorStatus: 500 },
+    { prefix: 'model gpt-429 failed: ', errorStatus: undefined },
+    { prefix: 'cindy API error (429): ', errorStatus: 402 },
+    { prefix: '', errorStatus: undefined },
+  ])('keeps the default cooldown when a quota rejection has no 429 status: $prefix (status $errorStatus)', async ({ prefix, errorStatus }) => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const resetAt = now + 60 * 60_000;
+    const model = 'chatgpt/gpt-6.1-sol';
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const lease = await acquireSubscriptionAccount('openai', model, []);
+    try {
+      expect(lease?.accountId).toBe('default');
+      const message = `${prefix}{"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
+      expect(lease!.observeFailure({ message, errorStatus }, model, 'run')).toBe(true);
+      lease?.release();
+      expect(h.writeCooling).toHaveBeenCalledWith(expect.objectContaining({
+        openai: { default: { 'model:gpt-6.1-sol': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } },
+      }));
+      vi.setSystemTime(now + 2 * 60_000);
+      const during = await acquireSubscriptionAccount('openai', model, []);
+      try {
+        expect(during?.accountId).toBe('second');
+      } finally {
+        during?.release();
+      }
+      vi.setSystemTime(now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS + 1);
+      const after = await acquireSubscriptionAccount('openai', model, []);
+      try {
+        expect(after?.accountId).toBe('default');
+      } finally {
+        after?.release();
       }
     } finally {
       lease?.release();

@@ -218,19 +218,97 @@ function findLinkProtectedRanges(
   };
 }
 
-function stripBlockquotePrefix(line: string): string {
-  let i = 0;
-  while (i < line.length) {
-    let spaces = 0;
-    while (i + spaces < line.length && line[i + spaces] === ' ' && spaces < 3) spaces += 1;
-    if (i + spaces < line.length && line[i + spaces] === '>') {
-      i += spaces + 1;
-      if (i < line.length && line[i] === ' ') i += 1;
+function nextTabStop(column: number): number {
+  return column + 4 - column % 4;
+}
+
+function indentationColumn(text: string, startColumn: number): number {
+  let column = startColumn;
+  for (const char of text) {
+    if (char === ' ') column += 1;
+    else if (char === '\t') column = nextTabStop(column);
+    else break;
+  }
+  return column;
+}
+
+function columnAfterPrefix(text: string, startColumn: number): number {
+  let column = startColumn;
+  for (const char of text) {
+    column = char === '\t' ? nextTabStop(column) : column + 1;
+  }
+  return column;
+}
+
+function stripIndentToColumn(text: string, startColumn: number, targetColumn: number): string {
+  let column = startColumn;
+  let index = 0;
+  while (column < targetColumn && index < text.length) {
+    if (text[index] === ' ') {
+      column += 1;
+      index += 1;
+    } else if (text[index] === '\t') {
+      column = nextTabStop(column);
+      index += 1;
     } else {
       break;
     }
   }
-  return line.slice(i);
+  return `${' '.repeat(Math.max(0, column - targetColumn))}${text.slice(index)}`;
+}
+
+function parseBlockquotePrefix(line: string): {
+  quoteDepth: number;
+  quoteColumns: number;
+  content: string;
+} {
+  let quoteDepth = 0;
+  let i = 0;
+  let quoteColumns = 0;
+  while (i < line.length) {
+    let spaces = 0;
+    while (i + spaces < line.length && line[i + spaces] === ' ' && spaces < 3) spaces += 1;
+    if (i + spaces < line.length && line[i + spaces] === '>') {
+      quoteDepth += 1;
+      quoteColumns = indentationColumn(line.slice(i, i + spaces), quoteColumns) + 1;
+      i += spaces + 1;
+      if (i < line.length && line[i] === ' ') {
+        quoteColumns += 1;
+        i += 1;
+      } else if (i < line.length && line[i] === '\t') {
+        quoteColumns = nextTabStop(quoteColumns);
+        i += 1;
+      }
+    } else {
+      break;
+    }
+  }
+  return { quoteDepth, quoteColumns, content: line.slice(i) };
+}
+
+function stripBlockquotePrefix(line: string): string {
+  return parseBlockquotePrefix(line).content;
+}
+
+function matchFenceOpen(
+  line: string,
+  quoteDepth = 0,
+  quoteColumns = 0,
+): { marker: string; contentIndent?: number } | null {
+  const open = line.match(FENCE_OPEN_RE);
+  if (open) {
+    const afterMarker = line.slice(open[0].length);
+    return open[1][0] === '`' && afterMarker.includes('`') ? null : { marker: open[1] };
+  }
+  if (quoteDepth === 0) return null;
+  const listMarker = line.match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/);
+  if (!listMarker) return null;
+  const listItemOpen = line.slice(listMarker[0].length).match(FENCE_OPEN_RE);
+  if (!listItemOpen) return null;
+  const afterMarker = line.slice(listMarker[0].length + listItemOpen[0].length);
+  return listItemOpen[1][0] === '`' && afterMarker.includes('`')
+    ? null
+    : { marker: listItemOpen[1], contentIndent: columnAfterPrefix(listMarker[0], quoteColumns) };
 }
 
 function splitUnescapedTableCells(line: string): { cells: string[]; hasPipe: boolean } {
@@ -473,7 +551,7 @@ export function normalizeMathDelimiters(
   const lines = markdown.split('\n');
   const out: string[] = [];
   let textBuf: string[] = [];
-  let fenceMarker: string | null = null;
+  let fenceMarker: { marker: string; quoteDepth: number; contentIndent?: number } | null = null;
   let changed = false;
 
   const flushText = () => {
@@ -486,26 +564,45 @@ export function normalizeMathDelimiters(
   };
 
   for (const line of lines) {
-    if (fenceMarker == null) {
-      const open = line.match(FENCE_OPEN_RE);
-      if (open) {
-        flushText();
-        fenceMarker = open[1];
+    const { quoteDepth, quoteColumns, content: rawContent } = parseBlockquotePrefix(line);
+    const content = quoteDepth && /^ {0,3}\t/.test(rawContent)
+      ? rawContent.replace(/^[ \t]+/, indent => ' '.repeat(indentationColumn(indent, quoteColumns) - quoteColumns))
+      : rawContent;
+    let fenceContent = content;
+    if (fenceMarker?.contentIndent !== undefined && quoteDepth === fenceMarker.quoteDepth) {
+      const indent = indentationColumn(content, quoteColumns);
+      if (content.trim() === '') {
         out.push(line);
         continue;
       }
-      textBuf.push(line);
-    } else {
+      if (indent < fenceMarker.contentIndent) {
+        fenceMarker = null;
+      } else {
+        fenceContent = stripIndentToColumn(content, quoteColumns, fenceMarker.contentIndent);
+      }
+    }
+    if (fenceMarker != null && quoteDepth < fenceMarker.quoteDepth) {
+      fenceMarker = null;
+    }
+    if (fenceMarker != null) {
       out.push(line);
-      const close = line.match(FENCE_OPEN_RE);
+      if (quoteDepth !== fenceMarker.quoteDepth) continue;
+      const close = matchFenceOpen(fenceContent);
       if (
         close &&
-        close[1][0] === fenceMarker[0] &&
-        close[1].length >= fenceMarker.length &&
-        line.trim() === close[1]
-      ) {
-        fenceMarker = null;
-      }
+        close.marker[0] === fenceMarker.marker[0] &&
+        close.marker.length >= fenceMarker.marker.length &&
+        fenceContent.trim() === close.marker
+      ) fenceMarker = null;
+      continue;
+    }
+    const open = matchFenceOpen(content, quoteDepth, quoteColumns);
+    if (open) {
+      flushText();
+      fenceMarker = { ...open, quoteDepth };
+      out.push(line);
+    } else {
+      textBuf.push(line);
     }
   }
   flushText();
