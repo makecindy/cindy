@@ -16,6 +16,8 @@ import type {
   RsbBrowserBridgeTabOpResult,
 } from '../../../../shared/rsbBrowserBridge.js';
 import * as rendererBridge from '../../../rsb-browser-bridge/renderer-bridge.js';
+import { clearSecretPages, markSecretEntered } from '../../../input-handoff/secretTaint.js';
+import { BrowserBackendController } from '../controller.js';
 import { RsbWebviewBackend } from '../rsb-webview-backend.js';
 
 interface FakeRegistry extends TabRegistry {
@@ -1050,6 +1052,57 @@ describe('RsbWebviewBackend — tabs', () => {
 });
 
 describe('RsbWebviewBackend — open / focus / close (renderer bridge)', () => {
+  it.each(['unused', 'ordinary', 'focus', 'mouse', 'input', 'pinned', 'replaced', 'shared', 'audible', 'detached', 'secret', 'destroyed', 'guest-focus', 'manual-close'])(
+    'only releases confirmed temporary pages at task cleanup (%s)', async scenario => {
+      const events = new EventEmitter();
+      const wc = Object.assign(fakeWc(), {
+        id: 10, isFocused: () => false, isCurrentlyAudible: () => scenario === 'audible',
+        on: events.on.bind(events), once: events.once.bind(events), removeListener: events.removeListener.bind(events),
+      });
+      const guests = new Map<string, WebContents>([['new', wc]]);
+      const rows = [{ sessionId: 'task', tabId: 'new', webContentsId: 10 }];
+      const registry = fakeRegistry(rows, guests);
+      const backend = new RsbWebviewBackend({
+        registry, getActiveSessionId: () => 'other',
+        bridge: { getHostWebContents: () => null, logger: logger() }, logger: logger(),
+      });
+      const controller = new BrowserBackendController({
+        initialKind: 'rsb-webview', createRsbBackend: () => backend,
+        externalBackend: { kind: 'external', call: vi.fn(), dispose: vi.fn() }, logger: logger(),
+      });
+      dispatchTabOpSpy.mockResolvedValue({ reqId: 'x', ok: true, tabId: 'new' });
+      try {
+        const opened = await controller.call({ action: 'open', __mcpSessionId: 'task', temporary: scenario !== 'ordinary' });
+        expect(opened.ok).toBe(true);
+        if (scenario !== 'ordinary') expect(opened.data).toMatchObject({ temporary: true });
+        if (scenario === 'focus') await controller.call({ action: 'focus', __mcpSessionId: 'task', targetId: 'new' });
+        if (scenario === 'secret') markSecretEntered(wc.getURL());
+        if (scenario === 'guest-focus') events.emit('focus');
+        if (scenario === 'destroyed') events.emit('destroyed');
+        if (scenario === 'manual-close') {
+          await controller.call({ action: 'close', __mcpSessionId: 'task', targetId: 'new' });
+          dispatchTabOpSpy.mockClear();
+        }
+        if (scenario === 'mouse') events.emit('before-mouse-event', {}, { type: 'mouseDown' });
+        if (scenario === 'input') events.emit('before-input-event');
+        if (scenario === 'pinned') registry.acquirePinLease('new');
+        if (scenario === 'replaced') guests.set('new', fakeWc());
+        if (scenario === 'shared') await controller.call({ action: 'status', __mcpSessionId: 'other', targetId: 'new' });
+        if (scenario === 'detached') rows.length = 0;
+        const closes = () => dispatchTabOpSpy.mock.calls.map(([op]) => op).filter(op => op.op === 'close');
+        controller.releaseTemporaryTabs('other');
+        expect(closes()).toEqual([]);
+        controller.releaseTemporaryTabs('task');
+        controller.releaseTemporaryTabs('task');
+        expect(closes()).toEqual(scenario === 'unused' ? [{ op: 'close', tabId: 'new', sessionId: 'task' }] : []);
+        expect(events.listenerCount('before-mouse-event')).toBe(0);
+      } finally {
+        clearSecretPages();
+        await controller.dispose();
+      }
+    },
+  );
+
   it('open dispatches an open op and returns the new tabId', async () => {
     dispatchTabOpSpy.mockResolvedValueOnce({
       reqId: 'x',
