@@ -601,7 +601,8 @@ export function AuthProvider({
       if (operation !== loginOperationRef.current) {
         return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       }
-      if (action.type === 'back' && result.success && localSessionBlock) {
+      // Without saved credentials, reset returns the login form without an auth state event.
+      if ((action.type === 'back' || action.type === 'reset') && result.success && localSessionBlock) {
         setLocalSessionBlock(undefined);
         setRecoveringSession(false);
       }

@@ -111,6 +111,29 @@ describe('initial auth decision', () => {
     isCanary: false, deviceId: 'device', hasAccountDeletionReceipt: false,
     accountDeletionRestored: false, credentialStoreUnavailable: false,
   };
+  it('returns to sign-in when reset finds no saved session and sends no auth event', async () => {
+    mocks.service.initialize.mockRejectedValue(new Error(
+      "Error invoking remote method 'auth:initialize': Error: Ghost skill projection boundary lock is busy or unavailable",
+    ));
+    mocks.service.dispatchLoginAction.mockResolvedValueOnce({
+      success: true,
+      state: {
+        step: 'identifier',
+        providers: { region: 'global', attribution: 'email', email: true, phone: false, social: [] },
+      },
+    });
+    const hook = renderHook(() => ({ auth: useAuth(), login: useLogin({ autoLoad: false }) }), {
+      wrapper: AuthProvider,
+    });
+    await waitFor(() => expect(hook.result.current.auth.localSessionBlock).toBe('unavailable'));
+    await act(async () => {
+      expect(await hook.result.current.login.dispatch({ type: 'reset' })).toBe(true);
+    });
+    expect(hook.result.current.auth.loginState?.step).toBe('identifier');
+    expect(hook.result.current.auth.recoveringSession).toBe(false);
+    expect(hook.result.current.auth.localSessionBlock).toBeUndefined();
+  });
+
   it('keeps a rejected boundary initialization retryable', async () => {
     mocks.service.initialize.mockRejectedValue(new Error(
       "Error invoking remote method 'auth:initialize': Error: Ghost skill projection boundary lock is busy or unavailable",
