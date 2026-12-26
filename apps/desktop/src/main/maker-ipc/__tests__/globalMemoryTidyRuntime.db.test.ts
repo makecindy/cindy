@@ -24,6 +24,7 @@ const runtime = vi.hoisted(() => ({
   inspected: null as unknown,
   savedFallback: null as unknown,
   availability: vi.fn<(providerId: string, model: string) => Promise<boolean | null>>(async () => null),
+  quotaAvailability: vi.fn<(providerId: string, model: string) => Promise<boolean | null>>(async () => null),
 }));
 vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir() },
@@ -51,6 +52,7 @@ vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: () => runtime.mak
 vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({ getSelectedNewMakerRoute: () => runtime.savedFallback }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSubscriptionPoolModelAvailability: (providerId: string, model: string) => runtime.availability(providerId, model),
+  readSubscriptionPoolModelQuotaAvailability: (providerId: string, model: string) => runtime.quotaAvailability(providerId, model),
 }));
 vi.mock('../appDefaultModelControl.js', () => ({ inspectAppDefaultModel: async () => runtime.inspected }));
 
@@ -161,7 +163,7 @@ it('preserves custom orphans and explicitly saved worktree reviews with old reco
   }
 });
 
-it('wires desktop tidy runtime through readSubscriptionPoolModelAvailability to skip an exhausted pool and fall back across candidates', async () => {
+it('wires desktop tidy runtime through readSubscriptionPoolModelQuotaAvailability to skip an exhausted pool and fall back across candidates', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tidy18658-desktop-'));
   const sqlite = new Database(':memory:');
   for (const table of [schema.sessions, schema.botProfiles, schema.botSessionLinks, schema.messages]) {
@@ -189,7 +191,8 @@ it('wires desktop tidy runtime through readSubscriptionPoolModelAvailability to 
   runtime.savedFallback = null;
   runtime.inspected = { current: acp, available: [{ route: acp }, { route: claude }, { route: codex }, { route: pi }] };
   runtime.availability.mockReset();
-  runtime.availability.mockImplementation(async (providerId: string) => {
+  runtime.quotaAvailability.mockReset();
+  runtime.quotaAvailability.mockImplementation(async (providerId: string) => {
     if (providerId === 'anthropic') return false;
     if (providerId === 'openai') return true;
     return null;
@@ -221,8 +224,74 @@ it('wires desktop tidy runtime through readSubscriptionPoolModelAvailability to 
       { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
       { agentKind: 'pi', providerId: 'deepseek', model: 'deepseek-chat' },
     ]);
-    expect(runtime.availability).toHaveBeenCalledWith('anthropic', 'claude-sonnet-4-6');
-    expect(runtime.availability).toHaveBeenCalledWith('openai', 'gpt-5.4');
+    expect(runtime.availability).not.toHaveBeenCalled();
+    expect(runtime.quotaAvailability).toHaveBeenCalledWith('anthropic', 'claude-sonnet-4-6');
+    expect(runtime.quotaAvailability).toHaveBeenCalledWith('openai', 'gpt-5.4');
+  } finally {
+    stopGlobalMemoryTidy();
+    sqlite.close();
+    runtime.db = null;
+    runtime.maker = null;
+    runtime.inspected = null;
+    runtime.ownerRoot = '';
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps the selected Claude route ahead of Pi when quota availability is unknown', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tidy19014-unknown-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [schema.sessions, schema.botProfiles, schema.botSessionLinks, schema.messages]) {
+    const { name, columns } = getTableConfig(table);
+    sqlite.exec(`CREATE TABLE "${name}" (${columns.map((c) => `"${c.name}" ${c.getSQLType()}`).join(', ')})`);
+  }
+  const db = drizzle(sqlite, { schema });
+  const botWorkspace = path.join(root, 'bots', 'bot-1', 'workspace');
+  await fs.mkdir(path.join(botWorkspace, '.cindy', 'memory'), { recursive: true });
+  db.insert(schema.botProfiles).values({
+    id: 'bot-1',
+    displayName: 'Mimi',
+    status: 'active',
+  } as typeof schema.botProfiles.$inferInsert).run();
+
+  const claude = { harness: 'claude' as const, providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+  const pi = { harness: 'pi' as const, providerId: 'deepseek', model: 'deepseek-chat', effort: '', fastMode: false };
+
+  const attempted: Array<{ agentKind?: string; providerId?: string; model?: string }> = [];
+  runtime.db = db;
+  runtime.ownerScope = 'desktop-owner-19014';
+  runtime.ownerRoot = root;
+  runtime.savedFallback = null;
+  runtime.inspected = { current: claude, available: [{ route: claude }, { route: pi }] };
+  runtime.availability.mockReset();
+  runtime.availability.mockImplementation(async (providerId: string) => (providerId === 'anthropic' ? false : null));
+  runtime.quotaAvailability.mockReset();
+  runtime.quotaAvailability.mockResolvedValue(null);
+  runtime.maker = {
+    async createSession(opts: { id: string; agentKind?: string; providerId?: string; model?: string }) {
+      attempted.push({ agentKind: opts.agentKind, providerId: opts.providerId, model: opts.model });
+      let listener: ((event: unknown) => void) | null = null;
+      return {
+        id: opts.id,
+        onEvent(cb: (event: unknown) => void) { listener = cb; return () => { listener = null; }; },
+        async send() {
+          listener?.({ type: 'text', data: { text: 'Updated Mimi memory.', isFinal: true } });
+          listener?.({ type: 'done', data: {} });
+          return { accepted: true };
+        },
+      };
+    },
+    async closeSession() {},
+  };
+
+  try {
+    const result = await getGlobalMemoryTidyCoordinator().run({ manual: true });
+    expect(result).toEqual({ outcome: 'updated', summary: 'Updated Mimi memory.', touchedBots: ['Mimi'] });
+    expect(attempted).toEqual([
+      { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+    ]);
+    expect(runtime.availability).not.toHaveBeenCalled();
+    expect(runtime.quotaAvailability).toHaveBeenCalledWith('anthropic', 'claude-sonnet-4-6');
   } finally {
     stopGlobalMemoryTidy();
     sqlite.close();

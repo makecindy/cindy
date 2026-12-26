@@ -18,7 +18,7 @@ import { createLogger } from '../logger.js';
 import { getMakerIfReady } from '../maker-host/index.js';
 import { getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
-import { readSubscriptionPoolModelAvailability } from '../subscription-accounts/runtime.js';
+import { readSubscriptionPoolModelQuotaAvailability } from '../subscription-accounts/runtime.js';
 import { inspectAppDefaultModel } from './appDefaultModelControl.js';
 import {
   LEGACY_REVIEW_CONFIG_ID,
@@ -210,7 +210,7 @@ async function resolveTidyRoutes(scope: string): Promise<LocalTidyRoute[]> {
   return resolveLocalTidyRoutes(
     inspected,
     getSelectedNewMakerRoute(scope),
-    (providerId, model) => readSubscriptionPoolModelAvailability(providerId, model),
+    (providerId, model) => readSubscriptionPoolModelQuotaAvailability(providerId, model),
     assertScope,
   );
 }
