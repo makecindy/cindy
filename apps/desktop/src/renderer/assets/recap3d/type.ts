@@ -88,8 +88,10 @@ export function compose(
     c.save();
     c.translate(w - pad - 76, 24);
     c.transform(1, 0, -0.32, 1, 0, 0);
-    for (let i = 0; i < 13; i++) {
-      c.fillStyle = i < Math.floor((page + progress) * 2.6) + 1 ? aqua : '#ffffff68';
+    const bars = 13;
+    const filled = Math.floor((page + progress) * (bars / pages)) + 1;
+    for (let i = 0; i < bars; i++) {
+      c.fillStyle = i < filled ? aqua : '#ffffff68';
       c.fillRect(i * 6, 0, 4, 11);
     }
     c.restore();

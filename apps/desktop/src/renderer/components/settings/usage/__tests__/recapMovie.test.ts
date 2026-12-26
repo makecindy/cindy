@@ -64,7 +64,7 @@ class FakeContext {
   shadowColor = '';
   shadowBlur = 0;
   texts: string[] = [];
-  rects: Array<{ x: number; y: number; w: number; h: number; alpha: number }> = [];
+  rects: Array<{ x: number; y: number; w: number; h: number; alpha: number; color: string | object }> = [];
   save() {}
   restore() {}
   setTransform() {}
@@ -83,7 +83,7 @@ class FakeContext {
     return { addColorStop() {} };
   }
   fillRect(x: number, y: number, w: number, h: number) {
-    this.rects.push({ x, y, w, h, alpha: this.globalAlpha });
+    this.rects.push({ x, y, w, h, alpha: this.globalAlpha, color: this.fillStyle });
   }
   fillText(text: string) {
     this.texts.push(String(text));
@@ -128,10 +128,11 @@ function fixture(withDesk: boolean) {
 
 async function render(
   data: YearRecap,
-  theme: 'mountains' | 'prism' | 'lanterns',
+  theme: 'mountains' | 'pulse' | 'prism' | 'lanterns',
   frame: RecapScene,
   page: number,
   pages: number,
+  ms = 0,
 ) {
   vi.stubGlobal(
     'Image',
@@ -155,7 +156,7 @@ async function render(
     source: string,
     pages?: number,
   ) => void;
-  draw(frame, page, 0, 'source', pages);
+  draw(frame, page, ms, 'source', pages);
   movie.dispose?.();
   return c;
 }
@@ -173,6 +174,19 @@ describe('year recap page indicators', () => {
     const lanterns = await render(data, 'lanterns', frames[5], 5, frames.length);
     expect(lanterns.texts).toContain('六');
     expect(lanterns.texts).not.toContain('undefined');
+  });
+
+  it.each([true, false])('advances the pulse header through the final page (desk=%s)', async (desk) => {
+    const { data, frames } = fixture(desk);
+    const last = frames.length - 1;
+    const counts = [];
+    for (const ms of [0, 2000, 3900]) {
+      const c = await render(data, 'pulse', frames[last], last, frames.length, ms);
+      const bars = c.rects.filter((r) => r.w === 4 && r.h === 11);
+      expect(bars).toHaveLength(13);
+      counts.push(bars.filter((r) => r.color === '#7dfffc').length);
+    }
+    expect(counts).toEqual([11, 12, 13]);
   });
 
   it('marks the final page in the progress row of a six-page recap', async () => {
