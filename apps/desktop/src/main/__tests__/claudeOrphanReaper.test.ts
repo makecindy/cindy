@@ -82,6 +82,53 @@ describe('reapClaudeOrphansSync', () => {
     logger.warn.mockReset();
   });
 
+  it('退出时按登记身份清理改名的 Claude，身份不匹配时不回退到按 PID 清理', async () => {
+    const kill = vi.fn((pid: number) => ({ status: pid === 501 ? 'terminated' : 'identity-mismatch' }));
+    const execFileSync = vi.fn();
+    const { reapClaudeOrphansSync } = await importReaper({
+      platform: 'win32', nativePinnedKill: kill, execFileSync,
+      nativeScanner: () => [{ pid: 502, ppid: process.pid, cmdLine: 'claude.exe' }],
+    });
+    const probe = await import('../utils/win32NativeProbe.js');
+    vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockReturnValue({
+      status: 'ok', creationTimeTicks: '123', executablePath: 'D:\\Tools\\claude-local.exe',
+      commandLine: 'claude-local.exe --print',
+    });
+    vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+      throw Object.assign(new Error('private'), { code: 'EACCES' });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+    registerAgentProcess(501, 'claude', 'task-host');
+    registerAgentProcess(502, 'claude', 'task-host');
+    registerAgentProcess(503, 'claude', 'task-host')();
+    registerAgentProcess(504, 'codex', 'task-host');
+    expect(reapClaudeOrphansSync()).toMatchObject({ scannedTotal: 2, killedSelfSpawned: 1 });
+    expect(kill).toHaveBeenCalledTimes(2);
+    expect(kill).toHaveBeenCalledWith(501, expect.objectContaining({ start: '123' }));
+    expect(execFileSync).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([['Claude ownership failed', { operation: 'register', reason: 'EACCES' }]]);
+  });
+
+  it('按错误码节流并隐藏未知的扫描错误', async () => {
+    await importReaper({ platform: 'win32' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let code = 'ENOSPC';
+    vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+      throw Object.assign(new Error('private'), { code });
+    });
+    const { historicalClaudeProcesses } = await import('../process-monitor/windows-claude-ownership.js');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    historicalClaudeProcesses();
+    historicalClaudeProcesses();
+    code = 'private';
+    historicalClaudeProcesses();
+    now.mockReturnValue(61000);
+    historicalClaudeProcesses();
+    expect(warn.mock.calls).toEqual(['ENOSPC', 'UNKNOWN', 'UNKNOWN'].map(reason =>
+      ['Claude ownership failed', { operation: 'scan', reason }]));
+  });
+
   it('kills current main-process children and historical same-region orphans', async () => {
     const selfChildPid = 111;
     const historicalPid = 222;

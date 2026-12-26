@@ -1,5 +1,9 @@
 import { historicalClaudeProcesses } from './process-monitor/windows-claude-ownership.js';
-import { readInitialTaskHostIdentity } from './process-monitor/codex-process-registry.js';
+import {
+  listRegisteredLocalAgentProcesses,
+  readInitialTaskHostIdentity,
+  resolveAgentProcessRegistration,
+} from './process-monitor/codex-process-registry.js';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -746,8 +750,22 @@ export function reapClaudeOrphansSync(): ReaperResult {
   let killedSelfSpawned = 0;
   let killedHistoricalOrphans = 0;
 
+  const registered = new Set<number>();
+  let scannedTotal = scan.rows.length;
+  if (process.platform === 'win32') {
+    for (const { pid, kind } of listRegisteredLocalAgentProcesses()) {
+      if (kind !== 'claude' || pid === process.pid) continue;
+      const registration = resolveAgentProcessRegistration(pid);
+      if (registration?.role !== 'task-host' || !registration.osIdentity) continue;
+      // Never retry an identity mismatch through the PID-only scanner.
+      registered.add(pid);
+      if (!scan.rows.some(row => row.pid === pid)) scannedTotal += 1;
+      if (killProcessTree(pid, scan.childrenByParent, registration.osIdentity)) killedSelfSpawned += 1;
+    }
+  }
+
   for (const proc of scan.rows) {
-    if (proc.pid === process.pid) continue;
+    if (proc.pid === process.pid || registered.has(proc.pid)) continue;
 
     if (proc.ppid === process.pid) {
       if (killProcessTree(proc.pid, scan.childrenByParent)) killedSelfSpawned += 1;
@@ -760,7 +778,7 @@ export function reapClaudeOrphansSync(): ReaperResult {
   }
 
   const result = {
-    scannedTotal: scan.rows.length,
+    scannedTotal,
     killedSelfSpawned,
     killedHistoricalOrphans,
     durationMs: Date.now() - start,

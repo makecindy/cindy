@@ -4,6 +4,24 @@ import path from 'node:path';
 import { userDataPath } from '../userDataPath.js';
 import type { RegisteredProcessIdentity } from './codex-process-registry.js';
 
+const safeReasons = new Set([
+  'EACCES', 'EPERM', 'ENOSPC', 'EEXIST', 'ENOENT', 'EIO', 'EROFS', 'ENOTDIR',
+  'EMFILE', 'ENFILE', 'EBUSY', 'ENAMETOOLONG', 'EDQUOT', 'EINVAL', 'EISDIR',
+]);
+const lastWarning = new Map<string, number>();
+
+function warnFailure(operation: 'register' | 'cleanup' | 'scan', error: unknown): void {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === 'ENOENT' && operation !== 'register') return;
+  const reason = code && safeReasons.has(code) ? code : 'UNKNOWN';
+  const key = operation + ':' + reason;
+  const now = Date.now();
+  const previous = lastWarning.get(key);
+  if (previous !== undefined && now - previous < 60_000) return;
+  lastWarning.set(key, now);
+  console.warn('Claude ownership failed', { operation, reason });
+}
+
 function fingerprint(owner: number, pid: number, identity: RegisteredProcessIdentity): string {
   const { start, executable, commandHash } = identity;
   return createHash('sha256').update(JSON.stringify([owner, pid, start, executable, commandHash])).digest('hex');
@@ -13,7 +31,7 @@ function forget(file: string): void {
   try {
     unlinkSync(file);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Claude ownership cleanup failed');
+    warnFailure('cleanup', error);
   }
 }
 
@@ -24,8 +42,8 @@ export function rememberClaudeProcess(pid: number, identity: RegisteredProcessId
     const file = path.join(dir, [process.pid, pid, fingerprint(process.pid, pid, identity)].join('-'));
     writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
     return () => forget(file);
-  } catch {
-    console.warn('Claude ownership registration failed');
+  } catch (error) {
+    warnFailure('register', error);
     return undefined;
   }
 }
@@ -46,7 +64,7 @@ export function historicalClaudeProcesses() {
       }];
     });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Claude ownership scan failed');
+    warnFailure('scan', error);
     return [];
   }
 }
