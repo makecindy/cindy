@@ -132,10 +132,10 @@ const installedWithHistory: PluginMarketDetail = {
   namespace: null,
   installState: 'installed',
   updates: [
-    { version: detail.version, publishedAt: '2026-09-07T12:00:00Z', releaseNotes: 'Newest release notes' },
-    { version: '0.9.0', publishedAt: '2026-08-23T12:00:00Z', releaseNotes: 'Historical release notes A' },
-    { version: '0.8.0', publishedAt: '2026-07-22T12:00:00Z', releaseNotes: 'Historical release notes B' },
-    { version: '0.7.0', publishedAt: '2026-06-21T12:00:00Z', releaseNotes: 'Historical release notes C' },
+    { version: detail.version, publishedAt: new Date('2026-09-07T00:00').toISOString(), releaseNotes: 'Newest release notes' },
+    { version: '0.9.0', publishedAt: new Date('2026-08-23T23:59').toISOString(), releaseNotes: 'Historical release notes A' },
+    { version: '0.8.0', publishedAt: new Date('2026-07-22T00:00').toISOString(), releaseNotes: 'Historical release notes B' },
+    { version: '0.7.0', publishedAt: new Date('2026-06-21T23:59').toISOString(), releaseNotes: 'Historical release notes C' },
   ],
 };
 
@@ -919,6 +919,37 @@ it('updates the selected project from a scoped push without refreshing unrelated
   act(() => push({ workdirKey: '/fixture/Cindy', disabled: [detail.ghostId] }));
   expect(control.getAttribute('aria-checked')).toBe('false');
   expect(workdirPrefsSync).toHaveBeenCalledOnce();
+});
+
+it('keeps Host library actions available when a plugin is only disabled for the selected project', async () => {
+  window.electronAPI.hostClientMode = true;
+  const libraryOverview = vi.fn(async () => ({
+    supported: true, state: 'ready', reason: null, location: 'default', customCandidate: null,
+    usedBytes: 1024, fileCount: 1, diskFreeBytes: null, softLimitBytes: 1024 * 1024,
+    softLimitExceeded: false, orphaned: false, legacyLibrary: null, legacyLibraryInUse: false,
+  }));
+  const installed: InstalledGhost = {
+    manifest: { ...detail.manifest, name: 'Library Plugin', library: true },
+    dir: path.join('plugins', detail.ghostId), enabled: true,
+    approval: { state: 'approved', revision: 'library-revision' },
+  };
+  const workdirPrefsSync = vi.fn(() => ({ disabled: [detail.ghostId], workdirKey: '/fixture/Cindy' }));
+  Object.assign(window.electronAPI, { showOpenDirectoryDialog: async () => ({ canceled: false, path: '/fixture/Cindy/' }) });
+  Object.assign(window.electronAPI.ghosts, {
+    listSync: () => ({ ghosts: [installed] }), workdirPrefsSync, libraryOverview,
+  });
+  render(page('/plugins'));
+  fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.remote.device' }), { key: 'ArrowDown' });
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'settings.ghosts.scopePicker.ariaLabel' }), { key: 'ArrowRight' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.scopePicker.browse' }));
+  await screen.findByText('settings.ghosts.projectBanner.desc');
+  fireEvent.click(await screen.findByText('Library Plugin'));
+  expect((await screen.findByRole('switch', { name: 'settings.ghosts.enableAria' })).getAttribute('aria-checked')).toBe('false');
+  const storage = screen.getByText('settings.ghosts.library.title').closest('details')!;
+  fireEvent.click(storage.querySelector('summary')!);
+  expect(await within(storage).findByRole('button', { name: 'settings.ghosts.library.changeLocation' })).toHaveProperty('disabled', false);
+  expect(within(storage).getByRole('button', { name: 'settings.ghosts.library.deleteData' })).toHaveProperty('disabled', false);
+  expect(libraryOverview).toHaveBeenCalledWith(detail.ghostId);
 });
 
 async function openFromCatalog() {

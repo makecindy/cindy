@@ -2824,4 +2824,17 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     const searchInput = await screen.findByRole('combobox');
     expect(document.activeElement).toBe(searchInput);
   });
+
+  it('restores branch search focus when pressing Escape to leave a secondary pane', async () => {
+    render(<BranchWorktreeChip {...props} />);
+    await openPopover();
+    const guideBtn = screen.getByTestId('workspace-guide-icon-btn');
+    fireEvent.pointerDown(guideBtn, { button: 0, pointerId: 1 });
+    fireEvent.click(guideBtn);
+    const backBtn = await screen.findByRole('button', { name: 'newChat.workspaceCapsule.back' });
+    act(() => backBtn.focus());
+    fireEvent.keyDown(backBtn, { key: 'Escape' });
+    const searchInput = await screen.findByRole('combobox');
+    expect(document.activeElement).toBe(searchInput);
+  });
 });
