@@ -667,6 +667,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     string,
     { signature: string; count: number }
   >();
+  private readonly savedFireDefinitions = new WeakMap<FireContext, Schedule>();
 
   constructor(
     private readonly deps: MakerScheduleRunnerDeps,
@@ -703,6 +704,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   attachScheduler(scheduler: Scheduler): void {
     this.scheduler = scheduler;
+  }
+
+  private notificationSchedule(schedule: Schedule, ctx: FireContext): Schedule {
+    const savedDefinition = this.savedFireDefinitions.get(ctx);
+    return ctx.resumeSessionId && savedDefinition && !savedDefinition.targetSessionId
+      ? savedDefinition : schedule;
   }
 
   private readReplyRequest(schedule: Schedule, ctx: FireContext, sessionId: string) {
@@ -850,6 +857,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ...(resolvedDeviceId ? { agentDeviceId: resolvedDeviceId } : {}),
       });
     } catch (error) {
+      if (!resolvedDeviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
       throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -1395,6 +1403,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   async fire(schedule: Schedule, ctx: FireContext, enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt']): Promise<FireResult> {
     const savedDefinition = schedule;
+    this.savedFireDefinitions.set(ctx, savedDefinition);
     if (ctx.resumeSessionId) {
       schedule = {
         ...schedule, targetSessionId: ctx.resumeSessionId,
@@ -2890,6 +2899,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (resolvedSelection && (!isHeartbeat || boundTaskMoved)) {
           resolvedSelection = { ...resolvedSelection, agentDeviceId, providerId: createProviderId };
           schedule = { ...schedule, providerId: createProviderId ?? undefined };
+          explicitProviderId = createProviderId;
         }
       }
       break;
@@ -4276,6 +4286,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                   effort: routingBaseline.effort,
                 });
               } catch (error) {
+                if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
                 throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
               }
             }
@@ -5364,7 +5375,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         !(finalRun.status === 'success' && ctx.signal.aborted)
       ) {
         await deliverScheduleRunNotification({
-          schedule,
+          schedule: this.notificationSchedule(schedule, ctx),
           run: finalRun,
           notifier: this.deps.notifier,
           touchUserSendInDb: this.runtime.touchUserSendInDb,
@@ -5803,7 +5814,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
     ctx.onRunnerNotified?.('failure');
     await deliverScheduleRunNotification({
-      schedule,
+      schedule: this.notificationSchedule(schedule, ctx),
       run: fauxRun,
       notifier: this.deps.notifier,
       touchUserSendInDb: this.runtime.touchUserSendInDb,

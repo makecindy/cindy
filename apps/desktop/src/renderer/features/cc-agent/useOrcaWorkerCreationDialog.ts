@@ -6,6 +6,7 @@ import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { useOptionalWorktrees } from '@/contexts/WorktreeContext';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { revealOrcaWorkersTab } from '@/features/right-sidebar/plugins/orca-workers/actions';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
@@ -261,6 +262,7 @@ export function useOrcaWorkerCreationDialog({
       const previous = latest.workers.filter(worker => isActiveWorkerStatus(worker.status));
       if (active.length === previous.length && active.every(worker => previous.some(item =>
         item.workerId === worker.workerId && item.role === worker.role && item.label === worker.label
+        && item.status === worker.status
         && rosterWorkerTaskKey(item) === rosterWorkerTaskKey(worker)
         && (item.executionDevice?.reachable === false) === (worker.executionDevice?.reachable === false)))) return;
       updateRoster(snapshot.workers, latest.limits && { ...latest.limits, activeCount: active.length });
@@ -366,6 +368,14 @@ export function useOrcaWorkerCreationDialog({
       archivePending.current = false;
       setArchiving(false);
     }
+  };
+  const openExistingMemberSession = (workerId: string) => {
+    const latest = currentAppendEntry();
+    if (!latest || archivePending.current || identityPending.current || settingsPending.current || memberSave.current) return;
+    const worker = latest.workers.find(item => item.workerId === workerId && isActiveWorkerStatus(item.status));
+    if (!worker) return;
+    close();
+    void revealOrcaWorkersTab(leadSessionId, { focusWorkerSessionId: worker.sessionId }).catch(() => undefined);
   };
   const runtimeKey = appendTeam && currentEntry && deviceId !== undefined && !viewing
     ? JSON.stringify([viewId, currentEntry.openGeneration, currentEntry.owner.dataOwnerId, currentEntry.owner.generation,
@@ -501,6 +511,7 @@ export function useOrcaWorkerCreationDialog({
       : t('orca.teamView.existingEdit.leadReadOnly'),
     appendMemberEdit: appendTeam && !viewing && canEditWorker ? updateExistingMember : undefined,
     appendMemberArchive: appendTeam && !viewing ? { pending: archiving, request: archiveExistingMember } : undefined,
+    appendMemberOpenSession: appendTeam && !viewing ? openExistingMemberSession : undefined,
     teamProgress: progress,
     favoritesContext: activeAppendTeam ? {
       leadSessionId, leadIsOnCurrentComputer: deviceId === null, sshRemote: sshRemote === true, capabilities: null,

@@ -273,12 +273,12 @@ test('an open plugin route takes the auxiliary model, then the lightest new-task
   const auxiliary = f.created(await f.create());
   assert.deepEqual([auxiliary.agentKind, auxiliary.model, auxiliary.effort, auxiliary.permissionMode], ['codex', 'gpt-5.4-mini', 'low', 'ask']);
   assert.ok(f.aux.reported.length > 0 && f.aux.reported.every(entry => entry === null));
-  const reportedBeforeRefusal = f.aux.reported.length;
-  f.refused(await f.create({ permissionMode: 'auto' }), 'PERMISSION_DENIED');
-  assert.equal(f.aux.reported.length, reportedBeforeRefusal);
+  const independent = f.created(await f.create({ permissionMode: 'auto' }));
+  assert.deepEqual([independent.model, independent.permissionMode], ['gpt-5.4-mini', 'auto']);
+  assert.ok(f.aux.reported.every(entry => entry === null));
   f.aux.refs = [encodeCatalogModelPin({ agentKind: 'codex', providerId: 'xd', model: 'retired-model' })];
   f.refused(await f.create(), 'ROUTE_UNAVAILABLE');
-  assert.equal(f.tasks(), 1);
+  assert.equal(f.tasks(), 2);
   t.after(() => setNewMakerDraftCache({ lastByVendor: {}, fastModeByModel: {}, effortByModel: {} }, activeOwnerScopeKey()));
   setNewMakerDraftCache({
     lastByVendor: {}, fastModeByModel: {}, effortByModel: {},
@@ -326,7 +326,7 @@ test('a requested permission must stay within the plugin dispatch cap until the 
   assert.equal(f.tasks(), 4);
 });
 
-test('with task preferences hidden, a send is capped by the same permission its create used', async t => {
+test('with task preferences hidden, saved preferences no longer limit new or existing tasks', async t => {
   const f = await setup(t);
   f.configure({ permissionMode: 'auto' });
   const earlier = await f.create({ route, permissionMode: 'auto' });
@@ -339,9 +339,27 @@ test('with task preferences hidden, a send is capped by the same permission its 
   const sent = await f.send({ kind: 'send', taskId: task.taskId, expectedRevision: task.revision, text: 'Start', requestKey: 'hidden-first' });
   assert.equal(sent.ok, true, JSON.stringify(sent));
   const wider = (earlier as Extract<Result, { ok: true }>).data;
-  f.refused(await f.send({
+  const widerSent = await f.send({
     kind: 'send', taskId: wider.taskId, expectedRevision: wider.revision, text: 'Start', requestKey: 'hidden-wider',
-  }), 'PERMISSION_DENIED');
+  });
+  assert.equal(widerSent.ok, true, JSON.stringify(widerSent));
+});
+
+test('a plugin with hidden task preferences creates tasks with the permission it requests', async t => {
+  const f = await setup(t, { showTaskPreferences: false });
+  f.configure({ permissionMode: 'plan' });
+  const autonomous = f.created(await f.create({ route, permissionMode: 'auto' }));
+  assert.equal(autonomous.permissionMode, 'auto');
+  const full = f.created(await f.create({ route, permissionMode: 'bypassPermissions' }));
+  assert.equal(full.permissionMode, 'bypassPermissions');
+  const fallback = f.created(await f.create({ route }));
+  assert.equal(fallback.permissionMode, 'ask');
+  const auto = await f.create({ route, permissionMode: 'auto' });
+  const data = (auto as Extract<Result, { ok: true }>).data;
+  const sent = await f.send({
+    kind: 'send', taskId: data.taskId, expectedRevision: data.revision, text: 'Start', requestKey: 'hidden-auto-send',
+  });
+  assert.equal(sent.ok, true, JSON.stringify(sent));
 });
 
 test('an auto-titled task opens with the draft title and asks for a title after its first send', async t => {
