@@ -1276,6 +1276,8 @@ var cindyMail = (function () {
       let settleAdmission;
       const admission = new Promise(resolve => { settleAdmission = resolve; });
       admissions.add(admission);
+      const existingPending = mailEdits.get(admissionKey)?.pendingSend;
+      if (existingPending && !existingPending.waitingAttachments) cancelMailSend(admissionKey);
       let outcome;
       try {
         outcome = await handleMailCardInner(message);
@@ -1469,8 +1471,9 @@ var cindyMail = (function () {
           return { ok: false, execution: 'not_executed', message: copy.failed };
         if (edit.error) {
           const currentError = edit.error;
+          const currentRevision = edit.revision;
           if (selected.ok)
-            await showMailDraft({ callId: record.callId }, selected, edit.readBack, currentError.message, key, edit.fields, true, false, undefined, () => liveForAttachment() && edit.error === currentError);
+            await showMailDraft({ callId: record.callId }, selected, edit.readBack, currentError.message, key, edit.fields, true, false, undefined, () => liveForAttachment() && edit.error === currentError && edit.revision === currentRevision);
           return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };
         }
         if (!selected.ok) {

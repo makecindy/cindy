@@ -2607,3 +2607,101 @@ test('an attachment render does not republish a stale card after a concurrent ed
   assert.equal(f.current().headers.subject, 'New subject');
   assert.equal(f.current().attachments[0]?.filename, 'race.txt');
 });
+
+test('an attachment click cancels an already-armed send before its initial reads', async () => {
+  const contextStarted = Promise.withResolvers();
+  const releaseContext = Promise.withResolvers();
+  let holdContext = false;
+  const f = fixture({
+    richText: true,
+    autoSend: false,
+    appContext: async () => {
+      if (holdContext) {
+        holdContext = false;
+        contextStarted.resolve();
+        await releaseContext.promise;
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const sending = f.tool('send');
+  await f.waitCountdown();
+  holdContext = true;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-during-countdown',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'late.txt', bytes: 6 },
+  });
+  await contextStarted.promise;
+  await f.advance(10000);
+  releaseContext.resolve();
+  const sendResult = await sending;
+  await attach;
+  assert.equal(sendResult.cancelled, true);
+  assert.equal(f.writes.filter(write => write.send).length, 0);
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-during-countdown')?.status, 'accepted');
+  await f.advance(2000);
+  assert.equal(f.current().attachments[0]?.filename, 'late.txt');
+});
+
+test('a save-error rejection render does not republish after a concurrent edit', async () => {
+  const held = [];
+  let armHold = false;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!armHold) return;
+      armHold = false;
+      await new Promise((resolve) => held.push(resolve));
+    },
+    write: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return { ok: false, execution: 'unknown', message: '结果未知' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Local edit' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-save-error-stale',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'rejected.txt', bytes: 6 },
+  });
+  await selectStarted.promise;
+  releaseWrite.resolve();
+  await saving;
+  armHold = true;
+  releaseSelect.resolve();
+  while (held.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  held.shift()();
+  await pending;
+  const shown = f.cards.findLast((card) => card.draft).draft.fields;
+  assert.equal(shown.find((field) => field.name === 'subject').value, 'New subject');
+});
