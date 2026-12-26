@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { File } from 'expo-file-system';
-import { openTextPages, type TextPreviewPages } from '@/session/textPreviewPages';
+import { openTextPages, searchTextPages, type TextPreviewPages } from '@/session/textPreviewPages';
 import { PagedTextDocument } from '@/session/PagedTextDocument';
 
 const captured = vi.hoisted(() => ({
@@ -171,6 +171,35 @@ describe('PagedTextDocument paging context', () => {
     expect(activeRow).not.toBeNull();
     expect(captured.props?.lines?.[activeRow!]).toContain('UNIQUE-P3-TOKEN-4W8N1C');
     expect(captured.props?.text).toContain('UNIQUE-P3-TOKEN-4W8N1C');
+  });
+
+  it('visits the first cross-page match before advancing to later matches', async () => {
+    const lines = blockLines(100);
+    lines[49] = `L0050 UNIQUE-SEARCH-TOKEN ${'x'.repeat(2020)}`;
+    lines[89] = `L0090 UNIQUE-SEARCH-TOKEN ${'x'.repeat(2020)}`;
+    const pages = await openTextPages(fixture(lines.join('\n') + '\n'));
+    const expected = await searchTextPages(pages, 'UNIQUE-SEARCH-TOKEN');
+    expect(expected.matches).toHaveLength(2);
+    expect(expected.matches[0]!.page).toBeGreaterThan(0);
+    expect(expected.matches[1]!.page).toBeGreaterThan(expected.matches[0]!.page);
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('UNIQUE-SEARCH-TOKEN'));
+    await flush(250);
+    expect(captured.props?.find.total).toBe(2);
+    expect(captured.props?.find.current).toBe(1);
+    expect(captured.props?.find.activeRow).toBeNull();
+    expect(captured.props?.page.number).toBe(1);
+    act(() => captured.props!.find.onNext());
+    await flush();
+    expect(captured.props?.page.number).toBe(expected.matches[0]!.page + 1);
+    expect(captured.props?.find.current).toBe(1);
+    expect(captured.props?.find.activeRow).not.toBeNull();
+    expect(captured.props?.lines?.[captured.props.find.activeRow!]).toContain('UNIQUE-SEARCH-TOKEN');
+    act(() => captured.props!.find.onNext());
+    await flush();
+    expect(captured.props?.page.number).toBe(expected.matches[1]!.page + 1);
+    expect(captured.props?.find.current).toBe(2);
   });
 
   it('finds a query that crosses a wrapped row boundary in the current page', async () => {

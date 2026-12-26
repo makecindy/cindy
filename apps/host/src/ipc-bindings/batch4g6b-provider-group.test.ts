@@ -25,10 +25,10 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
   const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
   const jointAssembly = path.join('assembly', 'provider-share-guest-joint.ts');
-  const sessionHooks = path.join('assembly', 'provider-share-session-hooks.ts');
+  const sessionPieces = ['provider-share-session-hooks.ts', 'provider-share-local-domain.ts'].map(file => path.join('assembly', file));
   const readSource = (file: string) => {
     const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
-    return file === sessionHooks ? source.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '')
+    return sessionPieces.includes(file) ? source.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '')
       .replace('ReturnType<typeof createHostProviderShareGuestCrossRegionLive>', '') : source;
   };
   const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority|provider-share-(?:snapshot|owned)\.[jt]s['"]|createHostShareSnapshot|createHostOwnedShareSnapshot/;
