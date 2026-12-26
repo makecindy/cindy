@@ -8,7 +8,7 @@ import type { MixedApiKeyFacts } from './mixedAccountCore.js';
 import type { HostOpenAiAccountReads } from './openAiAccountSourcesCore.js';
 
 export const GROUP_ACCOUNT_PORTS_NOTES = {
-  route: '路由准入用两端共用的 subscriptionRouteAllowsModelWith 与 legacyCodexAccountCanRunWith，判断与桌面 legacyAccountAccess 同一份：远程请求先过远程调用准入和远程模型准入，再看模型停用设置。远程准入来源没就绪或读取抛错时一律当作不允许；停用设置读取抛错时也不放行。停用设置文件本身损坏或读不出时，读取方按桌面与 Host 其余入口的同一规则退回默认设置，这里不另立更严的规则，保持各入口一致。',
+  route: '路由准入用两端共用的 subscriptionRouteAllowsModelWith 与 legacyCodexAccountCanRunWith，判断与桌面 legacyAccountAccess 同一份：远程请求先过远程调用准入和远程模型准入，再看模型停用设置。远程准入来源没就绪或读取抛错时一律当作不允许；停用设置读取抛错时也不放行。读取方必须在文件损坏或读不出时抛错，不能退回默认设置，否则停用过的模型会被重新用起来；生产读取方见 provider-group-account-ports 的 disable。',
   apiKeys: '分组 API 密钥成员的可用、暂不可用读的是当前 bundle 那一份 createLocalOpenAiAccounts（探测结果和健康记录只有一套）；没有 bundle 时一律不可用。是否有密钥和凭据版本读 provider-route 的 hasCustomProviderKey 与 getProviderRouteCredentialRevision，和桌面同源。',
   changed: '占用变化发 SUBSCRIPTION_ACCOUNTS_CHANGED，载荷 { providerId, change: load } 与 Host 现有推送一致。属主戳在分配器建成时记下：之后属主边界未定或戳已变，迟到的通知一律不发。providerId 换成订阅服务商种类，与桌面一致。',
   reset: '额度重置成功的 SUBSCRIPTION_ACCOUNTS_CHANGED 带 resetAccountId 时，按 quota-reset 作废那一个账号的事实：事实缓存重读，属主池作废读到一半的结果，混合池清这个账号位的冷却。',

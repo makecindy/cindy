@@ -1492,6 +1492,15 @@ test('a sign-in failure rejects only the credential that failed: that account st
   assert.equal(await f.run(await f.session(), f.fails('none', back)), 'sent');
   assert.deepEqual(back, [s1]);
 
+  const replaced = await reserve();
+  assert.equal(replaced?.accountId, s1);
+  f.state.tokens.set('alice', 4);
+  assert.equal(replaced!.failure(onHold()), true);
+  replaced!.release();
+  assert.equal((await f.pool!.accountFacts.facts('openai', s1, ok))?.authenticated, true,
+    'a login replaced while the turn ran is read at once, not hidden by the late failure of the token it replaced');
+  await past();
+
   const lease = await reserve();
   assert.equal(lease?.accountId, s1);
   await f.signIn();

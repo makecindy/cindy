@@ -326,7 +326,7 @@ export function createHostSubscriptionAccountFacts(
       flights.delete(key);
       if (live && (credential === undefined || live.credential === undefined || live.credential === credential)) {
         cache.set(key, { facts: { authenticated: false, ...(live.facts.identity ? { identity: live.facts.identity } : {}) },
-          at: now(), ttl: SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp: stampOf(key), ...(live.credential ? { credential: live.credential } : {}) });
+          at: now(), ttl: provider === 'openai' && credential ? 0 : SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp: stampOf(key), ...(live.credential ? { credential: live.credential } : {}) });
       } else cache.delete(key);
       emit({ provider, accountId, reason: 'token-invalidated' });
     },
