@@ -23,6 +23,15 @@ export const agentResourceSettings = defineSettings({
     sectionKey: 'settings.sections.agentResource',
     descriptionKey: 'settings.agentResource.maxConcurrentHint',
   },
+  delegationDepth: {
+    id: 'settings.agentResource.delegationDepth',
+    fallbackTargetId: 'settings-agent-resource',
+    tab: 'general',
+    targetId: 'settings-search-settings-agentResource-delegationDepth',
+    titleKey: 'settings.agentResource.delegationDepth',
+    sectionKey: 'settings.sections.agentResource',
+    descriptionKey: 'settings.agentResource.delegationDepthHint',
+  },
   priority: {
     id: 'settings.agentResource.priority',
     fallbackTargetId: 'settings-agent-resource',
