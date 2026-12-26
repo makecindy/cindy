@@ -893,7 +893,7 @@ test('checkout and branch sync succeed on a repository with a populated submodul
 });
 
 for (const operation of ['checkout', 'sync'] as const) {
-  test(operation + ' delivers committed Git result across hold on a partial clone repository', { timeout: 30_000 }, async t => {
+  test(operation + ' reads committed status across hold on a partial clone repository according to Git capability', { timeout: 30_000 }, async t => {
     const { execFileSync } = await import('node:child_process');
     const { randomUUID } = await import('node:crypto');
     const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
@@ -914,6 +914,11 @@ for (const operation of ['checkout', 'sync'] as const) {
       fs.rmSync(root, { recursive: true, force: true });
     });
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+    // Probe independently so the bound read still starts with a cold version cache.
+    const version = /(\d+)\.(\d+)/.exec(git(root, '--version'));
+    assert.ok(version);
+    const [, major, minor] = version.map(Number);
+    const supportsNoLazyFetch = major > 2 || (major === 2 && minor >= 45);
     const commit = (cwd: string) => git(cwd, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
     fs.mkdirSync(repo);
     git(repo, 'init', '-q', '-b', 'main');
@@ -961,17 +966,26 @@ for (const operation of ['checkout', 'sync'] as const) {
         baseRepo: repo, branch: 'feature', action: 'switch', operationId: randomUUID(),
         strategy: 'carry', expected: before.status.current, fingerprint: before.status.fingerprint,
       };
-      let reply = await checkout({}, req);
-      const lookup = { ...req, action: 'result' };
-      while ('pending' in reply) reply = await checkout({}, lookup);
-      assert.equal(reply.receipt?.to, 'feature');
-      assert.equal(reply.status.current, 'feature');
+      const switchBranch = async () => {
+        let reply = await checkout({}, req);
+        const lookup = { ...req, action: 'result' };
+        while ('pending' in reply) reply = await checkout({}, lookup);
+        return reply;
+      };
+      if (supportsNoLazyFetch) {
+        const reply = await switchBranch();
+        assert.equal(reply.receipt?.to, 'feature');
+        assert.equal(reply.status.current, 'feature');
+      } else {
+        await assert.rejects(switchBranch(), /checkout:git/);
+      }
     } else {
       const req = { baseRepo: repo, branch: 'main', waitForResult: true };
       let reply = await sync({}, req);
       while ('pending' in reply) reply = await sync({}, { ...req, operationId: reply.operationId });
       assert.equal(reply.updated, 1);
-      assert.equal(reply.status.blocked, undefined);
+      assert.equal(reply.status.blocked, supportsNoLazyFetch ? undefined : 'diverged');
+      if (!supportsNoLazyFetch) assert.equal(reply.status.divergedConflict, true);
     }
     assert.ok(committed());
   });
