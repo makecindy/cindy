@@ -17,9 +17,9 @@ export function createHostMixedAccountAllocator({ facts, ...ports }: HostMixedAc
   });
   return {
     ...allocator,
-    close() {
+    close(): Promise<void> {
       stop();
-      allocator.close();
+      return allocator.close();
     },
   };
 }
