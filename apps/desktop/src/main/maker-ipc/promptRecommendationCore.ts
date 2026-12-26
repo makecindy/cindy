@@ -270,7 +270,6 @@ export function createPromptRecommendationCore(ports: {
         completionRevision,
       }).catch(async (error: unknown) => {
         if (!(error instanceof PredictionMaterialChangedError)) throw error;
-        // Reuse the post-drain checks before asking the caller to collect fresh material.
         await readStableSession();
         return null;
       });

@@ -300,7 +300,6 @@ export async function generatePromptPredictionCore(
   };
 
   let result = await ports.request(truncated, requestOptions);
-  // Only restart material collection when no provider request has been attempted.
   if (materialChanged && !result.ok && result.attempts.length === 0
     && ports.current() && !ports.stopped(params.sessionId) && !isCancelled()
     && !isAppSessionBoundaryPending() && ports.ownerScope() === requestOwnerScopeKey
