@@ -4383,7 +4383,7 @@ export function createTurnRunner(
         return void finalizeTranspond(state, null, event);
       case 'error':
         if (isTerminalAgentErrorEvent(event)) {
-          return void finalizeTranspond(state, actionRequiredNotice(event.data, readLocalSignInEngineForSession(state)) ?? terminalErrorText(event.data));
+          return void finalizeTranspond(state, event);
         }
         {
           const notice = turnRetryNotice(event.data, { channel });
@@ -4397,13 +4397,13 @@ export function createTurnRunner(
     }
   }
 
-  async function finalizeTranspond(state: SessionState, errMsg: string | null, completion?: AgentEvent): Promise<void> {
+  async function finalizeTranspond(state: SessionState, failure: string | AgentEvent | null, completion?: AgentEvent): Promise<void> {
     const deliveryGeneration = captureImAccountGeneration();
     const t = state.scheduledTranspond;
     if (!t) return;
     const mirrorLocal = state.mirrorLocalTurn;
     state.scheduledTranspond = null;
-    const silenced = !errMsg && state.botLane !== 'channel' &&
+    const silenced = !failure && state.botLane !== 'channel' &&
       isSilencedTurnEvent(state.makerSession.id, completion ?? { turnOrigin: t.origin });
     state.pendingTranspondFinals += 1;
     clearSilentStopSettleWait(t);
@@ -4420,7 +4420,7 @@ export function createTurnRunner(
     if (Array.isArray(completionPlan)) applyPlanTerminalSnapshot(t.activity, completionPlan);
     try {
       if (mirrorLocal) {
-        if (errMsg || aborted) return;
+        if (failure || aborted) return;
         const body = composeOutboundBody(t.buffer, true).trim();
         if (!body) return;
         const peerId = state.userId;
@@ -4439,6 +4439,17 @@ export function createTurnRunner(
           log.warn(`mirrored local reply send failed (non-fatal): ${code}`);
         }
         return;
+      }
+      let errMsg: string | null = null;
+      if (failure && typeof failure !== 'string') {
+        const engine = state.providerId === undefined && state.makerSession.agentKind === 'acp'
+          ? await readLocalSignInEngineAsync(state)
+          : readLocalSignInEngineForSession(state);
+        errMsg = actionRequiredNotice(failure.data, engine)
+          ?? (engine ? subscriptionAccountErrorNotice(failure.data, engine) : null)
+          ?? terminalErrorText(failure.data);
+      } else {
+        errMsg = failure;
       }
       if (silenced && !t.streamingHandlePromise) return;
       if (t.planHistoryReady) await t.planHistoryReady;
