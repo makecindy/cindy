@@ -790,3 +790,30 @@ it('keeps local session-store unread changes immediate while the server fetch st
     vi.useRealTimers();
   }
 });
+
+it('counts a waiting remote worker once when its lead task is visible', async () => {
+  await saveHomeViewPreferences({ hideAutomations: true });
+  publishHomeDevices([
+    { deviceId: 'mac-studio', name: 'Studio', online: true },
+    { deviceId: 'mac-other', name: 'Other', online: true },
+  ]);
+  const lead = makeSession('lead-1', { deviceLinkDeviceId: 'mac-studio', orcaRole: 'lead' });
+  const worker = makeSession('worker-1', {
+    deviceLinkDeviceId: 'mac-other',
+    orcaRole: null,
+    orcaRemoteLead: {
+      leadDeviceId: 'mac-studio', leadDeviceName: 'Studio', leadSessionId: 'lead-1',
+      leadTitle: 'Lead', workerLabel: 'Worker',
+    },
+  });
+  receiveHomeList('mac-studio', 'Studio', [lead]);
+  receiveHomeList('mac-other', 'Other', [worker]);
+  remoteSessionStore.applyRemotePush('mac-other', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: worker.id, phase: 'needs-interaction', attention: true, interactionKind: 'ask_user_question',
+  });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(1);
+  } finally { await act(async () => root.unmount()); }
+});
