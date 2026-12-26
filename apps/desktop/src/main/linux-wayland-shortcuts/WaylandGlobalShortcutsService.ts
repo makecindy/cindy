@@ -675,8 +675,8 @@ export class WaylandGlobalShortcutsService {
         this.activeConfigureRequestId = assignedId;
       },
     );
-    const superseded = requestId !== null && this.activeConfigureRequestId !== requestId;
-    if (!superseded && requestId !== null) {
+    const superseded = reply !== null && requestId !== null && this.activeConfigureRequestId !== requestId;
+    if (this.activeConfigureRequestId === requestId) {
       this.activeConfigureRequestId = null;
     }
     if (superseded) {
