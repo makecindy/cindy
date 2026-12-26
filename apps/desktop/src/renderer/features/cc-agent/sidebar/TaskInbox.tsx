@@ -38,7 +38,6 @@ import {
   type MainListPriorityContext,
 } from '../lib/mainListModel';
 import { sessionInboxActivityMs } from '../lib/dateSessionGrouping';
-import { useInboxAutoRunStart } from '../lib/inboxAutoRunStart';
 import { remoteInboxPhase, sidebarPriorityContext, useRemoteActiveWorkerLinks } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 
@@ -130,7 +129,6 @@ export function TaskInbox({
   const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
   const autoRunsFor = useInboxAutoRuns();
-  const autoRunStartOf = useInboxAutoRunStart();
   const localInboxPolicies = useLocalTurnInboxPolicies();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
@@ -200,7 +198,6 @@ export function TaskInbox({
           ),
           following: followingSessions.has(session),
           quietRun: !session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id),
-          autoRunStartedAtMs: autoRunStartOf(session),
           teammate: isTeammateTask?.(session) === true,
           turnInboxPolicy: session.deviceLinkDeviceId
             ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
@@ -218,7 +215,7 @@ export function TaskInbox({
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
     return { groups: result, workingByRow };
-  }, [sortedSessions, inboxContext, now, followingSessions, autoRunsFor, autoRunStartOf, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
+  }, [sortedSessions, inboxContext, now, followingSessions, autoRunsFor, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
   const pendingCount = groups.get('inbox')!.length;
   const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});

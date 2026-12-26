@@ -34,6 +34,8 @@ Connect your providers in Settings and confirm at least one model is available o
 
 If the desktop app cannot confirm smart routing, open the session and check the current model and group. If your message already appears in the conversation, you do not need to resend it. If detaching fails, the picker keeps the original group visible. Check that the computer is online and try again.
 
+If a pending model switch is blocked because Cindy cannot verify context usage, select **Keep current model** below the message queue. Your queued messages and draft stay in place. Select **Retry** when you want to send the queued message.
+
 If every member is unavailable, check the connections, remaining allowance and whether the computers hosting them are online.
 
 ## Keep backup sources in reserve

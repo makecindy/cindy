@@ -77,8 +77,9 @@ import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subsc
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
-import { readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
+import { readClaudeSubscriptionUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
+import { readHostCodexAccountUsage } from './codexAccountUsageCore.js';
 
 const log = createLogger('host-model-groups');
 
@@ -87,7 +88,7 @@ function modelGroupWindows(windows: readonly MenubarWindowInput[]) {
     ({ usedPercent, resetAtMs: resetsAtMs, windowMs: windowMinutes * 60_000 }));
 }
 
-async function readLocalSubscriptionQuota(
+export async function readLocalSubscriptionQuota(
   view: ProviderView,
   accountId: string | undefined,
   now: number,
@@ -113,7 +114,7 @@ async function readLocalSubscriptionQuota(
       const snapshot = await readClaudeSubscriptionUsageSnapshot();
       return snapshot ? { credits: false, windows: applicableWindows(claudeSource(view, snapshot, now).windows) } : null;
     }
-    const snapshot = await readCodexAccountUsageSnapshot(view.id);
+    const snapshot = await readHostCodexAccountUsage(view.id);
     if (!snapshot) return null;
     const usage = codexSource(view, snapshot, now, model);
     return {
@@ -342,7 +343,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const sessionStart = createModelGroupSessionStart({
     resolve: (request, limits) => runtime.resolver.resolve(request, limits),
-    resolveForStart: (request) => resolveModelGroupWithRemoteRecheck(runtime, request),
+    resolveForStart: (request, limits) => resolveModelGroupWithRemoteRecheck(runtime, request, limits),
     discardDecision: id => runtime.resolver.discard(id),
     commit: (decisionId) => {
       try {

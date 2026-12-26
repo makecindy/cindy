@@ -4,6 +4,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
 
+import { isSvgPreviewUrl } from '../shared/svgPreviewUrl';
+import { svgPreviewResponder } from './cindy-media/svgPreview.desktop';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from './filePathPolicy';
 import { createLogger } from './logger';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
@@ -90,7 +92,7 @@ export const localFileSchemePrivilege: CustomScheme = {
   },
 };
 
-export function registerLocalFileProtocolHandler(): void {
+export function registerLocalFileProtocolHandler(svgPreviews = svgPreviewResponder): void {
   protocol.handle(SCHEME, async (request) => {
     try {
       const url = new URL(request.url);
@@ -140,6 +142,10 @@ export function registerLocalFileProtocolHandler(): void {
 
       const stat = await fs.stat(realPath);
       if (!stat.isFile()) return new Response(null, { status: 404 });
+
+      if (ext === '.svg' && isSvgPreviewUrl(request.url)) {
+        return await svgPreviews.fromFile(realPath, `${stat.mtimeMs}:${stat.size}`);
+      }
 
       const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream';
       const range = parseRangeHeader(request.headers.get('Range'), stat.size);
