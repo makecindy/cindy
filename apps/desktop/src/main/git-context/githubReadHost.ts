@@ -78,7 +78,7 @@ export async function resolveGithubItem(repository: string, number: number): Pro
   }
 }
 
-export function githubStatusFetch(token: string): typeof fetch {
+export function githubStatusFetch(token: string, signal?: AbortSignal): typeof fetch {
   return async (input, init) => {
     const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
@@ -87,6 +87,7 @@ export function githubStatusFetch(token: string): typeof fetch {
     const scope = githubReadScopeForToken(token);
     const data = await githubTransport.read(scope, token, url.pathname + url.search, {
       ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
+      ...(signal ? { signal } : {}),
       ttl: 0,
     });
     return new Response(JSON.stringify(data), {

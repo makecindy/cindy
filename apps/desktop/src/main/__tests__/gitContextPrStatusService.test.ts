@@ -27,6 +27,7 @@ import {
   type PrRemoteState,
 } from '../git-context/prStatusService';
 import type { GhCliTokenReadResult } from '../git-context/ghCliTokenSource';
+import { createRepoAccountResolver } from '../git-context/repoAccountResolver';
 import {
   PR_GRAPHQL_BATCH_MAX,
   fetchPrRemoteBatchWithFallback,
@@ -53,7 +54,8 @@ describe('GitHub App status refresh policy', () => {
     let now = 0;
     let healthy = true;
     const fetchPr = vi.fn(async () => remote({}));
-    const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr, now: () => now, staleTtlMs: 0,
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr, now: () => now, staleTtlMs: 0,
       eventCacheTtlMs: q => healthy && q.prNumber === Q.prNumber ? 300_000 : undefined });
     const other = { ...Q, prNumber: 86 };
     await svc.getStatuses([Q, other]);
@@ -85,7 +87,8 @@ describe('GitHub App status refresh policy', () => {
         preRunHook: { command: `node gate.mjs ${url}` } }] as never,
       inflight: () => 0, autoRunAllowed: () => true, hasCapacity: () => true, runNow,
     });
-    const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr: async () => remote({ head_sha: head }),
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr: async () => remote({ head_sha: head }),
       onObserved: (query, result) => watch.observe(query, result) });
     try {
       await svc.getStatuses([Q]);
@@ -118,7 +121,8 @@ describe('GitHub App status refresh policy', () => {
     let current = true;
     let fail = false;
     const fetchPr = vi.fn(async () => { if (fail) throw new Error('offline'); return remote({ head_sha: 'a'.repeat(40) }); });
-    const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr, scope: async () => scope });
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr, scope: async () => scope });
     const notify = vi.fn(async () => {});
     const urls = Array.from({ length: 12 }, (_, i) => `https://github.com/example/project/pull/${i + 1}`);
     await refreshGithubPrEvents(svc, { notify, observedSignature: () => undefined }, urls, () => current, { reason: 'overflow', notify: urls });
@@ -241,7 +245,8 @@ describe('PR summary', () => {
   it('returns refreshed counts on the first expired UI request while sharing in-flight work', async () => {
     let now = 0;
     const fetchPr = vi.fn().mockResolvedValue(remote({ checks: { total: 1, passed: 0, failed: 0, pending: 1, skipped: 0 } }));
-    const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr, staleTtlMs: 0, now: () => now });
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr, staleTtlMs: 0, now: () => now });
     await svc.getStatuses([Q]);
     now = 90_000;
     fetchPr.mockResolvedValue(remote({ checks: { total: 1, passed: 1, failed: 0, pending: 0, skipped: 0 } }));
@@ -291,6 +296,7 @@ describe('filterPrStatusQueriesForRefs', () => {
 describe('PrStatusService', () => {
   it('expired credentials offer local sign-in while remote callers retain no-token', async () => {
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => {
         throw Object.assign(new Error('Unauthorized'), { status: 401 });
@@ -301,6 +307,7 @@ describe('PrStatusService', () => {
   });
   it('正常查询返回状态与标题', async () => {
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => remote({ merged: true, state: 'closed' }),
     });
@@ -310,6 +317,7 @@ describe('PrStatusService', () => {
 
   it('keeps metadata for GitHub read tools but drops it from status channel answers', async () => {
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => remote({ metadata: { body: 'x'.repeat(8_000), author: { login: 'a' } } }),
     });
@@ -322,6 +330,7 @@ describe('PrStatusService', () => {
 
   it('PR 源分支(head.ref)透传到结果', async () => {
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => remote({ branch: 'fix/voice-input-enter-send' }),
     });
@@ -333,12 +342,14 @@ describe('PrStatusService', () => {
 
   it('未解决 review thread 数透传;fetch 端缺省时归一为 null', async () => {
     const withCount = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => remote({ unresolved_count: 3, comment_count: 8 }),
     });
     expect((await withCount.getStatuses([Q]))[0]).toMatchObject({ ok: true, unresolvedCount: 3, commentCount: 8 });
 
     const withoutCount = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => remote({}),
     });
@@ -353,6 +364,7 @@ describe('PrStatusService', () => {
     let now = 0;
     const fetchPr = vi.fn(async () => remote({}));
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr,
       cacheTtlMs: 100,
@@ -371,6 +383,7 @@ describe('PrStatusService', () => {
     let resolveFetch!: (v: PrRemoteState) => void;
     const fetchPr = vi.fn(async () => remote({}));
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK, fetchPr, cacheTtlMs: 100, staleTtlMs: 1_000, now: () => now,
     });
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
@@ -391,7 +404,8 @@ describe('PrStatusService', () => {
   it('并发同一 PR 只发一次请求(in-flight 去重)', async () => {
     let resolveFetch!: (v: PrRemoteState) => void;
     const fetchPr = vi.fn(() => new Promise<PrRemoteState>((res) => (resolveFetch = res)));
-    const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr });
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr });
     const p1 = svc.getStatuses([Q]);
     const p2 = svc.getStatuses([Q]);
     await vi.waitFor(() => expect(fetchPr).toHaveBeenCalled());
@@ -403,7 +417,8 @@ describe('PrStatusService', () => {
   it('gh 未登录返回 gh-not-logged-in 且不缓存(登录完立即生效)', async () => {
     let read: GhCliTokenReadResult = { ok: false, reason: 'gh-not-logged-in' };
     const fetchPr = vi.fn(async () => remote({}));
-    const svc = new PrStatusService({ readToken: async () => read, fetchPr });
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: async () => read, fetchPr });
     const [r1] = await svc.getStatuses([Q]);
     expect(r1).toMatchObject({ ok: false, reason: 'gh-not-logged-in' });
     read = { ok: true, token: 'ghp_x' };
@@ -414,24 +429,28 @@ describe('PrStatusService', () => {
   it('gh 未安装透传 gh-missing;超时 / 执行故障 / readToken 抛错归为 no-token', async () => {
     const fetchPr = vi.fn(async () => remote({}));
     const missing = new PrStatusService({
+    recoverToken: async () => null,
       readToken: async () => ({ ok: false, reason: 'gh-missing' }),
       fetchPr,
     });
     expect((await missing.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'gh-missing' });
 
     const timeout = new PrStatusService({
+    recoverToken: async () => null,
       readToken: async () => ({ ok: false, reason: 'gh-timeout' }),
       fetchPr,
     });
     expect((await timeout.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'no-token' });
 
     const execFailed = new PrStatusService({
+    recoverToken: async () => null,
       readToken: async () => ({ ok: false, reason: 'gh-exec-failed' }),
       fetchPr,
     });
     expect((await execFailed.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'no-token' });
 
     const thrown = new PrStatusService({
+    recoverToken: async () => null,
       readToken: async () => {
         throw new Error('boom');
       },
@@ -446,14 +465,16 @@ describe('PrStatusService', () => {
       throw Object.assign(new Error('nf'), { status: 404 });
     });
     for (const reason of ['gh-missing', 'gh-not-logged-in'] as const) {
-      const svc = new PrStatusService({ readToken: async () => ({ ok: false, reason }), fetchPr });
+      const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: async () => ({ ok: false, reason }), fetchPr });
       expect((await svc.getStatuses([Q], { remote: true }))[0]).toMatchObject({
         ok: false,
         reason: 'no-token',
       });
       expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason });
     }
-    const nf = new PrStatusService({ readToken: TOKEN_OK, fetchPr });
+    const nf = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr });
     expect((await nf.getStatuses([Q], { remote: true }))[0]).toMatchObject({
       ok: false,
       reason: 'not-found',
@@ -466,7 +487,8 @@ describe('PrStatusService', () => {
       if (failing) throw new Error('ECONNRESET');
       return remote({});
     });
-    const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr });
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr });
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
     failing = false;
     expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
@@ -481,6 +503,7 @@ describe('PrStatusService', () => {
       return remote({});
     });
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr,
       cacheTtlMs: 60_000,
@@ -523,7 +546,8 @@ describe('PrStatusService', () => {
     const fetchPr = vi.fn(async () => {
       throw Object.assign(new Error('nf'), { status: 404 });
     });
-    const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr });
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr });
     await svc.getStatuses([Q]);
     await svc.getStatuses([Q]);
     expect(fetchPr).toHaveBeenCalledTimes(1);
@@ -531,6 +555,7 @@ describe('PrStatusService', () => {
 
   it('404 映射 not-found,其它错误映射 fetch-failed', async () => {
     const svc404 = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => {
         throw Object.assign(new Error('nf'), { status: 404 });
@@ -539,6 +564,7 @@ describe('PrStatusService', () => {
     expect((await svc404.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'not-found' });
 
     const svcNet = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => {
         throw new Error('ECONNRESET');
@@ -547,9 +573,81 @@ describe('PrStatusService', () => {
     expect((await svcNet.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
   });
 
+  it('换账号没查成时不把这次 404 缓存成 not-found', async () => {
+    const fetchPr = vi.fn(async () => {
+      throw Object.assign(new Error('nf'), { status: 404 });
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: async () => ({ ok: false, reason: 'unknown' }),
+      fetchPr,
+    });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+  });
+
+  it('账号列表先超时后成功时,第二次查询能换到能读的账号', async () => {
+    const listLogins = vi.fn()
+      .mockResolvedValueOnce({ logins: [], complete: false })
+      .mockResolvedValue({ logins: ['work'], complete: true });
+    const resolver = createRepoAccountResolver({
+      readToken: TOKEN_OK,
+      listLogins,
+      readTokenForLogin: async (login: string) => (login === 'work' ? 'work-token' : null),
+      repoAccess: async (token: string) => token === 'work-token',
+    });
+    const fetchPr = vi.fn(async (token: string) => {
+      if (token !== 'work-token') throw Object.assign(new Error('nf'), { status: 404 });
+      return remote({});
+    });
+    const svc = new PrStatusService({
+      readToken: resolver.tokenFor,
+      recoverToken: resolver.recover,
+      fetchPr,
+    });
+
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(listLogins).toHaveBeenCalledTimes(2);
+    expect(fetchPr.mock.calls.map(([token]) => token)).toEqual(['ghp_x', 'ghp_x', 'work-token']);
+  });
+
+  it('活跃账号 404 时换本机另一个账号再读,读不到仍是 not-found', async () => {
+    const fetchPr = vi.fn(async (token: string) => {
+      if (token !== 'work-token') throw Object.assign(new Error('nf'), { status: 404 });
+      return remote({});
+    });
+    const recoverToken = vi.fn(async () => ({ ok: true as const, token: 'work-token' }));
+    const svc = new PrStatusService({ readToken: TOKEN_OK, recoverToken, fetchPr });
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr.mock.calls.map(([token]) => token)).toEqual(['ghp_x', 'work-token']);
+
+    const none = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: async () => null,
+      fetchPr: async () => {
+        throw Object.assign(new Error('nf'), { status: 404 });
+      },
+    });
+    expect((await none.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'not-found' });
+
+    const recover403 = vi.fn(async () => ({ ok: true as const, token: 'work-token' }));
+    const blocked = new PrStatusService({
+      readToken: TOKEN_OK,
+      recoverToken: recover403,
+      fetchPr: async () => {
+        throw Object.assign(new Error('rate'), { status: 403 });
+      },
+    });
+    expect((await blocked.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(recover403).not.toHaveBeenCalled();
+  });
+
   it('批量查询上限 10 条,超出忽略', async () => {
     const fetchPr = vi.fn(async () => remote({}));
-    const svc = new PrStatusService({ readToken: TOKEN_OK, fetchPr });
+    const svc = new PrStatusService({
+    recoverToken: async () => null, readToken: TOKEN_OK, fetchPr });
     const queries = Array.from({ length: 15 }, (_, i) => ({
       owner: 'o',
       repo: 'r',
@@ -568,6 +666,7 @@ it.each([
   [undefined, null],
 ] as const)('projects GitHub mergeable %s into conflicts %s', async (mergeable, conflicts) => {
   const service = new PrStatusService({
+    recoverToken: async () => null,
     readToken: TOKEN_OK,
     fetchPr: async () => remote({ metadata: { mergeable } }),
   });
@@ -606,6 +705,7 @@ describe('GitLab MR status', () => {
     const gate = createPrStatusBroadcastGate(pushed);
     let rejected = false;
     const service = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: vi.fn(),
       readGitlabToken: async () => ({ ok: true, token: 'fixture', authHeader: 'PRIVATE-TOKEN' }),
@@ -714,6 +814,7 @@ describe('GitLab MR status', () => {
         ),
     );
     const service = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       readGitlabToken: async () => ({ ok: true, token: 'fake' }),
       fetchPr: vi.fn(),
@@ -839,6 +940,7 @@ describe('GitLab MR status', () => {
     const read = vi.fn().mockResolvedValue({ ok: false, reason: 'glab-missing' });
     const reject = vi.fn();
     const service = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: github,
       readGitlabToken: read,
@@ -892,6 +994,7 @@ describe('GitLab MR status', () => {
     });
     const fetchGitlab = vi.fn(async () => remote({}));
     const service = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr,
       readGitlabToken: (host) => tokens.readTokenDetailed(host),
@@ -989,6 +1092,7 @@ describe('PR follow watch', () => {
       now: () => now,
     });
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => remote({ head_sha: head } as Partial<PrRemoteState>),
       cacheTtlMs: 1,
@@ -1386,6 +1490,7 @@ describe('PR follow watch', () => {
       runNow,
     });
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async () => remote({ head_sha: 'a1', metadata: { updated_at: updatedAt } }),
       onObserved: (query, result) => watch.observe(query, result),
@@ -1644,6 +1749,7 @@ describe('PR follow watch', () => {
         },
       });
       const svc = new PrStatusService({
+    recoverToken: async () => null,
         readToken: TOKEN_OK,
         now: () => clock.now(),
         fetchPr: async () =>
@@ -1745,6 +1851,7 @@ describe('PR follow watch', () => {
     });
     const responses = new Map<number, ReturnType<typeof remote>>();
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: async (_token, q) => responses.get(q.prNumber)!,
       onObserved: (query, result) => watch.observe(query, result),
@@ -1795,6 +1902,7 @@ describe('PR follow watch', () => {
     const pushed: unknown[] = [];
     const gate = createPrStatusBroadcastGate((status) => pushed.push(status));
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       now: () => now,
       fetchPr: async () => {
@@ -1850,6 +1958,7 @@ describe('PR follow watch', () => {
       resolveFetch = resolve;
     }));
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       scope: async () => activeScope,
       fetchPr,
@@ -2099,6 +2208,7 @@ describe('PR follow watch', () => {
       runNow,
     });
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr,
       now: () => now,
@@ -2150,6 +2260,7 @@ describe('PR follow watch', () => {
     const fetchPr = vi.fn<() => Promise<PrRemoteState>>()
       .mockImplementationOnce(() => new Promise((resolve) => { resolveCold = resolve; }));
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr,
       now: () => now,
@@ -2213,6 +2324,7 @@ describe('PR follow watch', () => {
     ]);
     const fetchPr = vi.fn(async (_tok: string, q: typeof Q) => states.get(q.prNumber)!);
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr,
       staleTtlMs: 0,
@@ -2252,6 +2364,7 @@ describe('PR follow watch', () => {
 
     const lruFetch = vi.fn(async () => remote({ state: 'open' }));
     const lru = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: lruFetch,
       staleTtlMs: 0,
@@ -2342,6 +2455,7 @@ describe('PR follow watch', () => {
     const fetchRest = vi.fn(async (q: typeof Q) => remote({ title: `REST #${q.prNumber}`, head_sha: `sha-rest-${q.prNumber}` }));
 
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: vi.fn(),
       fetchPrBatch: async (_token, qs) =>
@@ -2411,6 +2525,7 @@ describe('PR follow watch', () => {
     );
     const singleSpy = vi.fn();
     const overflowSvc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       fetchPr: singleSpy,
       fetchPrBatch: batchSpy,
@@ -2427,6 +2542,192 @@ describe('PR follow watch', () => {
     expect(batchSpy.mock.calls[0]?.[1]).toHaveLength(PR_GRAPHQL_BATCH_MAX);
     expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
     expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  it('batches per repo account instead of reusing one token across repos', async () => {
+    const batchSpy = vi.fn(async (token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ title: `by-${token}-${q.prNumber}`, head_sha: `h-${q.prNumber}` }) })),
+    );
+    const seen: string[] = [];
+    const svc = new PrStatusService({
+    recoverToken: async () => null,
+      readToken: async (q) => {
+        seen.push(`${q.owner}/${q.repo}`);
+        return { ok: true, token: q.repo === 'cindy' ? 'ghp_cindy' : 'ghp_other' };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const urls = [1, 2].map((n) => `https://github.com/makecindy/cindy/pull/${n}`)
+      .concat([3, 4].map((n) => `https://github.com/makecindy/other/pull/${n}`));
+    await refreshGithubPrEvents(
+      svc,
+      { notify: vi.fn(async () => {}), observedSignature: () => undefined },
+      urls,
+      () => true,
+      { reason: 'overflow', notify: urls },
+    );
+    expect(seen).toEqual(expect.arrayContaining(['makecindy/cindy', 'makecindy/other']));
+    expect(batchSpy.mock.calls.map((call) => call[0]).sort()).toEqual(['ghp_cindy', 'ghp_other']);
+    expect(batchSpy.mock.calls.map((call) => call[1].map((q) => q.repo).sort()))
+      .toEqual([['cindy', 'cindy'], ['other', 'other']]);
+  });
+
+  it('aborts a batch that read credentials before an account reset', async () => {
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })));
+    const svc = new PrStatusService({
+    recoverToken: async () => null,
+      readToken: async (q) => {
+        if (q.repo === 'other') await secondGate;
+        return { ok: true, token: `ghp_${q.repo}` };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+
+    const pending = svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 85 },
+      { owner: 'makecindy', repo: 'other', prNumber: 86 },
+    ]);
+    await vi.waitFor(() => expect(batchSpy).not.toHaveBeenCalled());
+    svc.invalidate();
+    releaseSecond();
+
+    expect(await pending).toEqual([
+      expect.objectContaining({ ok: false, reason: 'no-token' }),
+      expect.objectContaining({ ok: false, reason: 'no-token' }),
+    ]);
+    expect(batchSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a readable repository when the other repository has no credential', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const svc = new PrStatusService({
+    recoverToken: async () => null,
+      readToken: async (q) => q.repo === 'available'
+        ? { ok: true, token: 'ghp_available' }
+        : { ok: false, reason: 'gh-timeout' },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const queries = [1, 2].map((n) => ({ owner: 'makecindy', repo: 'available', prNumber: n }))
+      .concat([3, 4].map((n) => ({ owner: 'makecindy', repo: 'unreadable', prNumber: n }))) as never;
+    const results = await svc.getStatuses(queries);
+    expect(results.map((r) => r.ok)).toEqual([true, true, false, false]);
+    expect(results[2]).toMatchObject({ reason: 'no-token' });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    expect(batchSpy.mock.calls[0]?.[1].map((q) => q.repo)).toEqual(['available', 'available']);
+  });
+
+  it('recovers a batched 404 through another local account instead of caching not-found', async () => {
+    const batchSpy = vi.fn(async (token: string, qs: readonly typeof Q[]) => qs.map(() => (
+      token === 'ghp_other'
+        ? { ok: true as const, remote: remote({ title: 'read by the other account' }) }
+        : { ok: false as const, error: Object.assign(new Error('Not Found'), { status: 404 }) }
+    )));
+    const singleSpy = vi.fn(async (token: string) => {
+      if (token === 'ghp_active') throw Object.assign(new Error('Not Found'), { status: 404 });
+      return remote({ title: 'read by the other account' });
+    });
+    const svc = new PrStatusService({
+      readToken: async () => ({ ok: true, token: 'ghp_active', source: 'gh-cli' }),
+      fetchPr: singleSpy,
+      fetchPrBatch: batchSpy,
+      recoverToken: async () => ({ ok: true, token: 'ghp_other' }),
+    });
+    const results = await svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 7 },
+      { owner: 'makecindy', repo: 'cindy', prNumber: 8 },
+    ] as never);
+    expect(results.map((r) => r.ok)).toEqual([true, true]);
+    expect(results[0].ok && results[0].title).toBe('read by the other account');
+    expect(batchSpy.mock.calls.map((call) => call[0])).toEqual(['ghp_active', 'ghp_other']);
+    expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
+    expect(singleSpy).not.toHaveBeenCalled();
+  });
+
+  it('stops batched 404 recovery after every caller cancels', async () => {
+    let releaseBatch!: () => void;
+    const batchGate = new Promise<void>((resolve) => { releaseBatch = resolve; });
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) => {
+      await batchGate;
+      return qs.map(() => ({
+        ok: false as const,
+        error: Object.assign(new Error('Not Found'), { status: 404 }),
+      }));
+    });
+    const recoverToken = vi.fn(async () => ({ ok: true as const, token: 'ghp_other' }));
+    const svc = new PrStatusService({
+      readToken: async () => ({ ok: true, token: 'ghp_active', source: 'gh-cli' }),
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+      recoverToken,
+    });
+    const controller = new AbortController();
+    const pending = svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 7 },
+      { owner: 'makecindy', repo: 'cindy', prNumber: 8 },
+    ] as never, { signal: controller.signal });
+    await vi.waitFor(() => expect(batchSpy).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    releaseBatch();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(recoverToken).not.toHaveBeenCalled();
+  });
+
+  it('stops single-PR account recovery once all waiters cancel during the precheck', async () => {
+    const probe = Promise.withResolvers<boolean>();
+    let probeCalls = 0;
+    const listLogins = vi.fn(async () => ({ logins: ['work'], complete: true }));
+    const readTokenForLogin = vi.fn(async () => 'ghp_work');
+    const resolver = createRepoAccountResolver({
+      readToken: async () => ({ ok: true, token: 'ghp_active', source: 'gh-cli' }),
+      listLogins,
+      readTokenForLogin,
+      repoAccess: async () => { probeCalls += 1; return probe.promise; },
+    });
+    const svc = new PrStatusService({
+      readToken: resolver.tokenFor,
+      recoverToken: resolver.recover,
+      fetchPr: async () => { throw Object.assign(new Error('Not Found'), { status: 404 }); },
+    });
+    const controller = new AbortController();
+    const pending = svc.getStatuses([Q], { signal: controller.signal });
+    await vi.waitFor(() => expect(probeCalls).toBe(1));
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    probe.resolve(false);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(listLogins).not.toHaveBeenCalled();
+    expect(readTokenForLogin).not.toHaveBeenCalled();
+  });
+
+  it('keeps other repositories when one credential read throws', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const svc = new PrStatusService({
+    recoverToken: async () => null,
+      readToken: async (q) => {
+        if (q.repo === 'throws') throw new Error('gh blew up');
+        return { ok: true, token: 'ghp_ok' };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const results = await svc.getStatuses([
+      { owner: 'makecindy', repo: 'readable', prNumber: 1 },
+      { owner: 'makecindy', repo: 'throws', prNumber: 2 },
+    ] as never);
+    expect(results.map((r) => r.ok)).toEqual([true, false]);
+    expect(results[1]).toMatchObject({ reason: 'no-token' });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
   });
 
   it('passes eligible busy PR work to the scheduler and retries the deferred model round when the Worker becomes idle', async () => {
@@ -2672,6 +2973,7 @@ describe('PR follow watch', () => {
       return remote({ title: 'Unlocked after SSO' });
     });
     const svc = new PrStatusService({
+    recoverToken: async () => null,
       readToken: TOKEN_OK,
       invalidateGithubTokenCache,
       fetchPr,
