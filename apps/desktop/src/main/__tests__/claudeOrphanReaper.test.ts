@@ -140,6 +140,41 @@ describe('reapClaudeOrphansSync', () => {
     );
   });
 
+  it.each(['identity-mismatch', 'fallback'])('原生清理返回 %s 时保留扫描到的 claude.exe 直接子进程清理', async status => {
+    const execFileSync = vi.fn();
+    const { reapClaudeOrphansSync } = await importReaper({
+      platform: 'win32', execFileSync,
+      nativePinnedKill: () => ({ status }),
+      nativeScanner: () => [501, 502, 503, 504].map(pid => ({ pid, ppid: process.pid, cmdLine: 'claude.exe' })),
+    });
+    const probe = await import('../utils/win32NativeProbe.js');
+    const identity = {
+      status: 'ok' as const, creationTimeTicks: '123', executablePath: 'D:\\Tools\\claude.exe',
+      commandLine: 'claude.exe --print',
+    };
+    const read = vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockReturnValue(identity);
+    vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+      throw Object.assign(new Error(), { code: 'EACCES' });
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+    for (const pid of [501, 502, 503, 504]) registerAgentProcess(pid, 'claude', 'task-host');
+    read.mockImplementation(pid => {
+      if (pid === 504) return { status: 'missing' };
+      if (pid === 501 && status === 'fallback') return { status: 'fallback' };
+      return {
+        ...identity, executablePath: identity.executablePath + '.old.123',
+        creationTimeTicks: pid === 502 ? '456' : identity.creationTimeTicks,
+        commandLine: pid === 503 ? 'other' : identity.commandLine,
+      };
+    });
+    expect(reapClaudeOrphansSync()).toMatchObject({ scannedTotal: 4, killedSelfSpawned: 1 });
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'taskkill', ['/T', '/F', '/PID', '501'], expect.objectContaining({ timeout: 1000 }),
+    );
+  });
+
   it('按错误码节流并隐藏未知的扫描错误', async () => {
     await importReaper({ platform: 'win32' });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

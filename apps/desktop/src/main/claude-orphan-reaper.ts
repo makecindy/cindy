@@ -12,6 +12,7 @@ import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import { createLogger } from './logger';
 import {
   describeSafeWin32Error,
+  readWin32ProcessIdentityNative,
   redactDiagnosticPaths,
   terminateWin32PinnedProcessTreeNative,
   type Win32NativePinnedKillResult,
@@ -744,16 +745,24 @@ function killRegisteredChild(pid: number, original: WindowsProcessIdentity, scan
     result = { status: 'fallback', reason: describeSafeWin32Error(err) };
   }
   if (result.status === 'terminated') return true;
-  if (result.status === 'identity-mismatch' || result.status === 'not-found') return false;
+  if (result.status === 'not-found') return false;
 
   log.debug('retrying registered child cleanup', { pid, status: result.status });
   try {
-    const current = readInitialTaskHostIdentity(pid);
-    if (
-      current?.start !== original.start ||
-      current.executable !== original.executable ||
-      current.commandHash !== original.commandHash
-    ) return false;
+    const native = readWin32ProcessIdentityNative(pid);
+    const scannedImage = original.executable.endsWith('\\claude.exe');
+    if (native.status === 'fallback') {
+      // Preserve the scanner's direct-child cleanup when both native probes are unavailable.
+      return scannedImage && result.status === 'fallback' && killProcessTree(pid, scan.childrenByParent);
+    }
+    const current = readInitialTaskHostIdentity(pid, { readWindowsNative: () => native });
+    if (current?.start !== original.start || current.commandHash !== original.commandHash) return false;
+    // Toolhelp retains the launch name even if an update renames the running executable.
+    if (current.executable !== original.executable) {
+      if (!scannedImage) return false;
+    } else if (result.status === 'identity-mismatch') {
+      return false;
+    }
   } catch (err) {
     log.debug('failed to verify registered child', { pid, error: describeSafeWin32Error(err) });
     return false;
