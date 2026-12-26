@@ -80,8 +80,12 @@
     )
       .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
       max-width: calc(100cqi - var(--chat-receipt-inset, 0px));
+      padding: 0;
 
       & > [data-chat-copy-exclude] {
+        /* Keep the toolbar padding inside the scrollport for button focus rings. */
+        padding: 2px;
+        scroll-padding: 2px;
         flex-wrap: nowrap;
         justify-content: flex-start;
         overflow-x: auto;

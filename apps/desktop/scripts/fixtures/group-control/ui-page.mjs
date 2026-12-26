@@ -1624,6 +1624,18 @@ export default {
       if (gSelf.narrow) {
         assert.ok(gSelf.insideRowY, `nm7 self toolbar stays inside its own bubble vertically: ${JSON.stringify(gSelf)}`);
         assert.equal(gSelf.overlapReceipt, false, `nm7 toolbar avoids the read receipt: ${JSON.stringify(gSelf)}`);
+        const actions = page.locator('[data-bot-group-message-id="nm7"] [data-bot-group-message-actions] button:visible');
+        await actions.nth(1).focus();
+        await page.keyboard.press('Shift+Tab');
+        assert.ok(await actions.first().evaluate(button => {
+          if (!button.matches(':focus-visible')) return false;
+          const strip = button.parentElement;
+          if (getComputedStyle(strip).overflow === 'visible') return true;
+          const bounds = strip.getBoundingClientRect();
+          const rect = button.getBoundingClientRect();
+          return Math.min(rect.left - bounds.left, bounds.right - rect.right,
+            rect.top - bounds.top, bounds.bottom - rect.bottom) >= 2;
+        }), 'The first keyboard-focused action has room for its 2px focus ring');
       }
       return;
     }
