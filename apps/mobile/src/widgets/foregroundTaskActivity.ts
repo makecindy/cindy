@@ -267,7 +267,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
         ...(companion ? { companion } : {}),
       } : null;
     }
-    const key = JSON.stringify(state);
+    const key = JSON.stringify([state, stale > 0]);
     if (key === previous) {
       clearCoalesceTimer();
       return;

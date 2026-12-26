@@ -486,3 +486,27 @@ it('does not carry numbers over to another account or sign-in', async () => {
     h.session.dispose();
   }
 });
+
+it('resends the same content with a fresh time once every computer is confirmed again after a write with an old time', async () => {
+  const h = await twoHealthy({}, { running: 1 }, { waiting: 1 });
+  await settle(10_000);
+  h.answer('a', report('a', 2, { running: 1 }));
+  h.hang('b');
+  void h.session.recheck();
+  await settle();
+  expect(h.writes).toHaveLength(2);
+  const oldTimeWrite = h.writes[1];
+  expect(oldTimeWrite.observedAt).toBe(h.writes[0].observedAt);
+  receiveHostTaskActivity('a', report('a', 3, { running: 1 }));
+  receiveHostTaskActivity('a', report('a', 4, { running: 1 }));
+  await settle(2_500);
+  expect(h.writes).toHaveLength(2);
+  const answeredAt = Date.now();
+  receiveHostTaskActivity('b', report('b', 2, { waiting: 1 }));
+  expect(h.writes).toHaveLength(3);
+  expect(h.writes[2]).toEqual({ state: oldTimeWrite.state, observedAt: answeredAt });
+  receiveHostTaskActivity('b', report('b', 3, { waiting: 1 }));
+  await settle(2_500);
+  expect(h.writes).toHaveLength(3);
+  h.session.dispose();
+});
