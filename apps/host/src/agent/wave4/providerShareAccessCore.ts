@@ -11,7 +11,7 @@ export interface ScopedShareRuntime {
     & Partial<Pick<HostProviderShareGuest, 'notifyCatalogChanged' | 'onCatalogChanged' | 'confirmedIds'>>
     & { state(): HostReceivedShareState };
   shareDirectory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
-  owned: { loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
+  owned: { complete?(): readonly ProviderShareOwned[] | null; loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
 }
 
 export interface HostShareAccessSources {

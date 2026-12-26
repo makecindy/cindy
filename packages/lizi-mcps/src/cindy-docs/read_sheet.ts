@@ -160,10 +160,12 @@ function normalizeCell(value) {
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
   if (value instanceof Date) return value.toISOString();
   if (typeof value === 'object') {
+    if ('hyperlink' in value) {
+      const text = normalizeCell(value.text);
+      return text === null && typeof value.hyperlink === 'string' ? value.hyperlink : text;
+    }
     if ('result' in value) return normalizeCell(value.result);
     if ('formula' in value) return '=' + String(value.formula);
-    if ('text' in value && typeof value.text === 'string') return value.text;
-    if ('hyperlink' in value && typeof value.hyperlink === 'string') return value.hyperlink;
     if ('richText' in value && Array.isArray(value.richText)) return value.richText.map((part) => part.text || '').join('');
     if ('error' in value) return String(value.error);
   }
@@ -212,7 +214,12 @@ function normalizeCell(value) {
       for (let r = firstRow; r <= lastRow; r += 1) {
         const row = worksheet.getRow(r);
         const cells = [];
-        for (let c = firstColumn; c <= lastColumn; c += 1) cells.push(normalizeCell(row.getCell(c).value));
+        for (let c = firstColumn; c <= lastColumn; c += 1) {
+          const cell = row.getCell(c);
+          const master = cell.master || cell;
+          const cached = master.type === ExcelJS.ValueType.Formula ? master.result : undefined;
+          cells.push(normalizeCell(cached !== undefined && cached !== null ? cached : cell.value));
+        }
         rows.push(cells);
       }
       parentPort.postMessage({

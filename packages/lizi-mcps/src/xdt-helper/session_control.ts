@@ -129,6 +129,7 @@ export interface SessionContextWindowSnapshot {
 export type SessionContextWindowRequest = number | 'default' | 'max';
 
 export interface SessionControlDeps {
+  crossDeviceAvailable?: boolean;
   getSessionContext: () => LiziMcpSessionContext;
   getSessionContextWindow?(params: {
     callerSessionId?: string;
@@ -258,6 +259,28 @@ function hasCallerContext(deps: SessionControlDeps): boolean {
   return Boolean(ctx.sessionId) || ctx.hostCaller?.kind === 'plugin';
 }
 
+const LOCAL_TASK_ONLY_PREFIX =
+  '【仅本机】当前宿主尚不支持作为发起端操作其它电脑上的任务（其它电脑在线也一样）；重连或升级其它电脑均无效。';
+const LOCAL_SESSION_ID_DESCRIPTION = '目标 session id；仅本机，当前宿主尚不支持作为发起端跨电脑操作任务。';
+const LOCAL_REMOTE_TASK_MESSAGE =
+  '当前宿主尚不支持作为发起端操作其它电脑上的任务（目标电脑在线也一样）；重连或升级目标电脑均无效。';
+
+function remoteTaskUnsupported() {
+  return errorPayload('REMOTE_UNSUPPORTED', LOCAL_REMOTE_TASK_MESSAGE);
+}
+
+function isLocalOnly(deps: SessionControlDeps): boolean {
+  return deps.crossDeviceAvailable === false;
+}
+
+function sessionIdDescription(deps: SessionControlDeps, wired: string): string {
+  return isLocalOnly(deps) ? LOCAL_SESSION_ID_DESCRIPTION : wired;
+}
+
+function taskScope(deps: SessionControlDeps, wired: string, localOnly: string): string {
+  return isLocalOnly(deps) ? localOnly : wired;
+}
+
 function normalizeControlSessionId(
   raw: string,
 ): { ok: true; sessionId: string; remote: boolean } | { ok: false; message: string } {
@@ -288,7 +311,9 @@ export function registerControlSessionTool(registry: XdtHelperToolRegistry, deps
   if (!deps.controlSession) return;
   registry.register({
     name: 'control_session', category: 'control',
-    description: '控制本机或同账号已授权电脑上的指定任务（本机传 session_id 或 local::sessionId，跨电脑传 deviceId::sessionId）：' +
+    description: taskScope(deps,
+      '控制本机或同账号已授权电脑上的指定任务（本机传 session_id 或 local::sessionId，跨电脑传 deviceId::sessionId）：',
+      `${LOCAL_TASK_ONLY_PREFIX}控制本机上的指定任务（传 session_id 或 local::sessionId）：`) +
       'pause 暂停后续输入和待答交互的执行，不中止已在运行的模型或工具；' +
       '暂停不冻结 IM 渠道已发出提问的原有超时，到期按原逻辑取消。' +
       'resume 解除执行暂停，queuePaused=false 时仍可能有失败队首，按 queueBlock 核查。' +
@@ -297,7 +322,7 @@ export function registerControlSessionTool(registry: XdtHelperToolRegistry, deps
       '送达未知的消息不会自动重放；显式 resume/retry 沿用用户继续／重试入口，调用前须核实投递状态。' +
       '原生能力或目标电脑版本不支持时明确报错。Agent 与声明 control 的插件共用原生产事务。',
     inputShape: {
-      session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).describe(sessionIdDescription(deps, '目标 session id；跨电脑传 deviceId::sessionId。')),
       action: z.enum(['pause', 'resume', 'retry', 'compact']),
       instructions: z.string().max(32768).optional().describe(
         '仅当 action 为 compact 且目标任务使用 Pi 时可传入压缩说明。Codex 原生压缩不支持自定义说明，请省略此参数。',
@@ -308,6 +333,7 @@ export function registerControlSessionTool(registry: XdtHelperToolRegistry, deps
         return errorPayload('INVALID_ARGS', 'instructions is only supported for compact');
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (normalized.remote && !hasCallerContext(deps)) {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法跨电脑控制任务。');
@@ -331,16 +357,19 @@ export function registerUpdateSessionQueuedMessageTool(
     name: 'update_session_queued_message',
     category: 'control',
     description:
-      '修改你通过 send_to_session 投递、且目标 session 尚未消费的一条排队消息（支持本机及跨电脑 deviceId::sessionId）。' +
+      taskScope(deps,
+        '修改你通过 send_to_session 投递、且目标 session 尚未消费的一条排队消息（支持本机及跨电脑 deviceId::sessionId）。',
+        `${LOCAL_TASK_ONLY_PREFIX}修改你通过 send_to_session 投递、且本机目标 session 尚未消费的一条排队消息。`) +
       '任务只能修改自己投递的消息；声明 control 的插件仅可编辑任务界面允许编辑的待发消息，其余类型返回 UNSUPPORTED_CAPABILITY。正在投递的消息不可修改。',
     inputShape: {
-      session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).describe(sessionIdDescription(deps, '目标 session id；跨电脑传 deviceId::sessionId。')),
       queued_message_id: z.string().min(1).describe('来自 send_to_session 或 list_session_queue 的消息 id。'),
       message: z.string().min(1).describe('替换后的完整消息正文。'),
     },
     handler: async ({ session_id, queued_message_id, message }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
@@ -369,15 +398,18 @@ export function registerCancelSessionQueuedMessageTool(
     name: 'cancel_session_queued_message',
     category: 'control',
     description:
-      '撤回你通过 send_to_session 投递、且目标 session 尚未消费的一条排队消息（支持本机及跨电脑 deviceId::sessionId）。' +
+      taskScope(deps,
+        '撤回你通过 send_to_session 投递、且目标 session 尚未消费的一条排队消息（支持本机及跨电脑 deviceId::sessionId）。',
+        `${LOCAL_TASK_ONLY_PREFIX}撤回你通过 send_to_session 投递、且本机目标 session 尚未消费的一条排队消息。`) +
       '任务只能撤回自己投递的消息；声明 control 的插件可撤回所有来源的待发消息。正在投递或已消费的消息不可撤回。',
     inputShape: {
-      session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).describe(sessionIdDescription(deps, '目标 session id；跨电脑传 deviceId::sessionId。')),
       queued_message_id: z.string().min(1).describe('来自 send_to_session 或 list_session_queue 的消息 id。'),
     },
     handler: async ({ session_id, queued_message_id }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
@@ -409,18 +441,21 @@ export function registerSteerSessionQueuedMessageTool(
     name: 'steer_session_queued_message',
     category: 'control',
     description:
-      '把一条排队中的消息转为插话,插进目标 session 当前 turn（支持本机及跨电脑 deviceId::sessionId）。' +
+      taskScope(deps,
+        '把一条排队中的消息转为插话,插进目标 session 当前 turn（支持本机及跨电脑 deviceId::sessionId）。',
+        `${LOCAL_TASK_ONLY_PREFIX}把一条排队中的消息转为插话,插进本机目标 session 当前 turn。`) +
       SESSION_QUEUE_MANAGEABLE_SCOPE +
       'delivery=steered 表示已插进当前 turn;delivery=queued 表示没插成、消息仍留在队列,reason: ' +
       'NO_ACTIVE_TURN(目标没在运行,会按顺序发出) / STEER_UNSUPPORTED / INPUT_BOUNDARY_BUSY(输入边界暂被占用) / ' +
       'STEER_UNCERTAIN(无法确认是否送达,已暂停队列待用户处置)。',
     inputShape: {
-      session_id: z.string().min(1).describe('目标 session id（操作自己任务的队列时传当前 session id；跨电脑传 deviceId::sessionId）。'),
+      session_id: z.string().min(1).describe(sessionIdDescription(deps, '目标 session id（操作自己任务的队列时传当前 session id；跨电脑传 deviceId::sessionId）。')),
       queued_message_id: z.string().min(1).describe('来自 send_to_session 或 list_session_queue 的消息 id。'),
     },
     handler: async ({ session_id, queued_message_id }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
@@ -449,16 +484,19 @@ export function registerMoveSessionQueuedMessageTool(
     name: 'move_session_queued_message',
     category: 'control',
     description:
-      '把目标 session 中一条尚未消费的排队消息移到指定位置(0 = 队首,超出队列长度放到队尾),返回实际最终位置（支持本机及跨电脑 deviceId::sessionId）。' +
+      taskScope(deps,
+        '把目标 session 中一条尚未消费的排队消息移到指定位置(0 = 队首,超出队列长度放到队尾),返回实际最终位置（支持本机及跨电脑 deviceId::sessionId）。',
+        `${LOCAL_TASK_ONLY_PREFIX}把本机目标 session 中一条尚未消费的排队消息移到指定位置(0 = 队首,超出队列长度放到队尾),返回实际最终位置。`) +
       SESSION_QUEUE_MANAGEABLE_SCOPE,
     inputShape: {
-      session_id: z.string().min(1).describe('目标 session id（操作自己任务的队列时传当前 session id；跨电脑传 deviceId::sessionId）。'),
+      session_id: z.string().min(1).describe(sessionIdDescription(deps, '目标 session id（操作自己任务的队列时传当前 session id；跨电脑传 deviceId::sessionId）。')),
       queued_message_id: z.string().min(1).describe('来自 send_to_session 或 list_session_queue 的消息 id。'),
       position: z.number().int().min(0).describe('目标位置,0 = 队首;超出队列长度时放到队尾。'),
     },
     handler: async ({ session_id, queued_message_id, position }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
@@ -487,6 +525,7 @@ export function registerHoldSessionQueuedMessageTool(
     name: 'hold_session_queued_message',
     category: 'control',
     description:
+      (isLocalOnly(deps) ? LOCAL_TASK_ONLY_PREFIX : '') +
       '暂停一条排队消息:只有这条先不自动发送,队列里其他消息照常按顺序发送,等你决定。' +
       '可以同时暂停多条,互不影响。' +
       SESSION_QUEUE_MANAGEABLE_SCOPE +
@@ -498,6 +537,7 @@ export function registerHoldSessionQueuedMessageTool(
     handler: async ({ session_id, queued_message_id }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
@@ -521,6 +561,7 @@ export function registerReleaseSessionQueueHoldTool(
     name: 'release_session_queue_hold',
     category: 'control',
     description:
+      (isLocalOnly(deps) ? LOCAL_TASK_ONLY_PREFIX : '') +
       '恢复目标队列里被暂停的消息，让它回到原位置继续自动发送。传 queued_message_id 只恢复这一条，省略时恢复全部暂停的消息。' +
       'session 调用只能恢复自己任务的队列；插件调用与暂停同权限，由宿主复核插件身份。',
     inputShape: {
@@ -530,6 +571,7 @@ export function registerReleaseSessionQueueHoldTool(
     handler: async ({ session_id, queued_message_id }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
@@ -553,17 +595,21 @@ export function registerSteerSessionTool(
     name: 'steer_session',
     category: 'control',
     description:
-      '向正在运行的本机或同账号已授权电脑上的 session 严格同轮插话（跨电脑传 deviceId::sessionId）；消息复用该 session 的原生 same-turn steer，' +
+      taskScope(deps,
+        '向正在运行的本机或同账号已授权电脑上的 session 严格同轮插话（跨电脑传 deviceId::sessionId）；',
+        `${LOCAL_TASK_ONLY_PREFIX}向正在运行的本机 session 严格同轮插话；`) +
+      '消息复用该 session 的原生 same-turn steer，' +
       '在 provider 的下一个输入安全间隙可见，不等待当前 turn 结束。目标不在运行、不支持或目标电脑版本过旧时明确失败，不会退化成排队或唤醒。' +
       '常规给已有任务发消息/纠偏时优先用 handoff 类的 send_to_session(..., delivery="steer")（运行中优先插话、空闲自动启动、不支持或边界忙时安全回退排队）；' +
       '仅在明确要求「只在当前轮仍在跑时注入、跑完则放弃不发」时使用本工具。',
     inputShape: {
-      session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).describe(sessionIdDescription(deps, '目标 session id；跨电脑传 deviceId::sessionId。')),
       message: z.string().min(1).describe('要注入当前 turn 的完整消息正文。'),
     },
     handler: async ({ session_id, message }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法记录插话来源。');
@@ -595,14 +641,18 @@ export function registerStopSessionTurnTool(
     name: 'stop_session_turn',
     category: 'control',
     description:
-      '请求本机或同账号已授权电脑上另一个 session 的当前 turn 优雅停止（跨电脑传 deviceId::sessionId）。若正在执行工具，会等全部当前工具结果返回后再发送 provider 软中断；' +
+      taskScope(deps,
+        '请求本机或同账号已授权电脑上另一个 session 的当前 turn 优雅停止（跨电脑传 deviceId::sessionId）。',
+        `${LOCAL_TASK_ONLY_PREFIX}请求本机另一个 session 的当前 turn 优雅停止。`) +
+      '若正在执行工具，会等全部当前工具结果返回后再发送 provider 软中断；' +
       '不会关闭 transport、重建 session 或硬杀进程。',
     inputShape: {
-      session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).describe(sessionIdDescription(deps, '目标 session id；跨电脑传 deviceId::sessionId。')),
     },
     handler: async ({ session_id }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (normalized.remote && !hasCallerContext(deps)) {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法跨电脑停止任务。');
@@ -633,14 +683,16 @@ export function registerGetSessionRuntimeTool(
     category: 'control',
     description:
       'queue_block 标明当前受阻的队首 ID。先核对目标队列和历史，仅在目标可用且确认未受理后显式重试。' +
-      '只读查询本机或同账号已授权电脑上 session 的统一状态（本机传 session_id 或省略查当前任务，跨电脑传 deviceId::sessionId）：' +
+      taskScope(deps,
+        '只读查询本机或同账号已授权电脑上 session 的统一状态（本机传 session_id 或省略查当前任务，跨电脑传 deviceId::sessionId）：',
+        `${LOCAL_TASK_ONLY_PREFIX}只读查询本机 session 的统一状态（传 session_id 或省略查当前任务）：`) +
       '记录生命周期、运行/等待/正常结束/出错结束、标题工作流语义、开始时间、最后活动时间、动作摘要、优雅停止状态，' +
       '以及运行时模型组合（含 provider_device_id 供应电脑）、脱敏来源投影（route_source：local/device/share、设备名、本机订阅账号槽位、路由托管方与当前绑定的自定义路由/模型组 model_group）、' +
       '最近一次路由切换归因（last_route_change：时间/发起方/原因码/from→to）、待生效修改和 generation；' +
       'pending.source=user 表示用户在面板里登记、下一条消息发送时才生效的选择。不返回提示词正文、工具参数、邮箱或凭证。' +
       'fallback_enabled=true 表示该任务由智能路由托管、出错会自动换来源（关掉用 set_session_runtime 的 model_group=null）。可选 context_tokens 为当前上下文 token 数；上下文窗口与档位用 get_session_context_window。',
     inputShape: {
-      session_id: z.string().min(1).optional().describe('目标 session id；省略时查询当前任务，跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).optional().describe(sessionIdDescription(deps, '目标 session id；省略时查询当前任务，跨电脑传 deviceId::sessionId。')),
     },
     handler: async ({ session_id }) => {
       const rawTarget = session_id ?? requireCallerSession(deps);
@@ -649,6 +701,7 @@ export function registerGetSessionRuntimeTool(
       }
       const normalized = normalizeControlSessionId(rawTarget);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (normalized.remote && !hasCallerContext(deps)) {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法跨电脑查询任务状态。');
@@ -753,7 +806,9 @@ export function registerSetSessionRuntimeTool(
     name: 'set_session_runtime',
     category: 'control',
     description:
-      '原子调整当前、本机指定或同账号已授权电脑上任务（跨电脑传 deviceId::sessionId）的自定义路由/模型组（model_group）、模型供应电脑（provider_device_id）、引擎（harness）、来源（provider_id）、模型、推理强度、Fast 与权限档。' +
+      taskScope(deps,
+        '原子调整当前、本机指定或同账号已授权电脑上任务（跨电脑传 deviceId::sessionId）的自定义路由/模型组（model_group）、模型供应电脑（provider_device_id）、引擎（harness）、来源（provider_id）、模型、推理强度、Fast 与权限档。',
+        `${LOCAL_TASK_ONLY_PREFIX}原子调整当前或本机指定任务的自定义路由/模型组（model_group）、模型供应电脑（provider_device_id）、引擎（harness）、来源（provider_id）、模型、推理强度、Fast 与权限档。`) +
       '当用户说「把模型换成专家/苦工/某某路由」时，先用 list_available_models 查看 custom_routes[].id，再用 get_session_runtime 获取 generation，最后传 model_group: id 切换并绑定持续托管（可搭配 effort / fast / permission_mode，不可与 harness / model / provider_id / provider_device_id 同传）。' +
       '省略 session_id 时作用于当前任务；临时调整在忙碌任务的当前 turn 结束后生效。先用 get_session_runtime 或 get_task_digest 读取 generation，再用 expected_generation 防止覆盖并发修改。' +
       '提供内置 harness（claude-code / codex / pi）时必须同时指定 model；提供 harness="acp"（插件引擎）时必须同时指定 provider_id（取 list_available_models.plugin_engines[].provider_id），model 省略时默认 "default"，且不支持 fast。提供 provider_device_id（或兼容别名 agent_device_id）时可单独切供应电脑（省略 harness/model 即保持当前引擎与模型；内置引擎不沿用旧电脑的 provider_id，acp 保留当前 provider_id），' +
@@ -764,7 +819,7 @@ export function registerSetSessionRuntimeTool(
       '改路由本身的「出问题时自动换来源」开关会影响所有用这条路由的任务，用 manage_custom_routes。上下文窗口用 set_session_context_window。',
     inputShape: {
       harness: z.enum(['claude-code', 'codex', 'pi', 'acp']).optional().describe('目标执行引擎；内置引擎必须同时指定 model；acp 必须同时指定 provider_id（acp-plugin:...），model 省略时默认 "default"。'),
-      session_id: z.string().min(1).optional().describe('目标 session id；省略时使用当前任务，跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).optional().describe(sessionIdDescription(deps, '目标 session id；省略时使用当前任务，跨电脑传 deviceId::sessionId。')),
       model_group: z
         .string()
         .trim()
@@ -809,6 +864,7 @@ export function registerSetSessionRuntimeTool(
       }
       const normalized = normalizeControlSessionId(rawTarget);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      if (normalized.remote && isLocalOnly(deps)) return remoteTaskUnsupported();
       const callerSessionId = requireCallerSession(deps);
       if (normalized.remote && !hasCallerContext(deps)) {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法跨电脑修改任务运行设置。');
@@ -920,6 +976,7 @@ function resolveControlTarget(deps: SessionControlDeps, sessionId: string | unde
   }
   const normalized = normalizeControlSessionId(rawTarget);
   if (!normalized.ok) return { ok: false as const, payload: errorPayload('INVALID_ARGS', normalized.message) };
+  if (normalized.remote && isLocalOnly(deps)) return { ok: false as const, payload: remoteTaskUnsupported() };
   const callerSessionId = requireCallerSession(deps);
   if (normalized.remote && !hasCallerContext(deps)) {
     return { ok: false as const, payload: errorPayload('NO_SESSION_CONTEXT', `当前 MCP 调用没有绑定 session，无法跨电脑${verb}。`) };
@@ -931,8 +988,10 @@ function resolveControlTarget(deps: SessionControlDeps, sessionId: string | unde
   };
 }
 
-const CONTEXT_WINDOW_SCOPE =
-  '只影响这一个任务（本机任务传 session_id 或省略查当前任务；同账号另一台电脑的任务传 deviceId::sessionId；协同 Worker 传它的 session_id）。' +
+const contextWindowScope = (deps: SessionControlDeps) =>
+  taskScope(deps,
+    '只影响这一个任务（本机任务传 session_id 或省略查当前任务；同账号另一台电脑的任务传 deviceId::sessionId；协同 Worker 传它的 session_id）。',
+    `${LOCAL_TASK_ONLY_PREFIX}只影响本机上的这一个任务（传 session_id 或省略查当前任务；协同 Worker 传它的 session_id）。`) +
   '它就是任务右下角上下文环里的「调整窗口」，不改模型的全局默认窗口、上下文上限或压缩阈值——那些是全局模型设置，用 get_model_configuration / set_model_configuration（会影响所有用这个模型的任务）。';
 
 export function registerGetSessionContextWindowTool(
@@ -947,9 +1006,9 @@ export function registerGetSessionContextWindowTool(
       '读取任务的上下文窗口档位：当前窗口 current_window、恢复默认会得到的 default_window、本任务能设的上限 max_window、是否单独设过 customized，' +
       '以及与界面同一套的预设档 presets（kind=default 模型默认 / percent 比例档，如 Claude 1M 的 400K/700K/1M、GPT 的 272K/525K/1.05M；current 为已存值不在档位里时补的当前档）。' +
       'compaction_percent 是该模型的自动压缩阈值（模型级全局设置，只读）。available=false 表示当前路由没有可靠边界，只能恢复默认。' +
-      CONTEXT_WINDOW_SCOPE,
+      contextWindowScope(deps),
     inputShape: {
-      session_id: z.string().min(1).optional().describe('目标 session id；省略时查询当前任务，跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).optional().describe(sessionIdDescription(deps, '目标 session id；省略时查询当前任务，跨电脑传 deviceId::sessionId。')),
     },
     handler: async ({ session_id }) => {
       const target = resolveControlTarget(deps, session_id, '查询任务上下文窗口');
@@ -976,9 +1035,9 @@ export function registerSetSessionContextWindowTool(
       '调整任务的上下文窗口（复用上下文环「调整窗口」的同一条保存与校验）：window 传 tokens 整数（如 700000）、"max"（本任务能设的上限）或 "default"（恢复模型默认、清除任务覆盖）。' +
       '选到恰好等于模型默认的值等同恢复默认。超过 max_window 会被拒绝，不会静默夹紧；先用 get_session_context_window 查看 presets 与上限。' +
       '更大的窗口能容纳更多内容，也可能落到更贵的价带；调小到低于当前已用量时，下一条消息会先压缩或换窗。修改在下一条消息生效（运行中的回合结束后生效）。' +
-      CONTEXT_WINDOW_SCOPE,
+      contextWindowScope(deps),
     inputShape: {
-      session_id: z.string().min(1).optional().describe('目标 session id；省略时作用于当前任务，跨电脑传 deviceId::sessionId。'),
+      session_id: z.string().min(1).optional().describe(sessionIdDescription(deps, '目标 session id；省略时作用于当前任务，跨电脑传 deviceId::sessionId。')),
       window: z
         .union([z.literal('default'), z.literal('max'), z.number().int().min(1000).max(100_000_000)])
         .describe('目标窗口：tokens 整数、"max" 或 "default"。'),
