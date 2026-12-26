@@ -126,6 +126,14 @@ describe('cold Pi rehydration for window verification (#5508)', () => {
     await expect(isMissingSavedCustomProvider({
       providerId: 'db-failed', providers: [], providerExists: async () => { throw new Error('sqlite busy'); },
     })).resolves.toBe(false);
+    const legacyXaiExists = vi.fn(async (id: string) => id !== 'xai');
+    await expect(isMissingSavedCustomProvider({
+      providerId: 'custom:xai', providers: [], providerExists: legacyXaiExists,
+    })).resolves.toBe(true);
+    expect(legacyXaiExists).toHaveBeenCalledWith('xai');
+    await expect(isMissingSavedCustomProvider({
+      providerId: 'custom:xai', providers: [], providerExists: async () => true,
+    })).resolves.toBe(false);
   });
 
   it('verifies missing saved custom provider models and classifies PiByomModelAbsentError strictly', async () => {
@@ -160,6 +168,15 @@ describe('cold Pi rehydration for window verification (#5508)', () => {
       providerId: 'openai', modelId: oldModel, agentKind: 'pi',
       providers: [{ id: 'openai', models: { pi: [{ id: newModel }] } }], readCustomProvider,
     })).resolves.toBe(false);
+    const readLegacyXai = vi.fn(async (id: string) => (
+      id === 'xai' ? { runtimes: { pi: { models: [{ id: newModel }] } } } : null
+    ));
+    await expect(isMissingSavedCustomModel({
+      providerId: 'custom:xai', modelId: oldModel, agentKind: 'pi',
+      providers: [{ id: 'custom:xai', models: { pi: [{ id: newModel }] } }],
+      readCustomProvider: readLegacyXai,
+    })).resolves.toBe(true);
+    expect(readLegacyXai).toHaveBeenCalledWith('xai');
 
     const { rehydrate } = harness({ bootstrapSession: async () => {
       throw new PiByomModelAbsentError(providerId, oldModel, 'model absent');

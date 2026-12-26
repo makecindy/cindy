@@ -1,4 +1,4 @@
-import { isByokProviderId } from '@cindy/model-providers';
+import { isByokProviderId, LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID, storedCustomProviderId } from '@cindy/model-providers';
 import { AgentStartupStoppedError, PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 
@@ -44,8 +44,9 @@ const SPLIT_SUBSCRIPTION_PROVIDER_ID_RE = /^(openai|anthropic)-sub-[a-f0-9]{8}$/
 const RESERVED_BUILTIN_PROVIDER_IDS = new Set(['anthropic', 'openai', 'gemini', 'xai', 'xd', 'cindy']);
 
 function isCustomProviderId(providerId: string | null | undefined): providerId is string {
+  if (typeof providerId !== 'string' || !providerId) return false;
+  if (providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID) return true;
   return (
-    typeof providerId === 'string' &&
     CUSTOM_PROVIDER_ID_RE.test(providerId) &&
     !SPLIT_SUBSCRIPTION_PROVIDER_ID_RE.test(providerId) &&
     !RESERVED_BUILTIN_PROVIDER_IDS.has(providerId) &&
@@ -65,7 +66,9 @@ export async function isMissingSavedCustomProvider(input: {
   ) {
     return false;
   }
-  const exists = await input.providerExists(providerId).catch(() => undefined);
+  const exists = await input.providerExists(
+    storedCustomProviderId(providerId),
+  ).catch(() => undefined);
   return exists === false;
 }
 
@@ -92,7 +95,9 @@ export async function isMissingSavedCustomModel(input: {
   if (activeProvider.models?.[agentKind]?.some(model => model.id === modelId)) {
     return false;
   }
-  const stored = await input.readCustomProvider(providerId).catch(() => undefined);
+  const stored = await input.readCustomProvider(
+    storedCustomProviderId(providerId),
+  ).catch(() => undefined);
   if (!stored) return false;
   const storedModels = stored.runtimes?.[agentKind]?.models;
   if (!Array.isArray(storedModels)) return false;
