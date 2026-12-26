@@ -6,6 +6,12 @@ import {
 } from '@cindy/maker-shared/agent-input-projection';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { parseSessionDeepLinkHref } from '@/lib/deepLink';
@@ -53,9 +59,10 @@ export function serializeSessionChipText(attrs: MentionChipAttrs): string {
 export async function resolvePastedSessionMessageText(
   sessionId: string,
   clientId: string,
+  deviceId?: string | null,
 ): Promise<string | null> {
   const { resolveSessionMessageText } = await import('@/lib/sessionMessageText');
-  return resolveSessionMessageText(sessionId, clientId);
+  return resolveSessionMessageText(sessionId, clientId, deviceId);
 }
 
 export async function resolveSerializedSessionMessageReferencesForSend(
@@ -63,13 +70,18 @@ export async function resolveSerializedSessionMessageReferencesForSend(
   resolveMessageText: (
     sessionId: string,
     clientId: string,
+    deviceId?: string | null,
   ) => Promise<string | null> = resolvePastedSessionMessageText,
 ): Promise<AgentInputReference[]> {
   return Promise.all(
     references.map(async (reference): Promise<AgentInputReference> => {
       if (reference.kind !== 'message' || reference.text) return reference;
       try {
-        const value = await resolveMessageText(reference.sessionId, reference.messageClientId);
+        const value = await resolveMessageText(
+          reference.sessionId,
+          reference.messageClientId,
+          parseSessionDeepLinkHref(reference.href)?.deviceId,
+        );
         if (!value) return reference;
         const bounded = boundAgentReferenceText(value);
         return {
@@ -112,7 +124,12 @@ function projectResolvedChipTitle(title: string): string {
   return projectDraftSessionTitle(title, i18n.t('ccAgent.common.unnamedSession'));
 }
 
-const pendingMessageResolutions = new WeakMap<Editor, Map<string, Promise<void>>>();
+interface PendingMessageResolution {
+  owner: DataOwnerGeneration;
+  done: Promise<void>;
+}
+
+const pendingMessageResolutions = new WeakMap<Editor, Map<string, PendingMessageResolution>>();
 
 function patchResolvedMessageChip(editor: Editor, path: string, value: string): void {
   const display = summarizeSessionMessageChipLabel(value);
@@ -142,41 +159,34 @@ function resolveMessageChip(
   editor: Editor,
   path: string,
   target: NonNullable<ReturnType<typeof parseSessionDeepLinkHref>>,
-  resolveMessageText: (sessionId: string, clientId: string) => Promise<string | null>,
+  resolveMessageText: (sessionId: string, clientId: string, deviceId?: string | null) => Promise<string | null>,
 ): Promise<void> {
-  let editorPending = pendingMessageResolutions.get(editor);
-  if (!editorPending) {
-    editorPending = new Map();
-    pendingMessageResolutions.set(editor, editorPending);
-  }
+  const editorPending = pendingMessageResolutions.get(editor) ?? new Map<string, PendingMessageResolution>();
+  pendingMessageResolutions.set(editor, editorPending);
   const existing = editorPending.get(path);
-  if (existing) return existing;
+  if (existing && (!target.deviceId || isDataOwnerGenerationCurrent(existing.owner))) return existing.done;
 
-  const pending = resolveMessageText(target.sessionId, target.messageClientId!)
+  const owner = getDataOwnerGeneration();
+  const done = resolveMessageText(target.sessionId, target.messageClientId!, target.deviceId)
     .then((value) => {
       if (value) patchResolvedMessageChip(editor, path, value);
     })
     .catch(() => {
     })
     .finally(() => {
-      editorPending?.delete(path);
-      if (editorPending?.size === 0) pendingMessageResolutions.delete(editor);
+      if (editorPending.get(path) !== pending) return;
+      editorPending.delete(path);
+      if (editorPending.size === 0) pendingMessageResolutions.delete(editor);
     });
+  const pending = { owner, done };
   editorPending.set(path, pending);
-  return pending;
+  return done;
 }
 
-export async function resolveSessionMessageReferencesForSend(
-  editor: Editor,
-  resolveMessageText: (
-    sessionId: string,
-    clientId: string,
-  ) => Promise<string | null> = resolvePastedSessionMessageText,
-): Promise<void> {
-  const pendingTargets = new Map<
-    string,
-    NonNullable<ReturnType<typeof parseSessionDeepLinkHref>>
-  >();
+type MessageLinkTargets = Map<string, NonNullable<ReturnType<typeof parseSessionDeepLinkHref>>>;
+
+function unresolvedMessageTargets(editor: Editor): MessageLinkTargets {
+  const pendingTargets: MessageLinkTargets = new Map();
   editor.state.doc.descendants((node) => {
     if (node.type.name !== 'mentionChip') return;
     const attrs = node.attrs as MentionChipAttrs;
@@ -184,11 +194,48 @@ export async function resolveSessionMessageReferencesForSend(
     const target = parseSessionDeepLinkHref(attrs.path);
     if (target?.messageClientId) pendingTargets.set(attrs.path, target);
   });
+  return pendingTargets;
+}
+
+async function resolveMessageChips(
+  editor: Editor,
+  targets: MessageLinkTargets,
+  resolveMessageText: (sessionId: string, clientId: string, deviceId?: string | null) => Promise<string | null>,
+): Promise<void> {
   await Promise.all(
-    [...pendingTargets].map(([path, target]) => (
+    [...targets].map(([path, target]) => (
       resolveMessageChip(editor, path, target, resolveMessageText)
     )),
   );
+}
+
+function isOtherDevice(deviceId: string | null | undefined): boolean {
+  return !!deviceId && deviceId !== 'local' && deviceId !== getCurrentAuthDeviceId();
+}
+
+export async function resolveSessionMessageReferencesForSend(
+  editor: Editor,
+  resolveMessageText: (
+    sessionId: string,
+    clientId: string,
+    deviceId?: string | null,
+  ) => Promise<string | null> = resolvePastedSessionMessageText,
+): Promise<void> {
+  const targets = unresolvedMessageTargets(editor);
+  const owner = getDataOwnerGeneration();
+  let sameAccount = owner.dataOwnerId !== null;
+  const unsubscribe = subscribeDataOwnerGeneration(() => {
+    if (getDataOwnerGeneration().dataOwnerId !== owner.dataOwnerId) sameAccount = false;
+  });
+  try {
+    await resolveMessageChips(editor, targets, resolveMessageText);
+  } finally {
+    unsubscribe();
+  }
+  if (!sameAccount || isDataOwnerGenerationCurrent(owner) || editor.isDestroyed) return;
+  const missed = [...unresolvedMessageTargets(editor)]
+    .filter(([path, target]) => targets.has(path) && isOtherDevice(target.deviceId));
+  await resolveMessageChips(editor, new Map(missed), resolveMessageText);
 }
 
 export function resolveSessionChipTitles(
@@ -197,9 +244,10 @@ export function resolveSessionChipTitles(
   resolveMessageText: (
     sessionId: string,
     clientId: string,
+    deviceId?: string | null,
   ) => Promise<string | null> = resolvePastedSessionMessageText,
 ): void {
-  void resolveSessionMessageReferencesForSend(editor, resolveMessageText);
+  void resolveMessageChips(editor, unresolvedMessageTargets(editor), resolveMessageText);
   const pendingTargets = new Map<
     string,
     NonNullable<ReturnType<typeof parseSessionDeepLinkHref>>
