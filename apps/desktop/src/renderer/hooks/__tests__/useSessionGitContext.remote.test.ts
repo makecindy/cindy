@@ -1131,6 +1131,54 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
     },
   );
 
+  it.each(['local', 'ssh', 'device'])(
+    'publishes each success and keeps it cached when a focus refresh times out (%s)',
+    async (mode) => {
+      const gitContext = makeGitContext();
+      const session = {
+        ...sessionBase,
+        id: `focus-cache-${mode}`,
+        remoteHostId: mode === 'ssh' ? 'ssh-1' : null,
+        deviceLinkDeviceId: mode === 'device' ? 'dev-focus' : undefined,
+      };
+      let succeed!: (branch: string) => void;
+      let timeout!: () => void;
+      const read = vi.fn(() => new Promise((resolve, reject) => {
+        succeed = (branch) => resolve({
+          workdir: session.workingDir,
+          head: { kind: 'branch', branch, shortSha: null },
+          source: 'workingDir',
+        });
+        timeout = () => reject(new Error('timeout'));
+      }));
+      gitContext.getForSession = read;
+      gitContext.listPrRefs.mockResolvedValue([]);
+      const invoke = (_id: string, channel: string) =>
+        channel === 'git-context:get-for-session' ? read() : Promise.resolve([]);
+      window.electronAPI = { gitContext, deviceLink: { invoke } } as never;
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        for (const branch of ['first', 'second']) {
+          window.dispatchEvent(new Event('focus'));
+          await act(async () => { succeed(branch); });
+          expect(result.current.head?.branch).toBe(branch);
+          if (mode === 'local') expect(gitContext.watch).toHaveBeenCalled();
+        }
+        expect(read).toHaveBeenCalledTimes(3);
+        await act(async () => { timeout(); });
+        expect(result.current.head?.branch).toBe('second');
+      } finally {
+        unmount();
+      }
+      const reopened = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        expect(reopened.result.current.head?.branch).toBe('second');
+      } finally {
+        reopened.unmount();
+      }
+    },
+  );
+
   it('prevents concurrent overlapping calls on focus/timer and retries immediately when recovery happens mid-flight', async () => {
     vi.useFakeTimers();
     setDocumentVisibility('visible');
