@@ -142,6 +142,31 @@ export interface SessionEntryNavigator {
   locationCommitted: (path: string) => void;
 }
 
+function decodeRouteSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+function locateSessionIdForCommittedRoute(route: string, sessionId: string): string | null {
+  if (route === `/cc-agent/${encodeURIComponent(sessionId)}`) return sessionId;
+  let url: URL;
+  try {
+    url = new URL(route, 'https://cindy.invalid');
+  } catch {
+    return null;
+  }
+  const match = /^\/cc-agent\/(?:orca\/)?([^/]+)\/?$/.exec(url.pathname);
+  if (!match?.[1]) return null;
+  const ownerId = decodeRouteSegment(match[1]);
+  if (!ownerId) return null;
+  const rawWorkerId = url.searchParams.get('worker');
+  if (rawWorkerId === null) return ownerId === sessionId ? ownerId : null;
+  return rawWorkerId === sessionId ? ownerId : null;
+}
+
 export function createSessionEntryNavigator(
   deps: SessionEntryNavigatorDeps,
 ): SessionEntryNavigator {
@@ -206,13 +231,15 @@ export function createSessionEntryNavigator(
         return;
       }
       deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
-      const ordinaryRoute = `/cc-agent/${encodeURIComponent(sessionId)}`;
       const locateSettledOrdinary = () => {
         if (!isLatest() || movedToBotPage) return;
+        let targetSessionId: string | null = null;
         for (const path of committedSinceOpen) {
-          if (path !== ordinaryRoute) return;
+          const resolved = locateSessionIdForCommittedRoute(path, sessionId);
+          if (!resolved || (targetSessionId !== null && targetSessionId !== resolved)) return;
+          targetSessionId = resolved;
         }
-        locateOrdinary(sessionId);
+        locateOrdinary(targetSessionId ?? sessionId);
       };
       void deps.resolveBotRoute(sessionId).then((target) => {
         if (!isLatest()) return;
@@ -221,7 +248,7 @@ export function createSessionEntryNavigator(
           return;
         }
         for (const path of committedSinceOpen) {
-          if (path !== ordinaryRoute && path !== target.route) return;
+          if (path !== `/cc-agent/${encodeURIComponent(sessionId)}` && path !== target.route) return;
         }
         movedToBotPage = true;
         openBotTarget(entry, sessionId, target, islandEntryId, messageClientId);

@@ -249,6 +249,40 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     expect(locateOrdinarySession).toHaveBeenCalledWith('s-plain');
   });
 
+  it('locates the lead row when a worker deep link commits its resolved route before profiles load', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('worker-1');
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-1');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    resolveBot({ route: '/cc-agent/worker-1', consumesAlert: false });
+    await Promise.resolve();
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(1);
+    expect(locateOrdinarySession).toHaveBeenCalledWith('lead-1');
+  });
+
+  it('does not treat a worker route for another session as the deferred entry target', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('worker-1');
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-2');
+    resolveBot(null);
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
   it('skips the deferred locate after another route superseded the entry', async () => {
     let resolveBot!: (target: BotSessionEntryTarget | null) => void;
     const locateOrdinarySession = vi.fn();
