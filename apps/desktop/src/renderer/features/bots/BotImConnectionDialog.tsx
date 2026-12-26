@@ -211,6 +211,7 @@ export function BotImConnectionDialog({
     ? connection.health.uncertainInputs + connection.health.uncertainSends
     : 0;
   const showIMessageHealth = Boolean(connection.health?.automationDenied) || uncertainCount > 0;
+  const iMessageCapabilities = connection.channel === 'imessage' ? connection.health?.capabilities : undefined;
   const canEditIMessage =
     connection.channel === 'imessage' &&
     canEnterCredentials &&
@@ -281,6 +282,35 @@ export function BotImConnectionDialog({
                     <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
                       {t('bots.channels.add.imessage.uncertain', { count: uncertainCount })}
                     </p>
+                  ) : null}
+                </SettingsBlock>
+              ) : null}
+              {iMessageCapabilities ? (
+                <SettingsBlock className="flex flex-col gap-1.5 py-3">
+                  <div className="text-12 font-medium text-[var(--text-primary)]">
+                    {t('bots.channels.add.imessage.capabilities.title')}
+                  </div>
+                  <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                    {t(iMessageCapabilities.enhanced
+                      ? 'bots.channels.add.imessage.capabilities.available'
+                      : 'bots.channels.add.imessage.capabilities.unavailable')}
+                  </p>
+                  {!iMessageCapabilities.enhanced ? (
+                    <>
+                      {!iMessageCapabilities.privateApi ? (
+                        <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                          {t('bots.channels.add.imessage.capabilities.reasonPrivateApi')}
+                        </p>
+                      ) : null}
+                      {!iMessageCapabilities.helperConnected ? (
+                        <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                          {t('bots.channels.add.imessage.capabilities.reasonHelper')}
+                        </p>
+                      ) : null}
+                      <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+                        {t('bots.channels.add.imessage.capabilities.basicUnaffected')}
+                      </p>
+                    </>
                   ) : null}
                 </SettingsBlock>
               ) : null}

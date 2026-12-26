@@ -27,9 +27,18 @@ export function createIMessageMcpServer(deps: { getSessionContext(): LiziMcpSess
     catch { return result(failure ? { error: failure } : { error: 'IMESSAGE_OPERATION_FAILED', message: '操作未确认完成。发送失败时请先查聊天记录，避免重复发送。' }, true); }
   };
   const chat = z.string().max(512).optional().describe('Default: current chat. Another connected chat requires an owner DM turn.');
+  const replyTo = z.string().min(1).max(256).optional().describe('Optional message guid to quote-reply to. Requires BlueBubbles Private API; ignored without it.');
   server.tool('send_text', 'Send an immediate iMessage through the active local BlueBubbles connection. Normal final answers are sent automatically.',
-    { text: z.string().min(1).max(20000), chat_id: chat },
-    ({ text, chat_id }) => scoped(chat_id, (scope, target) => scope.im.sendText(target, text)));
+    { text: z.string().min(1).max(20000), chat_id: chat, reply_to_message_id: replyTo },
+    ({ text, chat_id, reply_to_message_id }) => scoped(chat_id, (scope, target) => reply_to_message_id
+      ? scope.im.sendText(target, text, { replyToMessageId: reply_to_message_id })
+      : scope.im.sendText(target, text)));
+  server.tool('set_reaction', 'Add or remove a tapback reaction on an iMessage in the connected conversation. Requires BlueBubbles Private API; without it nothing is sent and sent is false.',
+    { message_id: z.string().min(1).max(256), reaction: z.enum(['love', 'like', 'dislike', 'laugh', 'emphasize', 'question']), remove: z.boolean().optional(), chat_id: chat },
+    ({ message_id, reaction, remove, chat_id }) => scoped(chat_id, async (scope, target) => {
+      if (!scope.im.react) throw new Error('IMESSAGE_REACTION_UNAVAILABLE');
+      return { sent: await scope.im.react(target, message_id, reaction, remove === true) };
+    }));
   server.tool('send_to_private_chat', 'Send the exact document from the companion main chat to the iMessage private chat explicitly selected by the owner. Use its existing task ID (list_sessions). A messageId confirms bridge acceptance. On an uncertain result the recipient can request the same document in that chat.',
     { target_session_id: z.string().min(1).max(256), text: z.string().min(1).max(20000) },
     async ({ target_session_id, text }) => {

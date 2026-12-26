@@ -110,8 +110,11 @@ function connectionViewFields(prefix: string) {
       messageId: required, generation: required,
     } satisfies ResultFields<BotImTaskArchiveActivity>,
     [prefix + '.health']: {
-      lastCatchUpAt: required, lastWebhookAt: required, uncertainInputs: required, uncertainSends: required, automationDenied: optional,
+      lastCatchUpAt: required, lastWebhookAt: required, uncertainInputs: required, uncertainSends: required, automationDenied: optional, capabilities: optional,
     } satisfies ResultFields<NonNullable<BotImConnectionView['health']>>,
+    [prefix + '.health.capabilities']: {
+      privateApi: required, helperConnected: required, enhanced: required,
+    } satisfies ResultFields<NonNullable<NonNullable<BotImConnectionView['health']>['capabilities']>>,
     [prefix + '.status|0']: { kind: required } satisfies ResultFields<{ kind: 'idle' | 'connecting' }>,
     [prefix + '.status|1']: { kind: required, appId: required } satisfies ResultFields<{ kind: 'connected' | 'conflict' | 'offline'; appId: string }>,
     [prefix + '.status|2']: { kind: required, reason: required, code: optional } satisfies ResultFields<{ kind: 'error'; reason: string; code?: string }>,

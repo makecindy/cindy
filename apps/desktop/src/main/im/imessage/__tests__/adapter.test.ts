@@ -13,7 +13,7 @@ import { wireIMessageOrchestrator } from '../adapter';
 
 vi.mock('../../shared/orchestrator', () => ({ createImOrchestrator: (adapter: ImChannelAdapter) => adapter }));
 vi.mock('../../shared/channelGroupWindow', () => ({ IMESSAGE_GROUP_WINDOW: { record: vi.fn(), buildContextPrefix: vi.fn() }, sanitizeGroupWindowName: (name: string) => name }));
-vi.mock('../../shared/botImConnectionStore', () => ({ readBotImConnection: vi.fn() }));
+vi.mock('../../shared/botImConnectionStore', () => ({ readBotImConnection: vi.fn(), authorizedIMessageRoute: vi.fn(() => undefined) }));
 
 it('passes selected iMessage media as model input on group mentions and inline DM replies', async () => {
   const { IMESSAGE_GROUP_WINDOW } = await import('../../shared/channelGroupWindow');
@@ -27,6 +27,44 @@ it('passes selected iMessage media as model input on group mentions and inline D
     expect((await adapter.prepareAgentTurnText!(event))?.contextAttachments).toEqual([photo]);
     expect(contextMedia).toHaveBeenLastCalledWith(event, chatId === 'group' ? ['photo'] : []);
   }
+});
+
+it('keeps inbound reactions as context without waking a reply even in always mode', async () => {
+  const { IMESSAGE_GROUP_WINDOW } = await import('../../shared/channelGroupWindow');
+  const { readBotImConnection } = await import('../../shared/botImConnectionStore');
+  vi.mocked(IMESSAGE_GROUP_WINDOW.record).mockClear();
+  vi.mocked(IMESSAGE_GROUP_WINDOW.record).mockResolvedValue(undefined);
+  vi.mocked(readBotImConnection).mockReturnValue({ groupActivation: { 'any;+;group': 'always' } } as never);
+  const adapter = wireIMessageOrchestrator({ isGroup: () => true, groupAuthorization: () => null } as never, {} as never,
+    { instanceKey: 'test', companionBotId: 'bot', connectionId: 'conn' }) as unknown as ImChannelAdapter;
+  const event = { chatId: 'any;+;group', contextId: 'bot', messageId: 'reaction', senderId: 'any;+;group',
+    text: '对消息 target 回应了 👍 like', attachments: [], speaker: { id: 'owner@example.test', name: 'owner', isOwner: true },
+    ambient: true, invoked: false, imessageReaction: { targetMessageId: 'target', reaction: 'like', emoji: '👍', removed: false } } as unknown as IMMessageEvent;
+  await expect(adapter.ambientTurnGate!(event)).resolves.toBe('skip');
+  expect(IMESSAGE_GROUP_WINDOW.record).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'reaction', text: event.text }));
+});
+
+it('adds recent reaction context to the next direct turn', async () => {
+  const { IMESSAGE_GROUP_WINDOW } = await import('../../shared/channelGroupWindow');
+  const commit = vi.fn();
+  vi.mocked(IMESSAGE_GROUP_WINDOW.buildContextPrefix).mockResolvedValue({
+    prefix: '<reaction_context>\n[owner] 对消息 target 回应了 👍 like\n</reaction_context>\n\n',
+    messageCount: 1,
+    commit,
+  });
+  const contextMedia = vi.fn(async () => ({ attachments: [], unavailable: [], providedBy: [] }));
+  const adapter = wireIMessageOrchestrator({ isGroup: () => false, contextMedia } as never, {} as never,
+    { instanceKey: 'test', companionBotId: 'bot', connectionId: 'conn' }) as unknown as ImChannelAdapter;
+  const event = { chatId: 'any;-;owner@example.test', text: 'thanks', attachments: [], contextId: 'bot',
+    messageId: 'next', senderId: 'any;-;owner@example.test' } as unknown as IMMessageEvent;
+  const prepared = await adapter.prepareAgentTurnText!(event);
+  expect(prepared?.agentText).toContain('<reaction_context>');
+  expect(prepared?.agentText).toContain('thanks');
+  expect(IMESSAGE_GROUP_WINDOW.buildContextPrefix).toHaveBeenCalledWith(expect.objectContaining({
+    chatId: 'any;-;owner@example.test', triggerMessageId: 'next', contextKind: 'reactions',
+  }));
+  await prepared?.commit?.();
+  expect(commit).toHaveBeenCalled();
 });
 
 it('honors Full access for guest DMs/groups while retaining policy in other modes and guest tool scope', () => {

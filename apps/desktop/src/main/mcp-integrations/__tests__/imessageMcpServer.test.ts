@@ -16,7 +16,7 @@ it('rejects stale scopes, cross-chat guest sends and files outside the guest wor
     readHistory: vi.fn(async () => []), listChats: () => [{ guid: 'current' }, { guid: 'other' }],
     fetchAttachment: vi.fn(async (_chat: string, _message: string, guid: string, dir: string) =>
       ({ path: path.join(dir, `${guid}.mov`), name: 'clip.mov', bytes: 96_000_000, totalBytes: 96_000_000, complete: true })),
-    health: () => ({ lastCatchUpAt: null, lastWebhookAt: null, uncertainInputs: 0, uncertainSends: 0 }) };
+    health: () => ({ lastCatchUpAt: null, lastWebhookAt: null, uncertainInputs: 0, uncertainSends: 0, capabilities: { privateApi: false, helperConnected: false, enhanced: false } }) };
   const server = createIMessageMcpServer({ getSessionContext: () => ({ agentKind: 'codex', sessionId: 's', sessionInstanceId: 'i', workingDir: work }) });
   const client = new Client({ name: 'imessage-test', version: '1' });
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
@@ -53,7 +53,7 @@ it('falls back to the lane scope only when no inbound turn is active', async () 
     readHistory: vi.fn(async () => []), listChats: () => [{ guid: 'lane' }, { guid: 'inbound' }],
     fetchAttachment: vi.fn(async (_chat: string, _message: string, guid: string, dir: string) =>
       ({ path: path.join(dir, `${guid}.mov`), name: 'clip.mov', bytes: 96_000_000, totalBytes: 96_000_000, complete: true })),
-    health: () => ({ lastCatchUpAt: null, lastWebhookAt: null, uncertainInputs: 0, uncertainSends: 0 }) };
+    health: () => ({ lastCatchUpAt: null, lastWebhookAt: null, uncertainInputs: 0, uncertainSends: 0, capabilities: { privateApi: false, helperConnected: false, enhanced: false } }) };
   let lane: Parameters<typeof beginChannelToolScope>[0]['scope'] | null = null;
   const laneScope = vi.fn(async () => lane as never);
   const server = createIMessageMcpServer({ getSessionContext: () => ({ agentKind: 'codex', sessionId: 's', sessionInstanceId: 'i', workingDir: '' }), laneScope });
@@ -76,5 +76,36 @@ it('falls back to the lane scope only when no inbound turn is active', async () 
     await client.callTool({ name: 'send_text', arguments: { text: 'reply' } });
     expect(im.sendText).toHaveBeenLastCalledWith('inbound', 'reply');
     expect(laneScope).not.toHaveBeenCalled();
+  } finally { release(); await client.close(); await server.close(); }
+});
+
+it('passes quoted reply targets and tapback reactions through scoped tools', async () => {
+  const im = {
+    sendText: vi.fn(async () => ({ messageId: 'sent' })),
+    sendFile: vi.fn(async () => ({ ok: true as const, messageId: 'file' })),
+    readHistory: vi.fn(async () => []),
+    listChats: () => [{ guid: 'current' }],
+    fetchAttachment: vi.fn(),
+    react: vi.fn(async () => true),
+    health: () => ({ lastCatchUpAt: null, lastWebhookAt: null, uncertainInputs: 0, uncertainSends: 0,
+      capabilities: { privateApi: true, helperConnected: true, enhanced: true } }),
+  };
+  const server = createIMessageMcpServer({ getSessionContext: () => ({ agentKind: 'codex', sessionId: 's', sessionInstanceId: 'i', workingDir: '' }) });
+  const client = new Client({ name: 'imessage-reaction-test', version: '1' });
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+  const release = beginChannelToolScope({ sessionId: 's', sessionInstanceId: 'i', scope: {
+    channel: 'imessage', im, botId: 'b', laneUserId: 'current', chatId: 'current', chatKind: 'direct', requesterIsOwner: true, companion: true,
+  } });
+  try {
+    expect((await client.callTool({ name: 'send_text', arguments: { text: 'reply', reply_to_message_id: 'target' } })).isError).not.toBe(true);
+    expect(im.sendText).toHaveBeenLastCalledWith('current', 'reply', { replyToMessageId: 'target' });
+    expect((await client.callTool({ name: 'set_reaction', arguments: { message_id: 'target', reaction: 'like' } })).isError).not.toBe(true);
+    expect(im.react).toHaveBeenLastCalledWith('current', 'target', 'like', false);
+    im.react.mockResolvedValueOnce(false);
+    const skipped = await client.callTool({ name: 'set_reaction', arguments: { message_id: 'target', reaction: 'love', remove: true } });
+    expect(skipped.isError).not.toBe(true);
+    expect(JSON.parse((skipped.content as Array<{ text: string }>)[0]!.text)).toEqual({ sent: false });
+    expect(im.react).toHaveBeenLastCalledWith('current', 'target', 'love', true);
   } finally { release(); await client.close(); await server.close(); }
 });
