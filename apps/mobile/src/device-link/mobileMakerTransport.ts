@@ -34,6 +34,7 @@ import {
 import type { OrcaWorkerAgentKind, OrcaWorkerPermissionMode } from "@cindy/maker-shared/orca-team";
 import type { QueueMoveAnchor } from "@cindy/maker-shared/queue";
 import { fetchAgentCapabilities } from "@/session/agentCapabilitiesCache";
+import { cancelSessionStart, goalStartId, isInputHeldByHost, trackSessionStart } from "@/session/sessionStarting";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -1364,10 +1365,11 @@ export function createMobileMakerTransport({
     createSessionAndEnqueue: async (request) => {
       const expanded = await expandPluginItem(request.firstMessage as unknown as QueuedRemoteMessage);
       if (!isCurrent()) throw new Error('Message enqueue superseded');
-      return call<CreateSessionAndEnqueueResult>(CREATE_SESSION_AND_ENQUEUE_CHANNEL, [{
-        ...request,
-        firstMessage: expanded as unknown as Record<string, unknown>,
-      }]);
+      return trackSessionStart(request.id, expanded.clientId, () =>
+        call<CreateSessionAndEnqueueResult>(CREATE_SESSION_AND_ENQUEUE_CHANNEL, [{
+          ...request,
+          firstMessage: expanded as unknown as Record<string, unknown>,
+        }]), (result) => result?.status === 'archived' || result?.status === 'deleted' || isInputHeldByHost(result?.projection));
     },
     getCapabilities: (agentKind) => {
       if (!isCurrent()) return Promise.reject(new Error("Capabilities read superseded"));
@@ -1736,7 +1738,8 @@ export function createMobileMakerTransport({
     markSessionUnread: (sessionId) =>
       call("notification:mark-session-unread", [sessionId]),
     goal: {
-      set: (input) => call("maker:goal:set", [input]),
+      set: (input) => trackSessionStart(input.sessionId, goalStartId(input.sessionId),
+        () => call("maker:goal:set", [input]), () => false),
       clear: (sessionId) => call("maker:goal:clear", [sessionId]),
       getStatus: (sessionId) => call("maker:goal:get-status", [sessionId]),
       pause: (sessionId) => call("maker:goal:pause", [sessionId]),
@@ -1790,7 +1793,8 @@ export function createMobileMakerTransport({
       enqueue: async (sessionId, item, opts) => {
         const expanded = await expandPluginItem(item);
         if (!isCurrent()) throw new Error('Message enqueue superseded');
-        return call("maker:input:enqueue", [sessionId, expanded, opts]);
+        const enqueue = () => call<InputProjection>("maker:input:enqueue", [sessionId, expanded, opts]);
+        return expanded.held ? enqueue() : trackSessionStart(sessionId, expanded.clientId, enqueue, isInputHeldByHost);
       },
       compact: (sessionId) => call("maker:input:compact", [sessionId]),
       steer: async (sessionId, item, opts) => {
@@ -1801,6 +1805,7 @@ export function createMobileMakerTransport({
       stop: (sessionId, opts) => {
         const stopRequestId = Math.floor(Math.random() * 0x1_0000_0000).toString(16).padStart(8, '0');
         mobileDebugLog("info", "device-link", "explicit stop sent", { request: stopRequestId });
+        cancelSessionStart(sessionId);
         return call("maker:input:stop", [sessionId, { ...opts, stopRequestId }]);
       },
       resume: (sessionId, opts) => call("maker:input:resume", opts === undefined ? [sessionId] : [sessionId, opts]),
@@ -1821,8 +1826,10 @@ export function createMobileMakerTransport({
       },
       cancelUsageLimitWait: (sessionId) =>
         call("maker:input:cancel-usage-limit-wait", [sessionId]),
-      remove: (sessionId, clientId) =>
-        call("maker:input:remove", [sessionId, clientId]),
+      remove: (sessionId, clientId) => {
+        cancelSessionStart(sessionId, clientId);
+        return call("maker:input:remove", [sessionId, clientId]);
+      },
       mutateUnsent: (sessionId, unsentInput) =>
         call("maker:input:remove", [sessionId, null, { unsentInput }]),
       updateText: async (
