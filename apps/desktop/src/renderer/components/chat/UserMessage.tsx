@@ -185,6 +185,7 @@ interface UserMessageProps {
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
   isPendingPersist?: boolean;
+  forkDisabled?: boolean;
   simplifiedBotConversation?: boolean;
   replyQuote?: ChatReplyQuote;
   automationOrigin?: MessageAutomationOrigin;
@@ -756,6 +757,7 @@ export function UserMessage({
   isFirstUserMessage,
   isLastUserMessage,
   isPendingPersist,
+  forkDisabled = false,
   simplifiedBotConversation = false,
   replyQuote,
   automationOrigin,
@@ -983,6 +985,7 @@ export function UserMessage({
   const canFork =
     !sharedGuest &&
     !isPendingPersist &&
+    !forkDisabled &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(sessionId && messageClientId) &&
     !isFirstUserMessage &&

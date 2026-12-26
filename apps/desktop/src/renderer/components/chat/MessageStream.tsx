@@ -8050,7 +8050,7 @@ export function withAssistantAvatar(
   );
 }
 
-const MessageItem = memo(function MessageItem({
+export const MessageItem = memo(function MessageItem({
   pluginUi,
   message,
   toolResult,
@@ -8157,6 +8157,7 @@ const MessageItem = memo(function MessageItem({
     );
   }
   if (message.isSyntheticTrigger) return null;
+  const isCloudOnly = isCloudScrollbackMessage(message);
   switch (message.role) {
     case 'user':
       return (
@@ -8184,6 +8185,7 @@ const MessageItem = memo(function MessageItem({
             isFirstUserMessage={isFirstUserMessage}
             isLastUserMessage={isLastUserMessage}
             isPendingPersist={message.isPendingPersist}
+            forkDisabled={isCloudOnly}
             automationOrigin={message.automationOrigin}
             hookSource={message.hookSource}
             sourceDevice={message.sourceDevice}
@@ -8262,6 +8264,7 @@ const MessageItem = memo(function MessageItem({
             agentKind={agentKind}
             remoteHostId={remoteHostId}
             forkBlocked={assistantForkBlocked}
+            forkDisabled={isCloudOnly}
             sessionRunning={sessionRunning}
             showActionBar={Boolean(assistantIsTurnFinal) && !assistantForkBlocked}
             turnMoney={message.turnMoney}

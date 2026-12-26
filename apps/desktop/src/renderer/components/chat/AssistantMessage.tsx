@@ -123,6 +123,7 @@ interface AssistantMessageProps {
   agentKind?: RendererAgentKind | 'acp';
   remoteHostId?: string | null;
   forkBlocked?: boolean;
+  forkDisabled?: boolean;
   sessionRunning?: boolean;
   showActionBar?: boolean;
   simplifiedBotConversation?: boolean;
@@ -163,6 +164,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   agentKind,
   remoteHostId,
   forkBlocked,
+  forkDisabled = false,
   sessionRunning,
   showActionBar = false,
   simplifiedBotConversation = false,
@@ -221,6 +223,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   });
   const navigationMode = useSessionNavigationMode();
   const canFork =
+    !forkDisabled &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(currentSessionId && messageClientId) &&
     forkSupported;
