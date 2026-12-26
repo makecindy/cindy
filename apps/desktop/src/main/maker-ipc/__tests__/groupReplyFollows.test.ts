@@ -232,6 +232,95 @@ describe('group reply follow-ups', () => {
     expect(retry.deliveries).toHaveLength(1);
   });
 
+  it('continues past unrelated pages to a quoted answer without another signal', async () => {
+    const h = harness();
+    h.start();
+    await h.follows.flush();
+    h.reads.mockClear();
+    for (let i = 0; i < 500; i++) h.groupMessages.push(message(`noise${i}`, 11 + i, { thread_root_id: null }));
+    h.groupMessages.push(message('answer', 511, { thread_root_id: null, quote: { message_id: QUESTION } }));
+    h.follows.notifyGroup(GROUP, [{ threadRootId: null, quotedMessageId: QUESTION }]);
+    await h.follows.flush();
+    expect(h.records()[0]).toMatchObject({ mainSeq: '510', deliveries: 0 });
+    expect(h.deliveries).toHaveLength(0);
+    await h.follows.flush();
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['answer']);
+    expect(h.records()[0]).toMatchObject({ mainSeq: '511', deliveries: 1 });
+    expect(h.reads).toHaveBeenCalledTimes(7);
+    await h.follows.flush();
+    expect(h.reads).toHaveBeenCalledTimes(7);
+  });
+
+  it('resumes a full thread from its confirmed cursor and stops after the final page', async () => {
+    const h = harness();
+    h.start();
+    for (let i = 0; i < 501; i++) h.groupMessages.push(message(`r${i}`, 11 + i));
+    await h.follows.flush();
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['r499']);
+    h.reads.mockClear();
+    await vi.runOnlyPendingTimersAsync();
+    await h.follows.flush();
+    expect(h.reads).toHaveBeenCalledExactlyOnceWith({ groupId: GROUP, threadRootId: QUESTION, afterSeq: '510', limit: 100 });
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['r499', 'r500']);
+    expect(h.records()[0]).toMatchObject({ threadSeq: '511', deliveries: 2 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a new thread signal when a main timeline continuation is pending', async () => {
+    const h = harness();
+    h.start();
+    for (let i = 0; i < 501; i++) h.groupMessages.push(message(`noise${i}`, 11 + i, { thread_root_id: null }));
+    await h.follows.flush();
+    h.groupMessages.push(message('new', 512));
+    h.follows.notifyGroup(GROUP, [{ threadRootId: QUESTION, quotedMessageId: null }]);
+    await h.follows.flush();
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['new']);
+    expect(h.records()[0]).toMatchObject({ mainSeq: '511', threadSeq: '512' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not keep scanning when a full page reports no cursor progress', async () => {
+    const h = harness();
+    h.start();
+    h.reads.mockResolvedValue({ ok: true, group_id: GROUP, messages: [], has_more: true, newest_seq: '10' });
+    await h.follows.flush();
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('catches up after a pending batch is acknowledged on restart without a second notification', async () => {
+    const h = harness({ deliver: () => 'retry' });
+    h.start();
+    h.groupMessages.push(message('first', 11));
+    await h.follows.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    const retry = harness({ records: h.records() });
+    retry.groupMessages.push(message('first', 11), message('second', 12));
+    retry.follows.resumeAll();
+    await retry.follows.flush();
+    expect(retry.reads).not.toHaveBeenCalled();
+    expect(retry.deliveries[0]!.clientId).toBe(h.deliveries[0]!.clientId);
+    await retry.follows.flush();
+    expect(retry.deliveries.map(d => d.messageId)).toEqual(['first', 'second']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops a multi-page catch-up when the last delivery is used', async () => {
+    const h = harness();
+    h.start();
+    for (let i = 0; i < GROUP_REPLY_FOLLOW_MAX_DELIVERIES - 1; i++) {
+      h.groupMessages.push(message(`early${i}`, 11 + i));
+      h.follows.notifyGroup(GROUP);
+      await h.follows.flush();
+    }
+    for (let i = 0; i < 501; i++) h.groupMessages.push(message(`late${i}`, 100 + i));
+    h.follows.notifyGroup(GROUP);
+    await h.follows.flush();
+    expect(h.deliveries).toHaveLength(GROUP_REPLY_FOLLOW_MAX_DELIVERIES);
+    expect(h.records()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('keeps even the last preview and both distinct cursors at the two-stream scan limit', async () => {
     const h = harness();
     h.start();
