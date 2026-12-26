@@ -5632,9 +5632,9 @@ const issueConfirmBridge = new IssueConfirmBridge({
   activity: {
     service: sessionId => shouldNotifyAgentIslandForSession(sessionId) ? getAgentIslandService() : null,
     muted: isSessionNotificationsMutedSync,
-    generation: getMobileNotifyGeneration,
-    send: sendMobileSessionNotify,
-    title: getSessionNotificationUntitled,
+    generation: () => getMobileNotifyGeneration(),
+    send: payload => sendMobileSessionNotify(payload),
+    title: () => getSessionNotificationUntitled(),
     detail: () => getSessionNotificationBody('needs-reply'),
   },
   broadcast: (channel, payload) => broadcastToAllWindows(channel, payload),
