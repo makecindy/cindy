@@ -391,6 +391,30 @@ describe('renderer input queue facade', () => {
     resetDesktopRemoteOutboxForTest();
   });
 
+  it.each(['queue', 'steer'] as const)('keeps offline backoff when another %s persists during dispatch', async (mode) => {
+    const sid = `outbox-inflight-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let rejectFirst!: (error: Error) => void;
+    const channel = mode === 'steer' ? 'maker:input:steer' : 'maker:input:enqueue';
+    const response = new Promise<never>((_, reject) => { rejectFirst = reject; });
+    remoteInvoke.mockImplementation(async (_, name) => name === channel ? response : undefined);
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    expect(await send(sid, 'first message', MODEL, EFFORT, PERM, WD)).toBe(true);
+    await vi.waitFor(() => expect(remoteInvoke.mock.calls.some((call) => call[1] === channel)).toBe(true));
+    vi.useFakeTimers();
+    try {
+      expect(await send(sid, 'second message', MODEL, EFFORT, PERM, WD)).toBe(true);
+      rejectFirst(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(remoteInvoke.mock.calls.filter((call) => call[1] === channel)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
   it.each([
     ['queue', 'queue', 'successor persisted earlier'],
     ['queue', 'queue', 'same turn'],
