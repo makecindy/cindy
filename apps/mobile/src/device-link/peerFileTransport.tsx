@@ -921,7 +921,6 @@ export function PeerFileTransport() {
         try { onProgress?.(resumeBase, totalSize); } catch { }
         let sampling = false;
         let ended = false;
-        // Playback cannot switch transports mid-stream. Keep stall detection for explicit ranges.
         const watch = createFileTransferWatchdog(Date.now, range ? undefined : { totalBytes: file.size });
         let slow = false;
         const sampler = setInterval(() => {
