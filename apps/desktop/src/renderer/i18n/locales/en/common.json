@@ -26001,6 +26001,8 @@
       "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
+      "scheduleBoundModelOtherDevice": "The model chosen for this automation is on a different device from its linked session. Choose a model on the session’s device",
+      "scheduleBoundModelPluginCompanion": "This buddy runs on a plugin engine, so its automations can only use the buddy’s own model. Clear the model chosen for this automation",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
       "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing session yet.",
       "schedulePluginEngineUnsupported": "This device cannot run automations on a plugin engine yet",

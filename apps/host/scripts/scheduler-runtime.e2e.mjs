@@ -149,7 +149,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   secondHost = null;
   const unsupportedOnce = await host.getScheduleStorage().insert({ ...schedule,
     id: 'unsupported-once', recurring: false, manual: false, intervalMs: 150, status: 'paused', nextFireAt: undefined,
-    persistentSession: true, modelAgentKind: 'claude-code',
+    persistentSession: true, model: 'fixture-model', modelAgentKind: 'acp', providerId: 'acp-plugin:fixture:engine',
   });
   console.log('PASS shared scheduler: real script process, capability denial, SQLite run history, stop and restart without replay');
   await host.resetScheduler();
@@ -159,6 +159,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let nativeCompletionBarrier;
   const bootstrapped = [];
   const nativeStarts = [];
+  const turns = [];
   const fixtureAgent = agentKind => ({
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, (key === 'switchModel' || (key === 'effort' && agentKind === 'codex')) ? { supported: true } : { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
@@ -168,10 +169,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       const pending = [];
       let wake = null;
       let closed = false;
+      let { model } = opts;
       return {
-        id: 'fixture-native-' + opts.sessionId, agentKind, model: opts.model,
+        id: 'fixture-native-' + opts.sessionId, agentKind, get model() { return model; },
+        async setModel(next) { model = next; },
+        async setEffort() {},
+        async setFastMode() {},
         async send(prompt) {
           sent.push(prompt);
+          turns.push({ sessionId: opts.sessionId, agentKind, model, text: typeof prompt === 'string' ? prompt : JSON.stringify(prompt) });
           pending.push(true);
           wake?.resolve();
         },
@@ -197,10 +203,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         async close() { closed = true; close.resolve(); },
         async abort() { closed = true; close.resolve(); },
         setInteractionResolver() {},
-        getUsageSnapshot: () => undefined,
+        getUsageSnapshot: () => ({ contextTokens: 1000, contextWindow: 200_000 }),
+        ...(agentKind === 'pi' ? { previewModelSwitch: async () => ({ action: 'hot', windowVerified: false }) } : {}),
       };
     },
     async dispose() {},
+    requiresCodexThreadHostTransfer: () => false,
   });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const remoteStarts = [];
@@ -465,6 +473,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   hostScheduler = createHostScheduler({
     agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
+    boundModel: () => runtimeSelection,
     readyWaitMs: 50,
     getManagedWorktreeReadinessForSession: async (_id, dir) =>
       fs.stat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
@@ -811,14 +820,144 @@ setInterval(() => {}, 1000);
   } finally {
     providers[0].models['claude-code'] = originalModels;
   }
-  const scheduleCountBeforeUnsupportedOverride = (await invoke('list')).length;
-  for (const binding of [{ targetSessionId: boundTargetSessionId }, { persistentSession: true }]) {
-    await assert.rejects(invoke('create', { ...input, name: 'Unsupported bound model override',
-      ...binding, model: 'fixture-model', modelAgentKind: 'pi',
-    }), /SCHEDULE_UNSUPPORTED:bound-model-selection/);
+  const boundTask = async (id, agentKind = 'claude-code') => {
+    await storage.create({ id, title: id, agentKind, model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
+    selectionTasks.add(id);
+    const own = { kind: agentKind === 'claude-code' ? 'cc' : agentKind, model: 'fixture-model', providerId: 'fixture-source', baseline: null };
+    const route = () => opened.db.prepare(`SELECT agent_kind AS kind, model, provider_id AS providerId,
+      scheduled_model_baseline AS baseline FROM sessions WHERE id = ?`).get(id);
+    const turnsOf = text => turns.filter(turn => turn.sessionId === id && turn.text.includes(text))
+      .map(turn => [turn.agentKind, turn.model]);
+    const settled = async (plan, runs = 1) => {
+      let list;
+      for (let remaining = 100; remaining > 0; remaining--) {
+        list = await invoke('list-runs', plan.id, 10);
+        if (list.length >= runs && list.every(run => run.status === 'success' || run.status === 'failed')) return list;
+        await delay(100);
+      }
+      return assert.fail(`${id}: ${JSON.stringify(list)}`);
+    };
+    const say = async text => {
+      await queue.enqueue(id, { clientId: `${id}-${text}`, text }, undefined, {});
+      for (let remaining = 100; remaining > 0 && (!turnsOf(text).length || queue.isTurnRunning(id)); remaining--) await delay(50);
+      assert.ok(!queue.projection(id).error, JSON.stringify(queue.projection(id)));
+      return turnsOf(text);
+    };
+    const plan = fields => invoke('create', { ...input, name: id, prompt: `automation ${id}`, targetSessionId: id,
+      manual: false, recurring: false, intervalMs: 150, modelAgentDeviceId: '', ...fields });
+    return { id, own, route, turnsOf, settled, say, plan };
+  };
+  const chosen = kind => ({ modelAgentKind: kind, model: 'chosen-model', providerId: 'chosen-source' });
+  for (const [own, other] of [['claude-code', 'claude-code'], ['claude-code', 'codex'], ['pi', 'claude-code'], ['codex', 'pi']]) {
+    const task = await boundTask(`own-model-${own}-${other}`, own);
+    const plan = await task.plan(chosen(other));
+    const [run, ...extra] = await task.settled(plan);
+    assert.equal(run.status, 'success', JSON.stringify(run));
+    assert.deepEqual([extra, run.sessionId, task.turnsOf('automation')], [[], task.id, [[other, 'chosen-model']]]);
+    const during = task.route();
+    assert.deepEqual([during.model, during.providerId], ['chosen-model', 'chosen-source']);
+    const { agentKind, model, providerId } = JSON.parse(during.baseline);
+    assert.deepEqual([agentKind, model, providerId], [own, 'fixture-model', 'fixture-source']);
+    await maker.closeSession(task.id);
+    assert.deepEqual(await task.say('own reply'), [[own, 'fixture-model']], `${own} to ${other}: the next message returns to the saved model`);
+    assert.deepEqual(task.route(), task.own);
+    assert.equal(task.turnsOf('automation').length, 1, 'one automation turn');
+    await invoke('delete', plan.id);
   }
-  assert.equal((await invoke('list')).length, scheduleCountBeforeUnsupportedOverride,
-    'an unsupported bound model override must fail before a schedule is stored');
+  {
+    const task = await boundTask('own-model-busy');
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    await queue.enqueue(task.id, { clientId: 'own-model-busy-turn', text: 'long reply' }, undefined, {});
+    for (let remaining = 100; remaining > 0 && !queue.isTurnRunning(task.id); remaining--) await delay(20);
+    const plan = await task.plan(chosen('codex'));
+    await delay(600);
+    assert.deepEqual([task.turnsOf('automation'), task.route()], [[], task.own], 'a running reply keeps its model');
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    const [run, ...extra] = await task.settled(plan);
+    assert.equal(run.status, 'success', JSON.stringify(run));
+    assert.deepEqual([extra, task.turnsOf('long reply'), task.turnsOf('automation')],
+      [[], [['claude-code', 'fixture-model']], [['codex', 'chosen-model']]]);
+    const follow = await task.plan({ modelAgentDeviceId: undefined, prompt: 'follows the task' });
+    await task.settled(follow);
+    assert.deepEqual(task.turnsOf('follows the task'), [['claude-code', 'fixture-model']], 'the next automation without a model uses the own model');
+    await invoke('delete', follow.id);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-picked');
+    const plan = await task.plan(chosen('claude-code'));
+    await task.settled(plan);
+    await runtimeSelection.setModel(task.id, 'chosen-model', 'chosen-source');
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'chosen-model']]);
+    assert.deepEqual(task.route(), { ...task.own, model: 'chosen-model', providerId: 'chosen-source' }, 'a model the person picks stays');
+    const follow = await task.plan({ modelAgentDeviceId: undefined, prompt: 'follows the task' });
+    await task.settled(follow);
+    assert.deepEqual(task.turnsOf('follows the task'), [['claude-code', 'chosen-model']]);
+    await invoke('delete', follow.id);
+    await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-staged');
+    await runtimeSelection.setModel(task.id, 'chosen-model', 'chosen-source');
+    assert.deepEqual(task.route(), task.own, 'the pick waits for the next message');
+    const plan = await task.plan(chosen('codex'));
+    const [run, ...extra] = await task.settled(plan);
+    assert.deepEqual([run.status, extra, task.turnsOf('automation')], ['success', [], [['codex', 'chosen-model']]], JSON.stringify(run));
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'chosen-model']], 'a pick made before the run is what the task returns to');
+    assert.deepEqual(task.route(), { ...task.own, model: 'chosen-model', providerId: 'chosen-source' });
+    await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-held');
+    await task.say('warm up');
+    const switching = Promise.withResolvers(), release = Promise.withResolvers();
+    const closeSession = maker.closeSession;
+    maker.closeSession = async (id, ...rest) => {
+      if (id === task.id) { switching.resolve(true); await release.promise; }
+      return closeSession.call(maker, id, ...rest);
+    };
+    const plan = await task.plan(chosen('codex'));
+    assert.ok(await Promise.race([switching.promise, delay(10_000, false)]), 'the switch reaches the running Agent');
+    maker.closeSession = closeSession;
+    const { baseline } = task.route();
+    assert.equal(JSON.parse(baseline).model, 'fixture-model', 'the own model is saved before the switch');
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: model switch';
+    const row = opened.db.prepare('SELECT * FROM sessions WHERE id = ?').get(task.id);
+    release.resolve();
+    const outcome = () => events.find(e => e.scheduleId === plan.id && ['deferred', 'failed', 'completed', 'skipped'].includes(e.type));
+    for (let remaining = 100; remaining > 0 && !outcome(); remaining--) await delay(50);
+    assert.deepEqual([outcome()?.type, outcome()?.deferReason], ['deferred', 'profile-held'], JSON.stringify(outcome()));
+    assert.deepEqual(opened.db.prepare('SELECT * FROM sessions WHERE id = ?').get(task.id), row, 'nothing is written while held');
+    assert.deepEqual([task.turnsOf('automation'), !!maker.getSession(task.id)], [[], false], 'the half-switched Agent is closed and nothing is sent');
+    hold = null;
+    await invoke('run-now', plan.id);
+    const [run, ...extra] = await task.settled(plan);
+    assert.deepEqual([run.status, extra, task.turnsOf('automation')], ['success', [], [['codex', 'chosen-model']]], JSON.stringify(run));
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  for (const [name, fields, reason] of [
+    ['gone', { ...chosen('claude-code'), model: 'removed-model' }, /removed-model/],
+    ['elsewhere', { ...chosen('claude-code'), model: 'fixture-model', providerId: 'remote-provider', modelAgentDeviceId: remotePeer },
+      new RegExp(createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t('logic.errors.scheduleBoundModelOtherDevice'))],
+  ]) {
+    const task = await boundTask(`own-model-${name}`);
+    const catalog = providers[1].models['claude-code'];
+    providers[1].models['claude-code'] = [...catalog, { ...catalog[0], id: 'removed-model' }];
+    const plan = await task.plan({ ...fields, intervalMs: 500 });
+    providers[1].models['claude-code'] = catalog;
+    const [run, ...extra] = await task.settled(plan);
+    assert.deepEqual([run.status, extra, task.turnsOf('automation')], ['failed', [], []]);
+    assert.match(run.errorMsg, reason);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  console.log('PASS linked session automations: chosen model for the run, own model for the next message, busy, picked, held, removed and other-device cases');
   for (const agentKind of ['pi', 'claude-code', 'codex']) {
     const targetId = `bound-${agentKind}-fixture`;
     const sentBefore = sent.length;
@@ -1043,6 +1182,29 @@ setInterval(() => {}, 1000);
   assert.equal(nativeStarts.length, localStartsBeforeRemote, 'no local SDK start is used for any remote plan');
   console.log('PASS Remote Agent schedules: timed and Run now, durable route, offline and revoked targets, one delivery after lost send receipt');
 
+  {
+    const ownPlan = await invoke('create', { ...remoteInput, name: 'Remote own model', agentKind: 'codex', effort: 'low' });
+    await invoke('run-now', ownPlan.id);
+    const [{ sessionId: id }] = await invoke('list-runs', ownPlan.id, 1);
+    selectionTasks.add(id);
+    const route = () => opened.db.prepare(`SELECT model, provider_id AS providerId, agent_device_id AS device,
+      scheduled_model_baseline IS NOT NULL AS saved FROM sessions WHERE id = ?`).get(id);
+    const own = route();
+    const plan = await invoke('create', { ...input, name: 'Remote chosen model', prompt: 'remote chosen model', targetSessionId: id,
+      modelAgentKind: 'codex', modelAgentDeviceId: remotePeer, model: 'fixture-next-model', providerId: 'remote-provider', effort: 'low' });
+    const sends = remoteSends.length;
+    await invoke('run-now', plan.id);
+    const [run] = await invoke('list-runs', plan.id, 1);
+    assert.equal(run.status, 'success', JSON.stringify(run));
+    assert.deepEqual([remoteSends.length, remoteSendSettings.at(-1).model, route()],
+      [sends + 1, 'fixture-next-model', { ...own, model: 'fixture-next-model', saved: 1 }]);
+    await queue.enqueue(id, { clientId: 'remote-own-reply', text: 'remote own reply' }, undefined, {});
+    for (let remaining = 100; remaining > 0 && (remoteSends.length < sends + 2 || queue.isTurnRunning(id)); remaining--) await delay(50);
+    assert.deepEqual([remoteSends.length, remoteSendSettings.at(-1).model, route()], [sends + 2, 'fixture-model', { ...own, saved: 0 }],
+      JSON.stringify(queue.projection(id)));
+    await invoke('delete', plan.id);
+    await invoke('delete', ownPlan.id);
+  }
 
   const selectionPlan = await invoke('create', { ...remoteInput, name: 'Remote model selection', agentKind: 'codex', effort: 'low' });
   await invoke('run-now', selectionPlan.id);
@@ -1704,9 +1866,9 @@ setInterval(() => {}, 1000);
     workingDir: buddyDir }), /INVALID_PARAMS/);
   await assert.rejects(invoke('update', project.id, { source: 'user' }), /INVALID_PARAMS/);
   assert.equal((await invoke('get', project.id)).source, 'project', 'generic RPC cannot remove the project guard');
-  await assert.rejects(invoke('update', project.id, { persistentSession: true }),
-    /SCHEDULE_UNSUPPORTED:bound-model-selection/, 'direct edits also validate the inherited model before saving');
-  assert.equal((await invoke('get', project.id)).persistentSession, false);
+  assert.equal((await invoke('update', project.id, { persistentSession: true })).persistentSession, true,
+    'an inherited companion model can use its own session');
+  assert.equal((await invoke('update', project.id, { persistentSession: false })).persistentSession, false);
   const projectEngine = hostScheduler.mcp.getScheduler();
   const projectNow = projectEngine.clock.now;
   assert.deepEqual(await restoreProject({ ...inheritedProject, agentDeviceId: 'other-device', model: 'fixture-model' }),
@@ -1799,7 +1961,6 @@ setInterval(() => {}, 1000);
   await desktopScheduler.delete(restored.id);
   await invoke('delete', project.id);
   for (const [id, config, message] of [
-    ['unsupported-persistent', { persistentSession: true }, /SCHEDULE_UNSUPPORTED:bound-model-selection/],
     ['unsupported-device', { agentDeviceId: 'other-device', model: 'fixture-model' }, /SCHEDULE_UNSUPPORTED:agent-location/],
   ]) {
     await assert.rejects(projectIo.upsertAutomation(buddyDir, { ...inheritedProject, ...config, id }), message);

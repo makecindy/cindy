@@ -1600,6 +1600,7 @@ export function createInputQueue(deps) {
       readErrorBinding: (id, instance) => isCurrent() && !states.get(id)?.persistenceError
         ? executor.readErrorBinding(id, instance) : undefined,
       accountSelectionReplay: (id, clientId) => coordinator.accountSelectionReplay(id, clientId),
+      scheduledQuotaOrigin: (id, clientId) => coordinator.scheduledQuotaOrigin(id, clientId),
       projection: id => project(coordinator.getProjection(id)),
       async getProjection(id) {
         if (closing && profileHold && !ownerStopping && states.has(id)) {

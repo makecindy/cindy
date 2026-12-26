@@ -132,7 +132,7 @@ import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-ho
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { beginSessionTurnEndedSuppression, getRecoveryContextSnapshot, hasAssistantProgressAfterMessage, listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
-import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { acquireSendToSessionLock, isSendToSessionLockHeldByCurrentCall, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker, PiByomRouteAbsentError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { RemoteAgentRemoteError } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createHostSessionMovePorts } from './session-move.ts';
@@ -1006,6 +1006,62 @@ test('scheduler preparation failure reaches the runner before any model or user-
   assert.equal(failure?.message, 'route changed');
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
   assert.equal(h.maker.getSession('scheduled-task'), null);
+});
+
+test('a queued automation prepares its model under the send lock, after a message that got there first', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'scheduled-task';
+  await enqueue(h, id, { clientId: 'warm-up', text: 'warm up' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const session = h.maker.getSession(id);
+  await session.emit({ type: 'done' });
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  const release = await acquireSendToSessionLock(id);
+  const holder = sendToSessionLocks.get(id);
+  const prepared = [];
+  let accepted = 0;
+  await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({
+    onPreparing: async () => { prepared.push(isSendToSessionLockHeldByCurrentCall(id)); },
+    onAccepted: () => { accepted++; },
+  }));
+  await waitFor(() => sendToSessionLocks.get(id) !== holder);
+  assert.deepEqual(prepared, [], 'the model is not switched while another send holds the task');
+  const idle = session.isTurnRunning;
+  const checked = Promise.withResolvers();
+  session.isTurnRunning = () => { if (isSendToSessionLockHeldByCurrentCall(id)) checked.resolve(); return true; };
+  release();
+  await checked.promise;
+  await waitFor(() => !sendToSessionLocks.has(id));
+  assert.deepEqual([prepared, accepted], [[], 0], 'a reply that started first keeps its model');
+  session.isTurnRunning = idle;
+  await waitFor(() => accepted === 1);
+  assert.deepEqual(prepared, [true]);
+  assert.deepEqual(session.sent, ['warm up', 'scheduled input']);
+});
+
+test('stopping a queued automation while it waits for the send lock leaves the model alone until it is retried', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'scheduled-task';
+  const release = await acquireSendToSessionLock(id);
+  const holder = sendToSessionLocks.get(id);
+  let prepared = 0;
+  let accepted = 0;
+  await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({
+    onPreparing: async () => { prepared++; },
+    onAccepted: () => { accepted++; },
+  }));
+  await waitFor(() => sendToSessionLocks.get(id) !== holder);
+  const stopped = h.queue.stop(id, { keepQueue: true, pauseQueue: true });
+  release();
+  await stopped;
+  await waitFor(() => h.queue.projection(id).recovery?.kind === 'queue-head');
+  assert.deepEqual([prepared, accepted], [0, 0]);
+  await h.queue.retryLastError(id);
+  await waitFor(() => accepted === 1);
+  assert.equal(prepared, 1);
+  assert.deepEqual(h.maker.getSession(id).sent, ['scheduled input']);
 });
 
 test('a cancelled scheduler acceptance rolls back before vendor dispatch', async t => {

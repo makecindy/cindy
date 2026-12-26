@@ -25826,6 +25826,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」所擇 Pi 版本不可用。請於彼端復可用之 Pi 版本。用桌面版者，可自「規制 → 關於 → 理 Pi 版本」復之。重啟 {{appName}} 後再試。若為雲端電腦，請啟其 Pi 版本管理卡片。",
       "remoteCapabilityUnavailable": "當前伺服器或電腦尚不支此操作。",
       "scheduleRemoteAgentLocationUnsupported": "此裝置尚不支援使自運之 Agent 行於他機",
+      "scheduleBoundModelOtherDevice": "此自運之務所擇模型，與所繫差事不在一機，請改擇差事所在之機之模型",
+      "scheduleBoundModelPluginCompanion": "此同伴用法器引擎，自運惟可用其本有之模型，請除自運所擇之模型",
       "scheduleDesktopNotificationUnsupported": "此裝置尚不支援桌面通知",
       "scheduleBoundModelSelectionUnsupported": "此裝置尚不可覆寫所繫差事之模型、供方及思之設定",
       "schedulePluginEngineUnsupported": "此裝置尚不支援以法器引擎行自運之務",
