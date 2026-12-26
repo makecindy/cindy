@@ -2,7 +2,7 @@ import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow, isSub
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
-import { precedingAssistantAnchors } from '@cindy/maker-shared/message-window';
+import { orderPendingHandoffLiveMessages, precedingAssistantAnchors } from '@cindy/maker-shared/message-window';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -385,10 +385,22 @@ function timelineOrderedMessages(
   const overlaysHistory = (message: ChatMessage) => message.isStreaming === true
     || (message.role === 'assistant' && overlay?.pending?.has(message.clientId) === true)
     || (overlay?.tail?.has(message.clientId) === true && !isLocalHistoryOverlayRow(message));
+  const historyIds = new Set(historyMessages.map((message) => message.clientId));
+  const restorePendingOrder = (sequence: readonly ChatMessage[]): ChatMessage[] => {
+    if (!overlay?.pending?.size) return [...sequence];
+    const liveById = new Map<string, ChatMessage>();
+    for (const message of sequence) {
+      if (message.role === 'assistant' && !liveById.has(message.clientId)) {
+        liveById.set(message.clientId, message);
+      }
+    }
+    return orderPendingHandoffLiveMessages(sequence, overlay.pending, liveById, historyIds);
+  };
+  const orderedMessages = restorePendingOrder(messages);
   const tailMessages = overlay
-    ? messages.filter((message) => historyById.has(message.clientId)
+    ? orderedMessages.filter((message) => historyById.has(message.clientId)
       || isRenderedHistoryOverlayRow(message, overlay))
-    : messages;
+    : orderedMessages;
   const effective = (message: ChatMessage) => {
     const tail = tailById.get(message.clientId);
     const history = historyById.get(message.clientId);
@@ -404,7 +416,6 @@ function timelineOrderedMessages(
     seen.add(message.clientId);
     combined.push(effective(message));
   }
-  const historyIds = new Set(historyMessages.map((message) => message.clientId));
   const stamps = combined.map((message) => {
     const stamp = Date.parse(message.createdAt ?? '');
     return Number.isFinite(stamp) ? stamp : null;
@@ -415,7 +426,7 @@ function timelineOrderedMessages(
       .sort((a, b) => a.stamp - b.stamp || a.index - b.index)
       .map((entry) => entry.message);
     return placeLocalHistoryRows(
-      placePrecedingAssistantRows(sorted, messages, historyIds, overlay),
+      placePrecedingAssistantRows(restorePendingOrder(sorted), orderedMessages, historyIds, overlay),
       tailMessages,
       historyIds,
     );
@@ -435,7 +446,7 @@ function timelineOrderedMessages(
   });
   if (anchors.length === 0) {
     return placeLocalHistoryRows(
-      placePrecedingAssistantRows(combined, messages, historyIds, overlay),
+      placePrecedingAssistantRows(restorePendingOrder(combined), orderedMessages, historyIds, overlay),
       tailMessages,
       historyIds,
     );
@@ -467,7 +478,7 @@ function timelineOrderedMessages(
   }
   for (const message of combined) emit(message);
   return placeLocalHistoryRows(
-    placePrecedingAssistantRows(ordered, messages, historyIds, overlay),
+    placePrecedingAssistantRows(restorePendingOrder(ordered), orderedMessages, historyIds, overlay),
     tailMessages,
     historyIds,
   );

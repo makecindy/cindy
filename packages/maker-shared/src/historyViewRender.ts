@@ -36,6 +36,23 @@ export function precedingAssistantAnchors<T extends Pick<HistoryMessageSource, '
   return anchors;
 }
 
+export function orderPendingHandoffLiveMessages<T extends Pick<HistoryMessageSource, 'clientId' | 'role'>>(
+  liveMessages: readonly T[],
+  pendingHandoff: ReadonlySet<string> | undefined,
+  live: ReadonlyMap<string, T>,
+  seen: ReadonlySet<string>,
+): T[] {
+  const isPendingHandoff = (row: T) => row.role === 'assistant' && pendingHandoff?.has(row.clientId) === true;
+  const pendingTail = [...(pendingHandoff ?? [])].flatMap((id) => {
+    const row = live.get(id);
+    return row?.role === 'assistant' && !seen.has(id) ? [row] : [];
+  });
+  let pendingIndex = 0;
+  return liveMessages.map((source) =>
+    isPendingHandoff(source) && !seen.has(source.clientId)
+      ? pendingTail[pendingIndex++] : source);
+}
+
 export function renderHistoryView<T extends HistoryMessageSource, TItem>(options: {
   view: HistoryViewController<T>;
   snapshot: HistoryViewSnapshot<T>;
@@ -143,11 +160,6 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     }
     endMs = Math.max(endMs, summary.endedAtMs);
   }
-  const pendingTail = [...(options.pendingHandoff ?? [])].flatMap((id) => {
-    const row = live.get(id);
-    return row?.role === 'assistant' && !seen.has(id) ? [row] : [];
-  });
-  let pendingIndex = 0;
   const beforeAnchor = options.precedingAssistantIds
     ? precedingAssistantAnchors(
       options.liveMessages,
@@ -156,9 +168,12 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       (id) => live.get(id)?.role === 'assistant',
     )
     : new Map<string, string>();
-  const orderedLiveMessages = options.liveMessages.map((source) =>
-    isPendingHandoff(source) && !seen.has(source.clientId)
-      ? pendingTail[pendingIndex++] : source);
+  const orderedLiveMessages = orderPendingHandoffLiveMessages(
+    options.liveMessages,
+    options.pendingHandoff,
+    live,
+    seen,
+  );
   for (const row of orderedLiveMessages) {
     if (!isLive(row) || seen.has(row.clientId)) continue;
     const createdAt = Date.parse(row.createdAt);

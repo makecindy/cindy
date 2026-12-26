@@ -1229,6 +1229,71 @@ describe('buddy letter reply capsule targets', () => {
     expect(buddyLetterReplyTargets(displayed, snapshotRows, undefined, overlay).size).toBe(0);
   });
 
+  it('restores pending-handoff slot order before attributing replies', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const letter = historyRow('letter', 'user', {
+      createdAt: '2026-12-25T10:00:00.000Z', automationOrigin: sender,
+    });
+    const userPrompt = historyRow('user-prompt', 'user', {
+      createdAt: '2026-12-25T10:00:02.000Z', isPendingPersist: true,
+    });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:03.000Z', delivery: 'steer', automationOrigin: sender,
+    });
+    const firstReply = historyRow('first-reply', 'assistant', {
+      createdAt: '2026-12-25T10:00:04.000Z', replyToClientId: 'letter', turnCompleted: true,
+    });
+    const secondReply = historyRow('second-reply', 'assistant', {
+      createdAt: '2026-12-25T10:00:01.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+    });
+    const cachedRows = [letter, secondReply, userPrompt, steeredLetter, firstReply];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView([letter], false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+      stale: true,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    handoff.reconcile(snapshot, [
+      letter,
+      { ...firstReply, isStreaming: true },
+      { ...secondReply, isStreaming: true },
+    ]);
+    const state = handoff.reconcile(snapshot, cachedRows);
+    expect([...state.pending]).toEqual(['first-reply', 'second-reply']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: cachedRows,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      isLocalUser: (row) =>
+        row.role === 'user'
+        && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual([
+      'letter', 'first-reply', 'user-prompt', 'steered-letter', 'second-reply',
+    ]);
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect([...buddyLetterReplyTargets(cachedRows, [letter], undefined, overlay).keys()]).toEqual(['first-reply']);
+  });
+
   it('keeps local-send anchors when ordering live rows against an awaited history snapshot', () => {
     const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
       ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
