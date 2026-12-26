@@ -185,12 +185,12 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     setDraft({ ...draftRef.current, ...patch });
     if (saveStateRef.current === 'saved' || saveStateRef.current === 'error') setSaveState('idle');
   };
-  const isDirty = () => viewRef.current === 'edit' && !!base.current && !sameContent(draftRef.current, base.current);
+  const isDirty = () => viewRef.current === 'edit' && !!base.current && !sameContent(draftRef.current, accepted.current ?? base.current);
   const isValid = () => {
     const { title, body } = normalized(draftRef.current);
     return !!title && Array.from(title).length <= COMPANION_MEMORY_TITLE_MAX && !!body && !memoryBodyTooLong(body);
   };
-  const adopt = (next: CompanionMemoryDetail) => { base.current = next; accepted.current = null; setDetail(next); };
+  const adopt = (next: CompanionMemoryDetail) => { base.current = next; accepted.current = null; setDetail(next); setDetailFailed(false); };
   const conflict = (next: CompanionMemoryDetail) => { setLatest(next); setSaveState('conflict'); };
   const markMissing = () => { setMissing(true); setSaveState('idle'); };
 
@@ -219,7 +219,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
         const toast = response.effects.find(effect => effect.kind === 'toast');
         if (toast?.kind === 'toast') setReceipt(toast.message);
         accepted.current = submitted; listStale.current = true;
-        try { const next = await readDetail(current.resourceId); if (!stale()) adopt(next); } catch { }
+        await loadDetail(current.resourceId);
         if (stale()) return false;
       }
       setSaveState('saved');
@@ -320,7 +320,7 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
     if (inFlight.current) return true;
     if (viewRef.current === 'edit') {
       if (!(await settle())) return true;
-      if (base.current) setDraft({ title: base.current.title, body: base.current.body });
+      if (base.current) setDraft(accepted.current ?? { title: base.current.title, body: base.current.body });
       setLatest(null); setSaveState('idle'); setView('detail');
       return true;
     }
@@ -334,10 +334,10 @@ export function useCompanionMemory(o: CompanionMemoryOptions) {
   const retry = () => {
     if (inFlight.current) return;
     if (viewRef.current === 'list') void loadList(queryRef.current);
-    else if (detailId) void loadDetail(detailId);
+    else if (detailId) { setDetail(null); void loadDetail(detailId); }
   };
 
-  const dirty = view === 'edit' && !!base.current && !sameContent(draft, base.current);
+  const dirty = view === 'edit' && !!base.current && !sameContent(draft, accepted.current ?? base.current);
   const content = normalized(draft);
   return {
     view, query, setQuery, busy, dirty, receipt: receipt ? label(receipt) : null,
