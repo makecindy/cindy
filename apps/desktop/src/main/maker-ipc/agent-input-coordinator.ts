@@ -2562,7 +2562,15 @@ export class AgentInputCoordinator {
             : 'queued',
         };
       }
-      await this.deps.awaitQueuePersistence?.(sessionId);
+      try {
+        await this.deps.awaitQueuePersistence?.(sessionId);
+      } catch (error) {
+        if (this.states.get(sessionId) === state
+          && state.pendingQueue.some((queued) => queued.clientId === item.clientId)) {
+          this.removeQueuedInput(sessionId, item.clientId, true);
+        }
+        throw error;
+      }
       if (!isSameInputBoundary()) {
         return { projection: this.getProjection(sessionId), delivery: 'queued' };
       }
@@ -3676,9 +3684,13 @@ export class AgentInputCoordinator {
           latest.recovery = null;
         }
         if (imageRejected) {
-          this.movePreparedItemToQueueFront(latest, item);
-          this.movePendingCompactWaitClientIdToFront(latest, item.clientId);
-          latest.recovery = { kind: 'queue-head', clientId: item.clientId };
+          if (opts?.fallback === 'tail') {
+            this.fallbackSteerToQueueTail(sessionId, latest, item);
+          } else {
+            this.movePreparedItemToQueueFront(latest, item);
+            this.movePendingCompactWaitClientIdToFront(latest, item.clientId);
+            latest.recovery = { kind: 'queue-head', clientId: item.clientId };
+          }
         } else if (uncertain) {
           this.retainUnconfirmedSteer(latest, item);
         }

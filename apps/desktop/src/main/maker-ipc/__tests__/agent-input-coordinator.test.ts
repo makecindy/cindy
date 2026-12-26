@@ -14890,6 +14890,50 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual([item.clientId]);
   });
 
+  it.each([
+    ['too-large', new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' })],
+    ['unsupported', createModelImageInputUnsupportedError()],
+  ] as const)(
+    'auto-steer keeps a retained %s image failure at the queue tail behind earlier work',
+    async (kind, failure) => {
+      const h = createHarness();
+      h.setAgentKind('acp');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(18);
+      const sid = `auto-steer-image-tail-${kind}`;
+      const earlier = makeItem('q-earlier-image-tail', 'earlier queued work');
+      h.coordinator.enqueue(sid, earlier);
+      await flush();
+      h.steerToAgent.mockRejectedValueOnce(failure);
+      const item = makeItem(`q-auto-image-${kind}`, 'rejected image input', {
+        files: [{
+          id: 'pic', name: 'image.png', path: '/repo/image.png', mimeType: 'image/png', category: 'image', size: 12, ext: 'png',
+        }],
+      });
+      const onDuplicate = vi.fn();
+
+      const result = await h.coordinator.enqueueAutoSteer(sid, item, { onDuplicate });
+      await flush();
+
+      expect(onDuplicate).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([earlier.clientId, item.clientId]);
+      expect(result.projection.pendingQueue[1]?.files).toEqual(item.files);
+      expect(result.projection.recovery).toBeNull();
+      expect(result.projection.error).toBeNull();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId))
+        .toEqual([earlier.clientId, item.clientId]);
+
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'earlier queued work' });
+    },
+  );
+
   it('auto-steer still reports a genuine duplicate clientId to onDuplicate', async () => {
     const h = createHarness();
     h.setAgentKind('codex');
@@ -15144,6 +15188,79 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(activateCurrentOwner).toHaveBeenCalledWith('ipc-auto-oss-target', 'ipc-auto-oss', 'owner-1');
     expect(markDurable).toHaveBeenCalledWith('ipc-auto-oss-target', 'ipc-auto-oss', 'owner-1');
     expect(discardOwner).not.toHaveBeenCalled();
+  });
+
+  it('INPUT_ENQUEUE durable autoSteer rolls back the admitted row when the snapshot flush fails', async () => {
+    const flushError = new Error('snapshot unavailable');
+    const persistence = vi.fn(async () => {}).mockRejectedValueOnce(flushError);
+    const h = createHarness({ awaitQueuePersistence: persistence });
+    const handlerPersistence = vi.fn(async () => {});
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(19);
+    const sid = 'ipc-auto-flush-failure';
+    const localUrl = 'xdt-image://cache/auto-flush.png';
+    const localPath = '/tmp/cindy/auto-flush.png';
+    const cleanupBefore = vi.fn(async () => {});
+    const cleanupLocal = vi.fn(async () => {});
+    const materializedParts = [{ refs: [localUrl, localPath], cleanup: cleanupLocal }];
+    const materialize = vi.fn(async (_sid: string, queued: AgentInputQueuedMessage) => ({
+      item: {
+        ...queued,
+        files: [{
+          id: 'img-1', name: 'auto-flush.png', ext: '.png', category: 'image' as const,
+          path: localPath, url: localUrl, mimeType: 'image/png', size: 12, pathOrigin: 'desktop-host' as const,
+        }],
+        persistedContent: JSON.stringify({
+          text: queued.text,
+          images: [{ url: localUrl, originalName: 'auto-flush.png', mimeType: 'image/png' }],
+          files: [],
+        }),
+      },
+      cleanupAfterAcceptance: vi.fn(),
+      cleanupBeforeAcceptance: cleanupBefore,
+      cleanupLocalMaterialization: cleanupLocal,
+      materializedParts,
+    }));
+    const registerOwner = vi.fn(() => 'owner-1');
+    const activateCurrentOwner = vi.fn();
+    const discardOwner = vi.fn(async () => {});
+    const markDurable = vi.fn();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      awaitQueuePersistence: handlerPersistence,
+      materializeQueuedOssAttachmentsDeferred: materialize,
+      registerQueuedAttachmentOwnership: registerOwner,
+      discardSpecificQueuedAttachmentOwnership: discardOwner,
+      markQueuedAttachmentDurableAfterSnapshot: markDurable,
+      queuedAttachmentOwnership: { activateCurrentOwner },
+    });
+    const item = { ...makeItem('ipc-auto-flush', 'durable auto flush failure'), durableDelivery: true as const };
+    item.files = [{
+      id: 'img-1', name: 'auto-flush.png', ext: '.png', category: 'image',
+      path: 'oss://bucket/attachments/auto-flush.png', url: 'oss://bucket/attachments/auto-flush.png',
+      mimeType: 'image/png', size: 12,
+    }];
+    item.persistedContent = JSON.stringify({
+      text: item.text,
+      images: [{ url: item.files[0]!.url, originalName: 'auto-flush.png', mimeType: 'image/png' }],
+      files: [],
+    });
+
+    await expect(enqueue({}, sid, item, { autoSteer: true })).rejects.toThrow('snapshot unavailable');
+    await flush();
+
+    expect(persistence).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(cleanupBefore).toHaveBeenCalledOnce();
+    expect(activateCurrentOwner).not.toHaveBeenCalled();
+    expect(discardOwner).toHaveBeenCalledWith(sid, item.clientId, 'owner-1');
+    expect(markDurable).not.toHaveBeenCalled();
+
+    await enqueue({}, sid, item, { autoSteer: true });
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
   it('INPUT_ENQUEUE autoSteer reports an overlapping duplicate before activating its attachment owner', async () => {
