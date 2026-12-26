@@ -35,6 +35,7 @@ import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { onActiveCatalogChanged } from '../maker-host/active-catalog.js';
 import { onProviderDisableChange } from '../maker-host/model-disable-store.js';
@@ -277,7 +278,10 @@ export class QuotaOverviewService {
   private syncInteractiveTimer(): void {
     if (this.started && this.interactive) {
       if (!this.interactiveTimer) {
-        this.interactiveTimer = setInterval(() => this.refresh(false), INTERACTIVE_REFRESH_MS);
+        this.interactiveTimer = setInterval(() => {
+          markMainLoopOperation('timer:quota-refresh');
+          this.refresh(false);
+        }, INTERACTIVE_REFRESH_MS);
       }
     } else if (this.interactiveTimer) {
       clearInterval(this.interactiveTimer);
@@ -468,7 +472,10 @@ export class QuotaOverviewService {
         }),
       );
     }
-    this.periodicTimer = setInterval(() => this.scheduleRebuild(), PERIODIC_REBUILD_MS);
+    this.periodicTimer = setInterval(() => {
+      markMainLoopOperation('timer:quota-rebuild');
+      this.scheduleRebuild();
+    }, PERIODIC_REBUILD_MS);
     this.syncInteractiveTimer();
     this.sharedReader ??= new SharedQuotaReader({
       scope: sharedQuotaScope,

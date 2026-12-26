@@ -135,6 +135,7 @@ const HANDOFF_WINDOW_OPS = new Set([
   'control',
   'presentation',
   'input',
+  'editableClick',
   'switchInputSource',
   'offer',
   'ice',
@@ -215,7 +216,7 @@ export interface DesktopControllerDeps {
   ): Promise<string>;
   ice?(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply>;
   editableAvailable?(): Promise<boolean>;
-  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
+  editableAt?(displayId: string, x: number, y: number, window?: DesktopHandoffWindow): Promise<boolean>;
   displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
   displayPresent?(displayId: string): boolean | Promise<boolean>;
   resolution?(
@@ -2827,7 +2828,9 @@ export class RemoteDesktopController {
           !this.displayChanging;
         if (!(await click.delivered) || !isCurrent()) return { editable: false };
         this.require(peer, request.lease);
-        const editable = await this.deps.editableAt(display.id, click.x, click.y);
+        const editable = await (active.handoff
+          ? this.deps.editableAt(display.id, click.x, click.y, active.handoff)
+          : this.deps.editableAt(display.id, click.x, click.y));
         this.require(peer, request.lease);
         return { editable: editable && isCurrent() };
       }
