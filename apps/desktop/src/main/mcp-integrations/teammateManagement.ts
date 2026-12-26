@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { TeammateManagementCallbacks } from '@cindy/mcps';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { broadcastCompanionWallpapers } from '../appearance-settings-ipc.js';
@@ -33,7 +33,7 @@ import {
   saveBotSkillForSettings,
   setBotSkillEnabledForSettings,
 } from '../localDb/ipc/botSkillSettingsIpc.js';
-import { botSessionLinks } from '../localDb/schema.js';
+import { botProfileVersions, botSessionLinks } from '../localDb/schema.js';
 import { readEffectiveBotModelChain, readExplicitBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { BOT_BASELINE_PLUGIN_IDS } from '../maker-host/plugins/types.js';
 import { inspectTeammateModelChoices, resolveTeammateModelSelections } from '../maker-ipc/appDefaultModelControl.js';
@@ -91,7 +91,24 @@ export function createDesktopTeammateManagementCallbacks(
     async readProfile(botId) {
       try {
         const profile = await readBotSettingsProfile(botId);
-        return profile as unknown as TeammateProfileRecord;
+        const [version] = await getDbClient().drizzle
+          .select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
+          .from(botProfileVersions)
+          .where(and(
+            eq(botProfileVersions.botId, botId),
+            eq(botProfileVersions.version, profile.currentVersion),
+          ))
+          .limit(1);
+        let modelConfig: Record<string, unknown> = {};
+        try {
+          const parsed: unknown = JSON.parse(version?.capabilitiesJson ?? '{}');
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            modelConfig = parsed as Record<string, unknown>;
+          }
+        } catch {
+          modelConfig = {};
+        }
+        return { ...profile, modelConfig } as unknown as TeammateProfileRecord;
       } catch (error) {
         if (extractIpcError(error)?.code === 'NOT_FOUND') return null;
         throw error;
