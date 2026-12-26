@@ -145,6 +145,26 @@ async function isLegacyBotMemoryDir(dir: string): Promise<boolean> {
   return parseBotMemoryScopeKey(scope) !== null;
 }
 
+async function resetLegacyRootFiles(
+  root: string, entries: readonly string[], digestsOnly: boolean, admit: () => void,
+): Promise<number> {
+  const files = entries.filter((name) => {
+    const shard = parseFilename(name);
+    if (digestsOnly) return shard?.type === 'digest';
+    return shard !== null || name === 'MEMORY.md' || name === SUBSCOPE_MERGE_RECEIPT || /^fts\.db(?:-wal|-shm|-journal)?$/.test(name);
+  });
+  if (!files.length && (digestsOnly || !entries.includes('meta.json'))) return 0;
+  if (!(await readStoredScope(root, { name: '', includeMerged: true }))) throw unknownMemoryScope(root);
+  if (!digestsOnly) files.push('meta.json');
+  for (const name of files) {
+    const file = path.join(root, name);
+    if (!(await fsSync.promises.lstat(file)).isFile()) throw unknownMemoryScope(root);
+    admit();
+    await fsSync.promises.unlink(file);
+  }
+  return digestsOnly ? files.length : 1;
+}
+
 function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void {
   fsSync.mkdirSync(targetDir, { recursive: true });
   for (const entry of fsSync.readdirSync(sourceDir, { withFileTypes: true })) {
@@ -1027,6 +1047,9 @@ export class MakerMemoryManager {
       this.assertScopeUnchanged(scopeAtEntry);
       return { removedCount: total };
     }
+    if (!activeDirs.has(localMemoryPathIdentity(memoryRoot))) {
+      total += await resetLegacyRootFiles(memoryRoot, entries, true, () => this.assertScopeUnchanged(scopeAtEntry));
+    }
     for (const entry of entries) {
       const dir = path.join(memoryRoot, entry);
       if (activeDirs.has(localMemoryPathIdentity(dir))) continue;
@@ -1111,6 +1134,10 @@ export class MakerMemoryManager {
         this.assertScopeUnchanged(scopeAtEntry);
         return { removedCount: total };
       }
+      total += await resetLegacyRootFiles(memoryRoot, entries, false, () => {
+        this.assertScopeUnchanged(scopeAtEntry);
+        admitRemoval();
+      });
       for (const entry of entries) {
         const dir = path.join(memoryRoot, entry);
         try {

@@ -14,7 +14,9 @@ function storedScope(json: string, name?: string): string | null {
   if (typeof key !== 'string' || !key || key.includes('\0')) return null;
   if (!path.isAbsolute(key) && !key.startsWith(SSH_SCOPE_KEY_PREFIX) && !parseBotMemoryScopeKey(key)) return null;
   if (name === undefined) return key;
-  const matches = memoryScopeDirNames(key).some((candidate) => process.platform === 'win32'
+  const names = memoryScopeDirNames(key);
+  if (path.isAbsolute(key) && name.replace(/~[1-9]\d*$/, '') === names[0]) return key;
+  const matches = names.some((candidate) => process.platform === 'win32'
     ? candidate.toLowerCase() === name.toLowerCase()
     : candidate === name);
   return matches ? key : null;
@@ -37,10 +39,25 @@ export function unknownMemoryScope(dir: string): MemoryError {
   return new MemoryError('not-ready', `cannot determine memory scope for ${path.basename(dir)}; data preserved`);
 }
 
+export function activeMemoryScopeDirNames(root: string, key: string, check?: (dir: string) => void): string[] {
+  const names = memoryScopeDirNames(key);
+  if (!path.isAbsolute(key)) return names;
+  const base = names[0];
+  for (let generation = 0; generation < 10_000; generation++) {
+    const name = generation ? `${base}~${generation}` : base;
+    const dir = path.join(root, name);
+    check?.(dir);
+    if (!fs.existsSync(path.join(dir, SUBSCOPE_MERGE_RECEIPT))) {
+      names[0] = name;
+      return names;
+    }
+  }
+  throw unknownMemoryScope(path.join(root, base));
+}
+
 export function localScopeDirectory(root: string, key: string, check?: (dir: string) => void): string {
-  const [current, legacy] = memoryScopeDirNames(key);
+  const [current, legacy] = activeMemoryScopeDirNames(root, key, check);
   const target = path.join(root, current);
-  check?.(target);
   if (legacy === undefined || fs.existsSync(target)) return target;
   const previous = path.join(root, legacy);
   check?.(previous);

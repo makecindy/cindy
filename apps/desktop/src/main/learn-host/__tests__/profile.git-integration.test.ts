@@ -117,6 +117,15 @@ it('checks ownership even for the canonical project and prefers the new director
   expect((await collectLearnProfile(other, () => owner)).used).toBe(false);
 });
 
+it('reads only the active project after a previous store was merged', async () => {
+  const retired = await writeProject(repo, 'retired convention');
+  await fs.writeFile(path.join(retired, SUBSCOPE_MERGE_RECEIPT), '{}');
+  await writeProject(repo, 'active convention', owner, `${memoryScopeDirName(repo)}~1`);
+  const profile = await collectLearnProfile(repo, () => owner);
+  expect(profile.block).toContain('active convention');
+  expect(profile.block).not.toContain('retired convention');
+});
+
 it('does not read another project through a linked canonical scope directory', async () => {
   const canonical = await writeProject(repo, 'foreign linked convention');
   const foreign = await writeProject(path.join(fixture, 'other-repo'), 'foreign linked convention');

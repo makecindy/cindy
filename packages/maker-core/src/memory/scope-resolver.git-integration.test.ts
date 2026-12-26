@@ -330,6 +330,29 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
     expect(await filenames(launch())).toEqual(expected);
   });
 
+  it('allows a merged folder to become an independent repository without reviving the source', async () => {
+    const parent = launch();
+    await parent.listScopes();
+    parent.dispose();
+    const source = legacyDir(sub);
+    const receipt = await fs.readFile(path.join(source, RECEIPT), 'utf8');
+    execFileSync('git', ['init', '-q'], { cwd: sub, stdio: 'ignore' });
+    __clearMemoryScopeKeyCacheForTests();
+    const key = await resolveMemoryScopeKey(sub);
+    expect(key).toBe(sub);
+    const child = launch();
+    expect(await child.getStore(key, { createIfMissing: false })).toBeNull();
+    await child.write(key, note('independent', 'childcanary'));
+    child.dispose();
+    const reopened = launch();
+    expect(await reopened.listScopes()).toContainEqual({ scopeKey: sub, kind: 'project', count: 1 });
+    expect(await (await reopened.getStore(sub)).search('childcanary')).toHaveLength(1);
+    expect(await (await reopened.getStore(repo)).search('childcanary')).toEqual([]);
+    expect(await filenames(reopened)).toContain('project_only-sub.md');
+    expect(await fs.readFile(path.join(source, RECEIPT), 'utf8')).toBe(receipt);
+    expect(existsSync(path.join(source, 'project_only-sub.md'))).toBe(true);
+  });
+
   it('子目录已不存在: 按最近一层还在的上级目录判断, 仍并入仓库根', async () => {
     await fs.rm(sub, { recursive: true, force: true });
     expect(await filenames(launch())).toContain('project_only-sub.md');

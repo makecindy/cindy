@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 
-import { localMemoryPathIdentity, memoryScopeDirNames, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
+import { activeMemoryScopeDirNames, localMemoryPathIdentity, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
 
 import { ownerScopedUserDataPath } from '../appSessionState';
 import { isDialogueWorkdir } from '../dialogue-workspace-settings';
@@ -180,8 +180,10 @@ export async function collectLearnProfile(
       const key = await resolveMemoryScopeKey(originWorkdir);
       scopedLabel = path.basename(originWorkdir);
       const seenScopeDirs = new Set<string>();
+      const memoryRoot = await resolveScopedMemoryDirectory(root, '');
       for (const scope of new Set([key, originWorkdir])) {
-        for (const name of memoryScopeDirNames(scope)) {
+        if (!memoryRoot) break;
+        for (const name of activeMemoryScopeDirNames(memoryRoot, scope)) {
           const scopedDir = await resolveScopedMemoryDirectory(root, name);
           if (!scopedDir) continue;
           const scopeIdentity = localMemoryPathIdentity(scopedDir);

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MakerMemoryManager } from './manager.js';
 import { resolveMemoryScopeKey } from './scope-resolver.js';
 import { loadMemoryContext } from './context.js';
-import { buildBotMemoryScopeKey, memoryScopeDirName, sanitizeWorkdir, USER_MEMORY_SCOPE_KEY } from './storage.js';
+import { buildBotMemoryScopeKey, MemoryStorage, memoryScopeDirName, sanitizeWorkdir, USER_MEMORY_SCOPE_KEY } from './storage.js';
 import type { Logger } from '../interfaces/logger.js';
 
 vi.mock('node:fs', async (original) => {
@@ -959,6 +959,25 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     await expect(manager.getStore(key)).rejects.toThrow(/cannot determine memory scope/);
     expect(existsSync(path.join(dir, 'fts.db'))).toBe(false);
     expect(existsSync(path.join(dir, 'project_sapphire.md'))).toBe(true);
+  });
+
+  it('clears verified root-level legacy files without treating the shared memory root as a project directory', async () => {
+    const root = path.join(rootA, 'maker-memory');
+    const legacy = new MemoryStorage(root);
+    await legacy.init('/');
+    await legacy.write(record('project', 'sapphire'));
+    await legacy.write({ ...record('project', 'summary'), type: 'digest' });
+    await writeFile(path.join(root, 'unrelated.txt'), 'keep');
+    await manager.write(BOT_SCOPE, record('project', 'independent'));
+    expect(await manager.resetDigests()).toEqual({ removedCount: 1 });
+    expect(existsSync(path.join(root, 'digest_summary.md'))).toBe(false);
+    expect(existsSync(path.join(root, 'project_sapphire.md'))).toBe(true);
+    expect(await manager.resetAll()).toEqual({ removedCount: 1 });
+    expect(existsSync(path.join(root, 'project_sapphire.md'))).toBe(false);
+    expect(existsSync(path.join(root, 'meta.json'))).toBe(false);
+    expect(await readFile(path.join(root, 'unrelated.txt'), 'utf8')).toBe('keep');
+    expect(await (await manager.getStore(BOT_SCOPE)).list()).toHaveLength(1);
+    expect((await manager.listScopes()).filter(({ kind }) => kind === 'project')).toEqual([]);
   });
 
   it('普通任务: 账号级索引在前、项目索引在后, 各带自己的 scope 标题, 不含伙伴记忆', async () => {
