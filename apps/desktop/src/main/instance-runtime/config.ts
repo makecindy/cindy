@@ -1,4 +1,5 @@
 import path from "node:path";
+import { desktopRuntimeKind } from "../hostDelegationEnv.js";
 
 export type InstanceAuthProtocol = "instance-v1" | "resource-v1";
 export type InstanceCredentialSource = "bootstrap" | "canonical";
@@ -63,6 +64,7 @@ export function resolveInstanceConfig(
   if (
     env.XDT_ENDPOINTS_CDN === "1" ||
     env.XDT_ISOLATED === "1" ||
+    desktopRuntimeKind(env) === "client" ||
     argv.some((arg) => arg === "--no-sandbox" || arg.startsWith("--isolated"))
   ) {
     throw new Error("INSTANCE_OVERRIDE_FORBIDDEN");

@@ -42,6 +42,7 @@ import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import type { ProviderSecretStore } from '../../../desktop/src/main/secrets/providerSecretStore.js';
 import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/codex-account-auth.js';
+import { bindHostCodexUsageHolds } from './codexAccountUsageCore.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 export class ProviderConfigOwnerChangedError extends Error {
@@ -124,6 +125,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
+  bindHostCodexUsageHolds(heldLogins);
   const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage });
   const grok = createHeldGrokLogins({ ...heldLogins, storage: {
     read: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.read(id)),
@@ -369,10 +371,10 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   };
   setCustomProviderKeyReader(readKey);
   setCustomProviderHeaderReader(readHeaders);
-  setOAuthTokenReader(id => {
+  setOAuthTokenReader((id, captureTiming) => {
     check();
     const provider = getActiveCatalog().providers.find(p => p.id === id);
-    return oauth.readGenericOAuthAccessToken(provider?.source === 'user' ? storedCustomProviderId(id) : id, provider?.auth.oauth);
+    return oauth.readGenericOAuthAccessToken(provider?.source === 'user' ? storedCustomProviderId(id) : id, provider?.auth.oauth, captureTiming);
   });
   const readXaiToken = createXaiProviderTokenReader(grok);
   setProviderOAuthTokenReader(async (id, _agent, request) => {

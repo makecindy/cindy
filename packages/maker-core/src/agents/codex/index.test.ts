@@ -1539,6 +1539,36 @@ describe('CodexAgent spawn configuration', () => {
     await agent.dispose();
   });
 
+  it.each([true, false])('reports each local model refresh phase in order when model/list succeeds: %s', async (succeeds) => {
+    const events: string[] = [];
+    const agent = new CodexAgent(createDeps());
+    installFakeHost(agent, async (method, params) => {
+      if (method !== Method.ModelList) return undefined;
+      const { cursor } = params as { cursor: string | null };
+      events.push(`request:${cursor}`);
+      if (!succeeds) throw new Error('model failure');
+      return { data: [], nextCursor: cursor === null ? 'page-2' : null };
+    });
+    const refresh = agent.refreshLocalModels({
+      credentialMode: 'oauth-bearer',
+      onModelsListed: () => { events.push('deliver'); },
+      observePhases: () => {
+        events.push('refresh');
+        return (phase, work) => {
+          events.push(phase);
+          return work();
+        };
+      },
+    });
+    if (succeeds) await expect(refresh).resolves.toBe(true);
+    else await expect(refresh).rejects.toThrow('model failure');
+    expect(events).toEqual([
+      'refresh', 'codex-host-acquire', 'codex-host-start', 'codex-model-list', 'request:null',
+      ...(succeeds ? ['codex-model-list', 'request:page-2', 'codex-models-apply', 'deliver'] : []),
+    ]);
+    await agent.dispose();
+  });
+
   it('defers MCP refresh during asynchronous control-plane host preparation', async () => {
     const started = deferred<void>();
     const finish = deferred<void>();
@@ -19270,6 +19300,14 @@ describe('CodexAgent MCP thread context hooks', () => {
     ['no_interaction_route', 'Cindy could not approve this tool call: no_interaction_route'],
     ['owner_changed', 'Cindy could not approve this tool call: owner_changed'],
     ['session_replaced', 'Cindy could not approve this tool call: session_replaced'],
+    ['dingtalk_interaction_timeout_or_cancelled', 'Cindy could not approve this tool call: dingtalk_interaction_timeout_or_cancelled'],
+    ['desktop_confirmation_not_installed', 'Cindy could not approve this tool call: desktop_confirmation_not_installed'],
+    ['imessage_owner_not_connected', 'Cindy could not approve this tool call: imessage_owner_not_connected'],
+    ['interaction_unavailable', 'Cindy could not approve this tool call: interaction_unavailable'],
+    ['host_interaction_unavailable', 'Cindy could not approve this tool call: host_interaction_unavailable'],
+    ['overload_retry', 'Cindy could not approve this tool call: overload_retry'],
+    ['maintenance_claim_expired', 'Cindy could not approve this tool call: maintenance_claim_expired'],
+    ['user_stop', 'Cindy could not approve this tool call: user_stop'],
     ['unknown_code', 'User denied this tool call via Cindy: unknown_code'],
     [undefined, 'User denied this tool call via Cindy.'],
     ['User denied', 'User denied this tool call via Cindy.'],
@@ -39357,6 +39395,7 @@ describe('CodexAgent custom provider context window override', () => {
 describe('CodexAgent compaction storm escalation', () => {
   function installStormHost(agent: CodexAgent) {
     usageTotal = 0;
+    usageOutputTotal = 0;
     let turnSeq = 0;
     return installFakeHost(agent, (method) => {
       if (method === Method.TurnStart) return { turn: { id: `turn-${++turnSeq}` } };
@@ -39375,6 +39414,7 @@ describe('CodexAgent compaction storm escalation', () => {
   }
 
   let usageTotal = 0;
+  let usageOutputTotal = 0;
 
   function pushUsageTokens(
     handlers: ThreadEventHandlers,
@@ -39383,7 +39423,8 @@ describe('CodexAgent compaction storm escalation', () => {
     opts?: { window?: number; outputTokens?: number },
   ): void {
     usageTotal += inputTokens;
-    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal, opts);
+    usageOutputTotal += opts?.outputTokens ?? 0;
+    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal, opts, usageOutputTotal);
   }
 
   function pushUsageSnapshot(
@@ -39392,16 +39433,17 @@ describe('CodexAgent compaction storm escalation', () => {
     inputTokens: number,
     totalTokens: number,
     opts?: { window?: number; outputTokens?: number },
+    totalOutputTokens = usageOutputTotal,
   ): void {
     handlers.tokenUsageUpdated?.({
       threadId: 'start-thread-id',
       turnId,
       tokenUsage: {
         total: {
-          totalTokens,
+          totalTokens: totalTokens + totalOutputTokens,
           inputTokens: totalTokens,
           cachedInputTokens: 0,
-          outputTokens: 0,
+          outputTokens: totalOutputTokens,
         },
         last: { inputTokens, cachedInputTokens: 0, outputTokens: opts?.outputTokens ?? 0 },
         modelContextWindow: opts?.window ?? 258_400,
@@ -39578,6 +39620,244 @@ describe('CodexAgent compaction storm escalation', () => {
         handlers, 'turn-1', i,
         `whisper --start ${start} --end ${end} seg-${start}-${end}.wav && ffmpeg -i seg-${start}-${end}.wav seg-${start}-${end}.mp4`,
       );
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段编辑同一文件不同修改: 窗口内略涨且每次不同 diff 不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-file-change',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const changes = [{
+        path: '/repo/src/one.ts',
+        kind: { type: 'update' },
+        diff: `@@ -1 +1 @@\n-old line ${i}\n+new line ${i}`,
+      }];
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fc-${i}`, type: 'fileChange', status: 'inProgress', changes },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fc-${i}`, type: 'fileChange', status: 'completed', changes },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段搜索不同内容且只上报 query: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-web-search',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const item = { id: `ws-${i}`, type: 'webSearch', query: `segment ${i} research` };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item,
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item,
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段向同一子代理发送不同指令: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-collab',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const baseItem = {
+        id: `collab-${i}`,
+        type: 'collabAgentToolCall',
+        tool: 'sendInput',
+        senderThreadId: 'start-thread-id',
+        receiverThreadIds: ['child-1'],
+        prompt: `handle segment ${i}`,
+        model: 'gpt-5.4',
+        agentsStates: {},
+      };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'inProgress' },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'completed' },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段把同一文件移到不同目标路径: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-file-move',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const changes = [{
+        path: '/repo/src/one.ts',
+        kind: { type: 'update', move_path: `/repo/src/dest-${i}.ts` },
+        diff: '@@ -1 +1 @@\n-old line\n+new line',
+      }];
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fm-${i}`, type: 'fileChange', status: 'inProgress', changes },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fm-${i}`, type: 'fileChange', status: 'completed', changes },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段以不同推理强度向同一子代理发送指令: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-collab-effort',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    const efforts = ['low', 'medium', 'high', 'xhigh'] as const;
+    for (let i = 0; i < efforts.length; i += 1) {
+      const baseItem = {
+        id: `collab-effort-${i}`,
+        type: 'collabAgentToolCall',
+        tool: 'sendInput',
+        senderThreadId: 'start-thread-id',
+        receiverThreadIds: ['child-1'],
+        prompt: 'handle segment',
+        model: 'gpt-5.4',
+        reasoningEffort: efforts[i]!,
+        agentsStates: {},
+      };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'inProgress' },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'completed' },
+      } as never);
       pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
       pushCompactionBoundary(handlers, 'turn-1', i);
       pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
@@ -40712,6 +40992,50 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
     expect(host.request.mock.calls.some(([method]) => method === Method.TurnStart)).toBe(false);
     await handle.close();
     await agent.dispose();
+  });
+});
+
+describe.each(['cindy', 'cindy_helper'])('fresh task failed expected %s recovery', serverName => {
+  it('replaces the fresh thread before its first turn', async () => {
+    const agent = new CodexAgent(createDeps());
+    let starts = 0;
+    let state = 'failed';
+    const host = installFakeHost(agent, (method, params) => {
+      if (method === Method.ThreadStart) {
+        starts++;
+        state = starts === 1 ? 'failed' : 'connected';
+        return { thread: { id: `fresh-thread-${starts}` }, model: 'gpt-5.4', cwd: '/repo' };
+      }
+      if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+      if (method === Method.McpServerStatusList) {
+        const name = (params as { serverName: string }).serverName;
+        return { data: [{
+          name,
+          runtimeStatus: name === serverName ? state : 'connected',
+          tools: name === 'cindy' ? { ghost_info: {}, ghost_call: {} } : { list_tools: {}, call_tool: {} },
+        }], nextCursor: null };
+      }
+      if (method === Method.TurnStart) return { turn: { id: 'fresh-turn' } };
+      return undefined;
+    }, { buildSessionMcpConfig: () => ({
+      ...(serverName === 'cindy' ? { 'mcp_servers.cindy_helper.command': 'healthy-helper' } : {}),
+      [`mcp_servers.${serverName}.command`]: 'fixture-gateway',
+    }) });
+    const handle = await agent.startSession({ sessionId: 'fresh-recovery', sessionInstanceId: 'fresh-instance',
+      model: 'gpt-5.4', workingDir: '/repo' });
+    try {
+      expect(handle.id).toBe('fresh-thread-1');
+      await handle.send({ type: 'user', content: 'open the canvas' });
+      expect(starts).toBe(2);
+      expect(handle.id).toBe('fresh-thread-2');
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params))
+        .toMatchObject([{ threadId: 'fresh-thread-2', input: [{ type: 'text', text: 'open the canvas' }] }]);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(0);
+      expect((await handle.readMcpServerTools?.(serverName))?.state).toBe('connected');
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
   });
 });
 

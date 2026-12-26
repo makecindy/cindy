@@ -22,6 +22,8 @@ import { configureHostOwner } from '../../claude-auth.mjs';
 import { createHostGhostManager } from '../../../plugins-installed.js';
 import { createHeadlessPluginSandbox } from '../../../plugins/chromium-sandbox.js';
 import { createHostPluginRuntime } from '../../../plugins/runtime.js';
+import { createHostConfirmations } from '../../../host-confirmations.js';
+import { createHostToolService } from '../../host-tools.js';
 import { createSnapshotProcess } from '../../../snapshot-process.mjs';
 import { lifoCleanup } from '../../../test-support/cleanup.mjs';
 import { createCardDelivery, type CardDeliveryPorts } from './cardDelivery.js';
@@ -66,6 +68,7 @@ async function fixture(t: TestContext) {
   const id = installedGhostStoragePart(ghost);
   const pages: { crash(): void; send(message: unknown): Promise<unknown> }[] = [];
   const sent: Event[] = [];
+  const toolCalls: { callId: string }[] = [];
   const pushes: { channel: string; payload: unknown; stamp: unknown }[] = [];
   const state = { held: false, invalidate: () => {}, load: async () => {} };
   const runtime = await createHostPluginRuntime({
@@ -86,6 +89,10 @@ async function fixture(t: TestContext) {
           return { load: () => state.load(), destroy() {}, crashForTest: () => crash(),
             onGone(cb) { crash = () => cb({ reason: 'crashed' }); } };
         } },
+        async deliver(_key, message) {
+          toolCalls.push(message as { callId: string });
+          return true;
+        },
         acceptGatewayDelivery(key, message) {
           assert.equal(key, id);
           sent.push(message as Event);
@@ -97,7 +104,7 @@ async function fixture(t: TestContext) {
   cleanup.after(() => runtime.close());
   await upsertGhostCard({ callId: call, ghostId: id, sessionId: session, height: 100, v: 1, updatedAt: Date.now(),
     html: '<button data-ghost-action="go" data-ghost-pending-label="Working">Go</button>' });
-  return { runtime, id, ghost, pages, state, sent, pushes, install };
+  return { runtime, id, ghost, pages, state, sent, pushes, install, toolCalls };
 }
 
 function connect(runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>) {
@@ -169,6 +176,55 @@ test('real dispatch locks the persisted card, ACK and validated updates release 
   assert.deepEqual(pending.snapshot(), {});
   await runtime.cards.flushWrites();
   assert.equal((await getGhostCard(card.callId))?.html, card.html);
+});
+
+test('a plugin stop without a call origin never exempts a task whose card is busy', async t => {
+  const { runtime, id, ghost, pages, sent, toolCalls } = await fixture(t);
+  const { receiver: { dispatch } } = connect(runtime);
+  const other = 'session-b';
+  const stops: unknown[] = [];
+  const confirmations = createHostConfirmations({ current: () => true });
+  const tools = createHostToolService({
+    profileDir: '/fixture', ownerId: 'card-user', current: () => true, owner: getActiveDataOwnerPushStamp,
+    getGhost: () => ({ ...ghost, manifest: { ...ghost.manifest, agent: { hostTools: ['scheduler'] } } }),
+    getSession: () => undefined, confirmations, t: key => key,
+    getPluginPendingCallLookup: () => runtime.dispatcher,
+    scheduler: { getScheduler: () => ({
+      resolveInflightRunForSession: (task: string) => `run:${task}`,
+      async delete(_schedule: string, exempt: unknown) { stops.push(exempt); },
+    }) } as never,
+  });
+  t.after(() => { tools.close(); confirmations.close(); });
+  const pending: Promise<unknown>[] = [];
+  const start = async (task: string) => {
+    const before = toolCalls.length;
+    pending.push(runtime.dispatcher.callGhostTool({ ghostId: id, tool: 'echo', args: {}, sessionId: task }));
+    while (toolCalls.length === before) await new Promise(setImmediate);
+    return toolCalls.at(-1)!.callId;
+  };
+  const exempted = async (callId?: string) => {
+    const result = await tools.request(id, { type: 'host-tool-request', server: 'cindy_scheduler', tool: 'schedule_delete',
+      args: { id: 'automation' }, ...(callId ? { callId } : {}) }, () => true);
+    assert.equal(stops.length, 1, JSON.stringify(result));
+    return stops.pop();
+  };
+  const both = { exemptRunIds: [`run:${session}`, `run:${other}`] };
+  const own = await start(session);
+  await start(other);
+  assert.deepEqual(await exempted(), both);
+
+  assert.ok((await dispatch()).ok);
+  assert.deepEqual(await exempted(), { exemptRunId: `run:${other}` });
+  assert.deepEqual(await exempted(own), { exemptRunId: `run:${session}` });
+  assert.deepEqual(await pages[0].send(ack(sent[0].clickId)), { ok: true });
+  assert.deepEqual(await exempted(), both);
+
+  assert.ok((await dispatch()).ok);
+  pages[0].crash();
+  await Promise.all(pending);
+  await start(session);
+  assert.equal(pages.length, 2);
+  assert.deepEqual(await exempted(), { exemptRunId: `run:${session}` });
 });
 
 test('crash and stop retire before another page can answer the same card', async t => {
