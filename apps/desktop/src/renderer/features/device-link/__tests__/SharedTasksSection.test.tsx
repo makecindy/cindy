@@ -494,3 +494,77 @@ it('skips uncontrollable same-account hosts without RPC, uses sessionSource fast
     vi.useRealTimers();
   }
 });
+
+
+it('stops polling owned shared tasks while the sharing vault is unreadable', async () => {
+  vi.useFakeTimers();
+  try {
+    state.sessions = [];
+    state.account.mockRejectedValue(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+    render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    const ownedCalls = () => state.account.mock.calls.filter(([command]) => command.action === 'owned').length;
+    expect(ownedCalls()).toBe(1);
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000); });
+    expect(ownedCalls()).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('ignores a stale account owned vault failure after switching accounts', async () => {
+  vi.useFakeTimers();
+  try {
+    state.sessions = [];
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+    state.account.mockImplementation(command => command.action === 'owned'
+      ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
+      : Promise.resolve([]));
+    const view = render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(pending).toHaveLength(1);
+    setDataOwnerGeneration('other');
+    view.rerender(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(pending).toHaveLength(2);
+    await act(async () => { pending[1].resolve([]); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => {
+      pending[0].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    expect(pending).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('ignores a stale account owned success after the new account entered vault cooldown', async () => {
+  vi.useFakeTimers();
+  try {
+    state.sessions = [];
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+    state.account.mockImplementation(command => command.action === 'owned'
+      ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); })
+      : Promise.resolve([]));
+    const view = render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(pending).toHaveLength(1);
+    setDataOwnerGeneration('other');
+    view.rerender(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(pending).toHaveLength(2);
+    await act(async () => {
+      pending[1].reject(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { pending[0].resolve([]); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    expect(pending).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
