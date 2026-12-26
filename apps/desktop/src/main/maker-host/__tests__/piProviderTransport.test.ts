@@ -1166,3 +1166,36 @@ it.each([undefined, 256])('keeps legacy probe options isolated from automatic pr
     else expect(options).toHaveProperty('reasoning');
   } finally { stream.mockRestore(); }
 });
+
+it('omits cindy-pi-history-v1 redacted reasoning wrapper when a truncated openai-completions turn emits only thinking without text or tool calls', async () => {
+  const upstream = 'https://fixture.example/v1';
+  const provider = buildUserProvider({ id: 'deepseek-custom', name: 'DeepSeek Custom', runtimes: {
+    'claude-code': { baseUrl: upstream, wireProtocol: 'openai-chat', models: [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek', reasoning: true, reasoningEfforts: ['low', 'high'] }] },
+  } });
+  const row = invocationModelRecord(provider.models['claude-code']![0], upstream, 'openai-completions')!;
+  const truncatedReasoningSse = [
+    `data: ${JSON.stringify({ id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 0, model: row.id, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'We' }, finish_reason: null }] })}\n\n`,
+    `data: ${JSON.stringify({ id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 0, model: row.id, choices: [{ index: 0, delta: {}, finish_reason: 'length' }], usage: { prompt_tokens: 640000, completion_tokens: 1, total_tokens: 640001 } })}\n\n`,
+    'data: [DONE]\n\n',
+  ].join('');
+  const send = createPiProviderFetch({
+    row,
+    providerId: provider.id,
+    upstream,
+    apiKey: 'fixture-key',
+    fetchImpl: async () => new Response(truncatedReasoningSse, { headers: { 'content-type': 'text/event-stream' } }),
+  });
+  const text = await (await send('https://unused.invalid', {
+    body: JSON.stringify({
+      model: row.id,
+      max_output_tokens: 128000,
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'continue' }] }],
+      stream: true,
+    }),
+  })).text();
+  expect(text).not.toContain('cindy-pi-history-v1:');
+  const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+  const incomplete = events.find(event => event.type === 'response.incomplete')?.response;
+  expect(incomplete).toBeDefined();
+  expect(incomplete.output.some((item: Record<string, unknown>) => typeof item.encrypted_content === 'string')).toBe(false);
+});
