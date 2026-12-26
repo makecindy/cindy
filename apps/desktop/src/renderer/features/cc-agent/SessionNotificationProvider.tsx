@@ -218,7 +218,6 @@ export function SessionNotificationProvider({ children }: { children: ReactNode 
 
 function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSessionScope> }) {
   const { activeViewedDeviceId, viewedSessionSource, remoteProjectSessions } = scope;
-  // Remote bot routes can resolve a session before the remote project index knows its device.
   const remoteBot = useMatch('/bots/remote/:deviceId/:botId/*');
   const viewedSessionId = remoteBot ? undefined : scope.activeViewedSessionId;
   const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
