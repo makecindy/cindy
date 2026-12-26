@@ -11,6 +11,7 @@ import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { applyLocalAttachmentRefs, type LocalAttachmentRefs } from './localAttachmentRefs.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
 import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
@@ -443,7 +444,7 @@ export interface AgentInputSendOpts {
     origin?: AgentInputQueuedMessage['origin'];
     shouldBroadcast?: () => boolean;
     onPersisting?: () => void;
-    onPersisted?: (signal?: AbortSignal) => void | Promise<void>;
+    onPersisted?: (signal?: AbortSignal, localAttachments?: LocalAttachmentRefs) => void | Promise<void>;
     onPersistFailed?: () => void;
   };
 }
@@ -7527,7 +7528,8 @@ export class AgentInputCoordinator {
               active.persistingClientId = item.clientId;
             }
           },
-          onPersisted: async (signal) => {
+          onPersisted: async (signal, localAttachments) => {
+            if (localAttachments) applyLocalAttachmentRefs(item, localAttachments);
             const firstAcceptance = !acceptedClientIds?.has(item.clientId);
             if (firstAcceptance) this.notifyUserMessagePersisted(sessionId, item);
             if (this.isTurnGenerationCurrent(sessionId, active)) {

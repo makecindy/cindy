@@ -12,6 +12,7 @@ vi.mock('../settings-store.desktop', () => ({
 }));
 
 import { __testing, setSessionsSubscribedListener, pushSessionActivityToController } from '../dispatch.desktop';
+import { applyLocalAttachmentRefs } from '../../maker-ipc/localAttachmentRefs';
 import * as pluginEnginesIpc from '../../maker-ipc/pluginEnginesIpc';
 import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
@@ -670,5 +671,61 @@ describe('shared task workdir watch', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('queue attachments rewritten to local copies keep their sent refs for shared task peers', () => {
+  const sentRef = 'cindy-oss-attach:fixture';
+  const localPath = '/host-data/cache/report.pdf';
+
+  function projection() {
+    const item = {
+      clientId: 'q', text: '', persistedContent: JSON.stringify({ text: '', files: [{ name: 'report.pdf', path: sentRef }] }),
+      files: [{ name: 'report.pdf', path: sentRef, url: sentRef, category: 'pdf', ext: '.pdf' }],
+      chatMessage: { clientId: 'q', role: 'user', content: '', files: [{ name: 'report.pdf', path: sentRef }] },
+    };
+    applyLocalAttachmentRefs(item as never, new Map([[sentRef, { url: 'xdt-image://task-a/report.pdf', absPath: localPath }]]));
+    return {
+      sessionId: 'task-a', pendingQueue: [item], recovery: { kind: 'active-turn', item },
+      unsentInputs: [{ generation: 'g', item }],
+    };
+  }
+
+  function expectSentRefsOnly(value: unknown) {
+    const wire = JSON.stringify(value);
+    expect(wire).toContain(sentRef);
+    expect(wire).not.toContain(localPath);
+    expect(wire).not.toContain('xdt-image://');
+    expect(wire).not.toContain('localizedAttachments');
+  }
+
+  it('in pushed projections', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    subscriptions.subscribe(guestA, ['session:task-a']);
+    subscriptions.subscribe('own-task', ['session:task-a']);
+    __testing.forwardPush('maker:input:projection', projection());
+    await vi.advanceTimersByTimeAsync(300);
+    const frame = (peer: string) => transport.sendPush.mock.calls.find((call) => call[0] === peer)?.[2];
+    expectSentRefsOnly(frame(guestA));
+    expect(JSON.stringify(frame('own-task'))).toContain(localPath);
+  });
+
+  it.each([
+    'maker:input:get-projection', 'maker:input:enqueue', 'maker:input:resume', 'maker:input:set-expanded',
+    'maker:input:stop', 'maker:input:remove', 'maker:input:update-text', 'maker:input:update-content',
+    'maker:input:set-edit-lock',
+  ])('in %s replies', async (channel) => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    for (const [index, peer] of [guestA, 'own-task'].entries()) {
+      __testing.sendInvokeResultSafe(transport as never, peer, `request-${index}`,
+        { ok: true, result: projection() }, channel, ['task-a', 'q']);
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    const reply = (peer: string) => transport.sendInvokeResult.mock.calls.find((call) => call[0] === peer)?.[2];
+    expect(reply(guestA)).toMatchObject({ ok: true });
+    expectSentRefsOnly(reply(guestA));
+    expect(JSON.stringify(reply('own-task'))).toContain(localPath);
   });
 });

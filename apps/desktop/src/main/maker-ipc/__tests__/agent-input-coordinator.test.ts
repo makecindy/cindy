@@ -32,6 +32,9 @@ import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.de
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
 import { materializeQueuedOssAttachmentsDeferred, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
+import { redactInputProjectionForSharedGuest } from '../../device-link/sharedTaskMessageOrigin.js';
+import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety.js';
+import { extractIpcError } from '../../../shared/ipcError.js';
 import { rewriteOutboundMedia } from '../../device-link/outboundMedia.js';
 import { withSharedTaskMedia } from '../../device-link/sharedTaskMediaContext.js';
 import Database from 'better-sqlite3';
@@ -67,7 +70,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AppServerResponseError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, isSessionAgentRequestReceipt, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   admitTaskAction,
   bindTaskActionInput,
@@ -30566,4 +30569,204 @@ it('needs attention for a restore-paused Worker whose saved queue already contai
   expect(h.coordinator.canResumeStartupInterruptedTurn(sid)).toBe(true);
   expect(h.coordinator.canResumeStartupInterruptedWorker(sid)).toBe(false);
   expect(h.coordinator.hasPendingInterruptionContinuation(sid, true)).toBe(false);
+});
+
+describe('retrying an input whose cloud attachments were already saved locally', () => {
+  const PDF = { name: 'report.pdf', ext: '.pdf', category: 'pdf' as const, mimeType: 'application/pdf', bytes: Buffer.from('%PDF-1.4 fixture') };
+  const PNG = { name: 'chart.png', ext: '.png', category: 'image' as const, mimeType: 'image/png', bytes: Buffer.from('png fixture') };
+  const TAKEOVER = { attempt: 1, maxAttempts: 5, sessionTotal: 1, error: 'Provider unavailable', reason: 'provider_unavailable' };
+  type Failure = 'before-save' | 'after-save' | 'after-dispatch';
+
+  async function createRetryFixture(sid: string, failure: Failure, attachment: typeof PDF | typeof PNG, text = '') {
+    const { promises: fs } = await import('node:fs');
+    const path = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const { createHash } = await import('node:crypto');
+    const { createImageCacheStore } = await import('../../imageCacheStore.js');
+    const { createBlobStore } = await import('../../cindy-media/blobStore.js');
+    const { isRemoteAttachmentRef, parseRemoteAttachmentRef } = await import('../../device-link/remoteAttachment.js');
+    const { createAttachmentNormalizer } = await import('../normalizeAttachments.js');
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-retry-local-'));
+    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+    const { bytes, name, ext, category, mimeType } = attachment;
+    const cloudRef = buildAttachmentOssRef({ ossKey: `fixture/${name}`, originalName: name, mimeType,
+      size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+    let cloudCopyExists = true;
+    const download = vi.fn(async (_ref: unknown, dest: string) => {
+      if (!cloudCopyExists) throw Object.assign(new Error('not found'), { code: 'OSS_DOWNLOAD_FAILED', status: 404 });
+      await fs.writeFile(dest, bytes);
+    });
+    const removeCloudCopy = vi.fn(async () => { cloudCopyExists = false; });
+    const blobs = createBlobStore({ getUserDataDir: () => root });
+    const normalizer = createAttachmentNormalizer({
+      getTempDir: () => root, getTaskLocation: async () => 'local', imageCacheStore: createImageCacheStore(() => root),
+      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn() },
+      ingestMedia: vi.fn(async (params) => {
+        const buffer = 'buffer' in params && params.buffer ? params.buffer : await fs.readFile((params as { filePath: string }).filePath);
+        const url = `cindy-media://blobs/${createHash('sha256').update(buffer).digest('hex')}${ext}`;
+        const { absPath } = blobs.resolveSafe(url);
+        await fs.mkdir(path.dirname(absPath), { recursive: true });
+        await fs.writeFile(absPath, buffer);
+        return { url, refIds: ['media-ref'] };
+      }) as never,
+      isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: download, removeRemote: removeCloudCopy,
+    });
+    const h = createHarness();
+    const delivered: Buffer[] = [];
+    let attempts = 0;
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'runtime', agentKind: 'claude-code', workDir: '/repo', remoteHostId: null, isTurnRunning: () => false,
+      send: vi.fn(async (message, opts) => {
+        if (typeof message !== 'string' && Array.isArray(message.content)) {
+          for (const block of message.content) {
+            if (block.type === 'file' || block.type === 'image') delivered.push(await fs.readFile((block as { path: string }).path));
+          }
+        }
+        attempts += 1;
+        if (attempts === 1 && failure === 'before-save') throw new Error('provider failed');
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        if (attempts === 1 && failure === 'after-save') throw new Error('provider failed');
+        opts?.onDispatching?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
+      getSession: () => session,
+      closeSession: async () => {}, closeSessionIfCurrent: async () => {}, preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {},
+      checkWorkDirExists: async () => true, isOrcaMcpHydrated: () => true,
+      buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      statDirectory: async () => ({ isDirectory: () => true }),
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/repo',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-4-7' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {},
+      materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
+      prepareSendUserMessage: (id, message, replay) =>
+        normalizer.normalizeUserMessage(id, message as Parameters<typeof normalizer.normalizeUserMessage>[1], replay),
+      createDbMessage: async (id, row) => { await mocks.createMessage(id, row); },
+      isSessionRunningError: () => false, log: { info: () => {}, warn: () => {} },
+    });
+    h.sendToAgent.mockImplementation(async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome);
+    const settle = async (index: number) => {
+      await vi.waitFor(() => expect(h.sendToAgent.mock.results.length).toBeGreaterThan(index));
+      await h.sendToAgent.mock.results[index]!.value.catch(() => {});
+      await flush();
+    };
+    const isImage = category === 'image';
+    const image = { url: cloudRef, mimeType, originalName: name };
+    const file = { name, path: cloudRef };
+    const item = makeItem('q-cloud', text, {
+      persistedContent: JSON.stringify(isImage ? { text, images: [image] } : { text, files: [file] }),
+      files: [{ id: 'file-1', name, path: cloudRef, url: cloudRef, ext, size: bytes.length, category, mimeType }],
+      chatMessage: { clientId: 'q-cloud', role: 'user', content: text, ...(isImage ? { images: [image] } : { files: [file] }) },
+    });
+    const sentItem = structuredClone(item);
+    h.setHasAssistantProgressAfter(async () => false);
+    if (failure === 'after-dispatch') h.setResumableTurnErrorTakeover(TAKEOVER);
+    h.coordinator.enqueue(sid, item);
+    await settle(0);
+    h.setRunning(false);
+    if (failure === 'after-dispatch') {
+      h.coordinator.onTurnEvent(sid, 'error', TAKEOVER.error, { reason: TAKEOVER.reason });
+      await flush();
+    }
+    const savedRows = () => mocks.createMessage.mock.calls.filter((call: unknown[]) => call[0] === sid)
+      .map((call: unknown[]) => JSON.parse((call[1] as { content: string }).content));
+    const retry = async (mode: 'manual' | 'auto') => {
+      if (mode === 'auto') await expect(h.coordinator.autoRetryLastError(sid, TAKEOVER.sessionTotal)).resolves.toBe('resumed');
+      else await h.coordinator.retryLastError(sid);
+      await settle(1);
+    };
+    const retryRecord = () => {
+      const recovery = h.coordinator.getProjection(sid).recovery;
+      if (recovery?.kind !== 'active-turn') throw new Error(`Expected a retry record, got ${recovery?.kind}`);
+      return recovery.item;
+    };
+    return { h, root, sentItem, cloudRef, bytes, delivered, download, removeCloudCopy, retry, retryRecord, savedRows, fs };
+  }
+
+  it.each([
+    ['after-save', 'manual'], ['after-dispatch', 'manual'], ['after-dispatch', 'auto'],
+  ] as const)('sends the saved file when the first attempt failed %s (%s retry)', async (failure, mode) => {
+    const f = await createRetryFixture(`retry-file-${failure}-${mode}`, failure, PDF);
+    expect(f.delivered).toEqual([f.bytes]);
+    expect(f.removeCloudCopy).toHaveBeenCalledOnce();
+    const record = f.retryRecord();
+    const localPath = record.files![0]!.path;
+    await expect(f.fs.readFile(localPath)).resolves.toEqual(f.bytes);
+    expect(record.files![0]!.url).toMatch(/^xdt-image:\/\//);
+    expect(record.chatMessage.files).toEqual([{ name: PDF.name, path: localPath }]);
+    expect(JSON.parse(record.persistedContent)).toEqual({ text: '', files: [{ name: PDF.name, path: localPath }] });
+    expect(JSON.parse(record.persistedContent)).toEqual(f.savedRows()[0]);
+
+    await f.retry(mode);
+    expect(f.delivered).toEqual([f.bytes, f.bytes]);
+    expect(f.download).toHaveBeenCalledOnce();
+    expect(f.savedRows()).toHaveLength(2);
+    expect(f.savedRows()[1]).toEqual(f.savedRows()[0]);
+  });
+
+  it.each(['manual', 'auto'] as const)('sends the saved image on %s retry', async (mode) => {
+    const f = await createRetryFixture(`retry-image-${mode}`, 'after-dispatch', PNG, 'describe it');
+    const record = f.retryRecord();
+    const url = record.files![0]!.url!;
+    expect(url).toMatch(/^cindy-media:\/\/blobs\//);
+    expect(record.files![0]).toMatchObject({ pathOrigin: 'desktop-host' });
+    expect(record.chatMessage.images).toEqual([{ url, mimeType: PNG.mimeType, originalName: PNG.name }]);
+    expect(JSON.parse(record.persistedContent)).toEqual(f.savedRows()[0]);
+    expect(JSON.stringify({ ...record, localizedAttachments: undefined })).not.toContain(f.cloudRef);
+
+    await f.retry(mode);
+    expect(f.delivered).toEqual([f.bytes, f.bytes]);
+    expect(f.download).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the cloud attachment when the first attempt failed before the message was saved', async () => {
+    const f = await createRetryFixture('retry-before-save', 'before-save', PDF);
+    expect(f.removeCloudCopy).not.toHaveBeenCalled();
+    expect(f.savedRows()).toEqual([]);
+    const queued = f.h.coordinator.getProjection('retry-before-save').pendingQueue[0]!;
+    expect(queued.files![0]).toMatchObject({ path: f.cloudRef, url: f.cloudRef });
+    expect(queued.chatMessage.files).toEqual([{ name: PDF.name, path: f.cloudRef }]);
+    expect(JSON.parse(queued.persistedContent).files).toEqual([{ name: PDF.name, path: f.cloudRef }]);
+
+    await f.retry('manual');
+    expect(f.delivered).toEqual([f.bytes, f.bytes]);
+    expect(f.download).toHaveBeenCalledTimes(2);
+    expect(f.removeCloudCopy).toHaveBeenCalledOnce();
+  });
+
+  it.each([PDF, PNG])('keeps the sent $name refs in a redacted projection without touching the retry record', async (attachment) => {
+    const f = await createRetryFixture(`retry-sent-${attachment.name}`, 'after-dispatch', attachment);
+    const recovery = redactInputProjectionForSharedGuest(f.h.coordinator.getProjection(`retry-sent-${attachment.name}`)).recovery;
+    if (recovery?.kind !== 'active-turn') throw new Error('Expected a retry record');
+    const copy = recovery.item;
+    expect(copy).not.toHaveProperty('localizedAttachments');
+    expect(copy.files![0]).toMatchObject({ path: f.cloudRef, url: f.cloudRef });
+    expect(copy.chatMessage).toEqual(f.sentItem.chatMessage);
+    expect(JSON.parse(copy.persistedContent)).toEqual(JSON.parse(f.sentItem.persistedContent));
+    expect(JSON.stringify(copy)).not.toContain(f.root);
+
+    expect(f.retryRecord().files![0]!.path).toContain(f.root);
+    await f.retry('manual');
+    expect(f.delivered).toEqual([f.bytes, f.bytes]);
+    expect(f.download).toHaveBeenCalledOnce();
+  });
+
+  it.each([PDF, PNG])('says the attachment is gone when the saved $name was deleted before the retry', async (attachment) => {
+    const sid = `retry-deleted-${attachment.name}`;
+    const f = await createRetryFixture(sid, 'after-save', attachment);
+    await f.fs.rm(f.retryRecord().files![0]!.path);
+    await f.retry('manual');
+    expect(f.delivered).toEqual([f.bytes]);
+    expect(f.download).toHaveBeenCalledOnce();
+    const error = f.h.coordinator.getProjection(sid).error!;
+    expect(error).toContain('source_unavailable');
+    expect(parseAttachmentSourceUnavailable(extractIpcError(new Error(error)))).toEqual({});
+  });
 });

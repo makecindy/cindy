@@ -9,6 +9,7 @@ import { CHAT_FOLDER_MIME } from '../../shared/chatFolderAttachment.js';
 import { extractChatFolder } from '../file-browser/chat-folder-transfer.js';
 import { createLogger } from '../logger.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
+import type { LocalAttachmentRefs } from './localAttachmentRefs.js';
 import { LEGACY_ATTACH_OSS_SCHEME, type AttachmentIntegrity, type AttachmentOssRef } from '../../shared/attachmentOssRef.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isDangerousAttachmentName, safeAttachmentDisplayName } from '../../shared/attachmentSafety.js';
@@ -538,6 +539,9 @@ async function normalizeUserMessage(
       }
       out.push(block as unknown as RawBlock);
     }
+    if (cleanedImages > 0 && out.length === 0) {
+      throw Object.assign(new Error('No attachment source remains'), { code: 'ENOENT' });
+    }
   } catch (error) {
     await Promise.all(tempFiles.map(discardTempFile));
     rejectAttachmentTransfer(error);
@@ -684,6 +688,7 @@ async function materializeQueuedOssAttachmentsInternal(
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
+  localAttachments?: LocalAttachmentRefs;
 }> {
   if (!item || typeof item !== 'object') return { item };
   const it = item as { files?: unknown; contextFiles?: unknown; persistedContent?: unknown };
@@ -932,6 +937,7 @@ async function materializeQueuedOssAttachmentsInternal(
         ? {
             cleanupAfterAcceptance: cleanupOss,
             cleanupBeforeAcceptance,
+            localAttachments: byRef,
             ...(localParts.length > 0
               ? {
                   cleanupLocalMaterialization: cleanupLocalMaterializations,
@@ -972,6 +978,7 @@ async function materializeDirectSendOssAttachments(
   cleanupAfterAcceptance?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
+  localAttachments?: LocalAttachmentRefs;
 }> {
   if (!message || typeof message !== 'object' || Array.isArray(message)) {
     return { message, sendOpts };
@@ -1090,6 +1097,7 @@ async function materializeDirectSendOssAttachments(
     ...(materialized.cleanupLocalMaterialization
       ? { cleanupLocalMaterialization: materialized.cleanupLocalMaterialization }
       : {}),
+    ...(materialized.localAttachments ? { localAttachments: materialized.localAttachments } : {}),
   };
 }
 

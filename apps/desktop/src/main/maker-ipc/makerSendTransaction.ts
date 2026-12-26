@@ -14,6 +14,7 @@ import {
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import type { LocalAttachmentRefs } from './localAttachmentRefs.js';
 import {
   isIndependentSchedulerOrigin,
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
@@ -466,6 +467,7 @@ export interface MakerSendTransactionDeps {
     cleanupAfterAcceptance?: () => void;
     cleanupBeforeAcceptance?: () => void | Promise<void>;
     cleanupLocalMaterialization?: () => void | Promise<void>;
+    localAttachments?: LocalAttachmentRefs;
   }>;
   createDbMessage(
     sessionId: string,
@@ -661,7 +663,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
   origin?: Record<string, unknown>;
   shouldBroadcast?: () => boolean;
   onPersisting?: () => void;
-  onPersisted?: (signal?: AbortSignal) => void | Promise<void>;
+  onPersisted?: (signal?: AbortSignal, localAttachments?: LocalAttachmentRefs) => void | Promise<void>;
   onPersistFailed?: () => void;
   expectedClearBoundaryMs?: number | null;
   expectedInputGeneration?: number;
@@ -703,7 +705,7 @@ function readPersistUserMessageOption(sendOpts: MakerSendOptions): {
       ? { onPersisting: persist.onPersisting as () => void }
       : {}),
     ...(typeof persist.onPersisted === 'function'
-      ? { onPersisted: persist.onPersisted as (signal?: AbortSignal) => void | Promise<void> }
+      ? { onPersisted: persist.onPersisted as (signal?: AbortSignal, localAttachments?: LocalAttachmentRefs) => void | Promise<void> }
       : {}),
     ...(typeof persist.onPersistFailed === 'function'
       ? { onPersistFailed: persist.onPersistFailed as () => void }
@@ -1912,6 +1914,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
+      let localAttachments: LocalAttachmentRefs | undefined;
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
       let awaitingSendAck = false;
@@ -1934,6 +1937,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         cleanupAfterAcceptance = materialized.cleanupAfterAcceptance;
         cleanupBeforeAcceptance = materialized.cleanupBeforeAcceptance;
         cleanupLocalMaterialization = materialized.cleanupLocalMaterialization;
+        localAttachments = materialized.localAttachments;
       }
       const cleanupRejectedMaterialization = async (): Promise<void> => {
         if (userMessagePersisted) {
@@ -2774,7 +2778,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 userMessagePersisted = true;
                 persistedBatchRows.add(persistUserMessage.clientId);
                 await rewindPersistedUserMessageAfterClearIfStale();
-                await persistUserMessage.onPersisted?.(signal);
+                await persistUserMessage.onPersisted?.(signal, localAttachments);
               }
               }
             : directPreDispatchHook ? async (signal) => {
