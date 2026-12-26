@@ -427,6 +427,7 @@ import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuot
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import {
   mergeCloudPrependMessages,
+  resolveCompanionCloudScrollbackBotId,
   useCompanionCloudScrollback,
 } from '@/features/bots/useCompanionCloudScrollback';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -7210,9 +7211,17 @@ function CCAgentSessionContent({
     readingLocation?.sessionId !== sessionId;
   const embeddedWorker = navigationMode === 'sidebar-embedded' && isOrcaMode && !remoteDeviceId;
   const historyClearedAtMs = session?.clearedAt ? Date.parse(session.clearedAt) : null;
+  const cloudScrollbackBotId = resolveCompanionCloudScrollbackBotId({
+    botChatIdentity,
+    session,
+    companionStatus: leadCompanion?.status,
+    remoteDeviceId,
+    readOnly,
+    sideChatCreatedAt,
+  });
   const cloudScrollback = useCompanionCloudScrollback({
-    enabled: Boolean(botChatIdentity?.canonicalChat && !botChatIdentity.deviceId && !readOnly && !sideChatCreatedAt),
-    botId: botChatIdentity?.id ?? null,
+    enabled: cloudScrollbackBotId !== null,
+    botId: cloudScrollbackBotId,
     sessionId: confirmedSessionId,
     localHasMore: hasMoreMessages,
     clearedAtMs: historyClearedAtMs !== null && Number.isFinite(historyClearedAtMs) ? historyClearedAtMs : null,
