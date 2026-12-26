@@ -451,7 +451,7 @@ describe('active-catalog discovered augment', () => {
     const route = { baseUrl, wireProtocol: 'anthropic-messages' as const };
     const apiKeyConfig = {
       id: 'minimax-apikey', name: 'MiniMax API',
-      auth: { method: 'api-key' as const },
+      auth: { method: 'apiKey' as const },
       runtimes: {
         'claude-code': {
           catalogPresetId: 'minimax-cn',
