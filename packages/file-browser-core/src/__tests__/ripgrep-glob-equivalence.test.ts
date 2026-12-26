@@ -57,19 +57,20 @@ function runSearcherMatches(
   query: string,
   caseSensitive: boolean,
   maxMatches = 1000,
-): Promise<{ hits: string[]; truncated: boolean }> {
+  exclude?: string[],
+): Promise<{ hits: string[]; truncated: boolean; total: number }> {
   const searcher = new RipgrepSearcher({
     rgPath: 'rg',
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
   const matches: SearchMatch[] = [];
   return new Promise((resolve, reject) => {
-    const searchId = searcher.start({ query, workdir, caseSensitive, maxMatches });
+    const searchId = searcher.start({ query, workdir, caseSensitive, maxMatches, exclude });
     searcher.on('event', (ev: SearchEvent) => {
       if (ev.searchId !== searchId) return;
       if (ev.type === 'match') matches.push(ev);
       else if (ev.type === 'end') {
-        resolve({ hits: matches.map((m) => `${m.relPath}:${m.lineNumber}`).sort(), truncated: ev.truncated });
+        resolve({ hits: matches.map((m) => `${m.relPath}:${m.lineNumber}`).sort(), truncated: ev.truncated, total: ev.totalMatches });
       } else if (ev.type === 'error') reject(new Error(ev.message));
     });
   });
@@ -89,6 +90,18 @@ describe('RipgrepSearcher brace glob real rg equivalence', () => {
     const limited = await runSearcherMatches(dir, 'needle', true, 200);
     expect(limited.hits).toHaveLength(200);
     expect(limited.truncated).toBe(true);
+  });
+
+  it.skipIf(!hasRealRg)('neither returns nor counts matches in an excluded folder', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-exclude-')));
+    tempDirs.push(dir);
+    for (const name of ['Data [x]/deep', 'open/Data [x]', 'École ']) {
+      await fs.mkdir(path.join(dir, name), { recursive: true });
+      await fs.writeFile(path.join(dir, name, 'a.json'), 'needle\n'.repeat(3));
+    }
+    const found = await runSearcherMatches(dir, 'needle', true, 3, ['data [x]', 'École ']);
+    expect(found.hits).toEqual([1, 2, 3].map((line) => `open/Data [x]/a.json:${line}`));
+    expect(await runSearcherMatches(dir, 'needle', true, 4, ['data [x]', 'École '])).toMatchObject({ total: 3, truncated: false });
   });
 
   it.skipIf(!hasRealRg)('matches the exact same files as individual --iglob arguments across extensions, dotfiles, compound exts, and filenames', async () => {

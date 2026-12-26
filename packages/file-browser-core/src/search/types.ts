@@ -3,6 +3,7 @@ export interface SearchQuery {
   query: string;
   caseSensitive: boolean;
   maxMatches: number;
+  exclude?: readonly string[];
 }
 
 export interface SubmatchSpan {

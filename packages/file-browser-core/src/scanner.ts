@@ -66,7 +66,7 @@ export interface FileStat {
   mtimeMs: number;
 }
 
-function assertInsideWorkdir(workdir: string, relPath: string): string {
+export function assertInsideWorkdir(workdir: string, relPath: string): string {
   if (
     path.posix.isAbsolute(relPath) ||
     path.win32.isAbsolute(relPath) ||
@@ -442,6 +442,7 @@ export async function writeFile(
   relPath: string,
   content: string,
   expectedResolvedPath?: string,
+  assertCurrent?: () => void,
 ): Promise<{ size: number; mtimeMs: number; resolvedPath: string }> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot write workdir root');
@@ -454,6 +455,7 @@ export async function writeFile(
         || await assertRealPathInsideWorkdir(workdir, abs) !== realAbs)) {
       throw new Error('FILE_TARGET_CHANGED: file target changed; reopen the file before saving');
     }
+    assertCurrent?.();
   };
   await assertTarget();
 
@@ -548,11 +550,13 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
 export async function createFile(
   workdir: string,
   relPath: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot create at workdir root');
   const abs = path.join(workdir, sub);
   await assertRealParentInsideWorkdir(workdir, abs);
+  assertCurrent?.();
   const handle = await fs.open(abs, 'wx');
   await handle.close();
   const st = await fs.stat(abs);
@@ -562,11 +566,13 @@ export async function createFile(
 export async function createFolder(
   workdir: string,
   relPath: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot create at workdir root');
   const abs = path.join(workdir, sub);
   await assertRealParentInsideWorkdir(workdir, abs);
+  assertCurrent?.();
   await fs.mkdir(abs, { recursive: false });
   const st = await fs.stat(abs);
   return { relPath: sub, type: 'directory', size: 0, mtimeMs: st.mtimeMs };
@@ -576,6 +582,7 @@ export async function renameEntry(
   workdir: string,
   fromRel: string,
   toRel: string,
+  assertCurrent?: () => void,
 ): Promise<FileStat> {
   const fromSub = assertInsideWorkdir(workdir, fromRel);
   const toSub = assertInsideWorkdir(workdir, toRel);
@@ -617,6 +624,7 @@ export async function renameEntry(
       if (code !== 'ENOENT') throw err;
     }
   }
+  assertCurrent?.();
   await fs.rename(source, absTo);
   return {
     relPath: toSub,
@@ -626,12 +634,13 @@ export async function renameEntry(
   };
 }
 
-export async function deleteEntry(workdir: string, relPath: string): Promise<void> {
+export async function deleteEntry(workdir: string, relPath: string, assertCurrent?: () => void): Promise<void> {
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot delete workdir root');
   const abs = path.join(workdir, sub);
   await assertRealPathInsideWorkdir(workdir, abs);
   const entryAbs = path.join(await assertRealPathInsideWorkdir(workdir, path.dirname(abs)), path.basename(abs));
+  assertCurrent?.();
   await fs.rm(entryAbs, { recursive: true, force: true });
 }
 

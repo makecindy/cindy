@@ -282,6 +282,20 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(args).toContain('--max-count=100');
   });
 
+  it('leaves excluded folders out after the text-file globs, so nothing in them is counted', async () => {
+    let args: readonly string[] = [];
+    spawnHandler = (_command, actualArgs) => {
+      args = actualArgs ?? [];
+      return createFakeChild(1);
+    };
+    const RipgrepSearcher = await importSearcher();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger: makeLogger() });
+    const id = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 1, exclude: ['data/cn', 'École/a*[b]{c} '] });
+    await waitForSearch(searcher, id);
+    const globs = args.filter((_arg, index) => index > 0 && args[index - 1] === '--iglob');
+    expect(globs.slice(-2)).toEqual(['!/data/cn', '!/École/a??b??c??']);
+  });
+
   it('handles empty lists, singletons, special glob characters, and chunk limits in buildTextFileGlobArgs', async () => {
     const { buildTextFileGlobArgs } = await import('../search/RipgrepSearcher.js');
 

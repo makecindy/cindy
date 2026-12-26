@@ -1,0 +1,514 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { getTableColumns } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import WebSocket from 'ws';
+import { DeviceLinkClient, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, FILE_BROWSER_EVENT_CHANNEL,
+  FILE_BROWSER_REMOTE_OP_CHANNEL as channel, fsWatchTopic, PROTOCOL_VERSION, sharedTaskGuestPeer } from '@cindy/device-link';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { createInvokeRegistry } from '../../../desktop/src/main/device-link/invokeRegistryCore.js';
+import { setSharedTaskDispatchHost } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
+import * as subscriptions from '../../../desktop/src/main/device-link/subscriptions.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { holdError } from '../agent/profile-hold.js';
+import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import { createHostDeviceLink } from '../device-link.js';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { startClassicDeviceLinkRelay } from '../test-support/classic-device-link-relay.mjs';
+import { registerDeviceFileBrowser, wireDeviceFileSource } from './device-file-browser.js';
+
+const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'device-files-')));
+const home = path.join(base, 'home');
+process.env.HOME = process.env.USERPROFILE = home;
+process.once('exit', () => fs.rmSync(base, { recursive: true, force: true }));
+
+const PRIVATE = 'marker-d3-private';
+const guestPeer = sharedTaskGuestPeer('shared', 'member', 'guest');
+
+async function until(condition: () => boolean) {
+  for (let turn = 0; turn < 200_000; turn++) {
+    if (condition()) return;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  throw new Error('Condition was not reached');
+}
+
+function setup(t: TestContext) {
+  const root = fs.mkdtempSync(path.join(base, 'case-'));
+  const profileDir = path.join(root, 'CindyHost', resolveHostRegion());
+  const dirs = { repo: path.join(root, 'repo'), companion: path.join(root, 'team', 'companion'), plain: path.join(root, 'plain'),
+    chat: path.join(profileDir, 'workspaces', 'chat'), ssh: path.join(home, '.ssh') };
+  for (const dir of [...Object.values(dirs), path.join(dirs.repo, 'src')]) fs.mkdirSync(dir, { recursive: true });
+  for (const dir of [...Object.values(dirs), profileDir, root]) fs.writeFileSync(path.join(dir, 'note.txt'), PRIVATE);
+  fs.symlinkSync(root, path.join(dirs.repo, 'outside'), 'junction');
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId: 'A' });
+  fs.mkdirSync(ownerScopedUserDataPath(), { recursive: true });
+  const sql = new Database(path.join(ownerScopedUserDataPath(), 'session.sqlite'));
+  sql.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  sql.exec('CREATE TABLE sessions (' + Object.values(getTableColumns(sessions))
+    .map(c => c.name + ' ' + c.getSQLType() + (c.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  sql.exec('CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, hidden_at INTEGER)');
+  sql.exec('CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT)');
+  const insert = sql.prepare("INSERT INTO sessions(id,status,working_dir,remote_host_id,source) VALUES(?,'idle',?,?,?)");
+  insert.run('task', dirs.repo, null, 'desktop');
+  insert.run('chat', dirs.chat, null, 'desktop');
+  insert.run('companion', dirs.companion, null, 'bot');
+  insert.run('remote', '/srv/ssh', 'ssh-fixture', 'desktop');
+  const db = createDbClientForHandle({ db: sql, drizzle: drizzle(sql) as never });
+  setCurrentDbClient(db, 'A');
+  t.after(() => {
+    clearCurrentDbClient(db);
+    sql.close();
+    commitVolatileAppSession('signed-out', null, true);
+    setSharedTaskDispatchHost(null);
+  });
+  return { ...dirs, root, profileDir, sql, db, note: path.join(dirs.repo, 'note.txt') };
+}
+type World = ReturnType<typeof setup>;
+
+function fakeWatch(t: TestContext) {
+  const watchers: { dir: string; closed: boolean; change(name: string): void }[] = [];
+  const original = fs.watch;
+  fs.watch = ((dir: string, _options: unknown, changed: (type: string, name: string) => void) => {
+    const watcher = { dir, closed: false, change: (name: string) => changed('change', name) };
+    watchers.push(watcher);
+    return Object.assign(new EventEmitter(), { close() { watcher.closed = true; } });
+  }) as never;
+  syncBuiltinESMExports();
+  t.after(() => { fs.watch = original; syncBuiltinESMExports(); });
+  return watchers;
+}
+
+function routed(t: TestContext, w: World, rg = 'rg') {
+  const registry = createInvokeRegistry();
+  const pushes: { payload: unknown; owner: unknown }[] = [];
+  const state = { connection: {}, epoch: '1', held: null as string | null, generation: 0, enabled: true, trusted: true,
+    live: true, share: true, canWrite: true };
+  const guest = { author: { sharedTaskId: 'shared', memberId: 'member', sessionId: 'task', accountId: 'other', displayName: 'Member' },
+    isCurrent: () => state.share,
+    authorize: (permission: string) => state.share && (permission === 'file.read' || (permission === 'file.write' && state.canWrite)) };
+  setSharedTaskDispatchHost({ capturePeer: (id: string) => id === guestPeer ? guest : null } as never);
+  const hold = () => state.held;
+  wireDeviceFileSource({ hostWriteRefusal: hold, agentGraph: { getRipgrepBinaryPath: () => rg } } as never);
+  const files = registerDeviceFileBrowser({
+    registry, profileDir: w.profileDir, hostWriteRefusal: hold, current: () => state.live,
+    authority: {
+      controllerAllowed: id => id === 'phone' && state.trusted,
+      readDeviceLinkSettings: () => ({ remoteControlEnabled: state.enabled }),
+      access: { deviceAccessGeneration: () => 0, isControllerAccessAllowed: () => true, remoteControlAccessGeneration: () => 0 },
+      dispatch: {
+        captureInboundController(id) {
+          const link = state.connection;
+          return () => link === state.connection && (id === 'phone' || id === guestPeer);
+        },
+        remoteInvokeEpoch: () => state.epoch,
+      },
+    },
+    assertWritable() { if (state.held) throw holdError(state.held); },
+    holdGeneration: () => state.generation,
+    push: (_channel, payload, owner) => { pushes.push({ payload, owner }); },
+  });
+  t.after(files.dispose);
+  const call = (op: string, input: object = {}, peer = 'phone', beforeHandler?: () => unknown) =>
+    files.admit(peer, channel, async () => {
+      await beforeHandler?.();
+      return runDeviceLinkInvokeContext({ channel, controllerDeviceId: peer, sharedTask: peer === guestPeer ? guest as never : undefined },
+        () => registry.dispatch(channel, [{ op, workdir: w.repo, relPath: 'note.txt', ...input }]));
+    });
+  return { files, registry, state, call, pushes };
+}
+
+async function refused(request: Promise<unknown>, reason = /PERMISSION_DENIED/) {
+  const reply = await request.then(value => JSON.stringify(value), (error: Error) => String(error));
+  assert.match(reply, reason);
+  assert.doesNotMatch(reply, new RegExp(PRIVATE));
+}
+const ok = async (request: Promise<unknown>) => {
+  const reply = await request as { ok: boolean };
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  return reply;
+};
+
+test('a paired phone browses, reads and edits a workspace, and nothing is served without an admitted request', async t => {
+  const w = setup(t);
+  const { call, registry } = routed(t, w);
+  assert.deepEqual(await call('caps'), { ok: true, gzip: true, showIgnoredDirs: true, completeDirectoryListing: true,
+    fileRead: false, dirExport: false, folderAttachment: false });
+  assert.match(JSON.stringify(await call('listDir', { relPath: '' })), /note\.txt/);
+  assert.match(JSON.stringify(await call('readFile')), new RegExp(PRIVATE));
+  assert.equal((await call('stat') as { size: number }).size, PRIVATE.length);
+  await ok(call('writeFile', { content: 'edited' }));
+  assert.equal(fs.readFileSync(w.note, 'utf8'), 'edited');
+  await ok(call('createFolder', { relPath: 'docs' }));
+  await ok(call('createFile', { relPath: 'docs/new.md' }));
+  await ok(call('renameEntry', { fromRel: 'docs/new.md', toRel: 'docs/kept.md' }));
+  assert.ok(fs.existsSync(path.join(w.repo, 'docs', 'kept.md')));
+  await ok(call('deleteEntry', { relPath: 'docs' }));
+  assert.equal(fs.existsSync(path.join(w.repo, 'docs')), false);
+  fs.writeFileSync(path.join(w.repo, 'logo.png'), Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+  await ok(call('thumbnail', { relPath: 'logo.png' }));
+  for (const op of ['fileUrl', 'exportFileStart', 'exportDirStart']) await refused(call(op), /REMOTE_UNSUPPORTED/);
+  await refused(call('constructor'), /unknown op/);
+  await refused(registry.dispatch(channel, [{ op: 'readFile', workdir: w.repo, relPath: 'note.txt' }]));
+  await refused(call('readFile', {}, 'stranger'));
+  await refused(call('readFile', { workdir: '/srv/ssh' }), /UNSUPPORTED_CAPABILITY/);
+});
+
+test('a request stays bound to the link, sign-in and account it arrived with', async t => {
+  const w = setup(t);
+  const { call, state } = routed(t, w);
+  for (const change of [
+    () => { state.connection = {}; },
+    () => { state.epoch += '1'; },
+    () => { state.enabled = false; },
+    () => { state.trusted = false; },
+    () => { state.live = false; },
+    () => { setCurrentDbClient(createDbClientForHandle({ db: w.sql, drizzle: drizzle(w.sql) as never }), 'A'); },
+    () => { commitVolatileAppSession('cloud', 'B', true); },
+  ]) {
+    for (const [op, input] of [['readFile', {}], ['writeFile', { content: 'late' }], ['deleteEntry', {}]] as const) {
+      state.enabled = state.trusted = state.live = true;
+      setCurrentDbClient(w.db, 'A');
+      commitVolatileAppSession('cloud', 'A', true);
+      await refused(call(op, input, 'phone', change));
+      assert.equal(fs.readFileSync(w.note, 'utf8'), PRIVATE);
+    }
+  }
+});
+
+test('every write is refused while held, and a write from before the hold stays refused after it ends', async t => {
+  const w = setup(t);
+  const { call, state } = routed(t, w);
+  const writes = [['writeFile', { content: 'late' }], ['createFile', { relPath: 'new.txt' }], ['createFolder', { relPath: 'new' }],
+    ['renameEntry', { fromRel: 'note.txt', toRel: 'moved.txt' }], ['deleteEntry', {}]] as const;
+  const before = fs.readdirSync(w.repo).sort();
+  const untouched = () => {
+    assert.deepEqual(fs.readdirSync(w.repo).sort(), before);
+    assert.equal(fs.readFileSync(w.note, 'utf8'), PRIVATE);
+  };
+  for (const [op, input] of writes) {
+    state.held = 'handing over';
+    await refused(call(op, input), /handing over/);
+    assert.match(JSON.stringify(await call('readFile')), new RegExp(PRIVATE));
+    state.held = null;
+    await refused(call(op, input, 'phone', () => { state.generation++; }), /PRECONDITION_FAILED/);
+    untouched();
+    const realpath = fs.promises.realpath;
+    let checks = 0;
+    let holdAt = 0;
+    fs.promises.realpath = (async (...args: Parameters<typeof realpath>) => {
+      if (++checks === holdAt) state.held = 'handing over';
+      return realpath(...args);
+    }) as never;
+    syncBuiltinESMExports();
+    try {
+      holdAt = Infinity;
+      await call('stat');
+      for (holdAt = 1; ; holdAt++) {
+        checks = 0;
+        state.held = null;
+        const reply = JSON.stringify(await call(op, input).catch((error: Error) => String(error)));
+        if (checks < holdAt) break;
+        assert.match(reply, /handing over/);
+        untouched();
+      }
+      assert.ok(holdAt > 2);
+    } finally {
+      fs.promises.realpath = realpath;
+      syncBuiltinESMExports();
+      state.held = null;
+    }
+    fs.rmSync(w.repo, { recursive: true });
+    fs.mkdirSync(path.join(w.repo, 'src'), { recursive: true });
+    fs.writeFileSync(w.note, PRIVATE);
+    fs.symlinkSync(w.root, path.join(w.repo, 'outside'), 'junction');
+  }
+});
+
+test('path escapes, sensitive files, the Cindy profile and hidden companion folders are refused for reads and writes', async t => {
+  const w = setup(t);
+  const { call } = routed(t, w);
+  for (const relPath of ['../note.txt', 'outside/note.txt']) {
+    await refused(call('readFile', { relPath }), /escape|outside|READ_FAILED/i);
+    await refused(call('writeFile', { relPath, content: 'late' }), /escape|outside/i);
+    await refused(call('deleteEntry', { relPath }), /escape|outside/i);
+  }
+  const blocked = [[home, '.ssh/note.txt'], [w.ssh, 'note.txt'], [path.join(home, '.ssh', '..'), '.ssh/note.txt'],
+    [w.profileDir, 'note.txt'], [path.dirname(w.profileDir), resolveHostRegion() + '/note.txt'],
+    [w.companion, 'note.txt'], [w.root, 'team/companion/note.txt'], [w.profileDir, 'workspaces/chat/up/note.txt'],
+    [home, '.ssh\\note.txt'], [w.root, 'team\\companion\\note.txt'], [w.root, path.relative(w.root, w.profileDir).split(path.sep).join('\\') + '\\note.txt']];
+  fs.symlinkSync(w.profileDir, path.join(w.chat, 'up'), 'junction');
+  for (const [name, target] of [['keys', w.ssh], ['friend', w.companion], ['data', w.profileDir]]) {
+    const alias = path.join(w.root, name);
+    fs.symlinkSync(target, alias, 'junction');
+    blocked.push([alias, 'note.txt']);
+  }
+  if (process.platform === 'darwin') {
+    blocked.push([home, '.SSH/note.txt']);
+    for (const alias of ['/System/Volumes/Data', '/.nofollow']) blocked.push([alias + w.profileDir, 'note.txt'], [alias + home, '.ssh/note.txt']);
+  }
+  w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('wide','idle',?,'desktop')").run(w.root);
+  for (const [workdir, relPath] of blocked) {
+    for (const op of ['readFile', 'stat', 'thumbnail', 'deleteEntry']) await refused(call(op, { workdir, relPath }));
+    await refused(call('writeFile', { workdir, relPath, content: 'late' }));
+    await refused(call('createFile', { workdir, relPath: relPath + '.new' }));
+  }
+  await refused(call('renameEntry', { workdir: home, fromRel: '.ssh', toRel: 'open' }));
+  await refused(call('renameEntry', { workdir: w.root, fromRel: 'plain/note.txt', toRel: 'team/companion/in.txt' }));
+  await refused(call('renameEntry', { workdir: w.root, fromRel: 'team', toRel: 'open' }));
+  await refused(call('deleteEntry', { workdir: w.root, relPath: 'team' }));
+  for (const dir of [w.companion, w.profileDir]) fs.symlinkSync(w.plain, path.join(dir, 'way-out'), 'junction');
+  for (const alias of ['friend', 'data']) {
+    await refused(call('deleteEntry', { workdir: w.root, relPath: alias + '/way-out' }));
+    await refused(call('renameEntry', { workdir: w.root, fromRel: alias + '/way-out', toRel: 'plain/taken' }));
+  }
+  await refused(call('deleteEntry', { workdir: path.dirname(w.chat), relPath: 'chat' }));
+  await refused(call('deleteEntry', { workdir: w.root, relPath: 'CindyHost' }));
+  await refused(call('deleteEntry', { workdir: base, relPath: 'home' }));
+  for (const dir of [w.companion, w.profileDir]) assert.ok(fs.lstatSync(path.join(dir, 'way-out')).isSymbolicLink());
+  for (const dir of [w.profileDir, w.companion, w.ssh, w.root, w.chat])
+    assert.equal(fs.readFileSync(path.join(dir, 'note.txt'), 'utf8'), PRIVATE);
+  assert.match(JSON.stringify(await call('readFile', { workdir: w.chat })), new RegExp(PRIVATE));
+  assert.match(JSON.stringify(await call('readFile', { workdir: w.plain })), new RegExp(PRIVATE));
+  w.sql.exec("INSERT INTO bot_profiles VALUES('bot','active',NULL); INSERT INTO bot_session_links VALUES('companion','bot')");
+  assert.match(JSON.stringify(await call('readFile', { workdir: w.companion })), new RegExp(PRIVATE));
+});
+
+test('a linked profile path still opens its session folders and nothing else', async t => {
+  const w = setup(t);
+  const linked = path.join(base, path.basename(w.root) + '-linked');
+  fs.symlinkSync(w.root, linked, 'junction');
+  const profileDir = path.join(linked, path.relative(w.root, w.profileDir));
+  const chat = path.join(profileDir, 'workspaces', 'chat');
+  w.sql.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'chat'").run(chat);
+  const { call } = routed(t, { ...w, profileDir });
+  assert.match(JSON.stringify(await call('readFile', { workdir: chat })), new RegExp(PRIVATE));
+  for (const workdir of [profileDir, w.profileDir]) await refused(call('readFile', { workdir }));
+});
+
+test('a companion with a custom folder opens through its link, and a hidden one stays closed by either path', async t => {
+  const w = setup(t);
+  const add = w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES(?,'idle',?,?)");
+  const folders = ['shown', 'closed'].map(name => {
+    const link = path.join(w.profileDir, 'workspaces', name);
+    const real = path.join(w.root, 'custom-' + name);
+    fs.mkdirSync(real);
+    fs.writeFileSync(path.join(real, 'note.txt'), PRIVATE);
+    fs.symlinkSync(real, link, 'junction');
+    add.run(name, link, name === 'shown' ? 'desktop' : 'bot');
+    return { link, real };
+  });
+  const { call } = routed(t, w);
+  for (const workdir of [folders[0].link, folders[0].real]) {
+    assert.match(JSON.stringify(await call('readFile', { workdir })), new RegExp(PRIVATE));
+    assert.match(JSON.stringify(await call('listDir', { workdir, relPath: '' })), /note\.txt/);
+    await ok(call('writeFile', { workdir, content: PRIVATE }));
+  }
+  for (const workdir of [folders[1].link, folders[1].real]) {
+    await refused(call('readFile', { workdir }));
+    await refused(call('listDir', { workdir, relPath: '' }));
+    await refused(call('writeFile', { workdir, content: 'late' }));
+  }
+});
+
+test('the folder that is checked is the folder that is listed, searched and watched', async t => {
+  const w = setup(t);
+  const watchers = fakeWatch(t);
+  const { call, files } = routed(t, w);
+  t.after(() => subscriptions.clearAll());
+  for (const op of ['listAllFiles', 'searchCollect'])
+    await refused(call(op, { workdir: w.profileDir, relPath: 'workspaces/chat', query: PRIVATE }));
+  const linked = path.join(home, 'linked');
+  const own = path.join(w.repo, '.ssh');
+  for (const dir of [linked, own]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(own, 'own.txt'), '');
+  fs.symlinkSync(linked, path.join(w.repo, 'pkg'), 'junction');
+  const workdir = [w.repo, 'pkg', '..', '.ssh'].join(path.sep);
+  const listed = JSON.stringify(await call('listDir', { workdir, relPath: '' }));
+  assert.match(listed, /own\.txt/);
+  assert.doesNotMatch(listed, /note\.txt/);
+  subscriptions.subscribe('phone', [fsWatchTopic(workdir)]);
+  await until(() => watchers.length === 1 || files.watching() === 0);
+  assert.deepEqual(watchers.map(watcher => watcher.dir), [own]);
+});
+
+test('a home folder that is itself a blocked system folder keeps its workspaces', { skip: process.platform === 'win32' }, async t => {
+  const { call } = routed(t, setup(t));
+  const hosts = { workdir: '/etc', relPath: 'hosts' };
+  await refused(call('stat', hosts));
+  process.env.HOME = '/etc';
+  try { assert.equal((await call('stat', hosts) as { type: string }).type, 'file'); }
+  finally { process.env.HOME = home; }
+});
+
+test('file lists and searches leave out sensitive, profile and hidden files below a wider folder', { skip: process.platform === 'win32' }, async t => {
+  const w = setup(t);
+  const rg = path.join(w.root, 'rg');
+  const accented = path.join(w.root, 'École');
+  fs.mkdirSync(accented);
+  w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('accented','idle',?,'bot')").run(accented);
+  const names = ['home/.ssh/note.txt', ...[accented, w.companion, w.profileDir, w.plain].map(dir => path.join(path.relative(base, dir), 'note.txt'))];
+  const search = (honours: boolean) => fs.writeFileSync(rg, `#!${process.execPath}
+const args = process.argv.slice(2);
+const ascii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+const left = ${honours} ? args.filter(arg => arg.startsWith('!/')).map(arg => ascii(arg.slice(2))) : [];
+const names = ${JSON.stringify(names)}.filter(name => !left.some(dir => (ascii(name) + '/').startsWith(dir + '/')));
+process.stdout.write(args[0] === '--files' ? names.map(name => './' + name + '\\0').join('') : names.map(name =>
+  JSON.stringify({ type: 'match', data: { path: { text: ${JSON.stringify(base)} + '/' + name }, lines: { text: 'hit' }, line_number: 1, submatches: [] } }) + '\\n').join(''));
+`, { mode: 0o755 });
+  const { call } = routed(t, w, rg);
+  for (const honours of [false, true]) {
+    search(honours);
+    for (const [op, input] of [['listAllFiles', {}], ['searchCollect', { query: 'hit' }]] as const) {
+      const reply = await call(op, { workdir: base, relPath: undefined, ...input }) as { totalMatches?: number };
+      assert.match(JSON.stringify(reply), /plain/);
+      assert.doesNotMatch(JSON.stringify(reply), /\.ssh|companion|CindyHost|cole/);
+      if (honours && op === 'searchCollect') assert.equal(reply.totalMatches, 1);
+    }
+  }
+});
+
+test('a shared-task guest reaches only the shared workspace, and only with the permission it still has', async t => {
+  const w = setup(t);
+  const { call, state } = routed(t, w);
+  assert.match(JSON.stringify(await call('readFile', {}, guestPeer)), new RegExp(PRIVATE));
+  await ok(call('writeFile', { content: PRIVATE }, guestPeer));
+  for (const workdir of [w.root, w.plain, w.chat, path.join(w.repo, 'src')])
+    await refused(call('readFile', { workdir }, guestPeer));
+  await refused(call('writeFile', { workdir: w.plain, content: 'late' }, guestPeer));
+  await refused(call('readFile', { relPath: '../plain/note.txt' }, guestPeer), /escape|outside|READ_FAILED/i);
+  const inner = path.join(w.repo, 'inner');
+  fs.mkdirSync(inner);
+  fs.writeFileSync(path.join(inner, 'note.txt'), PRIVATE);
+  const own = (dir: string, source: string) => w.sql.prepare("UPDATE sessions SET working_dir = ?, source = ? WHERE id = 'companion'").run(dir, source);
+  own(inner, 'bot');
+  await refused(call('readFile', { relPath: 'inner/note.txt' }, guestPeer));
+  own(w.companion, 'bot');
+  w.sql.exec("UPDATE sessions SET source = 'bot' WHERE id = 'task'");
+  assert.match(JSON.stringify(await call('readFile', {}, guestPeer)), new RegExp(PRIVATE));
+  w.sql.exec("UPDATE sessions SET source = 'desktop' WHERE id = 'task'");
+  const moved = () => { w.sql.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'task'").run(w.plain); };
+  await refused(call('readFile', {}, guestPeer, moved));
+  w.sql.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'task'").run(w.repo);
+  state.canWrite = false;
+  await refused(call('writeFile', { content: 'late' }, guestPeer));
+  await refused(call('deleteEntry', {}, guestPeer));
+  await refused(call('readFile', {}, guestPeer, () => { state.share = false; }));
+  assert.equal(fs.readFileSync(w.note, 'utf8'), PRIVATE);
+});
+
+test('a folder watch follows its subscription and sign-in, survives a hold and never starts on a refused folder', async t => {
+  const w = setup(t);
+  const watchers = fakeWatch(t);
+  const { files, state, pushes } = routed(t, w);
+  t.after(() => subscriptions.clearAll());
+  const topic = fsWatchTopic(w.repo);
+  subscriptions.subscribe('phone', [topic]);
+  subscriptions.subscribe('tablet', [topic]);
+  await until(() => watchers.length === 1);
+  state.held = 'handing over';
+  watchers[0].change('note.txt');
+  await until(() => pushes.length === 1);
+  assert.deepEqual(pushes[0].payload, { workdir: w.repo, type: 'change', relPath: 'note.txt' });
+  assert.equal((pushes[0].owner as { dataOwnerId: string }).dataOwnerId, 'A');
+  subscriptions.unsubscribe('phone', [topic]);
+  assert.equal(watchers[0].closed, false);
+  subscriptions.unsubscribe('tablet', [topic]);
+  assert.equal(watchers[0].closed, true);
+  subscriptions.subscribe('phone', [w.companion, w.profileDir, w.ssh, '/srv/ssh'].map(fsWatchTopic));
+  await until(() => files.watching() === 0);
+  assert.equal(watchers.length, 1);
+  subscriptions.subscribe('phone', [topic]);
+  subscriptions.unsubscribe('phone', [topic]);
+  await until(() => files.watching() === 0);
+  subscriptions.subscribe('phone', [topic]);
+  await until(() => watchers.at(-1)?.closed === false);
+  commitVolatileAppSession('cloud', 'B', true);
+  setCurrentDbClient(w.db, 'B');
+  const old = watchers.at(-1)!;
+  subscriptions.subscribe('phone', [topic]);
+  assert.equal(old.closed, true);
+  await until(() => watchers.at(-1) !== old);
+  watchers.at(-1)!.change('note.txt');
+  await until(() => pushes.length === 2);
+  assert.equal((pushes[1].owner as { dataOwnerId: string }).dataOwnerId, 'B');
+  commitVolatileAppSession('cloud', 'A', true);
+  watchers.at(-1)!.change('note.txt');
+  await until(() => watchers.at(-1)!.closed);
+  assert.equal(pushes.length, 2);
+  setCurrentDbClient(w.db, 'A');
+  subscriptions.subscribe('phone', [fsWatchTopic(w.root)]);
+  await until(() => watchers.at(-1)?.closed === false);
+  for (const name of ['team/companion/note.txt', 'CindyHost/note.txt', 'plain/note.txt'])
+    watchers.at(-1)!.change(name.replace('CindyHost', path.relative(w.root, w.profileDir)));
+  await until(() => pushes.length === 3);
+  assert.equal((pushes[2].payload as { relPath: string }).relPath, 'plain/note.txt');
+  files.dispose();
+  assert.ok(watchers.every(watcher => watcher.closed));
+});
+
+test('a real phone link reads, is refused while held, receives changes and releases its watch when it closes', async t => {
+  const w = setup(t);
+  const watchers = fakeWatch(t);
+  let held: string | null = null;
+  const hold = () => held;
+  wireDeviceFileSource({ hostWriteRefusal: hold, agentGraph: { getRipgrepBinaryPath: () => 'rg' } } as never);
+  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'phone'] } as never);
+  const unused = async () => { throw new Error('Not part of this test'); };
+  const host = createHostDeviceLink({
+    profileDir: w.profileDir, worktree: createHostWorktreeLifecycle(w.profileDir), businessWriteHold: hold, profileHold: hold, profileHoldGeneration: () => 0,
+    version: 'test', sessionInTurn: () => false, getWsUrl: () => relay.url, getToken: async () => 'synthetic-host',
+    canRegister: () => true, invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
+    createRuntimeSession: unused, closeRuntimeSession: unused, disableShareAvailability: unused,
+    deviceDirectory: async () => ['host', 'phone'],
+  } as never);
+  const phone = new DeviceLinkClient({ getWsUrl: () => relay.url, getToken: async () => 'synthetic-phone',
+    getHello: () => ({ deviceName: 'phone', platform: 'ios', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address: string, headers: Record<string, string>) => new WebSocket(address, { headers }) } as never);
+  t.after(async () => { phone.stop(); await host.stop(); await relay.close(); });
+  await host.setEnabled(true);
+  phone.start();
+  await until(() => host.state().status === 'online' && phone.getStatus() === 'online');
+  const open = () => phone.openLink('host', { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
+  await open();
+  const invoke = (op: string, input: object = {}) =>
+    phone.invoke('host', { channel, args: [{ op, workdir: w.repo, relPath: 'note.txt', ...input }] }, 10_000);
+  assert.match(JSON.stringify(await invoke('readFile')), new RegExp(PRIVATE));
+  assert.match(JSON.stringify(await host.dispatchDaemonBusinessInvoke('phone', channel,
+    [{ op: 'readFile', workdir: w.repo, relPath: 'note.txt' }])), new RegExp(PRIVATE));
+  await refused(invoke('readFile', { workdir: w.companion }));
+  held = 'handing over';
+  await refused(invoke('writeFile', { content: 'late' }), /handing over/);
+  held = null;
+  assert.equal(fs.readFileSync(w.note, 'utf8'), PRIVATE);
+  const events: unknown[] = [];
+  phone.onFrame(env => {
+    const push = env.payload as { channel?: string; payload?: unknown };
+    if (push?.channel === FILE_BROWSER_EVENT_CHANNEL) events.push(push.payload);
+  });
+  const subscription = (name: string) => phone.invoke('host', { channel: name, args: [{ topics: [fsWatchTopic(w.repo)] }] }, 10_000);
+  await ok(subscription(DL_SUBSCRIBE_CHANNEL));
+  await until(() => watchers.length === 1);
+  watchers[0].change('note.txt');
+  await until(() => events.length === 1);
+  assert.match(JSON.stringify(events[0]), /note\.txt/);
+  await ok(subscription(DL_UNSUBSCRIBE_CHANNEL));
+  await until(() => watchers[0].closed);
+  await ok(subscription(DL_SUBSCRIBE_CHANNEL));
+  await until(() => watchers.length === 2);
+  phone.closeLink('host', 'user');
+  await until(() => watchers[1].closed);
+});
