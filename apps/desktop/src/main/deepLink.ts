@@ -298,7 +298,6 @@ export function buildFocusDeepLink(source: string): string {
 
 let pendingDeepLink: DeepLinkPayload | null = null;
 let pendingDeepLinkOwner: DataOwnerBroadcastScope | undefined;
-// Keep consecutive ask links in arrival order without changing replacement across link types.
 const precedingAskLinks: DeepLinkAskPayload[] = [];
 const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' | 'public-group' }>> = [];
 let mainWindowRef: BrowserWindow | null = null;

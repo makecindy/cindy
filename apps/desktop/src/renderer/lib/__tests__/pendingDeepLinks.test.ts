@@ -8,7 +8,7 @@ vi.mock('../../../main/logger', () => ({ createLogger: () => ({ info: vi.fn(), w
 
 afterEach(() => {
   setDeepLinkMainWindow(null);
-  while (takePendingDeepLink()) { /* clear unconsumed links */ }
+  while (takePendingDeepLink()) continue;
 });
 
 it('delivers both ask links in order on the first renderer pull during startup', async () => {
