@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import React, { act } from "react";
+import React, { act, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 vi.mock("@/session/SessionProjectMoveSheet", () => ({
   sessionAllowsProjectMove: () => false,
   useSessionProjectMoveSheet: () => ({ open: vi.fn(), parentClosed: vi.fn(), sheet: null }),
@@ -11,6 +11,10 @@ vi.mock("@/session/SessionContextHeader", () => ({
 }));
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
+  platform: { OS: 'ios' },
+  window: { width: 400, height: 800 },
+  gestures: new Map<string, Record<string, (...args: any[]) => void>>(),
+  dropAnimations: [] as Array<(finished: boolean) => void>,
   compact: null as any,
   input: null as any,
   onCatalog: null as any,
@@ -22,8 +26,9 @@ const h = vi.hoisted(() => ({
   },
 }));
 vi.mock("react-native", () => ({
+  Platform: h.platform,
   View: ({ children }: any) => <div>{children}</div>,
-  ScrollView: ({ children }: any) => <div>{children}</div>,
+  ScrollView: ({ children, scrollEnabled }: any) => <div data-scroll-enabled={scrollEnabled}>{children}</div>,
   Pressable: ({ children, onPress, disabled, accessibilityLabel }: any) => (
     <button
       aria-label={accessibilityLabel}
@@ -33,7 +38,7 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
-  useWindowDimensions: () => ({ height: 800, width: 400 }),
+  useWindowDimensions: () => h.window,
 }));
 vi.mock("@/components/MobilePrimitives", () => ({
   ScreenBackButton: ({ onPress, testID }: any) => (
@@ -52,18 +57,36 @@ vi.mock("@/components/AppText", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: { View: ({ children }: any) => <div>{children}</div> },
-  useSharedValue: (value: any) => ({ value }),
+  useSharedValue: (value: any) => useRef({ value }).current,
   useAnimatedStyle: () => ({}),
   runOnJS: (fn: any) => fn,
-  withTiming: (v: any) => v,
+  withTiming: (v: any, _config: any, finished?: (finished: boolean) => void) => {
+    if (finished) h.dropAnimations.push(finished);
+    return v;
+  },
+  Easing: { bezier: () => null },
   cancelAnimation: vi.fn(),
   ReduceMotion: { System: "system" },
 }));
 vi.mock("@/platform/gestureHandler", () => {
-  const builder: any = new Proxy({}, { get: () => () => builder });
   return {
-    Gesture: { Pan: () => builder },
-    GestureDetector: ({ children }: any) => children,
+    Gesture: { Pan: () => {
+      const handlers: Record<string, (...args: any[]) => void> = {};
+      const builder = {
+        enabled: () => builder,
+        activateAfterLongPress: () => builder,
+        onStart: (handler: (...args: any[]) => void) => { handlers.start = handler; return builder; },
+        onUpdate: (handler: (...args: any[]) => void) => { handlers.move = handler; return builder; },
+        onFinalize: (handler: (...args: any[]) => void) => { handlers.end = handler; return builder; },
+        handlers,
+      };
+      return builder;
+    } },
+    GestureDetector: ({ children, gesture }: any) => {
+      const label = children.props.accessibilityLabel;
+      if (label) h.gestures.set(label, gesture.handlers);
+      return children;
+    },
   };
 });
 vi.mock("lucide-react-native", () => ({
@@ -74,7 +97,8 @@ vi.mock("lucide-react-native", () => ({
 }));
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
-  useTranslation: () => ({ t: (s: string) => s }),
+  useTranslation: () => ({ t: (s: string, args?: { name?: string }) =>
+    s === 'taskTags.reorderLabel' ? s + ':' + args?.name : s }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
@@ -190,6 +214,10 @@ const render = async () =>
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   resetTaskTagCatalogCache();
+  h.platform.OS = 'ios';
+  h.window = { width: 400, height: 800 };
+  h.gestures.clear();
+  h.dropAnimations.length = 0;
   onExpandedChange.mockClear();
   h.context.status = "online";
   h.context.connectionEpoch = 1;
@@ -578,4 +606,89 @@ it("persists native reorder and confirmed deletion when the panel is reopened", 
   ]);
   await open("deleted");
   expect(state.tags.map((item: any) => item.id)).toEqual(["second"]);
+});
+
+describe("Android tag drag across window resizing", () => {
+  const homeTag = { ...tag, id: "home", name: "Home" };
+  const expectedReorder = {
+    action: "reorder",
+    tagIds: ["home", "tag"],
+    expectedOrder: ["tag", "home"],
+  };
+  const changes = () => h.invoke.mock.calls.map(call => call[2][0])
+    .filter(request => request.action === "reorder");
+  const names = () => Array.from(node.querySelectorAll("button"))
+    .map(button => button.textContent).filter(label => label === "Work" || label === "Home");
+  const readHandle = () => h.gestures.get("taskTags.reorderLabel:Work")!;
+  const draw = () => act(async () => root.render(
+    <TaskTagsPanel session={session} expanded onExpandedChange={onExpandedChange} />,
+  ));
+  const start = (handle: ReturnType<typeof readHandle>) => act(() => {
+    handle.start({ absoluteY: 160 });
+    handle.move({ translationY: 44, absoluteY: 204 });
+  });
+  const end = (handle: ReturnType<typeof readHandle>) => act(() => {
+    handle.end({ translationY: 44, absoluteY: 204 }, true);
+  });
+  const finishAnimations = () => act(async () => {
+    for (const finish of h.dropAnimations.splice(0)) finish(true);
+  });
+
+  beforeEach(() => {
+    h.platform.OS = "android";
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    h.invoke.mockImplementation(async (_device, _channel, [request]) => ({
+      tags: request.action === "reorder" ? [homeTag, tag] : [tag, homeTag],
+      sessions: [],
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the visible tag order after a resized landscape window delivers an old release", async () => {
+    h.window = { width: 1100, height: 740 };
+    await draw();
+    expect(names()).toEqual(["Work", "Home"]);
+    const oldHandle = readHandle();
+    start(oldHandle);
+    expect(node.querySelector('[data-scroll-enabled="false"]')).not.toBeNull();
+    h.window = { width: 900, height: 480 };
+    await draw();
+    end(oldHandle);
+    await finishAnimations();
+    expect(names()).toEqual(["Work", "Home"]);
+    expect(changes()).toEqual([]);
+    expect(node.querySelector('[data-scroll-enabled="true"]')).not.toBeNull();
+  });
+
+  it("ignores an old settled drop even if the same tag starts a fresh drag after resizing", async () => {
+    h.window = { width: 1100, height: 740 };
+    await draw();
+    start(readHandle());
+    end(readHandle());
+    expect(h.dropAnimations).toHaveLength(1);
+    h.window = { width: 900, height: 480 };
+    await draw();
+    start(readHandle());
+    await finishAnimations();
+    expect(names()).toEqual(["Work", "Home"]);
+    expect(changes()).toEqual([]);
+    end(readHandle());
+    await finishAnimations();
+    expect(names()).toEqual(["Home", "Work"]);
+    expect(changes()).toEqual([expectedReorder]);
+  });
+
+  it.each([
+    ["phone", 390, 844],
+    ["tablet", 1100, 740],
+  ])("commits the intended drop in a stable Android %s viewport", async (_mode, width, height) => {
+    h.window = { width, height };
+    await draw();
+    start(readHandle());
+    end(readHandle());
+    await finishAnimations();
+    expect(names()).toEqual(["Home", "Work"]);
+    expect(changes()).toEqual([expectedReorder]);
+  });
 });
