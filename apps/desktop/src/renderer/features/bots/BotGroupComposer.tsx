@@ -473,7 +473,6 @@ export function BotGroupComposer({
   }, [text, voice.displayText]);
   useRefitBotGroupComposerInputOnResize(textareaRef);
 
-  // 发送期间仍可拖入文件，只移除本次发送前已有的提示。
   const dismissSentRejections = () => {
     for (const { id } of attachmentState.rejections) attachmentState.dismissRejection(id);
     for (const { id } of extraRejections ?? []) onDismissExtraRejection?.(id);
