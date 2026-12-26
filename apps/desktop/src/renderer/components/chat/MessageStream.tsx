@@ -2637,6 +2637,23 @@ export function buildMessageStreamRenderProjection({
   };
 }
 
+export function resolveBuddyReplyTargets(
+  messages: readonly ChatMessage[],
+  historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null | undefined,
+  handoff: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null | undefined,
+  previous?: ReadonlyMap<string, BuddyLetterReplyTarget>,
+): ReadonlyMap<string, BuddyLetterReplyTarget> {
+  const ready = historySnapshot?.ready === true;
+  const historyRows = ready && historySnapshot
+    ? [
+        ...historyViewLeaves(historySnapshot.items).flatMap((item) => item.type === 'messages' ? item.messages : []),
+        ...[...historySnapshot.details.values()].flatMap((detail) => detail.messages),
+      ]
+    : [];
+  return buddyLetterReplyTargets(messages, historyRows, previous,
+    ready && handoff ? { pending: handoff.pending, tail: handoff.tail } : undefined);
+}
+
 function pruneMarkdownImageTargetCache(
   items: readonly RenderItem[],
   cache: MarkdownImageTargetCache | undefined,
@@ -3662,14 +3679,8 @@ export function MessageStream({
   const buddyReplyTargetsRef = useRef<ReadonlyMap<string, BuddyLetterReplyTarget> | undefined>(undefined);
   const buddyReplyTargets = useMemo(() => {
     if (!simplifiedBotConversation) return undefined;
-    const historyRows = historySnapshot
-      ? [
-          ...historyViewLeaves(historySnapshot.items).flatMap((item) => item.type === 'messages' ? item.messages : []),
-          ...[...historySnapshot.details.values()].flatMap((detail) => detail.messages),
-        ]
-      : [];
-    const targets = buddyLetterReplyTargets(displayMessages, historyRows, buddyReplyTargetsRef.current,
-      handoff ? { pending: handoff.pending, tail: handoff.tail } : undefined);
+    const targets = resolveBuddyReplyTargets(
+      displayMessages, historySnapshot, handoff, buddyReplyTargetsRef.current);
     buddyReplyTargetsRef.current = targets;
     return targets;
   }, [displayMessages, historySnapshot, handoff, simplifiedBotConversation]);
