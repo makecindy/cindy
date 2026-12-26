@@ -6,6 +6,7 @@ import type { RemoteAgentHostDeps } from '../../../../desktop/src/main/remote-ag
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { createShareExecutionBudget } from './providerShareExecutionBudgetCore.js';
 import type { ShareMemberEffects } from './providerShareMembershipCore.js';
+import type { ShareOwnerInboundDelegationPort } from './providerShareOwnerInboundCore.js';
 
 type Check = () => void;
 
@@ -14,48 +15,14 @@ export type OwnerInboundJointGuestExecution = Required<Pick<
   'providerAccess' | 'bindGuestProviderRoute' | 'captureGuestExecution' | 'reshare'
 >>;
 
-export interface OwnerInboundJointDelegationPort {
-  readonly signal: AbortSignal;
-  guestAccess(controller: string): { shareId: string; memberId: string; providerId: string } | null;
-  taskAccess(controller: string, sessionId: string): { shareId: string; memberId: string; providerId: string } | null;
-  denial?(controller: string): string | null;
-  fence(controller: string): 'none' | 'clean' | 'pending_cleanup' | 'unreadable';
-  leases(): ReadonlyArray<{
-    readonly peer: string;
-    readonly sessionId: string;
-    readonly ownerDeviceId: string;
-    readonly generation: string;
-    readonly cleanupEpoch: number;
-    readonly nonce: string;
-    readonly availability: boolean;
-    readonly linkedShareAgentNet?: true;
-    readonly standbyOnly: boolean;
-    readonly access?: Readonly<{ shareId: string; memberId: string; providerId: string }>;
-    readonly model?: string;
-    readonly wallUntil?: number;
-    readonly monoUntil?: number;
-    readonly standby?: Readonly<{ only: boolean; limit: number | null; agentKind: 'claude-code' | 'codex' | 'pi' }>;
-  }>;
-  invalidate(
-    peer: string,
-    sessionId: string,
-    nonce: string,
-    guard: { current(): void; check(): void; readonly signal: AbortSignal },
-  ): void;
-  proof(
-    input: { readonly shareId: string; readonly memberId: string; readonly guestDeviceId: string; readonly executorDeviceId: string },
-    generation?: string,
-    linked?: boolean,
-  ): { readonly active: true; readonly generation: string; readonly ownerDeviceId: string; readonly expiresAt: number; readonly proofId?: string } | null;
-  prepareAvailability?(controller: string): Promise<void>;
-  locallyProven?(controller: string): boolean;
-}
+export type OwnerInboundJointDelegationPort = ShareOwnerInboundDelegationPort;
 
 export interface OwnerInboundJointActiveSession {
   readonly command: {
     readonly lifecycle: {
       runtimeKey(): string | null;
       loaded(): readonly ProviderShareOwned[] | null;
+      accessStamp?(): string | null;
     };
     readonly owner: {
       capture(): Check;
@@ -69,9 +36,12 @@ export interface OwnerInboundJointActiveSession {
 export interface OwnerInboundJointGuests {
   readonly lifecycle: { readonly effects: Pick<ShareMemberEffects, 'pruneReshares'> };
   readonly admission: {
-    readonly view?: { loaded(): readonly ProviderShareOwned[] | null };
+    readonly view?: {
+      loaded(): readonly ProviderShareOwned[] | null;
+      accessStamp?(): string | null;
+    };
     readonly access?: ProviderShareAccessPort;
-    state(): { phase: string };
+    state(): { phase: string; readonly epoch?: number };
   };
   readonly guest: OwnerInboundJointGuestExecution;
 }
@@ -161,14 +131,36 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
       const isCurrentSession = () =>
         deps.joint.current() === active
         && isAttached()
+        && deps.joint.guests === guests
+        && guests.admission.access === access
         && deps.ownerScope() === ownerScope
         && deps.ownerDeviceId() === ownerDeviceId;
 
-      const isAdmitting = () =>
+      const isAdmitting = (admissionState = guests.admission.state()) =>
         isCurrentSession()
         && active.writable()
         && active.reconciled()
-        && guests.admission.state().phase === 'ready';
+        && admissionState.phase === 'ready';
+
+      const readEpochTag = (admissionState = guests.admission.state()): { readonly present: boolean; readonly tag: string | null } => {
+        const viewStamp = guests.admission.view?.accessStamp;
+        const lifecycleStamp = active.command.lifecycle.accessStamp;
+        const stamp = viewStamp ? viewStamp() : lifecycleStamp?.();
+        if (viewStamp && stamp === null) {
+          return { present: true, tag: null };
+        }
+        const cut = typeof stamp === 'string' ? stamp.lastIndexOf(':') : -1;
+        const stampPrefix = typeof stamp === 'string' && cut > 0 ? stamp.slice(0, cut) : null;
+        const admissionEpoch = typeof admissionState.epoch === 'number' && Number.isSafeInteger(admissionState.epoch)
+          ? String(admissionState.epoch)
+          : null;
+        if (stampPrefix && admissionEpoch) {
+          const tag = stampPrefix.startsWith(`${admissionEpoch}:`) ? stampPrefix : `${admissionEpoch}:${stampPrefix}`;
+          return { present: true, tag };
+        }
+        const tag = stampPrefix ?? admissionEpoch;
+        return { present: tag !== null, tag };
+      };
 
       const budget = createShareExecutionBudget(
         () => {
@@ -192,10 +184,19 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
         ownerScope,
         ownerDeviceId,
         runtimeKey() {
-          if (!isAdmitting()) {
+          const admissionState = guests.admission.state();
+          if (!isAdmitting(admissionState)) {
             return null;
           }
-          return active.command.lifecycle.runtimeKey();
+          const baseKey = active.command.lifecycle.runtimeKey();
+          if (!baseKey) {
+            return null;
+          }
+          const epoch = readEpochTag(admissionState);
+          if (epoch.present && epoch.tag === null) {
+            return null;
+          }
+          return epoch.tag ? `${baseKey}#${epoch.tag}` : baseKey;
         },
         policyRevision: () => deps.policyRevision(),
         captureOwner() {
@@ -227,10 +228,14 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
           active.check();
           const permit = deps.joint.authority.capture();
           permit.check();
+          const startEpoch = readEpochTag();
           return () => {
             active.check();
             permit.check();
             if (!isCurrentSession()) {
+              unavailable('Shared provider joint session expired');
+            }
+            if (startEpoch.present && startEpoch.tag !== null && readEpochTag().tag !== startEpoch.tag) {
               unavailable('Shared provider joint session expired');
             }
           };

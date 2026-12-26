@@ -22,7 +22,8 @@ export function createHostShareJointInboundSession(
     || typeof deps.models?.read !== 'function'
     || typeof deps.models?.allows !== 'function'
     || typeof deps.policyRevision !== 'function'
-    || typeof deps.modelAvailable !== 'function') {
+    || typeof deps.modelAvailable !== 'function'
+    || (deps.delegation !== undefined && typeof deps.delegation !== 'function')) {
     throw new Error('Owner inbound joint session adapter requires all joint session ports');
   }
   return createOwnerInboundJointSession(deps);

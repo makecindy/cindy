@@ -485,3 +485,191 @@ test('member rotation, reconnect abort, budget release, and stale controllers fa
 
   assert.throws(() => createHostShareJointInboundSession({} as never), /requires all joint session ports/);
 });
+
+test('ABA relay reconnect and admission epoch reset rotate runtimeKey and fence writable checks without churning on benign roster refreshes', async () => {
+  const peerA = providerShareGuestPeer(SHARE_ID, MEMBER_A, 'guest-dev-a');
+  let admissionEpoch = 1;
+  let reconnectEpoch = 0;
+  let lifecycleRevision = 1;
+  let snapshotRevision = 1;
+  let hasGuests = true;
+  let hasAccess = true;
+
+  const access: ProviderShareAccessPort = {
+    guestAccess: (peer: string) => (peer === peerA ? { shareId: SHARE_ID, memberId: MEMBER_A, providerId: PROVIDER } : null),
+    ensureKnown: async () => {},
+    hasShares: () => true,
+  };
+
+  const guest: OwnerInboundJointGuests['guest'] = {
+    providerAccess: {
+      resolve: async () => PROVIDER,
+      isAllowed: () => true,
+      models: async () => ['m1'],
+      restricted: () => false,
+    },
+    bindGuestProviderRoute: async () => null,
+    captureGuestExecution: () => ({
+      current: () => true,
+      recordGuestUsage: () => {},
+    }),
+    reshare: {
+      canUse: () => true,
+      sync: async () => ({ entries: [] }),
+      allows: () => true,
+    },
+  };
+
+  const loaded: readonly ProviderShareOwned[] = [{
+    shareId: SHARE_ID,
+    providerId: PROVIDER,
+    providerLabel: 'Plugin A',
+    hostDeviceId: 'owner-dev-1',
+    createdAt: '2026-12-25T00:00:00.000Z',
+    requests: [],
+    members: [{
+      memberId: MEMBER_A,
+      displayName: 'Alice',
+      avatarUrl: null,
+      region: 'global',
+      status: 'active',
+      joinedAt: '2026-12-25T00:00:00.000Z',
+    }],
+  }];
+
+  const guests: OwnerInboundJointGuests = {
+    lifecycle: { effects: { pruneReshares: async (_m, check) => { check(); } } },
+    admission: {
+      view: {
+        loaded: () => loaded,
+        accessStamp: () => `${admissionEpoch}:${reconnectEpoch}:${lifecycleRevision}:${snapshotRevision}`,
+      },
+      get access() { return hasAccess ? access : undefined; },
+      state: () => ({ phase: 'ready', epoch: admissionEpoch }),
+    },
+    guest,
+  };
+
+  const active: OwnerInboundJointActiveSession = {
+    command: {
+      lifecycle: {
+        runtimeKey: () => 'rk-constant',
+        loaded: () => loaded,
+        accessStamp: () => `${reconnectEpoch}:${lifecycleRevision}:${snapshotRevision}`,
+      },
+      owner: { capture: () => () => {} },
+    },
+    writable: () => true,
+    reconciled: () => true,
+    check: () => {},
+  };
+
+  const joint: OwnerInboundJointSource = {
+    isAttached: () => true,
+    current: () => active,
+    authority: { capture: () => ({ check() {} }) },
+    usage: {
+      reader: () => ({
+        memberTokenSnapshot: () => ({
+          available: true,
+          windowStart: '2026-11-26',
+          windowEnd: '2026-12-25',
+          nextWindowAt: Date.now() + 86_400_000,
+          models: [],
+        }),
+      }),
+    },
+    get guests() { return hasGuests ? guests : undefined; },
+  };
+
+  const models = {
+    read: () => ({ models: ['m1'], providerModels: null, memberBudget: null, memberTokenLimit: null, ownerTokenLimit: null }),
+    allows: () => true,
+  };
+
+  assert.throws(
+    () => createHostShareJointInboundSession({
+      joint,
+      ownerScope: () => 'owner-scope-1',
+      ownerDeviceId: () => 'owner-dev-1',
+      models,
+      policyRevision: () => 1,
+      modelAvailable: () => true,
+      delegation: 'invalid' as never,
+    }),
+    /requires all joint session ports/,
+  );
+
+  const adapter = createHostShareJointInboundSession({
+    joint,
+    ownerScope: () => 'owner-scope-1',
+    ownerDeviceId: () => 'owner-dev-1',
+    models,
+    policyRevision: () => 1,
+    modelAvailable: () => true,
+  });
+
+  const inbound = createProviderShareOwnerInboundCore(adapter.live, {
+    current: () => true,
+    assertCurrent() {},
+    refuseWhileHeld() {},
+    isControllerAuthorized: () => true,
+    pluginEngines: {
+      supportsHostToolsOnly: () => true,
+      isOffered: () => true,
+      start: async () => ({ stop: async () => {} } as never),
+    },
+    pluginRemoteUse: {
+      isOfferedToGuests: () => true,
+      isModelTurnedOff: () => false,
+    },
+  });
+
+  const s1 = adapter.live()!;
+  const initialKey = s1.runtimeKey();
+  assert.ok(initialKey);
+  assert.equal(inbound.remoteAgentHostDeps.pluginEngines!.canUse!(peerA), true);
+
+  const writableBeforeReconnect = s1.captureWritable();
+  assert.doesNotThrow(() => writableBeforeReconnect());
+
+  snapshotRevision++;
+  assert.equal(s1.runtimeKey(), initialKey, 'benign roster refresh must not churn runtimeKey or generationEpoch');
+  assert.doesNotThrow(() => writableBeforeReconnect());
+
+  const runHostControl = {
+    revalidated: 0,
+    aborted: [] as string[],
+    async revalidateModelAccess() { this.revalidated++; },
+    async abortControllers(match: (controller: string) => boolean) {
+      if (match(peerA)) this.aborted.push(peerA);
+    },
+    async abortReshare() {},
+  };
+  assert.equal(await inbound.noteGenerationChange(runHostControl), false);
+
+  reconnectEpoch += 2;
+  const keyAfterReconnect = s1.runtimeKey();
+  assert.ok(keyAfterReconnect && keyAfterReconnect !== initialKey, 'relay reconnect must rotate runtimeKey even when lifecycle.runtimeKey stays constant');
+  assert.throws(() => writableBeforeReconnect(), /Shared provider joint session expired/);
+  assert.equal(await inbound.noteGenerationChange(runHostControl), true);
+  assert.equal(runHostControl.revalidated, 1);
+  assert.deepEqual(runHostControl.aborted, [peerA]);
+
+  const writableBeforeAdmissionReset = s1.captureWritable();
+  admissionEpoch++;
+  const keyAfterAdmissionReset = s1.runtimeKey();
+  assert.ok(keyAfterAdmissionReset && keyAfterAdmissionReset !== keyAfterReconnect);
+  assert.throws(() => writableBeforeAdmissionReset(), /Shared provider joint session expired/);
+  assert.equal(await inbound.noteGenerationChange(runHostControl), true);
+  assert.equal(runHostControl.revalidated, 2);
+
+  hasAccess = false;
+  assert.equal(s1.runtimeKey(), null);
+  assert.throws(() => s1.captureOwner(), /Shared provider joint session expired/);
+  assert.throws(() => s1.assertPluginEngineBudget(PROVIDER, MEMBER_A), /Shared provider joint session expired/);
+  hasAccess = true;
+  hasGuests = false;
+  assert.equal(s1.runtimeKey(), null);
+  assert.throws(() => s1.captureWritable(), /Shared provider joint session expired/);
+});
