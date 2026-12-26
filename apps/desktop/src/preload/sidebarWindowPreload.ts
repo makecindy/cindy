@@ -144,8 +144,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onPayload(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL, () => callback()),
   accessibilitySupport: createAccessibilitySupportBridge(),
   onWindowHiddenChange: (cb: (hidden: boolean, physicalHidden?: boolean) => void): (() => void) => {
-    const off = onPayloadWithMetadata('window-hidden-change', cb);
-    cb(windowHidden, physicalWindowHidden);
+    const notify = (hidden: boolean, physicalHidden?: boolean) => {
+      if (physicalHidden === undefined) cb(hidden);
+      else cb(hidden, physicalHidden);
+    };
+    const off = onPayloadWithMetadata('window-hidden-change', notify);
+    notify(windowHidden, physicalWindowHidden);
     return off;
   },
   preferredSystemLocale: readPreferredSystemLocale(),
