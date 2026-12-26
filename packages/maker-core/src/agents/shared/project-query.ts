@@ -21,6 +21,15 @@ export const GITHUB_READ_ONLY_QUERIES: ReadonlySet<string> = new Set([
   'list_workflow_run_artifacts', 'list_check_runs_for_ref', 'list_notifications',
 ]);
 
+export const GITHUB_QUERY_UNAVAILABLE_TEXT = 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.';
+
+export function isGithubProjectQuery(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const operation = (input as Record<string, unknown>).operation;
+  return typeof operation === 'string' && (GITHUB_READ_ONLY_QUERIES.has(operation)
+    || operation === 'github_info' || operation === 'github_list_tools');
+}
+
 export function isReadOnlyGithubQueryArgs(input: unknown): boolean {
   return queryArgs(input, githubFields);
 }
