@@ -123,7 +123,6 @@ export const learnAssembly = {
       'learn:start': ([input], call) => learn().operations(call).start(input as LearnStartRequest),
       'learn:list-runs': async (_, call) => {
         const result = await learn().operations(call).listRuns();
-        // Older clients require the original fingerprint and reject extra result fields.
         const runs = result.runs.map(run => run.toolLoop
           ? { ...run, toolLoop: { kind: run.toolLoop.kind, count: run.toolLoop.count } }
           : run);
