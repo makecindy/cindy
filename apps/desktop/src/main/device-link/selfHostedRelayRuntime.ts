@@ -2413,7 +2413,11 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
         return relayAlive(life) ? ensureHost() : undefined;
       });
       stopping = starting.then(() => undefined, () => undefined);
-      void starting.then(() => { assertOwner(); if (relayAlive(life)) rearmReturn(); emitChanged(); }).catch(reportFailure);
+      // The stable listener left the return watch to us, even if this start fails.
+      void starting.finally(() => {
+        assertOwner();
+        if (relayAlive(life)) rearmReturn();
+      }).then(() => { assertOwner(); emitChanged(); }).catch(reportFailure);
       return;
     }
     lastKey = key;

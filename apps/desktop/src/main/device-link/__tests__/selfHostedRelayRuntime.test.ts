@@ -2320,6 +2320,31 @@ it('resumes once when a concurrent reclaim reaches a returned relay after the se
   await command({ type: 'disable-host' });
 });
 
+it.each(['timer', 'auth'] as const)(
+  'recovers a relay returned during a boundary after deferred startup fails once (%s)', async (trigger) => {
+    const { calls } = await releasedToHost();
+    h.boundaryPending = true;
+    h.generation += 1;
+    h.authChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    hostReturns();
+    h.relayLock.held = false;
+    handoverChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    let failures = 0;
+    h.beforeHostStart = () => {
+      failures++;
+      throw new Error('simulated relay data directory temporarily unavailable');
+    };
+    h.boundaryPending = false;
+    for (const listener of [...h.stable]) listener();
+    if (trigger === 'auth') h.authChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect({ failures, starts: h.startServer.mock.calls.length - calls, running: getState().host.running,
+      phase: handoverPhase(), watching: h.watchers.size }).toEqual({ failures: 1, starts: 1, running: true, phase: 'none', watching: 0 });
+    await command({ type: 'disable-host' });
+  });
+
 it.each(['stable before auth', 'auth before stable'] as const)(
   'serializes a restored return watch with deferred same-account startup when notifications fire in the same turn (%s)', async (order) => {
     const { calls } = await releasedToHost();
