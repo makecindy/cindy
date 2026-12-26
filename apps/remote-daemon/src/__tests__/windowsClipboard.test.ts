@@ -308,7 +308,7 @@ describe('Windows standby clipboard', () => {
     }
   });
 
-  it('writes one controlled log line per minute for repeated synchronization failures', async () => {
+  it.each(['win32', 'darwin'] as const)('throttles controlled %s clipboard diagnostics per minute', async platform => {
     const logs = await fs.mkdtemp(path.join(os.tmpdir(), 'clipboard-log-'));
     const log = createWindowsDiagnosticLog(logs, 'clipboard');
     const writes: unknown[] = [];
@@ -321,7 +321,7 @@ describe('Windows standby clipboard', () => {
       }),
       stop: vi.fn(),
     };
-    const clipboard = createWindowsClipboard('fixture', async () => true,
+    const clipboard = createStandbyClipboard(platform, 'fixture', async () => true,
       async () => '{"error":"private-text"}', counter, async () => true,
       (...failure) => { writes.push(log(...failure)); }, () => time);
     const copy = () => clipboard.ports.clipboardContent('copy', undefined, () => true, { sync: true });

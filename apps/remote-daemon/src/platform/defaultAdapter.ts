@@ -663,7 +663,7 @@ export function createDefaultPlatformAdapter(
     ...(clipboardBinary && (platform === 'win32' || platform === 'darwin') ? {
       clipboard: createStandbyClipboard(
         platform, clipboardBinary, events => nativeInput.inject(events), undefined, undefined, undefined,
-        platform === 'win32' && options.logsDir ? createWindowsDiagnosticLog(options.logsDir, 'clipboard') : undefined,
+        options.logsDir ? createWindowsDiagnosticLog(options.logsDir, 'clipboard') : undefined,
       ),
     } : {}),
     ...(platform === 'win32'

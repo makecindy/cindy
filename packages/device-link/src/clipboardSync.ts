@@ -71,6 +71,7 @@ export interface LocalClipboardReadCache {
 }
 export interface ClipboardSyncDeps {
   digest(json: string): string;
+  remoteWriteDigest?(json: string): string | undefined;
   lease: string;
   request<T>(message: RemoteDesktopRequest): Promise<T>;
   localVersion(): Promise<string>;
@@ -466,6 +467,8 @@ export class ClipboardSync {
         else this.conflict(local, remote);
       }
       if (localChanged && localContent) {
+        const writtenDigest =
+          this.deps.remoteWriteDigest?.(localContent.json) ?? localContent.digest;
         const version = await this.writeRemote(
           localContent.json,
           local,
@@ -475,7 +478,7 @@ export class ClipboardSync {
           local,
           remote: version,
           localDigest: localContent.digest,
-          remoteDigest: localContent.digest,
+          remoteDigest: writtenDigest,
           localWritten: undefined,
           remoteWritten: echoSnapshot(localContent.json),
           localDenied: false,

@@ -198,14 +198,15 @@ describe('standalone remote viewer authority', () => {
       connection.deactivate();
     },
   );
-  it.each(['inline', 'chunked', 'during write', 'reverse', 'failed', 'other device'])(
+  it.each(['inline', 'chunked', 'large', 'during write', 'reverse', 'failed', 'other device'])(
     'keeps an automatic Mac sync distinct from a new copy across monitor windows: %s',
     async scenario => {
       const viewers: RemoteViewerConnection[] = [];
       const first = syncFixture(() => true, viewers);
       const second = syncFixture(() => true, viewers);
-      const rich = JSON.stringify({ text: 'one', html: '<b>one</b>', rtf: 'one' });
-      const plain = JSON.stringify({ text: 'one' });
+      const text = scenario === 'large' ? 'a'.repeat(40 * 1024) : 'one';
+      const rich = JSON.stringify({ text, html: '<b>' + text + '</b>', rtf: 'one' });
+      const plain = JSON.stringify({ text });
       let localVersion = '1', remoteVersion = '1', remote = scenario === 'reverse' ? rich : plain;
       const write = vi.fn(async () => (localVersion = '3'));
       const send = vi.fn(async () => {
@@ -239,6 +240,8 @@ describe('standalone remote viewer authority', () => {
       else localVersion = '2';
       await second.connection.safety(await second.control(scenario === 'other device' ? 'other' : 'target'));
       await first.connection.focusChanged();
+      if (scenario === 'large')
+        expect(first.request.mock.calls.filter(([, m]) => m.action === 'write')).toHaveLength(2);
       if (scenario === 'failed') remoteVersion = '3';
       const writes = ['reverse', 'other device', 'failed'].includes(scenario) ? 1 : 0;
       const expectNoExtraWrite = async (viewer: RemoteViewerConnection) => {
