@@ -14,6 +14,7 @@ import {
   resetPendingCreatedTaskWorkspacesForTests,
 } from '@/state/lastCreatedTaskWorkspace';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
+import { consumeAutomaticSessionRouteRestore } from '@/state/pendingProjectFocus';
 import en from '@/i18n/locales/en/common.json';
 import { MainEntryRedirect, useRememberMainEntry } from '../MainEntryRedirect';
 
@@ -49,7 +50,7 @@ beforeEach(() => {
   resetPendingCreatedTaskWorkspacesForTests();
   auth.dataOwnerId = 'account-a';
 });
-afterEach(() => { cleanup(); resetPendingCreatedTaskWorkspacesForTests(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); consumeAutomaticSessionRouteRestore('__reset__'); resetPendingCreatedTaskWorkspacesForTests(); vi.unstubAllGlobals(); });
 
 describe('main entry startup', () => {
   it.each([
@@ -96,6 +97,13 @@ describe('main entry startup', () => {
     fireEvent.click(screen.getByText('Tasks'));
     fireEvent.click(screen.getByText('Partners'));
     expect(screen.getByTestId('route').textContent).toBe('/bots/dash/session/dash-main');
+  });
+  it('tags the restored task destination as an automatic route restore', async () => {
+    const app = launch('/cc-agent/target?message=one');
+    await act(() => app.router.navigate('/settings'));
+    fireEvent.click(screen.getByText('Tasks'));
+    expect(screen.getByTestId('route').textContent).toBe('/cc-agent/target?message=one');
+    expect(consumeAutomaticSessionRouteRestore('/cc-agent/target?message=one')).toBe(true);
   });
   it('does not restore the previous account partner through the area switcher', async () => {
     const app = launch('/bots/dash/session/dash-main');

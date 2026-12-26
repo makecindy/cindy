@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useNavigate, useOutletContext } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../../shared/layoutTree';
@@ -206,6 +206,8 @@ vi.mock('@/layout/LayoutRoot', async () => {
 });
 
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
+import { useActiveMainView } from '@/hooks/useActiveMainView';
+import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
 import { MainLayout } from '../MainLayout';
 import {
   consumeAutomaticSessionRouteRestore,
@@ -708,26 +710,36 @@ describe('MainLayout session locate on route restoration', () => {
   function mountLayout(path: string) {
     installElectronApi('darwin');
     let navigateTo: LayoutNavigate | null = null;
+    let restoreTaskView: (() => void) | null = null;
     const NavigatorProbe = () => {
       const navigate = useNavigate();
+      const location = useLocation();
+      const { navigateToView } = useActiveMainView();
       useEffect(() => {
         navigateTo = navigate;
-      }, [navigate]);
-      return <div />;
+        restoreTaskView = () => navigateToView('cc-agent');
+      }, [navigate, navigateToView]);
+      return <output data-testid="probe-location">{location.pathname}{location.search}</output>;
     };
     render(
-      <MemoryRouter initialEntries={[path]}>
-        <Routes>
-          <Route element={<MainLayout />}>
-            <Route path="*" element={<NavigatorProbe />} />
-          </Route>
-        </Routes>
-      </MemoryRouter>,
+      <MainViewHistoryProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route element={<MainLayout />}>
+              <Route path="*" element={<NavigatorProbe />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </MainViewHistoryProvider>,
     );
     return {
       visit: (url: string, options?: { state?: unknown; replace?: boolean }) => act(async () => {
         expect(navigateTo).not.toBeNull();
         navigateTo?.(url, options);
+      }),
+      restoreTaskView: () => act(async () => {
+        expect(restoreTaskView).not.toBeNull();
+        restoreTaskView?.();
       }),
     };
   }
@@ -761,6 +773,16 @@ describe('MainLayout session locate on route restoration', () => {
     const { visit } = mountLayout('/settings');
     await visit('/cc-agent/opened-task');
     expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'opened-task' });
+  });
+
+  it('does not locate when the sidebar restores the last task view from another route', async () => {
+    const { visit, restoreTaskView } = mountLayout('/cc-agent/prior-task');
+    expect(screen.getByTestId('probe-location').textContent).toBe('/cc-agent/prior-task');
+    await visit('/plugins');
+    expect(screen.getByTestId('probe-location').textContent).toBe('/plugins');
+    await restoreTaskView();
+    expect(screen.getByTestId('probe-location').textContent).toBe('/cc-agent/prior-task');
+    expect(getPendingProjectFocus()).toBeNull();
   });
 
   it('does not locate a task switched from the sidebar', async () => {
