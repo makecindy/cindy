@@ -12,6 +12,7 @@ import {
   hydrateDesktopRemoteOutbox,
   notifyRemoteOutboxReconnect,
   persistRemoteOutboxMessage,
+  persistRemoteDispatchState,
   recordPendingRemoteCreation,
   registerDesktopRemoteOutboxHandlers,
   removeRemoteOutboxMessage,
@@ -2092,5 +2093,105 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(storedRecords.filter((r) => r.sessionId === 'sess-create-reject')).toEqual([]);
+  });
+});
+
+
+describe('desktop remote outbox auto delivery mode', () => {
+  let storedRecords: DesktopRemoteOutboxRecord[] = [];
+  let upsertMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    storedRecords = [];
+    resetDesktopRemoteOutboxForTest();
+    setDataOwnerGeneration('owner-1');
+    upsertMock = vi.fn(async (record: DesktopRemoteOutboxRecord) => {
+      storedRecords = storedRecords.filter(
+        (item) => !(item.kind === record.kind && item.sessionId === record.sessionId && item.clientId === record.clientId),
+      );
+      storedRecords.push(record);
+      return record;
+    });
+    Object.assign(window, {
+      electronAPI: {
+        remoteOutbox: {
+          list: vi.fn(async () => [...storedRecords]),
+          upsert: upsertMock,
+          remove: vi.fn(async () => undefined),
+          removeSession: vi.fn(async () => undefined),
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    resetDesktopRemoteOutboxForTest();
+    delete (window as { electronAPI?: unknown }).electronAPI;
+  });
+
+  it('persists and rehydrates the auto delivery mode', async () => {
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-auto-1',
+      clientId: 'msg-auto-1',
+      deliveryMode: 'auto',
+      queued: {
+        clientId: 'msg-auto-1',
+        content: 'auto insert or queue',
+        createdAt: '2026-12-16T00:00:00.000Z',
+      },
+    });
+    await Promise.resolve();
+    expect(storedRecords[0]?.kind === 'message' && storedRecords[0].deliveryMode).toBe('auto');
+
+    resetDesktopRemoteOutboxForTest();
+    const rehydrated: Array<{ clientId: string; deliveryMode: string }> = [];
+    registerDesktopRemoteOutboxHandlers({
+      onRehydrateMessage: (rec) => {
+        rehydrated.push({ clientId: rec.clientId, deliveryMode: rec.deliveryMode });
+      },
+    });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(rehydrated).toEqual([{ clientId: 'msg-auto-1', deliveryMode: 'auto' }]);
+  });
+
+  it('keeps the auto delivery mode when dispatch state is persisted before rehydration', async () => {
+    await persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-auto-dispatch',
+      clientId: 'msg-auto-dispatch',
+      deliveryMode: 'auto',
+      queued: {
+        clientId: 'msg-auto-dispatch',
+        content: 'auto survives dispatch state',
+        createdAt: '2026-12-16T00:00:00.000Z',
+      },
+    });
+    expect(await persistRemoteDispatchState('sess-auto-dispatch', 'msg-auto-dispatch', 'mac-mini', undefined, 'confirming')).toBe(true);
+    const stored = storedRecords.find((record) => record.kind === 'message' && record.sessionId === 'sess-auto-dispatch');
+    expect(stored?.kind === 'message' && stored.deliveryMode).toBe('auto');
+    expect(stored?.kind === 'message' && stored.state).toBe('confirming');
+    expect(await persistRemoteDispatchState('sess-auto-dispatch', 'msg-auto-dispatch', 'mac-mini', undefined, 'queued')).toBe(true);
+    const restored = storedRecords.find((record) => record.kind === 'message' && record.sessionId === 'sess-auto-dispatch');
+    expect(restored?.kind === 'message' && restored.deliveryMode).toBe('auto');
+  });
+
+  it('persists the queue delivery mode when an explicit steer falls back to queue', async () => {
+    await persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-steer-fallback',
+      clientId: 'msg-steer-fallback',
+      deliveryMode: 'steer',
+      queued: {
+        clientId: 'msg-steer-fallback',
+        content: 'steer falls back to queue',
+        createdAt: '2026-12-16T00:00:00.000Z',
+      },
+    });
+    expect(await persistRemoteDispatchState(
+      'sess-steer-fallback', 'msg-steer-fallback', 'mac-mini', undefined, 'queued', 'queue',
+    )).toBe(true);
+    const stored = storedRecords.find((record) => record.kind === 'message' && record.sessionId === 'sess-steer-fallback');
+    expect(stored?.kind === 'message' && stored.deliveryMode).toBe('queue');
   });
 });

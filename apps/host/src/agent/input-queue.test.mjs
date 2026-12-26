@@ -1599,6 +1599,48 @@ test('input queued during a reply reaches a session that only waits for backgrou
   assert.deepEqual(h.queue.projection('background-wait').pendingQueue, []);
 });
 
+test('Host autoSteer injects user input into the running turn instead of queueing it', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'auto-steer-running';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  assert.equal(h.queue.projection(id).turnInProgress, true);
+  await h.queue.enqueue(id, { clientId: 'auto', text: 'follow up' }, undefined, { autoSteer: true });
+  assert.equal(session.steerMessages.length, 1);
+  assert.match(session.steerMessages[0].content, /follow up/);
+  assert.deepEqual(session.sent, ['first', 'steer:follow up']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+});
+
+test('Host plain user input still waits in the queue during a running turn', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'plain-queue-running';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' });
+  assert.equal(session.steerMessages.length, 0);
+  assert.deepEqual(session.sent, ['first']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['second']);
+});
+
+test('Host autoSteer leaves silent and coordinated inputs queued', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'auto-steer-non-user';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'silent', text: 'silent note', silent: true }, undefined, { autoSteer: true });
+  await h.queue.enqueue(id, {
+    clientId: 'session', text: 'bot report',
+    origin: { kind: 'session', senderSessionId: 'sender-task', displayText: 'bot report' },
+  }, undefined, { autoSteer: true });
+  assert.equal(session.steerMessages.length, 0);
+  assert.deepEqual(session.sent, ['first']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['silent', 'session']);
+});
+
 test('a failed tool write keeps later reply writes ordered until explicit retry', async () => {
   let available = false;
   const saved = [];

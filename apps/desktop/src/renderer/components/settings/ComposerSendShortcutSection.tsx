@@ -24,7 +24,7 @@ function ComposerFollowUpRow() {
       {...setting.anchorProps}
       className="cindy-segmented-row"
       title={setting.title}
-      hint={t(`settings.composer.followUp.hint${preference === 'steer' ? 'Steer' : 'Queue'}`, { send })}
+      hint={t(`settings.composer.followUp.hint${preference === 'steer' ? 'Steer' : preference === 'auto' ? 'Auto' : 'Queue'}`, { send })}
       trailing={
         <div className="cindy-segmented-row-actions">
           <SegmentedControl

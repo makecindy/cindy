@@ -26,12 +26,17 @@ describe('useComposerFollowUpPreference', () => {
     expect(result.current.isCustomized).toBe(false);
   });
 
-  it('stores only the steer override and deletes it when restored to the default', () => {
+  it('stores steer and auto overrides and deletes them when restored to the default', () => {
     const { result } = renderHook(() => useComposerFollowUpPreference());
 
     act(() => result.current.setPreference('steer'));
     expect(localStorage.getItem(KEY)).toBe('steer');
     expect(getComposerFollowUpBehavior()).toBe('steer');
+    expect(result.current.isCustomized).toBe(true);
+
+    act(() => result.current.setPreference('auto'));
+    expect(localStorage.getItem(KEY)).toBe('auto');
+    expect(getComposerFollowUpBehavior()).toBe('auto');
     expect(result.current.isCustomized).toBe(true);
 
     act(() => result.current.setPreference('queue'));

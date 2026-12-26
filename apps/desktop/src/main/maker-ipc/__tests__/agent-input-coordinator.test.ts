@@ -31,6 +31,7 @@ import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry 
 import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.desktop.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
 import { materializeQueuedOssAttachmentsDeferred, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
+import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { rewriteOutboundMedia } from '../../device-link/outboundMedia.js';
 import { withSharedTaskMedia } from '../../device-link/sharedTaskMediaContext.js';
@@ -14636,6 +14637,1152 @@ describe('AgentInputCoordinator steer transaction', () => {
     );
     expect(h.onUserEnqueue).toHaveBeenCalledWith(sid);
     expect(mocks.touchUserSendInDb).toHaveBeenCalledWith(sid, undefined);
+  });
+
+  it('auto-steer injects the user message into the running turn when steerable', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(7);
+    const sid = 'auto-steer-inject';
+    const item = makeItem('q-auto-1', 'inject-mid-turn');
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('steered');
+    expect(result.projection.pendingQueue.some((q) => q.clientId === item.clientId)).toBe(false);
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer starts a normal turn immediately when the session is idle and the queue is empty', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-idle';
+    const item = makeItem('q-auto-2', 'idle-auto');
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).toHaveBeenCalledWith(
+      sid,
+      { type: 'user', content: 'idle-auto' },
+      item.createOpts,
+      expect.objectContaining({ throwOnStartFailure: true }),
+    );
+    expect(result.delivery).toBe('steered');
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer queues at the tail behind a paused queue instead of bypassing the stop point', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-paused';
+    const pausedRow = makeItem('q-paused-1', 'paused-row');
+    h.coordinator.enqueue(sid, pausedRow);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    expect(latestProjection(h.projections).queuePaused).toBe(true);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    const item = makeItem('q-auto-3', 'auto-behind-paused');
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    const queue = latestProjection(h.projections).pendingQueue.map((row) => row.clientId);
+    expect(queue).toEqual(['q-paused-1', 'q-auto-3']);
+    expect(latestProjection(h.projections).queuePaused).toBe(true);
+    expect(result.delivery).toBe('queued');
+  });
+
+  it('auto-steer queues behind a busy queue instead of skipping ahead of earlier messages', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(3);
+    const sid = 'auto-steer-busy-queue';
+    const earlier = makeItem('q-earlier', 'earlier-queued');
+    h.coordinator.enqueue(sid, earlier);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    const item = makeItem('q-auto-4', 'auto-not-skip');
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    const queue = latestProjection(h.projections).pendingQueue.map((row) => row.clientId);
+    expect(queue).toEqual(['q-earlier']);
+    expect(result.delivery).toBe('steered');
+  });
+
+  it('auto-steer queues for engines without same-turn steer support', async () => {
+    const h = createHarness({ supportsSameTurnSteer: () => false });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(5);
+    const sid = 'auto-steer-unsupported';
+    const item = makeItem('q-auto-5', 'unsupported-engine');
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    const queue = latestProjection(h.projections).pendingQueue.map((row) => row.clientId);
+    expect(queue).toEqual(['q-auto-5']);
+    expect(result.delivery).toBe('queued');
+  });
+
+  it('auto-steer does not deliver duplicate turns for a repeated clientId', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(9);
+    const sid = 'auto-steer-dupe';
+    const item = makeItem('q-auto-dupe', 'dup-check');
+
+    const first = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+    expect(first.delivery).toBe('steered');
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+
+    let duplicate = false;
+    const second = await h.coordinator.enqueueAutoSteer(sid, item, { onDuplicate: () => { duplicate = true; } });
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer falls back to the queue tail when the turn ends mid-injection', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-no-active-race';
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(4);
+    h.steerToAgent.mockRejectedValueOnce(new Error('[NO_ACTIVE_TURN] Session has no active turn'));
+    h.reconcileTurnIdle.mockImplementationOnce(() => {
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      return true;
+    });
+
+    const item = makeItem('q-auto-race', 'race-at-turn-end');
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(result.projection.pendingQueue.every((q) => q.clientId !== item.clientId)).toBe(true);
+    expect(latestProjection(h.projections).steeringQueueClientIds).toEqual([]);
+  });
+
+  it('auto-steer keeps turn-end fallback behind earlier paused rows', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-race-paused';
+    const pausedRow = makeItem('q-race-paused', 'paused-before-race');
+    h.coordinator.enqueue(sid, pausedRow);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(6);
+    h.steerToAgent.mockRejectedValueOnce(new Error('[NO_ACTIVE_TURN] Session has no active turn'));
+    h.reconcileTurnIdle.mockImplementationOnce(() => {
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      return true;
+    });
+
+    const item = makeItem('q-auto-race-2', 'raced-behind-paused');
+    await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    const queue = latestProjection(h.projections).pendingQueue.map((row) => row.clientId);
+    expect(queue).toEqual(['q-race-paused', 'q-auto-race-2']);
+    expect(latestProjection(h.projections).queuePaused).toBe(true);
+  });
+
+  it('auto-steer skips steering while a held queue row blocks the session', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(8);
+    const sid = 'auto-steer-held-running';
+    h.coordinator.enqueue(sid, makeItem('q-held-1', 'held-row'));
+    h.coordinator.hold(sid, 'q-held-1');
+    await flush();
+
+    const item = makeItem('q-auto-held', 'behind-held');
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual(['q-held-1', 'q-auto-held']);
+  });
+
+  it('auto-steer rejects fallback enqueue when clearSession runs during message screening', async () => {
+    let releaseScreening!: (verdict: { action: 'allow' }) => void;
+    const h = createHarness();
+    h.setScreenUserMessage(
+      () => new Promise<{ action: 'allow' }>((resolve) => {
+        releaseScreening = resolve;
+      }),
+    );
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(11);
+    const sid = 'auto-steer-clear-during-screen';
+    const item = makeItem('q-auto-stale', 'stale-after-clear');
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+    h.coordinator.clearSession(sid);
+    h.setRunning(false);
+    h.setLiveRunning(false);
+    releaseScreening({ action: 'allow' });
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.projection.pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer retains the input in the paused queue when Stop interrupts message screening', async () => {
+    const gate = deferred<{ action: 'allow' }>();
+    const entered = deferred<void>();
+    const h = createHarness();
+    h.setScreenUserMessage(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(14);
+    const sid = 'auto-steer-stop-screen';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeItem('q-auto-stop-screen', 'stopped during screening');
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await entered.promise;
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    gate.resolve({ action: 'allow' });
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.queuePaused).toBe(true);
+    expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-stop-screen']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-stop-screen']);
+  });
+
+  it('auto-steer retains the input in the paused queue when Stop interrupts reference hydration', async () => {
+    const gate = deferred<[]>();
+    const entered = deferred<void>();
+    const h = createHarness();
+    h.resolveSessionReferences.mockImplementationOnce(async () => {
+      entered.resolve();
+      return gate.promise;
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(15);
+    const sid = 'auto-steer-stop-references';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeItem('q-auto-stop-references', 'stopped during hydration', {
+      sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+    });
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await entered.promise;
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    gate.resolve([]);
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.queuePaused).toBe(true);
+    expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-stop-references']);
+  });
+
+  it.each([
+    ['screening', false],
+    ['references', false],
+    ['screening', true],
+  ] as const)(
+    'auto-steer retains the input at the tail when an earlier row is held during %s (deferDrain %s)',
+    async (stage, deferDrain) => {
+      const gate = deferred<{ action: 'allow' }>();
+      const entered = deferred<void>();
+      const h = createHarness();
+      if (stage === 'screening') {
+        h.setScreenUserMessage(() => {
+          entered.resolve();
+          return gate.promise;
+        });
+      } else {
+        h.resolveSessionReferences.mockImplementationOnce(async () => {
+          entered.resolve();
+          await gate.promise;
+          return [];
+        });
+      }
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(24);
+      const sid = `auto-steer-hold-${stage}-${deferDrain}`;
+      await h.coordinator.ensureQueueRestored(sid);
+      const earlier = makeItem(`q-earlier-${stage}-${deferDrain}`, 'earlier queued row');
+      h.coordinator.enqueue(sid, earlier);
+      const item = makeItem(
+        `q-auto-hold-${stage}-${deferDrain}`,
+        'auto during hold',
+        stage === 'references'
+          ? { sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }] }
+          : {},
+      );
+
+      const pending = h.coordinator.enqueueAutoSteer(
+        sid,
+        item,
+        deferDrain ? { deferDrain: true } : undefined,
+      );
+      await entered.promise;
+      h.coordinator.hold(sid, earlier.clientId);
+      gate.resolve({ action: 'allow' });
+      const result = await pending;
+      await flush();
+
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId))
+        .toEqual([earlier.clientId, item.clientId]);
+      expect(result.projection.pendingQueue[0]?.held).toBe(true);
+    },
+  );
+
+  it('auto-steer keeps the rewritten payload when an earlier row is held during screening', async () => {
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    const h = createHarness();
+    h.setScreenUserMessage(async () => {
+      entered.resolve();
+      await gate.promise;
+      return { action: 'rewrite' as const, ghostId: 'g', ghostName: 'guard', text: 'rewritten by hook' };
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(24);
+    const sid = 'auto-steer-rewrite-held-screen';
+    await h.coordinator.ensureQueueRestored(sid);
+    const earlier = makeItem('q-earlier-rewrite-held', 'earlier queued row');
+    h.coordinator.enqueue(sid, earlier);
+    const item = makeItem('q-auto-rewrite-held', 'auto during hold', {
+      sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+    });
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await entered.promise;
+    h.coordinator.hold(sid, earlier.clientId);
+    gate.resolve();
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.pendingQueue.map((row) => row.clientId))
+      .toEqual([earlier.clientId, item.clientId]);
+    const queued = result.projection.pendingQueue[1];
+    expect(queued?.text).toBe('rewritten by hook');
+    expect(queued?.chatMessage.content).toBe('rewritten by hook');
+    expect(queued?.sessionRefs).toBeUndefined();
+    expect(h.onUserMessageRewritten).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ clientId: item.clientId }),
+      { ghostId: 'g', ghostName: 'guard', text: 'rewritten by hook', originalText: 'auto during hold' },
+    );
+  });
+
+  it.each(['screening', 'references'] as const)(
+    'auto-steer drops the canceled input when Stop precedes a replacement turn during %s',
+    async (stage) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const entered = deferred<void>();
+      const h = createHarness();
+      const sid = `auto-steer-stop-replacement-${stage}`;
+      const item = makeItem(
+        `q-auto-stop-replacement-${stage}`,
+        'stopped during preparation',
+        stage === 'references'
+          ? { sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }] }
+          : {},
+      );
+      if (stage === 'screening') {
+        h.setScreenUserMessage(async (_sessionId, _text, queued) => {
+          if (queued?.clientId !== item.clientId) return { action: 'allow' as const };
+          entered.resolve();
+          await gate;
+          return { action: 'allow' as const };
+        });
+      } else {
+        h.resolveSessionReferences.mockImplementationOnce(async () => {
+          entered.resolve();
+          await gate;
+          return [];
+        });
+      }
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(27);
+      await h.coordinator.ensureQueueRestored(sid);
+
+      const pending = h.coordinator.enqueueAutoSteer(sid, item);
+      await entered.promise;
+      h.coordinator.stop(sid);
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      await flush();
+      h.coordinator.enqueue(sid, makeItem(`q-replacement-${stage}`, 'replacement turn'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'replacement turn' });
+      release();
+      const result = await pending;
+      await flush();
+
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([]);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId)).toEqual([]);
+    },
+  );
+
+  it('auto-steer does not reapply the Stop pause after Resume during message screening', async () => {
+    const gate = deferred<{ action: 'allow' }>();
+    const entered = deferred<void>();
+    const h = createHarness();
+    h.setScreenUserMessage(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(20);
+    const sid = 'auto-steer-resume-screen';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeItem('q-auto-resume-screen', 'stopped then resumed during screening');
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await entered.promise;
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.coordinator.resume(sid);
+    gate.resolve({ action: 'allow' });
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(result.projection.queuePaused).toBe(false);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+  });
+
+  it('auto-steer drops the canceled input when Stop discards the queue during message screening', async () => {
+    const gate = deferred<{ action: 'allow' }>();
+    const entered = deferred<void>();
+    const h = createHarness();
+    h.setScreenUserMessage(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(16);
+    const sid = 'auto-steer-stop-discard';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeItem('q-auto-stop-discard', 'discarded by stop');
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await entered.promise;
+    h.coordinator.stop(sid);
+    gate.resolve({ action: 'allow' });
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.projection.pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer does not fall back to enqueue when message screening blocks the input', async () => {
+    const h = createHarness();
+    h.setScreenUserMessage(async () => ({ action: 'block', ghostId: 'guard', ghostName: 'guard', reason: 'blocked' }));
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(12);
+    const sid = 'auto-steer-policy-blocked';
+    const item = makeItem('q-auto-blocked', 'blocked-by-hook');
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.projection.pendingQueue).toEqual([]);
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+    expect(h.onUserMessageBlocked).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['uncertain', new Error('Codex turn/steer did not acknowledge within 10000ms')],
+    ['image-rejected', new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' })],
+  ] as const)('auto-steer keeps a retained %s input without reporting a duplicate', async (kind, failure) => {
+    const h = createHarness();
+    h.setAgentKind('acp');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(17);
+    h.steerToAgent.mockRejectedValueOnce(failure);
+    const sid = `auto-steer-retained-${kind}`;
+    const item = makeItem(`q-auto-retained-${kind}`, 'retained with materialized attachments');
+    const onDuplicate = vi.fn();
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item, { onDuplicate });
+    await flush();
+
+    expect(onDuplicate).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([item.clientId]);
+    expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual([item.clientId]);
+  });
+
+  it.each([
+    ['too-large', new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' })],
+    ['unsupported', createModelImageInputUnsupportedError()],
+  ] as const)(
+    'auto-steer keeps a retained %s image failure at the queue tail behind earlier work',
+    async (kind, failure) => {
+      const h = createHarness();
+      h.setAgentKind('acp');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(18);
+      const sid = `auto-steer-image-tail-${kind}`;
+      const earlier = makeItem('q-earlier-image-tail', 'earlier queued work');
+      h.coordinator.enqueue(sid, earlier);
+      await flush();
+      h.steerToAgent.mockRejectedValueOnce(failure);
+      const item = makeItem(`q-auto-image-${kind}`, 'rejected image input', {
+        files: [{
+          id: 'pic', name: 'image.png', path: '/repo/image.png', mimeType: 'image/png', category: 'image', size: 12, ext: 'png',
+        }],
+      });
+      const onDuplicate = vi.fn();
+
+      const result = await h.coordinator.enqueueAutoSteer(sid, item, { onDuplicate });
+      await flush();
+
+      expect(onDuplicate).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([earlier.clientId, item.clientId]);
+      expect(result.projection.pendingQueue[1]?.files).toEqual(item.files);
+      expect(result.projection.recovery).toBeNull();
+      expect(result.projection.error).toBeNull();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId))
+        .toEqual([earlier.clientId, item.clientId]);
+
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'earlier queued work' });
+    },
+  );
+
+  it('auto-steer still reports a genuine duplicate clientId to onDuplicate', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-genuine-duplicate';
+    const paused = makeItem('q-auto-genuine', 'already queued');
+    h.coordinator.enqueue(sid, paused);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    const onDuplicate = vi.fn();
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, paused, { onDuplicate });
+    await flush();
+
+    expect(onDuplicate).toHaveBeenCalledOnce();
+    expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([paused.clientId]);
+  });
+
+  it('auto-steer with deferDrain persists the queue snapshot before steering to the provider', async () => {
+    const order: string[] = [];
+    const h = createHarness({
+      awaitQueuePersistence: vi.fn(async () => {
+        order.push('persist');
+      }),
+    });
+    h.steerToAgent.mockImplementation(async () => {
+      order.push('steer');
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(12);
+    const sid = 'auto-steer-durable';
+    const item = { ...makeItem('q-auto-durable', 'durable-steer'), durableDelivery: true as const };
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+    await flush();
+
+    expect(order).toEqual(['persist', 'persist', 'steer']);
+    expect(result.delivery).toBe('steered');
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer with deferDrain persists an unconfirmed receipt before steering a durable input', async () => {
+    const receiptBlocked = deferred<void>();
+    const receiptRelease = deferred<void>();
+    let blockingReceipt = false;
+    let h!: ReturnType<typeof createHarness>;
+    h = createHarness({
+      awaitQueuePersistence: vi.fn(async () => {
+        const unconfirmed = h.persistQueueSnapshot.mock.calls.some(([, rows]) =>
+          rows.some((row) => row.clientId === 'q-auto-durable-receipt' && row.steerUnconfirmed === true));
+        if (unconfirmed && !blockingReceipt) {
+          blockingReceipt = true;
+          receiptBlocked.resolve();
+          await receiptRelease.promise;
+        }
+      }),
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(25);
+    const sid = 'auto-steer-durable-receipt';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = {
+      ...makeItem('q-auto-durable-receipt', 'durable in-flight receipt'),
+      durableDelivery: true as const,
+    };
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+    await receiptBlocked.promise;
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    const inFlight = h.persistQueueSnapshot.mock.calls.find(([, rows]) =>
+      rows.some((row) => row.clientId === item.clientId && row.steerUnconfirmed === true));
+    expect(inFlight).toBeDefined();
+    receiptRelease.resolve();
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(result.delivery).toBe('steered');
+  });
+
+  it('restores an in-flight durable Auto input as paused for uncertain delivery', async () => {
+    const blocker = deferred<void>();
+    const entered = deferred<void>();
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(26);
+    const sid = 'auto-steer-durable-crash';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = {
+      ...makeItem('q-auto-durable-crash', 'durable auto accepted before commit'),
+      durableDelivery: true as const,
+    };
+    h.steerToAgent.mockImplementationOnce(async () => {
+      entered.resolve();
+      await blocker.promise;
+    });
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+    await entered.promise;
+    const inFlight = h.persistQueueSnapshot.mock.calls.find(([, rows]) =>
+      rows.some((row) => row.clientId === item.clientId && row.steerUnconfirmed === true));
+    expect(inFlight).toBeDefined();
+    const crashed = createHarness({ awaitQueuePersistence: async () => {} });
+    crashed.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(inFlight![1])));
+    await crashed.coordinator.ensureQueueRestored(sid);
+    await flush();
+
+    expect(crashed.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+    expect(crashed.coordinator.isPausedForUncertainDelivery(sid)).toBe(true);
+    expect(crashed.sendToAgent).not.toHaveBeenCalled();
+    expect(crashed.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId))
+      .toEqual([item.clientId]);
+    crashed.coordinator.enqueue(sid, makeItem('q-after-uncertain', 'ordinary send after crash'));
+    await flush();
+    expect(crashed.sendToAgent).not.toHaveBeenCalled();
+    blocker.resolve();
+    await pending;
+    await flush();
+  });
+
+  it('auto-steer with deferDrain drains the retained row when a turn ends during steering', async () => {
+    vi.useFakeTimers();
+    try {
+      const screening = deferred<void>();
+      const entered = deferred<void>();
+      const h = createHarness({ awaitQueuePersistence: async () => {} });
+      h.setScreenUserMessage(async () => {
+        entered.resolve();
+        await screening.promise;
+        return { action: 'allow' };
+      });
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(21);
+      h.steerToAgent.mockRejectedValueOnce(new Error('[NO_ACTIVE_TURN] Session has no active turn'));
+      const sid = 'auto-steer-durable-turn-done';
+      const item = { ...makeItem('q-auto-durable-done', 'turn ended mid-steer'), durableDelivery: true as const };
+
+      const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+      await entered.promise;
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+
+      screening.resolve();
+      const result = await pending;
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([item.clientId]);
+      expect(result.projection.queuePaused).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(h.coordinator.getProjection(sid).steeringQueueClientIds).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('INPUT_ENQUEUE autoSteer injects origin-less user input into the running turn', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(11);
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false });
+    const item = makeItem('ipc-auto-1', 'user mid-turn input');
+
+    await enqueue({}, 'ipc-auto-target', item, { autoSteer: true });
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('INPUT_ENQUEUE autoSteer keeps plain enqueue for coordinated session-origin input', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(12);
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false });
+    const item = makeItem('ipc-auto-2', 'bot report stays queued', {
+      origin: {
+        kind: 'session',
+        senderSessionId: 'sender-task',
+        displayText: 'bot report stays queued',
+      },
+    });
+
+    await enqueue({}, 'ipc-auto-target-2', item, { autoSteer: true });
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual(['ipc-auto-2']);
+  });
+
+  it('INPUT_ENQUEUE autoSteer starts a normal turn when the session is idle', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { remote: false });
+    const item = makeItem('ipc-auto-3', 'idle first input');
+
+    await enqueue({}, 'ipc-auto-target-3', item, { autoSteer: true });
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'auto-steer with deferDrain keeps the queued row when Stop lands during persistence (pauseQueue %s)',
+    async pauseQueue => {
+      const persistence = deferred<void>();
+      const h = createHarness({
+        awaitQueuePersistence: vi.fn(async () => {
+          await persistence.promise;
+        }),
+      });
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(17);
+      const sid = `auto-steer-durable-stop-${pauseQueue}`;
+      await h.coordinator.ensureQueueRestored(sid);
+      const item = { ...makeItem('q-auto-durable-stop', 'stopped while persisting'), durableDelivery: true as const };
+
+      const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+      await flush();
+      expect(h.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-durable-stop']);
+      h.coordinator.stop(sid, { keepQueue: true, pauseQueue });
+      persistence.resolve();
+      const result = await pending;
+      await flush();
+
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.queuePaused).toBe(pauseQueue);
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-durable-stop']);
+    },
+  );
+
+  it('INPUT_ENQUEUE durable autoSteer materializes remote OSS attachments before steering', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(18);
+    const ossRef = 'oss://bucket/attachments/auto-image.png';
+    const localUrl = 'xdt-image://cache/auto-image.png';
+    const localPath = '/tmp/cindy/auto-image.png';
+    const cleaned = vi.fn();
+    const cleanupAfterAcceptance = vi.fn();
+    const cleanupLocal = vi.fn(async () => {});
+    const materializedParts = [{ refs: [localUrl, localPath], cleanup: cleaned }];
+    const materialize = vi.fn(async (
+      _sid: string,
+      queued: AgentInputQueuedMessage,
+      options?: { deferRemoteOssMaterialization?: boolean },
+    ) => {
+      if (options?.deferRemoteOssMaterialization) return { item: queued };
+      return {
+        item: {
+          ...queued,
+          files: [{ id: 'img-1', name: 'auto-image.png', ext: '.png', category: 'image' as const,
+            path: localPath, url: localUrl, mimeType: 'image/png', size: 12, pathOrigin: 'desktop-host' as const }],
+          persistedContent: JSON.stringify({
+            text: queued.text,
+            images: [{ url: localUrl, originalName: 'auto-image.png', mimeType: 'image/png' }],
+            files: [],
+          }),
+        },
+        cleanupAfterAcceptance,
+        cleanupBeforeAcceptance: vi.fn(async () => {}),
+        cleanupLocalMaterialization: cleanupLocal,
+        materializedParts,
+      };
+    });
+    const registerOwner = vi.fn(() => 'owner-1');
+    const activateCurrentOwner = vi.fn();
+    const discardOwner = vi.fn(async () => {});
+    const markDurable = vi.fn();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      materializeQueuedOssAttachmentsDeferred: materialize,
+      registerQueuedAttachmentOwnership: registerOwner,
+      discardSpecificQueuedAttachmentOwnership: discardOwner,
+      markQueuedAttachmentDurableAfterSnapshot: markDurable,
+      queuedAttachmentOwnership: { activateCurrentOwner },
+    });
+    const item = { ...makeItem('ipc-auto-oss', 'durable auto attachment'), durableDelivery: true as const };
+    item.files = [{ id: 'img-1', name: 'auto-image.png', ext: '.png', category: 'image',
+      path: ossRef, url: ossRef, mimeType: 'image/png', size: 12 }];
+    item.persistedContent = JSON.stringify({
+      text: item.text,
+      images: [{ url: ossRef, originalName: 'auto-image.png', mimeType: 'image/png' }],
+      files: [],
+    });
+
+    await enqueue({}, 'ipc-auto-oss-target', item, { autoSteer: true });
+    await flush();
+
+    expect(materialize).toHaveBeenCalledWith(
+      'ipc-auto-oss-target',
+      expect.objectContaining({ clientId: 'ipc-auto-oss' }),
+      { peerDeviceId: 'lead-computer' },
+    );
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    const steerMessage = h.steerToAgent.mock.calls[0]?.[1] as unknown as { content: unknown };
+    expect(JSON.stringify(steerMessage)).toContain(localUrl);
+    expect(JSON.stringify(steerMessage)).not.toContain(ossRef);
+    const persisted = mocks.createMessage.mock.calls
+      .map((call) => call[1] as { clientId?: string; content?: string })
+      .filter((row) => row.clientId === 'ipc-auto-oss')
+      .at(-1);
+    expect(persisted?.content).toContain(localUrl);
+    expect(persisted?.content).not.toContain(ossRef);
+    expect(registerOwner).toHaveBeenCalledWith('ipc-auto-oss-target', 'ipc-auto-oss', cleanupLocal, {
+      cleanupAfterDurable: cleanupAfterAcceptance,
+      parts: materializedParts,
+    });
+    expect(activateCurrentOwner).toHaveBeenCalledWith('ipc-auto-oss-target', 'ipc-auto-oss', 'owner-1');
+    expect(markDurable).toHaveBeenCalledWith('ipc-auto-oss-target', 'ipc-auto-oss', 'owner-1');
+    expect(discardOwner).not.toHaveBeenCalled();
+  });
+
+  it('INPUT_ENQUEUE durable autoSteer rolls back the admitted row when the snapshot flush fails', async () => {
+    const flushError = new Error('snapshot unavailable');
+    const persistence = vi.fn(async () => {}).mockRejectedValueOnce(flushError);
+    const h = createHarness({ awaitQueuePersistence: persistence });
+    const handlerPersistence = vi.fn(async () => {});
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(19);
+    const sid = 'ipc-auto-flush-failure';
+    const localUrl = 'xdt-image://cache/auto-flush.png';
+    const localPath = '/tmp/cindy/auto-flush.png';
+    const cleanupBefore = vi.fn(async () => {});
+    const cleanupLocal = vi.fn(async () => {});
+    const materializedParts = [{ refs: [localUrl, localPath], cleanup: cleanupLocal }];
+    const materialize = vi.fn(async (_sid: string, queued: AgentInputQueuedMessage) => ({
+      item: {
+        ...queued,
+        files: [{
+          id: 'img-1', name: 'auto-flush.png', ext: '.png', category: 'image' as const,
+          path: localPath, url: localUrl, mimeType: 'image/png', size: 12, pathOrigin: 'desktop-host' as const,
+        }],
+        persistedContent: JSON.stringify({
+          text: queued.text,
+          images: [{ url: localUrl, originalName: 'auto-flush.png', mimeType: 'image/png' }],
+          files: [],
+        }),
+      },
+      cleanupAfterAcceptance: vi.fn(),
+      cleanupBeforeAcceptance: cleanupBefore,
+      cleanupLocalMaterialization: cleanupLocal,
+      materializedParts,
+    }));
+    const registerOwner = vi.fn(() => 'owner-1');
+    const activateCurrentOwner = vi.fn();
+    const discardOwner = vi.fn(async () => {});
+    const markDurable = vi.fn();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      awaitQueuePersistence: handlerPersistence,
+      materializeQueuedOssAttachmentsDeferred: materialize,
+      registerQueuedAttachmentOwnership: registerOwner,
+      discardSpecificQueuedAttachmentOwnership: discardOwner,
+      markQueuedAttachmentDurableAfterSnapshot: markDurable,
+      queuedAttachmentOwnership: { activateCurrentOwner },
+    });
+    const item = { ...makeItem('ipc-auto-flush', 'durable auto flush failure'), durableDelivery: true as const };
+    item.files = [{
+      id: 'img-1', name: 'auto-flush.png', ext: '.png', category: 'image',
+      path: 'oss://bucket/attachments/auto-flush.png', url: 'oss://bucket/attachments/auto-flush.png',
+      mimeType: 'image/png', size: 12,
+    }];
+    item.persistedContent = JSON.stringify({
+      text: item.text,
+      images: [{ url: item.files[0]!.url, originalName: 'auto-flush.png', mimeType: 'image/png' }],
+      files: [],
+    });
+
+    await expect(enqueue({}, sid, item, { autoSteer: true })).rejects.toThrow('snapshot unavailable');
+    await flush();
+
+    expect(persistence).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(cleanupBefore).toHaveBeenCalledOnce();
+    expect(activateCurrentOwner).not.toHaveBeenCalled();
+    expect(discardOwner).toHaveBeenCalledWith(sid, item.clientId, 'owner-1');
+    expect(markDurable).not.toHaveBeenCalled();
+
+    await enqueue({}, sid, item, { autoSteer: true });
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it('INPUT_ENQUEUE autoSteer reports an overlapping duplicate before activating its attachment owner', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(23);
+    const sid = 'ipc-auto-overlap-owner';
+    const clientId = 'ipc-auto-overlap';
+    const registry = new QueuedAttachmentOwnershipRegistry();
+    const cleanups = [vi.fn(async () => {}), vi.fn(async () => {})];
+    const cleanupBefore = [vi.fn(async () => {}), vi.fn(async () => {})];
+    const cleanupAfter = [vi.fn(), vi.fn()];
+    const bothArrived = deferred<void>();
+    let materializeCount = 0;
+    const materialize = vi.fn(async (_sid: string, queued: AgentInputQueuedMessage) => {
+      const index = materializeCount;
+      materializeCount += 1;
+      if (materializeCount === 2) bothArrived.resolve();
+      await bothArrived.promise;
+      const localUrl = `xdt-image://cache/auto-overlap-${index}.png`;
+      const localPath = `/tmp/cindy/auto-overlap-${index}.png`;
+      return {
+        item: {
+          ...queued,
+          files: [{
+            id: `img-${index}`,
+            name: 'auto-overlap.png',
+            ext: '.png',
+            category: 'image' as const,
+            path: localPath,
+            url: localUrl,
+            mimeType: 'image/png',
+            size: 12,
+            pathOrigin: 'desktop-host' as const,
+          }],
+          persistedContent: JSON.stringify({
+            text: queued.text,
+            images: [{ url: localUrl, originalName: 'auto-overlap.png', mimeType: 'image/png' }],
+            files: [],
+          }),
+        },
+        cleanupAfterAcceptance: cleanupAfter[index],
+        cleanupBeforeAcceptance: cleanupBefore[index],
+        cleanupLocalMaterialization: cleanups[index],
+        materializedParts: [{ refs: [localUrl, localPath], cleanup: cleanups[index] }],
+      };
+    });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      remote: false,
+      materializeQueuedOssAttachmentsDeferred: materialize,
+      registerQueuedAttachmentOwnership: (targetSid, targetClientId, cleanupLocal, options) =>
+        registry.register(targetSid, targetClientId, cleanupLocal, {
+          cleanupAfterDurable: options.cleanupAfterDurable,
+          parts: options.parts as NonNullable<Parameters<QueuedAttachmentOwnershipRegistry['register']>[3]>['parts'],
+        }),
+      discardSpecificQueuedAttachmentOwnership: (targetSid, targetClientId, ownerId) =>
+        registry.discardSpecific(targetSid, targetClientId, ownerId),
+      queuedAttachmentOwnership: registry,
+    });
+    const steerGate = deferred<void>();
+    h.steerToAgent.mockImplementation(async () => {
+      await steerGate.promise;
+    });
+    const item = makeItem(clientId, 'overlapping auto input');
+    item.files = [{
+      id: 'img-oss',
+      name: 'auto-overlap.png',
+      ext: '.png',
+      category: 'image',
+      path: 'oss://bucket/attachments/auto-overlap.png',
+      url: 'oss://bucket/attachments/auto-overlap.png',
+      mimeType: 'image/png',
+      size: 12,
+    }];
+
+    const original = enqueue({}, sid, item, { autoSteer: true });
+    const duplicate = enqueue({}, sid, { ...item }, { autoSteer: true });
+    await vi.waitFor(() => expect(h.steerToAgent).toHaveBeenCalledTimes(1));
+    expect(materialize).toHaveBeenCalledTimes(2);
+    const duplicateProjection = await duplicate;
+    await flush();
+
+    expect(duplicateProjection.pendingQueue).toEqual([]);
+    expect(cleanupBefore[1]).toHaveBeenCalledOnce();
+    expect(cleanupBefore[0]).not.toHaveBeenCalled();
+
+    steerGate.resolve();
+    await original;
+    await flush();
+
+    expect(registry.getCurrentOwnerId(sid, clientId)).toBe(`${clientId}:1`);
+    await registry.settleDurable(sid, clientId);
+    expect(cleanups[0]).not.toHaveBeenCalled();
+    expect(cleanupAfter[0]).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('auto-steer steers through an input write pause only when the caller holds it (allow %s)', async allow => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(19);
+    const sid = `auto-steer-write-pause-${allow}`;
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.setInputWritePause(sid, true);
+    const result = await h.coordinator.enqueueAutoSteer(sid, makeItem(`q-auto-wp-${allow}`, 'during write'), {
+      allowInputWritePause: allow,
+    });
+    await flush();
+
+    if (allow) {
+      expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+      expect(result.delivery).toBe('steered');
+      expect(result.projection.pendingQueue).toEqual([]);
+    } else {
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([`q-auto-wp-${allow}`]);
+    }
+    h.coordinator.setInputWritePause(sid, false);
+  });
+
+  it('auto-steer keeps an owner execution pause while the caller holds the input write pause', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(20);
+    const sid = 'auto-steer-owner-pause';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.setInputWritePause(sid, true);
+    h.coordinator.setExecutionPaused(sid, true);
+    const result = await h.coordinator.enqueueAutoSteer(sid, makeItem('q-auto-owner', 'owner paused'), {
+      allowInputWritePause: true,
+    });
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-owner']);
+    h.coordinator.setExecutionPaused(sid, false);
+    h.coordinator.setInputWritePause(sid, false);
   });
 
   it('reconciles a stale tracker on drain and releases the queued head without Stop/steer', async () => {

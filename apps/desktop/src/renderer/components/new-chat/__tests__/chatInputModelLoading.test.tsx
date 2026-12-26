@@ -3738,7 +3738,7 @@ describe.each([
     localStorage.clear();
     _resetComposerFollowUpPreferenceForTests();
     _resetComposerSendShortcutPreferenceForTests();
-    if (followUp === 'steer') localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
+    if (followUp !== 'queue') localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, followUp);
     if (sendShortcut !== 'enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, sendShortcut);
     const onSend = vi.fn().mockResolvedValue(true);
     render(<ChatInput {...companionProps()} sessionId="follow-up-delivery" isStreaming onSend={onSend} onQueueSteer={vi.fn()} />);

@@ -15,7 +15,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 export const DESKTOP_REMOTE_OUTBOX_MAX_ENTRIES = 200;
 export const DESKTOP_REMOTE_OUTBOX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-export type DesktopRemoteOutboxDeliveryMode = 'queue' | 'steer';
+export type DesktopRemoteOutboxDeliveryMode = 'auto' | 'queue' | 'steer';
 
 export interface DesktopRemoteOutboxAttachment {
   id: string;
@@ -248,7 +248,7 @@ export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutbo
     if (!queued) return null;
     const companionId = readNonEmptyString(raw.companionId);
     const deliveryMode: DesktopRemoteOutboxDeliveryMode =
-      raw.deliveryMode === 'steer' ? 'steer' : 'queue';
+      raw.deliveryMode === 'steer' ? 'steer' : raw.deliveryMode === 'auto' ? 'auto' : 'queue';
     const state =
       raw.state === 'sending' || raw.state === 'confirming' || raw.state === 'failed'
         ? raw.state

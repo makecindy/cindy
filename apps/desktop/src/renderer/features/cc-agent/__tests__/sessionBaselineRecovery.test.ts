@@ -129,6 +129,7 @@ function setup(options: {
   proceed: boolean; remoteDeviceId?: string | null; rebalance?: boolean; status?: string;
   catalogDeviceId?: string; remoteHostId?: string; gate?: ReturnType<typeof useVendorAuthGate>;
   vendor?: 'codex' | 'claude-code' | 'pi'; pendingVendor?: 'pi'; switchAgentDeviceId?: string | null;
+  switchTarget?: 'claude-code' | 'codex' | 'pi'; pluginEngineTask?: boolean;
   currentAgentDeviceId?: string; catalogHostDeviceId?: string;
   agentKind?: 'codex' | 'claude-code' | 'pi'; slashCatalog?: Promise<UnifiedCommand[]>;
   cachedCommands?: UnifiedCommand[];
@@ -158,15 +159,17 @@ function setup(options: {
     readOnly: false, cindyMakeInputLocked: false, awaitingSessionCreation: false, creationFailed: false,
     invalidateHistoryRecoveryNavigation: vi.fn(),
     remoteDeviceId: options.remoteDeviceId ?? null, catalogDeviceId: options.catalogDeviceId,
-    displayAgentKind: options.pendingVendor ?? agentKind,
-    isCodex: !options.pendingVendor && agentKind === 'codex',
-    pluginEngineTask: false, pluginEngineSwitchIntent: null,
-    agentSwitchIntent: options.switchAgentDeviceId !== undefined
+    displayAgentKind: options.pendingVendor ?? options.switchTarget ?? agentKind,
+    isCodex: !options.pendingVendor && !options.switchTarget && agentKind === 'codex',
+    pluginEngineTask: options.pluginEngineTask === true, pluginEngineSwitchIntent: null,
+    agentSwitchIntent: options.switchTarget !== undefined
+      ? { target: options.switchTarget, agentDeviceId: options.switchAgentDeviceId }
+      : options.switchAgentDeviceId !== undefined
       ? { target: options.pendingVendor ?? agentKind, agentDeviceId: options.switchAgentDeviceId } : null,
     modelCatalogKey, controlledModelRoute: { catalogHostDeviceId: options.catalogHostDeviceId },
     vendorAuthGate: options.gate ?? { checkAndConfirm: auth },
     allowManagedSourceSwitch: options.allowManagedSourceSwitch ?? false,
-    session: { id: 'session-1', agentKind: agentKind === 'claude-code' ? 'cc' : agentKind,
+    session: { id: 'session-1', agentKind: options.pluginEngineTask ? 'acp' : agentKind === 'claude-code' ? 'cc' : agentKind,
       model: options.runtimeEffective?.model ?? 'model',
       providerId: options.runtimeEffective?.providerId ?? null,
       runtimeEffective: options.runtimeEffective ?? null,
@@ -331,6 +334,43 @@ it.each(['queue', 'steer'] as const)(
     expect(storeSend).toHaveBeenCalledOnce();
     expect(order).toEqual(deliveryMode === 'steer' ? ['auth', 'store'] : ['store', 'auth', 'rebalance']);
   });
+
+it.each([
+  ['auto', 'cc'],
+  ['steer', 'cc'],
+  ['queue', 'pi'],
+] as const)('authenticates %s sends against the %s running engine while a Pi switch is pending', async (deliveryMode, vendor) => {
+  const { send, auth, storeSend } = setup({
+    proceed: true, agentKind: 'claude-code', pendingVendor: 'pi', switchAgentDeviceId: 'device-2',
+  });
+  await expect(send('hello', 'model', '', 'ask', undefined, undefined, {
+    literalText: true, deliveryMode,
+  })).resolves.toBe(true);
+  expect(auth).toHaveBeenCalledWith(vendor, expect.anything());
+  expect(storeSend).toHaveBeenCalledOnce();
+});
+
+it('bypasses built-in auth for an Auto send into a running plugin engine while a built-in switch is pending', async () => {
+  const { send, auth, storeSend } = setup({
+    proceed: false, pluginEngineTask: true, switchTarget: 'claude-code',
+  });
+  await expect(send('hello', 'model', '', 'ask', undefined, undefined, {
+    literalText: true, deliveryMode: 'auto',
+  })).resolves.toBe(true);
+  expect(auth).not.toHaveBeenCalled();
+  expect(storeSend).toHaveBeenCalledOnce();
+});
+
+it('still authenticates a Queue send into a plugin engine while a built-in switch is pending', async () => {
+  const { send, auth, storeSend } = setup({
+    proceed: false, pluginEngineTask: true, switchTarget: 'claude-code',
+  });
+  await expect(send('hello', 'model', '', 'ask', undefined, undefined, {
+    literalText: true, deliveryMode: 'queue',
+  })).resolves.toBe(false);
+  expect(auth).toHaveBeenCalledWith('cc', expect.anything());
+  expect(storeSend).toHaveBeenCalledOnce();
+});
 
 it('rejects through beforeEnqueue so the store rolls the bubble back and the composer restores', async () => {
   const { send, order, recordRebalance } = setup({ proceed: false, rebalance: true });

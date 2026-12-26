@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type CSSProperties,
   type ReactElement,
   type Ref,
 } from 'react';
@@ -26,7 +27,7 @@ const LONG_PRESS_MS = 450;
 const LONG_PRESS_SLOP_PX = 10;
 const NOW_DEFAULT_NOTE_MS = 1600;
 
-type Row = 'default' | 'alternate';
+type Row = 'default' | 'alternate' | 'third';
 type OpenReason = 'hover' | 'focus' | 'pinned';
 
 export interface SendDeliveryTipProps {
@@ -68,7 +69,14 @@ export function SendDeliveryTip({
   children,
 }: SendDeliveryTipProps) {
   const { t } = useTranslation();
-  const alternateMode: ComposerFollowUpBehavior = defaultMode === 'steer' ? 'queue' : 'steer';
+  const deliveryModes: readonly ComposerFollowUpBehavior[] = ['auto', 'queue', 'steer'];
+  const quickAlternate = (mode: ComposerFollowUpBehavior): ComposerFollowUpBehavior =>
+    mode === 'queue' ? 'steer' : 'queue';
+  const alternateMode: ComposerFollowUpBehavior = quickAlternate(defaultMode);
+  const thirdMode: ComposerFollowUpBehavior =
+    deliveryModes.find((mode) => mode !== defaultMode && mode !== alternateMode) ?? 'auto';
+  const cycleNextDefault = (mode: ComposerFollowUpBehavior): ComposerFollowUpBehavior =>
+    mode === 'auto' ? 'queue' : mode === 'queue' ? 'steer' : 'auto';
 
   const focusMode = defaultMode === disabledMode ? alternateMode : defaultMode;
 
@@ -165,13 +173,13 @@ export function SendDeliveryTip({
 
   useLayoutEffect(() => {
     const tops: Partial<Record<ComposerFollowUpBehavior, number>> = {};
-    for (const mode of ['queue', 'steer'] as const) {
+    for (const mode of ['auto', 'queue', 'steer'] as const) {
       const row = rowRefs.current[mode];
       if (row) tops[mode] = row.offsetTop;
     }
     const previous = layoutRef.current;
     if (open && previous && previous.mode !== defaultMode && !prefersReducedMotion()) {
-      for (const mode of ['queue', 'steer'] as const) {
+      for (const mode of ['auto', 'queue', 'steer'] as const) {
         const row = rowRefs.current[mode];
         const from = previous.tops[mode];
         const to = tops[mode];
@@ -276,7 +284,12 @@ export function SendDeliveryTip({
     const focused = document.activeElement;
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
-      const next = focused === rowRefs.current[defaultMode] ? alternateMode : defaultMode;
+      const order: ComposerFollowUpBehavior[] =
+        thirdMode === 'auto' ? [thirdMode, alternateMode, defaultMode] : [alternateMode, thirdMode, defaultMode];
+      const currentIndex = order.findIndex((mode) => rowRefs.current[mode] === focused);
+      if (currentIndex < 0) return;
+      const step = event.key === 'ArrowUp' ? -1 : 1;
+      const next = order[(currentIndex + step + order.length) % order.length];
       rowRefs.current[next]?.focus();
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault();
@@ -309,20 +322,26 @@ export function SendDeliveryTip({
     setSwapTurns((turns) => turns + 1);
     window.clearTimeout(timers.current.note);
     timers.current.note = window.setTimeout(() => setNowDefault(false), NOW_DEFAULT_NOTE_MS);
-    onDefaultChange(alternateMode);
+    onDefaultChange(cycleNextDefault(defaultMode));
   };
+
+  const renderedRows: { mode: ComposerFollowUpBehavior; row: Row }[] = [];
+  if (thirdMode === 'auto') renderedRows.push({ mode: thirdMode, row: 'third' });
+  renderedRows.push({ mode: alternateMode, row: 'alternate' });
+  if (thirdMode === 'steer') renderedRows.push({ mode: thirdMode, row: 'third' });
+  renderedRows.push({ mode: defaultMode, row: 'default' });
 
   const modifierKey = platform === 'darwin' ? '⌘' : 'Ctrl';
   const modifierAria = platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter';
   const keysOf = (row: Row): { caps: string[]; aria: string } | null => {
     const sendsWithEnter = row === 'default' ? defaultSendsWithEnter : false;
     if (sendsWithEnter) return { caps: ['↵'], aria: 'Enter' };
-    if (row === 'default' || modifierSendsAlternate) return { caps: [modifierKey, '↵'], aria: modifierAria };
+    if (row === 'default' || (modifierSendsAlternate && row === 'alternate')) return { caps: [modifierKey, '↵'], aria: modifierAria };
     return null;
   };
 
   const renderRow = (mode: ComposerFollowUpBehavior, row: Row) => {
-    const noteShown = row === 'alternate' ? swapPreview : nowDefault;
+    const noteShown = row === 'alternate' ? swapPreview : row === 'default' ? nowDefault : false;
     const keys = keysOf(row);
     return (
       <button
@@ -428,7 +447,11 @@ export function SendDeliveryTip({
           className="send-delivery-swap"
           data-hot={swapPreview ? '' : undefined}
           aria-label={t(
-            alternateMode === 'steer' ? 'newChat.sendDelivery.switchToSteer' : 'newChat.sendDelivery.switchToQueue',
+            cycleNextDefault(defaultMode) === 'steer'
+              ? 'newChat.sendDelivery.switchToSteer'
+              : cycleNextDefault(defaultMode) === 'auto'
+                ? 'newChat.sendDelivery.switchToAuto'
+                : 'newChat.sendDelivery.switchToQueue',
           )}
           onClick={swapDefault}
           onPointerEnter={(event) => {
@@ -448,9 +471,15 @@ export function SendDeliveryTip({
           <ArrowUpDown aria-hidden size={13} strokeWidth={2} style={{ transform: `rotate(${swapTurns * 180}deg)` }} />
         </button>
         <div className="send-delivery-rows">
-          <span aria-hidden className="send-delivery-glide" data-on={active} />
-          {renderRow(alternateMode, 'alternate')}
-          {renderRow(defaultMode, 'default')}
+          <span
+            aria-hidden
+            className="send-delivery-glide"
+            data-on={active}
+            style={{
+              '--send-delivery-glide-index': Math.max(0, renderedRows.findIndex((entry) => entry.row === active)),
+            } as CSSProperties}
+          />
+          {renderedRows.map(({ mode, row }) => renderRow(mode, row))}
         </div>
       </PopoverContent>
     </Popover>

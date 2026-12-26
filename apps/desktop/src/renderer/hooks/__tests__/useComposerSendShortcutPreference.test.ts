@@ -311,11 +311,16 @@ describe('useComposerSendShortcutPreference', () => {
 
   describe('resolveComposerEnterIntent where one message can go either way', () => {
     const cmd = { metaKey: true };
-    const cases: Array<[ComposerSendShortcutPreference, 'queue' | 'steer', boolean, string, KeyboardEvent, string | null]> = [
+    const cases: Array<[ComposerSendShortcutPreference, 'auto' | 'queue' | 'steer', boolean, string, KeyboardEvent, string | null]> = [
       ['enter', 'queue', true, 'Enter', enterEvent(), 'queue'],
       ['enter', 'queue', true, 'Cmd+Enter', enterEvent(cmd), 'steer'],
       ['enter', 'steer', true, 'Enter', enterEvent(), 'steer'],
       ['enter', 'steer', true, 'Cmd+Enter', enterEvent(cmd), 'queue'],
+      ['enter', 'auto', true, 'Enter', enterEvent(), 'auto'],
+      ['enter', 'auto', true, 'Cmd+Enter', enterEvent(cmd), 'queue'],
+      ['enter', 'auto', false, 'Enter (idle)', enterEvent(), 'queue'],
+      ['modifier-enter', 'auto', true, 'Cmd+Enter', enterEvent(cmd), 'auto'],
+      ['smart', 'auto', true, 'Cmd+Enter', enterEvent(cmd), 'auto'],
       ['enter', 'queue', false, 'Cmd+Enter (idle)', enterEvent(cmd), 'queue'],
       ['modifier-enter', 'queue', true, 'Cmd+Enter', enterEvent(cmd), 'queue'],
       ['modifier-enter', 'steer', true, 'Cmd+Enter', enterEvent(cmd), 'steer'],
