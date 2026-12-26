@@ -19,6 +19,7 @@ import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionR
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
+import { isAcpToolFreeTurnUnsupportedError } from '../../../desktop/src/shared/inputError.ts';
 import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
@@ -705,9 +706,12 @@ export function createInputQueue(deps) {
         const run = groupInput(id, autoResume ? resumeOrigins.get(id) ?? clientId : clientId);
         return run ? withGroupInput(id, run, send) : send();
       },
-      onGroupDispatchRejected(id, item) {
+      onGroupDispatchRejected(id, item, error, queueHead) {
+        const unsupported = item.toolsDisabled && isAcpToolFreeTurnUnsupportedError(error);
+        if (queueHead && (!unsupported || !getGroupRun(id, item.clientId) || !coordinator.discardRejectedInput(id, item))) return;
         finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
-          resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
+          resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true,
+          ...(unsupported ? { capabilityNotice: 'CHAT_ONLY_ENGINE_UNSUPPORTED' } : {}) });
       },
       mayStartQueuedDispatch,
       assertQueuedDispatchAllowed,
