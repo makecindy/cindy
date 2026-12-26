@@ -486,12 +486,10 @@ export async function applyHunkSelection(
   }
 
   const patchInput = await resolvePatchDiffAndSelection(scope, source, action, currentDiff, selection, options);
-  const formatDiff = action === 'unstage' && patchInput.diff.status === 'added'
-    ? { ...patchInput.diff, status: 'modified' as const }
-    : patchInput.diff;
+  const reverse = action !== 'stage';
   let patch: string;
   try {
-    patch = formatPatchForSelection(formatDiff, patchInput.selection);
+    patch = formatPatchForSelection(patchInput.diff, patchInput.selection, reverse);
   } catch (err) {
     if (err instanceof PatchFormatError) throw new GitReviewStageError(err.message);
     throw err;
@@ -499,7 +497,7 @@ export async function applyHunkSelection(
 
   const args = ['apply'];
   if (action !== 'discard') args.push('--cached');
-  if (action === 'unstage' || action === 'discard') args.push('-R');
+  if (reverse) args.push('-R');
   args.push('--unidiff-zero', '--whitespace=nowarn', '-');
   try {
     await runGit(args, { cwd: repoRoot, stdin: patch });
