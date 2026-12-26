@@ -22,6 +22,7 @@ export interface WorktreeMeta {
   quarantinePath?: string;
   backgroundCheckoutPending?: boolean;
   longPathRecovery?: { generation: string; head: string };
+  checkoutTimeoutRecovery?: { generation: string; head?: string; retryBlocked?: true };
   ephemeral?: boolean;
   sparseProfile?: string;
   multibox?: boolean;
