@@ -9632,14 +9632,14 @@ describe('Topic Mode interactive UI flows', () => {
     expect(h.keyboardDismiss).toHaveBeenCalled();
   });
 
-  it('does not blur a reopened new topic editor when the previous send finishes', async () => {
+  it.each(['reopened topic', 'standard chat'])('does not blur the %s editor when the previous topic send finishes', async (editor) => {
     h.platform.OS = 'android';
     h.chat.server = true;
     let finishSend: () => void = () => {};
     h.chat.act.mockImplementationOnce(() => new Promise<void>((resolve) => {
       finishSend = resolve;
     }));
-    await render(group({
+    const data = group({
       serverBacked: true,
       chatMode: 'topic',
       topicPostPermission: 'all',
@@ -9647,7 +9647,8 @@ describe('Topic Mode interactive UI flows', () => {
       messages: [],
       plans: [],
       round: { status: 'idle', speakers: [], canContinue: false },
-    }), 'ready', undefined, '');
+    });
+    await render(data, 'ready', undefined, '');
 
     await click('botGroup.composer.newTopic');
     await act(async () => {
@@ -9665,7 +9666,11 @@ describe('Topic Mode interactive UI flows', () => {
 
     h.inputBlur.mockClear();
     h.keyboardDismiss.mockClear();
-    await click('botGroup.composer.newTopic');
+    if (editor === 'reopened topic') {
+      await click('botGroup.composer.newTopic');
+    } else {
+      await render({ ...data, chatMode: 'standard' }, 'ready', undefined, '');
+    }
     await act(async () => {
       h.row.onFocus();
     });
@@ -9673,7 +9678,8 @@ describe('Topic Mode interactive UI flows', () => {
       finishSend();
     });
 
-    expect(byId('botGroup.composer.titleInput')).not.toBeNull();
+    if (editor === 'reopened topic') expect(byId('botGroup.composer.titleInput')).not.toBeNull();
+    else expect(byId('botGroup.composer.titleInput')).toBeNull();
     expect(h.inputBlur).not.toHaveBeenCalled();
     expect(h.keyboardDismiss).not.toHaveBeenCalled();
   });

@@ -11,7 +11,7 @@ import { ResizableComposerInputRow } from './ResizableComposerInputRow';
 import { MOBILE_COMPOSER_INPUT_MAX_HEIGHT, MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT } from './MobileComposerInputRow';
 import type { ComposerPullThroughBridge } from './composerPullThrough';
 import type { ScrollViewInstance, TextInputInstance } from 'react-native';
-import { Fragment, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import { Fragment, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { GeometryContext } from '@/platform/geometryContext';
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
@@ -196,7 +196,8 @@ export function BotGroupComposer({
     setTopicComposerOpen(open);
   };
   const showTopicTitleControls = topicMode && !topic;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    topicEditorEpochRef.current += 1;
     if (!showTopicTitleControls) {
       updateTitle('');
       updateTopicComposerOpen(false);
