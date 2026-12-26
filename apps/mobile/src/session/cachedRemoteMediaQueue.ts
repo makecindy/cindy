@@ -1,3 +1,4 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { AuthContextValue } from '@/auth/AuthContext';
 import { PEER_FILE_DISK_RESERVE_BYTES, protectPeerMedia } from '@/device-link/peerFileRegistry';
@@ -50,6 +51,7 @@ export function remoteMediaDiskSource(userId: string | null | undefined, deviceI
 }
 
 export interface CachedRemoteMediaDeps {
+  deviceId?: string | null;
   fetchRemoteMedia: MobileRemoteMediaResolverDeps['fetchRemoteMedia'];
   apiFetch: AuthContextValue['apiFetch'];
   diskSource(url: string): string;
@@ -221,7 +223,8 @@ export function createCachedRemoteMediaQueue(
         ...fileOptions,
       }).catch(async (error: unknown) => {
         if (cloudKey && isMobileAuthOwnerCurrent(owner)) deleteObject({ ossKey: cloudKey });
-        if (mutable && diskCache && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error))) {
+        if (mutable && diskCache && deps.deviceId && !isSharedTaskPeer(deps.deviceId)
+          && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error))) {
           assertCurrent();
           const cached = media.thumbnail
             ? await lookupImage(diskCache, diskSource, bareDiskSource, retain)
