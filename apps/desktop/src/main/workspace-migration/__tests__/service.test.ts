@@ -393,6 +393,45 @@ describe('offline workspace relocation', () => {
       expect(await fs.readFile(path.join(target, 'external-link'), 'utf8')).toBe('external-script');
     });
 
+    it.runIf(process.platform !== 'win32')('moves an internal link through another internal alias link', async () => {
+      await linkSkills();
+      await fs.symlink(path.join(source, 'skills', 'fts.db'), path.join(source, 'extra'));
+      await moveTo(target);
+      await expectMoved();
+      expect(await fs.readFile(path.join(target, 'extra'), 'utf8')).toBe('database-and-wal-sample');
+    });
+
+    it.runIf(process.platform !== 'win32')('moves an internal alias link whose parent traversal stays inside the workspace', async () => {
+      await linkSkills();
+      await fs.symlink(`${source}/.cindy/../script.js`, path.join(source, 'extra'));
+      await moveTo(target);
+      await expectMoved();
+      expect(await fs.readFile(path.join(target, 'extra'), 'utf8')).toBe('original-script');
+    });
+
+    it('cleans a pre-upgrade backup with a self-referencing alias link', async () => {
+      await linkSkills();
+      await moveTo(target);
+      await expectMoved();
+      const second = path.join(path.dirname(target), 'second-move');
+      await requestWorkspaceMove(owner, bot, second, current);
+      const saved = await receipt();
+      const backup = path.join(path.dirname(physicalSource), `.workspace-before-move-${saved.value.id}`);
+      await copyTree(target, second, false, undefined, physicalSource, second);
+      for (const dir of [target, second]) {
+        await fs.symlink(source, path.join(dir, 'self'), linkType);
+      }
+      const { digest } = await inspectTree(second, physicalSource);
+      const targetIdentity = await directoryIdentity(second);
+      await fs.rename(physicalSource, backup);
+      await fs.symlink(second, physicalSource, linkType);
+      await previousProcess({ phase: 'switching', digest, targetIdentity });
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      await expectMoved();
+      await expect(fs.lstat(backup)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readlink(path.join(second, 'self'))).toBe(source);
+    });
+
     it('cleans an unchanged backup after a crash following cutover', async () => {
       await linkSkills();
       await requestWorkspaceMove(owner, bot, target, current);
