@@ -3580,17 +3580,17 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(otherDoc);
   });
 
-  it.each(['host-client-text', 'host-client-empty', 'embedded-text'] as const)(
+  it.each(['host-client-text', 'host-client-empty', 'embedded-text', 'embedded-restart-edit'] as const)(
     'preserves local edits acknowledged before a skipped remote snapshot resolves ownership: %s',
     async (mode) => {
       setDataOwnerGeneration(ownerId, 1);
-      Object.assign(window.electronAPI!, { hostClientMode: mode !== 'embedded-text' });
+      Object.assign(window.electronAPI!, { hostClientMode: mode.startsWith('host-client-') });
       const sessionKey = `skipped-remote-snapshot-local-edit-${mode}`;
       const key = ownerPrefix + sessionKey;
       const savedAt = Date.now();
       const savedDoc = plainTextToComposerDocument('older offline snapshot text');
-      const edited = mode === 'host-client-empty' ? null : plainTextToComposerDocument('newer typed before remote index');
-      const editedPlain = edited ? 'newer typed before remote index' : '';
+      let edited = mode === 'host-client-empty' ? null : plainTextToComposerDocument('newer typed before remote index');
+      let editedPlain = edited ? 'newer typed before remote index' : '';
       expect(writePersistedRemoteComposerDraft(key, {
         v: 1,
         deviceId: 'mac-mini',
@@ -3603,7 +3603,7 @@ describe('composerDraftSyncBridge', () => {
 
       localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
       let resolvedRemoteDevice: string | null = null;
-      const bridge = createBridge({
+      let bridge = createBridge({
         isKnownLocalSession: (sid) => sid === sessionKey,
         resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
       });
@@ -3631,6 +3631,24 @@ describe('composerDraftSyncBridge', () => {
       await bridge.pushText(sessionKey, edited);
       expect(readMissingHostDrafts(ownerPrefix)).toHaveLength(1);
 
+      if (mode === 'embedded-restart-edit') {
+        const restart = async () => {
+          bridge.resetForTest();
+          activeText.clear();
+          bridge = createBridge({
+            isKnownLocalSession: () => false,
+            resolveRemoteSessionDeviceId: () => resolvedRemoteDevice,
+          });
+          await bridge.hydrateOwner(ownerId, ownerPrefix);
+        };
+        await restart();
+        editedPlain = 'typed after restart';
+        edited = plainTextToComposerDocument(editedPlain);
+        activeText.set(sessionKey, edited);
+        bridge.stageLocalTextEdit(sessionKey, edited);
+        expect(readMissingHostDrafts(ownerPrefix)[0]?.text).toEqual(edited);
+        await restart();
+      }
       resolvedRemoteDevice = 'mac-mini';
       const channels: string[] = [];
       let currentRemote: ComposerDraftRecord | null = {
@@ -3896,6 +3914,8 @@ describe('composerDraftSyncBridge', () => {
   it.each([
     'clear-then-edit',
     'reload-before-resolve-embedded',
+    'cold-reload-embedded',
+    'cold-reload-host-client',
     'reload-before-resolve-host-client',
     'reload-at-quota',
     'newer-snapshot-at-quota',
@@ -3904,7 +3924,7 @@ describe('composerDraftSyncBridge', () => {
     'preserves pending snapshot clear across subsequent edits and reloads: %s',
     async (mode) => {
       setDataOwnerGeneration(ownerId, 1);
-      Object.assign(window.electronAPI!, { hostClientMode: mode !== 'reload-before-resolve-embedded' });
+      Object.assign(window.electronAPI!, { hostClientMode: !mode.endsWith('-embedded') });
       const sessionKey = `skipped-remote-snapshot-clear-lifecycle-${mode}`;
       const key = ownerPrefix + sessionKey;
       const savedAt = Date.now();
@@ -4029,13 +4049,15 @@ describe('composerDraftSyncBridge', () => {
         expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
       } else {
         bridge.resetForTest();
-        resolvedRemoteDevice = 'mac-mini';
+        const cold = mode.startsWith('cold-reload-');
+        if (!cold) resolvedRemoteDevice = 'mac-mini';
         const reloaded = createBridge({
-          isKnownLocalSession: (sid) => sid === sessionKey,
+          isKnownLocalSession: (sid) => !cold && sid === sessionKey,
           resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
         });
         await reloaded.hydrateOwner(ownerId, ownerPrefix);
         expect(activeText.get(sessionKey) ?? null).toBeNull();
+        resolvedRemoteDevice = 'mac-mini';
         await reloaded.syncRemoteDraft('mac-mini', sessionKey);
         expect(mutations).toEqual([
           expect.objectContaining({ op: 'clear', sessionKey, reason: 'sent', baseRevision: 2 }),
@@ -10454,13 +10476,14 @@ describe('composerDraftSyncBridge', () => {
 
   it.each([
     'resume',
+    'resume-embedded',
     'push-text',
     'legacy-with-pending-clear',
   ] as const)(
     'preserves pendingClear after restart when typing before ownership resolves (%s)',
     async (mode) => {
       setDataOwnerGeneration(ownerId, 1);
-      Object.assign(window.electronAPI!, { hostClientMode: true });
+      Object.assign(window.electronAPI!, { hostClientMode: mode !== 'resume-embedded' });
       const sessionKey = `restart-clear-edit-before-ownership-${mode}`;
       const key = ownerPrefix + sessionKey;
       const baseAt = Date.now() - 5_000;

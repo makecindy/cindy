@@ -887,8 +887,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const missingHostHandler = Boolean(
       pendingSnapshot ||
       pendingClear ||
-      (window.electronAPI?.hostClientMode &&
-        (awaitingReplayOwnership(localKey) || (pendingLegacySessions.has(localKey) && !legacyWritten))),
+      awaitingReplayOwnership(localKey) ||
+      (window.electronAPI?.hostClientMode && pendingLegacySessions.has(localKey) && !legacyWritten),
     );
     if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, {
       v: 1,
@@ -2097,7 +2097,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (sessionId === NEW_MAKER_DRAFT_KEY || parseRemoteNewMakerDraftKey(sessionId)) continue;
       const remoteDeviceId = adapter.resolveRemoteSessionDeviceId?.(sessionId);
-      if (!window.electronAPI?.hostClientMode && !remoteDeviceId) continue;
+      const knownLocal = !remoteDeviceId && adapter.isKnownLocalSession?.(sessionId);
+      if (!window.electronAPI?.hostClientMode && !remoteDeviceId && knownLocal !== false) continue;
       const previous = legacy.get(sessionId);
       if (previous) {
         if (remoteSessionDeviceFor(sessionId, prefix + sessionId)) {
@@ -2113,7 +2114,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         continue;
       }
       if (!remoteDeviceId) {
-        if (!resumed && !adapter.isKnownLocalSession?.(sessionId)) {
+        if (!resumed && !knownLocal) {
           recordPendingOwnership(
             pendingReplaySessions,
             sessionId,
@@ -2122,7 +2123,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             item.pendingClear,
           );
         }
-        if (adapter.isKnownLocalSession?.(sessionId) === false) continue;
+        if (knownLocal === false) continue;
       }
       replayCandidates.set(sessionId, item);
     }
