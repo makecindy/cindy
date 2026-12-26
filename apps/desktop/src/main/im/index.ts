@@ -352,7 +352,6 @@ export function startImOrchestrators(): void {
     const openUrl = (url: string) => openManagementAuthorization(url, target => shell.openExternal(target));
     const snapshot = channel === 'wechatBot:get-state';
     const requestedGeneration = captureImAccountGeneration();
-    // Once active, cancellation must be able to interrupt a scan even if another channel is busy.
     if (
       channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion'
       || (!snapshot && requestedGeneration === null)
