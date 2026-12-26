@@ -162,6 +162,7 @@ import {
   getOrcaWorkerReportQueue,
   getSessionActiveInputClientIds,
   getSessionInputProvenance,
+  hasQueuedWorkerUserInput,
   isActiveInputOwnerAuthored,
   confirmTaskAction,
   isActiveInputAccountScoped,
@@ -573,6 +574,7 @@ const reviewToolLoop = createToolLoopReviewer({
   requestText: (prompt, opts) => requestUtilityText(getMaker(), prompt, { ...opts, source: 'tool-loop-review' }),
 });
 
+reviewAutoPermissionAction.hasQueuedWorkerUserInput = sessionId => hasQueuedWorkerUserInput(sessionId);
 reviewAutoPermissionAction.prepareRequest = async request => {
   if (!autoReviewContextResolver) throw new Error('Authorization context is not ready');
   return autoReviewContextResolver(request);

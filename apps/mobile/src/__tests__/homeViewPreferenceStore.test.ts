@@ -196,6 +196,82 @@ describe('homeViewPreferenceStore', () => {
     expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
     await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice: null, sortBy: 'priority' });
   });
+
+  it('clears a stored device selection only for the directory that saved it', async () => {
+    const { clearHomeDeviceSelection, readHomeViewPreferences, saveHomeViewPreferences } =
+      await import('@/session/homeViewPreferenceStore');
+    const selectedDevice = { deviceId: 'shared-id', name: 'Authorized Mac' };
+    const savedOwner = 'global/owner-a';
+    const officialDirectory = JSON.stringify([savedOwner, 'official']);
+    const relayDirectory = JSON.stringify([savedOwner, 'relay-a']);
+    await saveHomeViewPreferences({
+      selectedDevice, selectedDeviceOwner: savedOwner, selectedDeviceDirectory: officialDirectory, sortBy: 'priority',
+    });
+    vi.mocked(AsyncStorage.setItem).mockClear();
+
+    await clearHomeDeviceSelection(savedOwner, selectedDevice.deviceId, () => true, relayDirectory);
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice, sortBy: 'priority' });
+
+    await clearHomeDeviceSelection(savedOwner, selectedDevice.deviceId, () => true, officialDirectory);
+    expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
+    await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice: null, sortBy: 'priority' });
+
+    await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: savedOwner, sortBy: 'priority' });
+    vi.mocked(AsyncStorage.setItem).mockClear();
+    await clearHomeDeviceSelection(savedOwner, selectedDevice.deviceId, () => true, relayDirectory);
+    expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
+    await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice: null });
+  });
+
+  it('waits for the self-hosted relay route to finish loading before matching a saved device directory', async () => {
+    const { readHomeViewPreferences, saveHomeViewPreferences } =
+      await import('@/session/homeViewPreferenceStore');
+    const { getHomeDeviceDirectoryScopeKey } = await import('@/session/homeDeviceDirectoryScope');
+    const { setActiveSelfHostedRelay, setSelfHostedRelayLoading } =
+      await import('@/device-link/selfHostedRelayRouting');
+    const selectedDevice = { deviceId: 'relay-mac', name: 'Relay Mac' };
+    const savedOwner = 'global/owner-a';
+    const relay = {
+      relayId: 'relay-loading-test',
+      name: 'Relay Loading Test',
+      baseUrl: 'https://relay-loading-test.example.invalid',
+      credential: null,
+      signing: null,
+    };
+
+    try {
+      setActiveSelfHostedRelay(relay);
+      const relayDirectory = getHomeDeviceDirectoryScopeKey(savedOwner);
+      await saveHomeViewPreferences({
+        selectedDevice,
+        selectedDeviceOwner: savedOwner,
+        selectedDeviceDirectory: relayDirectory,
+      });
+
+      setActiveSelfHostedRelay(null);
+      setSelfHostedRelayLoading(true);
+      const readPromise = readHomeViewPreferences(OWNER, savedOwner);
+      let settled = false;
+      void readPromise.finally(() => { settled = true; });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      setActiveSelfHostedRelay(relay);
+      setSelfHostedRelayLoading(false);
+      await expect(readPromise).resolves.toMatchObject({ selectedDevice });
+
+      setActiveSelfHostedRelay(null);
+      setSelfHostedRelayLoading(true);
+      const officialRead = readHomeViewPreferences(OWNER, savedOwner);
+      setSelfHostedRelayLoading(false);
+      await expect(officialRead).resolves.toMatchObject({ selectedDevice: null });
+    } finally {
+      setSelfHostedRelayLoading(false);
+      setActiveSelfHostedRelay(null);
+    }
+  });
   beforeEach(async () => {
     vi.clearAllMocks();
     store.clear();

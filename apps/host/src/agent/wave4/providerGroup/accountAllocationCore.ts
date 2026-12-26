@@ -74,6 +74,9 @@ export function createGroupAccountAllocation(ports: GroupAccountAllocationPorts)
     allocator: (): GroupAccountAllocator | null => current(),
     memoryCooling: (provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined =>
       current()?.memoryCooling(provider, accountId),
+    invalidateAccount(provider: SubscriptionProvider, accountId: string, reason: 'quota-reset'): void {
+      if (!closed) adopted?.facts.invalidate(provider, accountId, reason);
+    },
     async close(): Promise<void> {
       closed = true;
       adopted = null;

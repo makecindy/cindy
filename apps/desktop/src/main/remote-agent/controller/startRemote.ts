@@ -1325,7 +1325,7 @@ async function prepareAndStartRemoteAgentSession(
   }
 
   function openOptions(reconnect: boolean): StartSessionOptions {
-    if (!reconnect || !controller) return opts;
+    if (!reconnect || !controller) return { ...opts };
     const state = controller.readState();
     const resumeId = hasHistory && isNativeSessionId(controller.handle.id) ? controller.handle.id : undefined;
     const vendor = { ...vendorOptions };
@@ -1377,6 +1377,7 @@ async function prepareAndStartRemoteAgentSession(
       group ? group.groupDeviceId ?? undefined : deps.runtimeSelectionDeviceId,
     );
     if (reservePercent !== undefined) startOptions.subscriptionReservePercent = reservePercent;
+    else delete startOptions.subscriptionReservePercent;
     requireOpen();
     const projectFiles = await timing
       .measure('project-files', () => hostToolsOnly ? Promise.resolve([]) : deps.collectProjectFiles(opts.workingDir))

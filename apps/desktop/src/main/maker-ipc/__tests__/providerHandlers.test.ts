@@ -4906,6 +4906,125 @@ describe('provider:test-connection handler', () => {
     });
   });
 
+  const savedProbeRoute = { baseUrl: 'https://saved.example/v1', modelsUrl: null, authMethod: 'apiKey' as const };
+  it.each([
+    null,
+    { ...savedProbeRoute, authMethod: 'oauth' as const },
+    { ...savedProbeRoute, baseUrl: 'https://other.example/v1' },
+    { ...savedProbeRoute, modelsUrl: 'https://other.example/models' },
+  ])('does not read saved headers for an incompatible route %j', async route => {
+    const harness = new IpcHarness();
+    const deps = makeDeps({ readSavedProviderRoute: () => route });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc', savedProviderId: 'saved-1',
+      spec: { agent: 'codex', baseUrl: savedProbeRoute.baseUrl, modelId: 'm', authMethod: 'apiKey' },
+    });
+    expect(deps.readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+  });
+
+  it('backfills saved custom headers into an adhoc probe with case-insensitive explicit overrides', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({
+      'User-Agent': 'codex_cli_rs/0.118.0',
+      originator: 'codex_cli_rs',
+      'X-Tenant': 'stored',
+      Authorization: 'Bearer stale',
+      'X-API-Key': 'stale',
+      'x-goog-api-key': 'stale',
+    }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation,
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+        headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(readCustomProviderHeadersForMutation).toHaveBeenCalledWith('saved-1', 'codex');
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        agent: 'codex',
+        apiKey: 'fresh-key',
+        headers: {
+          originator: 'codex_cli_rs',
+          'user-agent': 'explicit-agent',
+          'x-tenant': 'explicit',
+        },
+      }),
+    });
+  });
+
+  const unrecoverableHeaderReadCases: Array<
+    [string, () => Record<string, string> | null | UnrecoverableProviderCredential]
+  > = [
+    ['the saved headers cannot be read', () => { throw new Error('safeStorage unavailable'); }],
+    ['the saved headers are unrecoverable', () => UNRECOVERABLE_PROVIDER_CREDENTIAL],
+    ['no saved headers exist', () => null],
+  ];
+  it.each(unrecoverableHeaderReadCases)('probes with explicit headers only when %s', async (_label, readHeaders) => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation: vi.fn(readHeaders),
+    }));
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: 'fresh-key',
+        headers: { 'X-Explicit': '1' },
+      },
+    })).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({ headers: { 'X-Explicit': '1' } }),
+    });
+  });
+
+  it('rejects malformed savedProviderId on adhoc probes before reading headers', async () => {
+    const harness = new IpcHarness();
+    const readCustomProviderHeadersForMutation = vi.fn(() => ({ 'X-Stored': '1' }));
+    const deps = makeDeps({ readCustomProviderHeadersForMutation });
+    registerProviderHandlers(harness, deps);
+    for (const savedProviderId of ['../other', 'Upper', 'with space', 42, null]) {
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+        kind: 'adhoc',
+        savedProviderId,
+        spec: {
+          agent: 'codex',
+          baseUrl: 'https://saved.example/v1',
+          modelId: 'm',
+          authMethod: 'apiKey',
+          apiKey: 'fresh-key',
+        },
+      })).rejects.toThrow(/INVALID_PARAMS/);
+    }
+    expect(readCustomProviderHeadersForMutation).not.toHaveBeenCalled();
+    expect(deps.testConnection).not.toHaveBeenCalled();
+  });
+
   it('accepts a Pi-native connection probe', async () => {
     const harness = new IpcHarness();
     const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 2 }));

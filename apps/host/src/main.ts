@@ -2372,6 +2372,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       orca: ownerOrca,
       readSessionForRun,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
+      hasQueuedWorkerUserInput: id => inputQueue.hasQueuedWorkerUserInput(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -3362,6 +3363,7 @@ const hostScheduler = createHostScheduler({
   modelGroupStart: hostModelGroups.sessionStart,
   resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
   commitBoundModelGroupDecision: (decisionId) => hostModelGroups.commitTurnRoutePick(decisionId),
+  remoteSourceName: (agentDeviceId) => deviceLink?.getKnownDeviceName(agentDeviceId) ?? null,
   applyPiModelSelectionUnderLock: (assertSelectionCurrent, id, model, providerId, previousRoute, options) =>
     runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, {
       ...options, assertSelectionCurrent,
@@ -4290,6 +4292,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
+      prepareSharedSkills: () => sharedGlobalSkills.ensureSharedGlobalSkills(),
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
       registerUninstallHandoff: (handoff, draining) => { nativeSkillHandoff = handoff; nativeSkillDraining = draining; },
       getProjectSkillMaker: () => agentGraph?.maker,
@@ -6755,8 +6758,8 @@ function startDeviceLink(): void {
     atContext: check => assembleAtContext(hostAssemblyContext, undefined, check),
     abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
     closeRuntimeSession: (id, rawOpts) => hostSessionStop.close(id, rawOpts),
-    onProjectTaskStatus: (sessionId, status) => {
-      eventHub.publish({ type: 'session_changed', sessionId, status, patch: { status } });
+    onProjectTaskStatus: (sessionId, patch) => {
+      eventHub.publish({ type: 'session_changed', sessionId, status: patch.status, patch });
     },
     preparePiSkillRuntime: (id, workingDir, route) => {
       const assertPreparationCurrent = inputQueue.capturePiSkillPreparation(id);

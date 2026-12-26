@@ -23,13 +23,13 @@ function view() {
   return new HistoryViewController<HistoryChatMessage>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() });
 }
 
-async function readingSession() {
+async function readingSession(locateCloudMessage?: (clientId: string) => Promise<boolean>) {
   const location = { sessionId, section: view(), tail: view() };
   const locate = vi.spyOn(history, 'locateSessionHistoryHit').mockResolvedValue({ location });
   const error = vi.spyOn(toast, 'error').mockReturnValue('failed');
   const snapshot = { ...makerChatStore.getSnapshot(sessionId), messages: [target] };
   vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
-  const { result } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false));
+  const { result } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false, { locateCloudMessage }));
   await act(async () => { requestChatTaskFocus(sessionId, 'old', 'history-search'); });
   expect(result.current.readingLocation).toBe(location);
   return { result, location, locate, error, snapshot, consume: vi.fn() };
@@ -376,4 +376,20 @@ it('falls back to locateCloudMessage for cloud-history search hits missing from 
   expect(result.current.focusedMessageTarget?.clientId).toBe('cloud-history:m-pruned-1');
   expect(toastErrorSpy).not.toHaveBeenCalled();
   expect(consume).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('restores the cloud question timeline only for a current rail jump (%s)', async current => {
+  let active = true;
+  const cloud = vi.fn(async () => {
+    active = current;
+    return true;
+  });
+  const { result, location, error } = await readingSession(cloud);
+  vi.spyOn(history, 'locateSessionNavTarget').mockResolvedValue(null);
+  await act(async () => {
+    expect(await result.current.locateNavRailTarget('cloud-history:q', () => active)).toBe(current);
+  });
+  expect(cloud).toHaveBeenCalledWith('cloud-history:q');
+  expect(result.current.readingLocation).toBe(current ? null : location);
+  expect(error).not.toHaveBeenCalled();
 });

@@ -7,6 +7,7 @@ import {
   cloudTranscriptMessageToChatMessage,
   isCompanionCloudScrollbackEligible,
   mergeCloudPrependMessages,
+  resolveCompanionCloudScrollbackBotId,
   useCompanionCloudScrollback,
 } from '../useCompanionCloudScrollback';
 
@@ -291,5 +292,103 @@ describe('useCompanionCloudScrollback', () => {
       'cloud-history:m-target',
       'cloud-history:m-mid',
     ]);
+  });
+
+  it('resolves cloud scrollback bot id for ordinary views of active, paused, and error canonical companion sessions while excluding unsafe targets', () => {
+    const activeBot = { id: 'bot-mia', canonicalChat: true, deviceId: undefined };
+    const canonicalSession = { status: 'active', remoteHostId: null, companion: { id: 'bot-mia', role: 'canonical' } };
+
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: activeBot,
+      session: canonicalSession,
+      companionStatus: 'active',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBe('bot-mia');
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: { ...activeBot, deviceId: 'laptop' },
+      session: canonicalSession,
+      companionStatus: 'active',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: { ...activeBot, canonicalChat: false },
+      session: canonicalSession,
+      companionStatus: 'active',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+
+    for (const status of ['active', 'paused', 'error'] as const) {
+      expect(resolveCompanionCloudScrollbackBotId({
+        botChatIdentity: null,
+        session: canonicalSession,
+        companionStatus: status,
+        remoteDeviceId: undefined,
+        readOnly: false,
+        sideChatCreatedAt: undefined,
+      })).toBe('bot-mia');
+    }
+
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: canonicalSession,
+      companionStatus: 'deleting',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: { ...canonicalSession, companion: { id: 'bot-mia', role: 'history' } },
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: { ...canonicalSession, status: 'archived' },
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: { ...canonicalSession, remoteHostId: 'host-1' },
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: canonicalSession,
+      companionStatus: 'paused',
+      remoteDeviceId: 'laptop',
+      readOnly: false,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: canonicalSession,
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: true,
+      sideChatCreatedAt: undefined,
+    })).toBeNull();
+    expect(resolveCompanionCloudScrollbackBotId({
+      botChatIdentity: null,
+      session: canonicalSession,
+      companionStatus: 'paused',
+      remoteDeviceId: undefined,
+      readOnly: false,
+      sideChatCreatedAt: '2026-12-01T00:00:00.000Z',
+    })).toBeNull();
   });
 });
