@@ -44,6 +44,7 @@ import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
 } from "@cindy/device-link";
+import { DEVICE_LINK_MEDIA_FETCH_CHANNEL } from "@cindy/maker-shared/device-link-contract";
 import { useAuth } from "@/auth/AuthContext";
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
 import { errorText, nextFileTrace } from "@/debug/fileDiagnostics";
@@ -1176,11 +1177,33 @@ export function PeerFileTransport() {
                 if (active() && !signal?.aborted) peerDownloadResumes.discard(cacheOwner, device, cacheUrl);
               }
             }
+            let previewMetadata = metadata;
+            if (url.startsWith("xdt-file://") && normalizedPreview && validFileVersion(metadata?.version)) {
+              for (let attempt = 0; result?.preview && !validFileVersion(result.version); attempt++) {
+                check(result);
+                const after = await link.invoke<{ version?: string; size: number; mimeType: string }>(
+                  device, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{ url, prepareOnly: true, metadataOnly: true }],
+                ).catch(error => {
+                  const uri = result && peerMediaUri(result);
+                  if (uri) releasePeerMedia(uri);
+                  throw error;
+                });
+                check(result);
+                if (validFileVersion(after?.version) && after.version === previewMetadata?.version && after.size === previewMetadata.size) {
+                  result.version = after.version;
+                  break;
+                }
+                const uri = peerMediaUri(result);
+                if (uri) releasePeerMedia(uri);
+                if (attempt || !validFileVersion(after?.version)) throw new Error("FILE_PEER_CHANGED");
+                previewMetadata = after;
+                result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview, videoCompat, { image: true });
+              }
+            }
             if (result && active() && !signal?.aborted) {
               if (result.preview && normalizedPreview) {
-                await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, metadata, result).catch(() => undefined);
-                if (validFileVersion(metadata?.version) && !validFileVersion(result.version)) {
-                  result.version = metadata.version;
+                if (!validFileVersion(result.version) || result.version === previewMetadata?.version) {
+                  await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, previewMetadata, result).catch(() => undefined);
                 }
               } else if (!result.preview) {
                 await cache?.store(device, cacheUrl, metadata, result).catch(() => undefined);

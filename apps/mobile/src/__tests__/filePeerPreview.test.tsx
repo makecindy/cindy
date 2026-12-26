@@ -350,6 +350,101 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     };
   }
 
+  it('rechecks the source when a workspace image changes between prepare and open', async () => {
+    const peer = installDesktopPeerMock('modern');
+    const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+    const original = { kind: 'image' as const, url: 'xdt-file://open?path=%2Fworkspace%2Fprepare-race.png' };
+    const thumbnail = { ...original, thumbnail: true };
+    const openChat = () => createCachedRemoteMediaQueue(() => ({
+      deviceId: 'desktop-1',
+      fetchRemoteMedia: maker.fetchRemoteMedia,
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+    const chat = openChat();
+    const offline = openChat();
+    try {
+      const first = await chat.queue.request(thumbnail);
+      await chat.queue.request(original);
+      const nextOriginal = PNG_BYTES.map((byte, i) => i === 4 ? byte + 1 : byte);
+      const nextPreview = WEBP_PREVIEW_BYTES.map((byte, i) => i === 12 ? byte + 1 : byte);
+      const rpc = h.rpc.getMockImplementation()!;
+      let changed = false;
+      h.rpc.mockImplementation(async (...args) => {
+        if (!changed && args[1] === FILE_PEER_CHANNEL && args[2][0].action === 'open') {
+          changed = true;
+          peer.replaceImage(nextOriginal, nextPreview);
+        }
+        return rpc(...args);
+      });
+      const second = await chat.queue.request(thumbnail, { forceRefresh: true });
+      expect(h.fsFiles.get(second.url)).toEqual(nextPreview);
+      expect(second.url).not.toBe(first.url);
+      expect(h.fsFiles.get(first.url)).toEqual(WEBP_PREVIEW_BYTES);
+      h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
+      await expect(offline.queue.request(original)).rejects.toThrow('DEVICE_OFFLINE');
+    } finally {
+      chat.releaseAll();
+      offline.releaseAll();
+    }
+  });
+
+  it.each([
+    { thumbnail: true, peer: false },
+    { thumbnail: false, peer: false },
+    { thumbnail: true, peer: true },
+    { thumbnail: false, peer: true },
+  ])('ignores a superseded workspace response across chats (thumbnail=$thumbnail, peer=$peer)', async ({ thumbnail, peer }) => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const image = { kind: 'image' as const, url: `xdt-file://open?path=%2Fworkspace%2Flate-${thumbnail}-${peer}.png` };
+    let offline = false;
+    const openChat = () => createCachedRemoteMediaQueue(() => ({
+      deviceId: 'desktop-1',
+      fetchRemoteMedia: async (_url, options) => {
+        if (offline) throw new Error('DEVICE_OFFLINE');
+        const old = !!options?.thumbnail === thumbnail;
+        if (old) {
+          started.resolve();
+          await finish.promise;
+        }
+        const bytes = options?.thumbnail ? WEBP_PREVIEW_BYTES : PNG_BYTES;
+        const result = {
+          ossKey: '', mimeType: options?.thumbnail ? 'image/webp' : 'image/png',
+          version: old ? SOURCE_VERSION : DOC_VERSION, size: bytes.length,
+          ...(options?.thumbnail ? { preview: true } : {}),
+        };
+        if (!peer) return { ...result, inlineBase64: Buffer.from(bytes).toString('base64') };
+        const uri = `file:///staging/late-${result.version}`;
+        h.fsFiles.set(uri, bytes);
+        recordPeerMedia(result, uri, () => h.fsFiles.delete(uri));
+        return result;
+      },
+      apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+      diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+    }));
+    const first = openChat();
+    const second = openChat();
+    const reopened = openChat();
+    try {
+      const pending = first.queue.request({ ...image, thumbnail });
+      await started.promise;
+      const newer = { ...image, thumbnail: !thumbnail };
+      const saved = await second.queue.request(newer);
+      finish.resolve();
+      const late = await pending;
+      if (peer) expect(h.fsFiles.get(late.url)).toEqual(thumbnail ? WEBP_PREVIEW_BYTES : PNG_BYTES);
+      offline = true;
+      expect((await reopened.queue.request(newer)).url).toBe(saved.url);
+      if (!thumbnail) await expect(reopened.queue.request(image)).rejects.toThrow('DEVICE_OFFLINE');
+    } finally {
+      finish.resolve();
+      first.releaseAll();
+      second.releaseAll();
+      reopened.releaseAll();
+    }
+  });
+
   it('refreshes both cached renditions when the workspace file changes at the same URL', async () => {
     const peer = installDesktopPeerMock('modern');
     const url = 'xdt-file://open?path=%2Fworkspace%2Fmutable.png';
