@@ -109,7 +109,7 @@ export function ConnectionBanner({
     ? t('deviceLink.recovery.syncingHint') : relayStatusHint(status, lastSyncedAt));
   if (!visible) return null;
   return (
-    <ConnectionNoticeOverlay>
+    <ConnectionNoticeOverlay announcement={[title, copy].filter(Boolean).join('. ')}>
     <View
       style={[
         styles.root,

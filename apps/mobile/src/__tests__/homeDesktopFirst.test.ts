@@ -182,6 +182,7 @@ describe('mobile Home connection feedback', () => {
     expect(source).toContain('useDelayedConnectionNotice(showConnectionRow)');
     const row = source.slice(source.indexOf('{showConnectionNotice ? ('), source.indexOf('</ConnectionNoticeOverlay>'));
     expect(row).toMatch(/showHomeSyncAction\s*\?\s*<Pressable/);
+    expect(row).toContain("<ConnectionNoticeOverlay announcement={[connectionTitle, connectionCopy].filter(Boolean).join('. ')}>");
     const progress = row.slice(row.indexOf(': showHomeRecoveryProgress ?'));
     expect(progress).toContain('<ConnectionRecoveryProgress');
     expect(progress).not.toContain('onPress');

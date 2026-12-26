@@ -5307,7 +5307,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         </View>
         </HomeChromeFrost>
         {showConnectionNotice ? (
-        <ConnectionNoticeOverlay>
+        <ConnectionNoticeOverlay announcement={[connectionTitle, connectionCopy].filter(Boolean).join('. ')}>
         <View
           style={[styles.connectionRow, (connectionError || activeConnectionIssue) && styles.connectionRowError]}
           testID="connection.banner"
