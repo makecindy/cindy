@@ -70,11 +70,23 @@ async function toggleTheme(container: HTMLElement) {
   });
 }
 
-async function save() {
+function clickSave() {
   fireEvent.click(
     screen.getByRole('button', { name: 'ccAgent.workdirBrowse.mermaidEditor.save' }),
   );
+}
+
+async function save() {
+  clickSave();
   await waitFor(() => expect(document.body.dataset.mermaidEditorOpen).toBeUndefined());
+}
+
+async function expectUnsavedDraft() {
+  await waitFor(() => expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+    'ccAgent.workdirBrowse.mermaidEditor.targetMissing',
+  ));
+  const input = within(await screen.findByRole('dialog')).getByRole('textbox') as HTMLTextAreaElement;
+  expect(input.value).toBe('graph LR');
 }
 
 describe('PlaintextEditor mermaid source editing across theme changes', () => {
@@ -104,6 +116,25 @@ describe('PlaintextEditor mermaid source editing across theme changes', () => {
     },
   );
 
+  it('keeps the draft when matching diagrams swap sections and retries after the document is restored', async () => {
+    const { container, editor, onChange } = renderEditor();
+    openSecondDiagram(container);
+    await toggleTheme(container);
+    const reordered = `# second\n\n${BLOCK}\n\n# first\n\n${BLOCK}\n\nend`;
+    act(() => editor().setValue(reordered));
+    onChange.mockClear();
+
+    clickSave();
+    await expectUnsavedDraft();
+    expect(editor().getValue()).toBe(reordered);
+    expect(onChange).not.toHaveBeenCalled();
+
+    act(() => editor().setValue(DOC));
+    onChange.mockClear();
+    await save();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(DOC.replace(/graph TD(?![\s\S]*graph TD)/, 'graph LR'));
+  });
+
   it.each(['duplicate removed', 'read-only', 'unmounted'] as const)(
     'reports a failed save when the rebuilt editor is no longer a safe target: %s',
     async (scenario) => {
@@ -114,11 +145,8 @@ describe('PlaintextEditor mermaid source editing across theme changes', () => {
       else update(scenario === 'read-only' ? { readOnly: true } : { mounted: false });
       onChange.mockClear();
 
-      await save();
-
-      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
-        'ccAgent.workdirBrowse.mermaidEditor.targetMissing',
-      );
+      clickSave();
+      await expectUnsavedDraft();
       expect(onChange).not.toHaveBeenCalled();
       if (scenario !== 'unmounted') {
         expect(editor().getValue()).toBe(scenario === 'duplicate removed' ? BLOCK : DOC);

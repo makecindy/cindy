@@ -460,15 +460,11 @@ function captureBlockRelocator(
   root: HTMLElement,
   source: string,
 ): (nextView: EditorView) => MermaidBlock | null {
-  const findPeers = (doc: CodeMirrorText) =>
-    findMermaidBlocks(doc).filter((block) => block.source === source);
+  const openedDoc = view.state.doc;
   const opened = resolveBlockAtLivePos(view, root, source);
-  const peers = findPeers(view.state.doc);
-  const index = peers.findIndex((block) => block.from === opened?.from);
   return (nextView) => {
-    if (index === -1 || !nextView.state.facet(EditorView.editable)) return null;
-    const nextPeers = findPeers(nextView.state.doc);
-    return nextPeers.length === peers.length ? nextPeers[index] : null;
+    if (!opened || !nextView.state.facet(EditorView.editable)) return null;
+    return openedDoc.eq(nextView.state.doc) ? opened : null;
   };
 }
 
