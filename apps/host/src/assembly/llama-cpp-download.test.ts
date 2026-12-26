@@ -263,6 +263,35 @@ for (const event of ['cancel', 'close', 'disconnect', 'shutdown', 'hold', 'switc
   });
 }
 
+test('a profile hold during an active turn resolves and still cancels the suspended transfer', { timeout: 20_000 }, async t => {
+  const { state, first, root, runtime } = await fixture(t);
+  const entered = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  state.gate = async signal => {
+    entered.resolve();
+    await once(signal, 'abort');
+    aborted.resolve();
+    signal.throwIfAborted();
+  };
+  const work = first.call('download', input);
+  await Promise.race([entered.promise, work.then(() => assert.fail())]);
+  const blocked = assert.rejects(work, /OPERATION_CANCELLED/);
+  state.turns = true;
+  try {
+    await runtime.drain();
+    await aborted.promise;
+    await blocked;
+  } finally {
+    state.turns = false;
+    state.gate = async () => {};
+  }
+  await runtime.close();
+  assert.equal(state.publications, 1);
+  const items = await fs.readdir(root);
+  assert.ok(!items.some(name => /lock|download-/.test(name)), items.join(','));
+  assert.deepEqual(await fs.readdir(path.join(root, 'models')), []);
+});
+
 for (const event of ['cancel', 'retire', 'hold-cycle', 'account'] as const) {
   test('the final model rename rejects ' + event + ' after staging metadata', { timeout: 20_000 }, async t => {
     const { state, first, root, owner, runtime } = await fixture(t);

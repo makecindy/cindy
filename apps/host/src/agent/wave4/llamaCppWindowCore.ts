@@ -165,7 +165,7 @@ export function createLlamaCppWindowCore(ports: Ports) {
     },
     async hold() {
       job?.cancel.abort();
-      await runtime.prepareDesktopHold();
+      if (!ports.hasActiveTurn()) await runtime.prepareDesktopHold();
       await Promise.allSettled([...pending]);
     },
     async close() {
