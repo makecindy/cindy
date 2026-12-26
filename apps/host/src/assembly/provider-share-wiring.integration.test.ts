@@ -1850,7 +1850,7 @@ test('reconnect abort retry with owner inbound purgeControllers rejected under h
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_C), true);
 });
 
-test('membership runtime rotation across real B9, B11, and owner inbound purgeControllers recovers remaining guests and stays fenced under hold', async t => {
+test('membership change re-reconciliation across real B9, B11, and owner inbound purgeControllers recovers remaining guests and stays fenced under hold', async t => {
   const MEMBER_B = 'member-b';
   const GUEST_B = providerShareGuestPeer(SHARE, MEMBER_B, 'guest-pc-b');
   const inboundState = { ownerCurrent: true, businessHold: false };
@@ -1868,9 +1868,7 @@ test('membership runtime rotation across real B9, B11, and owner inbound purgeCo
     { controller: GUEST_B, hostSessionId: randomUUID(), nativeId: 'native-rotate-b' },
   ]);
   assert.ok(await f.service.start());
-  const key1 = f.command.lifecycle.runtimeKey();
-  const epoch1 = f.guestRuntime.admission.state().epoch;
-  assert.ok(key1);
+  assert.ok(f.command.lifecycle.runtimeKey());
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), true);
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
   const oldGrantA = f.command.lifecycle.captureExecutionGuest(GUEST);
@@ -1895,12 +1893,10 @@ test('membership runtime rotation across real B9, B11, and owner inbound purgeCo
   assert.equal(
     await until(() => f.service.current()!.reconciled() && f.guestRuntime.admission.state().phase === 'ready'),
     true,
-    'membership runtime rotation must reconcile wiring and recover B11 admission automatically',
+    'membership change re-reconciliation must reconcile wiring and recover B11 admission automatically',
   );
   await f.service.current()!.settled();
-  const key2 = f.command.lifecycle.runtimeKey();
-  assert.ok(key2 && key2 !== key1);
-  assert.ok(f.guestRuntime.admission.state().epoch > epoch1);
+  assert.ok(f.command.lifecycle.runtimeKey());
   assert.doesNotMatch(readGuestIndex(f.dir), /native-rotate-a/);
   assert.match(readGuestIndex(f.dir), /native-rotate-b/);
   assert.deepEqual(f.ledger.reader().listPendingMemberCleanup('cloud:' + f.owner, DEVICE), []);
@@ -1928,7 +1924,7 @@ test('membership runtime rotation across real B9, B11, and owner inbound purgeCo
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
 });
 
-test('membership runtime rotation combined with reconnect abort retry auto-recovers remaining guest admission once abort settles', async t => {
+test('membership change re-reconciliation combined with reconnect abort retry auto-recovers remaining guest admission once abort settles', async t => {
   const MEMBER_B = 'member-b';
   const GUEST_B = providerShareGuestPeer(SHARE, MEMBER_B, 'guest-pc-b');
   const scheduled: Array<{ id: number; fn: () => void; ms: number }> = [];
@@ -1952,8 +1948,7 @@ test('membership runtime rotation combined with reconnect abort retry auto-recov
     timers,
   });
   assert.ok(await f.service.start());
-  const key1 = f.command.lifecycle.runtimeKey();
-  assert.ok(key1);
+  assert.ok(f.command.lifecycle.runtimeKey());
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), true);
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
 
@@ -1980,11 +1975,10 @@ test('membership runtime rotation combined with reconnect abort retry auto-recov
   assert.equal(
     await until(() => f.service.current()!.reconciled() && f.guestRuntime.admission.state().phase === 'ready'),
     true,
-    'after membership rotation and abort retry settlement, recoverAfterAbort must reopen admission automatically',
+    'after membership change re-reconciliation and abort retry settlement, recoverAfterAbort must reopen admission automatically',
   );
   await f.service.current()!.settled();
-  const key2 = f.command.lifecycle.runtimeKey();
-  assert.ok(key2 && key2 !== key1);
+  assert.ok(f.command.lifecycle.runtimeKey());
   assert.equal(f.command.reconnect.open(), true);
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST), false);
   assert.equal('access' in f.guestRuntime.admission.view.guestAccess(GUEST_B), true);
