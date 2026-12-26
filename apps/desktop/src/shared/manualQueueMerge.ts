@@ -1,3 +1,4 @@
+import { isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
 import { canEditQueuedMessage, type AgentInputQueuedMessage } from './agentInputQueue.js';
 
 type MergeCandidate = Pick<AgentInputQueuedMessage,
@@ -16,7 +17,8 @@ type MergeCandidate = Pick<AgentInputQueuedMessage,
 };
 
 export function canManuallyMergePair(first: MergeCandidate, second: MergeCandidate): boolean {
-  return [first, second].every(item => canEditQueuedMessage(item) && !item.mentions?.length && !item.held && !item.origin &&
+  return [first, second].every(item => canEditQueuedMessage(item) && !isAsyncQuestionReplyClientId(item.clientId) &&
+    !item.mentions?.length && !item.held && !item.origin &&
     !item.sourcePlugin && !item.sharedTaskAuthor && !item.autoResume && !item.originalSyntheticTrigger &&
     !item.taskActionRequiresAuthorization && !item.botTaskCoordination && !item.silent &&
     !item.pendingBatchDispatch && !item.orcaReportDelivery && !item.remoteDelivery &&
