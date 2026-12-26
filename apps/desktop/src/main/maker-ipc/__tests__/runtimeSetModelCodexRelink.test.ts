@@ -6,6 +6,16 @@ import {
   setSessionProvider,
 } from '../../maker-host/session-provider-store.js';
 import { applyRuntimeSetModelChange, type RuntimeSetModelMaker } from '../runtimeSetModel.js';
+import { isUserCodexSourceSwitch } from '../sessionRuntimeSelectionApply.js';
+
+const sourceSwitchRecords = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../sourceSwitchStore.js', () => ({
+  recordSourceSwitch: sourceSwitchRecords,
+  recordSourceSwitchBestEffort: sourceSwitchRecords,
+  matchesSourceSwitch: vi.fn(() => false),
+  consumeSourceSwitch: vi.fn(async () => {}),
+}));
+
 
 const sessionProviderWriteObserver = vi.hoisted(() => ({
   current: null as ((sessionId: string, providerId: string | null) => void) | null,
@@ -80,6 +90,102 @@ describe('Codex writer decision freshness', () => {
         : { status: 'applied', retiredRuntime: true });
     }
     expect(relink).toHaveBeenCalledTimes(state === 'moved' ? 1 : 0);
+  });
+
+  it('hands the thread over instead of forking it into the source the user just left', async () => {
+    const sessionId = rememberSession('user-source-switch-handoff');
+    setSessionProvider(sessionId, 'cprov-source');
+    const relink = vi.fn(async () => {});
+    const closeSession = vi.fn(async () => {});
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({ agentKind: 'codex', model: 'source', setModel: vi.fn(),
+        requiresModelSwitchRebuild: async () => true }),
+      listActiveSessions: () => [{ id: sessionId, agentKind: 'codex', isTurnRunning: () => false }],
+      closeSession,
+    };
+    await expect(applyRuntimeSetModelChange({ maker, sessionId, model: 'target', providerId: 'cprov-target',
+      handOffCodexThread: true, requiresCodexThreadRelink: async () => true, relinkCodexThread: relink }))
+      .resolves.toEqual({ status: 'applied', retiredRuntime: true });
+    expect(closeSession).toHaveBeenCalledOnce();
+    expect(relink).not.toHaveBeenCalled();
+    expect(getSessionProvider(sessionId)).toBe('cprov-target');
+  });
+
+  it('publishes the picked source for a cold task without forking its thread', async () => {
+    const sessionId = rememberSession('user-source-switch-cold');
+    setSessionProvider(sessionId, 'cprov-source');
+    const relink = vi.fn(async () => {});
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => undefined,
+      listActiveSessions: () => [],
+      closeSession: async () => {},
+    };
+    sourceSwitchRecords.mockClear();
+    await expect(applyRuntimeSetModelChange({ maker, sessionId, model: 'target', providerId: 'cprov-target',
+      handOffCodexThread: true, requiresCodexThreadRelink: async () => true, relinkCodexThread: relink }))
+      .resolves.toEqual({ status: 'applied' });
+    expect(relink).not.toHaveBeenCalled();
+    expect(getSessionProvider(sessionId)).toBe('cprov-target');
+    expect(sourceSwitchRecords).toHaveBeenCalledExactlyOnceWith(sessionId, 'cprov-target');
+  });
+
+  it.each([
+    ['byok-a', 'byok-b'],
+    ['openai', 'byok-b'],
+  ] as const)('keeps the thread fork for an out-of-scope source change (%s → %s)', async (from, to) => {
+    const sessionId = rememberSession(`out-of-scope-switch-${from}-${to}`);
+    setSessionProvider(sessionId, from);
+    const relink = vi.fn(async () => {});
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({ agentKind: 'codex', model: 'source', setModel: vi.fn(),
+        requiresModelSwitchRebuild: async () => true }),
+      listActiveSessions: () => [{ id: sessionId, agentKind: 'codex', isTurnRunning: () => false }],
+      closeSession: async () => {},
+    };
+    sourceSwitchRecords.mockClear();
+    await expect(applyRuntimeSetModelChange({ maker, sessionId, model: 'target', providerId: to,
+      handOffCodexThread: false, requiresCodexThreadRelink: async () => true, relinkCodexThread: relink }))
+      .resolves.toEqual({ status: 'applied', persistedRoute: true, retiredRuntime: true });
+    expect(relink).toHaveBeenCalledOnce();
+    expect(getSessionProvider(sessionId)).toBe(to);
+    expect(sourceSwitchRecords).not.toHaveBeenCalled();
+  });
+
+  it('does not need the old account when the loaded thread belongs to the source being left', async () => {
+    const sessionId = rememberSession('user-source-switch-broken-old-login');
+    setSessionProvider(sessionId, 'cprov-source');
+    const relink = vi.fn(async () => { throw new Error('the old account requires sign-in'); });
+    const closeSession = vi.fn(async () => {});
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({ agentKind: 'codex', model: 'source', setModel: vi.fn(),
+        requiresModelSwitchRebuild: async () => true }),
+      listActiveSessions: () => [{ id: sessionId, agentKind: 'codex', isTurnRunning: () => false }],
+      closeSession,
+    };
+    sourceSwitchRecords.mockClear();
+    await expect(applyRuntimeSetModelChange({ maker, sessionId, model: 'target', providerId: 'cprov-target',
+      handOffCodexThread: true, requiresCodexThreadRelink: async () => true, relinkCodexThread: relink }))
+      .resolves.toEqual({ status: 'applied', retiredRuntime: true });
+    expect(relink).not.toHaveBeenCalled();
+    expect(getSessionProvider(sessionId)).toBe('cprov-target');
+    expect(sourceSwitchRecords).toHaveBeenCalledExactlyOnceWith(sessionId, 'cprov-target');
+  });
+
+  it('keeps failing closed on the old account when the switch is not a user source switch', async () => {
+    const sessionId = rememberSession('non-user-source-switch-broken-old-login');
+    setSessionProvider(sessionId, 'cprov-source');
+    const relink = vi.fn(async () => { throw new Error('the old account requires sign-in'); });
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({ agentKind: 'codex', model: 'source', setModel: vi.fn(),
+        requiresModelSwitchRebuild: async () => true }),
+      listActiveSessions: () => [{ id: sessionId, agentKind: 'codex', isTurnRunning: () => false }],
+      closeSession: async () => {},
+    };
+    await expect(applyRuntimeSetModelChange({ maker, sessionId, model: 'target', providerId: 'cprov-target',
+      requiresCodexThreadRelink: async () => true, relinkCodexThread: relink }))
+      .rejects.toThrow('the old account requires sign-in');
+    expect(relink).toHaveBeenCalledOnce();
+    expect(getSessionProvider(sessionId)).toBe('cprov-source');
   });
 
   it.each([false, true])('rechecks after asynchronous model inspection with busy=%s', async (busy) => {
@@ -312,5 +418,21 @@ describe.each(routeCases)('Codex route: $sourceModel → $targetModel', (route) 
     expect(relinkCodexThread).toHaveBeenCalledOnce();
     expect(getSessionProvider(sessionId)).toBe(sourceProvider);
     expect(wakeSessionInputQueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('isUserCodexSourceSwitch', () => {
+  const base = { source: 'user', agentKind: 'codex', currentProviderId: 'openai-old',
+    nextProviderId: 'openai', local: true, handoffPool: true };
+  it.each([
+    ['user codex switch with a pool', base, true],
+    ['model-only selection', { ...base, nextProviderId: 'openai-old' }, false],
+    ['agent picked the source', { ...base, source: 'agent' }, false],
+    ['non-codex task', { ...base, agentKind: 'claude-code' }, false],
+    ['remote or other-computer task', { ...base, local: false }, false],
+    ['BYOK → BYOK destination (no pool)', { ...base, handoffPool: false }, false],
+    ['subscription → BYOK destination (no pool)', { ...base, handoffPool: false }, false],
+  ] as const)('%s', (_label, input, expected) => {
+    expect(isUserCodexSourceSwitch(input)).toBe(expected);
   });
 });
