@@ -1,5 +1,5 @@
 import { createLogger } from '../logger.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import {
@@ -35,6 +35,7 @@ import {
 } from './taskActionAuthorization.js';
 import {
   isReceiptRouteEligibleArgs,
+  localSendToSessionTarget,
   readDispatchReceiptStatus,
   resolveSendToSessionDispatchReceipt,
 } from './dispatchReceipt.js';
@@ -301,8 +302,12 @@ export function createDesktopTaskActionAuthorizer(deps: {
         const sessionId = call.sessionId;
         const db = tryGetDbClient();
         if (!db || isAppSessionBoundaryPending()) throw new Error('HOST_NOT_READY');
+        const localTarget = localSendToSessionTarget(call);
         const [caller] = await db.drizzle
           .select({
+            ...(localTarget ? { privateTopicTarget: sql<number>`EXISTS (
+              SELECT 1 FROM bot_session_links WHERE session_id = ${localTarget} AND role = 'thread'
+            )` } : {}),
             source: sessions.source,
             clearedAt: sessions.clearedAt,
             botId: botSessionLinks.botId,
@@ -356,7 +361,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
           caller.source !== 'scheduler' &&
           !sharedGuestActive &&
           !channelGuestActive &&
-          !input.automatic && !scheduled && !dispatchReceipt
+          !input.automatic && !scheduled && !dispatchReceipt && !(input.ownerInput && caller.privateTopicTarget)
         )
           return null;
         if (caller.botId && (caller.botStatus !== 'active' || caller.archivedAt !== null))
@@ -460,6 +465,9 @@ export function createDesktopTaskActionAuthorizer(deps: {
           verifyLocalTaskActionDelivery({
             db,
             baseline: deliveryBaseline,
+            assertHostOwnerCurrent: caller.privateTopicTarget && caller.source === 'desktop' ? () => {
+              if (permission?.isCurrent?.() !== true) throw expired('The task permission changed.');
+            } : undefined,
             getSenderClearBoundaryMs: (id) => deps.input(id).clearBoundaryMs ?? null,
             expired,
             ...(canRewind

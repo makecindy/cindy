@@ -1440,7 +1440,7 @@ import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaW
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
 import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
-import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
+import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, isTaskActionAdmittedByReceiptRoute, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -1713,6 +1713,7 @@ import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from './planRecon
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { readReplyQuoteNote, REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../localDb/botDmThreadAuthorityCore.js';
+import { capturePrivateTopicTaskReturn } from './privateTopicTaskReturnCore.js';
 import { assertBotDmThreadInputAllowed } from './botDmThreadInputGuard.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
 import { readStructuredUsageResetAt, readTurnUsageResetAt } from '../goal-host/usageLimit.js';
@@ -16054,6 +16055,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let dispatchCompanionLink: { role?: string | null; botId?: string | null } | undefined;
     let groupTaskReturn: BotAuthorizationInputGuard | undefined;
     let privateTopicDelivery: BotAuthorizationInputGuard | undefined;
+    let privateTaskReturn: BotAuthorizationInputGuard | undefined;
     const returnSender = localSessionTool && dispatcherSessionId ? maker.getSession(dispatcherSessionId) : undefined;
     const readTargetLink = async (sessionId: string) => {
       const [link] = await getDbClient().drizzle
@@ -16062,6 +16064,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return link;
     };
     const rejectUnsupportedTarget = async (sessionId: string) => {
+      const unavailable = {
+        ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'Private topic is unavailable.',
+      };
+      if (privateTaskReturn) return privateTaskReturn.validate().then(() => null, () => unavailable);
       const link = await readTargetLink(sessionId);
       dispatchCompanionLink = link;
       if (link?.role === 'thread') {
@@ -16076,9 +16082,48 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             sender.clearedAt === topic.clearedAt ? topic : null;
         };
         const authority = await read();
-        if (!authority || authority.botId !== link.botId || owner !== getDbClient()) return {
-          ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'Private topic is unavailable.',
-        };
+        if (owner !== getDbClient()) return unavailable;
+        if (!authority && returnSender && senderSessionId && !origin && !sourcePlugin && !params.pluginReply &&
+          !params.sourceFiles?.length && !params.authorizationGuard && !params.taskActionDeliveryGuard &&
+          !params.channelGuestInput && !params.feishuGuestScope && !params.peerInbox && !params.botTaskCoordination &&
+          !isSharedGuestTurnActive(senderSessionId) && hasTaskActionAuthorization(senderSessionId)) {
+          const delivery = captureTaskActionDeliveryGuard();
+          const checkTurn = captureTaskActionSyncGuard();
+          const receiptRoute = isTaskActionAdmittedByReceiptRoute();
+          if (!delivery || !checkTurn || (receiptRoute && !dispatchReceipt)) return unavailable;
+          const proof = await capturePrivateTopicTaskReturn({
+            owner: getCurrentDbClientSnapshot, sender: senderSessionId, topic: sessionId, botId: link.botId,
+            currentReceipt: receiptRoute,
+            topicClearBoundary: () => inputCoordinator.getClearBoundaryMs(sessionId),
+            shadowed: () => isCompanionShadowed(link.botId),
+          });
+          if (!proof) return unavailable;
+          const senderCurrent = () => maker.getSession(senderSessionId) === returnSender && returnSender.getStatus() === 'active' &&
+            !returnSender.remoteHostId && returnSender.getCurrentTurnOrigin()?.kind !== 'scheduler';
+          if (!senderCurrent()) return unavailable;
+          const assertCurrent = () => {
+            checkTurn();
+            proof.assertCurrent();
+            if (!senderCurrent()) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+          };
+          const validate = async () => {
+            await delivery();
+            await proof.validate();
+          };
+          privateTaskReturn = { assertCurrent, async validate() {
+            await validate();
+            assertCurrent();
+          } };
+          params = {
+            ...params, forceQueue: true, delivery: undefined, resumeWithStoredPermissionMode: true,
+            autoReviewUserText: { kind: 'agent-request' },
+            authorizationGuard: privateTaskReturn,
+            taskActionDeliveryGuard: copyTaskActionDeliveryCallbacks(validate, delivery),
+          };
+          assertCurrent();
+          return null;
+        }
+        if (!authority || authority.botId !== link.botId) return unavailable;
         if (!privateTopicDelivery) {
           const previous = params.authorizationGuard;
           const assertCurrent = () => {
@@ -17038,7 +17083,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (rejected) return rejected;
       lockStage = 'restore-archived-dispatcher';
       await inputCoordinator.ensureQueueRestored(targetSessionId).catch(() => undefined);
-      dispatcherReply = await prepareDispatcherReply({
+      dispatcherReply = privateTaskReturn ? null : await prepareDispatcherReply({
         senderSessionId: dispatcherSessionId, targetSessionId,
         answersCurrentDispatch: dispatchReceipt !== undefined, senderVerified: localSessionTool,
       }, {

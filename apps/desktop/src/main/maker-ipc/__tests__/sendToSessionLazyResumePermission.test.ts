@@ -20,7 +20,13 @@ import { createRemoteSessionHandoff } from '../../mcp-integrations/sessionHandof
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
-import { assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDispatchReceipt } from '../taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent, bindTaskActionInput, captureTaskActionDeliveryGuard, captureTaskActionSyncGuard,
+  copyTaskActionDeliveryCallbacks, hasTaskActionAuthorization, isTaskActionAdmittedByReceiptRoute,
+  readPersistedLocalTaskActionAuth, readTaskActionDispatchReceipt, taskActionInputGuard, type TaskActionDeliveryGuard,
+} from '../taskActionAuthorization.js';
+import { createDesktopTaskActionAuthorizer } from '../taskActionHost.js';
+import { capturePrivateTopicTaskReturn } from '../privateTopicTaskReturnCore.js';
 import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
 import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
@@ -80,13 +86,12 @@ import { parseBotGroupThreadRouteKey } from '../../../shared/botGroupChat.js';
 import { botDmThreadAuthoritySql } from '../../localDb/botDmThreadAuthorityCore.js';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { SchedulerScriptCapabilityBroker, type SchedulerScriptRuntime } from '../../scheduler-host/script-capability-broker.js';
-import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import {
   awaitAgentInputQueueSnapshotPersistence, getPersistedInputClientIds, hasInputDeliveryCancellation,
   loadAgentInputQueueSnapshotState, readInputDeliveryReceipts, saveAgentInputQueueSnapshot, saveCancelledInputDelivery,
 } from '../../localDb/agentInputQueueSnapshots.js';
-import { bindTaskActionInput } from '../taskActionAuthorization.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
@@ -1096,12 +1101,17 @@ describe('private topic delivery ownership between bots', () => {
   function privateTopicHarness() {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
-      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER,
+        created_at INTEGER DEFAULT 2000, created_by_session TEXT, orca_role TEXT, parent_session_id TEXT,
+        forked_at_message_id TEXT, agent_device_id TEXT, permission_mode TEXT DEFAULT 'auto', plan_mode_enabled INTEGER DEFAULT 0);
+      CREATE TABLE schedules (id TEXT PRIMARY KEY, target_session_id TEXT, created_at INTEGER);
+      CREATE TABLE schedule_runs (session_id TEXT, schedule_id TEXT REFERENCES schedules(id));
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
       CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
       CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
     `);
-    const insertSession = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)');
+    const insertSession = sqlite.prepare('INSERT INTO sessions (id,source,status,remote_host_id,cleared_at) VALUES (?, ?, ?, ?, ?)');
     const insertProfile = sqlite.prepare('INSERT INTO bot_profiles VALUES (?, ?, ?)');
     const insertLink = sqlite.prepare('INSERT INTO bot_session_links VALUES (?, ?, ?, ?, ?, ?)');
     const insertMessage = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
@@ -1115,7 +1125,7 @@ describe('private topic delivery ownership between bots', () => {
       insertSession.run(id, 'bot', 'active', null, null);
       insertLink.run(`link:${id}`, botId, id, 'thread', `dm-thread:${root}:${anchor}`, null);
     };
-    insertSession.run('task-plain', 'maker', 'active', null, null);
+    insertSession.run('task-plain', 'desktop', 'active', null, null);
     addBot('bot-a', 'a-root', 'anchor-a1');
     addBot('bot-b', 'b-root', 'anchor-b1');
     addThread('bot-a', 'a-root', 'a-thread-1', 'anchor-a1');
@@ -1124,25 +1134,251 @@ describe('private topic delivery ownership between bots', () => {
     const queryOne = vi.fn(async (sql: string, params: unknown[] = []) =>
       (sqlite.prepare(sql).get(...(params as Array<string | number>))));
     const db = { drizzle: drizzle(sqlite), queryOne };
-    onTestFinished(() => { sqlite.close(); });
+    const client = db as unknown as DbClient;
+    setCurrentDbClient(client, 'private-topic-owner');
+    onTestFinished(() => { clearCurrentDbClient(client); sqlite.close(); });
+    const setCreator = (creator: unknown) => sqlite.prepare("UPDATE sessions SET created_by_session = ? WHERE id = 'task-plain'")
+      .run(JSON.stringify(creator));
     const sync = vi.fn(async () => undefined);
     const rows = Object.fromEntries(['a-root', 'a-thread-1', 'a-thread-2', 'b-root', 'b-thread-1', 'task-plain']
       .map(id => [id, { permissionMode: 'ask', planModeEnabled: false }]));
     const harness = () => {
-      const h = botTaskDispatchHarness(rows, {}, {
-        getDbClient: () => db, getCurrentDbClientSnapshot: () => db,
-        botSessionLinks, eq, botDmThreadAuthoritySql, syncBotLanePermission: sync,
+      const input = { key: 'dispatch-turn', ownerInput: false, automatic: true, accountScoped: true, boundary: 'task-instance',
+        dispatcherSessionId: 'a-thread-1' as string | undefined, orcaSenderSessionId: undefined as string | undefined,
+        permission: { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true } };
+      const authorize = createDesktopTaskActionAuthorizer({
+        input: () => ({ ...input }), getSession: () => undefined, confirm: async () => false,
       });
-      const deliveryGuard = () => {
+      const sender = { getStatus: () => 'active', remoteHostId: undefined as string | undefined };
+      const h = botTaskDispatchHarness(rows, { 'task-plain': sender }, {
+        getDbClient: () => db, getCurrentDbClientSnapshot, capturePrivateTopicTaskReturn,
+        captureTaskActionSyncGuard, copyTaskActionDeliveryCallbacks, isTaskActionAdmittedByReceiptRoute,
+        bindTaskActionInput, buildCreateOptsForQueuedSession: async () => ({ agentKind: 'claude-code', model: 'fixture', workingDir: '/fixture' }),
+        botSessionLinks, eq, botDmThreadAuthoritySql, syncBotLanePermission: sync,
+        isDeviceLinkInvoke: () => false, sessionQueueOriginForDispatcher, captureTaskActionDeliveryGuard,
+        captureSessionAgentRequest: async (_id: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
+      });
+      const topicBoundary = vi.fn<() => number | null>(() => null);
+      Object.assign(h.scope.inputCoordinator as object, { getClearBoundaryMs: topicBoundary });
+      const queued = () => {
         const enqueue = vi.mocked(h.scope.enqueueSendToSessionMessage as unknown as ((input: {
-          authorizationGuard?: { validate(): Promise<void> };
+          authorizationGuard: { validate(): Promise<void> };
+          taskActionDeliveryGuard: TaskActionDeliveryGuard;
         }) => Promise<void>));
-        return enqueue.mock.calls[0][0].authorizationGuard!;
+        return enqueue.mock.calls[0][0];
       };
-      return { ...h, deliveryGuard };
+      const reply = async (targetSessionId: string, message: string, done = false, extra: Record<string, unknown> = {}) => {
+        const dispatcherSessionId = 'task-plain';
+        const decision = await authorize({ sessionId: dispatcherSessionId, server: 'cindy_helper', tool: 'send_to_session',
+          args: { target_session_id: targetSessionId, message, ...(done ? { receipt_status: 'done' } : {}) } });
+        if (!decision.ok) return decision;
+        if (!decision.run) throw new Error('Expected authorized session tool');
+        return decision.run(() => h.sendToSession({ targetSessionId, dispatcherSessionId, message, ...extra }, true));
+      };
+      return { ...h, input, topicBoundary, sender, queued, deliveryGuard: () => queued().authorizationGuard, reply };
     };
-    return { sqlite, db, sync, harness };
+    return { sqlite, db, sync, harness, setCreator };
   }
+
+  it('queues each receipt once for the private topic that dispatched the active task input', async () => {
+    const h = privateTopicHarness().harness();
+    for (const message of ['progress', 'result', 'done']) {
+      expect(await h.reply('a-thread-1', message, message === 'done')).toMatchObject({ ok: true, wakeKind: 'queued' });
+      expect(h.scope.enqueueSendToSessionMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+        targetSessionId: 'a-thread-1', message,
+        origin: expect.objectContaining({ kind: 'session', senderSessionId: 'task-plain',
+          dispatchReceipt: message === 'done' ? { status: 'done' } : {} }),
+      }));
+    }
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledTimes(3);
+    expect(h.sentTo).toEqual([]);
+  });
+
+  const directCreator = { kind: 'session', sessionId: 'a-thread-1' };
+
+  it('admits a local lead woken by a worker after restart with a remote model, without granting receipt privileges', async () => {
+    const { sqlite, setCreator, harness } = privateTopicHarness();
+    setCreator(directCreator);
+    sqlite.exec("UPDATE sessions SET orca_role = 'lead', agent_device_id = 'provider' WHERE id = 'task-plain'");
+    const h = harness();
+    h.input.dispatcherSessionId = undefined;
+    h.input.orcaSenderSessionId = 'worker';
+    h.input.permission.planModeEnabled = true;
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: false });
+    h.input.permission.planModeEnabled = false;
+    expect(await h.reply('a-thread-1', 'done', true)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    for (let n = 0; n < 2; n++) {
+      expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true, wakeKind: 'queued' });
+    }
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledTimes(2);
+    expect(h.queued()).toMatchObject({ origin: { kind: 'session', senderSessionId: 'task-plain' } });
+    expect(h.queued()).not.toHaveProperty('origin.dispatchReceipt');
+  });
+
+  it('checks a user-initiated return after restart without granting the receipt route', async () => {
+    const { harness, setCreator } = privateTopicHarness();
+    setCreator(directCreator);
+    const h = harness();
+    h.input.dispatcherSessionId = undefined;
+    h.input.automatic = false;
+    h.input.ownerInput = true;
+    expect(await h.reply('a-thread-1', 'later')).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(h.queued()).not.toHaveProperty('origin.dispatchReceipt');
+    expect(await h.reply('a-thread-1', 'done', true)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledOnce();
+  });
+
+  it('allows a legacy task only on the dispatch turn and rejects message history as evidence later', async () => {
+    const { sqlite, harness } = privateTopicHarness();
+    const h = harness();
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true });
+    sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('m', 'm', 'task-plain', 'user', 'request', JSON.stringify({ origin: { kind: 'session', senderSessionId: 'a-thread-1' } }), 2100, null);
+    h.input.dispatcherSessionId = undefined;
+    expect(await h.reply('a-thread-1', 'later')).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a pre-clear schedule firing into a new task after the topic was cleared', async () => {
+    const { sqlite, setCreator, harness } = privateTopicHarness();
+    setCreator(directCreator);
+    sqlite.exec(`
+      INSERT INTO schedules VALUES ('scheduled', NULL, 1200);
+      UPDATE sessions SET cleared_at = 1500 WHERE id = 'a-thread-1';
+      UPDATE sessions SET created_at = 2000 WHERE id = 'task-plain';
+      INSERT INTO schedule_runs VALUES ('task-plain', 'scheduled');
+    `);
+    const h = harness();
+    h.input.dispatcherSessionId = undefined;
+    expect(await h.reply('a-thread-1', 'scheduled result')).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ...directCreator, kind: 'plugin' }, { ...directCreator, deviceId: 'remote' },
+    { ...directCreator, botId: 'bot-b' }, { ...directCreator, sessionId: ' a-thread-1 ' },
+    { ...directCreator, sessionId: 'a-thread-2' }, { ...directCreator, sessionId: 'b-thread-1' },
+    { ...directCreator, sessionId: 'intermediate-task' },
+  ])('denies an indirect or invalid creator %j after the dispatch turn', async creator => {
+    const { setCreator, harness } = privateTopicHarness();
+    setCreator(creator);
+    const h = harness();
+    h.input.dispatcherSessionId = undefined;
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it('requires a local session tool and original task authorization even with a matching creator', async () => {
+    const { setCreator, harness } = privateTopicHarness();
+    setCreator(directCreator);
+    const h = harness();
+    const request = { targetSessionId: 'a-thread-1', dispatcherSessionId: 'task-plain', message: 'result' };
+    expect(await h.sendToSession(request, true)).toMatchObject({ ok: false });
+    for (const extra of [{ origin: { kind: 'session', senderSessionId: 'a-thread-1' } }, { sourcePlugin: { pluginId: 'fake' } }]) {
+      expect(await h.reply('a-thread-1', 'result', false, extra)).toMatchObject({ ok: false });
+    }
+    h.sender.remoteHostId = 'remote';
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: false });
+    h.sender.remoteHostId = undefined;
+    Object.assign(h.sender, { getCurrentTurnOrigin: () => ({ kind: 'scheduler' }) });
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: false });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "UPDATE sessions SET parent_session_id = 'a-thread-1' WHERE id = 'task-plain'",
+    "UPDATE sessions SET forked_at_message_id = 'm' WHERE id = 'task-plain'",
+    "UPDATE sessions SET orca_role = 'worker' WHERE id = 'task-plain'",
+    "UPDATE sessions SET source = 'scheduler' WHERE id = 'task-plain'",
+    "UPDATE sessions SET source = 'plugin' WHERE id = 'task-plain'",
+    "UPDATE sessions SET remote_host_id = 'remote' WHERE id = 'task-plain'",
+    "UPDATE sessions SET status = 'archived' WHERE id = 'task-plain'",
+    "UPDATE sessions SET cleared_at = 2000 WHERE id = 'a-thread-1'",
+    "UPDATE sessions SET status = 'archived' WHERE id = 'a-thread-1'",
+    "INSERT INTO schedules VALUES ('scheduled', 'task-plain', 1200)",
+    "INSERT INTO schedule_runs (session_id) VALUES ('task-plain')",
+  ])('blocks even an exact current receipt after %s', async mutation => {
+    const { sqlite, setCreator, harness } = privateTopicHarness();
+    setCreator(directCreator);
+    sqlite.exec(mutation);
+    const h = harness();
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: false });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "UPDATE sessions SET permission_mode = 'plan' WHERE id = 'task-plain'",
+    "UPDATE sessions SET plan_mode_enabled = 1 WHERE id = 'task-plain'",
+    "UPDATE sessions SET cleared_at = 2200 WHERE id = 'task-plain'",
+    "UPDATE sessions SET cleared_at = 2200 WHERE id = 'a-thread-1'",
+    "UPDATE sessions SET status = 'archived' WHERE id = 'a-thread-1'",
+    "UPDATE sessions SET status = 'deleted' WHERE id = 'task-plain'",
+    "UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-a'",
+    "UPDATE messages SET rewind_at = 2200 WHERE id = 'anchor-a1'",
+    "UPDATE bot_session_links SET id = 'replacement' WHERE session_id = 'a-thread-1'",
+    "UPDATE sessions SET created_by_session = NULL WHERE id = 'task-plain'",
+    "INSERT INTO schedules VALUES ('scheduled', 'task-plain', 1200)",
+  ])('rechecks the original authority before enqueue and delivery after %s', async mutation => {
+    const { sqlite, setCreator, harness } = privateTopicHarness();
+    setCreator(directCreator);
+    const h = harness();
+    h.input.dispatcherSessionId = undefined;
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true });
+    sqlite.exec(mutation);
+    await expect(h.deliveryGuard().validate()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    await expect(h.queued().taskActionDeliveryGuard()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it.each([true, false])('drops a queued return when runtime permission expires (receipt: %s)', async receipt => {
+    const { harness, setCreator } = privateTopicHarness();
+    setCreator(directCreator);
+    const h = harness();
+    if (!receipt) h.input.dispatcherSessionId = undefined;
+    let allowed = true;
+    h.input.permission.isCurrent = () => allowed;
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true });
+    const item = await h.buildQueuedItem(h.queued());
+    allowed = false;
+    await expect(taskActionInputGuard('a-thread-1', item)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it('binds to the account and in-memory topic clear boundary', async () => {
+    const { harness, db } = privateTopicHarness();
+    const h = harness();
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true });
+    h.topicBoundary.mockReturnValue(2100);
+    await expect(h.queued().taskActionDeliveryGuard()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    expect(await h.reply('a-thread-1', 'late')).toMatchObject({ ok: false });
+    h.topicBoundary.mockReturnValue(null);
+    setCurrentDbClient(db as unknown as DbClient, 'other-owner');
+    await expect(h.queued().taskActionDeliveryGuard()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
+  it('preserves an admitted queued reply after turn completion but refuses replay without its live proof', async () => {
+    const { harness, setCreator } = privateTopicHarness();
+    setCreator(directCreator);
+    const h = harness();
+    const target = 'a-thread-1';
+    expect(await h.reply(target, 'result')).toMatchObject({ ok: true });
+    const item = await h.buildQueuedItem(h.queued());
+    h.input.key = 'next-turn';
+    await expect(h.deliveryGuard().validate()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    await expect(taskActionInputGuard(target, item)!()).resolves.toBeUndefined();
+    expect(readPersistedLocalTaskActionAuth(target, item)).toBeUndefined();
+    await saveAgentInputQueueSnapshot(target, [item]);
+    const { items } = await loadAgentInputQueueSnapshotState(target);
+    expect(items).toHaveLength(1);
+    await expect(taskActionInputGuard(target, items[0])!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_REQUIRED');
+    const next = harness();
+    next.input.dispatcherSessionId = undefined;
+    expect(await next.reply(target, 'new result')).toMatchObject({ ok: true, wakeKind: 'queued' });
+  });
+
+  it.each(['a-thread-2', 'b-thread-1'])('denies a dispatched task access to a different topic %s', async target => {
+    const h = privateTopicHarness().harness();
+    expect(await h.reply(target, 'a-thread-1 sent me')).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['another bot canonical chat', 'a-root'],
