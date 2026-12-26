@@ -424,3 +424,27 @@ test('bundling rejects unrelated, split, overwritten and ambiguous Desktop relea
     assert.equal(fs.existsSync(f.installed), false);
   }
 });
+
+test('bundling and offline checks follow only the main chunk loaded by the Vite entry', async t => {
+  const f = await fixture(t);
+  const code = f.bundle();
+  const directory = join(path.dirname(f.root), 'app', '.vite', 'build');
+  fs.writeFileSync(join(directory, 'windows-temp-startup-12345678.js'), '');
+  fs.writeFileSync(join(directory, 'index-Ab_12-xy.js'), code);
+  fs.writeFileSync(join(directory, 'index-12345678.js'), code.toString().replace(commit, 'b'.repeat(40)));
+  const load = 'require("./index-Ab_12-xy.js");';
+  for (const invalid of [
+    'require("./index-12345678.js");',
+    'if (false) ' + load,
+    'const require = () => {};' + load,
+    load + 'require("./index-12345678.js");',
+  ]) {
+    await f.pack(invalid);
+    await assert.rejects(f.stage(), /Desktop release pin/);
+    assert.equal(fs.existsSync(f.installed), false);
+  }
+  await f.pack('"use strict";require("./windows-temp-startup-12345678.js");' + load + 'require("node:fs");');
+  await f.stage();
+  const result = offlineCheck(f);
+  assert.equal(result.status, 0, result.stderr);
+});
