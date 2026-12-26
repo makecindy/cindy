@@ -970,6 +970,7 @@ export function SessionMessageStream({
         wallpaperViewport
         prioritizeViewport={prioritizeViewport}
         messages={liveTimelineMessages}
+        includeCloudScrollback={!!prependMessages?.length || restProps.simplifiedBotConversation}
         taskUpdates={liveTaskUpdates}
       />
     );

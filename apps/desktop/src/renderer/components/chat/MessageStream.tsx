@@ -498,6 +498,7 @@ type MessageStreamProps = {
   historyReadSource?: HistoryReadSource;
   historyCleared?: boolean;
   historyClearedAtMs?: number | null;
+  includeCloudScrollback?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
   continuationTurnClientId?: string | null;
@@ -2439,6 +2440,7 @@ export function buildMessageStreamRenderProjection({
   historySnapshot,
   historyLiveMessages,
   historyClearedAtMs = null,
+  includeCloudScrollback = false,
   isSessionStreaming,
   handoff,
   taskUpdates,
@@ -2453,6 +2455,7 @@ export function buildMessageStreamRenderProjection({
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null;
   historyLiveMessages: readonly HistoryChatMessage[];
   historyClearedAtMs?: number | null;
+  includeCloudScrollback?: boolean;
   isSessionStreaming: boolean;
   handoff?: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null;
   taskUpdates?: Parameters<typeof buildRenderItems>[1];
@@ -2479,7 +2482,7 @@ export function buildMessageStreamRenderProjection({
       const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
       const cloudRows: HistoryChatMessage[] = [];
       for (const row of historyLiveMessages) {
-        if (renderOptions?.botSessionId && isCloudScrollbackMessage(row)) cloudRows.push(row);
+        if ((includeCloudScrollback || renderOptions?.botSessionId) && isCloudScrollbackMessage(row)) cloudRows.push(row);
         if (row.role === 'ask_user' && row.askUserStatus === 'answered') {
           liveAnsweredAskByClientId.set(row.clientId, row);
           if (row.askUserRequestId) liveAnsweredAskByRequestId.set(row.askUserRequestId, row);
@@ -2608,6 +2611,8 @@ export function buildMessageStreamRenderProjection({
         renderOptions?.turnChangeSets,
         renderOptions?.workingDir,
         renderOptions?.botSessionId,
+        includeCloudScrollback,
+        historyClearedAtMs,
         renderOptions?.activeVoiceCallId,
         renderOptions?.subagentRunStatuses,
         renderOptions?.cindyMakeSessionId,
@@ -2621,6 +2626,7 @@ export function buildMessageStreamRenderProjection({
       buildHistory,
       isSessionStreaming &&
         !renderOptions?.botSessionId &&
+        !includeCloudScrollback &&
         !!tail &&
         !isCompletedAssistantMessage(tail),
       true,
@@ -3236,6 +3242,7 @@ export function MessageStream({
   historyReadSource,
   historyCleared = false,
   historyClearedAtMs = null,
+  includeCloudScrollback = simplifiedBotConversation,
   taskUpdates,
   subagentRunStatuses,
   isSessionStreaming: tailStreaming = false,
@@ -3304,13 +3311,13 @@ export function MessageStream({
     for (const detail of historySnapshot.details.values()) {
       for (const row of detail.messages) historyIds.add(row.clientId);
     }
-    if (simplifiedBotConversation) {
+    if (includeCloudScrollback) {
       for (const row of messages) {
         if (isCloudScrollbackMessage(row)) historyIds.add(row.clientId);
       }
     }
     return projectRemoteUsers(messages, historyIds);
-  }, [historySnapshot, messages, simplifiedBotConversation]);
+  }, [historySnapshot, messages, includeCloudScrollback]);
   const historyHandoff = useMemo(
     () => new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true),
     [historyView],
@@ -3553,7 +3560,7 @@ export function MessageStream({
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, includeCloudScrollback, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
@@ -3616,6 +3623,7 @@ export function MessageStream({
     historySnapshot,
     historyLiveMessages,
     historyClearedAtMs,
+    includeCloudScrollback,
     handoff,
     isSessionStreaming,
     taskUpdates,
