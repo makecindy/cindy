@@ -2409,6 +2409,7 @@ describe('composerDraftSyncBridge', () => {
     'remote-sent',
     'local-edited-then-clear',
     'other-window-newer',
+    'other-window-same-timestamp',
   ] as const)(
     'retires a clock-rolled-back displayed replay on explicit clear: %s',
     async mode => {
@@ -2435,9 +2436,11 @@ describe('composerDraftSyncBridge', () => {
         activeText.set(sessionKey, edited);
         bridge.stageLocalTextEdit(sessionKey, edited);
       }
-      if (mode === 'other-window-newer') {
+      const replaced = mode === 'other-window-newer' || mode === 'other-window-same-timestamp';
+      if (replaced) {
         expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
-          v: 1, text: otherWindowDoc, updatedAt: futureAt + 10_000, missingHostHandler: true,
+          v: 1, text: otherWindowDoc, updatedAt: mode === 'other-window-newer' ? futureAt + 10_000 : futureAt,
+          missingHostHandler: true,
         })).toBe(true);
       }
       if (mode === 'remote-sent') {
@@ -2458,7 +2461,7 @@ describe('composerDraftSyncBridge', () => {
         isKnownLocalSession: () => mode !== 'remote-sent',
         resolveRemoteSessionDeviceId: () => device,
       }).hydrateOwner(ownerId, ownerPrefix);
-      expect(activeText.get(sessionKey)).toEqual(mode === 'other-window-newer' ? otherWindowDoc : undefined);
+      expect(activeText.get(sessionKey)).toEqual(replaced ? otherWindowDoc : undefined);
     },
   );
 
@@ -4259,6 +4262,33 @@ describe('composerDraftSyncBridge', () => {
       expect(activeText.get(sessionKey)).toEqual(newerRemote);
     },
   );
+
+  it.each(['original', 'replacement'])('clears only the captured future replay before list settles: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'clear-before-first-list';
+    const updatedAt = Date.now() + 60_000;
+    const save = (text: string) => expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+      v: 1, text: plainTextToComposerDocument(text), updatedAt, missingHostHandler: true,
+    })).toBe(true);
+    save('original');
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    localList.mockImplementationOnce(async () => {
+      if (mode === 'replacement') save('replacement');
+      const edited = plainTextToComposerDocument('local edit');
+      activeText.set(sessionKey, edited);
+      bridge.stageLocalTextEdit(sessionKey, edited);
+      activeText.set(sessionKey, null);
+      localMutate.mockResolvedValueOnce({ applied: true, revision: 2, draft: null, clearedAt: Date.now() });
+      await bridge.pushClear(sessionKey);
+      return { revision: 2, drafts: [], clearedBySessionKey: {} };
+    });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(localMutate).toHaveBeenCalledOnce();
+    expect(readMissingHostDrafts(ownerPrefix)).toEqual(mode === 'replacement'
+      ? [{ sessionId: sessionKey, updatedAt, text: plainTextToComposerDocument('replacement') }]
+      : []);
+  });
 
   it.each(['confirmed', 'rejected', 'before edit', 'during write'])(
     'retires only the original replay when staging fails before the first list returns: %s',
@@ -9729,6 +9759,45 @@ describe('composerDraftSyncBridge', () => {
       expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('fresh edit while quota full');
     },
   );
+
+  it.each(['in-place', 'full', 'newer'])('guards skipped snapshots when staging empty text fails: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'empty-legacy-quota';
+    const key = ownerPrefix + sessionKey;
+    const now = Date.now();
+    expect(writePersistedComposerDraft(key, plainTextToComposerDocument('legacy'), now - 1000)).toBe(true);
+    const snapshot = {
+      v: 1 as const, deviceId: 'mac-mini', sessionKey, revision: 2, dirtyText: true,
+      text: plainTextToComposerDocument('offline text'), updatedAt: mode === 'newer' ? now + 60_000 : now - 2000,
+    };
+    expect(writePersistedRemoteComposerDraft(key, snapshot)).toBe(true);
+    localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
+    const bridge = createBridge({ isKnownLocalSession: () => false });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const empty = { type: 'doc', content: Array.from({ length: 12 }, () => ({ type: 'paragraph' })) };
+    activeText.set(sessionKey, empty);
+    const setItem = Storage.prototype.setItem;
+    const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name, value) {
+      if (mode === 'full' || value.length > (this.getItem(name)?.length ?? 0)) {
+        throw new DOMException('Storage full', 'QuotaExceededError');
+      }
+      setItem.call(this, name, value);
+    });
+    try {
+      bridge.stageLocalTextEdit(sessionKey, empty);
+      localMutate.mockResolvedValueOnce({ applied: true, revision: 2, draft: null });
+      await bridge.pushText(sessionKey, empty);
+    } finally {
+      quota.mockRestore();
+    }
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+    expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    const stored = readPersistedRemoteComposerDrafts(ownerPrefix);
+    if (mode === 'full') expect(stored).toEqual([]);
+    else if (mode === 'newer') expect(stored).toEqual([{ localKey: sessionKey, snapshot }]);
+    else expect(stored).toMatchObject([{ snapshot: { text: null, dirtyText: true, revision: 2 } }]);
+  });
 
   it.each(['legacy-only-remote', 'replay-only-remote', 'legacy-only-local'] as const)(
     'retains pending legacy or replay edits when browser storage writes fail under quota: %s',
