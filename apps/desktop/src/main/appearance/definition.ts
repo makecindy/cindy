@@ -11,7 +11,7 @@ const resetKeys: Record<string, readonly (keyof AppearanceOverrides)[]> = {
   bodyFont: ['bodyFont', 'bodyFontResource'],
   terminalFont: ['terminalFamily', 'terminalSize', 'terminalFontResource'],
   wallpaper: ['wallpaperId', 'wallpaperOverlay', 'wallpaperMotion', 'wallpaperVisibility', 'wallpaperBlur'],
-  theme: ['themeColors'], reading: ['reading'], contentStyle: ['contentStyle'], density: ['density'], motion: ['motion'],
+  theme: ['themeColors'], reading: ['reading'], contentStyle: ['contentStyle'], sidebar: ['sidebar'], density: ['density'], motion: ['motion'],
 };
 export const APPEARANCE_RESET_FIELDS = [...new Set([...Object.keys(resetKeys), ...Object.values(resetKeys).flat(), 'desktopVisibility'])];
 
@@ -44,6 +44,7 @@ export function appearanceDefinitionToOverrides(
     ...(patch.theme.dark ? { dark: { ...current.themeColors?.dark, ...patch.theme.dark } } : {}) };
   if (patch.reading) next.reading = { ...current.reading, ...patch.reading };
   if (patch.contentStyle) next.contentStyle = { ...current.contentStyle, ...patch.contentStyle };
+  if (patch.sidebar) next.sidebar = { ...current.sidebar, ...patch.sidebar };
   if (patch.wallpaper) {
     if (patch.wallpaper.resource) next.wallpaperId = 'custom';
     if (patch.wallpaper.visibility !== undefined) next.wallpaperVisibility = patch.wallpaper.visibility;

@@ -40,6 +40,7 @@ and optional appearance defaults. For example:
   "wallpaper": { "resource": "asset:background", "visibility": 0.4, "blur": 8, "motion": "static" },
   "reading": { "bodyLineHeight": 1.8, "codeLineHeight": 1.5, "maxWidth": 760 },
   "contentStyle": { "messageGap": 12, "messagePadding": 8, "messageRadius": 12 },
+  "sidebar": { "projectWeight": 600, "sessionWeight": 400 },
   "density": 0.9,
   "motion": 0.5
 }
@@ -58,6 +59,7 @@ separate persisted palette or plugin theme registration is created.
 | Wallpaper `visibility`, `blur`, `motion` | 0–1, 0–20px, `static` or `dynamic`. Visibility is artwork visibility, not veil opacity. |
 | `reading` | `bodyLineHeight` 1.2–2.4; `codeLineHeight` 1.1–2.4; `maxWidth` 320–1400px. |
 | `contentStyle` | `messageGap` 0–48px; `messagePadding` / `messageRadius` 0–32px. |
+| `sidebar` | `projectWeight`, `sessionWeight`: integer 100–900 for desktop sidebar project and session title weights (emphasized running/unread titles keep semibold). |
 | `density`, `motion` | 0.75–1.25 and 0–2. Neutral 1; motion 0 requests reduced motion. System reduced motion remains authoritative. |
 
 Objects contain only these fields. A font/reading/contentStyle/wallpaper object
