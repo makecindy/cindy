@@ -45,6 +45,7 @@ interface CachedRemoteOrder {
 const remoteOrderCacheByLink = new WeakMap<object, Map<string, CachedRemoteOrder>>();
 const remoteOrderInFlightByLink = new WeakMap<object, Map<string, Promise<RemoteOrderFetchResult>>>();
 const remoteOrderEpochByLink = new WeakMap<object, Map<string, number>>();
+const remoteOrderSubscribersByLink = new WeakMap<object, Map<string, number>>();
 const remoteOrderGlobalEpochByLink = new WeakMap<object, number>();
 
 function remoteOrderCacheKey(deviceId: string): string {
@@ -137,6 +138,28 @@ function invalidateCachedRemoteOrders(deviceId: string | null): void {
   cache?.delete(key);
   inFlight?.delete(key);
   if (epochs) epochs.set(key, (epochs.get(key) ?? 0) + 1);
+}
+
+function retainRemoteOrders(ids: readonly string[]): () => void {
+  const link = window.electronAPI.deviceLink;
+  const counts = remoteOrderSubscribersByLink.get(link) ?? new Map<string, number>();
+  remoteOrderSubscribersByLink.set(link, counts);
+  const keys = ids.map(remoteOrderCacheKey);
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return () => {
+    for (const key of keys) {
+      const remaining = (counts.get(key) ?? 1) - 1;
+      if (remaining > 0) {
+        counts.set(key, remaining);
+        continue;
+      }
+      counts.delete(key);
+      remoteOrderCacheByLink.get(link)?.delete(key);
+      remoteOrderInFlightByLink.get(link)?.delete(key);
+      const epochs = remoteOrderEpochByLink.get(link);
+      if (epochs) epochs.set(key, (epochs.get(key) ?? 0) + 1);
+    }
+  };
 }
 
 function fetchRemoteOrderShared(deviceId: string, allowReuse: boolean): Promise<RemoteOrderFetchResult> {
@@ -332,6 +355,7 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
       setOrders(new Map());
       return undefined;
     }
+    const releaseOrders = retainRemoteOrders(ids);
     const seeded = readCachedRemoteOrders(ids);
     if (seeded.size > 0) {
       setOrders((current) => {
@@ -402,6 +426,7 @@ export function useRemoteHostProjectOrders(selectedMachineId: MachineSelection):
     return () => {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
+      releaseOrders();
       offPush();
       offReset?.();
       offReopened?.();
