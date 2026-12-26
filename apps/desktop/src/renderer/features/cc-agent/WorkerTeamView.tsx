@@ -1093,7 +1093,7 @@ export function WorkerTeamView({
     const sourceAgent = values.pluginEngine || (values.modelGroup && !isExpandedModelGroupId(values.modelGroup)) ? 'acp' : values.agent;
     const sourceDeviceId = values.pluginEngine ? values.pluginEngine.deviceId : values.agentDeviceId;
     const sourceDevice = values.executionDeviceId ? deviceById.get(values.executionDeviceId) : undefined;
-    const sourceReadable = !values.executionDeviceId || !!(sourceDevice?.online && sourceDevice.supported);
+    const sourceReadable = !sshFavorites && (!values.executionDeviceId || !!(sourceDevice?.online && sourceDevice.supported));
 
     return (
       <div key={id} className="group/member relative flex min-w-0 flex-col">
