@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { ProviderShareOwned } from '@cindy/device-link';
+import { providerShareGuestPeer, type ProviderShareOwned } from '@cindy/device-link';
 import type { ProviderShareAccessPort } from '../../../../desktop/src/main/device-link/dispatch.js';
 import type { ProviderShareMemberTokenLimit } from '../../../../desktop/src/shared/providerShareBudget.js';
-import type { OwnerInboundShareSession } from './providerShareOwnerInboundCore.js';
+import {
+  createProviderShareOwnerInboundCore,
+  type OwnerInboundShareSession,
+} from './providerShareOwnerInboundCore.js';
 import {
   createOwnerInboundJointSession,
   type OwnerInboundJointActiveSession,
@@ -11,6 +14,11 @@ import {
   type OwnerInboundJointGuests,
   type OwnerInboundJointSource,
 } from './providerShareOwnerInboundJointCore.js';
+import { createHostShareJointInboundSession } from '../../assembly/provider-share-owner-inbound-joint.js';
+import type { wireHostShares } from '../../assembly/provider-share-command.js';
+
+const verifyWiredShareServiceFitsJoint: (service: ReturnType<typeof wireHostShares>) => OwnerInboundJointSource = service => service;
+void verifyWiredShareServiceFitsJoint;
 
 const SHARE_ID = 'share-joint-1';
 const MEMBER_A = 'member-a';
@@ -324,4 +332,156 @@ test('admission view closed null never falls back to ungated lifecycle roster an
 
   h.setActive(h.makeActive('s2'));
   assert.equal(s1.delegation, null);
+});
+
+test('member rotation, reconnect abort, budget release, and stale controllers fail closed across joint session and OwnerInboundCore', async () => {
+  const MEMBER_B = 'member-b';
+  const peerA = providerShareGuestPeer(SHARE_ID, MEMBER_A, 'guest-dev-a');
+  const peerB = providerShareGuestPeer(SHARE_ID, MEMBER_B, 'guest-dev-b');
+  const h = makeHarness();
+
+  const makeRow = (memberIds: string[]): readonly ProviderShareOwned[] => [{
+    shareId: SHARE_ID,
+    providerId: PROVIDER,
+    providerLabel: 'Plugin A',
+    hostDeviceId: 'owner-dev-1',
+    createdAt: '2026-12-25T00:00:00.000Z',
+    requests: [],
+    members: memberIds.map(memberId => ({
+      memberId,
+      displayName: memberId,
+      avatarUrl: null,
+      region: 'global',
+      status: 'active',
+      joinedAt: '2026-12-25T00:00:00.000Z',
+    })),
+  }];
+
+  h.state.loaded = makeRow([MEMBER_A, MEMBER_B]);
+  h.state.tokenLimit = { basis: 'member-input-output-30d', enabled: true, maxTokens: 100 };
+  h.state.usedTokens = 40;
+  h.access.guestAccess = (peer: string) => {
+    const activeMembers = h.state.loaded?.[0]?.members.map(m => m.memberId) ?? [];
+    if (peer === peerA && activeMembers.includes(MEMBER_A)) {
+      return { shareId: SHARE_ID, memberId: MEMBER_A, providerId: PROVIDER };
+    }
+    if (peer === peerB && activeMembers.includes(MEMBER_B)) {
+      return { shareId: SHARE_ID, memberId: MEMBER_B, providerId: PROVIDER };
+    }
+    return null;
+  };
+
+  const inbound = createProviderShareOwnerInboundCore(h.fitsOwnerInbound, {
+    current: () => true,
+    assertCurrent() {},
+    refuseWhileHeld() {},
+    isControllerAuthorized: () => true,
+    pluginEngines: {
+      supportsHostToolsOnly: () => true,
+      isOffered: () => true,
+      start: async () => ({ stop: async () => {} } as never),
+    },
+    pluginRemoteUse: {
+      isOfferedToGuests: () => true,
+      isModelTurnedOff: () => false,
+    },
+  });
+
+  const pluginEngines = inbound.remoteAgentHostDeps.pluginEngines!;
+  const canUse = pluginEngines.canUse!;
+  const assertBudget = pluginEngines.assertBudget!;
+  const s1 = h.adapter.live();
+  assert.ok(s1);
+  assert.equal(canUse(peerA), true);
+  assert.equal(canUse(peerB), true);
+  assert.doesNotThrow(() => assertBudget(PROVIDER, peerA));
+  assert.doesNotThrow(() => assertBudget(PROVIDER, peerB));
+
+  h.state.reconciled = false;
+  assert.equal(s1.runtimeKey(), null);
+  assert.equal(canUse(peerA), false);
+  assert.throws(() => s1.assertPluginEngineBudget(PROVIDER, MEMBER_A), /Shared provider joint session expired/);
+  h.state.tokenLimit = null;
+  assert.throws(() => s1.assertPluginEngineBudget(PROVIDER, MEMBER_A), /Shared provider joint session expired/);
+  h.state.tokenLimit = { basis: 'member-input-output-30d', enabled: true, maxTokens: 100 };
+
+  h.state.reconciled = true;
+  h.state.phase = 'recovering';
+  assert.equal(s1.runtimeKey(), null);
+  assert.throws(() => s1.assertPluginEngineBudget(PROVIDER, MEMBER_A), /Shared provider joint session expired/);
+
+  h.state.phase = 'ready';
+  h.state.writable = false;
+  assert.equal(s1.runtimeKey(), null);
+  assert.throws(() => s1.assertPluginEngineBudget(PROVIDER, MEMBER_A), /Shared provider joint session expired/);
+
+  h.state.writable = true;
+  h.state.runtimeKey = 'rk-2';
+  h.state.loaded = makeRow([MEMBER_B]);
+  assert.equal(s1.runtimeKey(), 'rk-2');
+
+  const aborted: string[] = [];
+  const revalidated: number[] = [];
+  const changed = await inbound.noteGenerationChange({
+    revalidateModelAccess: async () => { revalidated.push(1); },
+    abortControllers: async match => {
+      for (const peer of [peerA, peerB, 'normal-device']) {
+        if (match(peer)) aborted.push(peer);
+      }
+    },
+    abortReshare: async () => {},
+  });
+  assert.equal(changed, true);
+  assert.equal(revalidated.length, 1);
+  assert.equal(aborted.includes('normal-device'), false);
+  assert.equal(aborted.includes(peerA), true);
+
+  assert.equal(canUse(peerA), false);
+  assert.throws(() => assertBudget(PROVIDER, peerA), /REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+  assert.throws(
+    () => s1.assertPluginEngineBudget(PROVIDER, MEMBER_A),
+    error => (error as { code?: string }).code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
+  );
+  assert.equal(canUse(peerB), true);
+  assert.doesNotThrow(() => assertBudget(PROVIDER, peerB));
+
+  h.state.usedTokens = 100;
+  assert.throws(
+    () => assertBudget(PROVIDER, peerB),
+    error => (error as { code?: string }).code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
+  );
+  h.state.usedTokens = 20;
+  assert.doesNotThrow(() => assertBudget(PROVIDER, peerB));
+
+  h.state.ownerAlive = false;
+  assert.throws(() => s1.captureOwner(), /owner rotated/);
+  h.state.ownerAlive = true;
+
+  const ownerCheck1 = s1.captureOwner();
+  const readCheck1 = s1.captureReadOwner();
+  const writableCheck1 = s1.captureWritable();
+  assert.doesNotThrow(() => { ownerCheck1(); readCheck1(); writableCheck1(); });
+
+  h.state.ownerScope = 'owner-scope-2';
+  assert.equal(s1.runtimeKey(), null);
+  assert.throws(() => ownerCheck1(), /Shared provider joint session expired/);
+  assert.throws(() => readCheck1(), /Shared provider joint session expired/);
+  assert.throws(() => writableCheck1(), /Shared provider joint session expired/);
+  assert.throws(() => s1.captureOwner(), /Shared provider joint session expired/);
+  assert.throws(() => s1.captureWritable(), /Shared provider joint session expired/);
+  assert.throws(() => s1.assertPluginEngineBudget(PROVIDER, MEMBER_B), /Shared provider joint session expired/);
+  assert.equal(s1.delegation, null);
+
+  const s2 = h.adapter.live();
+  assert.ok(s2);
+  assert.notEqual(s2, s1);
+  assert.equal(s2.ownerScope, 'owner-scope-2');
+  assert.equal(s2.runtimeKey(), 'rk-2');
+  assert.doesNotThrow(() => s2.assertPluginEngineBudget(PROVIDER, MEMBER_B));
+
+  h.state.ownerDeviceId = 'owner-dev-2';
+  assert.equal(s2.runtimeKey(), null);
+  assert.throws(() => s2.assertPluginEngineBudget(PROVIDER, MEMBER_B), /Shared provider joint session expired/);
+
+  assert.throws(() => createHostShareJointInboundSession({} as never), /requires all joint session ports/);
 });

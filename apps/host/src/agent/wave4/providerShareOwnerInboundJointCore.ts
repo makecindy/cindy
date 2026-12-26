@@ -158,9 +158,21 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
         return cached.session;
       }
 
+      const isCurrentSession = () =>
+        deps.joint.current() === active
+        && isAttached()
+        && deps.ownerScope() === ownerScope
+        && deps.ownerDeviceId() === ownerDeviceId;
+
+      const isAdmitting = () =>
+        isCurrentSession()
+        && active.writable()
+        && active.reconciled()
+        && guests.admission.state().phase === 'ready';
+
       const budget = createShareExecutionBudget(
         () => {
-          if (deps.joint.current() !== active || !isAttached()) {
+          if (!isAdmitting()) {
             unavailable('Shared provider joint session expired');
           }
           const loaded = guests.admission.view ? guests.admission.view.loaded() : active.command.lifecycle.loaded();
@@ -180,38 +192,28 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
         ownerScope,
         ownerDeviceId,
         runtimeKey() {
-          if (
-            deps.joint.current() !== active
-            || !isAttached()
-            || !active.writable()
-            || !active.reconciled()
-            || guests.admission.state().phase !== 'ready'
-          ) {
+          if (!isAdmitting()) {
             return null;
           }
           return active.command.lifecycle.runtimeKey();
         },
         policyRevision: () => deps.policyRevision(),
         captureOwner() {
-          if (deps.joint.current() !== active || !isAttached()) {
+          if (!isCurrentSession()) {
             unavailable('Shared provider joint session expired');
           }
           const ownerCheck = active.command.owner.capture();
+          ownerCheck();
           return () => {
             ownerCheck();
-            if (deps.joint.current() !== active || !isAttached()) {
+            if (!isCurrentSession()) {
               unavailable('Shared provider joint session expired');
             }
           };
         },
         captureReadOwner() {
           const verify = () => {
-            if (
-              deps.joint.current() !== active
-              || !isAttached()
-              || deps.ownerScope() !== ownerScope
-              || deps.ownerDeviceId() !== ownerDeviceId
-            ) {
+            if (!isCurrentSession()) {
               unavailable('Shared provider joint session expired');
             }
           };
@@ -219,7 +221,7 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
           return verify;
         },
         captureWritable() {
-          if (deps.joint.current() !== active || !isAttached()) {
+          if (!isCurrentSession()) {
             unavailable('Shared provider joint session expired');
           }
           active.check();
@@ -228,7 +230,7 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
           return () => {
             active.check();
             permit.check();
-            if (deps.joint.current() !== active || !isAttached()) {
+            if (!isCurrentSession()) {
               unavailable('Shared provider joint session expired');
             }
           };
@@ -238,15 +240,13 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
         pruneReshares: guests.lifecycle.effects.pruneReshares,
         models: deps.models,
         assertPluginEngineBudget(providerId: string, memberId: string) {
+          if (!isAdmitting()) {
+            unavailable('Shared provider joint session expired');
+          }
           budget.assertTokenLimitAllowed(providerId, memberId);
         },
         get delegation() {
-          if (
-            deps.joint.current() !== active
-            || !isAttached()
-            || deps.ownerScope() !== ownerScope
-            || deps.ownerDeviceId() !== ownerDeviceId
-          ) {
+          if (!isCurrentSession()) {
             return null;
           }
           return deps.delegation ? deps.delegation() : null;
