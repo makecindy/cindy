@@ -3,6 +3,7 @@ import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
 import { gitGrepShortOptionsAreReadOnly } from './git-grep-options.js';
 
+import { gitWriteNeedsConsent, repositoryRunningPrograms } from './git-execution-guard.js';
 import {
   isDotenvCredentialPath,
   isSensitiveCredentialPath,
@@ -75,6 +76,10 @@ export function reviewAction(
       }
       const normalizedWriteTargets = writeTargets.map((target) =>
         normalizeTarget(target, workspaceRoots));
+      const gitEvidence = action.resolvedPath === undefined ? 'lexical' : 'host';
+      if (normalizedWriteTargets.some((target) => gitWriteNeedsConsent(target, gitEvidence))) {
+        return 'prompt-each-time';
+      }
       const normalizedWriteTarget = normalizedWriteTargets[0]!;
       const normalizedResolvedTarget = normalizedWriteTargets[1];
       const writableRoots = resolveWritableRoots(workspaceRoots, opts?.writableRoots);
@@ -2173,6 +2178,8 @@ function writeTargetNeedsConsent(
   const normalizedTarget = normalizeTarget(target, [cwd]);
   const lexicalTarget = canonicalPath(normalizedTarget, aliasFirmlinks);
   if (isProtectedSystemPath(lexicalTarget) || isSensitiveCredentialPath(lexicalTarget)) return true;
+  const gitEvidence = opts.destructivePathResolution === 'host' ? 'host' : 'lexical';
+  if (gitWriteNeedsConsent(lexicalTarget, gitEvidence)) return true;
   const matchedRoot = writableRoots.find((root) =>
     isInsideWorkspace(normalizedTarget, [root], aliasFirmlinks));
   if (!matchedRoot) return false;
@@ -2187,6 +2194,7 @@ function writeTargetNeedsConsent(
   if (
     isProtectedSystemPath(canonicalResolvedTarget)
     || isSensitiveCredentialPath(canonicalResolvedTarget)
+    || gitWriteNeedsConsent(canonicalResolvedTarget, 'host')
   ) return true;
   return !isInsideWorkspace(
     canonicalResolvedTarget,
@@ -2449,6 +2457,16 @@ function matchedPathSentinel(
   return `${resolved}/${MATCHED_PATH_SENTINEL}`;
 }
 
+function copiedGitEntryTargets(tokens: string[]): string[] {
+  const bin = executableName(tokens[0] ?? '');
+  if (!/^(?:cp|ln|install|rsync)$/.test(bin)) return [];
+  const destination = argumentWriteTargets(tokens)[0] ?? (bin === 'ln' ? '.' : undefined);
+  if (destination === undefined) return [];
+  return positionalOperands(tokens.slice(1))
+    .map((source) => `${destination}/${baseName(source)}`)
+    .filter((target) => gitWriteNeedsConsent(target, 'lexical'));
+}
+
 function systemWriteTargetsInSegment(
   segment: string,
   tokens: string[],
@@ -2462,6 +2480,7 @@ function systemWriteTargetsInSegment(
       dynamicRedirectUnprovable && POWERSHELL_DYNAMIC_TARGET.test(t) ? UNPROVABLE_WRITE_TARGET : t),
     ...(scanPowerShellDotNet ? powerShellDotNetWriteTargets(segment) : []),
     ...argumentWriteTargets(tokens),
+    ...copiedGitEntryTargets(tokens),
   ];
   if (targets.length === 0) return false;
   if (targets.includes(UNPROVABLE_WRITE_TARGET)) return true;
@@ -5252,6 +5271,9 @@ export function classifyShellCommand(
   let trackedCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let trackedCwdUnknown = opts.cwdUnknown === true;
   const aliasFirmlinks = (opts.platform ?? process.platform) === 'darwin';
+  const programRepository = (cwd: string | undefined): string | null =>
+    opts.destructivePathResolution === 'host' && cwd ? repositoryRunningPrograms(cwd) : null;
+  const initialCwd = trackedCwd;
   for (const seg of segments) {
     const parsedSegment = parseShellInputRedirections(seg);
     const segTokens = stripShellControlTokens(tokenize(parsedSegment.command));
@@ -5265,6 +5287,8 @@ export function classifyShellCommand(
         && !next.cwdUnknown && next.cwd
         && isInsideWorkspace(next.cwd, workspaceRoots, aliasFirmlinks)
         && !segmentHasSideEffectRedirectOrSubstitution(seg)) {
+        const repository = programRepository(next.cwd);
+        if (repository !== null && repository !== programRepository(initialCwd)) needsPrompt = true;
         continue;
       }
       needsPrompt = true;
@@ -5273,6 +5297,8 @@ export function classifyShellCommand(
     const v = classifyShellSegment(parsedSegment.command, workspaceRoots, opts);
     if (v === 'prompt-each-time') return 'prompt-each-time';
     if (v === 'prompt') needsPrompt = true;
+    else if (executableName(unwrapWrappers(segTokens)[0] ?? '') === 'git'
+      && programRepository(trackedCwd) !== null) needsPrompt = true;
   }
   return needsPrompt ? 'prompt' : 'auto-approve';
 }
