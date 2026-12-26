@@ -33,7 +33,7 @@ import {
   presentMobileVoiceOverlay,
   updateMobileVoiceOverlay,
 } from './mobileVoiceOverlayStore';
-import { diagnosticHoldId } from '@/debug/holdToTalkDiagnostics';
+import { diagnosticHoldId, diagnosticHoldTouch } from '@/debug/holdToTalkDiagnostics';
 import { logMobileVoice } from './mobileVoiceDiagnostics';
 import { composeVoiceOverlayText } from './voiceDraftText';
 import type {
@@ -453,6 +453,7 @@ export function useComposerHoldToTalk({
       tapMode,
       holdId: holdIdRef.current,
       nativeDiagnostics: typeof diagnosticsActive !== 'boolean' ? 'unsupported' : diagnosticsActive ? 'active' : 'inactive',
+      ...diagnosticHoldTouch(event.nativeEvent),
     });
     const cleanupHold = () => cleanupNativeHold(seq);
     const draftSnapshot = draftSnapshotRef?.current;

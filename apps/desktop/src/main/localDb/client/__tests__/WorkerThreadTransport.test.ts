@@ -12,6 +12,7 @@ import {
 } from '../DbTransport.js';
 import { runAsBackgroundDbRpc } from '../rpcAdmission.js';
 import { sampleWorkerMemory } from '../../../process-monitor/worker-memory.js';
+import { readRecentMainLoopOperations, resetMainLoopOperationsForTest } from '../../../diagnostics/eventLoopLagMonitorCore.js';
 import {
   sanitizeSqlFingerprint,
   summarizeDbRpcTarget,
@@ -280,6 +281,28 @@ describe('WorkerThreadTransport', () => {
         }),
       ).resolves.toEqual([{ id: 1, name: 'alice' }]);
     } finally {
+      await transport.close();
+    }
+  });
+
+  it('records normalized db-rpc operation tags for dispatch and reply handling', async () => {
+    resetMainLoopOperationsForTest();
+    const transport = new WorkerThreadTransport({ useInlineWorker: true });
+    try {
+      await transport.send('exec', { sql: 'CREATE TABLE tag_test (id INTEGER PRIMARY KEY)' });
+      resetMainLoopOperationsForTest();
+      await transport.send('query', { sql: 'SELECT 1' });
+      expect(readRecentMainLoopOperations()).toContain('db-rpc:query');
+
+      resetMainLoopOperationsForTest();
+      await expect(transport.send('tx', { name: 'tag.unknown' })).rejects.toThrow();
+      expect(readRecentMainLoopOperations()).toContain('db-rpc:tx');
+
+      resetMainLoopOperationsForTest();
+      await expect(transport.send('unknownOp')).rejects.toThrow();
+      expect(readRecentMainLoopOperations()).toEqual(['db-rpc:other']);
+    } finally {
+      resetMainLoopOperationsForTest();
       await transport.close();
     }
   });

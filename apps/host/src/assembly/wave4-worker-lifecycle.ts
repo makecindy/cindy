@@ -37,10 +37,26 @@ type TestPreRunHookWireResult = Pick<
   | 'status' | 'decision' | 'exitCode' | 'durationMs'
   | 'stdout' | 'stderr' | 'stdoutTruncated' | 'stderrTruncated'
   | 'timedOut' | 'aborted' | 'spawnError' | 'error'
-  | 'checkSucceeded' | 'nextCheckAt'
+  | 'checkSucceeded' | 'recheckPending' | 'nextCheckAt'
 > & {
   prCheckDiagnosis?: PrCheckDiagnosis;
 };
+
+type TestPreRunHookLegacyWireResult = Omit<TestPreRunHookWireResult, 'recheckPending'>;
+const testPreRunHookLegacyFields = {
+  status: 'required', decision: 'required', exitCode: 'required', durationMs: 'required',
+  stdout: 'required', stderr: 'required', stdoutTruncated: 'required', stderrTruncated: 'required',
+  timedOut: 'required', aborted: 'required', spawnError: 'optional', error: 'optional',
+  checkSucceeded: 'optional', nextCheckAt: 'optional', prCheckDiagnosis: 'optional',
+} satisfies ResultFields<TestPreRunHookLegacyWireResult>;
+const prCheckDiagnosisFields = {
+  kind: 'required', host: 'optional', device: 'required', failures: 'required', retryAt: 'required',
+} satisfies ResultFields<PrCheckDiagnosis>;
+function withoutRecheckPending(result: unknown): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result) || !('recheckPending' in result)) return result;
+  const { recheckPending: _recheckPending, ...legacy } = result as Record<string, unknown>;
+  return legacy;
+}
 
 export const wave4WorkerLifecycleAssembly = {
   family: 'wave4-worker-lifecycle',
@@ -50,15 +66,12 @@ export const wave4WorkerLifecycleAssembly = {
     'git-review:discard-file': discard,
     'git-review:discard-hunk': discard,
     'maker:schedule:test-pre-run-hook': {
-      result: {
-        status: 'required', decision: 'required', exitCode: 'required', durationMs: 'required',
-        stdout: 'required', stderr: 'required', stdoutTruncated: 'required', stderrTruncated: 'required',
-        timedOut: 'required', aborted: 'required', spawnError: 'optional', error: 'optional',
-        checkSucceeded: 'optional', nextCheckAt: 'optional', prCheckDiagnosis: 'optional',
-      } satisfies ResultFields<TestPreRunHookWireResult>,
-      'result.prCheckDiagnosis': {
-        kind: 'required', host: 'optional', device: 'required', failures: 'required', retryAt: 'required',
-      } satisfies ResultFields<PrCheckDiagnosis>,
+      result: testPreRunHookLegacyFields,
+      'result.prCheckDiagnosis': prCheckDiagnosisFields,
+    },
+    'maker:schedule:test-pre-run-hook:v2': {
+      result: { ...testPreRunHookLegacyFields, recheckPending: 'optional' } satisfies ResultFields<TestPreRunHookWireResult>,
+      'result.prCheckDiagnosis': prCheckDiagnosisFields,
     },
     'maker:session:disable-orca': { result: { ok: 'required' } },
     'maker:worker-permission-preference': {
@@ -116,7 +129,9 @@ export const wave4WorkerLifecycleAssembly = {
       'git-review:push': ([input], req) => capture(req).git('git-review:push', input),
       'maker:schedule:generate-pre-run-hook': operation('maker:schedule:generate-pre-run-hook'),
       'maker:schedule:generate-pre-run-hook:v2': operation('maker:schedule:generate-pre-run-hook'),
-      'maker:schedule:test-pre-run-hook': operation('maker:schedule:test-pre-run-hook'),
+      'maker:schedule:test-pre-run-hook': async (args, req) =>
+        withoutRecheckPending(await operation('maker:schedule:test-pre-run-hook')(args, req)),
+      'maker:schedule:test-pre-run-hook:v2': operation('maker:schedule:test-pre-run-hook'),
       'maker:session:disable-orca': operation('maker:session:disable-orca'),
       'maker:set-extra-dirs': operation('maker:set-extra-dirs'),
       'maker:worker-permission-preference': sessionTool('maker:worker-permission-preference'),

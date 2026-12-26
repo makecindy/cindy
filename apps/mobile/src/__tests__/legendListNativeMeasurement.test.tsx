@@ -279,3 +279,156 @@ it.each([
   expect(native.reads.get('b')).toBe(reads);
   expect(failures).toEqual([]);
 });
+
+it.each([
+  { recycleItems: false, invalidReads: 1, reads: 2, size: 100 },
+  { recycleItems: true, invalidReads: 1, reads: 2, size: 100 },
+  { recycleItems: false, invalidReads: Infinity, reads: 4, size: 60 },
+  { recycleItems: true, invalidReads: Infinity, reads: 4, size: 60 },
+])('gives an exhausted row a fresh, capped budget after the data is cleared and restored: %o', async ({ recycleItems, invalidReads, reads, size }) => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ recycleItems });
+  await layoutRows(['a', 'c']);
+  await advance(500);
+  expect(native.reads.get('b')).toBe(4);
+  await renderList({ recycleItems, data: [] });
+  native.reads.clear(); native.invalidReads = invalidReads;
+  await renderList({ recycleItems });
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(reads);
+  expect(sizeOfB()).toBe(size);
+  expect(opacity()).toBe('1');
+  expect(failures).toEqual([]);
+});
+
+it('drops the pending re-measurement when the data is cleared before it runs', async () => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList();
+  await advance(10);
+  await renderList({ data: [] });
+  native.reads.clear();
+  await renderList();
+  await advance(10);
+  expect(native.reads.get('b')).toBe(1);
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(4);
+  expect(failures).toEqual([]);
+});
+
+const scrollingRows = Array.from({ length: 30 }, (_, index) => index === 1 ? 'b' : `r${index}`);
+const scrollTo = (y: number) => act(async () => {
+  (list.current!.getNativeScrollRef() as { scrollTo(target: { y: number }): void }).scrollTo({ y });
+});
+const isMounted = (row: string) => container.querySelector(`[data-row="${row}"]`) !== null;
+
+it.each([5, 20, 60, 1_000])('shares one re-measurement budget across visits when scrolling rebinds an invalid row every %i ms', async dwell => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ data: scrollingRows, recycleItems: true, drawDistance: 0 });
+  const visits = 20;
+  for (let visit = 0; visit < visits; visit++) {
+    await advance(dwell);
+    await scrollTo(900);
+    expect(isMounted('b')).toBe(false);
+    await advance(dwell);
+    await scrollTo(0);
+    expect(isMounted('b')).toBe(true);
+  }
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(1 + visits + 3);
+  expect(opacity()).toBe('1');
+  expect(failures).toEqual([]);
+});
+
+it('still re-measures a row after fast scrolling cancelled every earlier attempt', async () => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ data: scrollingRows, recycleItems: true, drawDistance: 0 });
+  for (let visit = 0; visit < 20; visit++) {
+    await scrollTo(900);
+    await advance(20);
+    await scrollTo(0);
+  }
+  expect(native.reads.get('b')).toBe(21);
+  native.invalidReads = 0;
+  await advance(500);
+  expect(native.reads.get('b')).toBe(22);
+  expect(sizeOfB()).toBe(100);
+});
+
+it('restores the budget of a row that was scrolled away when the data was cleared', async () => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  const props = { data: scrollingRows, recycleItems: true, drawDistance: 0 };
+  await renderList(props);
+  await advance(500);
+  await scrollTo(900);
+  expect(isMounted('b')).toBe(false);
+  await renderList({ ...props, data: [] });
+  native.reads.clear(); native.invalidReads = 1;
+  await renderList(props);
+  await scrollTo(0);
+  await advance(500);
+  expect(native.reads.get('b')).toBe(2);
+  expect(sizeOfB()).toBe(100);
+});
+
+it('restores the budget of a row once it measures', async () => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList();
+  await advance(500);
+  await layoutRows(['b']);
+  native.reads.clear();
+  await layoutRows(['b'], NaN);
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(3);
+  expect(sizeOfB()).toBe(100);
+});
+
+const otherRows = scrollingRows.map(row => row === 'b' ? row : `next-${row}`);
+
+it.each([false, true])('gives a scrolled-away row a fresh budget when dataKey switches to another data set (recycled: %s)', async recycleItems => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ data: scrollingRows, dataKey: 'first', recycleItems, drawDistance: 0 });
+  await advance(500);
+  await scrollTo(900);
+  await advance(500);
+  expect(isMounted('b')).toBe(false);
+  native.reads.clear(); native.invalidReads = 1;
+  await renderList({ data: otherRows, dataKey: 'second', recycleItems, drawDistance: 0 });
+  await scrollTo(0);
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(2);
+  expect(sizeOfB()).toBe(100);
+  expect(failures).toEqual([]);
+});
+
+it.each([
+  { recycleItems: false, invalidReads: 0, reads: 1, size: 100 },
+  { recycleItems: true, invalidReads: 0, reads: 1, size: 100 },
+  { recycleItems: false, invalidReads: Infinity, reads: 3, size: 60 },
+  { recycleItems: true, invalidReads: Infinity, reads: 3, size: 60 },
+])('re-measures a row that stays mounted across a dataKey switch and keeps the list visible: %o', async ({ recycleItems, invalidReads, reads, size }) => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ data: scrollingRows, dataKey: 'first', recycleItems, drawDistance: 0 });
+  await advance(500);
+  native.reads.clear(); native.invalidReads = invalidReads;
+  await renderList({ data: otherRows, dataKey: 'second', recycleItems, drawDistance: 0 });
+  await advance(60_000);
+  expect(opacity()).toBe('1');
+  expect(native.reads.get('b')).toBe(reads);
+  expect(sizeOfB()).toBe(size);
+  expect(failures).toEqual([]);
+});
+
+it.each([undefined, 'thread'])('keeps one budget while the same data set keeps updating (dataKey: %s)', async dataKey => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  const rows = ['a', 'b', 'c'];
+  await renderList({ data: rows, dataKey });
+  for (let update = 0; update < 20; update++) {
+    rows.push(`streamed-${update}`);
+    await renderList({ data: [...rows], dataKey });
+    await advance(20);
+  }
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(4);
+  expect(opacity()).toBe('1');
+  expect(failures).toEqual([]);
+});

@@ -1357,6 +1357,8 @@
     "doneCount_other": "완료 {{count}}",
     "checkMeta": "연결된 메일과 메시지에서 새 할 일을 찾습니다",
     "recentTasks": "최근 작업",
+    "activeTasksHint": "결과를 확인해도 작업이 완료되지 않아요.",
+    "canContinue": "계속할 수 있음",
     "unread": "읽지 않은 결과",
     "openFailed": "링크를 열 수 없습니다",
     "outputs": "결과물",

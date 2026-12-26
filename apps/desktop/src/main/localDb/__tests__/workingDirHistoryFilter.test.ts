@@ -21,6 +21,7 @@ import { getMessagesForHistory, listSessionsForHistory, listWorkdirsForHistory }
 import { searchChatHistoryHybrid } from '../chatHistorySearch';
 import { readTeammateDirectory } from '../teammateDirectory';
 import * as dialogueWorkspaceSettings from '../../dialogue-workspace-settings';
+import { XdtHelperToolRegistry, registerListWorkdirsTool } from '@cindy/mcps';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import * as schema from '../schema';
@@ -43,6 +44,7 @@ function createLocalDb(): Database.Database {
       orca_remote_lead TEXT,
       created_by_session TEXT,
       user_send_at INTEGER,
+      last_activity_at INTEGER,
       agent_kind TEXT NOT NULL DEFAULT 'cc',
       parent_session_id TEXT,
       source TEXT NOT NULL DEFAULT 'desktop',
@@ -286,6 +288,36 @@ describe('listWorkdirsForHistory managed dialogue exclusion', () => {
   });
 });
 
+describe('list_workdirs activity time', () => {
+  it('reports latest session activity and orders projects by it', async () => {
+    const db = useDb();
+    insertSession(db, 'active-old', '/repo/active-old', 1_000);
+    db.prepare("UPDATE sessions SET last_activity_at = 9_000, user_send_at = 9_000, updated_at = 9_000 WHERE id = 'active-old'").run();
+    insertSession(db, 'created-recently', '/repo/created-recently', 5_000);
+    db.prepare("UPDATE sessions SET last_activity_at = 5_000 WHERE id = 'created-recently'").run();
+    insertSession(db, 'updated-old', '/repo/updated-old', 2_000);
+    db.prepare("UPDATE sessions SET updated_at = 8_000 WHERE id = 'updated-old'").run();
+
+    const registry = new XdtHelperToolRegistry();
+    registerListWorkdirsTool(registry, { history: {
+      listWorkdirs: async (args: Parameters<typeof listWorkdirsForHistory>[0]) => ({
+        ok: true as const,
+        page: await listWorkdirsForHistory(args),
+      }),
+    } as never });
+    const result = await registry.call('list_workdirs', { order: 'desc', limit: 10 });
+    const block = result.content[0];
+    if (block?.type !== 'text' || typeof block.text !== 'string') throw new Error('text expected');
+    const payload = JSON.parse(block.text) as { workdirs: Array<Record<string, unknown>> };
+
+    expect(payload.workdirs.map((item) => [item.workingDir, item.firstSessionAt, item.lastSessionAt])).toEqual([
+      ['/repo/active-old', '1970-01-01T00:00:01.000Z', '1970-01-01T00:00:09.000Z'],
+      ['/repo/updated-old', '1970-01-01T00:00:02.000Z', '1970-01-01T00:00:08.000Z'],
+      ['/repo/created-recently', '1970-01-01T00:00:05.000Z', '1970-01-01T00:00:05.000Z'],
+    ]);
+  });
+});
+
 describe('listWorkdirsForHistory cursor pagination', () => {
   it('pages without gaps or duplicates when lastSessionAt ties across mixed-case dirs', async () => {
     const db = useDb();
@@ -340,13 +372,13 @@ describe('Windows drive-letter case-insensitive history matching', () => {
   ])('keeps distinct Windows projects %s and %s separate across history queries', async (left, right) => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const db = useDb();
-    db.exec('CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content)');
+    db.exec('CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, session_id UNINDEXED, role UNINDEXED, content)');
     const projects = [left, right].map((name, i) => ({ id: String(i), workdir: 'D:/Projects/' + name }));
     for (const { id, workdir } of projects) {
       insertSession(db, id, workdir, 1_000);
       db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
         .run(id, id, id, 'user', JSON.stringify('needle'), 1_000);
-      db.prepare('INSERT INTO messages_fts VALUES (?, ?)').run(id, 'needle');
+      db.prepare('INSERT INTO messages_fts VALUES (?, ?, ?, ?)').run(id, id, 'user', 'needle');
     }
 
     const page = { cursor: null, limit: 10, order: 'asc' } as const;
