@@ -665,7 +665,6 @@ function UnifiedModelPanelContent({
   const [justFavorited, setJustFavorited] = useState<string | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const searchRowRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const highlightListRef = useMenuPanel(listRef, {
     lockWidth: false,
@@ -676,7 +675,6 @@ function UnifiedModelPanelContent({
   });
   const favoriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const favoriteFeedbackMountedRef = useRef(true);
-  const suppressScrollDismissRef = useRef(false);
   const previousSelectionRef = useRef<string | null>(null);
   const previousViewRef = useRef<string | null>(null);
 
@@ -1729,7 +1727,6 @@ function UnifiedModelPanelContent({
     sections: listSections,
     scrollRef,
     listRef,
-    searchRowRef,
     flyAnchor: flyAnchor ?? revealPinAnchor ?? quickMenu.active?.key ?? null,
     isRowDisabled: rowIsDisabled,
     onNavigate: () => { needsEnsureVisibleRef.current = false; },
@@ -1748,6 +1745,7 @@ function UnifiedModelPanelContent({
     }
     let rowTop: number;
     let rowBottom: number;
+    let rowMounted = true;
     if (windowEnabled) {
       const selectedIndex = modelWindow.items.findIndex((item) => item.row && (item.row.boundPluginOnly ? boundSelected(item.row) : isSelectedRow(item.row.anchor, item.row.entry)));
       const geometry = modelWindow.virtualizer.measurementsCache[selectedIndex];
@@ -1759,6 +1757,7 @@ function UnifiedModelPanelContent({
         return;
       }
       const item = modelWindow.items[selectedIndex];
+      rowMounted = modelWindow.virtualizer.elementsCache.has(geometry.key);
       rowTop = geometry.start + (item?.row && item.rowIndex > 0 ? 4 : 0);
       rowBottom = geometry.end;
     } else {
@@ -1783,20 +1782,17 @@ function UnifiedModelPanelContent({
     });
     if (alignment.oversized) {
       if (Math.abs(alignment.scrollTop - el.scrollTop) > 1) {
-        suppressScrollDismissRef.current = true;
         el.scrollTop = alignment.scrollTop;
       }
       return;
     }
     if (Math.abs(alignment.scrollTop - el.scrollTop) <= 1) {
-      needsEnsureVisibleRef.current = false;
+      needsEnsureVisibleRef.current = !rowMounted;
       return;
     }
     const before = el.scrollTop;
-    suppressScrollDismissRef.current = true;
     el.scrollTop = alignment.scrollTop;
     if (Math.abs(el.scrollTop - before) <= 1) {
-      suppressScrollDismissRef.current = false;
       needsEnsureVisibleRef.current = false;
       return;
     }
@@ -2711,38 +2707,36 @@ function UnifiedModelPanelContent({
             {pinnedSubTabs}
           </div>
         ) : null}
+        {onQueryChange ? (
+          <div data-model-search-row className="morph-panel-list-scroll w-0 min-w-full shrink-0 overflow-hidden p-2 pb-1.5 [scrollbar-gutter:stable]">
+            <SearchInput
+              surface="panel"
+              disabled={interactionDisabled}
+              value={query}
+              onChange={onQueryChange}
+              placeholder={t('newChat.modelSelector.search.placeholderAll')}
+              aria-label={t('newChat.modelSelector.search.placeholderAll')}
+            />
+          </div>
+        ) : null}
         <div
           ref={scrollRef}
           data-model-list-scroll
           className={cn(
             'relative',
-            'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2 pb-3 [scrollbar-gutter:stable]',
+            'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain px-2 pb-3 [scrollbar-gutter:stable]',
+            !onQueryChange && 'pt-2',
             sizeFromCatalog && widthCandidates?.row && 'w-0 min-w-full',
             'overflow-x-hidden',
             'min-h-0',
             windowEnabled && '[overflow-anchor:none]',
           )}
-          onWheel={stopWheelPropagation}
-          onScroll={() => {
-            if (suppressScrollDismissRef.current) {
-              suppressScrollDismissRef.current = false;
-              return;
-            }
+          onWheel={(event) => {
+            stopWheelPropagation(event);
             needsEnsureVisibleRef.current = false;
           }}
+          onPointerDown={() => { needsEnsureVisibleRef.current = false; }}
         >
-          {onQueryChange ? (
-            <div ref={searchRowRef} data-model-search-row className="w-0 min-w-full shrink-0 pb-1.5">
-              <SearchInput
-                surface="panel"
-                disabled={interactionDisabled}
-                value={query}
-                onChange={onQueryChange}
-                placeholder={t('newChat.modelSelector.search.placeholderAll')}
-                aria-label={t('newChat.modelSelector.search.placeholderAll')}
-              />
-            </div>
-          ) : null}
           <div
             ref={highlightListRef}
             role="listbox"

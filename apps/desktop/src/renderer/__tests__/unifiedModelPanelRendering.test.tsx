@@ -5666,7 +5666,7 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     second.unmount();
   });
 
-  it('二级页签固定在滚动区上方不随滚动消失，搜索框在右侧滚动区内且不进入 listbox，输入搜索不丢焦点', async () => {
+  it('二级页签和搜索框固定在模型列表上方，输入和清空搜索时不丢焦点', async () => {
     renderPanel({ recordRecentUsage: true });
     const pinned = document.querySelector('[data-pinned-sub-tabs]') as HTMLElement;
     const scroller = document.querySelector('[data-model-list-scroll]') as HTMLElement;
@@ -5679,7 +5679,8 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(searchRow).toBeTruthy();
     expect(scroller.contains(pinned)).toBe(false);
     expect(pinned.contains(document.querySelector('[data-picker-sub-tabs]'))).toBe(true);
-    expect(scroller.contains(searchRow)).toBe(true);
+    expect(pinned.nextElementSibling).toBe(searchRow);
+    expect(searchRow.nextElementSibling).toBe(scroller);
     expect(scroller.contains(listbox)).toBe(true);
     expect(listbox.contains(searchRow)).toBe(false);
 
