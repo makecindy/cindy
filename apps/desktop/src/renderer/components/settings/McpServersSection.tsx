@@ -94,10 +94,11 @@ export function McpRow({
           {config.name}
         </span>
         <span
-          className="truncate text-13 leading-tight"
+          className={cn('text-13 leading-tight', config.readError ? 'break-words' : 'truncate')}
           style={{ color: 'var(--settings-integration-subtitle)' }}
         >
-          {config.url}
+          {config.readError ? t('settings.mcp.errors.localUnreadable')
+            : config.transport === 'stdio' ? t('settings.mcp.fields.localConfig') : config.url}
         </span>
         {description && <span className="text-13 text-[var(--text-secondary)]">{description}</span>}
         {config.oauthState && onAuthorize && (
@@ -154,7 +155,7 @@ export function McpRow({
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        {onEdit && (
+        {!config.readError && onEdit && (
           <RowIconButton icon={<Pencil size={16} />} label={t('settings.mcp.editAria')} onClick={onEdit} />
         )}
         {onDelete && (
@@ -304,7 +305,11 @@ export function McpServersSection() {
   );
 
   return (
-    <SettingsSection title={t('settings.mcp.title')} description={t('settings.mcp.subtitle')}>
+    <SettingsSection
+      id="settings-mcp-servers"
+      title={t('settings.mcp.title')}
+      description={t('settings.mcp.subtitle')}
+    >
       <McpDuplicateNotice />
       {failed && (
         <ErrorNotice

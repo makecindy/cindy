@@ -23,6 +23,12 @@ describe('CustomMcpProvider', () => {
     expect(make({}).name).toBe('mytools');
   });
 
+  it('exposes remote custom MCP only for network transports', () => {
+    expect(make({ transport: 'http' }).remoteCustomMcp).toBe(true);
+    expect(make({ transport: 'sse' }).remoteCustomMcp).toBe(true);
+    expect(make({ transport: 'stdio', url: '', stdio: { command: 'node', args: [], env: {} } }).remoteCustomMcp).toBe(false);
+  });
+
   it('toClaudeSdkConfig returns native http config without token', () => {
     expect(make({ transport: 'http' }).toClaudeSdkConfig(ctx)).toEqual({
       type: 'http',
@@ -176,6 +182,19 @@ describe('CustomMcpProvider', () => {
 
 it('carries the configured display name into the App server snapshot', () => {
   expect(make({ name: 'Team reports', id: 'private-slug' }).appServerConfig()).toMatchObject({ name: 'Team reports', id: 'private-slug' });
+});
+
+it('changes the config fingerprint when only the stdio command, args or env differ', () => {
+  const stdio = { command: 'npx', args: ['-y', 'tool'], env: { TOKEN: 'a' } };
+  const base = make({ transport: 'stdio', url: '', stdio }, null).getConfigFingerprint(ctx);
+  const same = make({ transport: 'stdio', url: '', stdio: { ...stdio } }, null).getConfigFingerprint(ctx);
+  const commandChanged = make({ transport: 'stdio', url: '', stdio: { ...stdio, command: 'node' } }, null).getConfigFingerprint(ctx);
+  const argsChanged = make({ transport: 'stdio', url: '', stdio: { ...stdio, args: ['-y', 'other'] } }, null).getConfigFingerprint(ctx);
+  const envChanged = make({ transport: 'stdio', url: '', stdio: { ...stdio, env: { TOKEN: 'b' } } }, null).getConfigFingerprint(ctx);
+  expect(same).toBe(base);
+  expect(commandChanged).not.toBe(base);
+  expect(argsChanged).not.toBe(base);
+  expect(envChanged).not.toBe(base);
 });
 
 it('getConfigFingerprint stays stable for identical config and changes on URL, header, or token edits', () => {

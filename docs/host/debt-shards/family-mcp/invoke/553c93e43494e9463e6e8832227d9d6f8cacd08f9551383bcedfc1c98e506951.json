@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:mcp:custom:list:v2",
+  "row": "| `maker:mcp:custom:list:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

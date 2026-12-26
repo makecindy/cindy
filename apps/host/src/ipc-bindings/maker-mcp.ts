@@ -147,7 +147,19 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   headers: 'required',
   available: 'optional',
   initializeIssue: 'optional',
+} as const;
+
+const CUSTOM_MCP_LIST_ENTRY_FIELDS_WITH_STDIO = {
+  ...CUSTOM_MCP_LIST_ENTRY_FIELDS,
+  stdio: 'optional',
+  readError: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntry>;
+
+const CUSTOM_MCP_STDIO_FIELDS = {
+  command: 'required',
+  args: 'required',
+  env: 'required',
+} as const satisfies ResultFields<CustomMcpListEntry['stdio'] & object>;
 
 const CUSTOM_MCP_LIST_RESULT_FIELDS = {
   servers: 'required',
@@ -172,14 +184,22 @@ const MCP_DUPLICATE_REPORT_FIELDS = {
 
 export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
   'maker:mcp:custom:create': { result: OK_TRUE_FIELDS },
+  'maker:mcp:custom:create:v2': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:delete': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:list': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS,
     'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
   },
+  'maker:mcp:custom:list:v2': {
+    result: CUSTOM_MCP_LIST_RESULT_FIELDS,
+    'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS_WITH_STDIO,
+    'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
+    'result.servers[].stdio': CUSTOM_MCP_STDIO_FIELDS,
+  },
   'maker:mcp:custom:refresh': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:update': { result: OK_TRUE_FIELDS },
+  'maker:mcp:custom:update:v2': { result: OK_TRUE_FIELDS },
   'maker:mcp:duplicates:choose': { result: OK_TRUE_FIELDS },
   'maker:mcp:duplicates:list': {
     result: MCP_DUPLICATE_REPORT_FIELDS,
@@ -353,6 +373,23 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
   };
 }
 
+export function legacyCustomMcpList(result: CustomMcpListResult): CustomMcpListResult {
+  return {
+    ...result,
+    servers: result.servers
+      .filter((server) => server.transport !== 'stdio')
+      .map((server) => ({
+        id: server.id,
+        name: server.name,
+        transport: server.transport,
+        url: server.url,
+        headers: server.headers,
+        ...(server.available === undefined ? {} : { available: server.available }),
+        ...(server.initializeIssue === undefined ? {} : { initializeIssue: server.initializeIssue }),
+      })),
+  };
+}
+
 export function makerMcpIpcBindings(
   deps: MakerMcpDeps,
 ): Record<string, HostIpcBinding> {
@@ -377,7 +414,7 @@ export function makerMcpIpcBindings(
     }
   };
 
-  return {
+  const bindings: Record<string, HostIpcBinding> = {
     'maker:mcp:custom:create': async ([input], ctx) => {
       deps.assertWritable();
       const customMcp = requireCustomMcp();
@@ -478,5 +515,12 @@ export function makerMcpIpcBindings(
       const duplicates = deps.getMcpDuplicates();
       return duplicates ? duplicates.listMcpDuplicates() : { connections: [], complete: false };
     },
+  };
+  return {
+    ...bindings,
+    'maker:mcp:custom:create:v2': bindings['maker:mcp:custom:create'],
+    'maker:mcp:custom:list': async (args, ctx) => legacyCustomMcpList(await bindings['maker:mcp:custom:list'](args, ctx) as CustomMcpListResult),
+    'maker:mcp:custom:list:v2': bindings['maker:mcp:custom:list'],
+    'maker:mcp:custom:update:v2': bindings['maker:mcp:custom:update'],
   };
 }

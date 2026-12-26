@@ -340,6 +340,7 @@ try {
     'maker:model-price-override:get', 'maker:model-price-override:reset', 'maker:model-price-override:set',
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
+    'maker:mcp:custom:create', 'maker:mcp:custom:list', 'maker:mcp:custom:update',
   ]);
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
