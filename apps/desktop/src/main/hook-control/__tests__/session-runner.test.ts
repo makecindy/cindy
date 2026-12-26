@@ -5884,6 +5884,28 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     } finally { snapshot.mockRestore(); read.mockRestore(); }
   });
 
+  it('delivers a cindy-media audio link on a legacy Slack continuation without a task source', async () => {
+    const url = `cindy-media://blobs/${'e'.repeat(64)}.mp3`;
+    const read = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('mp3 bytes'));
+    const stat = vi.spyOn(fs, 'stat').mockResolvedValue({ isFile: () => true, size: 9 } as never);
+    try {
+      fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+      const onEnd = vi.fn();
+      createMakerHookSessionRunner({ log }).watchContinuation!(watchReq({ onEnd }).req as never);
+      const emit = h.eventCbs.get('sess-live')!;
+      emit({ type: 'text', data: { text: `配乐：[音频](${url})`, isFinal: true } });
+      emit({ type: 'done', data: null });
+      await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+      const outcome = onEnd.mock.calls[0]![0];
+      expect(outcome.finalText).toBe('配乐：音频');
+      expect(outcome.attachments).toEqual([{
+        name: 'e'.repeat(64) + '.mp3',
+        mimeType: 'audio/mpeg',
+        dataBase64: Buffer.from('mp3 bytes').toString('base64'),
+      }]);
+    } finally { read.mockRestore(); stat.mockRestore(); }
+  });
+
   it('returns the continuation process record so official final delivery keeps the plan', async () => {
     h.listMessagesForAgentHandoff.mockResolvedValueOnce([
       {
