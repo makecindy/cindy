@@ -616,6 +616,7 @@
       "modelUnavailable": "Modell nicht verfügbar"
     },
     "memberTokenLimit": {
+      "repairOwner": "Das gespeicherte Limit konnte nicht gelesen werden. Geben Sie ein neues Limit ein oder entfernen Sie das Häkchen, um das Limit aufzuheben. Speichern Sie anschließend die Änderung.",
       "menuItem": "Nutzungslimit",
       "title": "Nutzungslimit",
       "description": "Maximale Token-Nutzung für {{name}} in den letzten 30 Kalendertagen festlegen. Standardmäßig unbegrenzt. Zählt nur Eingabe- und Ausgabe-Tokens (ohne Cache), beeinflusst die eigene Nutzung nicht und gilt auch für weitergeteilte Aufrufe dieser Person.",
@@ -4594,7 +4595,13 @@
         "downloadError": {
           "incomplete": "Im Modell-Repository fehlen Teile dieses Modells. Wähle eine andere Version oder ein anderes Modell.",
           "checksum": "Die heruntergeladene Modelldatei hat die Prüfung nicht bestanden. Versuche es erneut oder wähle eine andere Version, wenn der Fehler bestehen bleibt.",
-          "unavailable": "Die Dateiinformationen dieses Modells konnten nicht abgerufen werden. Versuche es später erneut oder wähle ein anderes Modell."
+          "unavailable": "Die Dateiinformationen dieses Modells konnten nicht abgerufen werden. Versuche es später erneut oder wähle ein anderes Modell.",
+          "network": "Hugging Face ist nicht erreichbar. Prüfe deine Netzwerk- oder Proxy-Einstellungen und versuche es erneut.",
+          "timeout": "Die Verbindung zu Hugging Face hat das Zeitlimit überschritten. Prüfe deine Netzwerk- oder Proxy-Einstellungen und versuche es erneut.",
+          "forbidden": "Dieses Modell kann nicht heruntergeladen werden, weil es eine Hugging-Face-Autorisierung erfordert oder eingeschränkt ist. Wähle ein anderes Modell.",
+          "notFound": "Die Modelldatei existiert nicht oder wurde entfernt. Wähle ein anderes Modell.",
+          "blocked": "Die Download-Adresse wurde von der Sicherheitsrichtlinie blockiert. Prüfe deine Netzwerk- oder Proxy-Einstellungen und versuche es erneut.",
+          "size": "Die Größe der Modelldatei stimmt nicht mit dem Katalog überein. Wähle ein anderes Modell oder versuche es später erneut."
         },
         "progress": {
           "install": "llama.cpp wird installiert…",
@@ -7002,6 +7009,19 @@
       "toggleAria": "Vorschläge für die nächste Nachricht umschalten"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Hauptchat des Freundes erneuern",
+        "hint": "Nach Inaktivität wird der Modellkontext erneuert. Harte Grenzen gelten sofort. Leeres Tokenfeld deaktiviert die Prüfung.",
+        "softMessages": "Nachrichten",
+        "hardMessages": "Harte Grenze (Nachrichten)",
+        "softBytes": "Bytes",
+        "hardBytes": "Harte Grenze (Bytes)",
+        "idleMinutes": "Inaktivität (Min.)",
+        "intervalMinutes": "Prüfintervall (Min.)",
+        "contextTokens": "Aktueller Kontext (Token)",
+        "invalid": "Positive ganze Zahlen eingeben. Harte Grenzen dürfen nicht niedriger sein. Prüfintervall maximal 35791 Minuten.",
+        "reset": "Erneuerung zurücksetzen"
+      },
       "loading": "Zusammenarbeitseinstellungen werden geladen…",
       "title": "Zusammenarbeit",
       "remoteWorkerModel": "Standardmodell für Remote-Worker",
@@ -14801,7 +14821,7 @@
   },
   "update": {
     "banner": {
-      "title": "Auf {{version}} aktualisiert",
+      "title": "Version {{version}} bereit",
       "subtitle": "Zum Anwenden neu starten",
       "nativeBuildTitle": "Apple-Silicon-Version bereit",
       "nativeBuildSubtitle": "Zum Wechseln neu starten – Aufgaben und Einstellungen bleiben erhalten",
@@ -21527,6 +21547,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "Der Computer, auf dem das Modell läuft, kann diese Aufgabe nicht fortsetzen. Erstelle über die Aufgabenliste eine neue Aufgabe und kopiere die benötigten Inhalte dorthin. Die ursprüngliche Aufgabe und die Nachrichten in der Warteschlange bleiben erhalten.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Das 30-Tage-Nutzungslimit dieses Anbieters blockiert Remote-Anfragen. Prüfe die Nutzung unter „Remote & Freigabe“. Erhöhe oder deaktiviere das Limit und sende die Nachricht erneut.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Dieses Modell hat das vom Eigentümer festgelegte Limit für die Modellfreigabe erreicht. Wähle ein anderes verfügbares Modell, um fortzufahren.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Dieser geteilte Anbieter hat das von der teilenden Person festgelegte 30-Tage-Nutzungslimit erreicht. Wechsle zu einem anderen Anbieter oder bitte um Anpassung des Limits.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Dieser Computer gibt dir keinen Zugriff auf diesen Anbieter oder das gewählte Modell. Ist es dein eigener Computer, aktiviere dort beim Anbieter „Remote-Nutzung erlauben“. Wurde er mit dir geteilt, bitte den Eigentümer, den Zugriff unter „Remote & Freigabe“ anzupassen. Oder wähle ein anderes Modell.",
       "REMOTE_AGENT_FORK_FAILED": "Der Computer, auf dem der Agent läuft, konnte von hier aus keine neue Aufgabe starten. Versuch es erneut oder wähle eine andere Nachricht.",
       "REMOTE_AGENT_SHARE_PAUSED": "Der Eigentümer hat diese Freigabe für dich pausiert. Diese Modelle können erst wieder genutzt werden, wenn sie fortgesetzt wird. Wechsle zu einem anderen Modell, um fortzufahren.",

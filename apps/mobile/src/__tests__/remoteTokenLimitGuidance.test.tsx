@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
+import { resolveMobileErrorExplain } from '@/session/chatErrorExplain';
 import { remoteActionErrorI18nKey } from '@/session/agentErrorI18n';
 import { InlineQueueSection } from '@/session/InlineQueueSection';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
@@ -123,6 +124,14 @@ it.each(['queue', 'tail'] as const)('keeps the balance wording for an ordinary p
   expect(host.textContent).toContain(i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider: 'Example' }));
 });
 
+it.each(['queue', 'tail'])('shows a structured rate limit without billing guidance in the %s', async surface => {
+  const message = 'OpenAI API error (429): {"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}';
+  await (surface === 'queue' ? queue({ error: message, errorRetryText: 'original input' }) : tail(message));
+  expect(host.textContent).toContain(i18n.t('session.tail.providerRateLimited'));
+  expect(host.textContent).not.toContain(i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider: 'Example' }));
+  expect(host.querySelector('[data-testid="agentError.explain"]')).toBeNull();
+});
+
 it('shows the release time reported by the computer without replacing the explanation', async () => {
   onTestFinished(() => { vi.useRealTimers(); });
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -140,4 +149,13 @@ it('keeps the sharer limit without a retry entry', async () => {
   await queue({ error: message, errorRetryText: 'original input' });
   expect(button(i18n.t('message.queue.retrySend'))).toBeUndefined();
   expect(tailState(message)).toMatchObject({ retryable: false });
+});
+
+it('does not explain the sharer limit as an upstream provider quota exhaustion', async () => {
+  const message = '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.';
+  expect(resolveMobileErrorExplain({ message, providerName: 'Example' }, i18n.t)).toBeNull();
+  await queue({ error: message, errorRetryText: 'original input' });
+  expect(host.querySelector('[data-testid="agentError.explain"]')).toBeNull();
+  await tail(message);
+  expect(host.querySelector('[data-testid="agentError.explain"]')).toBeNull();
 });

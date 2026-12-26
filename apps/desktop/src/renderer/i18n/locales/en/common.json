@@ -616,6 +616,7 @@
       "modelUnavailable": "Model unavailable"
     },
     "memberTokenLimit": {
+      "repairOwner": "Could not read your saved limit. Enter a new limit or uncheck the box to remove it, then save.",
       "menuItem": "Usage limit",
       "title": "Usage limit",
       "description": "Set a 30-calendar-day maximum token limit for {{name}}. Unlimited by default. Counts input + output tokens only (excluding cache), does not affect your own usage, and also applies to reshared calls from this person.",
@@ -4594,7 +4595,13 @@
         "downloadError": {
           "incomplete": "The model repository is missing some parts of this model. Choose another version or model.",
           "checksum": "The downloaded model file failed verification. Try again, or choose another version if it keeps failing.",
-          "unavailable": "Couldn’t get this model’s file information. Try again later, or choose another model."
+          "unavailable": "Couldn’t get this model’s file information. Try again later, or choose another model.",
+          "network": "Couldn’t connect to Hugging Face. Check your network or proxy settings, then retry.",
+          "timeout": "Connecting to Hugging Face timed out. Check your network or proxy settings, then retry.",
+          "forbidden": "This model can’t be downloaded because it requires Hugging Face authorization or is restricted. Choose another model.",
+          "notFound": "The model file doesn’t exist or was removed. Choose another model.",
+          "blocked": "The download address was blocked by the security policy. Check your network or proxy settings, then retry.",
+          "size": "The model file size doesn’t match the catalog. Choose another model or try again later."
         },
         "progress": {
           "install": "Installing llama.cpp…",
@@ -7001,6 +7008,19 @@
       "toggleAria": "Toggle suggestions for the next message"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Buddy main chat rotation",
+        "hint": "Renew the model context after idle time. Hard limits skip the wait. Leave tokens blank to disable.",
+        "softMessages": "Messages",
+        "hardMessages": "Hard limit (messages)",
+        "softBytes": "Bytes",
+        "hardBytes": "Hard limit (bytes)",
+        "idleMinutes": "Idle time (min)",
+        "intervalMinutes": "Check interval (min)",
+        "contextTokens": "Current context (tokens)",
+        "invalid": "Use positive integers. Hard limits must be at least the normal limits. Maximum interval is 35791 minutes.",
+        "reset": "Reset chat rotation"
+      },
       "loading": "Loading collaboration settings…",
       "title": "Collaboration",
       "remoteWorkerModel": "Default model for remote Workers",
@@ -14800,7 +14820,7 @@
   },
   "update": {
     "banner": {
-      "title": "Updated to {{version}}",
+      "title": "Update {{version}} is ready",
       "subtitle": "Relaunch to apply",
       "nativeBuildTitle": "Apple silicon version ready",
       "nativeBuildSubtitle": "Restart to switch; your sessions and settings stay",
@@ -21562,6 +21582,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "The computer running the model cannot resume this session. Create a new session from the session list and copy over the content you need to continue. The original session and queued messages are kept.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Remote requests are paused by this provider’s 30-day usage limit. Check usage in Remote & sharing, then raise or turn off the limit and resend your message.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "This model has reached the model share limit set by its owner. Choose another available model to continue.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "This shared provider has reached the 30-day usage limit set by the sharer. Switch to another provider or ask the sharer to adjust the limit.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "That computer hasn’t opened this provider or the selected model to you. If it’s your own computer, switch on “Allow remote use” for this provider there; if someone shared it with you, ask them to adjust access in Remote & Sharing. Or pick another model.",
       "REMOTE_AGENT_FORK_FAILED": "The computer running the Agent couldn’t start a new session from here. Try again, or try a different message.",
       "REMOTE_AGENT_SHARE_PAUSED": "The owner has paused this share for you, so these models can’t be used until it’s resumed. Switch to another model to continue.",

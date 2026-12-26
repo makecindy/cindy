@@ -616,6 +616,7 @@
       "modelUnavailable": "Model tidak tersedia"
     },
     "memberTokenLimit": {
+      "repairOwner": "Batas tersimpan tidak dapat dibaca. Masukkan batas baru atau hapus centang untuk menghapus batas, lalu simpan.",
       "menuItem": "Batas penggunaan",
       "title": "Batas penggunaan",
       "description": "Atur batas maksimum token untuk {{name}} selama 30 hari kalender terakhir. Tanpa batas secara default. Hanya menghitung token input + output (tidak termasuk cache), tidak memengaruhi penggunaan Anda sendiri, dan berlaku juga untuk panggilan bagikan ulang dari orang ini.",
@@ -4580,7 +4581,13 @@
         "downloadError": {
           "incomplete": "Beberapa bagian model ini tidak tersedia di repositori. Pilih versi atau model lain.",
           "checksum": "Berkas model yang diunduh gagal diverifikasi. Coba lagi, atau pilih versi lain jika tetap gagal.",
-          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain."
+          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain.",
+          "network": "Tidak dapat terhubung ke Hugging Face. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "timeout": "Koneksi ke Hugging Face habis waktu. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "forbidden": "Model ini tidak dapat diunduh karena memerlukan otorisasi Hugging Face atau dibatasi. Pilih model lain.",
+          "notFound": "Berkas model tidak ada atau telah dihapus. Pilih model lain.",
+          "blocked": "Alamat unduhan diblokir oleh kebijakan keamanan. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "size": "Ukuran berkas model tidak sesuai dengan katalog. Pilih model lain atau coba lagi nanti."
         },
         "progress": {
           "install": "Sedang memasang llama.cpp…",
@@ -6987,6 +6994,19 @@
       "toggleAria": "Alihkan saran untuk pesan berikutnya"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Pembaruan obrolan utama rekan",
+        "hint": "Konteks model diperbarui setelah tidak aktif. Batas mutlak berlaku langsung. Kosongkan token untuk menonaktifkannya.",
+        "softMessages": "Pesan",
+        "hardMessages": "Batas mutlak (pesan)",
+        "softBytes": "Byte",
+        "hardBytes": "Batas mutlak (byte)",
+        "idleMinutes": "Waktu tidak aktif (menit)",
+        "intervalMinutes": "Interval pemeriksaan (menit)",
+        "contextTokens": "Konteks saat ini (token)",
+        "invalid": "Gunakan bilangan bulat positif. Batas mutlak tidak boleh lebih rendah. Interval maksimal 35791 menit.",
+        "reset": "Atur ulang pembaruan"
+      },
       "loading": "Memuat pengaturan kolaborasi…",
       "title": "Kolaborasi",
       "remoteWorkerModel": "Model default untuk Worker jarak jauh",
@@ -14752,7 +14772,7 @@
   },
   "update": {
     "banner": {
-      "title": "Sudah diperbarui ke {{version}}",
+      "title": "Versi {{version}} siap",
       "subtitle": "Mulai ulang untuk menerapkan",
       "nativeBuildTitle": "Versi Apple silicon sudah siap",
       "nativeBuildSubtitle": "Mulai ulang untuk beralih; tugas dan pengaturan tetap tersimpan",
@@ -21509,6 +21529,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Permintaan jarak jauh dijeda oleh batas penggunaan 30 hari penyedia ini. Periksa penggunaan di Remote & Sharing, naikkan atau nonaktifkan batasnya, lalu kirim ulang pesan.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Model ini sudah mencapai batas porsi model yang ditetapkan pemiliknya. Pilih model lain yang tersedia untuk melanjutkan.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Penyedia bersama ini telah mencapai batas penggunaan 30 hari yang ditetapkan pembagi. Beralih ke penyedia lain atau minta pembagi menyesuaikan batas.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Komputer itu belum membuka penyedia atau model yang dipilih untukmu. Jika itu komputermu sendiri, aktifkan “Izinkan komputer lain memakai model komputer ini” di pengaturan Koneksi Jarak Jauh-nya; jika orang lain membagikannya, minta mereka menyesuaikan akses di Remote & Sharing. Atau pilih model lain.",
       "REMOTE_AGENT_FORK_FAILED": "Komputer yang menjalankan Agent tidak dapat memulai tugas baru dari sini. Coba lagi, atau coba dengan pesan lain.",
       "REMOTE_AGENT_SHARE_PAUSED": "Pemilik sudah menjeda pembagian ini untukmu, jadi model tersebut tidak dapat dipakai sampai dilanjutkan. Beralih ke model lain untuk melanjutkan.",

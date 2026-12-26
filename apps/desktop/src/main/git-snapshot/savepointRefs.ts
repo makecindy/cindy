@@ -32,7 +32,7 @@ export async function readSavepointTip(
     const { stdout } = await gitExec(
       ['rev-parse', '--verify', '--quiet', ref],
       repoRoot,
-      deadlineAtMs !== undefined ? { deadlineAtMs } : undefined,
+      { avoidMacGitInstallPrompt: true, ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}) },
     );
     return stdout.trim() || null;
   } catch (err) {
@@ -50,7 +50,7 @@ export async function deleteSavepointRef(repoRoot: string, sessionId: string): P
   }
   try {
     const noHooksArgs = await snapshotNoHooksArgs();
-    await gitExec([...noHooksArgs, 'update-ref', '-d', ref], repoRoot);
+    await gitExec([...noHooksArgs, 'update-ref', '-d', ref], repoRoot, { avoidMacGitInstallPrompt: true });
   } catch (err) {
     log.debug('[savepoint-refs] delete ref failed (ignored)', {
       sessionId,
@@ -65,6 +65,7 @@ export async function listSavepointRefs(
   const { stdout } = await gitExec(
     ['for-each-ref', '--format=%(refname)%00%(objectname)', SAVEPOINT_REF_NAMESPACE],
     repoRoot,
+    { avoidMacGitInstallPrompt: true },
   );
   const out: Array<{ sessionId: string; sha: string }> = [];
   for (const line of stdout.split('\n')) {

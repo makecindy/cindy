@@ -4216,6 +4216,43 @@ describe('Cindy Core media invocation state and security boundary', () => {
       expect(mocks.rows.size).toBe(3);
     });
 
+    it.each([
+      { paused: true, code: 'MODEL_PAUSED', message: '企业管理员已暂停' },
+      { paused: false, code: 'MODEL_NOT_AVAILABLE', message: '已停用或不再支持' },
+    ])('参考图读取期间型号不可用时阻止提交（暂停=$paused）', async ({ paused, code, message }) => {
+      const { invocationId, model } = await setupTokenhub('tokenhub-si-image-v1', 'image_generation', (guide) => ({
+        ...guide, operations: guide.operations.filter((operation: Json) => operation.capability === 'image.edit'),
+      }));
+      const ref = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+      const body = { prompt: 'edit', size: '1024x1024', response_format: 'b64_json', images: [ref] };
+      mocks.readBlob.mockImplementationOnce(async () => {
+        mocks.models.mockResolvedValue([]);
+        mocks.providerModel.mockReturnValue(null);
+        mocks.pausedModel.mockImplementation((providerId: string, modelId: string) =>
+          paused && providerId === model.providerId && modelId === model.id);
+        return { buffer: PNG, mimeType: 'image/png' };
+      });
+
+      const request = { action: 'request', invocationId, body } as const;
+      const result = await callCindyMedia(request);
+
+      expect(mocks.readBlob).toHaveBeenCalledOnce();
+      expect(mocks.pausedModel).toHaveBeenCalledWith(model.providerId, model.id);
+      expect(mocks.outboundFetch).not.toHaveBeenCalled();
+      expect(mocks.rows.get(invocationId)?.state).toBe('prepared');
+      expect(result).toMatchObject({ ok: false, outcomeKnown: true, retryable: true, message: expect.stringContaining(message) });
+      expect(result.errorCode).toBe(code);
+
+      mocks.models.mockResolvedValue([model]);
+      mocks.providerModel.mockReturnValue(model);
+      mocks.pausedModel.mockReturnValue(false);
+      mocks.readBlob.mockResolvedValueOnce({ buffer: PNG, mimeType: 'image/png' });
+      const upstream = await tokenhubFixture('upstream/si-image/generation.b64.200.json');
+      mocks.outboundFetch.mockResolvedValueOnce(Response.json(upstream));
+      expect(await callCindyMedia(request)).toMatchObject({ ok: true, status: 'complete' });
+      expect(mocks.outboundFetch).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ method: 'POST' }));
+    });
+
     it('MiniMax 视频成功后按 Guide 的完整主机名下载结果', async () => {
       const { invocationId } = await setupTokenhub('tokenhub-minimax-video-v2-v1', 'video_generation');
       const submit = await tokenhubFixture('upstream/minimax-video-v2/submit.200.json');
