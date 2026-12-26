@@ -20,6 +20,8 @@ interface FakeWindow {
 }
 
 function createHarness() {
+  let main: FakeWindow | null = null;
+  const secondary = new Set<FakeWindow>();
   const owner: HostIpcOwnerStamp = { dataOwnerId: 'owner-1', ownerGeneration: 3 };
   let activeOwner: HostIpcOwnerStamp | null = owner;
   let streamController = new AbortController();
@@ -50,7 +52,7 @@ function createHarness() {
       },
     };
     windows.set(id, win);
-    if (!fallbackWindow) fallbackWindow = win;
+    if (!fallbackWindow) main = fallbackWindow = win;
     const registerCancel = (fn: () => void) => {
       onCancel = fn;
     };
@@ -65,6 +67,8 @@ function createHarness() {
     findDocumentWindow: (documentId) =>
       [...windows.values()].find(win => !win.destroyed && win.trusted && win.documentId === documentId),
     getFallbackWindow: () => fallbackWindow,
+    getMainWindow: () => main,
+    isSecondaryWindow: win => secondary.has(win),
     isTrustedWindow: (win): win is FakeWindow => Boolean(win && win.trusted && !win.destroyed),
     isWindowDestroyed: (win) => win.destroyed,
     matchesSender: (win, sender) => win.sender === sender,
@@ -98,6 +102,8 @@ function createHarness() {
       streamController.abort();
       streamController = new AbortController();
     },
+    secondary,
+    setMain(win: FakeWindow | null) { main = win; },
     setFallback(win: FakeWindow | null) {
       fallbackWindow = win;
     },
@@ -105,6 +111,47 @@ function createHarness() {
 }
 
 describe('hostPluginConfirmationsCore', () => {
+  it.each(['resourceUsageWindow', 'sidebarWindow'])('routes global confirmation away from focused %s', role => {
+    const h = createHarness();
+    const main = h.addWindow('main', 'doc-main');
+    const auxiliary = h.addWindow(role, 'doc-auxiliary');
+    h.setFallback(auxiliary);
+    const payload = { requestId: 'add-host' };
+
+    expect(h.bridge.handleHostPrompt('ghosts:confirm-request', payload)).toBe(true);
+    expect(main.sent).toEqual([{ channel: 'ghosts:confirm-request', payload }]);
+    expect(auxiliary.sent).toEqual([]);
+    expect(h.bridge.authorizeResolve(auxiliary.sender, 'ghosts:confirm:resolve', [payload]).authorized).toBe(false);
+    expect(h.bridge.authorizeResolve(main.sender, 'ghosts:confirm:resolve', [payload]).authorized).toBe(true);
+  });
+
+  it('prefers the focused secondary task window and leaves bound requests on their document', () => {
+    const h = createHarness();
+    const main = h.addWindow('main', 'doc-main');
+    const second = h.addWindow('second', 'doc-second');
+    h.secondary.add(second);
+    h.setFallback(second);
+    const channel = 'ghosts:confirm-request';
+    const global = { requestId: 'add-host' };
+    const bound = { requestId: 'bound', document: 'doc-main', streamId: 'stream-1', ownerStamp: h.owner };
+
+    expect(h.bridge.handleHostPrompt(channel, global)).toBe(true);
+    expect(h.bridge.handleHostPrompt(channel, bound)).toBe(true);
+    expect(second.sent).toEqual([{ channel, payload: global }]);
+    expect(main.sent).toEqual([{ channel, payload: bound }]);
+  });
+
+  it('declines immediately when only the auxiliary window remains', () => {
+    const h = createHarness();
+    const auxiliary = h.addWindow('sidebarWindow', 'doc-auxiliary');
+    h.setMain(null);
+    expect(h.bridge.handleHostPrompt('ghosts:confirm-request', { requestId: 'add-host' })).toBe(false);
+    expect(auxiliary.sent).toEqual([]);
+    expect(h.cancelCalls).toEqual([
+      { path: '/api/ghosts/confirm/resolve', body: { requestId: 'add-host', confirmed: false } },
+    ]);
+  });
+
   it.each([
     ['ghosts:confirm-request', 'ghosts:confirm-dismissed'],
     ['ghosts:install-consent:request', 'ghosts:install-consent:dismissed'],
@@ -213,6 +260,7 @@ describe('hostPluginConfirmationsCore', () => {
     expect(h.bridge.handleHostPrompt('ghosts:confirm-request', { requestId: 'c1' })).toBe(true);
     expect(winA.sent).toEqual([{ channel: 'ghosts:confirm-request', payload: { requestId: 'c1' } }]);
 
+    h.setMain(null);
     h.setFallback(null);
     expect(h.bridge.handleHostPrompt('ghosts:install-consent:request', { requestId: 'i1' })).toBe(false);
     expect(h.cancelCalls).toEqual([
@@ -339,6 +387,8 @@ describe('hostPluginConfirmationsCore', () => {
       readOwner: () => owner,
       findDocumentWindow: () => win,
       getFallbackWindow: () => win,
+      getMainWindow: () => win,
+      isSecondaryWindow: () => false,
       isTrustedWindow: (candidate): candidate is typeof win => candidate === win,
       isWindowDestroyed: () => false,
       matchesSender: (_w, sender) => sender === 's',
