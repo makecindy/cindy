@@ -51,12 +51,11 @@ export interface RoutedCatalogRefusal {
 }
 
 interface ResourceState {
-  minEpoch: number;
-  refusedSeq: number;
-  failedAt: number;
+  settledSeq: number;
+  readAt: number;
   refusal?: RoutedCatalogRefusal;
   strikes: number;
-  firstStrikeSeq: number;
+  refusedSince: number;
   strikeStartedAt?: number;
 }
 
@@ -125,7 +124,7 @@ function ensureRouteEntry(state: OwnerRouteAvailability, routeKey: string): Rout
     const oldest = state.routes.entries().next().value;
     if (!oldest) break;
     const [oldKey, oldEntry] = oldest;
-    state.floor = Math.max(state.floor, oldEntry.minEpoch, ...[...oldEntry.resources.values()].map(row => row.minEpoch));
+    state.floor = Math.max(state.floor, oldEntry.minEpoch, ...[...oldEntry.resources.values()].map(row => row.settledSeq));
     state.absenceFloor = Math.max(state.absenceFloor, oldEntry.minAbsenceEpoch);
     state.routes.delete(oldKey);
   }
@@ -191,13 +190,8 @@ export function isDeterministicRoutedCatalogRefusal(error: unknown): boolean {
   return refusalKindOf(error) !== null;
 }
 
-export function routedCatalogResource(channel: string, args: readonly unknown[]): string {
-  const [options] = args;
-  if (channel === PROVIDER_CATALOG_RESOURCE
-    && (options === undefined || (options !== null && typeof options === 'object' && 'capabilities' in options))) {
-    return PROVIDER_CATALOG_RESOURCE;
-  }
-  return `${channel}\n${JSON.stringify(args)}`;
+export function capabilitiesCatalogResource(agentKind: string): string {
+  return `maker:get-capabilities:${agentKind}`;
 }
 
 export function captureRoutedCatalogReadTicket(
@@ -207,7 +201,10 @@ export function captureRoutedCatalogReadTicket(
   if (!parseModelCatalogKey(routeKey)) return null;
   const owner = getDataOwnerGeneration();
   const state = getOwnerState(owner);
-  return { owner, routeKey, resource, seq: ++state.seq, startedAt: performance.now() };
+  const startedAt = performance.now();
+  const row = state.routes.get(routeKey)?.resources.get(resource);
+  if (row) row.readAt = startedAt;
+  return { owner, routeKey, resource, seq: ++state.seq, startedAt };
 }
 
 function routeFloor(state: OwnerRouteAvailability, routeKey: string): number {
@@ -223,16 +220,10 @@ function routeFloor(state: OwnerRouteAvailability, routeKey: string): number {
 function ensureResource(entry: RouteEntry, resource: string): ResourceState {
   let row = entry.resources.get(resource);
   if (!row) {
-    row = { minEpoch: 0, refusedSeq: 0, failedAt: 0, strikes: 0, firstStrikeSeq: 0 };
+    row = { settledSeq: 0, readAt: 0, strikes: 0, refusedSince: 0 };
     entry.resources.set(resource, row);
   }
   return row;
-}
-
-function forgetRefusal(row: ResourceState): void {
-  delete row.refusal;
-  delete row.strikeStartedAt;
-  row.strikes = 0;
 }
 
 export function noteRoutedCatalogSuccess(ticket: RoutedCatalogReadTicket | null): void {
@@ -240,16 +231,14 @@ export function noteRoutedCatalogSuccess(ticket: RoutedCatalogReadTicket | null)
   const state = getOwnerState(ticket.owner);
   if (ticket.seq <= routeFloor(state, ticket.routeKey)) return;
   const entry = ensureRouteEntry(state, ticket.routeKey);
-  entry.lastSuccessSeq = Math.max(entry.lastSuccessSeq, ticket.seq);
-  entry.minAbsenceEpoch = ++state.seq;
   const row = ensureResource(entry, ticket.resource);
-  if (ticket.seq < row.refusedSeq) return;
-  const recovered = row.refusedSeq >= row.minEpoch;
-  row.minEpoch = state.seq;
-  forgetRefusal(row);
+  if (ticket.seq <= row.settledSeq) return;
+  const routeRecovered = row.refusal !== undefined && entry.lastSuccessSeq < row.refusedSince;
+  entry.lastSuccessSeq = Math.max(entry.lastSuccessSeq, ticket.seq);
+  entry.resources.set(ticket.resource, { settledSeq: ticket.seq, readAt: row.readAt, strikes: 0, refusedSince: 0 });
+  if (!routeRecovered) return;
   for (const other of entry.resources.values()) {
-    if (ticket.seq < other.refusedSeq) continue;
-    if (recovered || other.refusal?.kind === 'absence') forgetRefusal(other);
+    if (other.settledSeq < ticket.seq) delete other.refusal;
   }
 }
 
@@ -257,19 +246,16 @@ export function noteRoutedCatalogRefusal(ticket: RoutedCatalogReadTicket | null,
   if (!ticket || !isDataOwnerGenerationCurrent(ticket.owner)) return;
   const ipc = extractIpcError(error);
   const kind = refusalKindOf(error) ?? (ipc?.code === 'PRECONDITION_FAILED' ? 'unavailable' : null);
+  if (!kind) return;
   const state = getOwnerState(ticket.owner);
-  if (!kind) {
-    const failed = state.routes.get(ticket.routeKey)?.resources.get(ticket.resource);
-    if (failed) failed.failedAt = performance.now();
-    return;
-  }
   if (ticket.seq <= routeFloor(state, ticket.routeKey)) return;
   const entry = ensureRouteEntry(state, ticket.routeKey);
-  const row = ensureResource(entry, ticket.resource);
-  if (ticket.seq <= row.minEpoch) return;
   if (kind === 'absence' && ticket.seq <= Math.max(state.absenceFloor, entry.minAbsenceEpoch)) return;
-  row.refusedSeq = Math.max(row.refusedSeq, ticket.seq);
-  row.failedAt = performance.now();
+  const row = ensureResource(entry, ticket.resource);
+  if (ticket.seq <= row.settledSeq) return;
+  row.settledSeq = ticket.seq;
+  row.readAt = Math.max(row.readAt, ticket.startedAt);
+  row.refusedSince ||= ticket.seq;
   const refuse = (ttlMs: number): void => {
     row.refusal = {
       untilWall: Date.now() + ttlMs,
@@ -279,18 +265,18 @@ export function noteRoutedCatalogRefusal(ticket: RoutedCatalogReadTicket | null,
     };
   };
   if (kind !== 'unavailable') {
-    forgetRefusal(row);
+    row.strikes = 0;
+    delete row.strikeStartedAt;
     refuse(ROUTED_CATALOG_NEGATIVE_TTL_MS);
     return;
   }
-  if (row.refusal && isRefusalLive(row.refusal)) return;
+  if (liveRefusal(row)?.kind === 'access') return;
   if (row.strikeStartedAt !== undefined
     && ticket.startedAt - row.strikeStartedAt < UNAVAILABLE_STRIKE_SPACING_MS) return;
   row.strikeStartedAt = ticket.startedAt;
-  if (row.strikes === 0) row.firstStrikeSeq = ticket.seq;
   row.strikes += 1;
   if (row.strikes < 2) return;
-  const sourceSilent = entry.lastSuccessSeq < row.firstStrikeSeq && ipc?.message.trim() === CONSECUTIVE_UNAVAILABLE_PRECONDITION_MESSAGE;
+  const sourceSilent = entry.lastSuccessSeq < row.refusedSince && ipc?.message.trim() === CONSECUTIVE_UNAVAILABLE_PRECONDITION_MESSAGE;
   refuse(Math.min(
     ROUTED_CATALOG_NEGATIVE_TTL_MS * 2 ** (row.strikes - 2),
     sourceSilent ? ROUTED_CATALOG_UNAVAILABLE_MAX_TTL_MS : ROUTED_CATALOG_NEGATIVE_TTL_MS,
@@ -337,15 +323,12 @@ function clearAbsenceInState(state: OwnerRouteAvailability, routeKey: string): v
   const entry = ensureRouteEntry(state, routeKey);
   entry.minAbsenceEpoch = Math.max(entry.minAbsenceEpoch, ++state.seq);
   for (const row of entry.resources.values()) {
-    if (row.refusal && (!isRefusalLive(row.refusal) || row.refusal.kind === 'absence')) delete row.refusal;
+    if (row.refusal?.kind === 'absence') delete row.refusal;
   }
 }
 
 function liveRefusal(row: ResourceState | undefined): RoutedCatalogRefusal | null {
-  if (!row?.refusal) return null;
-  if (isRefusalLive(row.refusal)) return row.refusal;
-  delete row.refusal;
-  return null;
+  return row?.refusal && isRefusalLive(row.refusal) ? row.refusal : null;
 }
 
 function routeRefusal(routeKey: string): RoutedCatalogRefusal | null {
@@ -353,7 +336,7 @@ function routeRefusal(routeKey: string): RoutedCatalogRefusal | null {
   if (!entry) return null;
   for (const row of entry.resources.values()) {
     const refusal = liveRefusal(row);
-    if (refusal?.kind === 'absence') return refusal;
+    if (refusal?.kind === 'absence' && row.settledSeq > entry.lastSuccessSeq) return refusal;
   }
   return entry.lastSuccessSeq > 0 ? null : liveRefusal(entry.resources.get(PROVIDER_CATALOG_RESOURCE));
 }
@@ -364,9 +347,19 @@ export function getRoutedCatalogReadRefusal(routeKey: string, resource: string):
   return liveRefusal(entry?.resources.get(resource)) ?? routeRefusal(routeKey);
 }
 
-export function getRoutedCatalogFailedAt(routeKey: string, resource: string): number {
+export function claimRoutedCatalogResume(routeKey: string, resource: string, minIntervalMs: number): boolean {
   const resources = owners.get(getDataOwnerGeneration())?.routes.get(routeKey)?.resources;
-  return (resources?.get(resource) ?? resources?.get(PROVIDER_CATALOG_RESOURCE))?.failedAt ?? 0;
+  const row = resources?.get(resource) ?? resources?.get(PROVIDER_CATALOG_RESOURCE);
+  const waitMs = row ? row.readAt + minIntervalMs - performance.now() : 0;
+  if (!row || waitMs <= 0) return true;
+  if (row.refusal) {
+    row.refusal = {
+      ...row.refusal,
+      untilWall: Math.min(row.refusal.untilWall, Date.now() + waitMs),
+      untilMono: Math.min(row.refusal.untilMono, performance.now() + waitMs),
+    };
+  }
+  return false;
 }
 
 function recordObservedLocations(

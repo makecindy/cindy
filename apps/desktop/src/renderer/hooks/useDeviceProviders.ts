@@ -31,7 +31,9 @@ import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecove
 import {
   clearRoutedCatalogNegativeCacheForAgentDevice,
   clearRoutedCatalogNegativeCacheForTaskDevice,
+  captureRoutedCatalogReadTicket,
   getRoutedCatalogReadRefusal,
+  noteRoutedCatalogSuccess,
   PROVIDER_CATALOG_RESOURCE,
   resetRoutedCatalogAvailability,
   retainRoutedCatalogConsumer,
@@ -345,12 +347,13 @@ async function fetchDeviceProviders(
       throw new Error(message);
     }
   }
+  const ticket = captureRoutedCatalogReadTicket(deviceId, PROVIDER_CATALOG_RESOURCE);
   const request = async (): Promise<DeviceProvidersPayload> => {
     for (let attempt = 0; ; attempt++) {
       try {
         return await invokeModelCatalog(dl, deviceId, 'maker:provider:list', [
           { capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] },
-        ]) as DeviceProvidersPayload;
+        ], ticket) as DeviceProvidersPayload;
       } catch (error) {
         if (extractIpcError(error)?.code !== 'MODEL_VISIBILITY_NOT_READY' || attempt >= 2 || !isCurrent()) throw error;
         await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
@@ -387,6 +390,7 @@ async function fetchDeviceProviders(
           displayCache.delete(deviceId);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Provider directory snapshot expired');
         }
+        noteRoutedCatalogSuccess(ticket);
         const stillUnchecked = payload.providerContinuity?.stale === true
           && (cached ? !lastCheckedAt.has(cached) : parseModelCatalogKey(deviceId) !== null);
         if (!stillUnchecked) lastCheckedAt.set(payload, Date.now());

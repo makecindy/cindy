@@ -19,9 +19,12 @@ import { MetadataSnapshotExpiry, readProviderMetadataContinuity } from '@cindy/d
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cancelCatalogRecovery, trackCatalogRecovery } from '@/lib/catalogRecovery';
 import {
+  capabilitiesCatalogResource,
+  captureRoutedCatalogReadTicket,
   getRoutedCatalogReadRefusal,
+  noteRoutedCatalogSuccess,
   retainRoutedCatalogConsumer,
-  routedCatalogResource,
+  type RoutedCatalogReadTicket,
 } from '@/lib/routedCatalogAvailability';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
@@ -328,10 +331,6 @@ function retireDeviceCapabilityKey(deviceId: string, agentKind: AgentKind, defer
   } else notifyRemoteCapabilities(deviceId, agentKind, event);
 }
 
-function capabilitiesResource(agentKind: AgentKind): string {
-  return routedCatalogResource('maker:get-capabilities', [agentKind]);
-}
-
 function notifyRemoteCapabilities(
   deviceId: string,
   agentKind: AgentKind,
@@ -340,7 +339,7 @@ function notifyRemoteCapabilities(
   const bucket = remoteListeners.get(cacheKey(agentKind, deviceId));
   if (!bucket) return;
   const generation = getDeviceCapabilitiesGeneration(deviceId);
-  trackCatalogRecovery(bucket, event, deviceId, capabilitiesResource(agentKind), () => getDeviceCapabilitiesGeneration(deviceId) === generation,
+  trackCatalogRecovery(bucket, event, deviceId, capabilitiesCatalogResource(agentKind), () => getDeviceCapabilitiesGeneration(deviceId) === generation,
     () => fetchCapabilities(agentKind, deviceId));
   for (const listener of bucket) listener(event);
 }
@@ -349,7 +348,7 @@ function recheckWhenRecovered(deviceId: string, agentKind: AgentKind): void {
   const bucket = remoteListeners.get(cacheKey(agentKind, deviceId));
   if (!bucket) return;
   const generation = getDeviceCapabilitiesGeneration(deviceId);
-  trackCatalogRecovery(bucket, { status: 'stale' }, deviceId, capabilitiesResource(agentKind),
+  trackCatalogRecovery(bucket, { status: 'stale' }, deviceId, capabilitiesCatalogResource(agentKind),
     () => getDeviceCapabilitiesGeneration(deviceId) === generation, () => fetchCapabilities(agentKind, deviceId));
 }
 
@@ -425,7 +424,7 @@ async function fetchCapabilities(
   const ip = inflight.get(key);
   if (ip) return ip;
   const refusal = background && deviceId
-    ? getRoutedCatalogReadRefusal(deviceId, capabilitiesResource(agentKind)) : null;
+    ? getRoutedCatalogReadRefusal(deviceId, capabilitiesCatalogResource(agentKind)) : null;
   if (deviceId && refusal) {
     if (cached) return cached;
     notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: refusal.message });
@@ -441,6 +440,7 @@ async function fetchCapabilities(
       : localGen === startGen && localSnapshotRevision === startLocalSnapshotRevision;
 
   const requestedAt = deviceId ? { wall: Date.now(), mono: performance.now() } : null;
+  let ticket: RoutedCatalogReadTicket | null = null;
   let raw: Promise<AgentCapabilities>;
   if (deviceId) {
     const dl = getDeviceLink();
@@ -483,7 +483,8 @@ async function fetchCapabilities(
         throw new Error(message);
       }
     }
-    raw = invokeModelCatalog(dl, deviceId, 'maker:get-capabilities', [agentKind]) as Promise<AgentCapabilities>;
+    ticket = captureRoutedCatalogReadTicket(deviceId, capabilitiesCatalogResource(agentKind));
+    raw = invokeModelCatalog(dl, deviceId, 'maker:get-capabilities', [agentKind], ticket) as Promise<AgentCapabilities>;
   } else {
     const api = getMakerApi();
     if (!api) throw new Error('maker IPC not available');
@@ -520,6 +521,7 @@ async function fetchCapabilities(
           displayCache.delete(key);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Agent capabilities snapshot expired');
         }
+        noteRoutedCatalogSuccess(ticket);
         cache.set(key, caps);
         if (deviceId) displayCache.set(key, caps);
         inflight.delete(key);

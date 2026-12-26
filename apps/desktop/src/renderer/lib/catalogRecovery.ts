@@ -1,8 +1,8 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isModelCatalogTargetDisconnected, isModelCatalogTargetRevoked, modelCatalogTransportDeviceId } from './invokeModelCatalog';
 import {
+  claimRoutedCatalogResume,
   getRoutedCatalogReadRefusal,
-  getRoutedCatalogFailedAt,
   isRoutedCatalogAuthoritativelyAbsent,
   isRoutedCatalogBackgroundRefreshSuppressed,
 } from './routedCatalogAvailability';
@@ -48,9 +48,9 @@ function retry(key: object, entry: Recovery): void {
     cancelCatalogRecovery(key);
     return;
   }
-  if (isBackedOff(entry.deviceId, entry.resource)
-    && performance.now() - getRoutedCatalogFailedAt(entry.deviceId, entry.resource) < REFUSED_RESUME_INTERVAL_MS) return;
   if (document.visibilityState !== 'visible' || isModelCatalogTargetDisconnected(entry.deviceId) || isModelCatalogTargetRevoked(entry.deviceId)) return;
+  if (isBackedOff(entry.deviceId, entry.resource)
+    && !claimRoutedCatalogResume(entry.deviceId, entry.resource, REFUSED_RESUME_INTERVAL_MS)) return;
   clearTimeout(entry.timer);
   entry.running = true;
   void entry.read().catch(() => undefined).finally(() => { entry.running = false; });

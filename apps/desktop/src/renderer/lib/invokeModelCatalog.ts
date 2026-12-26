@@ -5,14 +5,8 @@ import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteP
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { extractIpcError } from '@/utils/ipcError';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
-import { PLUGIN_ENGINES_INVOKE } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
-import {
-  captureRoutedCatalogReadTicket,
-  noteRoutedCatalogRefusal,
-  noteRoutedCatalogSuccess,
-  routedCatalogResource,
-} from './routedCatalogAvailability';
+import { noteRoutedCatalogRefusal, type RoutedCatalogReadTicket } from './routedCatalogAvailability';
 
 export const MODEL_CATALOG_TARGET_OFFLINE = '[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline';
 export const MODEL_CATALOG_TARGET_NOT_CONNECTED = '[DEVICE_LINK_NOT_CONNECTED] Device link is not connected';
@@ -238,21 +232,17 @@ export async function invokeModelCatalog(
   key: string,
   channel: string,
   args: unknown[],
+  ticket: RoutedCatalogReadTicket | null = null,
 ): Promise<unknown> {
   if (isModelCatalogTargetRevoked(key)) {
     throw new Error(MODEL_CATALOG_TARGET_ACCESS_REVOKED);
   }
   const route = parseModelCatalogKey(key);
   if (!route) return link.invoke(key, channel, args);
-  const ticket = captureRoutedCatalogReadTicket(key, routedCatalogResource(channel, args));
   try {
-    const result = await link.invoke(route.taskDeviceId, CONTROLLED_MODEL_CATALOG_CHANNEL, [{
+    return await link.invoke(route.taskDeviceId, CONTROLLED_MODEL_CATALOG_CHANNEL, [{
       op: 'read', agentDeviceId: route.agentDeviceId, channel, args,
     }]);
-    const answeredWithoutSource = channel === PLUGIN_ENGINES_INVOKE.LIST
-      && isProviderShareAgentDeviceId(route.agentDeviceId) && Array.isArray(result) && result.length === 0;
-    if (!answeredWithoutSource) noteRoutedCatalogSuccess(ticket);
-    return result;
   } catch (error) {
     noteRoutedCatalogRefusal(ticket, error);
     throw error;

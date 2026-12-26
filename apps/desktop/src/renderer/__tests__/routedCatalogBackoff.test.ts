@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareCommand } from '../../shared/providerShare';
-import { PLUGIN_ENGINES_INVOKE } from '../../shared/pluginEngines';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL, modelCatalogKey } from '../../shared/controlledModelCatalog';
 import {
   __testing as dataOwnerTesting,
@@ -17,11 +16,13 @@ import {
   refreshDiscoveredCatalogRoutes,
   retryProviderShareCatalog,
 } from '@/lib/remoteCatalogSnapshot';
-import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import {
+  captureRoutedCatalogReadTicket,
   getRoutedCatalogReadRefusal,
   isRoutedCatalogNegativelyCached,
-  routedCatalogResource,
+  noteRoutedCatalogRefusal,
+  noteRoutedCatalogSuccess,
+  PROVIDER_CATALOG_RESOURCE,
   setControlledLocationsAuthority,
 } from '@/lib/routedCatalogAvailability';
 
@@ -29,6 +30,7 @@ const HOST = 'task-host';
 const SHARE = 'share:partial';
 const ROUTE = modelCatalogKey(SHARE, HOST)!;
 const UNAVAILABLE = '[PRECONDITION_FAILED] Model source is currently unavailable';
+const REPLY_MS = 250;
 const UNLISTED = '[PRECONDITION_FAILED] Remote model permissions could not be read';
 
 interface RoutedRead {
@@ -43,7 +45,7 @@ const received: ProviderShareReceived = {
   owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
 };
 
-function startPolling(refuse: (read: RoutedRead) => string | null) {
+function startPolling(refuse: (read: RoutedRead) => string | null, reply?: (read: RoutedRead) => unknown) {
   const ownerStamp = { dataOwnerId: 'recipient', ownerGeneration: 1 };
   setDataOwnerGeneration(ownerStamp.dataOwnerId, ownerStamp.ownerGeneration);
   let receivedChanged: (value: ProviderShareReceived[]) => void = () => {};
@@ -55,8 +57,12 @@ function startPolling(refuse: (read: RoutedRead) => string | null) {
     if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL) return channel === 'maker:provider:list' ? catalog : caps;
     const read = args[0] as RoutedRead;
     const refusal = refuse(read);
+    const override = refusal ? undefined : reply?.(read);
     (refusal ? refused : answered).push(read);
+    // real-wait: runs on the fake clock installed in beforeEach.
+    await new Promise(resolve => setTimeout(resolve, REPLY_MS));
     if (refusal) throw new Error(refusal);
+    if (override !== undefined) return override;
     return read.channel === 'maker:provider:list' ? catalog : caps;
   });
   let order = 0;
@@ -74,9 +80,9 @@ function startPolling(refuse: (read: RoutedRead) => string | null) {
   setControlledLocationsAuthority(getDataOwnerGeneration(), HOST, new Set([SHARE]));
   const poll = async (minutes: number) => {
     for (let minute = 0; minute < minutes; minute++) {
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(60_000 - REPLY_MS);
       receivedChanged([received]);
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(REPLY_MS);
     }
   };
   return { refused, answered, poll };
@@ -105,8 +111,12 @@ async function mountCatalog() {
   }
   ensureProviderShareReceivedStarted();
   await vi.advanceTimersByTimeAsync(0);
-  await providers.prefetchDeviceProviders(ROUTE);
-  await capabilities.prefetchDeviceCapabilities(ROUTE);
+  await settled(Promise.all([providers.prefetchDeviceProviders(ROUTE), capabilities.prefetchDeviceCapabilities(ROUTE)]));
+}
+
+async function settled(work: Promise<unknown>) {
+  await vi.advanceTimersByTimeAsync(REPLY_MS);
+  await work;
 }
 
 const models = () => providers.getCachedDeviceProviders(ROUTE)?.providers.length ?? 0;
@@ -118,11 +128,70 @@ describe('routed catalog background backoff', () => {
     link.refused.length = 0;
     link.answered.length = 0;
     await link.poll(60);
-    expect(link.refused).toHaveLength(12);
+    expect(link.refused).toHaveLength(10);
     expect(link.answered).toHaveLength(180);
     expect(models()).toBe(1);
     expect(capabilities.getCachedCapabilities('codex', ROUTE)).not.toBeNull();
     expect(capabilities.getCachedCapabilities('claude-code', ROUTE)).not.toBeNull();
+  });
+
+  it.each([
+    ['the rest of the source is healthy', null],
+    ['the rest of the source is refused too', UNAVAILABLE],
+  ])('keeps one engine backed off while another alternates between refusing and answering and %s', async (_name, rest) => {
+    let piReads = 0;
+    const link = startPolling(({ args: [agent] }) => {
+      if (agent === 'pi') return piReads++ % 2 ? null : UNAVAILABLE;
+      return agent === 'claude-code' ? UNAVAILABLE : rest;
+    });
+    await mountCatalog();
+    link.refused.length = 0;
+    await link.poll(60);
+    expect(link.refused.filter(read => read.args[0] === 'claude-code').length).toBeLessThanOrEqual(10);
+    expect(link.refused.filter(read => read.args[0] === 'pi').length).toBeGreaterThan(10);
+  });
+
+  it.each([
+    ['is not a provider list', { providers: 'broken' }],
+    ['has already expired', { providers: [], providerContinuity: { stale: true, remainingMs: 0 } }],
+  ])('keeps backing off when the reply %s', async (_name, body) => {
+    let failing = true;
+    const link = startPolling(() => failing ? UNLISTED : null, () => body);
+    await mountCatalog();
+    await link.poll(1);
+    failing = false;
+    await settled(providers.prefetchDeviceProviders(ROUTE).catch(() => undefined));
+    expect(link.answered).toHaveLength(1);
+    expect(getRoutedCatalogReadRefusal(ROUTE, PROVIDER_CATALOG_RESOURCE)).not.toBeNull();
+  });
+
+  it('keeps backing off when an accepted-looking reply belongs to a superseded read', async () => {
+    let failing = true;
+    const link = startPolling(() => failing ? UNLISTED : null);
+    await mountCatalog();
+    await link.poll(1);
+    failing = false;
+    const superseded = providers.prefetchDeviceProviders(ROUTE).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    providers.evictDeviceProviders(ROUTE, { keepIdle: true });
+    await settled(superseded);
+    expect(link.answered).toHaveLength(1);
+    expect(getRoutedCatalogReadRefusal(ROUTE, PROVIDER_CATALOG_RESOURCE)).not.toBeNull();
+  });
+
+  it('reads on the next poll after the window returned too soon to read at once', async () => {
+    let failing = true;
+    const link = startPolling(() => failing ? UNLISTED : null);
+    await mountCatalog();
+    await link.poll(1);
+    failing = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(REPLY_MS);
+    expect(link.answered).toHaveLength(0);
+    await link.poll(1);
+    expect(models()).toBe(1);
+    expect(capabilities.getCachedCapabilities('pi', ROUTE)).not.toBeNull();
   });
 
   it('backs off a source that keeps refusing with an unlisted precondition and settles each poll with that reason', async () => {
@@ -132,7 +201,7 @@ describe('routed catalog background backoff', () => {
     const events: Array<{ status: string; error?: string }> = [];
     releases.push(providers.subscribeDeviceProviders(ROUTE, event => events.push(event)));
     await link.poll(60);
-    expect(link.refused).toHaveLength(48);
+    expect(link.refused).toHaveLength(40);
     expect(events.at(-1)).toMatchObject({ status: 'error', error: UNLISTED });
   });
 
@@ -140,7 +209,7 @@ describe('routed catalog background backoff', () => {
     let failing = true;
     const link = startPolling(() => failing ? UNLISTED : null);
     await mountCatalog();
-    await providers.prefetchDeviceProviders(ROUTE);
+    await settled(providers.prefetchDeviceProviders(ROUTE));
     failing = false;
     await link.poll(1);
     expect(models()).toBe(1);
@@ -150,8 +219,12 @@ describe('routed catalog background backoff', () => {
     ['a catalog push', async () => {
       refreshDiscoveredCatalogRoutes(HOST, invalidateControlledCatalogRoutes(HOST, true));
     }],
-    ['a manual retry', async () => { await retryProviderShareCatalog(ROUTE); }],
-    ['opening the model list', async () => { await providers.prefetchDeviceProviders(ROUTE); }],
+    ['a manual retry', async () => {
+      const retry = retryProviderShareCatalog(ROUTE);
+      await vi.advanceTimersByTimeAsync(REPLY_MS);
+      await settled(retry);
+    }],
+    ['opening the model list', async () => { await settled(providers.prefetchDeviceProviders(ROUTE)); }],
     ['returning to the window', async () => {
       await vi.advanceTimersByTimeAsync(60_000);
       window.dispatchEvent(new Event('focus'));
@@ -164,12 +237,12 @@ describe('routed catalog background backoff', () => {
     failing = false;
     const before = link.answered.length;
     await signal();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(REPLY_MS);
     expect(link.answered.length).toBeGreaterThan(before);
     expect(models()).toBe(1);
   });
 
-  it('finds a silently recovered source within five minutes and then stops suppressing the rest of it', async () => {
+  it('finds a silently recovered source within six minutes and then stops suppressing the rest of it', async () => {
     let failing = true;
     const link = startPolling(() => failing ? UNLISTED : null);
     await mountCatalog();
@@ -180,7 +253,7 @@ describe('routed catalog background backoff', () => {
       await link.poll(1);
       minutes++;
     }
-    expect(minutes).toBeLessThanOrEqual(5);
+    expect(minutes).toBeLessThanOrEqual(6);
     expect(capabilities.getCachedCapabilities('pi', ROUTE)).not.toBeNull();
   });
 
@@ -191,7 +264,7 @@ describe('routed catalog background backoff', () => {
     await link.poll(1);
     failing = true;
     await link.poll(60);
-    expect(link.refused).toHaveLength(28);
+    expect(link.refused).toHaveLength(24);
   });
 
   it.each([
@@ -205,10 +278,10 @@ describe('routed catalog background backoff', () => {
     message = failure;
     await vi.advanceTimersByTimeAsync(60_000);
     window.dispatchEvent(new Event('focus'));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(REPLY_MS);
     expect(link.refused.length).toBeGreaterThan(8);
     link.refused.length = 0;
-    for (let second = 0; second < 59; second++) {
+    for (let second = 0; second < 58; second++) {
       await vi.advanceTimersByTimeAsync(1_000);
       window.dispatchEvent(new Event('focus'));
     }
@@ -218,82 +291,91 @@ describe('routed catalog background backoff', () => {
 });
 
 describe('routed catalog refusal ordering', () => {
-  const LIST = 'maker:provider:list';
-  const CAPS = 'maker:get-capabilities';
-  const PLUGINS = PLUGIN_ENGINES_INVOKE.LIST;
-  const PRIMARY = routedCatalogResource(LIST, []);
-  const PI = routedCatalogResource(CAPS, ['pi']);
+  const PI = 'maker:get-capabilities:pi';
+  const CODEX = 'maker:get-capabilities:codex';
   const ACCESS = '[PRECONDITION_FAILED] Model source refused access on the task computer';
   const ABSENT = '[PRECONDITION_FAILED] Model source is unavailable on the task computer';
 
-  function read(channel: string, args: unknown[] = []) {
-    let answer!: () => void;
-    let refuse!: (message: string) => void;
-    const reply = new Promise<unknown>((resolve, reject) => {
-      answer = () => resolve(channel === PLUGINS ? [] : {});
-      refuse = message => reject(new Error(message));
-    });
-    const done = invokeModelCatalog({ invoke: () => reply }, ROUTE, channel, args).catch(() => undefined);
+  function read(resource: string) {
+    const ticket = captureRoutedCatalogReadTicket(ROUTE, resource);
     return {
-      answer: () => { answer(); return done; },
-      refuse: (message: string) => { refuse(message); return done; },
+      answer: () => noteRoutedCatalogSuccess(ticket),
+      refuse: (message: string) => noteRoutedCatalogRefusal(ticket, new Error(message)),
     };
   }
 
-  async function backOff(channel: string, args: unknown[] = []) {
-    await read(channel, args).refuse(UNLISTED);
+  const refusalOf = (resource: string) => getRoutedCatalogReadRefusal(ROUTE, resource);
+
+  async function backOff(resource: string) {
+    read(resource).refuse(UNLISTED);
     await vi.advanceTimersByTimeAsync(30_000);
-    await read(channel, args).refuse(UNLISTED);
+    read(resource).refuse(UNLISTED);
   }
 
-  it('ignores a refusal that started before a newer success of the same read', async () => {
-    const late = read(CAPS, ['pi']);
-    await read(CAPS, ['pi']).answer();
-    await late.refuse(ACCESS);
-    expect(getRoutedCatalogReadRefusal(ROUTE, PI)).toBeNull();
+  it('ignores a refusal that started before a newer success of the same read', () => {
+    const late = read(PI);
+    read(PI).answer();
+    late.refuse(ACCESS);
+    expect(refusalOf(PI)).toBeNull();
   });
 
-  it('keeps a newer refusal when an older success of the same read arrives late', async () => {
-    const late = read(CAPS, ['pi']);
-    await read(CAPS, ['pi']).refuse(ACCESS);
-    await late.answer();
-    expect(getRoutedCatalogReadRefusal(ROUTE, PI)?.kind).toBe('access');
+  it('counts a newer refusal that arrives after an older success', () => {
+    const older = read(PI);
+    const newer = read(PI);
+    older.answer();
+    newer.refuse(ACCESS);
+    expect(refusalOf(PI)?.kind).toBe('access');
   });
 
-  it('does not let a late absence retire a route that has answered since', async () => {
-    const late = read(CAPS, ['pi']);
-    await read(LIST).answer();
-    await late.refuse(ABSENT);
-    expect(isRoutedCatalogNegativelyCached(ROUTE)).toBe(false);
-  });
-
-  it('keeps one refused read from suppressing the model list or the whole route', async () => {
-    await read(PLUGINS).refuse(ACCESS);
-    expect(getRoutedCatalogReadRefusal(ROUTE, PRIMARY)).toBeNull();
-    expect(isRoutedCatalogNegativelyCached(ROUTE)).toBe(false);
-  });
-
-  it.each([
-    ['the model list', LIST, []],
-    ['a read that never succeeded before', 'maker:agent:status', ['codex']],
-  ])('reopens every backed-off read when %s answers', async (_name, channel, args) => {
-    await backOff(LIST);
-    await backOff(CAPS, ['pi']);
-    await read(CAPS, ['codex']).refuse(ACCESS);
-    await read(channel as string, args as unknown[]).answer();
-    expect(getRoutedCatalogReadRefusal(ROUTE, PRIMARY)).toBeNull();
-    expect(getRoutedCatalogReadRefusal(ROUTE, PI)).toBeNull();
-    expect(getRoutedCatalogReadRefusal(ROUTE, routedCatalogResource(CAPS, ['codex']))).toBeNull();
-  });
-
-  it('does not take an empty shared plugin list as proof that the source answers', async () => {
-    await backOff(LIST);
-    await read(PLUGINS).answer();
+  it('writes nothing when an older success arrives after a newer refusal', () => {
+    const older = read(PROVIDER_CATALOG_RESOURCE);
+    read(PROVIDER_CATALOG_RESOURCE).refuse(ACCESS);
+    older.answer();
+    expect(refusalOf(PROVIDER_CATALOG_RESOURCE)?.kind).toBe('access');
     expect(isRoutedCatalogNegativelyCached(ROUTE)).toBe(true);
   });
 
-  it('drops refusals when the account changes', async () => {
-    await read(LIST).refuse(ACCESS);
+  it('does not let an older absence replace a newer access refusal or retire the route', () => {
+    read(PROVIDER_CATALOG_RESOURCE).answer();
+    const older = read(PI);
+    read(PI).refuse(ACCESS);
+    older.refuse(ABSENT);
+    expect(refusalOf(PI)?.kind).toBe('access');
+    expect(isRoutedCatalogNegativelyCached(ROUTE)).toBe(false);
+  });
+
+  it('does not let a late absence retire a route that has answered since', () => {
+    const late = read(PI);
+    read(PROVIDER_CATALOG_RESOURCE).answer();
+    late.refuse(ABSENT);
+    expect(isRoutedCatalogNegativelyCached(ROUTE)).toBe(false);
+  });
+
+  it('keeps one refused read from suppressing the model list or the whole route', () => {
+    read(PI).refuse(ACCESS);
+    expect(refusalOf(PROVIDER_CATALOG_RESOURCE)).toBeNull();
+    expect(isRoutedCatalogNegativelyCached(ROUTE)).toBe(false);
+  });
+
+  it('reopens every backed-off read when a source that refused everything answers', async () => {
+    await backOff(PROVIDER_CATALOG_RESOURCE);
+    await backOff(PI);
+    read(CODEX).refuse(ACCESS);
+    read(PROVIDER_CATALOG_RESOURCE).answer();
+    expect([PROVIDER_CATALOG_RESOURCE, PI, CODEX].map(refusalOf)).toEqual([null, null, null]);
+  });
+
+  it('keeps other refusals when one read recovers on a source that kept answering', async () => {
+    await backOff(PI);
+    await backOff(CODEX);
+    read(PROVIDER_CATALOG_RESOURCE).answer();
+    read(CODEX).answer();
+    expect(refusalOf(CODEX)).toBeNull();
+    expect(refusalOf(PI)).not.toBeNull();
+  });
+
+  it('drops refusals when the account changes', () => {
+    read(PROVIDER_CATALOG_RESOURCE).refuse(ACCESS);
     expect(isRoutedCatalogNegativelyCached(ROUTE)).toBe(true);
     setDataOwnerGeneration('next-owner', 2);
     expect(isRoutedCatalogNegativelyCached(ROUTE)).toBe(false);

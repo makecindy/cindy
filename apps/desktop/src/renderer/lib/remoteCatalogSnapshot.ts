@@ -107,16 +107,6 @@ export function retryProviderShareCatalog(deviceId: string): Promise<void> {
   return retry;
 }
 
-function readProviders(deviceId: string, background: boolean) {
-  return background && parseModelCatalogKey(deviceId)
-    ? prefetchDeviceProviders(deviceId, { background }) : prefetchDeviceProviders(deviceId);
-}
-
-function readCapabilities(deviceId: string, background: boolean): Promise<void> {
-  return background && parseModelCatalogKey(deviceId)
-    ? prefetchDeviceCapabilities(deviceId, undefined, { background }) : prefetchDeviceCapabilities(deviceId);
-}
-
 function captureRouteEndpoints(deviceId: string): () => boolean {
   const route = parseModelCatalogKey(deviceId);
   if (!route) return () => true;
@@ -356,4 +346,14 @@ export async function refreshRemoteCatalogSnapshot(deviceId: string, notificatio
     { ignoreRouteSuppression },
   );
   await Promise.all([direct, ...activeRoutes]);
+}
+
+function readProviders(deviceId: string, background: boolean) {
+  return background && parseModelCatalogKey(deviceId)
+    ? prefetchDeviceProviders(deviceId, { background }) : prefetchDeviceProviders(deviceId);
+}
+
+function readCapabilities(deviceId: string, background: boolean): Promise<void> {
+  return background && parseModelCatalogKey(deviceId)
+    ? prefetchDeviceCapabilities(deviceId, undefined, { background }) : prefetchDeviceCapabilities(deviceId);
 }
