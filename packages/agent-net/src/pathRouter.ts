@@ -238,7 +238,6 @@ function matchesVpnInterface(address: string, subnets: readonly ParsedSubnet[]):
   const v6 = address.includes(':');
   const parsed = v6 ? parseIPv6(address) : parseIPv4(address);
   if (parsed === null) return false;
-  // Point-to-point tunnels can have arbitrary names and no shared subnet bits.
   return subnets.some((subnet) =>
     subnet.v6 === v6
     && isHostMask(subnet.mask, v6)
