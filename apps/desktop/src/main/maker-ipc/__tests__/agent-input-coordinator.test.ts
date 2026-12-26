@@ -15001,7 +15001,7 @@ describe('AgentInputCoordinator steer transaction', () => {
         item: {
           ...queued,
           files: [{ id: 'img-1', name: 'auto-image.png', ext: '.png', category: 'image' as const,
-            path: localPath, url: localUrl, mimeType: 'image/png', pathOrigin: 'desktop-host' as const }],
+            path: localPath, url: localUrl, mimeType: 'image/png', size: 12, pathOrigin: 'desktop-host' as const }],
           persistedContent: JSON.stringify({
             text: queued.text,
             images: [{ url: localUrl, originalName: 'auto-image.png', mimeType: 'image/png' }],
