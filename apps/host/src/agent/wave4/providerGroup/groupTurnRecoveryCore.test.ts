@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AgentInputCoordinator } from '../../../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { InterruptedTurnAutoResumeGuard } from '../../../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import type { AgentInputQueuedMessage } from '../../../../../desktop/src/shared/agentInputQueue.ts';
 import type { ProviderGroupTurnErrorHooks } from '../../../../../desktop/src/main/provider-group/service.ts';
 import { createHostSchedulerRecoveryRegistry } from './schedulerRecoveryRegistryCore.ts';
@@ -328,7 +329,29 @@ test('the candidate check never throws, defers to the executor and the core has 
   assert.equal(h.recovery.providerGroupSwitchCandidate(SESSION, signals, queued()), null);
   const quiet = await harness({ mayHandle: false });
   assert.equal(quiet.recovery.providerGroupSwitchCandidate(SESSION, signals, queued()), null);
-  assert.deepEqual(Object.keys(quiet.recovery).sort(), ['dispose', 'lease', 'onUsageLimitedTurnError', 'providerGroupSwitchCandidate']);
+  assert.deepEqual(Object.keys(quiet.recovery).sort(), ['dispose', 'lease', 'onUsageLimitedTurnError', 'providerGroupSwitchCandidate', 'retireRuns']);
+});
+
+test('retireRuns fences in-flight runs and settles hung scheduler runs immediately without disposing the core', async () => {
+  const h = await harness({ registry: true, resumable: true });
+  const failures: Array<string | undefined> = [];
+  h.registry!.onAutoResumeFailed(SESSION, 'run', error => { failures.push(error); });
+  h.recovery.onUsageLimitedTurnError(SESSION, schedulerSignals, schedulerItem(), 7);
+  await flush();
+  assert.equal(h.registry!.get(SESSION)?.providerGroupPending, true);
+  h.recovery.retireRuns();
+  assert.equal(h.calls.timers.every(timer => timer.cleared), true);
+  assert.deepEqual(failures, ['Selected model is at capacity']);
+  assert.equal(h.registry!.get(SESSION), undefined);
+  assert.equal(h.recovery.lease.leaseRecovery(SESSION, 7), null);
+  first(h).hooks.fallback?.(7);
+  first(h).done.resolve();
+  await flush();
+  assert.deepEqual(failures, ['Selected model is at capacity']);
+  assert.equal(h.calls.waits.length, 0);
+  h.recovery.onUsageLimitedTurnError(SESSION, schedulerSignals, schedulerItem(), 8);
+  await flush();
+  assert.equal(h.calls.executor.length, 2);
 });
 
 test('dispose retires every run and timer', async () => {
@@ -622,6 +645,7 @@ test('a superseded or disposed run never fires its old timer, releases the new h
   const oldExec = superseded.calls.executor[0]!;
   superseded.recovery.onUsageLimitedTurnError(SESSION, signals, queued(), token(superseded));
   assert.equal(oldTimer.cleared, true);
+  assert.equal(superseded.calls.budgetReleases, 1);
   oldTimer.fn();
   oldExec.hooks.beforeFallback?.();
   oldExec.hooks.resumed?.();
@@ -629,7 +653,7 @@ test('a superseded or disposed run never fires its old timer, releases the new h
   await flush();
   assert.deepEqual(superseded.calls.releases, []);
   assert.deepEqual(superseded.calls.discards, []);
-  assert.equal(superseded.calls.budgetReleases, 0);
+  assert.equal(superseded.calls.budgetReleases, 1);
   assert.equal(superseded.coordinator.getProviderGroupSwitchHoldId(SESSION), 1);
 
   const disposed = await harness({ realHeld: true, registry: true });
@@ -675,4 +699,316 @@ test('early exits settle providerGroupOnly scheduler pending runs and release ho
   await flush();
   assert.equal(holdFree.calls.budgetReleases, 0);
   assert.deepEqual(holdFree.calls.waits, []);
+});
+
+test('retireRuns releases each in-flight run budget once without affecting late callbacks or successor runs', async () => {
+  const h = await harness({ realHeld: true });
+  await failTurn(h);
+  const firstRun = first(h);
+  h.recovery.retireRuns();
+  assert.equal(h.calls.budgetReleases, 1);
+
+  firstRun.done.reject(new Error('late after retire'));
+  await flush();
+  assert.equal(h.calls.budgetReleases, 1);
+
+  h.coordinator.releaseProviderGroupSwitchHold(SESSION, 1);
+  h.rebuild();
+  await failTurn(h);
+  assert.equal(h.coordinator.getProviderGroupSwitchHoldId(SESSION), 1);
+  const secondRun = h.calls.executor[1]!;
+  assert.equal(h.calls.budgetReleases, 1);
+  firstRun.hooks.fallback?.(firstRun.token);
+  firstRun.hooks.resumed?.();
+  assert.equal(h.calls.budgetReleases, 1);
+
+  h.recovery.retireRuns();
+  assert.equal(h.calls.budgetReleases, 2);
+  secondRun.done.reject(new Error('second late after retire'));
+  await flush();
+  assert.equal(h.calls.budgetReleases, 2);
+
+  const realGuard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug() {}, warn() {} } } as never);
+  const realExecs: Array<{ done: PromiseWithResolvers<void> }> = [];
+  const realRecovery = createHostGroupTurnRecovery({
+    executor: () => ({
+      mayHandleTurnError: () => true,
+      onTurnError: () => {
+        const done = Promise.withResolvers<void>();
+        realExecs.push({ done });
+        return done.promise;
+      },
+    }),
+    canRetry: () => true,
+    isWorker: () => false,
+    acceptsAccountsExhausted: () => true,
+    ownerKey: () => 'owner-a',
+    holdGeneration: () => 1,
+    coordinator: {
+      scheduledQuotaOrigin: () => undefined,
+      getProviderGroupSwitchHoldId: () => 1,
+      setProviderGroupSwitchHoldProgress: () => false,
+      resumeAfterProviderGroupDeclined: () => false,
+      leaseUsageLimitRecovery: () => null,
+      isRecoveryLeaseCurrent: () => false,
+      rearmUsageLimitWait: () => null,
+      cancelUsageLimitWait: () => ({}) as never,
+    },
+    budget: {
+      isExhausted: id => realGuard.isBudgetExhausted(id),
+      claim: id => realGuard.claimExternalAutomaticRecovery(id).action === 'allow',
+      release: id => { realGuard.releaseExternalAutomaticRecovery(id); },
+    },
+    scheduler: null,
+    waitForReset: async () => true,
+    held: { release() {}, discard() {}, adopt() {}, hasWorkerTerminal: () => false, noteUserAction() {} },
+    holdMaxMs: 180_000,
+    setTimer: () => ({}),
+    clearTimer() {},
+    log: { warn() {} },
+  });
+  for (let i = 0; i < 3; i++) {
+    assert.equal(realGuard.claimExternalAutomaticRecovery(SESSION).action, 'allow');
+    realRecovery.onUsageLimitedTurnError(SESSION, signals, queued(`rc-${i}`), i + 1);
+    realRecovery.retireRuns();
+    realExecs[i]!.done.reject(new Error(`late-${i}`));
+  }
+  await flush();
+  assert.equal(realGuard.isBudgetExhausted(SESSION), false);
+  assert.equal(realGuard.claimExternalAutomaticRecovery(SESSION).action, 'allow');
+  realRecovery.onUsageLimitedTurnError(SESSION, signals, queued('rc-next'), 99);
+  assert.equal(realGuard.commitExternalAutomaticRecovery(SESSION), true);
+  assert.equal(realGuard.commitExternalAutomaticRecovery(SESSION), false);
+
+  const sched = await harness({ registry: true, claim: true });
+  sched.recovery.onUsageLimitedTurnError(SESSION, schedulerSignals, schedulerItem(), 7);
+  const schedRun = first(sched);
+  sched.recovery.retireRuns();
+  assert.equal(sched.calls.budgetReleases, 1);
+  schedRun.done.reject(new Error('late scheduler reject'));
+  await flush();
+  assert.equal(sched.calls.budgetReleases, 1);
+
+  const groupOnly = await harness();
+  groupOnly.recovery.onUsageLimitedTurnError(SESSION, signals, queued(), 9, true);
+  const groupOnlyRun = first(groupOnly);
+  groupOnly.recovery.retireRuns();
+  assert.equal(groupOnly.calls.budgetReleases, 1);
+  groupOnlyRun.done.reject(new Error('late groupOnly reject'));
+  await flush();
+  assert.equal(groupOnly.calls.budgetReleases, 1);
+});
+
+test('retireRuns does not double-release a run whose budget was already committed or handed back by executor hooks', async () => {
+  for (const mode of ['continuing', 'resumed', 'beforeFallback', 'fallback', 'notHandled', 'accountsExhausted'] as const) {
+    const h = await harness({ realHeld: true, resumable: true });
+    await failTurn(h);
+    const run = first(h);
+    if (mode === 'continuing') run.hooks.continuing?.();
+    else if (mode === 'resumed') run.hooks.resumed?.();
+    else if (mode === 'beforeFallback') run.hooks.beforeFallback?.();
+    else if (mode === 'fallback') run.hooks.fallback?.(run.token);
+    else if (mode === 'notHandled') run.hooks.notHandled?.(run.token);
+    else run.hooks.accountsExhausted?.(run.token);
+    h.recovery.retireRuns();
+    run.done.reject(new Error(`late after ${mode}`));
+    await flush();
+    assert.equal(h.calls.budgetReleases, 0, mode);
+  }
+});
+
+test('a superseding run on the same session returns the superseded run budget once and keeps the new run budget intact', async () => {
+  const h = await harness({ realHeld: true });
+  await failTurn(h);
+  const oldRun = first(h);
+  h.recovery.onUsageLimitedTurnError(SESSION, signals, queued(), token(h));
+  const newRun = h.calls.executor[1]!;
+  assert.equal(h.calls.budgetReleases, 1);
+
+  oldRun.done.reject(new Error('old superseded reject'));
+  await flush();
+  assert.equal(h.calls.budgetReleases, 1);
+
+  newRun.done.reject(new Error('new run failure'));
+  await flush();
+  assert.equal(h.calls.budgetReleases, 2);
+});
+
+test('retireRuns returns budget to the guard captured at claim time and never decrements a rebuilt guard', async () => {
+  let activeGuardReleases = 0;
+  let oldGuardReleases = 0;
+  const guard1 = {
+    isExhausted: () => false,
+    claim: () => true,
+    release: () => { oldGuardReleases++; },
+  };
+  const guard2 = {
+    isExhausted: () => false,
+    claim: () => true,
+    release: () => { activeGuardReleases++; },
+  };
+  let currentBudget = guard1;
+  let owner = 'owner-a';
+  let generation = 1;
+  const executor: HostGroupTurnExecutor = {
+    mayHandleTurnError: () => true,
+    onTurnError: () => new Promise<void>(() => {}),
+  };
+  const recovery = createHostGroupTurnRecovery({
+    executor: () => executor,
+    canRetry: () => true,
+    isWorker: () => false,
+    acceptsAccountsExhausted: () => true,
+    ownerKey: () => owner,
+    holdGeneration: () => generation,
+    coordinator: {
+      scheduledQuotaOrigin: () => undefined,
+      getProviderGroupSwitchHoldId: () => 1,
+      setProviderGroupSwitchHoldProgress: () => false,
+      resumeAfterProviderGroupDeclined: () => false,
+      leaseUsageLimitRecovery: () => null,
+      isRecoveryLeaseCurrent: () => false,
+      rearmUsageLimitWait: () => null,
+      cancelUsageLimitWait: () => ({}) as never,
+    },
+    get budget() { return currentBudget; },
+    scheduler: null,
+    waitForReset: async () => true,
+    held: { release() {}, discard() {}, adopt() {}, hasWorkerTerminal: () => false, noteUserAction() {} },
+    holdMaxMs: 180_000,
+    setTimer: () => ({}),
+    clearTimer() {},
+    log: { warn() {} },
+  });
+  recovery.onUsageLimitedTurnError(SESSION, signals, queued(), 1);
+  owner = 'owner-b';
+  generation++;
+  currentBudget = guard2;
+  recovery.retireRuns();
+  assert.equal(oldGuardReleases, 1);
+  assert.equal(activeGuardReleases, 0);
+
+  const shared = await harness({ realHeld: true });
+  await failTurn(shared);
+  shared.setOwner('owner-b');
+  shared.recovery.retireRuns();
+  assert.equal(shared.calls.budgetReleases, 0);
+
+  const sharedGen = await harness({ realHeld: true });
+  await failTurn(sharedGen);
+  sharedGen.bumpGeneration();
+  sharedGen.recovery.retireRuns();
+  assert.equal(sharedGen.calls.budgetReleases, 0);
+});
+
+test('retireRuns skips release for unbudgeted runs, isolates release throws, avoids double release on prep throw, and skips superseded runs after continuing', async () => {
+  const unbudgeted = await harness();
+  unbudgeted.recovery.onUsageLimitedTurnError(SESSION, signals, queued(), 11);
+  unbudgeted.recovery.onUsageLimitedTurnError(SESSION, signals, queued('c2'), 12);
+  unbudgeted.recovery.retireRuns();
+  assert.equal(unbudgeted.calls.budgetReleases, 0);
+
+  const supersededContinued = await harness({ realHeld: true });
+  await failTurn(supersededContinued);
+  first(supersededContinued).hooks.continuing?.();
+  supersededContinued.recovery.onUsageLimitedTurnError(SESSION, signals, queued('c2'), token(supersededContinued));
+  assert.equal(supersededContinued.calls.budgetReleases, 0);
+
+  let releaseCalls = 0;
+  const warned: string[] = [];
+  const failures: string[] = [];
+  const registry = createHostSchedulerRecoveryRegistry({
+    coordinator: () => ({}) as never,
+    clearUsageWait() {},
+    clearNetworkWait() {},
+    teardown() {},
+    failureDetail: m => m,
+    log: { info() {} },
+  });
+  registry.onAutoResumeFailed('s-a', 'r-a', () => { failures.push('s-a'); });
+  registry.onAutoResumeFailed('s-b', 'r-b', () => { failures.push('s-b'); });
+  const throwingRecovery = createHostGroupTurnRecovery({
+    executor: () => ({ mayHandleTurnError: () => true, onTurnError: () => new Promise<void>(() => {}) }),
+    canRetry: () => true,
+    isWorker: () => false,
+    acceptsAccountsExhausted: () => true,
+    ownerKey: () => 'owner-a',
+    holdGeneration: () => 1,
+    coordinator: {
+      scheduledQuotaOrigin: () => undefined,
+      getProviderGroupSwitchHoldId: () => null,
+      setProviderGroupSwitchHoldProgress: () => false,
+      resumeAfterProviderGroupDeclined: () => false,
+      leaseUsageLimitRecovery: () => null,
+      isRecoveryLeaseCurrent: () => false,
+      rearmUsageLimitWait: () => null,
+      cancelUsageLimitWait: () => ({}) as never,
+    },
+    budget: {
+      isExhausted: () => false,
+      claim: () => true,
+      release: sessionId => {
+        releaseCalls++;
+        if (sessionId === 's-a') throw new Error('release boom');
+      },
+    },
+    scheduler: registry,
+    waitForReset: async () => true,
+    held: { release() {}, discard() {}, adopt() {}, hasWorkerTerminal: () => false, noteUserAction() {} },
+    holdMaxMs: 180_000,
+    setTimer: () => ({}),
+    clearTimer() {},
+    log: { warn: msg => { warned.push(msg); } },
+  });
+  throwingRecovery.onUsageLimitedTurnError('s-a', schedulerSignals, { ...queued(), origin: { kind: 'scheduler', runId: 'r-a' } } as AgentInputQueuedMessage, 1);
+  throwingRecovery.onUsageLimitedTurnError('s-b', schedulerSignals, { ...queued('c2'), origin: { kind: 'scheduler', runId: 'r-b' } } as AgentInputQueuedMessage, 2);
+  throwingRecovery.retireRuns();
+  assert.equal(releaseCalls, 2);
+  assert.deepEqual(failures.sort(), ['s-a', 's-b']);
+  assert.equal(warned.length, 1);
+
+  let prepReleases = 0;
+  const prepRecovery = createHostGroupTurnRecovery({
+    executor: () => null,
+    canRetry: () => true,
+    isWorker: () => false,
+    acceptsAccountsExhausted: () => true,
+    ownerKey: () => 'owner-a',
+    holdGeneration: () => 1,
+    coordinator: {
+      scheduledQuotaOrigin: () => undefined,
+      getProviderGroupSwitchHoldId: () => null,
+      setProviderGroupSwitchHoldProgress: () => false,
+      resumeAfterProviderGroupDeclined: () => false,
+      leaseUsageLimitRecovery: () => null,
+      isRecoveryLeaseCurrent: () => false,
+      rearmUsageLimitWait: () => null,
+      cancelUsageLimitWait: () => ({}) as never,
+    },
+    budget: {
+      isExhausted: () => false,
+      release: () => { prepReleases++; },
+    },
+    scheduler: {
+      openUsageLimit: (sessionId, runId, attemptToken) => ({
+        sessionId,
+        runId,
+        attemptToken,
+        usageLimitToken: attemptToken,
+        providerGroupPending: true,
+        error: 'x',
+      } as never),
+      settleGroupPending: () => { throw new Error('settle boom'); },
+      get: () => undefined,
+      notifyFailed() {},
+    },
+    waitForReset: async () => true,
+    held: { release() {}, discard() {}, adopt() {}, hasWorkerTerminal: () => false, noteUserAction() {} },
+    holdMaxMs: 180_000,
+    setTimer: () => ({}),
+    clearTimer() {},
+    log: { warn() {} },
+  });
+  prepRecovery.onUsageLimitedTurnError(SESSION, schedulerSignals, schedulerItem(), 5, true);
+  assert.equal(prepReleases, 1);
 });

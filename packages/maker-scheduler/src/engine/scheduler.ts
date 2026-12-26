@@ -631,7 +631,7 @@ export class Scheduler extends EventEmitter {
   private lastPreGateTimeoutLogAt = 0;
   private lastExpireWriteBackoffLogAt = 0;
   private readonly inflightAttempts = new Map<string, InflightAttempt>();
-  private readonly automaticFireSettlements = new Map<string, Promise<void>>();
+  private readonly attemptSettlements = new Map<string, Promise<void>>();
   private readonly automaticDispatchSchedules = new Map<string, Schedule>();
   private readonly manualContinuations = new Map<string, string | null>();
   private readonly waitingSchedules = new Map<string, SchedulerWaitingSchedule>();
@@ -847,7 +847,7 @@ export class Scheduler extends EventEmitter {
     this.lastExpireWriteBackoffLogAt = 0;
     this.inflightControllers.clear();
     this.inflightByschedule.clear();
-    this.automaticFireSettlements.clear();
+    this.attemptSettlements.clear();
     this.consecutiveDeferrals.clear();
     this.consecutivePermissionBlocks.clear();
     this.persistentPrecheck.clear();
@@ -1457,13 +1457,13 @@ export class Scheduler extends EventEmitter {
     });
     this.automaticDispatchSchedules.set(runId, schedule);
     const settlement = Promise.withResolvers<void>();
-    this.automaticFireSettlements.set(runId, settlement.promise);
+    this.attemptSettlements.set(runId, settlement.promise);
     try {
       await this.fireOneInner(schedule, runId, this.captureFireContext?.(), sleepCatchUpPlannedAt);
     } finally {
       this.automaticDispatchSchedules.delete(runId);
       this.finishInflightAttempt(runId);
-      this.automaticFireSettlements.delete(runId);
+      this.attemptSettlements.delete(runId);
       settlement.resolve();
     }
   }
@@ -2323,6 +2323,7 @@ export class Scheduler extends EventEmitter {
         return { runId, deferred: true };
       }
       if (!current) throw new Error(`Schedule not found: ${id}`);
+      if (current.status !== 'active') return { runId, deferred: true };
       loaded = current;
       precheckOnly = this.usesPrecheckPool(current);
       if (!(this.availableAdmissionSlots(precheckOnly) > 0)) return { runId, deferred: true };
@@ -2339,12 +2340,16 @@ export class Scheduler extends EventEmitter {
       ...(manualAdmissionBypass ? { bypassExecutionSlotGate: true } : {}),
     });
     let detached = false;
+    const settlement = Promise.withResolvers<void>();
+    this.attemptSettlements.set(runId, settlement.promise);
     try {
       return await this.runNowInner(id, runId, options, undefined, this.runner, assertFireContext, loaded, () => {
         detached = true;
       });
     } finally {
       if (!detached) this.finishInflightAttempt(runId);
+      this.attemptSettlements.delete(runId);
+      settlement.resolve();
     }
   }
 
@@ -2379,10 +2384,14 @@ export class Scheduler extends EventEmitter {
         targetSessionId: sessionId,
       });
       this.buildOnTurnActive(run.id)(sessionId);
+      const settlement = Promise.withResolvers<void>();
+      this.attemptSettlements.set(run.id, settlement.promise);
       const completion = this.runNowInner(run.scheduleId, run.id, undefined, run, runner, assertFireContext)
         .finally(() => {
           this.finishInflightAttempt(run.id);
           this.manualContinuations.delete(sessionId);
+          this.attemptSettlements.delete(run.id);
+          settlement.resolve();
         });
       return { completion };
     } catch (error) {
@@ -3682,9 +3691,8 @@ export class Scheduler extends EventEmitter {
     }
     const prewarming = [...this.inflightAttempts.values()].filter((attempt) =>
       attempt.scheduleId === scheduleId &&
-      attempt.source === 'automatic' &&
       !attempt.controllerRegistered &&
-      (attempt.phase === 'claiming' || attempt.phase === 'persisting') &&
+      (attempt.phase === 'claiming' || attempt.phase === 'loading' || attempt.phase === 'persisting') &&
       !exempt?.has(attempt.runId),
     );
     const prewarmingRunIds = new Set(prewarming.map((attempt) => attempt.runId));
@@ -3701,7 +3709,7 @@ export class Scheduler extends EventEmitter {
         }
       }
       for (const runId of prewarmingRunIds) {
-        if (this.automaticFireSettlements.has(runId)) n += 1;
+        if (this.attemptSettlements.has(runId)) n += 1;
       }
       return n;
     };
