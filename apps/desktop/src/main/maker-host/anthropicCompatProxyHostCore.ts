@@ -155,8 +155,6 @@ export interface AnthropicCompatProxyHostPorts {
 
 function omitProviderModelReasoning(row: ProviderModelRecord): ProviderModelRecord {
   if (row.reasoning && row.execution.pi.compat?.requiresReasoningContentOnAssistantMessages === true) {
-    // Keep reasoning enabled so pi-ai continues backfilling reasoning_content on historical tool turns,
-    // while suppressing all outbound reasoning control fields.
     return {
       ...row,
       efforts: [],
