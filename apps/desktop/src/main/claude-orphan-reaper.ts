@@ -3,9 +3,20 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
+import {
+  buildWindowsClaudeScanScript,
+  mayReapWindowsClaude,
+  parseWindowsClaudeScanLine,
+  windowsClaudeIdentity,
+  type ProcessRow,
+} from './claudeOrphanReaperCore.js';
 import { createLogger } from './logger';
 import {
   describeSafeWin32Error,
+  fileTimeToDotNetTicks,
+  getWin32StructLayouts,
+  PROCESS_BASIC_INFORMATION,
+  readWin32ProcessIdentityNative,
   redactDiagnosticPaths,
   terminateWin32PinnedProcessTreeNative,
   type Win32NativePinnedKillResult,
@@ -41,35 +52,7 @@ export interface ReaperResult {
   durationMs: number;
 }
 
-interface ProcessRow {
-  pid: number;
-  ppid: number;
-  cmdLine: string;
-}
-
-function parseProcessLine(line: string): ProcessRow | null {
-  const parts = line.split('|');
-  if (parts.length < 3) return null;
-
-  const pid = Number.parseInt(parts[0]?.trim() ?? '', 10);
-  const ppid = Number.parseInt(parts[1]?.trim() ?? '', 10);
-  if (!Number.isFinite(pid) || !Number.isFinite(ppid)) return null;
-
-  return {
-    pid,
-    ppid,
-    cmdLine: parts.slice(2).join('|').trim(),
-  };
-}
-
-const WINDOWS_SCAN_SCRIPT = [
-  'Get-CimInstance Win32_Process -Filter "Name=\'claude.exe\'" |',
-  'ForEach-Object {',
-  '  $cmd = ([string]$_.CommandLine) -replace "`r|`n", " "',
-  '  Write-Output ("{0}|{1}|{2}" -f $_.ProcessId, $_.ParentProcessId, $cmd)',
-  '}',
-].join('\n');
-const WINDOWS_SCAN_ARGS = ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_SCAN_SCRIPT];
+const WINDOWS_SCAN_ARGS = ['-NoProfile', '-NonInteractive', '-Command', buildWindowsClaudeScanScript(process.pid)];
 const WINDOWS_SCAN_TIMEOUT_MS = 5000;
 const POSIX_PS_ARGS = ['-A', '-o', 'pid=,ppid=,command='];
 const POSIX_PS_TIMEOUT_MS = 1500;
@@ -117,6 +100,7 @@ interface WindowsNativeClaudeApi {
   process32FirstW: Win32NativeCall;
   process32NextW: Win32NativeCall;
   openProcess: Win32NativeCall;
+  getProcessTimes: Win32NativeCall;
   queryFullProcessImageNameW: Win32NativeCall;
   ntQueryInformationProcess: Win32NativeCall | null;
   getLastError: Win32NativeCall;
@@ -160,6 +144,21 @@ function getProcessEntryLayout(pointerSize: 4 | 8): ProcessEntryLayout {
 
 function normalizeWindowsCommandLine(raw: string): string {
   return raw.replace(/\0+$/, '').replace(/\r|\n/g, ' ').trim();
+}
+
+function readCreationTimeTicksNative(
+  api: WindowsNativeClaudeApi, handle: Win32Handle, pid: number, ppid: number,
+): string | null {
+  if (!api.ntQueryInformationProcess) return null;
+  const layout = getWin32StructLayouts(api.layout.pointerSize).processBasicInformation;
+  const basic = Buffer.alloc(layout.size);
+  const status = api.ntQueryInformationProcess(handle, PROCESS_BASIC_INFORMATION, basic, basic.length, Buffer.alloc(4));
+  if (Number(status) < 0 || basic.readUInt32LE(layout.uniqueProcessIdOffset) !== pid
+    || basic.readUInt32LE(layout.inheritedFromUniqueProcessIdOffset) !== ppid) return null;
+  const created = Buffer.alloc(8);
+  const unused = Buffer.alloc(8);
+  if (Number(api.getProcessTimes(handle, created, unused, unused, unused)) === 0) return null;
+  return fileTimeToDotNetTicks(created.readBigUInt64LE(0));
 }
 
 function readProcessCommandLineNative(api: WindowsNativeClaudeApi, handle: Win32Handle): string {
@@ -208,6 +207,10 @@ function readProcessCommandLineNative(api: WindowsNativeClaudeApi, handle: Win32
     }
   }
 
+  return '';
+}
+
+function readProcessImageNative(api: WindowsNativeClaudeApi, handle: Win32Handle): string {
   let chars = INITIAL_IMAGE_NAME_CHARS;
   const lenBuf = Buffer.alloc(4);
   while (chars <= MAX_IMAGE_NAME_CHARS) {
@@ -247,6 +250,7 @@ export function createWindowsNativeClaudeScanner(
     process32FirstW: kernel32.func('int Process32FirstW(intptr_t, void *)'),
     process32NextW: kernel32.func('int Process32NextW(intptr_t, void *)'),
     openProcess: kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)'),
+    getProcessTimes: kernel32.func('int GetProcessTimes(intptr_t, void *, void *, void *, void *)'),
     queryFullProcessImageNameW: kernel32.func(
       'int QueryFullProcessImageNameW(intptr_t, uint32_t, void *, void *)',
     ),
@@ -274,15 +278,19 @@ export function createWindowsNativeClaudeScanner(
           const pid = entry.readUInt32LE(api.layout.pidOffset);
           const ppid = entry.readUInt32LE(api.layout.ppidOffset);
           let cmdLine = '';
+          let executablePath = '';
+          let creationTimeTicks: string | null = null;
           const handle = api.openProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
           if (!isInvalidWin32Handle(handle)) {
             try {
+              executablePath = readProcessImageNative(api, handle);
               cmdLine = readProcessCommandLineNative(api, handle);
+              if (cmdLine) creationTimeTicks = readCreationTimeTicksNative(api, handle, pid, ppid);
             } finally {
               api.closeHandle(handle);
             }
           }
-          rows.push({ pid, ppid, cmdLine });
+          rows.push({ pid, ppid, cmdLine: cmdLine || executablePath, creationTimeTicks, executablePath });
         }
         entry.writeUInt32LE(api.layout.size, 0);
       } while (Number(api.process32NextW(snapshot, entry)) !== 0);
@@ -358,7 +366,7 @@ function parseWindowsScanOutput(stdout: string): ProcessRow[] {
     .map((line) => line.trim())
     .filter(Boolean);
   const rows = lines
-    .map(parseProcessLine)
+    .map(parseWindowsClaudeScanLine)
     .filter((row): row is ProcessRow => row !== null);
   if (lines.length > 0 && rows.length === 0) {
     log.warn('windows claude scan output unparseable; scan is likely broken', {
@@ -708,6 +716,20 @@ export function killProcessTree(pid: number, childrenByParent: Map<number, numbe
   }
 }
 
+function mayReap(proc: ProcessRow): boolean {
+  if (process.platform !== 'win32') return true;
+  return mayReapWindowsClaude(proc, process.pid, () => {
+    const identity = readWin32ProcessIdentityNative(process.pid);
+    return identity.status === 'ok' ? identity.creationTimeTicks : null;
+  });
+}
+
+function killScannedTree(proc: ProcessRow, scan: ScanResult): boolean {
+  if (process.platform !== 'win32') return killProcessTree(proc.pid, scan.childrenByParent);
+  const identity = windowsClaudeIdentity(proc);
+  return identity !== null && killProcessTree(proc.pid, scan.childrenByParent, identity);
+}
+
 export function reapClaudeOrphansSync(): ReaperResult {
   const start = Date.now();
   let scan: ScanResult = { rows: [], childrenByParent: new Map() };
@@ -724,15 +746,15 @@ export function reapClaudeOrphansSync(): ReaperResult {
   let killedHistoricalOrphans = 0;
 
   for (const proc of scan.rows) {
-    if (proc.pid === process.pid) continue;
+    if (proc.pid === process.pid || !mayReap(proc)) continue;
 
     if (proc.ppid === process.pid) {
-      if (killProcessTree(proc.pid, scan.childrenByParent)) killedSelfSpawned += 1;
+      if (killScannedTree(proc, scan)) killedSelfSpawned += 1;
       continue;
     }
 
     if (hasXdtClaudeMarker(proc.cmdLine) && !isParentAlive(proc.ppid)) {
-      if (killProcessTree(proc.pid, scan.childrenByParent)) killedHistoricalOrphans += 1;
+      if (killScannedTree(proc, scan)) killedHistoricalOrphans += 1;
     }
   }
 
@@ -746,18 +768,14 @@ export function reapClaudeOrphansSync(): ReaperResult {
   return result;
 }
 
-async function killProcessTreeAsync(
-  pid: number,
-  childrenByParent: Map<number, number[]>,
-): Promise<boolean> {
+async function killScannedTreeAsync(proc: ProcessRow, scan: ScanResult): Promise<boolean> {
+  const { pid } = proc;
   try {
     if (process.platform === 'win32') {
-      await execFileText('taskkill', ['/T', '/F', '/PID', String(pid)], {
-        timeout: 1000,
-        windowsHide: true,
-      });
+      const identity = windowsClaudeIdentity(proc);
+      return identity !== null && (await killPinnedWindowsProcessTreeAsync(pid, identity)).status === 'terminated';
     } else {
-      const pids = collectPosixDescendants(pid, childrenByParent);
+      const pids = collectPosixDescendants(pid, scan.childrenByParent);
       try {
         await execFileText('kill', ['-9', ...pids.map(String)], { timeout: 1000 });
       } catch (err) {
@@ -788,9 +806,9 @@ export async function reapHistoricalClaudeOrphans(): Promise<ReaperResult> {
 
   let killedHistoricalOrphans = 0;
   for (const proc of scan.rows) {
-    if (proc.pid === process.pid || proc.ppid === process.pid) continue;
+    if (proc.pid === process.pid || proc.ppid === process.pid || !mayReap(proc)) continue;
     if (hasXdtClaudeMarker(proc.cmdLine) && !isParentAlive(proc.ppid)) {
-      if (await killProcessTreeAsync(proc.pid, scan.childrenByParent)) killedHistoricalOrphans += 1;
+      if (await killScannedTreeAsync(proc, scan)) killedHistoricalOrphans += 1;
     }
   }
 

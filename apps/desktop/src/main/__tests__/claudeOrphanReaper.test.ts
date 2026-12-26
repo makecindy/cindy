@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const logger = {
@@ -13,6 +14,14 @@ type ExecFileSyncMock = ReturnType<typeof vi.fn>;
 type SpawnSyncMock = ReturnType<typeof vi.fn>;
 
 const originalPlatform = process.platform;
+const CINDY_STARTED = '639000000100000000';
+const BEFORE_CINDY = '639000000000000000';
+const AFTER_CINDY = '639000000200000000';
+const MANAGED_CLAUDE = 'C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe';
+const USER_CLAUDE = 'C:\\Users\\me\\.local\\bin\\claude.exe';
+
+const WINDOWS_TIMES = `${AFTER_CINDY}|${CINDY_STARTED}|${AFTER_CINDY}|${MANAGED_CLAUDE}`;
+const pinnedKill = vi.fn((_pid: number, _identity: { start: string }) => ({ status: 'terminated' }));
 
 function setPlatform(platform: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', {
@@ -33,10 +42,14 @@ async function importReaper(options: {
   execFile?: ReturnType<typeof vi.fn>;
   execFileSync?: ExecFileSyncMock;
   spawnSync?: SpawnSyncMock;
-  nativeScanner?: (() => Array<{ pid: number; ppid: number; cmdLine: string }> | null) | 'default';
-  nativePinnedKill?: () => unknown;
+  nativeScanner?:
+    | (() => Array<{ pid: number; ppid: number; cmdLine: string; executablePath?: string; creationTimeTicks?: string | null }> | null)
+    | 'default';
+  nativePinnedKill?: (pid: number, identity: { start: string; executable: string; commandHash: string }) => unknown;
+  currentProcessTicks?: string | null;
 }) {
   vi.resetModules();
+  pinnedKill.mockClear();
   setPlatform(options.platform);
   vi.doMock('../logger', () => ({
     createLogger: () => logger,
@@ -46,18 +59,22 @@ async function importReaper(options: {
     execFileSync: options.execFileSync ?? vi.fn(),
     spawnSync: options.spawnSync ?? vi.fn(),
   }));
-  if (options.nativePinnedKill) {
-    const nativePinnedKill = options.nativePinnedKill;
-    vi.doMock('../utils/win32NativeProbe.js', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('../utils/win32NativeProbe.js')>();
-      return {
-        ...actual,
-        terminateWin32PinnedProcessTreeNative: nativePinnedKill,
-      };
-    });
-  } else {
-    vi.doUnmock('../utils/win32NativeProbe.js');
-  }
+  vi.doMock('../utils/win32NativeProbe.js', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../utils/win32NativeProbe.js')>();
+    return {
+      ...actual,
+      readWin32ProcessIdentityNative: () =>
+        options.currentProcessTicks
+          ? {
+              status: 'ok',
+              creationTimeTicks: options.currentProcessTicks,
+              executablePath: 'Cindy.exe',
+              commandLine: 'Cindy.exe',
+            }
+          : { status: 'fallback' },
+      terminateWin32PinnedProcessTreeNative: options.nativePinnedKill ?? pinnedKill,
+    };
+  });
   const mod = await import('../claude-orphan-reaper');
   if (options.nativeScanner === 'default') {
     mod.setWindowsNativeClaudeScannerForTest(null);
@@ -84,13 +101,12 @@ describe('reapClaudeOrphansSync', () => {
     const historicalPid = 222;
     const livePeerPid = 333;
     const externalPid = 444;
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
+    const execFileSync = vi.fn(() => {
       return [
-        `${selfChildPid}|${process.pid}|C:\\tools\\claude.exe`,
-        `${historicalPid}|99999|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
-        `${livePeerPid}|88888|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
-        `${externalPid}|77777|C:\\Users\\me\\.local\\bin\\claude.exe`,
+        `${selfChildPid}|${process.pid}|${WINDOWS_TIMES}|C:\\tools\\claude.exe`,
+        `${historicalPid}|99999|${WINDOWS_TIMES}|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
+        `${livePeerPid}|88888|${WINDOWS_TIMES}|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
+        `${externalPid}|77777|${WINDOWS_TIMES}|C:\\Users\\me\\.local\\bin\\claude.exe`,
       ].join('\n');
     });
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
@@ -110,36 +126,17 @@ describe('reapClaudeOrphansSync', () => {
     expect(result.killedHistoricalOrphans).toBe(1);
     expect(killSpy).toHaveBeenCalledWith(99999, 0);
     expect(killSpy).toHaveBeenCalledWith(88888, 0);
-    expect(execFileSync).toHaveBeenCalledWith(
-      'taskkill',
-      ['/T', '/F', '/PID', String(selfChildPid)],
-      expect.objectContaining({ stdio: 'ignore' }),
-    );
-    expect(execFileSync).toHaveBeenCalledWith(
-      'taskkill',
-      ['/T', '/F', '/PID', String(historicalPid)],
-      expect.objectContaining({ stdio: 'ignore' }),
-    );
-    expect(execFileSync).not.toHaveBeenCalledWith(
-      'taskkill',
-      ['/T', '/F', '/PID', String(livePeerPid)],
-      expect.anything(),
-    );
-    expect(execFileSync).not.toHaveBeenCalledWith(
-      'taskkill',
-      ['/T', '/F', '/PID', String(externalPid)],
-      expect.anything(),
-    );
+    expect(pinnedKill.mock.calls.map(([pid]) => pid)).toEqual([selfChildPid, historicalPid]);
+    expect(execFileSync).toHaveBeenCalledOnce();
   });
 
   it('treats PPID <= 4 as dead and PPID === process.pid as alive without probing', async () => {
     const systemOrphanPid = 555;
     const selfChildPid = 666;
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
+    const execFileSync = vi.fn(() => {
       return [
-        `${systemOrphanPid}|4|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
-        `${selfChildPid}|${process.pid}|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
+        `${systemOrphanPid}|4|${WINDOWS_TIMES}|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
+        `${selfChildPid}|${process.pid}|${WINDOWS_TIMES}|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
       ].join('\n');
     });
     const killSpy = vi.spyOn(process, 'kill').mockImplementation((() => true) as typeof process.kill);
@@ -154,12 +151,11 @@ describe('reapClaudeOrphansSync', () => {
 
   it('matches all current Global Claude binary path marker shapes', async () => {
     const pids = [701, 702, 703];
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
+    const execFileSync = vi.fn(() => {
       return [
-        `${pids[0]}|4|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
-        `${pids[1]}|4|C:/Users/me/AppData/Roaming/CindyGlobal/claude-code/claude.exe`,
-        `${pids[2]}|4|/Users/me/Library/Application Support/CindyGlobal/claude-code/claude`,
+        `${pids[0]}|4|${WINDOWS_TIMES}|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`,
+        `${pids[1]}|4|${WINDOWS_TIMES}|C:/Users/me/AppData/Roaming/CindyGlobal/claude-code/claude.exe`,
+        `${pids[2]}|4|${WINDOWS_TIMES}|/Users/me/Library/Application Support/CindyGlobal/claude-code/claude`,
       ].join('\n');
     });
     const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
@@ -167,31 +163,20 @@ describe('reapClaudeOrphansSync', () => {
     const result = reapClaudeOrphansSync();
 
     expect(result.killedHistoricalOrphans).toBe(3);
-    for (const pid of pids) {
-      expect(execFileSync).toHaveBeenCalledWith(
-        'taskkill',
-        ['/T', '/F', '/PID', String(pid)],
-        expect.objectContaining({ stdio: 'ignore' }),
-      );
-    }
+    expect(pinnedKill.mock.calls.map(([pid]) => pid)).toEqual(pids);
   });
 
   it('does not claim historical CN xdt-maker processes from a Global build', async () => {
     const cnHistoricalPid = 704;
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
-      return `${cnHistoricalPid}|4|C:\\Users\\me\\AppData\\Roaming\\xdt-maker\\claude-code\\claude.exe`;
+    const execFileSync = vi.fn(() => {
+      return `${cnHistoricalPid}|4|${WINDOWS_TIMES}|C:\\Users\\me\\AppData\\Roaming\\xdt-maker\\claude-code\\claude.exe`;
     });
     const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
 
     const result = reapClaudeOrphansSync();
 
     expect(result.killedHistoricalOrphans).toBe(0);
-    expect(execFileSync).not.toHaveBeenCalledWith(
-      'taskkill',
-      expect.anything(),
-      expect.anything(),
-    );
+    expect(pinnedKill).not.toHaveBeenCalled();
   });
 
   it('does not throw when scanning fails', async () => {
@@ -206,16 +191,15 @@ describe('reapClaudeOrphansSync', () => {
   });
 
   it('does not throw when killing fails', async () => {
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') throw new Error('already gone');
-      return `${process.pid + 10}|${process.pid}|C:\\tools\\claude.exe`;
+    const execFileSync = vi.fn(() => [process.pid + 10, process.pid, WINDOWS_TIMES, MANAGED_CLAUDE].join('|'));
+    const { reapClaudeOrphansSync } = await importReaper({
+      platform: 'win32', execFileSync, nativePinnedKill: () => ({ status: 'failed', reason: 'already gone' }),
     });
-    const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
 
     let result: ReturnType<typeof reapClaudeOrphansSync> | undefined;
     expect(() => { result = reapClaudeOrphansSync(); }).not.toThrow();
     expect(result?.killedSelfSpawned).toBe(0);
-    expect(logger.debug).toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalled();
   });
 
   it('buildClaudePathMarkers 为每个 userData 目录名(含历史值)生成三种路径形态', async () => {
@@ -245,8 +229,7 @@ describe('reapClaudeOrphansSync', () => {
   });
 
   it('warns when scan output is non-empty but unparseable (format drift self-check)', async () => {
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
+    const execFileSync = vi.fn(() => {
       return [
         'ProcessId Name       HandleCount',
         '--------- ----       -----------',
@@ -276,12 +259,11 @@ describe('reapClaudeOrphansSync', () => {
     const devOrphanPid = process.pid + 10;
     const worktreeOrphanPid = process.pid + 11;
     const liveDevPeerPid = process.pid + 12;
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
+    const execFileSync = vi.fn(() => {
       return [
-        `${devOrphanPid}|99999|E:\\AIWork\\Lizi\\apps\\claude-code-bin\\win32-x64\\claude.exe --output-format stream-json`,
-        `${worktreeOrphanPid}|99999|E:/AIWork/Lizi/.xdt-worktrees/foo/apps/claude-code-bin/win32-x64/claude.exe`,
-        `${liveDevPeerPid}|88888|E:\\Other\\Lizi\\apps\\claude-code-bin\\win32-x64\\claude.exe`,
+        `${devOrphanPid}|99999|${WINDOWS_TIMES}|E:\\AIWork\\Lizi\\apps\\claude-code-bin\\win32-x64\\claude.exe --output-format stream-json`,
+        `${worktreeOrphanPid}|99999|${WINDOWS_TIMES}|E:/AIWork/Lizi/.xdt-worktrees/foo/apps/claude-code-bin/win32-x64/claude.exe`,
+        `${liveDevPeerPid}|88888|${WINDOWS_TIMES}|E:\\Other\\Lizi\\apps\\claude-code-bin\\win32-x64\\claude.exe`,
       ].join('\n');
     });
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
@@ -298,18 +280,13 @@ describe('reapClaudeOrphansSync', () => {
 
     expect(result.killedHistoricalOrphans).toBe(2);
     expect(killSpy).toHaveBeenCalledWith(88888, 0);
-    expect(execFileSync).not.toHaveBeenCalledWith(
-      'taskkill',
-      ['/T', '/F', '/PID', String(liveDevPeerPid)],
-      expect.anything(),
-    );
+    expect(pinnedKill.mock.calls.map(([pid]) => pid)).toEqual([devOrphanPid, worktreeOrphanPid]);
   });
 
   it('matches Windows path markers case-insensitively', async () => {
     const lowercasePid = 801;
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
-      return `${lowercasePid}|4|C:\\users\\me\\appdata\\roaming\\cindyglobal\\claude-code\\claude.exe`;
+    const execFileSync = vi.fn(() => {
+      return `${lowercasePid}|4|${WINDOWS_TIMES}|C:\\users\\me\\appdata\\roaming\\cindyglobal\\claude-code\\claude.exe`;
     });
     const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
 
@@ -361,6 +338,186 @@ describe('reapClaudeOrphansSync', () => {
   });
 });
 
+describe('Windows parent PID reuse', () => {
+  const targetPid = 4_200_001;
+  const deadParentPid = 4_200_099;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.doUnmock('../logger');
+    vi.doUnmock('node:child_process');
+    vi.doUnmock('../utils/win32NativeProbe.js');
+    restorePlatform();
+  });
+
+  async function reapFakeProcess(options: {
+    source: 'native' | 'powershell';
+    phase: 'startup' | 'quit';
+    ppid: number;
+    cmdLine: string;
+    created: string | null;
+    cindyStarted: string | null;
+    exactStart?: string | null;
+    image?: string;
+  }): Promise<number[]> {
+    const killed: number[] = [];
+    const executable = options.image ?? (options.cmdLine.startsWith(USER_CLAUDE) ? USER_CLAUDE : MANAGED_CLAUDE);
+    const exactStart = options.exactStart === undefined ? options.created : options.exactStart;
+    const commands: string[] = [];
+    const run = (file: string): string => {
+      commands.push(file);
+      return [targetPid, options.ppid, options.created, options.cindyStarted, exactStart, executable, options.cmdLine].join('|');
+    };
+    vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (signal !== 0) throw new Error('Real process signalling is forbidden in this test');
+      if (pid !== deadParentPid) return true;
+      throw Object.assign(new Error('missing'), { code: 'ESRCH' });
+    }) as typeof process.kill);
+    const reaper = await importReaper({
+      platform: 'win32',
+      execFile: vi.fn((file: string, _args: readonly string[], _opts: unknown, cb: Function) =>
+        cb(null, run(file)),
+      ),
+      execFileSync: vi.fn(run),
+      currentProcessTicks: options.source === 'native' ? options.cindyStarted : CINDY_STARTED,
+      nativePinnedKill: (pid, identity) => {
+        if (identity.start !== exactStart || identity.executable !== executable) return { status: 'identity-mismatch' };
+        killed.push(pid);
+        return { status: 'terminated' };
+      },
+      nativeScanner: () =>
+        options.source === 'native'
+          ? [
+              {
+                pid: targetPid,
+                ppid: options.ppid,
+                cmdLine: options.cmdLine,
+                creationTimeTicks: options.created,
+                executablePath: executable,
+              },
+            ]
+          : null,
+    });
+    const result =
+      options.phase === 'startup'
+        ? await reaper.reapHistoricalClaudeOrphans()
+        : reaper.reapClaudeOrphansSync();
+    expect(result.scannedTotal).toBe(1);
+    expect(commands).toEqual(options.source === 'native' ? [] : ['powershell.exe']);
+    expect(result.killedSelfSpawned + result.killedHistoricalOrphans).toBe(killed.length);
+    return killed;
+  }
+
+  describe.each(['native', 'powershell'] as const)('%s scan', (source) => {
+    it.each([
+      ['created after Cindy', AFTER_CINDY, CINDY_STARTED, true],
+      ['created at the same tick as Cindy', CINDY_STARTED, CINDY_STARTED, false],
+      ['created before Cindy', BEFORE_CINDY, CINDY_STARTED, false],
+      ['with fewer digits but an earlier time', '99', '100', false],
+      ['without a readable creation time', null, CINDY_STARTED, false],
+      ['with a malformed creation time', 'unknown', CINDY_STARTED, false],
+      ['when the Cindy creation time is unreadable', AFTER_CINDY, null, false],
+      ['when the Cindy creation time is malformed', AFTER_CINDY, 'unknown', false],
+    ])('on quit handles a child %s', async (_label, created, cindyStarted, reaped) => {
+      const killed = await reapFakeProcess({
+        source,
+        phase: 'quit',
+        ppid: process.pid,
+        cmdLine: USER_CLAUDE,
+        created,
+        cindyStarted,
+      });
+      expect(killed).toEqual(reaped ? [targetPid] : []);
+    });
+
+    it.each(['startup', 'quit'] as const)(
+      'on %s requires a dead parent, a managed path and a readable creation time',
+      async (phase) => {
+        const orphan = {
+          source,
+          phase,
+          ppid: deadParentPid,
+          cmdLine: MANAGED_CLAUDE,
+          created: BEFORE_CINDY,
+          cindyStarted: CINDY_STARTED,
+        };
+        expect(await reapFakeProcess(orphan)).toEqual([targetPid]);
+        expect(await reapFakeProcess({ ...orphan, cmdLine: USER_CLAUDE + ' --file ' + MANAGED_CLAUDE })).toEqual([targetPid]);
+        expect(await reapFakeProcess({ ...orphan, image: '' })).toEqual([]);
+        expect(await reapFakeProcess({ ...orphan, image: 'C:\\tools\\other.exe' })).toEqual([]);
+        expect(await reapFakeProcess({ ...orphan, created: null })).toEqual([]);
+        expect(await reapFakeProcess({ ...orphan, cmdLine: USER_CLAUDE })).toEqual([]);
+        expect(await reapFakeProcess({ ...orphan, ppid: 4_200_098 })).toEqual([]);
+        expect(await reapFakeProcess({ ...orphan, ppid: process.pid })).toEqual([]);
+      },
+    );
+  });
+
+  it('keeps a PowerShell child with no Cindy time even when the native Cindy time is available', async () => {
+    expect(await reapFakeProcess({
+      source: 'powershell', phase: 'quit', ppid: process.pid, cmdLine: USER_CLAUDE,
+      created: AFTER_CINDY, cindyStarted: null,
+    })).toEqual([]);
+  });
+
+  it('requires a precise PowerShell start matching the scanned microsecond before pinning', async () => {
+    const child = {
+      source: 'powershell', phase: 'quit', ppid: process.pid, cmdLine: USER_CLAUDE,
+      created: AFTER_CINDY, cindyStarted: CINDY_STARTED,
+    } as const;
+    expect(await reapFakeProcess({ ...child, exactStart: '639000000200000007' })).toEqual([targetPid]);
+    expect(await reapFakeProcess({ ...child, exactStart: '639000000200000010' })).toEqual([]);
+    expect(await reapFakeProcess({ ...child, exactStart: null })).toEqual([]);
+    expect(await reapFakeProcess({ ...child, cindyStarted: AFTER_CINDY, exactStart: '639000000200000007' })).toEqual([]);
+  });
+
+  it.each(['startup', 'quit'] as const)('on %s rechecks the exact scanned identity before touching the tree', async phase => {
+    for (const source of ['native', 'powershell'] as const) {
+      const start = '639000000200000007';
+      const replacement = '639000000200000008';
+      const terminate = vi.fn();
+      const pin = vi.fn((pid: number, identity: { start: string }) => {
+        if (identity.start !== replacement) return { status: 'identity-mismatch' };
+        terminate(pid);
+        terminate(pid + 1);
+        return { status: 'terminated' };
+      });
+      const ppid = phase === 'quit' ? process.pid : 4;
+      const row = [targetPid, ppid, AFTER_CINDY, CINDY_STARTED, start, MANAGED_CLAUDE, MANAGED_CLAUDE].join('|');
+      const execFileSync = vi.fn(() => row);
+      const execFile = vi.fn((_file: string, _args: string[], _opts: unknown, cb: Function) => cb(null, row));
+      const reaper = await importReaper({
+        platform: 'win32', execFile, execFileSync, currentProcessTicks: CINDY_STARTED, nativePinnedKill: pin,
+        nativeScanner: () => source === 'native' ? [{
+          pid: targetPid, ppid, creationTimeTicks: start, cmdLine: MANAGED_CLAUDE, executablePath: MANAGED_CLAUDE,
+        }] : null,
+      });
+      const result = phase === 'quit' ? reaper.reapClaudeOrphansSync() : await reaper.reapHistoricalClaudeOrphans();
+      expect(pin).toHaveBeenCalledExactlyOnceWith(targetPid, {
+        start, executable: MANAGED_CLAUDE, commandHash: createHash('sha256').update(MANAGED_CLAUDE).digest('hex'),
+      });
+      expect(terminate).not.toHaveBeenCalled();
+      expect(execFile.mock.calls.length + execFileSync.mock.calls.length).toBe(source === 'native' ? 0 : 1);
+      expect(result).toMatchObject({ killedSelfSpawned: 0, killedHistoricalOrphans: 0 });
+    }
+  });
+
+  it('asks PowerShell for creation times of claude.exe and the current process only', async () => {
+    const execFileSync = vi.fn((_file: string, _args: readonly string[]) => '');
+    const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
+
+    reapClaudeOrphansSync();
+
+    const script = execFileSync.mock.calls[0]![1][3]!;
+    expect(script.match(/-Filter "[^"]+"/g)).toEqual([
+      `-Filter "ProcessId=${process.pid}"`,
+      '-Filter "Name=\'claude.exe\'"',
+    ]);
+    expect(script).toContain('CreationDate.ToUniversalTime().Ticks');
+    expect(script).toContain('StartTime.ToUniversalTime().Ticks');
+  });
+});
+
 describe('reapHistoricalClaudeOrphans', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -372,9 +529,9 @@ describe('reapHistoricalClaudeOrphans', () => {
   it.each([
     [
       'win32',
-      (pid: number, ppid: number, bin: string) => `${pid}|${ppid}|${bin}`,
+      (pid: number, ppid: number, bin: string) => `${pid}|${ppid}|${WINDOWS_TIMES}|${bin}`,
       'C:\\src\\cindy\\apps\\claude-code-bin\\win32-x64\\claude.exe',
-      (pid: number) => ['taskkill', ['/T', '/F', '/PID', String(pid)]],
+      null,
     ],
     [
       'darwin',
@@ -412,8 +569,13 @@ describe('reapHistoricalClaudeOrphans', () => {
       const result = await reapHistoricalClaudeOrphans();
 
       expect(result).toMatchObject({ scannedTotal: 2, killedSelfSpawned: 0, killedHistoricalOrphans: 1 });
-      const [file, args] = killCall(orphanPid);
-      expect(execFile.mock.calls.filter(([f]) => f === file).map(([, a]) => a)).toEqual([args]);
+      if (killCall) {
+        const [file, args] = killCall(orphanPid);
+        expect(execFile.mock.calls.filter(([f]) => f === file).map(([, a]) => a)).toEqual([args]);
+      } else {
+        expect(pinnedKill.mock.calls.map(([pid]) => pid)).toEqual([orphanPid]);
+        expect(execFile).toHaveBeenCalledOnce();
+      }
       expect(execFileSync).not.toHaveBeenCalled();
       expect(spawnSync).not.toHaveBeenCalled();
     },
@@ -450,7 +612,7 @@ describe('Windows native koffi scanner', () => {
     pointerSize?: 4 | 8;
     snapshotHandle?: number | bigint;
     firstError?: number;
-    entries?: Array<{ pid: number; ppid: number; exe: string; cmdLine?: string; imagePath?: string }>;
+    entries?: Array<{ pid: number; ppid: number; exe: string; actualParent?: number; cmdLine?: string; imagePath?: string; fileTime?: bigint }>;
     forceBufferGrowthOnce?: boolean;
     failNtQuery?: boolean;
     failImageBufferOnce?: boolean;
@@ -502,6 +664,12 @@ describe('Windows native koffi scanner', () => {
         handleToEntry.set(handle, entry);
         return handle;
       },
+      'int GetProcessTimes(intptr_t, void *, void *, void *, void *)': (handle, created) => {
+        const fileTime = handleToEntry.get(Number(handle))?.fileTime;
+        if (fileTime === undefined) return 0;
+        (created as Buffer).writeBigUInt64LE(fileTime, 0);
+        return 1;
+      },
       'int32_t NtQueryInformationProcess(intptr_t, uint32_t, void *, uint32_t, void *)': (
         handle,
         _infoClass,
@@ -511,6 +679,11 @@ describe('Windows native koffi scanner', () => {
       ) => {
         if (options.failNtQuery) return -1073741790;
         const entry = handleToEntry.get(Number(handle));
+        if (_infoClass === 0 && entry) {
+          (buf as Buffer).writeUInt32LE(entry.pid, pointerSize * 4);
+          (buf as Buffer).writeUInt32LE(entry.actualParent ?? entry.ppid, pointerSize * 5);
+          return 0;
+        }
         if (!entry?.cmdLine) return -1073741823;
         const textBuf = Buffer.from(entry.cmdLine, 'utf16le');
         const headerSize = pointerSize === 4 ? 8 : 16;
@@ -595,7 +768,9 @@ describe('Windows native koffi scanner', () => {
           pid: 101,
           ppid: 4,
           exe: 'Claude.EXE',
+          imagePath: MANAGED_CLAUDE,
           cmdLine: '"C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe"\r\n--flag',
+          fileTime: 134_088_768_200_000_000n,
         },
       ],
       forceBufferGrowthOnce: true,
@@ -608,6 +783,8 @@ describe('Windows native koffi scanner', () => {
         pid: 101,
         ppid: 4,
         cmdLine: '"C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe"  --flag',
+        creationTimeTicks: AFTER_CINDY,
+        executablePath: MANAGED_CLAUDE,
       },
     ]);
     expect(fake.closedHandles).toEqual([100, 42]);
@@ -636,8 +813,20 @@ describe('Windows native koffi scanner', () => {
         pid: 202,
         ppid: 4,
         cmdLine: 'C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe',
+        creationTimeTicks: null,
+        executablePath: MANAGED_CLAUDE,
       },
     ]);
+    expect(fake.closedHandles).toEqual([100, 42]);
+  });
+
+  it('discards a snapshot parent that disagrees with the opened process', async () => {
+    const { createWindowsNativeClaudeScanner } = await importReaper({ platform: 'win32' });
+    const fake = createFakeKoffiBinding({ entries: [{
+      pid: 101, ppid: process.pid, actualParent: 999, exe: 'claude.exe', imagePath: MANAGED_CLAUDE,
+      cmdLine: MANAGED_CLAUDE, fileTime: 134_088_768_200_000_000n,
+    }] });
+    expect(createWindowsNativeClaudeScanner(fake.binding)()?.[0]?.creationTimeTicks).toBeNull();
     expect(fake.closedHandles).toEqual([100, 42]);
   });
 
@@ -670,12 +859,21 @@ describe('Windows native koffi scanner', () => {
       platform: 'win32',
       execFile,
       execFileSync,
+      currentProcessTicks: CINDY_STARTED,
       nativeScanner: () => [
-        { pid: selfChildPid, ppid: process.pid, cmdLine: 'C:\\tools\\claude.exe' },
+        {
+          pid: selfChildPid,
+          ppid: process.pid,
+          cmdLine: 'C:\\tools\\claude.exe',
+          creationTimeTicks: AFTER_CINDY,
+          executablePath: MANAGED_CLAUDE,
+        },
         {
           pid: orphanPid,
           ppid: 99999,
-          cmdLine: 'C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe',
+          cmdLine: MANAGED_CLAUDE,
+          creationTimeTicks: AFTER_CINDY,
+          executablePath: MANAGED_CLAUDE,
         },
       ],
     });
@@ -687,11 +885,7 @@ describe('Windows native koffi scanner', () => {
       killedHistoricalOrphans: 1,
     });
     expect(execFileSync).not.toHaveBeenCalledWith('powershell.exe', expect.anything(), expect.anything());
-    expect(execFileSync).toHaveBeenCalledWith(
-      'taskkill',
-      ['/T', '/F', '/PID', String(selfChildPid)],
-      expect.anything(),
-    );
+    expect(pinnedKill.mock.calls.map(([pid]) => pid)).toEqual([selfChildPid, orphanPid]);
 
     const asyncResult = await reapHistoricalClaudeOrphans();
     expect(asyncResult).toMatchObject({
@@ -709,9 +903,8 @@ describe('Windows native koffi scanner', () => {
 
   it('falls back to powershell.exe if native scanner throws', async () => {
     const orphanPid = process.pid + 10;
-    const execFileSync = vi.fn((file: string) => {
-      if (file === 'taskkill') return '';
-      return `${orphanPid}|4|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`;
+    const execFileSync = vi.fn(() => {
+      return `${orphanPid}|4|${WINDOWS_TIMES}|C:\\Users\\me\\AppData\\Roaming\\CindyGlobal\\claude-code\\claude.exe`;
     });
     const { reapClaudeOrphansSync } = await importReaper({
       platform: 'win32',

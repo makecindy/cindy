@@ -477,9 +477,10 @@ describe('win32NativeProbe terminatePinnedProcessTree', () => {
     ];
     for (const expected of variants) {
       const proc: FakeProc = { pid: 600, ppid: 1, creationTicks: 3000n, executablePath: exe, commandLine: cmd };
+      const child: FakeProc = { pid: 601, ppid: 600, creationTicks: 4000n };
       const harness = createPinnedTerminationHarness({
-        procs: new Map([[600, proc]]),
-        snapshots: [[proc]],
+        procs: new Map([[600, proc], [601, child]]),
+        snapshots: [[proc, child]],
       });
       expect(harness.probe.terminatePinnedProcessTree(600, expected)).toEqual({
         status: 'identity-mismatch',
