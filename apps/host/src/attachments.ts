@@ -91,7 +91,11 @@ export function createHostAttachments(deps: {
     }, error: undefined as unknown };
     return operations.run(operation, async () => {
       operation.check();
-      await (ready ??= normalizer.cleanupOrphanedTempAttachments({ currentOwner: processOwner }));
+      await (ready ??= normalizer.cleanupOrphanedTempAttachments({ currentOwner: processOwner }).catch(error => {
+        log.warn('failed to clean orphaned temporary attachments', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }));
       operation.check();
       return fn(() => { operation.check(); if (operation.error) throw operation.error; });
     });
