@@ -565,6 +565,32 @@ describe('SSH access controller: reaching a device whose addresses do not answer
     expect(w.hosts.size).toBe(0);
   });
 
+  it.each(['tunnel', 'direct', 'blocked'] as const)('rechecks a lost LAN route on same-revision reconnect and selects %s', async (route) => {
+    w.reachableHosts = ['10.0.0.5'];
+    w.targetNoTunnel = route === 'blocked';
+    await startReady();
+    expect(hostSpec()?.hostname).toBe('10.0.0.5');
+
+    const calls = w.invokes.length;
+    w.reachableHosts = route === 'direct' ? ['203.0.113.7'] : [];
+    target.peerOnline(w.self);
+    await flush();
+
+    if (route === 'blocked') {
+      expect((await states())[0]).toMatchObject({ state: 'unavailable', reason: 'blocked' });
+      expect(controller.deviceHostFor(ALIAS)?.available).toBe(false);
+    } else {
+      expect(hostSpec()).toMatchObject({
+        hostname: route === 'direct' ? '203.0.113.7' : '127.0.0.1',
+        port: route === 'direct' ? 22 : w.tunnelPorts.get(TARGET),
+        hostKeyAlias: `cindy-device-${TARGET}`,
+      });
+      expect(controller.deviceHostFor(ALIAS)?.available).toBe(true);
+    }
+    expect(w.tunnelPorts.size).toBe(route === 'tunnel' ? 1 : 0);
+    expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
+  });
+
   it('goes back to a direct address once one answers and stops listening for the tunnel', async () => {
     w.reachableHosts = [];
     await startReady();
