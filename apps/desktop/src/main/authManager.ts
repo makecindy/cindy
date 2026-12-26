@@ -6048,6 +6048,7 @@ async function completeLogin(
     const accountRefreshToken = outcome.accountRefreshToken ?? pendingAccountRefreshToken;
     let previousPersistedSession: ReturnType<typeof readPersistedAuthSession> = null;
     let activeSessionWritten = false;
+    let accountCommitted = false;
     await commitDesktopLoginSessions(
       {
         recoverInvalidForExplicitLogin: options.recoverInvalidForExplicitLogin,
@@ -6120,8 +6121,12 @@ async function completeLogin(
                   invalidateCanaryFlagCache();
                 }
                 commitCloudAppSession(currentUser.id, authRealmChanged);
+                accountCommitted = true;
                 pendingAuthRealm = null;
               }),
+          }).catch((error: unknown) => {
+            if (!accountCommitted) throw error;
+            log.warn('login committed but the owner boundary is still pending; keeping the new account', error);
           });
         },
         rollback: () => {
