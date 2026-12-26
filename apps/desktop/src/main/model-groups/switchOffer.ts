@@ -91,6 +91,7 @@ export interface ModelGroupRecoveryRequest {
   providerGroupMemberBlocked?: true;
   turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
+  discardUnavailableOnNull?: true;
   unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
@@ -250,6 +251,14 @@ export async function computeModelGroupSwitchOffer(
           .filter((model): model is string => Boolean(model)),
       ])
     : null;
+  const pendingUnavailable: ModelGroupRoute['candidates'] = [];
+  const recordUnavailable = (candidate: ModelGroupRoute['candidates'][number]) => {
+    if (recovery?.discardUnavailableOnNull) {
+      pendingUnavailable.push(candidate);
+      return;
+    }
+    recovery?.recordUnavailable(candidate);
+  };
   const eligible: ModelGroupRoute = {
     ...route,
     candidates: route.candidates.map((candidate) => {
@@ -276,7 +285,7 @@ export async function computeModelGroupSwitchOffer(
       );
       const failed = failedCurrent || failedOrigin || sameGroup || sameModel
         || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
-      if (failed) recovery?.recordUnavailable(candidate);
+      if (failed) recordUnavailable(candidate);
       const locationBlocked = (restrictLocal && !!candidate.agentDeviceId)
         || (!!sshHostId && !isSameEngine(candidate, current))
         || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
@@ -312,6 +321,7 @@ export async function computeModelGroupSwitchOffer(
     coolingRoutes: recovery?.manual ? undefined : recovery?.coolingRoutes,
   });
   if (!picked || picked.index === null) return null;
+  for (const failedCandidate of pendingUnavailable) recovery?.recordUnavailable(failedCandidate);
   const entry = picked.trace[picked.index];
   const candidate = route.candidates[picked.index];
   const fromKey = blockedDelegatedOrigin && groupOriginBaseKey ? groupOriginBaseKey : currentKey;

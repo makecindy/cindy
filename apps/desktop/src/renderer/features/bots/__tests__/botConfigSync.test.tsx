@@ -317,6 +317,29 @@ describe('botConfigSync pure helpers', () => {
     expect(result.missingMcpServers).toEqual(['Secret DB']);
     expect(result.missingToolsets).toEqual(['rare-toolset']);
   });
+
+  it('treats unconfirmed catalog kinds as unknown when partitioning capabilities', () => {
+    const result = partitionCapabilitiesForTarget(
+      {
+        skills: ['sql-helper', 'new-skill'],
+        mcpServers: ['mcp-1', 'mcp-2'],
+        toolsets: ['charts', 'rare-toolset'],
+      },
+      {
+        skill: [{ id: 'personal:weekly', name: 'Weekly', available: true, personal: true }],
+        mcp: [{ id: 'mcp-1', name: 'MCP 1', available: true }],
+        toolset: [{ id: 'charts', name: 'Charts', available: true }],
+        unconfirmed: { skill: true, mcp: true, toolset: true },
+      },
+      { filterUnavailableForUpdate: true, existing: { skills: ['sql-helper'], mcpServers: [], toolsets: [] } },
+    );
+    expect(result.applicableSkills).toEqual(['sql-helper', 'new-skill']);
+    expect(result.applicableCapabilities.mcpServers).toEqual(['mcp-1', 'mcp-2']);
+    expect(result.applicableCapabilities.toolsets).toEqual(['charts', 'rare-toolset']);
+    expect(result.missingSkills).toEqual([]);
+    expect(result.missingMcpServers).toEqual([]);
+    expect(result.missingToolsets).toEqual([]);
+  });
 });
 
 describe('syncBotConfigAcrossDevices', () => {
@@ -1251,6 +1274,44 @@ describe('syncBotConfigAcrossDevices', () => {
         localProfiles: mocks.localProfiles,
       }),
     ).rejects.toMatchObject({ code: 'MODEL_REQUIRED' });
+  });
+
+  it('keeps synced skills and reports none missing when the local shared skill catalog is unconfirmed', async () => {
+    const unconfirmedCatalog = {
+      skill: [{ id: 'personal:weekly', name: 'Weekly', available: true, personal: true }],
+      mcp: [{ id: 'mcp-1', name: 'Warehouse', available: true }],
+      toolset: [{ id: 'charts', name: 'Charts', available: true }],
+      unconfirmed: { skill: true },
+    };
+    mocks.loadLocalCapabilities.mockResolvedValueOnce(unconfirmedCatalog);
+    mocks.updateBotProfile.mockResolvedValueOnce(makeLocalBot({ id: 'bot_local_target' }));
+    localSkillsList.mockResolvedValue([]);
+    const existing = makeLocalBot({ id: 'bot_local_target', name: 'Target', skills: ['sql-helper'] });
+
+    const updateResult = await syncBotConfigAcrossDevices({
+      source: { kind: 'local', bot: makeLocalBot({ skills: ['sql-helper', 'new-skill'] }) },
+      target: { kind: 'local', mode: 'update', botId: 'bot_local_target', botName: 'Target' },
+      locale: 'en',
+      localProfiles: [existing],
+    });
+
+    expect(mocks.updateBotProfile).toHaveBeenCalledWith(
+      'bot_local_target',
+      expect.objectContaining({ skills: ['sql-helper', 'new-skill'] }),
+    );
+    expect(updateResult.missingSkills).toEqual([]);
+
+    mocks.loadLocalCapabilities.mockResolvedValueOnce(unconfirmedCatalog);
+    mocks.addBotProfileAndWait.mockResolvedValueOnce(
+      makeLocalBot({ id: 'bot_new_local', name: 'New Local', canonicalSessionId: 'sess_new_local' }),
+    );
+    const createResult = await syncBotConfigAcrossDevices({
+      source: { kind: 'local', bot: makeLocalBot({ skills: ['sql-helper', 'new-skill'] }) },
+      target: { kind: 'local', mode: 'create', name: 'New Local' },
+      locale: 'en',
+      localProfiles: [existing],
+    });
+    expect(createResult.missingSkills).toEqual([]);
   });
 
   it('waits for remote buddy preparation to reach ready with canonicalSessionId before catalog and profile.update', async () => {

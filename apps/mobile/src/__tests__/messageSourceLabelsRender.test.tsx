@@ -1885,6 +1885,8 @@ it.each([
   ['short styled quote directly before a code block', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n```js\nconst a = 1;\n```', '词0', '词10'],
   ['short styled quote directly after a code block', '```js\nconst a = 1;\n```\n\n> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' '), '词0', '词10'],
   ['multi-line styled quote', '> ' + Array.from({ length: 6 }, (_, i) => '**词' + i + '**').join(' ') + '\n> ' + Array.from({ length: 5 }, (_, i) => '**词' + (i + 6) + '**').join(' ') + '\n\n尾文', '词0', '词10'],
+  ['short styled quote before a fallback image chip', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n图 ![图](shot.png) 说明', '词0', '词10'],
+  ['short styled quote before a long paragraph', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n' + '长'.repeat(260), '词0', '词10'],
 ])('renders the selected endpoints of the Android %s in one selectable text view', (_name, source, start, end) => {
   const originalPlatform = Platform.OS;
   Platform.OS = 'android';
@@ -2067,6 +2069,41 @@ describe("queued message text while an ask card blocks the composer", () => {
       expect(runs.every(node => (node.textContent?.length ?? 0) <= 1800)).toBe(true);
       expect(runs.map(node => node.textContent).join('')).toBe(longQueuedText);
     } finally { h.unmount(); }
+  });
+
+  it('insets queued task letters by the companion avatar width like consumed task letters', () => {
+    const pendingSend = {
+      selectedClientId: null, onSelect: vi.fn(), onRemove: vi.fn(), onBeginEdit: vi.fn(),
+      onSteer: vi.fn(), onMove: vi.fn(), onRetryOutbox: vi.fn(), onRemoveOutbox: vi.fn(),
+    };
+    const renderItem = (taskLetter: { senderSessionId: string; senderTitle: string } | undefined, options: { companion: boolean; avatar: boolean }) => {
+      const item = {
+        type: 'pending_send', key: 'message-queued-letter', clientId: 'queued-letter', text: '胶囊正文',
+        sentInlineTokens: [], phase: 'queued', queueIndex: 1, thumbs: [], fileCount: 0, fileNames: [],
+        attachmentCount: 0, uploadedCount: 0, errorText: null, actions: null, hint: null,
+        ...(taskLetter ? { taskLetter } : {}),
+      };
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      act(() => root.render(<MessageRenderer items={[item as any]} pendingSend={pendingSend}
+        companion={options.companion} companionAvatar={options.avatar ? <div data-testid="avatar" /> : undefined} />));
+      return { host, unmount: () => act(() => root.unmount()) };
+    };
+    const insetOf = (host: HTMLElement) =>
+      host.querySelector<HTMLElement>('[data-testid="pendingSend.body.queued-letter"]')?.parentElement?.getAttribute('data-padding-left') ?? null;
+    const letter = renderItem({ senderSessionId: 'dev-1::task-1', senderTitle: '豆包' }, { companion: true, avatar: true });
+    try {
+      expect(insetOf(letter.host)).toBe(String(COMPANION_AVATAR_SIZE + 10));
+    } finally { letter.unmount(); }
+    const plain = renderItem(undefined, { companion: true, avatar: true });
+    try {
+      expect(insetOf(plain.host)).toBeNull();
+    } finally { plain.unmount(); }
+    const nonCompanion = renderItem({ senderSessionId: 'dev-1::task-1', senderTitle: '豆包' }, { companion: false, avatar: true });
+    try {
+      expect(insetOf(nonCompanion.host)).toBeNull();
+    } finally { nonCompanion.unmount(); }
   });
 
   it('keeps the real Copy action reachable while the ask card locks the composer', async () => {

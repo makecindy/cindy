@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { execFileSync, execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -308,6 +308,52 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
       expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
     }, false);
   }, 60_000);
+
+  it.each([
+    ['installs an update signed by the same developer', 'TEAMAAAAAA', 'TEAMAAAAAA', 'new', 'signature verified for team TEAMAAAAAA'],
+    ['rejects an update signed by another developer', 'TEAMAAAAAA', 'TEAMBBBBBB', 'old', 'SIGNATURE REJECTED'],
+    ['rejects an unsigned update', 'TEAMAAAAAA', '', 'old', 'SIGNATURE REJECTED'],
+    ['still updates an installed app without a developer team', 'not set', '', 'new', 'signature check skipped'],
+  ] as const)('%s', async (_name, installedTeam, updateTeam, version, message) => {
+    await withSandbox('launch', async (sb) => {
+      sb.params.pid = requirePid(startFakeProcess(sb, 'sleep', ['1']));
+      fs.writeFileSync(path.join(sb.binDir, 'codesign'), shellScript([
+        `if [ "$1" = -dv ]; then echo 'TeamIdentifier=${installedTeam}' >&2; exit 0; fi`,
+        `case "$*" in *'leaf[subject.OU] = "${updateTeam}"'*) exit 0 ;; esac`,
+        'exit 3',
+      ].join('\n')), { mode: 0o755 });
+
+      await runScript(sb);
+      const log = fs.readFileSync(sb.logPath, 'utf8');
+
+      expect(log).toContain(message);
+      expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe(version);
+      expect(fs.readFileSync(sb.launchRequest, 'utf8')).toBe(`${sb.appPath}\n`);
+      expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
+      expect(fs.existsSync(sb.params.zipPath)).toBe(false);
+      if (version === 'old') expect(log).not.toContain('Staging new app');
+    });
+  }, 60_000);
+
+  it('rejects a modified bundle and a different team with the system codesign', () => {
+    const script = buildMacOSUpdateScript(makeParams());
+    const requirement = script.split('\n').find((line) => line.includes('SIGNED_BY='))!.trim();
+    const verify = (team: string, target: string) => spawnSync('bash', ['-c',
+      `TEAM_ID=${team}; ${requirement}; codesign --verify --strict -R "$SIGNED_BY" "$1"`, 'verify', target]);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-upd-sign-'));
+    try {
+      const binary = path.join(root, 'tool');
+      fs.copyFileSync('/bin/ls', binary);
+      execFileSync('codesign', ['--force', '--sign', '-', binary], { stdio: 'ignore' });
+      const result = verify('TEAMAAAAAA', binary);
+      expect(result.status).toBe(3);
+      expect(result.stderr.toString()).toContain('failed to satisfy specified code requirement');
+      fs.appendFileSync(binary, 'changed');
+      expect(verify('TEAMAAAAAA', binary).status).toBe(1);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     ['staging the new app', '*cindy-update-*-incoming', 'STAGING FAILED'],

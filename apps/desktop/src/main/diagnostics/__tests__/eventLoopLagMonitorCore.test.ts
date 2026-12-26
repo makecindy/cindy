@@ -1,0 +1,121 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createEventLoopLagMonitor,
+  markMainLoopOperation,
+  readRecentMainLoopOperations,
+  resetMainLoopOperationsForTest,
+} from '../eventLoopLagMonitorCore.js';
+
+describe('eventLoopLagMonitorCore', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    resetMainLoopOperationsForTest();
+  });
+
+  afterEach(() => {
+    resetMainLoopOperationsForTest();
+    vi.useRealTimers();
+  });
+
+  it('reports wall-clock drift and histogram lag with throttling and summary aggregation', () => {
+    let now = 10_000;
+    let maxNs = 0;
+    let p99Ns = 0;
+    const reset = vi.fn(() => {
+      maxNs = 0;
+      p99Ns = 0;
+    });
+    const disable = vi.fn();
+    const logger = { info: vi.fn(), warn: vi.fn() };
+
+    const monitor = createEventLoopLagMonitor({
+      logger,
+      sampleIntervalMs: 500,
+      warnThresholdMs: 500,
+      severeThresholdMs: 2_000,
+      reportCooldownMs: 30_000,
+      platform: 'win32',
+      now: () => now,
+      memoryUsage: () => ({ rss: 256 * 1024 * 1024, heapUsed: 64 * 1024 * 1024 }),
+      createHistogram: () => ({
+        enable: vi.fn(),
+        disable,
+        reset,
+        get max() { return maxNs; },
+        percentile: () => p99Ns,
+      }),
+    });
+
+    markMainLoopOperation('ipc:provider:list', now);
+    markMainLoopOperation('bad/path/with/pii', now);
+
+    now += 500;
+    vi.advanceTimersByTime(500);
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    now += 3_600;
+    maxNs = 3_120 * 1e6;
+    p99Ns = 2_520 * 1e6;
+    vi.advanceTimersByTime(500);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenLastCalledWith(
+      'main process event loop lag detected',
+      expect.objectContaining({
+        severity: 'severe',
+        lagMs: 3100,
+        driftMs: 3100,
+        histogramMaxMs: 3100,
+        p99Ms: 2500,
+        lagEventsInWindow: 1,
+        suppressedEvents: 0,
+        platform: 'win32',
+        rssMb: 256,
+        heapUsedMb: 64,
+        recentTags: ['ipc:provider:list'],
+      }),
+    );
+
+    now += 1_200;
+    vi.advanceTimersByTime(500);
+    now += 1_500;
+    vi.advanceTimersByTime(500);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+
+    now += 30_500;
+    vi.advanceTimersByTime(500);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenLastCalledWith(
+      'main process event loop lag detected',
+      expect.objectContaining({
+        suppressedEvents: 2,
+        lagEventsInWindow: 3,
+      }),
+    );
+
+    expect(monitor.snapshot()).toMatchObject({
+      running: true,
+      totalLagEvents: 4,
+      severeLagEvents: 2,
+    });
+
+    monitor.stop();
+    expect(disable).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(monitor.snapshot().running).toBe(false);
+  });
+
+  it('bounds and expires operation tags while rejecting unsafe characters', () => {
+    for (let i = 0; i < 12; i += 1) {
+      markMainLoopOperation(`op-${i}`, 10_000 + i * 100);
+    }
+    markMainLoopOperation('C:\\Users\\secret\\file.txt', 11_500);
+    markMainLoopOperation('has space', 11_500);
+
+    const recent = readRecentMainLoopOperations(12_000, 15_000);
+    expect(recent).toHaveLength(8);
+    expect(recent[0]).toBe('op-11');
+    expect(recent.at(-1)).toBe('op-4');
+    expect(readRecentMainLoopOperations(40_000, 15_000)).toEqual([]);
+  });
+});
