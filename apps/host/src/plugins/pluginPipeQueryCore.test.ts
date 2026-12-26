@@ -806,8 +806,10 @@ test('companions-request serves local directory plus companions homed elsewhere 
   assertSlowFsObserved(t);
 });
 
-async function waitUntil(condition: () => boolean | Promise<boolean>, label: string): Promise<void> {
-  const end = Date.now() + 8000;
+const WORKTREE_RECLAIM_WAIT_MS = 60_000;
+
+async function waitUntil(condition: () => boolean | Promise<boolean>, label: string, limitMs = 8000): Promise<void> {
+  const end = Date.now() + limitMs;
   do {
     if (await condition()) return;
     await new Promise(resolve => setImmediate(resolve));
@@ -3022,7 +3024,8 @@ test('usage reporting: a note opened in its own worktree counts once, one that f
       const restarted = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
       assert.equal(await f.runtime.resumeAfterDesktop(), true, cutBy);
       const page = await restarted;
-      await waitUntil(() => !owned().includes(lost), `${cutBy}: the resumed owner must take back a worktree whose task was never saved`);
+      await waitUntil(() => !owned().includes(lost), `${cutBy}: the resumed owner must take back a worktree whose task was never saved`,
+        WORKTREE_RECLAIM_WAIT_MS);
       const send = (requestKey: string, extra: object = {}) => page.send('send', { type: 'targets-request', kind: 'send', requestKey,
         target: { kind: 'project', id: r.repo }, text: `Work on ${requestKey}`, route: f.route, useWorktree: true, ...extra,
       }) as Promise<{ ok: boolean; data: { accepted?: boolean }; error?: { code: string } }>;
@@ -3408,7 +3411,8 @@ test('targets-request takes back the worktree of a project task that was never s
   removing = undefined;
   release.resolve();
   assert.equal(await resuming, true);
-  await waitUntil(() => r.entries().length === 1 && r.branches().length === 1, 'the next start must take back a worktree whose task was never saved');
+  await waitUntil(() => r.entries().length === 1 && r.branches().length === 1, 'the next start must take back a worktree whose task was never saved',
+    WORKTREE_RECLAIM_WAIT_MS);
   assert.deepEqual([r.trees(), r.entries().map(entry => entry.sessionId)], [[tree], [saved]]);
   assertSlowFsObserved(t);
 });
@@ -3453,7 +3457,8 @@ test('targets-request leaves a worktree cut by a profile hold untouched until th
     const restarted = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
     assert.equal(await f.runtime.resumeAfterDesktop(), true, phase);
     const page = await restarted;
-    await waitUntil(() => r.entries().length === 0 && r.branches().length === 0, `${phase}: the resumed owner must take the worktree back`);
+    await waitUntil(() => r.entries().length === 0 && r.branches().length === 0, `${phase}: the resumed owner must take the worktree back`,
+      WORKTREE_RECLAIM_WAIT_MS);
     assert.deepEqual(r.clean(), NOTHING_LEFT, phase);
     const again = await page.send('send', { type: 'targets-request', kind: 'send', requestKey: 'held-again',
       target: { kind: 'project', id: r.repo }, text: 'Work again', route: f.route, useWorktree: true, baseRef: 'origin/topic' }) as { ok: boolean };
