@@ -2469,12 +2469,11 @@ function pendingRemoteTool(
   if (!historyCacheReceiptFollows(row.remoteToolReceipt, snapshot.readReceipt, snapshot.stale)) return;
   const last = snapshot.items.at(-1);
   const receipt = row.remoteToolReceipt;
-  // A read that started before the tool also changes the revision, but only a work patch (same read receipt) takes over.
   const sameRead = receipt.readReceipt?.run === snapshot.readReceipt?.run
     && receipt.readReceipt?.order === snapshot.readReceipt?.order;
   if (last?.type === 'work' && ((sameRead && last.summary.revision !== receipt.workRevision)
     || last.summary.anchorClientId === row.clientId
-    || last.summary.lines?.some(line => line.key === row.clientId))) return;
+    || last.summary.lines?.some(line => line.key === row.clientId || line.key.startsWith(`${row.clientId}:action:`)))) return;
   return row;
 }
 

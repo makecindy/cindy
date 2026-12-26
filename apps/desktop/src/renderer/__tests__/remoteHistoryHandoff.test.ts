@@ -187,7 +187,12 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     }
   });
 
-  it('keeps a remote tool visible when a read started before it finishes with a new work revision', async () => {
+  it.each([
+    ['without the tool lines', []],
+    ['with split command lines for the tool', [
+      { kind: 'tool' as const, key: 'next:action:0', toolName: 'exec', descriptor: { kind: 'command' } as never, status: 'running' as const },
+    ]],
+  ])('keeps a remote tool visible exactly once when a read started before it finishes %s', async (_name, extraLines) => {
     const items = projectHistoryView([row('user'), {
       ...row('previous'), role: 'thinking' as const, content: 'previous step', createdAt: '2026-09-08T00:00:02Z',
     }], true);
@@ -219,11 +224,14 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
       isSessionStreaming: true, generatedFilesItemCache: new Map(), buildRaw: () => { throw new Error(); },
     }).items.flatMap(item => item.type === 'work_group' ? item.deferred?.lines ?? [] : []);
     try {
-      served = [...items.slice(0, -1), { ...work, summary: { ...work.summary, revision: 'older-read' } }];
+      served = [...items.slice(0, -1), {
+        ...work, summary: { ...work.summary, revision: 'older-read', lines: [...(work.summary.lines ?? []), ...extraLines] },
+      }];
       release?.();
       await inFlight;
       expect(view.getSnapshot().items.at(-1)).toMatchObject({ summary: { revision: 'older-read' } });
-      expect(preview()).toMatchObject([{ key: 'previous' }, { key: 'next', kind: 'tool', status: 'running' }]);
+      expect(preview().filter(line => line.key === 'next' || line.key.startsWith('next:'))).toHaveLength(1);
+      expect(preview()[0]).toMatchObject({ key: 'previous' });
     } finally {
       view.setActive(false);
     }
