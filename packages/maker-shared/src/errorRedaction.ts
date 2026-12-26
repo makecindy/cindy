@@ -545,7 +545,7 @@ export function matchesDeterministicUsageExhaustionText(input: string): boolean 
 }
 
 const PROVIDER_STATUS_RE =
-  /(?:^\s*|\bHTTP(?:\/\d(?:\.\d)?)?\s+|\b(?:API error|status(?: code)?)\s*[:(]?\s*)([45]\d{2})\b/i;
+  /(?:^\s*|\bHTTP(?:\/\d(?:\.\d)?)?\s+|\b(?:API error|status(?: code)?)\s*(?:[:(]\s*)?)([45]\d{2})\b/i;
 
 export function classifyProviderLimitMessage(
   message: string,
