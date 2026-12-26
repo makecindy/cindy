@@ -6620,6 +6620,7 @@ function ToolActionRow({
     && backgroundBashResultIndicatesRunning(backgroundCall.toolName, backgroundCall.input, tool.secondaryBody);
   return (
     <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
+      resultUnconfirmed={tool.piToolResultUnconfirmed === true}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
       preview={failedBackgroundBash || processMedia.length ? [
         ...(failedBackgroundBash ? [<Text key="background-bash-failed"

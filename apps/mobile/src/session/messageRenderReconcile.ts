@@ -207,6 +207,7 @@ function normalizedMessageEqual(
     && previous.isStreaming === next.isStreaming
     && previous.turnCostUsd === next.turnCostUsd
     && previous.toolSettled === next.toolSettled
+    && previous.piToolResultUnconfirmed === next.piToolResultUnconfirmed
     && previous.settledAt === next.settledAt
     && deepValueEqual(previous.orcaDispatchEvidence, next.orcaDispatchEvidence)
     && previous.isTurnFinalAssistant === next.isTurnFinalAssistant

@@ -233,6 +233,7 @@
     "expandRow": "Développer {{label}}",
     "statusRunning": "En cours",
     "statusCompleted": "Terminé",
+    "statusResultUnknown": "Résultat inconnu",
     "statusFailed": "Échec",
     "statusStopped": "Arrêté",
     "statusBackgroundTaskFailed": "Échec de la tâche en arrière-plan",
