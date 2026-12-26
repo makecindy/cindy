@@ -484,6 +484,30 @@ describe('theme package installation and loading', () => {
     expect(loadLocalThemesSync().themes).toHaveLength(2);
   });
 
+  it('keeps the publish error and logs only codes when restoring the damaged package also fails', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+    const target = path.join(packagesDir(), inspected.packageSha256);
+    fs.unlinkSync(path.join(target, 'assets/icon.png'));
+    const publishError = Object.assign(new Error(`Cannot publish ${target}`), { code: 'EIO' });
+    const rollbackError = Object.assign(new Error(`Cannot restore ${target}`), { code: 'EPERM' });
+    const rename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to) === target) {
+        const name = path.basename(String(from));
+        if (name.startsWith('.staging-')) throw publishError;
+        if (name.startsWith('.damaged-')) throw rollbackError;
+      }
+      rename(from, to);
+    });
+
+    await expect(installThemePackage(inspected, dir)).rejects.toBe(publishError);
+    expect(log.warn.mock.calls).toEqual([
+      ['Damaged theme package replacement failed stage=publish code=EIO stage=rollback code=EPERM'],
+    ]);
+  });
+
   it('leaves the damaged package alone when the session ends or reading fails for another reason', async () => {
     const dir = getLocalThemesDir();
     const inspected = await packageFile();

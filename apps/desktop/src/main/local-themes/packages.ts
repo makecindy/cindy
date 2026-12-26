@@ -322,7 +322,10 @@ export async function installThemePackage(
         renameSyncWithRetry(target, quarantine, true);
         try { renameSyncWithRetry(stage.root, target, true); }
         catch (error) {
-          renameSyncWithRetry(quarantine, target, true);
+          try { renameSyncWithRetry(quarantine, target, true); }
+          catch (rollbackError) {
+            log.warn(`Damaged theme package replacement failed stage=publish code=${safeErrorCode(error)} stage=rollback code=${safeErrorCode(rollbackError)}`);
+          }
           throw error;
         }
         await fs.promises.rm(quarantine, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 }).catch((error: unknown) => {
