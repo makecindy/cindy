@@ -546,7 +546,6 @@ async function readAccessAcl(file: string): Promise<string | undefined> {
   const acl = await aclCommand('getfacl', ['-acnE', file]);
   if (acl === undefined) {
     const listing = await aclCommand('ls', ['-Lldn', file]);
-    // Without either probe, keep the existing mode-based save path.
     if (listing !== undefined && !/^-.{9}[. ]/.test(listing)) throw aclError();
     return undefined;
   }
