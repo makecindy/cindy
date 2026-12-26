@@ -100,4 +100,134 @@ describe('private video task download disk budget', () => {
     await expect(fs.stat(result.filePath)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  describe('inactivity timeout', () => {
+    const tempDir = '/nonexistent/cindy-media-video-task';
+    const closeFile = vi.fn(async () => undefined);
+    let written: number[];
+    let responses: Response[];
+    let signals: AbortSignal[];
+    let chunks: number;
+    let onDrained: (stream: ReadableStreamDefaultController<Uint8Array>) => void | Promise<void>;
+    const stall = () => new Promise<void>(() => {});
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      written = [];
+      responses = [];
+      signals = [];
+      chunks = 8;
+      onDrained = stream => stream.close();
+      closeFile.mockClear();
+      directories.mockResolvedValue(tempDir);
+      vi.spyOn(fs, 'rm').mockResolvedValue();
+      vi.spyOn(fs, 'open').mockResolvedValue({
+        writeFile: async (chunk: Uint8Array) => { written.push(...chunk); }, close: closeFile,
+      } as never);
+      fetch.mockImplementation(async (_url: string, init: RequestInit) => {
+        const signal = init.signal!;
+        let sent = 0;
+        const response = new Response(new ReadableStream<Uint8Array>({
+          start(stream) { signal.addEventListener('abort', () => stream.error(signal.reason), { once: true }); },
+          async pull(stream) {
+            if (sent >= chunks) return onDrained(stream);
+            await new Promise(resolve => setTimeout(resolve, 20_000));
+            sent += 1;
+            stream.enqueue(new Uint8Array([sent]));
+          },
+        }, { highWaterMark: 0 }));
+        signals.push(signal);
+        responses.push(response);
+        return response;
+      });
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    async function settle(signal?: AbortSignal) {
+      const startedAt = Date.now();
+      let settled = false;
+      const outcome = fetchVideoTaskContent(connection, 'paid-task', signal).then(
+        result => ({ result, error: undefined }), (error: unknown) => ({ result: undefined, error }),
+      ).finally(() => { settled = true; });
+      while (!settled && Date.now() - startedAt < 600_000) await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled).toBe(true);
+      return { ...(await outcome), elapsedMs: Date.now() - startedAt };
+    }
+
+    function expectReleased(attempts: number) {
+      expect(fetch).toHaveBeenCalledTimes(attempts);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(responses.map(response => response.body!.locked)).toEqual(Array(attempts).fill(false));
+      expect(closeFile).toHaveBeenCalledTimes(attempts);
+    }
+
+    it('completes a transfer longer than 120 seconds while chunks keep arriving', async () => {
+      const { result, error, elapsedMs } = await settle();
+      expect(error).toBeUndefined();
+      expect(result?.filePath).toContain('result');
+      expect(elapsedMs).toBeGreaterThanOrEqual(160_000);
+      expect(written).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(signals[0]!.aborted).toBe(false);
+      expect(fs.rm).not.toHaveBeenCalled();
+      expectReleased(1);
+    });
+
+    it('aborts 30 seconds after the last chunk without restarting a long transfer', async () => {
+      onDrained = stall;
+      const { error, elapsedMs } = await settle();
+      expect(error).toMatchObject({ code: 'MEDIA_DOWNLOAD_FAILED' });
+      expect(elapsedMs).toBeGreaterThanOrEqual(190_000);
+      expect(elapsedMs).toBeLessThanOrEqual(195_000);
+      expect(written).toHaveLength(8);
+      expect(signals[0]!.aborted).toBe(true);
+      expect(fs.rm).toHaveBeenCalledExactlyOnceWith(tempDir, { recursive: true, force: true });
+      expectReleased(1);
+    });
+
+    it('bounds every attempt when the body never delivers its first chunk', async () => {
+      chunks = 0;
+      onDrained = stall;
+      const { error, elapsedMs } = await settle();
+      expect(error).toMatchObject({ code: 'MEDIA_DOWNLOAD_FAILED' });
+      expect(elapsedMs).toBeGreaterThanOrEqual(90_000);
+      expect(elapsedMs).toBeLessThanOrEqual(95_000);
+      expect(signals.every(signal => signal.aborted)).toBe(true);
+      expectReleased(3);
+    });
+
+    it('bounds every attempt when response headers never arrive', async () => {
+      fetch.mockImplementation((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+      }));
+      const { error, elapsedMs } = await settle();
+      expect(error).toMatchObject({ code: 'MEDIA_DOWNLOAD_FAILED' });
+      expect(elapsedMs).toBeGreaterThanOrEqual(90_000);
+      expect(elapsedMs).toBeLessThanOrEqual(95_000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(directories).not.toHaveBeenCalled();
+    });
+
+    it('still enforces the size budget after 120 seconds without retrying', async () => {
+      chunks = 9;
+      const { error } = await settle();
+      expect(error).toMatchObject({ code: 'MEDIA_DOWNLOAD_UNAVAILABLE' });
+      expect(written).toHaveLength(8);
+      expect(fs.rm).toHaveBeenCalledExactlyOnceWith(tempDir, { recursive: true, force: true });
+      expectReleased(1);
+    });
+
+    it('still honors external cancellation after 120 seconds without retrying', async () => {
+      const cancellation = new AbortController();
+      const reason = new Error('cancelled by user');
+      onDrained = () => { cancellation.abort(reason); return stall(); };
+      const { error, elapsedMs } = await settle(cancellation.signal);
+      expect(error).toBe(reason);
+      expect(elapsedMs).toBeGreaterThanOrEqual(160_000);
+      expect(elapsedMs).toBeLessThanOrEqual(165_000);
+      expect(written).toHaveLength(8);
+      expect(fs.rm).toHaveBeenCalledExactlyOnceWith(tempDir, { recursive: true, force: true });
+      expectReleased(1);
+    });
+  });
 });
