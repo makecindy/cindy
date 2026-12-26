@@ -2320,6 +2320,40 @@ it('resumes once when a concurrent reclaim reaches a returned relay after the se
   await command({ type: 'disable-host' });
 });
 
+it.each(['stable before auth', 'auth before stable'] as const)(
+  'serializes a restored return watch with deferred same-account startup when notifications fire in the same turn (%s)', async (order) => {
+    const { calls } = await releasedToHost();
+    const gate = deferred<{ port: number; close: () => Promise<void> }>();
+    h.startServer.mockReturnValueOnce(gate.promise);
+    hostReturns();
+    h.relayLock.held = false;
+    handoverChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+    h.boundaryPending = true;
+    h.generation += 1;
+    h.authChanged();
+    gate.reject(new Error('interrupted start rejected during pending boundary'));
+    await vi.advanceTimersByTimeAsync(0);
+    h.boundaryPending = false;
+    if (order === 'stable before auth') {
+      for (const listener of [...h.stable]) listener();
+      h.authChanged();
+    } else {
+      h.authChanged();
+      for (const listener of [...h.stable]) listener();
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, locked: h.relayLock.held,
+      phase: handoverPhase(), watching: h.watchers.size }).toEqual({ starts: 2, running: true, locked: true, phase: 'none', watching: 0 });
+    sessionStable();
+    h.authChanged();
+    handoverChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.startServer.mock.calls.length - calls).toBe(2);
+    await command({ type: 'disable-host' });
+  });
+
 it('a re-registered Desktop never revives listeners, retries or a return watch from the registration that exited', async () => {
   const { calls, proof } = await releasedToHost();
   const old = {
