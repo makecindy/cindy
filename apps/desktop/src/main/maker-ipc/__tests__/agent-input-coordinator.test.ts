@@ -93,7 +93,7 @@ import { sendToSessionLocks as queuedSteerLocks, withSendToSessionLock as withQu
 import { createSessionContextWindowBudgetReconcile } from '../sessionContextWindowBudgetReconcile.js';
 import { appliedContextWindowBudgets } from '../sessionContextWindowBudgetState.js';
 import { RemoteAccountReadUnavailable } from '../../subscription-accounts/remotePreflight.js';
-import { canRecoverUndeliveredOrcaReport } from '../../../shared/sharedTaskRecovery.js';
+import { attachStartupReplayScope, canRecoverUndeliveredOrcaReport, sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks.js';
 import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
@@ -20301,6 +20301,28 @@ describe('Bot subscription startup admission', () => {
     return { ...h, recoveryWiring, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction, schedulerBridge, preparations,
       setAvailable: () => { backup = true; } };
   }
+
+  it.each(['capacity', 'budget', 'service', 'timeout'] as const)(
+    'preserves allocation recovery for %s without a deferred report',
+    async reason => {
+      vi.useFakeTimers();
+      try {
+        const failure = attachStartupReplayScope(sharedTaskRecoveryError('allocation', reason), 'none');
+        const modelGroup = reason === 'capacity' || reason === 'budget';
+        const h = startupHarness(false, false, false, false, { failure, modelGroup });
+        h.coordinator.enqueue(h.sid, h.item);
+        await vi.advanceTimersByTimeAsync(120_000);
+        if (modelGroup) {
+          expect(h.fallback).toHaveBeenCalledOnce();
+          expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+          expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+        } else {
+          expect(h.networkRecovery).toHaveBeenCalledOnce();
+          expect(h.sendToAgent).toHaveBeenCalledOnce();
+        }
+      } finally { vi.useRealTimers(); }
+    },
+  );
 
   it('automatically replays a model-group Pi startup rejected for gateway quota', async () => {
     vi.useFakeTimers();

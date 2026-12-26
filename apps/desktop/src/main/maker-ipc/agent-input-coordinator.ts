@@ -8310,7 +8310,7 @@ export class AgentInputCoordinator {
       }
       const modelNotFound = result.kind === 'host-send' && result.startupAdmission === 'model-not-found';
       const blockStartupRecovery = noAutomaticReplay
-        || (result.kind === 'host-send' && result.startupReplayScope === 'none')
+        || (active.skippedDeferredReport && result.kind === 'host-send' && result.startupReplayScope === 'none')
         || (modelNotFound && (!isAutomaticOriginItem(item) || (item.origin?.kind === 'scheduler'
           && !this.deps.scheduledModelFallbackAllowed?.(sessionId, item))));
       latest.activeTurn = null;
