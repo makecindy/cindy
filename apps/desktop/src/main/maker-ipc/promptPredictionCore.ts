@@ -180,6 +180,8 @@ function sessionStillEligibleForPrediction(
   return true;
 }
 
+export class PredictionMaterialChangedError extends Error {}
+
 export interface PromptPredictionParams {
   sessionId: string;
   agentKind: AgentKind | 'acp';
@@ -247,6 +249,7 @@ export async function generatePromptPredictionCore(
 
   const modelsSnapshot = JSON.stringify(ports.models());
 
+  let materialChanged = false;
   const requestOptions: UtilityTextRequestOptions = {
     source: 'prompt-prediction', sessionId: params.sessionId,
     maxTokens: 96,
@@ -282,7 +285,10 @@ export async function generatePromptPredictionCore(
         if (
           beforeDispatchDrainUpdatedAt
           && finalRow.updatedAt !== beforeDispatchDrainUpdatedAt
-        ) return false;
+        ) {
+          materialChanged = true;
+          return false;
+        }
         return !isAppSessionBoundaryPending()
           && ports.current() && !ports.stopped(params.sessionId) && !isCancelled()
           && ports.ownerScope() === requestOwnerScopeKey
@@ -294,6 +300,13 @@ export async function generatePromptPredictionCore(
   };
 
   let result = await ports.request(truncated, requestOptions);
+  // Only restart material collection when no provider request has been attempted.
+  if (materialChanged && !result.ok && result.attempts.length === 0
+    && ports.current() && !ports.stopped(params.sessionId) && !isCancelled()
+    && !isAppSessionBoundaryPending() && ports.ownerScope() === requestOwnerScopeKey
+    && JSON.stringify(ports.models()) === modelsSnapshot) {
+    throw new PredictionMaterialChangedError();
+  }
   if (!result.ok && isTransientPredictionFailure(result)) {
     await new Promise<void>((resolve) => setTimeout(resolve, PREDICTION_RETRY_DELAY_MS));
     if (!isCancelled() && ports.current() && !ports.stopped(params.sessionId)) {
