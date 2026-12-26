@@ -180,6 +180,7 @@ const mocks = vi.hoisted(() => ({
   controllerDevices: [] as Array<{ deviceId: string; name: string; platform: string | null; online: boolean }>,
   pluginEngineSubscriptions: [] as boolean[],
   pluginEngineCalls: [] as Array<{ enabled: boolean; hostDeviceId?: string | null }>,
+  pluginIdentityCalls: [] as Array<{ providerId?: string; deviceId?: string; readRemote?: boolean }>,
   pluginEngines: null as Array<{
     key: string; providerId: string; ghostId: string; harnessId: string; name: string;
     deviceId?: string; deviceName?: string;
@@ -274,7 +275,10 @@ vi.mock('@/hooks/usePluginEngines', () => ({
     }] : [];
   },
   findPluginEngine: () => null,
-  usePluginEngineIdentity: () => ({ name: '', providerName: '' }),
+  usePluginEngineIdentity: (providerId?: string, deviceId?: string, options?: { readRemote?: boolean }) => {
+    mocks.pluginIdentityCalls.push({ providerId, deviceId, readRemote: options?.readRemote });
+    return { name: '', providerName: '' };
+  },
   useRemotePluginEngines: () => ({ engines: null }),
   requestPluginEnginesRefresh: () => {},
 }));
@@ -550,6 +554,7 @@ describe('CreateWorkerPopover', () => {
     mocks.sidebarWindow = false;
     mocks.navigate.mockReset();
     mocks.pluginEngineCalls.length = 0;
+    mocks.pluginIdentityCalls.length = 0;
     mocks.pluginEngines = null;
     mocks.pluginEnginesSettled = true;
     mocks.modelGroupsConfig = { routes: [], sourceRoutes: [] };
@@ -3004,6 +3009,173 @@ describe('CreateWorkerPopover', () => {
     expect(Object.values(onSubmit.mock.calls[0][2].members)).toEqual([
       expect.objectContaining({ name: 'orca.createWorker.templates.reviewer.name', followsCompanionModel: false }),
     ]);
+  });
+
+  it('flags an SSH saved team member whose Agent is on another computer and moves it to the SSH host', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const owner = 'ssh-team-shared-agent-entry';
+    setDataOwnerGeneration(owner);
+    vi.stubGlobal('navigator', {
+      locks: { request: async <T,>(_key: string, run: () => T) => run() },
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      setDataOwnerGeneration(null);
+    });
+    const invoke = vi.fn(async (..._args: unknown[]) => undefined);
+    mocks.deviceProviderReads = [];
+    mocks.capabilityReads = [];
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
+      maker: { listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 10, workerSoftLimit: 8 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
+      } },
+      worktreeListBranches: vi.fn(async () => []),
+      getNewMakerWorktreeBranchPreference: vi.fn(async () => null),
+      deviceLink: { invoke },
+    };
+    const base = { agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' } as const;
+    const members: OrcaTeamFavoriteMember[] = [
+      { ...base, role: 'shared', agentDeviceId: 'share:abc' },
+      { ...base, role: 'reviewer' },
+    ];
+    expect((await saveOrcaTeamFavorite(owner, { name: 'SSH shared agent', members })).ok).toBe(true);
+    const onSubmit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>().mockReturnValue(true);
+    render(<CreateWorkerPopover
+      leadSessionId="lead"
+      open
+      sshRemote
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      teamEnable={{ leadName: 'Task', onSubmit }}
+      favoritesContext={{ leadSessionId: 'lead', leadIsOnCurrentComputer: true, sshRemote: true, capabilities: null }}
+    />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const favorite = await screen.findByRole<HTMLButtonElement>('button', { name: 'SSH shared agent' });
+    await waitFor(() => expect(favorite.disabled).toBe(false));
+    await act(async () => fireEvent.click(favorite));
+    await waitFor(() => expect(favorite.getAttribute('aria-pressed')).toBe('true'));
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+    const memberList = within(screen.getByRole('region', { name: 'orca.teamView.members' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    const card = (name: string) => memberList.getByRole('button', { name });
+    const warning = (name: string) => {
+      const described = card(name).getAttribute('aria-describedby')?.split(' ')
+        .map(id => document.getElementById(id)?.textContent).filter(Boolean).join(' ');
+      return described ?? '';
+    };
+    await waitFor(() => expect(start().disabled).toBe(true));
+    expect(warning('shared')).toContain('orca.teamView.favorites.fix.executionDevice');
+    expect(warning('orca.createWorker.templates.reviewer.name')).not.toContain('orca.teamView.favorites.fix.');
+    fireEvent.click(card('shared'));
+    await settings.findByRole('button', { name: 'orca.teamView.favorites.clearExecutionDevice' });
+    expect(settings.getAllByText('orca.teamView.favorites.fix.executionDevice').length).toBeGreaterThan(0);
+    expect(settings.queryByText('orca.createWorker.savedModelUnavailable')).toBeNull();
+    expect(settings.queryByTestId('model-selector')).toBeNull();
+    expect(mocks.deviceProviderReads).not.toContain('share:abc');
+    expect(mocks.capabilityReads.filter(({ deviceId }) => deviceId === 'share:abc')).toEqual([]);
+    expect(invoke.mock.calls.filter(([device]) => device === 'share:abc')).toEqual([]);
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.teamView.favorites.clearExecutionDevice' })));
+    await waitFor(() => expect(start().disabled).toBe(false));
+    fireEvent.click(start());
+    expect(onSubmit).toHaveBeenCalledOnce();
+    const [created] = onSubmit.mock.calls[0]!;
+    expect(created.map(({ form }) => ({ role: form.role, model: form.model, agentDeviceId: form.agentDeviceId }))).toEqual([
+      { role: 'shared', model: 'codex/gpt-5.5', agentDeviceId: undefined },
+      { role: 'reviewer', model: 'codex/gpt-5.5', agentDeviceId: undefined },
+    ]);
+    expect(listOrcaTeamFavorites(owner)[0]?.members).toEqual(members);
+  });
+
+  it('clears the remote plugin engine location when an SSH saved team member moves to the SSH host', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const owner = 'ssh-team-remote-plugin-entry';
+    setDataOwnerGeneration(owner);
+    vi.stubGlobal('navigator', {
+      locks: { request: async <T,>(_key: string, run: () => T) => run() },
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      setDataOwnerGeneration(null);
+    });
+    const invoke = vi.fn(async (..._args: unknown[]) => undefined);
+    mocks.deviceProviderReads = [];
+    mocks.capabilityReads = [];
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      orcaSavedTeams: createMemoryOrcaSavedTeamsIpc(),
+      maker: { listAvailableAgents: async () => ['codex'] },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 10, workerSoftLimit: 8 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
+      } },
+      worktreeListBranches: vi.fn(async () => []),
+      getNewMakerWorktreeBranchPreference: vi.fn(async () => null),
+      deviceLink: { invoke },
+    };
+    const base = { agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' } as const;
+    const members: OrcaTeamFavoriteMember[] = [
+      { role: 'plugin', agent: 'acp', model: 'dsh-pro', providerId: 'acp-plugin:dsh-acp:dsh', effort: 'high', agentDeviceId: 'peer-1' },
+      { ...base, role: 'reviewer' },
+    ];
+    expect((await saveOrcaTeamFavorite(owner, { name: 'SSH remote plugin', members })).ok).toBe(true);
+    expect((await saveOrcaTeamFavorite(owner, { name: 'SSH plain', members: [{ ...base, role: 'reviewer' }] })).ok).toBe(true);
+    const onSubmit = vi.fn<NonNullable<CreateWorkerPopoverProps['teamEnable']>['onSubmit']>().mockReturnValue(true);
+    render(<CreateWorkerPopover
+      leadSessionId="lead"
+      open
+      sshRemote
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      teamEnable={{ leadName: 'Task', onSubmit }}
+      favoritesContext={{ leadSessionId: 'lead', leadIsOnCurrentComputer: true, sshRemote: true, capabilities: null }}
+    />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    const pick = async (name: string) => {
+      const favorite = await screen.findByRole<HTMLButtonElement>('button', { name });
+      await waitFor(() => expect(favorite.disabled).toBe(false));
+      await act(async () => fireEvent.click(favorite));
+      await waitFor(() => expect(favorite.getAttribute('aria-pressed')).toBe('true'));
+    };
+    await pick('SSH remote plugin');
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+    const memberList = within(screen.getByRole('region', { name: 'orca.teamView.members' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    const card = (name: string) => memberList.getByRole('button', { name });
+    await waitFor(() => expect(start().disabled).toBe(true));
+    fireEvent.click(card('plugin'));
+    expect(settings.getAllByText('orca.teamView.favorites.fix.executionDevice').length).toBeGreaterThan(0);
+    expect(settings.queryByText('orca.createWorker.savedModelUnavailable')).toBeNull();
+    expect(settings.queryByTestId('model-selector')).toBeNull();
+    expect(mocks.deviceProviderReads).not.toContain('peer-1');
+    expect(mocks.capabilityReads.filter(({ deviceId }) => deviceId === 'peer-1')).toEqual([]);
+    expect(invoke.mock.calls.filter(([device]) => device === 'peer-1')).toEqual([]);
+    expect(mocks.pluginIdentityCalls.filter(({ deviceId }) => deviceId === 'peer-1').every(({ readRemote }) => readRemote === false)).toBe(true);
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.teamView.favorites.clearExecutionDevice' })));
+    const pluginFavorite = () => screen.getByRole('button', { name: 'SSH remote plugin' });
+    await waitFor(() => expect(within(pluginFavorite()).getByText('orca.teamView.favorites.modified')).toBeTruthy());
+    await pick('SSH plain');
+    await pick('SSH remote plugin');
+    expect(within(pluginFavorite()).getByText('orca.teamView.favorites.modified')).toBeTruthy();
+    fireEvent.click(card('plugin'));
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.createWorker.reselectModel' })));
+    await act(async () => fireEvent.click(await screen.findByTestId('pick-home-codex')));
+    await waitFor(() => expect(start().disabled).toBe(false));
+    fireEvent.click(start());
+    expect(onSubmit).toHaveBeenCalledOnce();
+    const [created] = onSubmit.mock.calls[0]!;
+    expect(created.map(({ form }) => ({ role: form.role, agent: form.agent, model: form.model, agentDeviceId: form.agentDeviceId }))).toEqual([
+      { role: 'plugin', agent: 'codex', model: 'codex/gpt-5.5', agentDeviceId: undefined },
+      { role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', agentDeviceId: undefined },
+    ]);
+    expect(listOrcaTeamFavorites(owner).find(({ name }) => name === 'SSH remote plugin')?.members).toEqual(members);
   });
 
   it('applies SSH saved teams with draft-only fixes for incompatible members and never changes the saved template', async () => {
