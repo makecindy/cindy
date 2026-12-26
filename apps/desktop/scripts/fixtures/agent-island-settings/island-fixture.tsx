@@ -10,6 +10,7 @@ mountPage({
       platform: 'darwin', osRelease: '24.0.0',
       agentIsland: {
         setEnabled: async () => ({ ok: true }),
+        setHideInFullScreen: async () => ({ ok: true }),
         setSubtleReminders: async () => ({ ok: true }),
         setSoundSettings: async () => ({ ok: true }),
         setMascotSkin: async () => ({ ok: true }),

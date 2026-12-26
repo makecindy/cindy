@@ -1468,6 +1468,7 @@ struct AgentIslandQuotaItem: Codable, Equatable, Identifiable {
 }
 
 struct AgentIslandDisplayState: Codable {
+  var hideInFullScreen: Bool? = nil
   var compactReminder: AgentIslandCompactReminder? = nil
   var quota: [AgentIslandQuotaItem]? = nil
   let visible: Bool
@@ -5130,6 +5131,7 @@ final class AgentIslandController {
   private let contentRoot = AgentIslandContentRootView()
   private let eventSink: ([String: Any]) -> Void
   private let containsAnyPanel: (NSPoint) -> Bool
+  private var reportedPanelVisibility: Bool?
   private var lastCarrierFrame: AgentIslandCarrierFrame?
   private var lastCocoaFrame: NSRect?
   private var lastLayout = AgentIslandLayout.compute(
@@ -5220,6 +5222,7 @@ final class AgentIslandController {
     model.mascotAnimationsActive = false
     emitHover(menuBar: false, panel: false)
     panel.orderOut(nil)
+    reportPanelVisibility()
     removeEventMonitors()
   }
 
@@ -5228,6 +5231,17 @@ final class AgentIslandController {
   }
 
   func apply(state: AgentIslandDisplayState, frame: AgentIslandCarrierFrame) {
+    var behavior = panel.collectionBehavior
+    if state.hideInFullScreen == true {
+      behavior.remove(.fullScreenAuxiliary)
+      behavior.insert(.fullScreenNone)
+    } else {
+      behavior.remove(.fullScreenNone)
+      behavior.insert(.fullScreenAuxiliary)
+    }
+    if behavior != panel.collectionBehavior {
+      panel.collectionBehavior = behavior
+    }
     lastCarrierFrame = frame
     let screen = screenForFrame(frame)
     let screenMetrics = AgentIslandScreenMetricsProvider.metrics(for: screen)
@@ -5340,6 +5354,18 @@ final class AgentIslandController {
       emitHover(menuBar: false, panel: false)
       panel.orderOut(nil)
     }
+    reportPanelVisibility()
+  }
+
+  private func reportPanelVisibility() {
+    guard model.state.hideInFullScreen == true else {
+      reportedPanelVisibility = nil
+      return
+    }
+    let visible = panel.isVisible && panel.isOnActiveSpace
+    guard reportedPanelVisibility != visible else { return }
+    reportedPanelVisibility = visible
+    eventSink(["type": "panel-visibility", "visible": visible])
   }
 
   private func installEventMonitors() {
@@ -5433,6 +5459,7 @@ final class AgentIslandController {
       object: nil,
       queue: .main
     ) { [weak self] _ in
+      self?.reportPanelVisibility()
       self?.scheduleScreenMetricsPublish()
     }
     activeApplicationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -5579,6 +5606,7 @@ final class AgentIslandController {
       self.screenMetricsTimer = nil
       let forceRefresh = self.pendingScreenMetricsForceRefresh
       self.pendingScreenMetricsForceRefresh = false
+      self.reportPanelVisibility()
       self.publishScreenMetrics(forceRefresh: forceRefresh)
     }
     RunLoop.main.add(screenMetricsTimer!, forMode: .common)
@@ -6570,7 +6598,9 @@ final class AgentIslandController {
   }
 
   private func hitTestInteraction(screenPoint: NSPoint) -> PanelPointerHit {
-    guard model.state.visible, panel.isVisible else {
+    guard model.state.visible, panel.isVisible,
+      panel.collectionBehavior.contains(.fullScreenAuxiliary) || panel.isOnActiveSpace
+    else {
       return .outside
     }
     let hitRect = visualIslandHitRect(frame: panel.frame, layout: lastLayout)
