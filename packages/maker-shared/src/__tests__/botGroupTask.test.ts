@@ -276,6 +276,36 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 
+  it.each([
+    ['[$[0,1)$](guide)', '$[0,1)$'],
+    ['[$1∈[0,2)$+$x__y$](guide)', '$1∈[0,2)$+$x__y$'],
+    ['[$[a,b[$units](doc)', '$[a,b[$units'],
+    ['Cost $3 see [$[a,b)$ and $[c,d)$](ref) **ok**', 'Cost $3 see $[a,b)$ and $[c,d)$ ok'],
+    ['[cost $3, see [$x__y$](d)]', '[cost $3, see $x__y$]'],
+    ['[$2+[0,1)$](guide) [$1∈[0,2)$](more)', '$2+[0,1)$ $1∈[0,2)$'],
+    ['[a [b] $[a,b[$](guide) **ok**', 'a [b] $[a,b[$ ok'],
+    ['[$[i__j$ units](guide) **ok**', '$[i__j$ units ok'],
+    ['$[0,1)$ $3, see [$x__y$](ref)', '$[0,1)$ $3, see $x__y$'],
+    ['$P[X](<0)+[0,1)$ [docs](ref) $Q[Y](>0)$', '$P[X](<0)+[0,1)$ docs $Q[Y](>0)$'],
+    ['**https://a.test/x**[$(0,1]$](r) **ok**', 'https://a.test/x$(0,1]$ ok'],
+    ['**https://a.test/x**[$(0,1] + [2,3)$](r)', 'https://a.test/x$(0,1] + [2,3)$'],
+    ['[https://a.test/?f[$k]=$v](site)[docs](api/$id)', 'https://a.test/?f[$k]=$vdocs'],
+    ['[https://a.test/?f[x]=$v](site)[docs](api/$id)', 'https://a.test/?f[x]=$vdocs'],
+    ['[Range $x \\in [a,b)$ here](v(2)) **ok**', 'Range $x \\in [a,b)$ here ok'],
+    ['![$$ [0,1) \\cup [2,3) $$](plot) [next](doc)', '$$ [0,1) \\cup [2,3) $$ next'],
+    ['[$$$[0,\\infty)$$$](api/$key) **done**', '$$$[0,\\infty)$$$ done'],
+    ['[$\\left[0,1\\right)$](ref) [$[2,3)$](other)', '$\\left[0,1\\right)$ $[2,3)$'],
+    ['Cost $3, see [$[0,1)$](api/$ref) **now**', 'Cost $3, see $[0,1)$ now'],
+    ['Cost $3 \\(a\\\\b\\) [$x__y$](ref) **end**', 'Cost $3 \\(a\\\\b\\) $x__y$ end'],
+    ['Cost $3 [\\(f[i](x)=a\\\\b\\)=$[0,1)$](r)', 'Cost $3 \\(f[i](x)=a\\\\b\\)=$[0,1)$'],
+    ['[$2 \\in [1,3)$](' + 'guide/'.repeat(20) + ') **end**', '$2 \\in [1,3)$ end'],
+    ['[**range** $[i__j,n)$ and $x__y$](d)', 'range $[i__j,n)$ and $x__y$'],
+    ['Cost $3, see [rate (USD)=$x__y$](api/$key) **now**', 'Cost $3, see rate (USD)=$x__y$ now'],
+    ['[$[0,1]$](closed) [$(0,1]$](other)', '$[0,1]$ $(0,1]$'],
+  ])('keeps intervals inside dollar math in link labels (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it.each(['$', '$$'])('keeps %s in URLs separate from math and links', (mark) => {
     const left = 'https://a.test/' + mark + 'x';
     const right = 'https://b.test/?v=' + mark + 'y';

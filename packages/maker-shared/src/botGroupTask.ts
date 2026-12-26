@@ -152,11 +152,33 @@ function replyDollarMathEnd(input: string, index: number, delimiter: string): nu
   return body.lastIndex;
 }
 
+function looksLikeProseLink(span: string, label: number): boolean {
+  return /^\$\d/.test(span) || /\s/.test(span.charAt(label - 1));
+}
+
+function openReplyLabel(span: string): number {
+  let closed = 0;
+  for (let i = span.length - 1; i >= 0; i--) {
+    if (span[i] === ']') closed++;
+    if (span[i] !== '[') continue;
+    if (!closed) return i;
+    closed--;
+  }
+  return -1;
+}
+
 function indexReplyDollarMath(input: string, tokens: RegExp, ends: Map<number, number>): void {
   for (let match; (match = tokens.exec(input)); ) {
     const { 0: opener, index } = match;
     if (/^https?:\/\//i.test(opener)) {
-      const label = opener.indexOf('[', opener.lastIndexOf(']') + 1);
+      const close = opener.lastIndexOf(']');
+      let label = opener.indexOf('[', close + 1);
+      if (label < 0 && close >= 0 && opener[close + 1] !== '=') {
+        const math = opener.lastIndexOf('$', close);
+        if (math >= 0 && (opener.indexOf('$', close) >= 0 || /\s/.test(input.charAt(tokens.lastIndex)))) {
+          label = opener.lastIndexOf('[', math);
+        }
+      }
       if (label >= 0) tokens.lastIndex = index + label;
       continue;
     }
@@ -164,13 +186,12 @@ function indexReplyDollarMath(input: string, tokens: RegExp, ends: Map<number, n
     const end = replyDollarMathEnd(input, index, opener);
     if (end === undefined) continue;
     const token = input.slice(index, end);
-    if (isPriceBeforeUrl(token) || token.lastIndexOf('[') > token.lastIndexOf(']')) continue;
+    if (isPriceBeforeUrl(token)) continue;
     const target = token.lastIndexOf('](');
     if (target >= 0) {
       const label = token.lastIndexOf('[', target);
       if (label < 0) continue;
-      const proseLink = /^\$\d/.test(token) || /\s/.test(token.charAt(label - 1));
-      if (proseLink) {
+      if (looksLikeProseLink(token, label)) {
         const next = input.charAt(end);
         const inTarget = token.charAt(target + 2) === '<' ? /[\w>]/.test(next) : /[\w)"']/.test(next);
         if (token.lastIndexOf(')') < target || inTarget) continue;
@@ -209,7 +230,7 @@ function replyDelimiterEnds(input: string, tokens: RegExp): Map<number, number> 
         mathStarts.clear();
         delimiters.lastIndex = close + token.length;
       } else if (token.startsWith('$') && !mathStarts.size) {
-        const close = ends.get(index);
+        const close = (targets ?? ends).get(index);
         if (close !== undefined) delimiters.lastIndex = close + 1;
       } else if (token === '[' && targets?.has(index)) {
         beforeLabels.push(mathStarts);
@@ -253,7 +274,17 @@ function indexReplyLinks(input: string, delimiters: RegExp, ends: Map<number, nu
       if (destination < 0 && close !== undefined) delimiters.lastIndex = close + token.length;
     } else if (destination < 0 && (token.startsWith('$') || token === '\\(' || token === '\\[')) {
       const close = ends.get(index);
-      if (close !== undefined) delimiters.lastIndex = close + 1;
+      if (close === undefined) continue;
+      if (token.startsWith('$') && /[^\s\]]/.test(input.charAt(close + 1))) {
+        const span = input.slice(index, close + 1);
+        const label = openReplyLabel(span);
+        const startsLabelMath = span.endsWith('[' + token) && ends.has(close + 1 - token.length);
+        if (label >= 0 && (!brackets.length || startsLabelMath) && looksLikeProseLink(span, label)) {
+          ends.delete(index);
+          continue;
+        }
+      }
+      delimiters.lastIndex = close + 1;
     } else if (token === ']' && input[index + 1] === '(') {
       if (destination < 0 || mode === 'targets') destinations.push(index + 1);
     } else if (token === '[' || token === ']') {
