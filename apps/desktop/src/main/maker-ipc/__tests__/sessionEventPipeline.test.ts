@@ -2183,8 +2183,13 @@ describe('production Session event pipeline', () => {
     const h = harness();
     h.emit(event('done', {
       type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
-    }, { source: undefined }));
+    }, { source: undefined, sessionInstanceId: h.session.instanceId, sessionTurnGeneration: 0 }));
     await microtasks();
+    expect(h.deps.onPluginTaskTerminal).toHaveBeenCalledWith('task', {
+      instanceId: h.session.instanceId, generation: 0,
+    }, 'completed', undefined, undefined);
+    expect(h.deps.onSuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
       expect.objectContaining({
         status: 'error', finalText: 'partial', diagnostic: `Turn ended with status: ${stopReason}`,
