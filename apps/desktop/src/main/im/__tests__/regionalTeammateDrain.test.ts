@@ -5,7 +5,7 @@ import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
-import { WSClient } from '@larksuiteoapi/node-sdk';
+import { EventDispatcher, WSClient } from '@larksuiteoapi/node-sdk';
 import { ConnectionRetry, withConnectionRetryGuard } from '@cindy/im/connection-retry';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../shared/runtimePorts.js';
 import * as account from '../accountBoundary.js';
@@ -690,7 +690,9 @@ it('keeps the original inbound queue and immutable transfer identity across retr
   expect(team.teammatesDrained()).toEqual(round);
 });
 
-it('rolls back a failed Feishu add cleanly while WSClient is reconnecting with regional handoff enabled', async () => {
+it('rolls back a failed Feishu add but blocks handover while the SDK is fetching connection config', async () => {
+  const config = Promise.withResolvers<{ ok: boolean }>();
+  const connect = vi.fn(async () => true);
   const gate = createRegionalClientGate();
   const removedSecrets: string[] = [];
   writeFileSync(join(profile, 'bot-im-connections.json'), JSON.stringify({ connections: {} }));
@@ -715,12 +717,10 @@ it('rolls back a failed Feishu add cleanly while WSClient is reconnecting with r
     create(record) {
       const { im, client } = feishu();
       vi.spyOn(im, 'saveCredentials').mockImplementation(async () => {
-        Reflect.get(client, 'wsConfig').setWSInstance({
-          readyState: WebSocket.CLOSED,
-          removeAllListeners: vi.fn(),
-          terminate: vi.fn(),
-        });
-        Reflect.set(client, 'isConnecting', true);
+        Reflect.set(client, 'pullConnectConfig', () => config.promise);
+        Reflect.set(client, 'connect', connect);
+        Reflect.set(client, 'communicate', vi.fn());
+        await client.start({ eventDispatcher: new EventDispatcher({}) });
         return { verdict: 'error' as const };
       });
       const orchestrator = {
@@ -754,7 +754,11 @@ it('rolls back a failed Feishu add cleanly while WSClient is reconnecting with r
   expect(runtime.buildBotImConnectionListPayload().connections).toEqual([]);
   expect(runtime.instances.size).toBe(0);
   expect(removedSecrets.length).toBeGreaterThan(0);
-  expect((await gate.handover('move', 1)).phase).toBe('drained');
+  await expect(gate.handover('move', 1)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  expect(gate.phase()).toBe('quarantined');
+  config.resolve({ ok: true });
+  await setImmediate();
+  expect(connect).toHaveBeenCalledOnce();
 });
 
 it('finishes best-effort stopBotImConnections(false) across remaining teammates when one close fails while regional handoff is enabled', async () => {
@@ -766,7 +770,7 @@ it('finishes best-effort stopBotImConnections(false) across remaining teammates 
 
   await runtime.stopBotImConnections(false);
   expect(calls.filter(c => c.startsWith('close:'))).toHaveLength(channels.length);
-  expect(modes).toEqual([undefined, undefined, undefined, undefined, true, true]);
+  expect(modes).toEqual(channels.map(() => true));
   expect(runtime.instances.size).toBe(0);
 
   await expect(runtime.stopBotImConnections(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
