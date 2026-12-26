@@ -3930,6 +3930,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       online: () => client.getStatus() === 'online',
       onChanged: (listener: () => void) => client.onStatusChange(() => listener()),
     },
+    settings: {
+      inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
+      onDeviceLinkSettingChanged: settings.onDeviceLinkSettingChanged,
+    },
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       hostOwnsSettings() && current() && deps.canRegister()),
     captureSharedTaskTransport,
