@@ -278,7 +278,6 @@ function runGitCheckIgnore(workdir: string, batch: string[], ignored: Set<string
           const message = stderr.toString('utf8');
           const rejected = batch.find((file) => message.includes(`'${file}'`));
           if (rejected) {
-            // Git stops at the first path inside a submodule. Drop its descendants together.
             const marker = `'${rejected}' is in submodule '`;
             const start = message.indexOf(marker);
             const modulePath = start < 0 ? '' : message.slice(start + marker.length, message.lastIndexOf("'"));
