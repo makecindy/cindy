@@ -3899,9 +3899,14 @@ describe('remote automatic reports during sleep', () => {
     },
   );
 
-  it.each(['before failure', 'after failure'] as const)(
-    'keeps manual retry required when waking %s with no-automatic-replay',
-    async timing => {
+  it.each([
+    ['before failure', { startupAdmission: 'no-automatic-replay' }],
+    ['after failure', { startupAdmission: 'no-automatic-replay' }],
+    ['before failure', { startupReplayScope: 'none' }],
+    ['after failure', { startupReplayScope: 'none' }],
+  ] as const)(
+    'keeps manual retry required when waking %s with %j',
+    async (timing, failure) => {
       const h = setup();
       const sid = `sleep-blocked-${timing}`;
       const dispatched = trackDispatches(h);
@@ -3910,7 +3915,7 @@ describe('remote automatic reports during sleep', () => {
         if (timing === 'before failure') h.wake();
         return {
           accepted: false, kind: 'host-send', code: 'LAZY_CREATE_FAILED',
-          startupAdmission: 'no-automatic-replay', message: 'Backup refused startup',
+          ...failure, message: 'Backup refused startup',
         } as const;
       });
       const manual = makeItem('manual', 'hello');
