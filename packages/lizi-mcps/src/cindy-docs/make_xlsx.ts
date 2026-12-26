@@ -311,7 +311,8 @@ export function registerMakeXlsxTool(
           let n = 2;
           while (usedNames.has(unique.toLowerCase())) {
             const suffix = `_${n}`;
-            unique = `${name.slice(0, 31 - suffix.length)}${suffix}`;
+            const prefix = name.slice(0, 31 - suffix.length).replace(/[\uD800-\uDBFF]$/u, '');
+            unique = `${prefix}${suffix}`;
             n += 1;
           }
           usedNames.add(unique.toLowerCase());
