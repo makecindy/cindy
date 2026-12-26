@@ -25,7 +25,7 @@ import {
   type GroupThreadListTabState,
   type GroupThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
-import { cachedBotGroupDetail, subscribeBotGroupDetail } from '@/features/bots/botGroupDetailCache';
+import { cachedBotGroupDetail, isBotGroupDetailStale, subscribeBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { botGroupApi } from '@/features/bots/botGroupStore';
 import { botGroupErrorKey, collectBotGroupSharedReplies } from '@/features/bots/botGroupPresentation';
 import { botGroupMemberDisplayName } from '@/features/bots/BotGroupTimelineModel';
@@ -36,7 +36,7 @@ import { GroupMaskProvider } from '@/features/bots/GroupMaskProvider';
 import { ChatThreadPanel, type BotGroupSharedReplies } from '@/features/bots/ChatThreadPanel';
 import { BotGroupViewSessionContext } from '@/features/bots/botGroupViewSessionContext';
 import { ChatThreadListPanel } from '@/features/bots/ChatThreadListPanel';
-import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary } from '../../../../../shared/botGroupChat';
+import type { BotGroupChangedPayload, BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary } from '../../../../../shared/botGroupChat';
 import { closeTab } from '../../store';
 import { openGroupThreadTab } from '../../lib/openTopicTab';
 import type { TabKindBodyProps } from '../../types';
@@ -48,6 +48,7 @@ const groupDetailReaders = new Map<string, ReturnType<typeof createGroupDetailRe
 
 function createGroupDetailReader(groupId: string, owner: ReturnType<typeof getDataOwnerGeneration>) {
   const listeners = new Map<GroupDetailListener, boolean>();
+  const handledMessages = new WeakSet<BotGroupChangedPayload>();
   let pending: boolean | undefined;
   let dirty = false;
 
@@ -80,15 +81,25 @@ function createGroupDetailReader(groupId: string, owner: ReturnType<typeof getDa
     }
   };
 
+  const reloadOnStale = (payload: BotGroupChangedPayload) => {
+    if (handledMessages.has(payload)) return;
+    const wantsHistorical = [...listeners.values()].includes(true);
+    if (wantsHistorical || isSidebarTabWindow()) return;
+    handledMessages.add(payload);
+    void reload(true);
+  };
+
   const unsubscribe = window.electronAPI?.maker?.onBotGroupChanged?.((payload, stamp) => {
     if (!isDataOwnerPushCurrent(stamp) || (payload.groupId && payload.groupId !== groupId)) return;
+    if (handledMessages.has(payload)) return;
     const wantsHistorical = [...listeners.values()].includes(true);
-    if (!wantsHistorical && !isSidebarTabWindow() && (payload.change === 'messages' || payload.change === 'attachments') && cachedBotGroupDetail(groupId, false)) {
+    if (!wantsHistorical && !isSidebarTabWindow() && (payload.change === 'messages' || payload.change === 'attachments')
+      && cachedBotGroupDetail(groupId, false) && !isBotGroupDetailStale(groupId, false)) {
       return;
     }
     void reload(true);
   });
-  return { listeners, reload, dispose: () => unsubscribe?.() };
+  return { listeners, reload, reloadOnStale, dispose: () => unsubscribe?.() };
 }
 
 function useGroupDetailForTopicTab(groupId: string, includeHistoricalThreads: boolean, visible: boolean) {
@@ -109,9 +120,11 @@ function useGroupDetailForTopicTab(groupId: string, includeHistoricalThreads: bo
     const unsubscribeCache = !includeHistoricalThreads
       ? subscribeBotGroupDetail(groupId, false, group => {
           setResult({ key, group, failed: false });
+        }, payload => {
+          reader.reloadOnStale(payload);
         })
       : undefined;
-    if (includeHistoricalThreads || isSidebarTabWindow() || !cachedBotGroupDetail(groupId, false)) {
+    if (includeHistoricalThreads || isSidebarTabWindow() || !cachedBotGroupDetail(groupId, false) || isBotGroupDetailStale(groupId, false)) {
       void reader.reload();
     }
     return () => {

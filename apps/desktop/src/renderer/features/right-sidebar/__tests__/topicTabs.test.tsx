@@ -1047,4 +1047,118 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(getBotGroup).not.toHaveBeenCalled();
     clearBotGroupDetails();
   });
+
+  it('reloads GroupThreadTabBody when a messages notification invalidates botGroupDetailCache or a stale cache becomes visible again', async () => {
+    clearBotGroupDetails();
+    setDataOwnerGeneration('user-stale', 1);
+    const stamp = { dataOwnerId: 'user-stale', ownerGeneration: 1 };
+    const listeners = new Set<(payload: { groupId?: string; change?: string; historyRevision?: string }, stamp?: unknown) => void>();
+    const emit = (payload: { groupId?: string; change?: string; historyRevision?: string }) => {
+      for (const listener of [...listeners]) listener(payload, stamp);
+    };
+    const getBotGroup = vi.fn(async () => ({
+      ok: true,
+      group: {
+        id: 'g-stale-cache',
+        name: 'Fresh Group',
+        serverBacked: true,
+        historyRevision: 'rev-fresh',
+        members: [],
+        messages: [],
+        round: { status: 'idle', speakers: [] },
+      },
+    }));
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      ...(window as unknown as { electronAPI: Record<string, unknown> }).electronAPI,
+      maker: {
+        listBotGroups: vi.fn(async () => ({ ok: true, groups: [] })),
+        getBotGroup,
+        onBotGroupChanged: vi.fn((cb) => {
+          listeners.add(cb);
+          return () => { listeners.delete(cb); };
+        }),
+        chatServer: {
+          mask: vi.fn(async () => ({ ok: true, masked: false })),
+          mentions: vi.fn(async () => ({ ok: true, mentions: [] })),
+        },
+      },
+    };
+    const commit = beginBotGroupDetailRead(getDataOwnerGeneration(), 'g-stale-cache', false);
+    commit({
+      id: 'g-stale-cache',
+      name: 'Cached Group',
+      serverBacked: true,
+      historyRevision: 'rev-1',
+      members: [],
+      messages: [],
+      round: { status: 'idle', speakers: [] },
+    } as never);
+
+    const ctx = {
+      tabId: 't-stale-cache',
+      sessionId: botGroupSidebarSessionId('g-stale-cache'),
+      workdir: '',
+      remoteHostId: null,
+      patchState: vi.fn(),
+      onVisibilityChange: () => () => {},
+      setCloseInterceptor: () => () => {},
+    };
+    const view = render(
+      <GroupThreadTabBody active state={{ groupId: 'g-stale-cache', rootId: 'root-stale', title: 'Topic' }} ctx={ctx} />,
+      { wrapper: ConfirmDialogProvider },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-chat-thread-panel').textContent).toBe('g-stale-cache:root-stale');
+    });
+    expect(getBotGroup).not.toHaveBeenCalled();
+
+    await act(async () => {
+      emit({ groupId: 'g-stale-cache', change: 'messages' });
+    });
+    await waitFor(() => expect(getBotGroup).toHaveBeenCalledTimes(1));
+
+    view.rerender(
+      <GroupThreadTabBody active={false} state={{ groupId: 'g-stale-cache', rootId: 'root-stale', title: 'Topic' }} ctx={ctx} />,
+    );
+    await act(async () => {
+      emit({ groupId: 'g-stale-cache', change: 'updated' });
+    });
+    expect(getBotGroup).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      view.rerender(
+        <GroupThreadTabBody active state={{ groupId: 'g-stale-cache', rootId: 'root-stale', title: 'Topic' }} ctx={ctx} />,
+      );
+    });
+    await waitFor(() => expect(getBotGroup).toHaveBeenCalledTimes(2));
+
+    view.unmount();
+    clearBotGroupDetails();
+    getBotGroup.mockClear();
+    let reversedView!: ReturnType<typeof render>;
+    await act(async () => {
+      reversedView = render(
+        <GroupThreadTabBody active state={{ groupId: 'g-stale-cache', rootId: 'root-stale', title: 'Topic' }} ctx={ctx} />,
+        { wrapper: ConfirmDialogProvider },
+      );
+    });
+    await waitFor(() => expect(getBotGroup).toHaveBeenCalledTimes(1));
+    const lateCommit = beginBotGroupDetailRead(getDataOwnerGeneration(), 'g-stale-cache', false);
+    lateCommit({
+      id: 'g-stale-cache',
+      name: 'Late Cached Group',
+      serverBacked: true,
+      historyRevision: 'rev-old',
+      members: [],
+      messages: [],
+      round: { status: 'idle', speakers: [] },
+    } as never);
+    getBotGroup.mockClear();
+    await act(async () => {
+      emit({ groupId: 'g-stale-cache', change: 'messages', historyRevision: 'rev-new' });
+    });
+    await waitFor(() => expect(getBotGroup).toHaveBeenCalledTimes(1));
+    reversedView.unmount();
+    clearBotGroupDetails();
+  });
 });

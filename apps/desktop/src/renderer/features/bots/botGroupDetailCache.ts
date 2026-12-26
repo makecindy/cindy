@@ -23,6 +23,7 @@ type Entry = {
 };
 const entries = new Map<string, Entry>();
 const subscribers = new Map<string, Set<(group: BotGroupDetail) => void>>();
+const staleSubscribers = new Map<string, Set<(payload: BotGroupChangedPayload) => void>>();
 let stopOwner: (() => void) | undefined;
 let stopListening: (() => void) | undefined;
 const cacheKey = (owner: DataOwnerGeneration, groupId: string, direct: boolean) =>
@@ -34,9 +35,16 @@ function notifyDetail(key: string, group: BotGroupDetail) {
   for (const listener of [...bucket]) listener(group);
 }
 
+function notifyStale(key: string, payload: BotGroupChangedPayload) {
+  const bucket = staleSubscribers.get(key);
+  if (!bucket) return;
+  for (const listener of [...bucket]) listener(payload);
+}
+
 export function clearBotGroupDetails() {
   entries.clear();
   subscribers.clear();
+  staleSubscribers.clear();
   stopListening?.();
   stopListening = undefined;
   stopOwner?.();
@@ -122,8 +130,11 @@ function applyChange(payload: BotGroupChangedPayload) {
     const group = entry.group;
     if (payload.groupId && entry.groupId !== payload.groupId && group?.id !== payload.groupId) continue;
     entry.cacheMissAt = undefined;
-    if (payload.change === 'deleted' || payload.listState?.hidden || (payload.historyRevision && group?.historyRevision !== payload.historyRevision)) {
+    if (payload.change === 'deleted' || payload.listState?.hidden) {
       entries.delete(key);
+    } else if (payload.historyRevision && group?.historyRevision !== payload.historyRevision) {
+      entries.delete(key);
+      if (group && payload.change === 'messages') notifyStale(key, payload);
     } else if (payload.change === 'attachments' && group && payload.attachments) {
       const updates = new Map(payload.attachments.map(item => [item.id, item]));
       const messages = patchBotGroupMessageAttachments(group.messages, updates);
@@ -144,6 +155,7 @@ function applyChange(payload: BotGroupChangedPayload) {
       const added = messages.filter(item => item.sequence > ceiling);
       if (added.some((item, index) => item.sequence !== ceiling + index + 1)) {
         entries.delete(key);
+        if (payload.change === 'messages') notifyStale(key, payload);
       } else {
         const page = messages.slice(-100);
         entry.group = { ...group, messages: page, hasMoreBefore: group.hasMoreBefore || messages.length > page.length,
@@ -154,6 +166,7 @@ function applyChange(payload: BotGroupChangedPayload) {
       }
     } else if (group && (payload.change === 'messages' || payload.change === 'updated' || payload.change === 'round' || payload.change === 'plan')) {
       entry.stale = true;
+      if (payload.change === 'messages') notifyStale(key, payload);
     } else {
       entries.delete(key);
     }
@@ -183,7 +196,18 @@ export function cachedBotGroupDetail(groupId: string, direct: boolean) {
   return entry.group;
 }
 
-export function subscribeBotGroupDetail(groupId: string, direct: boolean, listener: (group: BotGroupDetail) => void): () => void {
+export function isBotGroupDetailStale(groupId: string, direct: boolean): boolean {
+  const owner = getDataOwnerGeneration();
+  const key = cacheKey(owner, groupId, direct);
+  return Boolean(entries.get(key)?.stale);
+}
+
+export function subscribeBotGroupDetail(
+  groupId: string,
+  direct: boolean,
+  listener: (group: BotGroupDetail) => void,
+  onStale?: (payload: BotGroupChangedPayload) => void,
+): () => void {
   stopOwner ??= subscribeDataOwnerGeneration(clearBotGroupDetails);
   const owner = getDataOwnerGeneration();
   const key = cacheKey(owner, groupId, direct);
@@ -193,11 +217,25 @@ export function subscribeBotGroupDetail(groupId: string, direct: boolean, listen
     subscribers.set(key, bucket);
   }
   bucket.add(listener);
+  let staleBucket: Set<(payload: BotGroupChangedPayload) => void> | undefined;
+  if (onStale) {
+    staleBucket = staleSubscribers.get(key);
+    if (!staleBucket) {
+      staleBucket = new Set();
+      staleSubscribers.set(key, staleBucket);
+    }
+    staleBucket.add(onStale);
+  }
   return () => {
     const current = subscribers.get(key);
-    if (!current) return;
-    current.delete(listener);
-    if (!current.size) subscribers.delete(key);
+    if (current) {
+      current.delete(listener);
+      if (!current.size) subscribers.delete(key);
+    }
+    if (onStale && staleBucket) {
+      staleBucket.delete(onStale);
+      if (!staleBucket.size) staleSubscribers.delete(key);
+    }
   };
 }
 
