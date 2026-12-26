@@ -74,7 +74,6 @@
       box-shadow: var(--shadow-menu);
     }
 
-    /* A toolbar that fits the bubble can still exceed the row after the receipt shifts it left. */
     [data-bot-group-message-id] > .chat-bubble-layout:is(
       [data-narrow-toolbar="corner-row"],
       :is([data-narrow-toolbar="corner"], :not([data-narrow-toolbar]):not(:has(> .chat-bubble-author))):has([data-testid="read-receipt"])

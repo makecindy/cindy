@@ -1114,7 +1114,6 @@ export default {
       await ui.capture('hover-corner-row');
       for (const { id, actions } of [
         { id: 'mk-corner-row', actions: ['Translate this message', 'Save message to notebook'] },
-        // Fits the long bubble until the receipt inset is applied.
         { id: 'mk-long', actions: ['Translate'] },
       ]) {
         const message = page.locator(`[data-bot-group-message-id="${id}"]`);
