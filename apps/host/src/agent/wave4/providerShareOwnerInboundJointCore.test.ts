@@ -673,3 +673,235 @@ test('ABA relay reconnect and admission epoch reset rotate runtimeKey and fence 
   assert.equal(s1.runtimeKey(), null);
   assert.throws(() => s1.captureWritable(), /Shared provider joint session expired/);
 });
+
+test('captureWritable fails closed on null-start closed gate, reopen, stale cross-generation permits, and preserves unsupported-epoch and open valid paths', () => {
+  const access: ProviderShareAccessPort = {
+    guestAccess: () => null,
+    ensureKnown: async () => {},
+    hasShares: () => true,
+  };
+  const guest: OwnerInboundJointGuests['guest'] = {
+    providerAccess: { resolve: async () => null, isAllowed: () => false },
+    bindGuestProviderRoute: async () => null,
+    captureGuestExecution: () => ({ current: () => true, recordGuestUsage() {} }),
+    reshare: { canUse: () => false, sync: async () => ({ entries: [] }), allows: () => false },
+  };
+  const models = {
+    read: () => ({ models: ['m1'], providerModels: null, memberBudget: null, memberTokenLimit: null, ownerTokenLimit: null }),
+    allows: () => true,
+  };
+  const loaded: ProviderShareOwned[] = [];
+
+  let gateOpen = false;
+  let admissionEpoch = 1;
+  let reconnectEpoch = 1;
+  let snapshotRevision = 1;
+  let phase = 'ready';
+
+  const makeSession = (opts: {
+    readonly withViewStamp: boolean;
+    readonly withLifecycleStamp: boolean;
+    readonly withAdmissionEpoch: boolean;
+  }) => {
+    const guests: OwnerInboundJointGuests = {
+      lifecycle: { effects: { pruneReshares: async (_m, check) => { check(); } } },
+      admission: {
+        view: {
+          loaded: () => loaded,
+          ...(opts.withViewStamp
+            ? { accessStamp: () => (gateOpen ? `${admissionEpoch}:${reconnectEpoch}:1:${snapshotRevision}` : null) }
+            : {}),
+        },
+        access,
+        state: () => (opts.withAdmissionEpoch ? { phase, epoch: admissionEpoch } : { phase }),
+      },
+      guest,
+    };
+    const active: OwnerInboundJointActiveSession = {
+      command: {
+        lifecycle: {
+          runtimeKey: () => 'rk-epoch',
+          loaded: () => loaded,
+          ...(opts.withLifecycleStamp
+            ? { accessStamp: () => (gateOpen ? `${reconnectEpoch}:1:${snapshotRevision}` : null) }
+            : {}),
+        },
+        owner: { capture: () => () => {} },
+      },
+      writable: () => true,
+      reconciled: () => true,
+      check: () => {},
+    };
+    const joint: OwnerInboundJointSource = {
+      isAttached: () => true,
+      current: () => active,
+      authority: { capture: () => ({ check() {} }) },
+      usage: {
+        reader: () => ({
+          memberTokenSnapshot: () => ({
+            available: true,
+            windowStart: '2026-11-26',
+            windowEnd: '2026-12-25',
+            nextWindowAt: Date.now() + 86_400_000,
+            models: [],
+          }),
+        }),
+      },
+      guests,
+    };
+    return createOwnerInboundJointSession({
+      joint,
+      ownerScope: () => 'owner-scope-1',
+      ownerDeviceId: () => 'owner-dev-1',
+      models,
+      policyRevision: () => 1,
+      modelAvailable: () => true,
+    }).live()!;
+  };
+
+  const viewBacked = makeSession({ withViewStamp: true, withLifecycleStamp: true, withAdmissionEpoch: true });
+  assert.equal(viewBacked.runtimeKey(), null, 'closed view accessStamp must keep runtimeKey null');
+  assert.throws(() => viewBacked.captureWritable(), /Shared provider joint session expired/, 'null-start closed gate must reject captureWritable');
+  assert.throws(() => viewBacked.captureWritable(), /Shared provider joint session expired/, 'continued closed gate must keep rejecting captureWritable');
+
+  admissionEpoch = 2;
+  reconnectEpoch = 2;
+  gateOpen = true;
+  assert.equal(viewBacked.runtimeKey(), 'rk-epoch#2:2:1');
+  const permitGen2 = viewBacked.captureWritable();
+  assert.doesNotThrow(() => permitGen2());
+
+  snapshotRevision++;
+  assert.doesNotThrow(() => permitGen2(), 'benign snapshot revision bump within same open epoch remains valid');
+
+  gateOpen = false;
+  assert.equal(viewBacked.runtimeKey(), null);
+  assert.throws(() => permitGen2(), /Shared provider joint session expired/, 're-verify must fail when gate closes');
+  assert.throws(() => viewBacked.captureWritable(), /Shared provider joint session expired/, 're-capture while closed must fail');
+
+  reconnectEpoch = 3;
+  gateOpen = true;
+  assert.equal(viewBacked.runtimeKey(), 'rk-epoch#2:3:1');
+  assert.throws(() => permitGen2(), /Shared provider joint session expired/, 'stale permit must fail after close and reopen on new reconnect epoch');
+
+  const permitGen3 = viewBacked.captureWritable();
+  assert.doesNotThrow(() => permitGen3());
+  admissionEpoch = 3;
+  assert.throws(() => permitGen3(), /Shared provider joint session expired/, 'stale permit must fail across admission epoch rotation');
+
+  gateOpen = false;
+  const lifecycleOnly = makeSession({ withViewStamp: false, withLifecycleStamp: true, withAdmissionEpoch: false });
+  assert.equal(lifecycleOnly.runtimeKey(), null);
+  assert.throws(() => lifecycleOnly.captureWritable(), /Shared provider joint session expired/, 'null lifecycle.accessStamp must also fail closed at capture');
+  gateOpen = true;
+  const lifecyclePermit = lifecycleOnly.captureWritable();
+  assert.doesNotThrow(() => lifecyclePermit());
+  gateOpen = false;
+  assert.throws(() => lifecyclePermit(), /Shared provider joint session expired/, 'closing lifecycle.accessStamp must invalidate existing permit');
+
+  phase = 'recovering';
+  const epochOnly = makeSession({ withViewStamp: false, withLifecycleStamp: false, withAdmissionEpoch: true });
+  assert.equal(epochOnly.runtimeKey(), null);
+  assert.throws(() => epochOnly.captureWritable(), /Shared provider joint session expired/, 'non-ready epoch-only admission must fail closed at capture');
+  phase = 'ready';
+  const epochOnlyPermit = epochOnly.captureWritable();
+  assert.doesNotThrow(() => epochOnlyPermit());
+  phase = 'recovering';
+  assert.throws(() => epochOnlyPermit(), /Shared provider joint session expired/, 'non-ready epoch-only admission must fail closed on re-verify');
+  phase = 'ready';
+  admissionEpoch++;
+  assert.throws(() => epochOnlyPermit(), /Shared provider joint session expired/, 'reopened new epoch must invalidate old epoch-only permit');
+
+  const unsupported = makeSession({ withViewStamp: false, withLifecycleStamp: false, withAdmissionEpoch: false });
+  assert.equal(unsupported.runtimeKey(), 'rk-epoch');
+  const unsupportedPermit = unsupported.captureWritable();
+  assert.doesNotThrow(() => unsupportedPermit(), 'callers without epoch support keep valid writable path');
+
+  let rawStamp: string | null = 'bad-no-colon';
+  let dynamicEpoch: number | undefined = undefined;
+  const malformedJoint: OwnerInboundJointSource = {
+    isAttached: () => true,
+    current: () => ({
+      command: {
+        lifecycle: { runtimeKey: () => 'rk-malformed', loaded: () => loaded },
+        owner: { capture: () => () => {} },
+      },
+      writable: () => true,
+      reconciled: () => true,
+      check: () => {},
+    }),
+    authority: { capture: () => ({ check() {} }) },
+    usage: {
+      reader: () => ({
+        memberTokenSnapshot: () => ({
+          available: true,
+          windowStart: '2026-11-26',
+          windowEnd: '2026-12-25',
+          nextWindowAt: Date.now() + 86_400_000,
+          models: [],
+        }),
+      }),
+    },
+    guests: {
+      lifecycle: { effects: { pruneReshares: async (_m, check) => { check(); } } },
+      admission: {
+        view: { loaded: () => loaded, accessStamp: () => rawStamp },
+        access,
+        state: () => ({ phase: 'ready' }),
+      },
+      guest,
+    },
+  };
+  const malformedSession = createOwnerInboundJointSession({
+    joint: malformedJoint,
+    ownerScope: () => 'owner-scope-1',
+    ownerDeviceId: () => 'owner-dev-1',
+    models,
+    policyRevision: () => 1,
+    modelAvailable: () => true,
+  }).live()!;
+  for (const invalid of ['', 'bad-no-colon', ':1']) {
+    rawStamp = invalid;
+    assert.equal(malformedSession.runtimeKey(), null);
+    assert.throws(() => malformedSession.captureWritable(), /Shared provider joint session expired/);
+  }
+
+  const dynamicActive: OwnerInboundJointActiveSession = {
+    command: {
+      lifecycle: { runtimeKey: () => 'rk-dyn', loaded: () => loaded },
+      owner: { capture: () => () => {} },
+    },
+    writable: () => true,
+    reconciled: () => true,
+    check: () => {},
+  };
+  const dynamicJoint: OwnerInboundJointSource = {
+    isAttached: () => true,
+    current: () => dynamicActive,
+    authority: { capture: () => ({ check() {} }) },
+    usage: malformedJoint.usage,
+    guests: {
+      lifecycle: { effects: { pruneReshares: async (_m, check) => { check(); } } },
+      admission: {
+        view: { loaded: () => loaded },
+        access,
+        state: () => (dynamicEpoch === undefined ? { phase: 'ready' } : { phase: 'ready', epoch: dynamicEpoch }),
+      },
+      guest,
+    },
+  };
+  const dynamicSession = createOwnerInboundJointSession({
+    joint: dynamicJoint,
+    ownerScope: () => 'owner-scope-1',
+    ownerDeviceId: () => 'owner-dev-1',
+    models,
+    policyRevision: () => 1,
+    modelAvailable: () => true,
+  }).live()!;
+  const permitBeforeEpochAppears = dynamicSession.captureWritable();
+  dynamicEpoch = 1;
+  assert.throws(() => permitBeforeEpochAppears(), /Shared provider joint session expired/);
+  const permitWithEpoch = dynamicSession.captureWritable();
+  dynamicEpoch = undefined;
+  assert.throws(() => permitWithEpoch(), /Shared provider joint session expired/);
+});

@@ -142,24 +142,39 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
         && active.reconciled()
         && admissionState.phase === 'ready';
 
-      const readEpochTag = (admissionState = guests.admission.state()): { readonly present: boolean; readonly tag: string | null } => {
+      type EpochTagState =
+        | { readonly supported: false; readonly tag: null }
+        | { readonly supported: true; readonly tag: string | null };
+
+      const readEpochTag = (admissionState = guests.admission.state()): EpochTagState => {
         const viewStamp = guests.admission.view?.accessStamp;
         const lifecycleStamp = active.command.lifecycle.accessStamp;
-        const stamp = viewStamp ? viewStamp() : lifecycleStamp?.();
-        if (viewStamp && stamp === null) {
-          return { present: true, tag: null };
-        }
-        const cut = typeof stamp === 'string' ? stamp.lastIndexOf(':') : -1;
-        const stampPrefix = typeof stamp === 'string' && cut > 0 ? stamp.slice(0, cut) : null;
+        const stampSource = viewStamp ?? lifecycleStamp;
         const admissionEpoch = typeof admissionState.epoch === 'number' && Number.isSafeInteger(admissionState.epoch)
           ? String(admissionState.epoch)
           : null;
-        if (stampPrefix && admissionEpoch) {
-          const tag = stampPrefix.startsWith(`${admissionEpoch}:`) ? stampPrefix : `${admissionEpoch}:${stampPrefix}`;
-          return { present: true, tag };
+        if (!stampSource && admissionEpoch === null) {
+          return { supported: false, tag: null };
         }
-        const tag = stampPrefix ?? admissionEpoch;
-        return { present: tag !== null, tag };
+        if (admissionEpoch !== null && admissionState.phase !== 'ready') {
+          return { supported: true, tag: null };
+        }
+        if (stampSource) {
+          const stamp = stampSource();
+          if (stamp === null) {
+            return { supported: true, tag: null };
+          }
+          const cut = typeof stamp === 'string' ? stamp.lastIndexOf(':') : -1;
+          const stampPrefix = typeof stamp === 'string' && cut > 0 ? stamp.slice(0, cut) : null;
+          if (!stampPrefix) {
+            return { supported: true, tag: null };
+          }
+          const tag = admissionEpoch
+            ? (stampPrefix.startsWith(`${admissionEpoch}:`) ? stampPrefix : `${admissionEpoch}:${stampPrefix}`)
+            : stampPrefix;
+          return { supported: true, tag };
+        }
+        return { supported: true, tag: admissionEpoch };
       };
 
       const budget = createShareExecutionBudget(
@@ -193,10 +208,10 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
             return null;
           }
           const epoch = readEpochTag(admissionState);
-          if (epoch.present && epoch.tag === null) {
-            return null;
+          if (epoch.supported) {
+            return epoch.tag === null ? null : `${baseKey}#${epoch.tag}`;
           }
-          return epoch.tag ? `${baseKey}#${epoch.tag}` : baseKey;
+          return baseKey;
         },
         policyRevision: () => deps.policyRevision(),
         captureOwner() {
@@ -229,13 +244,24 @@ export function createOwnerInboundJointSession(deps: OwnerInboundJointSessionDep
           const permit = deps.joint.authority.capture();
           permit.check();
           const startEpoch = readEpochTag();
+          if (startEpoch.supported && startEpoch.tag === null) {
+            unavailable('Shared provider joint session expired');
+          }
           return () => {
             active.check();
             permit.check();
             if (!isCurrentSession()) {
               unavailable('Shared provider joint session expired');
             }
-            if (startEpoch.present && startEpoch.tag !== null && readEpochTag().tag !== startEpoch.tag) {
+            const currentEpoch = readEpochTag();
+            if (currentEpoch.supported && currentEpoch.tag === null) {
+              unavailable('Shared provider joint session expired');
+            }
+            if (startEpoch.supported) {
+              if (!currentEpoch.supported || currentEpoch.tag !== startEpoch.tag) {
+                unavailable('Shared provider joint session expired');
+              }
+            } else if (currentEpoch.supported) {
               unavailable('Shared provider joint session expired');
             }
           };
