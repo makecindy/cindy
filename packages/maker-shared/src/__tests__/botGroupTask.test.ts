@@ -219,6 +219,33 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 
+  it.each([
+    ['$P[X](<0)$ [docs](guide) $P[Y](>0)$', '$P[X](<0)$ docs $P[Y](>0)$'],
+    ['$$ P[X](<0) $$ ![plot](image) $$ P[Y](>0) $$ **end**', '$$ P[X](<0) $$ plot $$ P[Y](>0) $$ end'],
+    ['$P[X](<0)$ [**read**](v(2)) $$Q[Y](>1)$$ [end](d)', '$P[X](<0)$ read $$Q[Y](>1)$$ end'],
+    ['[$P[X](<0)$](a) [docs](guide) [$P[Y](>0)$](b)', '$P[X](<0)$ docs $P[Y](>0)$'],
+    [String.raw`$P[X](<0)$ \(f[i](t)=a\\b\) [docs](v/$key) $P[Y](>0)$`, String.raw`$P[X](<0)$ \(f[i](t)=a\\b\) docs $P[Y](>0)$`],
+    ['$P[X](<0)$ [docs](' + 'guide/'.repeat(20) + ') $P[Y](>0)$ **end**', '$P[X](<0)$ docs $P[Y](>0)$ end'],
+    ['$2 + P[X](<0)$ [docs](d) $3Q[Y](>0)$', '$2 + P[X](<0)$ docs $3Q[Y](>0)$'],
+    ['$P[x](0,1]$ [docs](v(2)) $Q[y](1,2]$', '$P[x](0,1]$ docs $Q[y](1,2]$'],
+    ['$P[X](a "b)$ [docs](d) $Q[Y](c")$ **ok**', '$P[X](a "b)$ docs $Q[Y](c")$ ok'],
+    ['Cost $3, [docs](<a)b$tag>) **now**', 'Cost $3, docs now'],
+    [String.raw`Cost $3 \(f[x](0,1]=a\\b\) [next](api/$tag)`, String.raw`Cost $3 \(f[x](0,1]=a\\b\) next`],
+    ['$P[X](<0)$ [docs](api/$key) $P[Y](>0)$ **ok**', '$P[X](<0)$ docs $P[Y](>0)$ ok'],
+    ['[docs](v/$key)$P[X](<0)$ [ref](r) $P[Y](>0)$', 'docs$P[X](<0)$ ref $P[Y](>0)$'],
+    ['See $name [ref](api/$id) **done**', 'See $name ref done'],
+    ['$3 [docs](api/$meta/$field) **next**', '$3 docs next'],
+    ['**https://a.test**[$P[X](<0)$](t) [ref](d) $Q[Y](>0)$', 'https://a.test$P[X](<0)$ ref $Q[Y](>0)$'],
+    ['Cost $3 [$P[X](<0)$](api/$ref) [docs](d) $Q[Y](>0)$', 'Cost $3 $P[X](<0)$ docs $Q[Y](>0)$'],
+    [String.raw`\(x$t\)$P[X](<0)$ [docs](d) $Q[Y](>0)$`, String.raw`\(x$t\)$P[X](<0)$ docs $Q[Y](>0)$`],
+    ['Cost $3 [docs](api/$meta[0]) **ok**', 'Cost $3 docs ok'],
+    ['$P[X](<0)$ [docs](a) $Q[Y](>0)$ then $3 [go](v/$key)', '$P[X](<0)$ docs $Q[Y](>0)$ then $3 go'],
+    ['($2 + P[X](<0)$) [docs](guide) $Q[Y](>0)$', '($2 + P[X](<0)$) docs $Q[Y](>0)$'],
+    ['"$f [k](<a)$" [docs](guide) $g[y](>b)$', '"$f [k](<a)$" docs $g[y](>b)$'],
+  ])('keeps dollar math out of Markdown link indexing (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it.each(['$', '$$'])('keeps %s in URLs separate from math and links', (mark) => {
     const left = 'https://a.test/' + mark + 'x';
     const right = 'https://b.test/?v=' + mark + 'y';
