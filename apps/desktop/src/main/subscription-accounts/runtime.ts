@@ -2504,14 +2504,17 @@ export async function refreshSubscriptionPoolCodexModels(
         const mapped = mapCodexAppServerModelsToCatalog(models).map(model => {
           const known = cached.get(model.id);
           if (!known) return model;
+          const supportsAudioInput = model.supportsAudioInput ?? known.supportsAudioInput;
           return { ...model,
             ...(known.contextWindowVerified ? { contextWindow: known.contextWindow, contextWindowVerified: true,
               contextWindowMax: known.contextWindowMax } : {}),
             ...(known.supportsImageInput !== undefined ? { supportsImageInput: known.supportsImageInput } : {}),
+            ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
             discoveredMetadata: {
               ...model.discoveredMetadata,
               ...(known.contextWindowVerified ? { contextWindow: known.contextWindow } : {}),
               ...(known.supportsImageInput !== undefined ? { supportsImageInput: known.supportsImageInput } : {}),
+              ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {}),
             },
           };
         });
