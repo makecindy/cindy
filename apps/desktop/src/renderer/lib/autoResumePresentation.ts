@@ -231,8 +231,15 @@ const NO_RESPONSE_REASONS = new Set([
 
 const SERVER_ERROR_REASONS = new Set([UPSTREAM_SERVER_ERROR_REASON, 'provider_server_error']);
 
-const UNTAGGED_STREAM_ERROR_RE =
-  /^\s*(?:OpenAI Responses stream ended before a terminal response event\s*$|(?:API Error:\s*)?upstream stream error:)/i;
+const STREAM_ERROR_PREFIX_RE =
+  /^(?:API Error:|stream disconnected before completion:)?\s*(?:\[upstream_stream_error\]\s*)?/i;
+
+function isUntaggedStreamError(error: string): boolean {
+  const message = error.trim().replace(STREAM_ERROR_PREFIX_RE, '');
+  return /^OpenAI Responses stream ended before a terminal response event$/i.test(message)
+    || /^upstream SSE stream ended before a terminal marker$/i.test(message)
+    || /^upstream stream error:/i.test(message);
+}
 
 export function autoResumeInterruptionKind(info: AutoResumeCardInfo): AutoResumeInterruptionKind {
   const reason = info.interruptionReason;
@@ -242,6 +249,6 @@ export function autoResumeInterruptionKind(info: AutoResumeCardInfo): AutoResume
   if (reason && NO_RESPONSE_REASONS.has(reason)) return 'no-response';
   if (reason && SERVER_ERROR_REASONS.has(reason)) return 'server';
   if (reason === 'empty-response') return 'empty';
-  if (!reason && UNTAGGED_STREAM_ERROR_RE.test(info.error ?? '')) return 'stream';
+  if (!reason && isUntaggedStreamError(info.error ?? '')) return 'stream';
   return 'network';
 }
