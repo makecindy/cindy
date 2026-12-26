@@ -1792,6 +1792,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const legacyDraft = legacy.get(localKey) ?? replayCandidates.get(localKey);
       if (
         remoteClear &&
+        snapshot.revision <= remoteClear.revision &&
         snapshot.updatedAt <= remoteClear.clearedAt &&
         (!snapshot.pendingClear || snapshot.pendingClear.clearedAt <= remoteClear.clearedAt)
       ) {
@@ -1823,6 +1824,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (snapshot.revision > 0) {
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, snapshot.revision));
+        if (
+          remoteClear &&
+          remoteClear.revision < snapshot.revision &&
+          (!legacyDraft || hasCurrentText || legacyDraft.updatedAt > snapshot.updatedAt)
+        ) {
+          consumedHostClearByRevKey.delete(revKey);
+        }
       }
       if (snapshot.pendingClear) {
         pendingRemoteClearsByKey.set(key, {
@@ -1932,6 +1940,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (!event) continue;
           const key = `${prefix}${sessionId}`;
           const revKey = hostRevisionKey(key, deviceId);
+          if (!isDraftSnapshotCurrent(revKey, event.revision)) continue;
           if (event.op === 'clear') {
             const dirty = dirtyRemoteTextByKey.get(key);
             if (dirty && event.clearedAt !== undefined && dirty.updatedAt > event.clearedAt) {
