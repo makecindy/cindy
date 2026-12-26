@@ -1157,6 +1157,7 @@ export async function performSessionAgentSwitch(
     assertSelectionCurrent?: () => void;
     switchOfferAdmission?: AgentSwitchWriteAdmission;
     localWindowRequest?: boolean;
+    reselectBuiltinCodexSource?: true;
     requireLiveRemoteAdmission?: true;
     requireStoredLocalModel?: true;
     modelChoiceCommit?: SessionModelChoiceCommit;
@@ -1495,8 +1496,9 @@ export async function performSessionAgentSwitch(
         ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
         ...(typeof thinking === 'boolean' ? { thinking } : {}),
         sameAgentSelection: true,
-        ...(params.localWindowRequest && targetAgentKind === 'codex' && params.providerId === 'openai'
-          && normalizedProviderId === 'openai' && targetAgentDeviceId === null && !row.remoteHostId
+        ...((params.localWindowRequest || params.reselectBuiltinCodexSource) && targetAgentKind === 'codex'
+          && params.providerId === 'openai' && normalizedProviderId === 'openai'
+          && targetAgentDeviceId === null && !row.remoteHostId
           ? { reselectBuiltinCodexSource: true as const } : {}),
         ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
@@ -2856,7 +2858,12 @@ export function registerMakerSessionAgentSwitchHandler(
           new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
       }
       const localWindowRequest = !!onUserSwitchRequested && !isDeviceLinkInvoke();
-      const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
+      const reselectBuiltinCodexSource = !!onUserSwitchRequested
+        && (localWindowRequest || (isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() === 'owner'));
+      const run = () => performSessionAgentSwitch(deps, {
+        ...request, localWindowRequest,
+        ...(reselectBuiltinCodexSource ? { reselectBuiltinCodexSource: true as const } : {}),
+      });
       const switched = typeof sessionId === 'string' && sessionId && deps.withSessionLock
         ? deps.withSessionLock(sessionId, run)
         : run();

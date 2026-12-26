@@ -879,6 +879,7 @@ describe('Orca model-only picker intent admission', () => {
         projectPendingAgentSwitchIntent: (intent: unknown) => intent, rememberExplicitAgentSelection,
         wakeSessionInputAfterCredentialSwitch: vi.fn(),
         isDeviceLinkInvoke: () => true, readDeviceLinkModelSelectionOrigin: () => undefined,
+        isMobileControllerInvoke: () => false, isDesktopLikeControllerInvoke: () => false,
         parseScheduledModelBaseline,
         parsedScheduledBaseline: null,
         markRemoteSettingPersistedInsideHandler: vi.fn(), applyLive,

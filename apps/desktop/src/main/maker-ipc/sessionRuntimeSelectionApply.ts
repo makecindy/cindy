@@ -5,7 +5,7 @@ import { modelSwitchNamesSuffix } from '../../shared/modelSwitchNames.js';
 import { throwContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { sessions } from '../localDb/schema.js';
 import { hasFreshPendingHandoff } from '../localDb/agentHandoffPendingQueries.js';
-import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isDesktopLikeControllerInvoke, isMobileControllerInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
@@ -342,10 +342,6 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     }
     let atomicSelection = selection as
       { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true } | undefined;
-    const reselectBuiltinCodexSource = providerId === 'openai' && internalOptions.source === 'user'
-      && !isDeviceLinkInvoke() && !internalOptions.configStaged && !internalOptions.runtimeSource
-      && !internalOptions.preserveModelGroupBinding && !internalOptions.modelGroupPickedKey
-      && (internalOptions.reselectBuiltinCodexSource === true || atomicSelection?.taskChoice === true);
     const credentialSelectionAxes = internalOptions.credentialSelectionAxes ?? {
       effort: atomicSelection !== undefined && internalOptions.configStaged !== true,
       fastMode: atomicSelection !== undefined && internalOptions.configStaged !== true,
@@ -418,6 +414,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       if (!runtimeStatus) {
         return { deferred: false, superseded: true };
       }
+      const reselectBuiltinCodexSource = providerId === 'openai' && internalOptions.source === 'user'
+        && (!isDeviceLinkInvoke() || readDeviceLinkModelSelectionOrigin() === 'owner')
+        && !internalOptions.configStaged && !internalOptions.runtimeSource
+        && !internalOptions.preserveModelGroupBinding && !internalOptions.modelGroupPickedKey
+        && (internalOptions.reselectBuiltinCodexSource === true || atomicSelection?.taskChoice === true
+          || (isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() === 'owner'
+            && (isMobileControllerInvoke() || !isDesktopLikeControllerInvoke() || !runtimeStatus.orcaRole)));
       if (internalOptions.source !== 'user' && !internalOptions.modelChoiceCommit) {
         await agentSwitchPending.restore?.(sessionId);
         if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };

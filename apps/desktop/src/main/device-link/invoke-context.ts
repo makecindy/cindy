@@ -87,6 +87,11 @@ export function isMobileControllerInvoke(): boolean {
   return isMobilePlatform(storage.getStore()?.controllerPlatform);
 }
 
+export function isDesktopLikeControllerInvoke(): boolean {
+  const platform = storage.getStore()?.controllerPlatform;
+  return isDesktopPlatform(platform) || platform === 'web';
+}
+
 export function readDeviceLinkInvokeSourceDevice(): MessageSourceDevice | undefined {
   const context = storage.getStore();
   if (!context || context.sharedTask) return undefined;
