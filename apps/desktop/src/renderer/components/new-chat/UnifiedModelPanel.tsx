@@ -2438,7 +2438,7 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={config}
-        sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId)
+        sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
         sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
@@ -2955,7 +2955,7 @@ function UnifiedModelPanelContent({
                       entry={row.entry}
                       anchor={row.anchor}
                       config={config}
-                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
+                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
                       selected={false}
                       active={false}
                       isFavoriteRow={!!row.favorite}
