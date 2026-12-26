@@ -273,27 +273,31 @@ describe("PiAgent native auto-compaction ownership", () => {
     rmSync(cwd, { recursive: true, force: true });
   });
 
-  it('restores native usage before a failed resumed turn and recovers missing live stats', async () => {
+  it.each([
+    { historicalTokens: 180_000, expectedTokens: 180_000, errorMessage: undefined },
+    { historicalTokens: 33_375, expectedTokens: 47_011,
+      errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)' },
+  ])('restores $expectedTokens native usage before a failed resumed turn and recovers missing live stats', async ({ historicalTokens, expectedTokens, errorMessage }) => {
     const resumeFile = path.join(cwd, 'resume.jsonl');
     writeFileSync(resumeFile, '{}');
     const failed = { entry: { id: 'failed', parentId: 'valid', type: 'message',
-      message: { role: 'assistant', stopReason: 'error', usage: { input: 0 } } }, children: [] };
+      message: { role: 'assistant', stopReason: 'error', errorMessage, usage: { input: 0 } } }, children: [] };
     knobs.contextTree = { leafId: 'failed', tree: [{ entry: { id: 'valid', parentId: null, type: 'message',
-      message: { role: 'assistant', usage: { input: 180_000 } } }, children: [failed] }] };
+      message: { role: 'assistant', usage: { input: historicalTokens } } }, children: [failed] }] };
     const handle = await new PiAgent(buildDeps()).startSession({
       sessionId: 'recover-usage', workingDir: cwd, model: 'm', providerId: 'xd', resumeSessionId: resumeFile,
     });
     try {
-      expect(handle.getUsageSnapshot().contextTokens).toBe(180_000);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(expectedTokens);
       knobs.onEvent?.({ type: 'agent_start' });
       knobs.onEvent?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'error',
         errorMessage: '410 Gone', content: [], usage: { input: 0, output: 0 } } });
       knobs.onEvent?.({ type: 'agent_end', messages: [] });
-      expect(handle.getUsageSnapshot().contextTokens).toBe(180_000);
-      expect((await handle.getContextUsage!()).totalTokens).toBe(180_000);
-      expect(handle.getUsageSnapshot().contextTokens).toBe(180_000);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(expectedTokens);
+      expect((await handle.getContextUsage!()).totalTokens).toBe(expectedTokens);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(expectedTokens);
       knobs.contextStatsFailure = true;
-      expect((await handle.getContextUsage!()).totalTokens).toBe(180_000);
+      expect((await handle.getContextUsage!()).totalTokens).toBe(expectedTokens);
       knobs.contextStatsFailure = false;
       knobs.contextTokens = 12_000;
       expect((await handle.getContextUsage!()).totalTokens).toBe(12_000);

@@ -1,6 +1,6 @@
 import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
 import { PI_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
-import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
+import { isInputItemLimitRejection, llamaContextSizeRejection } from '@cindy/maker-shared/context-overflow-error';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type {
   SessionTreeEntryKind,
@@ -293,6 +293,12 @@ export function piContextTokensFromTree(
     if (!entry || entry.type !== 'message') continue;
     const message = recordOf(entry.message);
     if (message?.role !== 'assistant') continue;
+    const rejection = message.stopReason === 'error' && typeof message.errorMessage === 'string'
+      ? llamaContextSizeRejection(message.errorMessage) : undefined;
+    if (rejection) {
+      contextTokens = rejection.promptTokens;
+      continue;
+    }
     const usage = recordOf(message.usage);
     if (!usage) continue;
     const tokens = finiteNonNegative(usage.input)
