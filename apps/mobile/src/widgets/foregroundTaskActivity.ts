@@ -5,6 +5,7 @@ import {
   type ForegroundHostTaskActivity,
   type HostTaskActivityCompanion,
 } from '@cindy/device-link';
+import { mobileDebugLog } from '../debug/mobileDebugLog';
 import type { AgentActivityState } from './agentActivity';
 
 type Status = AgentActivityState['status'];
@@ -72,6 +73,9 @@ export interface ForegroundActivitySource {
 
 let nextOwner = 0;
 export const FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS = 2_500;
+export const FOREGROUND_ACTIVITY_REUSE_MS = 150_000;
+export const FOREGROUND_ACTIVITY_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
+const DIAGNOSTIC_INTERVAL_MS = 60_000;
 
 export function startForegroundTaskActivity(source: ForegroundActivitySource, options: {
   active(): boolean;
@@ -90,12 +94,45 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     subscription: number | null;
     observedAt: number;
     verified: boolean;
+    confirmedAt: number;
+    reading: boolean;
+    attempts: number;
+    attemptIdentity: number | null;
+    retry?: ReturnType<typeof setTimeout>;
   }>();
   const active = () => !disposed && options.active();
   let previous: string | undefined;
   let lastWrittenStatus: Status | null | undefined;
+  let lastWrittenAttention: number | undefined;
+  let lastWrittenObservedAt = 0;
   let lastWriteAt = -Infinity;
   let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+  const notedAt = new Map<string, number>();
+
+  const note = (event: 'foreground activity held' | 'foreground activity read failed', reason: string, count: number) => {
+    const key = event + reason;
+    const now = Date.now();
+    if (now - (notedAt.get(key) ?? -Infinity) < DIAGNOSTIC_INTERVAL_MS) return;
+    notedAt.set(key, now);
+    mobileDebugLog('warn', 'device-link', event, { reason, count });
+  };
+
+  function retry(device: string) {
+    const peer = peers.get(device);
+    if (!peer || !active() || peer.retry !== undefined || peer.reading) return;
+    const identity = source.getSubscriptionIdentity?.(device, ['sessions']) ?? null;
+    if (identity !== peer.attemptIdentity) {
+      peer.attemptIdentity = identity;
+      peer.attempts = 0;
+    }
+    const delay = FOREGROUND_ACTIVITY_RETRY_DELAYS_MS[peer.attempts];
+    if (delay === undefined) return;
+    peer.attempts += 1;
+    peer.retry = setTimeout(() => {
+      peer.retry = undefined;
+      void connect(device, readGeneration, false);
+    }, delay);
+  }
 
   const clearCoalesceTimer = () => {
     if (coalesceTimer !== undefined) {
@@ -106,17 +143,40 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
 
   function publish() {
     if (!active() || !peers.size) return;
-    let observedAt = 0;
+    const now = Date.now();
+    let freshObservedAt = 0;
+    let staleObservedAt = Infinity;
+    let missing = 0;
+    let stale = 0;
+    let offline = 0;
     let count = 0;
     let runningCount = 0;
     let attentionCount = 0;
     let selected: (NonNullable<ForegroundHostTaskActivity['selected']> & { device: string }) | undefined;
     let ongoingSelected: (NonNullable<ForegroundHostTaskActivity['ongoingSelected']> & { device: string; companion?: HostTaskActivityCompanion }) | undefined;
     for (const [device, peer] of peers) {
-      if (source.getPresenceAvailability(device) === false || !peer.verified || !peer.report || peer.subscription == null
-        || peer.subscription !== source.getSubscriptionIdentity?.(device, ['sessions'])) return;
+      if (source.getPresenceAvailability(device) === false) {
+        peer.report = null;
+        peer.verified = false;
+        offline += 1;
+        continue;
+      }
+      const fresh = peer.verified && !!peer.report && peer.subscription != null
+        && peer.subscription === source.getSubscriptionIdentity?.(device, ['sessions']);
+      if (fresh) {
+        peer.confirmedAt = now;
+        freshObservedAt = Math.max(freshObservedAt, peer.observedAt);
+      } else {
+        retry(device);
+        if (!peer.report || now - peer.confirmedAt > FOREGROUND_ACTIVITY_REUSE_MS) {
+          missing += 1;
+          continue;
+        }
+        stale += 1;
+        staleObservedAt = Math.min(staleObservedAt, peer.observedAt);
+      }
+      if (!peer.report) continue;
       const { waitingCount, unreadCount, runningCount: running, selected: top, ongoingSelected: topOngoing } = peer.report;
-      observedAt = Math.max(observedAt, peer.observedAt);
       count += options.ongoingOnly ? waitingCount + running : waitingCount + unreadCount + running;
       runningCount += running;
       attentionCount += waitingCount;
@@ -128,8 +188,17 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
         ongoingSelected = { ...ongoingCandidate, device };
       }
     }
+    if (missing) {
+      note('foreground activity held', 'unverified', missing);
+      return;
+    }
     const hasSelected = options.ongoingOnly ? runningCount + attentionCount > 0 : Boolean(selected);
-    if (!hasSelected && devices.some(device => !peers.has(device.deviceId))) return;
+    if (!hasSelected && (offline || devices.some(device => !peers.has(device.deviceId)))) return;
+    if (stale && lastWrittenAttention !== undefined && attentionCount < lastWrittenAttention) {
+      note('foreground activity held', 'attention', stale);
+      return;
+    }
+    const observedAt = stale ? Math.max(lastWrittenObservedAt, staleObservedAt) : freshObservedAt;
     let state: AgentActivityState | null;
     if (options.ongoingOnly) {
       if (runningCount + attentionCount === 0) {
@@ -189,6 +258,8 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     clearCoalesceTimer();
     previous = key;
     lastWrittenStatus = nextStatus;
+    lastWrittenAttention = attentionCount;
+    lastWrittenObservedAt = observedAt;
     lastWriteAt = Date.now();
     options.write(state, observedAt);
   }
@@ -200,19 +271,34 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     const report = parseReport(value);
     if (report && peer.subscription === identity && peer.report && (report.revision < peer.report.revision
       || (report.revision === peer.report.revision && observedAt < peer.observedAt))) return;
-    peer.verified = !!report;
+    if (!report) {
+      peer.verified = false;
+      note('foreground activity read failed', 'invalid', peer.attempts);
+      publish();
+      return;
+    }
+    peer.verified = true;
     peer.subscription = identity;
     peer.report = report;
     peer.observedAt = observedAt;
+    peer.attempts = 0;
+    if (peer.retry !== undefined) clearTimeout(peer.retry);
+    peer.retry = undefined;
     publish();
   }
   let readGeneration = 0;
   async function readPeer(device: string, generation: number) {
     const subscription = source.getSubscriptionIdentity?.(device, ['sessions']);
-    if (!active() || subscription == null) return;
+    if (!active()) return;
+    if (subscription == null) {
+      retry(device);
+      return;
+    }
     const current = () => active() && generation === readGeneration
       && subscription === source.getSubscriptionIdentity?.(device, ['sessions']);
     const started = Date.now();
+    const peer = peers.get(device);
+    if (peer) peer.reading = true;
     try {
       const report = await source.invoke(device, TASK_ACTIVITY_SNAPSHOT, [], {
         noResultCache: true,
@@ -220,8 +306,33 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
           if (!current()) throw new Error('Foreground activity read superseded');
         },
       });
+      if (peer) peer.reading = false;
       if (current()) receive(device, report, started);
-    } catch { }
+    } catch {
+      if (peer) peer.reading = false;
+      if (!current()) return;
+      note('foreground activity read failed', 'request', peer?.attempts ?? 0);
+      retry(device);
+    }
+  }
+
+  async function connect(device: string, generation: number, subscribe: boolean) {
+    const peer = peers.get(device);
+    if (!peer) return;
+    peer.reading = true;
+    try {
+      if (subscribe || source.getSubscriptionIdentity?.(device, ['sessions']) == null) {
+        await source.subscribe(owner, device, ['sessions']);
+      }
+    } catch {
+      peer.reading = false;
+      if (!active()) return;
+      note('foreground activity read failed', 'request', peer.attempts);
+      retry(device);
+      return;
+    }
+    peer.reading = false;
+    await readPeer(device, generation);
   }
 
   listeners.add(receive);
@@ -229,15 +340,15 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     const roster = await source.readDeviceList();
     if (!active() || roster.stale) return;
     devices = roster.devices.filter(device => !device.isSelf && ['darwin', 'win32', 'linux'].includes(device.platform ?? ''));
-    const online = devices.filter(device => device.online).sort((a, b) => a.deviceId < b.deviceId ? -1 : 1);
-    if (online.some(device => !device.remoteControlEnabled)) return;
-    for (const { deviceId } of online) peers.set(deviceId, { report: null, subscription: null, observedAt: 0, verified: false });
+    const online = devices.filter(device => device.online && device.remoteControlEnabled)
+      .sort((a, b) => a.deviceId < b.deviceId ? -1 : 1);
     for (const { deviceId } of online) {
-      void (async () => {
-        await source.subscribe(owner, deviceId, ['sessions']);
-        await readPeer(deviceId, readGeneration);
-      })().catch(() => { });
+      peers.set(deviceId, {
+        report: null, subscription: null, observedAt: 0, verified: false, confirmedAt: 0,
+        reading: false, attempts: 0, attemptIdentity: null,
+      });
     }
+    for (const { deviceId } of online) void connect(deviceId, readGeneration, true);
   })().catch(() => { });
 
   let rechecking = false;
@@ -265,6 +376,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     dispose() {
       disposed = true;
       clearCoalesceTimer();
+      for (const peer of peers.values()) if (peer.retry !== undefined) clearTimeout(peer.retry);
       listeners.delete(receive);
       for (const device of peers.keys()) void source.unsubscribe(owner, device, ['sessions']).catch(() => {});
     },

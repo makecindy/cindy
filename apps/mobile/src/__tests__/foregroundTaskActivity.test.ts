@@ -1,0 +1,219 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { DeviceView } from '@cindy/device-link';
+import { projectDiagnostic } from '@/debug/diagnosticEvents';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import {
+  receiveHostTaskActivity,
+  startForegroundTaskActivity,
+  type ForegroundActivitySource,
+} from '@/widgets/foregroundTaskActivity';
+import type { AgentActivityState } from '@/widgets/agentActivity';
+
+type Counts = { waiting?: number; unread?: number; running?: number };
+
+const report = (device: string, revision: number, { waiting = 0, unread = 0, running = 0 }: Counts) => ({
+  schemaVersion: 1, revision, waitingCount: waiting, unreadCount: unread, runningCount: running,
+  selected: waiting || unread || running
+    ? { sessionId: `${device}-task`, title: device, status: waiting ? 'attention' : unread ? 'completed' : 'running' }
+    : null,
+});
+
+const device = (deviceId: string, patch: Partial<DeviceView> = {}): DeviceView => ({
+  deviceId, name: deviceId, platform: 'darwin', appVersion: null, lastSeenAt: null,
+  online: true, busy: false, remoteControlEnabled: true, isSelf: false, ...patch,
+});
+
+function harness(devices: DeviceView[], options: { ongoingOnly?: boolean } = {}) {
+  const identity = new Map<string, number>();
+  const presence = new Map<string, boolean>();
+  const reads = new Map<string, () => Promise<unknown>>();
+  let active = true;
+  const writes: { state: AgentActivityState | null; observedAt: number }[] = [];
+  const invoke = vi.fn(async (id: string) => (reads.get(id) ?? (() => new Promise(() => {})))());
+  const source: ForegroundActivitySource = {
+    readDeviceList: async () => ({ devices }),
+    subscribe: vi.fn(async (_owner: string, id: string) => { if (!identity.has(id)) identity.set(id, 1); }),
+    unsubscribe: vi.fn(async () => {}),
+    invoke,
+    getPresenceAvailability: id => presence.get(id) ?? true,
+    getSubscriptionIdentity: id => identity.get(id) ?? null,
+  };
+  const session = startForegroundTaskActivity(source, {
+    active: () => active,
+    labels: { attention: 'Waiting', running: 'Working', completed: 'Done', error: 'Error' },
+    staleDetail: 'Outdated',
+    url: (id, session) => `cindy://${id}/${session}`,
+    ongoingOnly: options.ongoingOnly,
+    write: (state, observedAt) => writes.push({ state, observedAt }),
+  });
+  const last = () => writes.at(-1)?.state ?? null;
+  return {
+    session, invoke, writes, last, identity, presence,
+    answer: (id: string, value: unknown) => reads.set(id, async () => value),
+    fail: (id: string) => reads.set(id, async () => { throw new Error('offline'); }),
+    hang: (id: string) => reads.set(id, () => new Promise(() => {})),
+    background: () => { active = false; },
+    readsOf: (id: string) => invoke.mock.calls.filter(([target]) => target === id).length,
+  };
+}
+
+const settle = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); };
+const diagnostics: unknown[][] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.parse('2026-12-26T10:00:00.000Z'));
+  diagnostics.length = 0;
+  setMobileDebugSink((_level, scope, args) => { if (scope === 'device-link') diagnostics.push(args); });
+});
+
+afterEach(() => {
+  setMobileDebugSink(undefined);
+  vi.useRealTimers();
+});
+
+async function twoHealthy(options: { ongoingOnly?: boolean } = {}, a: Counts = { waiting: 1 }, b: Counts = { running: 1 }) {
+  const h = harness([device('a'), device('b')], options);
+  h.answer('a', report('a', 1, a));
+  h.answer('b', report('b', 1, b));
+  await settle();
+  return h;
+}
+
+it('matches the current behaviour while every computer is healthy, including the write coalescing', async () => {
+  const h = await twoHealthy();
+  expect(h.writes).toHaveLength(1);
+  expect(h.last()).toMatchObject({ status: 'attention', count: 2, attentionCount: 1, runningCount: 1 });
+  vi.setSystemTime(Date.now() + 1_000);
+  receiveHostTaskActivity('b', report('b', 2, { running: 2 }));
+  expect(h.writes.at(-1)).toEqual({ state: expect.objectContaining({ runningCount: 2 }), observedAt: Date.now() });
+  receiveHostTaskActivity('a', report('a', 2, { running: 1 }));
+  receiveHostTaskActivity('a', report('a', 3, { running: 2 }));
+  const before = h.writes.length;
+  receiveHostTaskActivity('b', report('b', 3, { running: 3 }));
+  expect(h.writes).toHaveLength(before);
+  await settle(2_500);
+  expect(h.last()).toMatchObject({ status: 'running', runningCount: 5 });
+  h.session.dispose();
+});
+
+it('updates from one computer at once while another one is slow to confirm again', async () => {
+  const h = await twoHealthy();
+  h.identity.set('b', 2);
+  h.hang('b');
+  receiveHostTaskActivity('a', report('a', 2, { waiting: 1, running: 2 }));
+  expect(h.last()).toMatchObject({ status: 'attention', count: 4, attentionCount: 1, runningCount: 3 });
+  h.session.dispose();
+});
+
+it('stops reusing the old number of a slow computer after 150 seconds and holds the island instead', async () => {
+  const h = await twoHealthy();
+  h.identity.set('b', 2);
+  h.hang('b');
+  await settle(149_000);
+  receiveHostTaskActivity('a', report('a', 2, { waiting: 1, running: 1 }));
+  expect(h.last()).toMatchObject({ runningCount: 2 });
+  await settle(2_000);
+  const before = h.writes.length;
+  receiveHostTaskActivity('a', report('a', 3, { waiting: 1, running: 4 }));
+  expect(h.writes).toHaveLength(before);
+  expect(diagnostics).toContainEqual(['foreground activity held', { reason: 'unverified', count: 1 }]);
+  h.session.dispose();
+});
+
+it('never counts a computer that has not answered yet as zero, and retries it with a cap only in the foreground', async () => {
+  const h = harness([device('a'), device('b')]);
+  h.answer('a', report('a', 1, { running: 1 }));
+  h.fail('b');
+  await settle();
+  expect(h.writes).toEqual([]);
+  expect(diagnostics).toContainEqual(['foreground activity read failed', { reason: 'request', count: 0 }]);
+  await settle(2_000);
+  expect(h.readsOf('b')).toBe(2);
+  await settle(5_000);
+  expect(h.readsOf('b')).toBe(3);
+  await settle(15_000);
+  expect(h.readsOf('b')).toBe(4);
+  await settle(60_000);
+  expect(h.readsOf('b')).toBe(4);
+  expect(h.writes).toEqual([]);
+  h.identity.set('b', 2);
+  receiveHostTaskActivity('a', report('a', 2, { running: 2 }));
+  h.background();
+  await settle(60_000);
+  expect(h.readsOf('b')).toBe(4);
+  h.session.dispose();
+});
+
+it('picks up a computer once a retry succeeds', async () => {
+  const h = harness([device('a'), device('b')]);
+  h.answer('a', report('a', 1, { running: 1 }));
+  h.fail('b');
+  await settle();
+  h.answer('b', report('b', 1, { waiting: 1 }));
+  await settle(2_000);
+  expect(h.last()).toMatchObject({ status: 'attention', count: 2 });
+  h.session.dispose();
+});
+
+it('leaves out a computer whose remote control is off', async () => {
+  const h = harness([device('a'), device('b', { remoteControlEnabled: false })]);
+  h.answer('a', report('a', 1, { waiting: 1 }));
+  await settle();
+  expect(h.last()).toMatchObject({ status: 'attention', count: 1 });
+  expect(h.readsOf('b')).toBe(0);
+  h.session.dispose();
+});
+
+it('drops the number of a computer as soon as it goes offline, and starts each foreground round without old numbers', async () => {
+  const h = await twoHealthy({}, { running: 1 }, { running: 2 });
+  h.presence.set('b', false);
+  receiveHostTaskActivity('a', report('a', 2, { running: 4 }));
+  await settle(2_500);
+  expect(h.last()).toMatchObject({ runningCount: 4, count: 4 });
+  h.session.dispose();
+
+  const next = harness([device('a'), device('b')]);
+  next.answer('a', report('a', 1, { running: 1 }));
+  next.hang('b');
+  await settle();
+  expect(next.writes).toEqual([]);
+  next.session.dispose();
+});
+
+it('does not clear a blue dot while another computer only has an old number', async () => {
+  const h = await twoHealthy({}, { waiting: 1 }, { waiting: 1 });
+  expect(h.last()).toMatchObject({ attentionCount: 2 });
+  const firstObservedAt = h.writes[0].observedAt;
+  h.identity.set('b', 2);
+  h.hang('b');
+  vi.setSystemTime(Date.now() + 10_000);
+  receiveHostTaskActivity('a', report('a', 2, { waiting: 0, running: 1 }));
+  expect(h.writes).toHaveLength(1);
+  expect(diagnostics).toContainEqual(['foreground activity held', { reason: 'attention', count: 1 }]);
+  receiveHostTaskActivity('a', report('a', 3, { waiting: 1, running: 1 }));
+  expect(h.writes.at(-1)).toEqual({
+    state: expect.objectContaining({ attentionCount: 2, runningCount: 1 }),
+    observedAt: firstObservedAt,
+  });
+  h.session.dispose();
+});
+
+it('keeps the same rules for the ongoing-only island on Android', async () => {
+  const h = await twoHealthy({ ongoingOnly: true }, { waiting: 1 }, { running: 1, unread: 3 });
+  expect(h.last()).toMatchObject({ status: 'attention', count: 2, attentionCount: 1, runningCount: 1 });
+  h.identity.set('b', 2);
+  h.hang('b');
+  receiveHostTaskActivity('a', report('a', 2, { waiting: 1, running: 1 }));
+  expect(h.last()).toMatchObject({ count: 3, runningCount: 2 });
+  receiveHostTaskActivity('a', report('a', 3, { running: 1 }));
+  expect(h.last()).toMatchObject({ attentionCount: 1 });
+  h.session.dispose();
+});
+
+it('records foreground diagnostics with controlled reasons and counts only', () => {
+  expect(projectDiagnostic(['foreground activity held', { reason: 'attention', count: 2, title: 'private' }], 1))
+    .toEqual({ at: 1, event: 'foreground activity held', fields: { reason: 'attention', count: 2 } });
+  expect(projectDiagnostic(['foreground activity read failed', { reason: 'my laptop', count: 1 }], 1))
+    .toEqual({ at: 1, event: 'foreground activity read failed', fields: { count: 1 } });
+});
