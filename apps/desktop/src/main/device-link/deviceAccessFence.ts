@@ -33,6 +33,10 @@ export function readDeviceAccessEpoch(profileDir: string): string {
   }
 }
 
+export function isDeviceAccessFenceArtifactName(name: string): boolean {
+  return name === `${EPOCH_FILE}.lock` || name.startsWith(`${EPOCH_FILE}.lock.`);
+}
+
 export async function withDeviceAccessFence<T>(profileDir: string, work: () => Promise<T>): Promise<T> {
   return withSecurityBoundaryLock(path.join(profileDir, `${EPOCH_FILE}.lock`), { label: 'device-access-fence' }, async status => {
     if (!status.held) throw new Error('device access fence unavailable');

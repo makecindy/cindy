@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { AdmissionError, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/localDb/schemaMigrationBootIdentity.js';
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
+import { isDeviceAccessFenceArtifactName } from '../../../desktop/src/main/device-link/deviceAccessFence.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 import { readManagedSkillLinks } from './managedSkillLinksCore.js';
@@ -135,6 +136,7 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
           name === WRITER_ADMISSION_MARKER_FILE || /^\.writer-admission\.adopted\.json\.\d+-[0-9a-f]{16}\.tmp$/.test(name) ||
           name === 'handover-reboot.sqlite' || name === 'handover-reboot.sqlite-journal' ||
           /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
+          isDeviceAccessFenceArtifactName(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
       const stat = await lstat(path, { bigint: true });
       if (directory === clients && await skipClientRegistration(path, name, stat)) continue;
