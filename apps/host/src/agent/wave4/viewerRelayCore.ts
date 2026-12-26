@@ -1,7 +1,31 @@
-import { parseRemoteDesktopRequest, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { parseRemoteCredentialRequest, parseRemoteDesktopRequest, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { SetupLink } from './setupMigrationCore.js';
+
+type ViewerRelayRequest =
+  | ReturnType<typeof parseRemoteDesktopRequest>
+  | ReturnType<typeof parseRemoteCredentialRequest>
+  | { op: 'credential'; version: 1; kind: 'status' | 'prepare'; setup?: boolean };
+
+function parseViewerRequest(raw: unknown): ViewerRelayRequest {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { op?: unknown }).op === 'credential') {
+    const value = raw as Record<string, unknown>;
+    if (value.version !== 1) throw new Error('INVALID_REQUEST');
+    if (value.kind === 'status') return { op: 'credential', version: 1, kind: 'status' };
+    if (value.kind === 'prepare') {
+      if (value.setup !== undefined && typeof value.setup !== 'boolean') throw new Error('INVALID_REQUEST');
+      return {
+        op: 'credential',
+        version: 1,
+        kind: 'prepare',
+        ...(typeof value.setup === 'boolean' ? { setup: value.setup } : {}),
+      };
+    }
+    return parseRemoteCredentialRequest(raw);
+  }
+  return parseRemoteDesktopRequest(raw);
+}
 
 function unavailable(): never {
   return throwIpcError('PERMISSION_DENIED', 'Viewer connection expired');
@@ -15,7 +39,7 @@ export async function relayViewer(
   if (request.caller !== 'local' || !request.callerDocument || !request.assertCallerAuthorized ||
       !request.registerReplyCheck || typeof peer !== 'string' || !peer.trim() || peer.trim() !== peer) unavailable();
   const generation = holdGeneration();
-  const message = parseRemoteDesktopRequest(raw);
+  const message = parseViewerRequest(raw);
   const link = current() ?? unavailable();
   const authorized = link.captureRemoteAgentAccess(peer);
   let delivery: ReturnType<typeof link.captureRemoteAgentAccess> | undefined;

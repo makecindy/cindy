@@ -1,4 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+const outboxShareCatalogs = vi.hoisted(() => ({
+  entries: [] as Array<{ agentDeviceId: string; ownerName: string }>,
+}));
+vi.mock('@/device-link/providerShareCatalogCache', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/device-link/providerShareCatalogCache')>();
+  return { ...actual, getCachedProviderShareCatalogs: () => outboxShareCatalogs.entries };
+});
 import { DeviceLinkError } from '@cindy/device-link';
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -15,6 +22,7 @@ import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
 import { buildNewSessionProjectOptions } from '@/session/newSession';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { QueuedRemoteMessage, RemoteSession } from '@/session/types';
 
 function makeDraft(overrides: Partial<NonNullable<DurableOutboxRecord['creation']>['draft']> = {}) {
@@ -226,6 +234,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
 describe('createMobileOutboxCreationHandlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    outboxShareCatalogs.entries = [];
   });
 
   it.each([
@@ -323,6 +332,29 @@ describe('createMobileOutboxCreationHandlers', () => {
     await expect(harness.handlers.createMissingSession(record, harness.updateRecord)).rejects.toMatchObject({ failureKind: 'model' });
     expect(harness.host.createSession).not.toHaveBeenCalled();
     expect(harness.stored.creation?.draft).toMatchObject({ firstMessage: 'Keep my draft', pluginEngine: selection });
+  });
+
+  it('counts the task as starting before the computer creates it', async () => {
+    const harness = makeMockHarness(makeRecord());
+    const startingWhenCreated: boolean[] = [];
+    harness.host.createSession.mockImplementationOnce(async () => {
+      startingWhenCreated.push(remoteSessionStore.isSessionStarting('sess-1'));
+      return { sessionId: 'sess-1', session: { id: 'sess-1', workingDir: '/repo/app', status: 'active', source: null } };
+    });
+    expect(await harness.handlers.createMissingSession(harness.stored, harness.updateRecord)).toBe(true);
+    expect(startingWhenCreated).toEqual([true]);
+    expect(remoteSessionStore.isSessionStarting('sess-1')).toBe(true);
+    remoteSessionStore.clearSessionStarting('sess-1');
+  });
+
+  it('stops counting the task as starting when the creation is cancelled while the computer creates it', async () => {
+    const harness = makeMockHarness(makeRecord());
+    harness.host.createSession.mockImplementationOnce(async () => {
+      harness.stored = { ...harness.stored, cancelRequested: true };
+      return { sessionId: 'sess-1', session: { id: 'sess-1', workingDir: '/repo/app', status: 'active', source: null } };
+    });
+    expect(await harness.handlers.createMissingSession(harness.stored, harness.updateRecord)).toBe(false);
+    expect(remoteSessionStore.isSessionStarting('sess-1')).toBe(false);
   });
 
   it('silently falls back to the project folder when deferred worktree detection is ineligible', async () => {
@@ -525,6 +557,38 @@ describe('createMobileOutboxCreationHandlers', () => {
     ).rejects.toSatisfy((error: unknown) => error instanceof OutboxCreationError && error.failureKind === 'model');
     expect(harness.host.createSession).not.toHaveBeenCalled();
     expect(harness.stored.creation?.modelRoute?.resolved).toBe(false);
+  });
+
+  it('uses the host sharer name in the route note when outbox creation writes it after host session ready', async () => {
+    const record = makeRecord({
+      hostCreated: true,
+      needsHostCreation: undefined,
+      modelRoute: {
+        routeId: 'route-1',
+        isSourceRoute: false,
+        keptModelName: 'gpt-5',
+        resolved: true,
+        resolvedResult: {
+          outcome: 'routed',
+          groupName: 'Smart',
+          decisionId: 'dec-share',
+          modelName: 'Claude Opus',
+          sourceName: 'Anthropic',
+          why: 'order',
+          quota: null,
+          limitedUntilMs: null,
+          exceptions: [],
+          route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus', agentDeviceId: 'share:s1' },
+        },
+      },
+    });
+    outboxShareCatalogs.entries = [{ agentDeviceId: 'share:s1', ownerName: 'Alice' }];
+    const harness = makeMockHarness(record);
+
+    await harness.handlers.afterHostSessionReady(harness.stored, harness.updateRecord);
+
+    const args = harness.applyModelGroupResult.mock.calls[0] as unknown as [unknown, unknown, unknown, unknown, { modelName?: string }];
+    expect(args[4]?.modelName).toBe('Claude Opus · Anthropic · Shared by Alice');
   });
 
   it('propagates transient errors from afterHostSessionReady without marking modelRoute.applied or collabApplied', async () => {

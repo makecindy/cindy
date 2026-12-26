@@ -1599,6 +1599,31 @@ test('input queued during a reply reaches a session that only waits for backgrou
   assert.deepEqual(h.queue.projection('background-wait').pendingQueue, []);
 });
 
+test('input stays queued while a model switch is pending and only background tasks run', async t => {
+  const pendingSwitches = new Set(['background-switch']);
+  const h = createHarness({ hasPendingAgentSwitch: id => pendingSwitches.has(id) });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'background-switch', { clientId: 'a', text: 'first' });
+  const session = h.maker.getSession('background-switch');
+  session.capabilities = { ...session.capabilities, sameTurnSteer: { supported: true } };
+  let awaiting = false;
+  session.isAwaitingBackgroundTasks = () => awaiting;
+  session.isTurnRunning = () => true;
+  const steered = [];
+  session.steer = async message => { awaiting = false; steered.push(message.content); return { accepted: true }; };
+  await h.queue.enqueue('background-switch', { clientId: 'b', text: 'second' });
+  awaiting = true;
+  session.emit({ type: 'done', turnContinuationId: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(steered, []);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue.map(item => item.clientId), ['b']);
+  pendingSwitches.delete('background-switch');
+  h.queue.wakeSession('background-switch', 'pending-switch-cleared');
+  await waitFor(() => steered.length === 1);
+  assert.match(steered[0], /second/);
+  assert.deepEqual(h.queue.projection('background-switch').pendingQueue, []);
+});
+
 test('a failed tool write keeps later reply writes ordered until explicit retry', async () => {
   let available = false;
   const saved = [];
@@ -5446,6 +5471,8 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     models: { [agent]: view.models[agent].map(entry => (entry.id === from ? switchModel(to) : entry)) } })); };
   const invoke = createHostService({
     setSessionModel: (...args) => selection.setModel(...args),
+    setSessionEffort: (...args) => selection.setEffort(...args),
+    setSessionFastMode: (...args) => selection.setFastMode(...args),
     getSessionAgentSwitchIntent: id => selection.readIntent(id),
   });
   const selectFromPhone = (id, model, providerId) => runDeviceLinkInvokeContext({
@@ -5559,6 +5586,39 @@ test('Host local model restart: an account boundary and a desktop hold protect t
   r.h.queue.holdForDesktop('desktop owns the profile');
   await assert.rejects(r.selection.setModel(id, 'big', 'prov-a'), { code: 'PRECONDITION_FAILED' });
   assert.equal(r.row(id).pending_model_choice, saved);
+});
+
+test('Host local model restart: an effort change after restart keeps the pending model with the new effort', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-axis';
+  await r.createTask(id);
+  for (const model of r.views.current[0].models['claude-code']) {
+    model.efforts = ['low', 'high'];
+    model.defaultEffort = 'low';
+    model.supportsFastMode = true;
+  }
+  await r.runTurn(id, 'initial');
+  const picked = await r.invoke('/api/sessions/set-model', {
+    sessionId: id, model: 'small', providerId: 'prov-a', selection: { effort: 'low', fastMode: false },
+  });
+  assert.equal(picked.body.pendingUntilSend, true);
+  await r.h.maker.closeSession(id);
+  r.restart();
+  await r.invoke('/api/sessions/set-effort', { sessionId: id, effort: 'high' });
+  await r.invoke('/api/sessions/set-fast-mode', { sessionId: id, fastMode: true });
+  const intent = (await r.invoke('/api/sessions/agent-switch-intent', { sessionId: id })).body;
+  assert.equal(intent?.model, 'small');
+  assert.equal(intent?.effort, 'high');
+  assert.equal(intent?.fastMode, true);
+  assert.equal(r.row(id).model, 'big');
+  const live = await r.runTurn(id, 'after-restart');
+  assert.equal(live.options.model, 'small');
+  assert.equal(live.options.effort, 'high');
+  assert.equal(live.options.fastMode, true);
+  assert.equal(r.row(id).model, 'small');
+  assert.equal(r.row(id).effort, 'high');
+  assert.equal(r.row(id).fast_mode, 1);
+  assert.equal(r.row(id).pending_model_choice, null);
 });
 
 test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and keeps an unverifiable Pi route', async t => {
@@ -13446,6 +13506,23 @@ test('a runtime retirement that failed after its turn is saved and published as 
   assert.deepEqual(f.published.filter(event => event.type === 'text').map(event => event.data.text), [notice]);
 });
 
+test('a Claude Code helper notice is saved and published in the user\'s language', { timeout: 30_000 }, async t => {
+  bindHostUiText(() => ['zh-CN']);
+  t.after(() => configureUiText((_key, fallback) => fallback));
+  const f = await preparationFixture(t, 'helper-notice');
+  const fallback = 'cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.';
+  f.turnEvent({ type: 'error', source: 'claude-code', data: { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE', message: fallback, isTerminal: false } });
+  f.turnEvent({ type: 'text', source: 'claude-code', standaloneText: true, data: { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE', text: fallback, isFinal: true } });
+  await f.endTurn();
+  const notice = '此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。';
+  await waitFor(() => f.rows('assistant').includes(notice));
+  assert.deepEqual(f.rows('assistant'), [notice]);
+  const errors = f.published.filter(event => event.type === 'error');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].data.message, notice);
+  assert.equal(JSON.stringify(f.published).includes(fallback), false);
+});
+
 test('a runtime retirement receipt after the owner changed saves and publishes nothing', { timeout: 30_000 }, async t => {
   let otherOwner = null;
   const f = await preparationFixture(t, 'retired-owner', { getOwner: () => otherOwner ?? getCurrentDbClientSnapshot() });
@@ -16339,4 +16416,110 @@ test('provider group: real makerSendTransaction canRebuildClosedSession re-fence
     }
     await h.queue.dispose();
   }
+});
+
+test('provider group: turn-executor isolates liveGroupAccount sessions across account switches, API key switches, and pool entry or exit without reusing stale runtimes', async t => {
+  t = lifoCleanup(t);
+  const id = 'group-account-iso';
+  const row = { ...groupRow(id), providerId: 'openai' };
+  let inGroup = true;
+  let nextRoute = { providerId: 'openai', agentDeviceId: null, memberKey: 'local', accountId: 'acct-a' };
+  const executor = {
+    async execute(turn, dispatch) {
+      let sent = false;
+      const settled = await dispatch(nextRoute, () => {
+        if (sent) throw new Error('[PRECONDITION_FAILED] duplicate beforeSend');
+        turn.assertSessionCurrent();
+        turn.assertCallerCurrent();
+        sent = true;
+      });
+      if (settled.kind === 'completed') {
+        assert.equal(sent, true);
+        return settled.result;
+      }
+      throw settled.error;
+    },
+  };
+  const h = createHarness({
+    readSession: async () => ({ ...row }),
+    providerGroupSend: groupSend(executor, {
+      isGroupSession: () => inGroup,
+      readRow: async () => ({ agentKind: 'claude-code', model: 'stored-model', providerId: 'openai', agentDeviceId: null, remoteHostId: null, sdkSessionId: null }),
+    }),
+  });
+  t.after(() => h.queue.dispose());
+
+  let createCount = 0;
+  let closeCount = 0;
+  const baseCreate = h.maker.createSession.bind(h.maker);
+  const baseClose = h.maker.closeSession.bind(h.maker);
+  const baseCloseIfCurrent = h.maker.closeSessionIfCurrent.bind(h.maker);
+  h.maker.createSession = async (...args) => {
+    createCount += 1;
+    const sess = await baseCreate(...args);
+    sess.providerId = args[0]?.providerId ?? null;
+    sess.agentDeviceId = args[0]?.agentDeviceId ?? null;
+    return sess;
+  };
+  h.maker.closeSession = async (...args) => {
+    closeCount += 1;
+    return baseClose(...args);
+  };
+  h.maker.closeSessionIfCurrent = async (...args) => {
+    const closed = await baseCloseIfCurrent(...args);
+    if (closed) closeCount += 1;
+    return closed;
+  };
+
+  async function runTurn(clientId, text) {
+    const prev = h.maker.getSession(id);
+    const prevSent = prev?.sent.length ?? 0;
+    await h.queue.enqueue(id, { clientId, text });
+    await waitFor(() => {
+      const cur = h.maker.getSession(id);
+      return Boolean(cur) && (cur !== prev ? cur.sent.length >= 1 : cur.sent.length >= prevSent + 1);
+    });
+    const live = h.maker.getSession(id);
+    assert.ok(live, `${clientId}: live session must exist`);
+    live.emit({ type: 'done', data: {} });
+    await waitFor(() => !h.queue.projection(id).turnInProgress && !h.queue.hasRunningTurns());
+    assert.equal(h.queue.projection(id).error ?? null, null, `${clientId}: no error`);
+    return live;
+  }
+
+  const s1 = await runTurn('t1-acct-a', 'first on acct-a');
+  assert.deepEqual([createCount, closeCount], [1, 0], 'initial pool account creates once');
+
+  const s1Again = await runTurn('t2-acct-a-same', 'continue on acct-a');
+  assert.equal(s1Again, s1, 'same subscription account reuses live session');
+  assert.deepEqual([createCount, closeCount], [1, 0], 'same subscription account does not close');
+
+  nextRoute = { providerId: 'openai', agentDeviceId: null, memberKey: 'local', accountId: 'acct-b' };
+  const s2 = await runTurn('t3-acct-b', 'switch to acct-b');
+  assert.notEqual(s2, s1, 'switching subscription account on same providerId creates a fresh session');
+  assert.deepEqual([createCount, closeCount], [2, 1], 'previous subscription account session was closed');
+
+  nextRoute = { providerId: 'openai', agentDeviceId: null, memberKey: 'local', apiConnectionId: 'api-work' };
+  const s3 = await runTurn('t4-api-key', 'switch to api key');
+  assert.notEqual(s3, s2, 'switching from subscription account to API key creates a fresh session');
+  assert.deepEqual([createCount, closeCount], [3, 2], 'subscription session was closed before API key session');
+
+  const s3Again = await runTurn('t5-api-key-same', 'continue on api key');
+  assert.equal(s3Again, s3, 'same API key reuses live session');
+  assert.deepEqual([createCount, closeCount], [3, 2], 'same API key does not close');
+
+  inGroup = false;
+  const s4 = await runTurn('t6-exit-pool', 'exit mixed pool');
+  assert.notEqual(s4, s3, 'exiting mixed pool closes stamped pool session and creates a fresh plain session');
+  assert.deepEqual([createCount, closeCount], [4, 3], 'stamped pool session was closed on non-group turn');
+
+  const s4Again = await runTurn('t7-plain-same', 'continue outside pool');
+  assert.equal(s4Again, s4, 'plain non-pool session stays open on subsequent plain turns');
+  assert.deepEqual([createCount, closeCount], [4, 3], 'plain non-pool session does not close');
+
+  inGroup = true;
+  nextRoute = { providerId: 'openai', agentDeviceId: null, memberKey: 'local', accountId: 'acct-a' };
+  const s5 = await runTurn('t8-reenter-pool', 're-enter mixed pool');
+  assert.notEqual(s5, s4, 'entering mixed pool with an account closes unstamped plain session');
+  assert.deepEqual([createCount, closeCount], [5, 4], 'plain session was closed before account-isolated session');
 });

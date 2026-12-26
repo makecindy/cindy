@@ -110,8 +110,8 @@ describe('useSignInToCindy', () => {
     );
     const { result } = renderHook(() => useSignInToCindy());
 
-    let first!: Promise<void>;
-    let second!: Promise<void>;
+    let first!: Promise<unknown>;
+    let second!: Promise<unknown>;
     await act(async () => {
       first = result.current();
       second = result.current();
