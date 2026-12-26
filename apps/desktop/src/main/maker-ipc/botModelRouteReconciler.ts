@@ -39,6 +39,13 @@ interface RouteApplyOptions {
   preserveScheduledBaseline: boolean;
 }
 
+export function botRouteAcceptsTaskEffort(
+  chain: readonly BotModelRoute[],
+  pendingModelChoice: string | null | undefined,
+): boolean {
+  return !pendingModelChoice && chain.length > 0;
+}
+
 function configuredKey(state: BotRouteState, chain = state.chain): string {
   return JSON.stringify(state.modelGroupsSignature === undefined
     ? [chain, state.followsCindyDefault === true]
@@ -159,8 +166,13 @@ export function createBotModelRouteReconciler(deps: {
     picked?: (pick: BotModelGroupPick) => void,
     taskEffort?: string,
   ): Promise<RuntimeRoute | null> => {
+    const keepTaskEffort = (candidate: RuntimeRoute | null): RuntimeRoute | null => candidate && taskEffort
+      && candidate.agentKind === state.current.agentKind && candidate.model === state.current.model
+      && candidate.providerId === state.current.providerId
+      && (candidate.agentDeviceId ?? null) === (state.current.agentDeviceId ?? null)
+      ? { ...candidate, effort: taskEffort } : candidate;
     const groupId = chain[0]?.modelGroup;
-    if (!route || !groupId || !deps.pickModelGroup) return route;
+    if (!route || !groupId || !deps.pickModelGroup) return keepTaskEffort(route);
     const sessionEffort = isExpandedModelGroupId(groupId) ? state.current.effort : null;
     const pick = await deps.pickModelGroup(groupId, route, {
       dryRun: !picked,
@@ -168,7 +180,7 @@ export function createBotModelRouteReconciler(deps: {
       ...(taskEffort ? { context: { effort: taskEffort, taskEffort: true } }
         : sessionEffort ? { context: { effort: sessionEffort } } : {}),
     });
-    if (!pick) return route;
+    if (!pick) return keepTaskEffort(route);
     picked?.(pick);
     return pick.route;
   };
