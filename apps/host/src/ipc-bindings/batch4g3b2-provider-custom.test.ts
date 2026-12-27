@@ -393,6 +393,26 @@ test('3. a failed delete restores the key, headers, row and provider order slot'
   f.assertNoSecretIn(error);
 });
 
+test('a recreated Host connection uses the current model defaults without a restart', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await createFixture(t);
+  const create = () => f.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });
+  await create();
+  const target = { agent: 'codex' as const, providerId: 'fixture-a', modelId: 'fixture-model' };
+  const prefs = () => {
+    const model = getActiveCatalog().providers.find(p => p.id === target.providerId)!.models.codex!.find(m => m.id === target.modelId)!;
+    return [model.supportsImageInput, model.efforts];
+  };
+  const defaults = prefs();
+  const refresh = async () => { await f.config.list(); };
+  await writeModelImageInputOverride([target], true, refresh);
+  await writeModelReasoningOverride([target], 'low-high', refresh);
+  assert.deepEqual(prefs(), [true, ['low', 'high']]);
+  assert.deepEqual(await f.invoke('maker:provider:custom:delete', target.providerId), { ok: true });
+  assert.equal(readModelCatalogOverrides().patches['fixture-a:fixture-model'], undefined);
+  await create();
+  assert.deepEqual(prefs(), defaults);
+});
+
 test('deleting a connection resets only its local model preferences, including retired models', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
   await f.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });

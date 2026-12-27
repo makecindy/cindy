@@ -10159,7 +10159,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!trusted) await waitForModelVisibilityMirror();
       return getModelVisibilityMirrorSnapshot(providers, trusted, pickerScope);
     },
-    refreshCatalog: () => refreshCustomProvidersIntoCatalog(),
+    refreshCatalog: (options) => {
+      if (options?.deletedProviderId) syncLocalCatalogOverridesIntoActiveCatalog({ deletedProviderId: options.deletedProviderId });
+      return refreshCustomProvidersIntoCatalog();
+    },
     codexCustomProviderConfigSignature,
     hasAppliedCodexCustomProviderImageGeneration: (providerId) =>
       hasCodexAppliedCustomProviderCapability(providerId, 'imageGeneration'),
@@ -10323,7 +10326,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     clearModelPriceOverride,
     stageClearProviderModelPriceOverrides: stageProviderModelPriceOverridesClear,
     stageClearProviderContextLimits: stageProviderContextLimitsClear,
-    stageClearProviderModelCapabilities: id => stageProviderModelCapabilitiesClear(id),
+    stageClearProviderModelCapabilities: id => {
+      const restore = stageProviderModelCapabilitiesClear(id);
+      return () => {
+        const restored = restore();
+        if (restored) syncLocalCatalogOverridesIntoActiveCatalog({ deletedProviderId: null });
+        return restored;
+      };
+    },
     stageClearProviderModelCompaction: stageProviderModelCompactionClear,
     broadcastPricingChanged: broadcastReferenceModelPricing,
     readCodexContextWindowInfo: async (target, sessionId) => {

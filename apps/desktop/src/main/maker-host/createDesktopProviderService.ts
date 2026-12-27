@@ -82,6 +82,7 @@ import {
   commitActiveCatalogSnapshot,
   clearDiscoveredProviderModels,
   getActiveCatalog,
+  getLocalCatalogOverridesSnapshot,
   getXdGatewayModels,
   getModelPlaneWarnings,
   setActiveCatalog,
@@ -91,7 +92,7 @@ import {
   setLocalCatalogOverrides,
   setSubscriptionPoolProviders,
 } from './active-catalog.js';
-import { readModelCatalogOverrides } from './model-catalog-override-store.js';
+import { readCatalogOverridesAfterProviderDeletion, readModelCatalogOverrides } from './model-catalog-override-store.js';
 import {
   readCodexDiscoveredModels,
   readCodexDiscoveredModelsForAuthRefresh,
@@ -626,8 +627,10 @@ function logModelPlaneWarnings(): void {
   });
 }
 
-export function syncLocalCatalogOverridesIntoActiveCatalog(): void {
-  const overrides = readModelCatalogOverrides();
+export function syncLocalCatalogOverridesIntoActiveCatalog(deletion?: { deletedProviderId: string | null }): void {
+  const overrides = deletion
+    ? readCatalogOverridesAfterProviderDeletion(deletion.deletedProviderId, getLocalCatalogOverridesSnapshot())
+    : readModelCatalogOverrides();
   const serialized = JSON.stringify(overrides);
   if (serialized === lastSyncedOverridesJson) return;
   lastSyncedOverridesJson = serialized;

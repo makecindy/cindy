@@ -10,7 +10,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { resolveCustomMediaConnection } from '../../cindy-brain/customMediaConnection.js';
 import Database from 'better-sqlite3';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { mkdtemp, mkdir, writeFile, rm, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -2051,14 +2051,160 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(limits.readModelContextLimit('codex', 'custom', 'meta/llama-4')).toBeNull();
   });
 
+  it.each([
+    'recreate', 'rollback', 'concurrent rollback', 'concurrent delete',
+    'read failure after delete', 'read failure after rollback', 'missing file', 'malformed file',
+  ] as const)(
+    'updates the running desktop catalog on provider deletion (%s)', async scenario => {
+      const active = await import('../../maker-host/active-catalog.js');
+      const service = await import('../../maker-host/createDesktopProviderService.js');
+      const store = await import('../../maker-host/model-catalog-override-store.js');
+      const sync = async () => service.syncLocalCatalogOverridesIntoActiveCatalog();
+      const syncOnDeletion = vi.fn(service.syncLocalCatalogOverridesIntoActiveCatalog);
+      const bindings = {
+        stageProviderModelCapabilitiesClear: store.stageProviderModelCapabilitiesClear,
+        syncLocalCatalogOverridesIntoActiveCatalog: syncOnDeletion,
+        refreshCustomProvidersIntoCatalog: service.refreshCustomProvidersIntoCatalog,
+      };
+      const source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+      const wiring: Partial<ProviderHandlerDeps> = {};
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && node.expression.getText(source) === 'registerProviderHandlers') {
+          const options = node.arguments[1]!;
+          if (!ts.isObjectLiteralExpression(options)) return;
+          for (const key of ['refreshCatalog', 'stageClearProviderModelCapabilities'] as const) {
+            const property = options.properties.find(p => p.name?.getText(source) === key);
+            if (!property || !ts.isPropertyAssignment(property)) throw new Error(key);
+            const script = ts.transpileModule(`return ${property.initializer.getText(source)};`, {
+              compilerOptions: { target: ts.ScriptTarget.ES2022 },
+            }).outputText;
+            wiring[key] = new Function(...Object.keys(bindings), script)(...Object.values(bindings));
+          }
+        } else ts.forEachChild(node, visit);
+      };
+      visit(source);
+      const { harness, catalog, folder } = await modelDeletionFixture(wiring);
+      const savedOverrides = active.getLocalCatalogOverridesSnapshot();
+      const savedConfigs = active.getActiveCustomProviderConfigs();
+      onTestFinished(() => {
+        active.setLocalCatalogOverrides(savedOverrides);
+        if (savedConfigs) active.setCustomProviderConfigs([...savedConfigs]);
+        else active.setCustomProviders([]);
+      });
+      await sync();
+      const create = (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, {
+        id, name: id, auth: { method: 'apiKey' },
+        runtimes: { pi: { baseUrl: 'https://relay.example.test/v1', wireProtocol: 'openai-chat', models: [{ id: 'fixture-model', name: 'Fixture' }] } },
+      });
+      const first = { agent: 'pi' as const, providerId: 'relay-first', modelId: 'fixture-model' };
+      const other = { ...first, providerId: 'relay-other' };
+      const model = (id: string) => active.getActiveCatalog().providers.find(p => p.id === id)!.models.pi![0]!;
+      const prefs = (id: string) => [model(id).supportsImageInput, model(id).efforts];
+      await create(first.providerId);
+      await create(other.providerId);
+      const defaults = prefs(first.providerId);
+      expect(defaults).not.toEqual([true, ['low', 'high']]);
+      await catalog.writeModelImageInputOverride([first, other], true, sync);
+      await catalog.writeModelReasoningOverride([first, other], 'low-high', sync);
+      expect(prefs(first.providerId)).toEqual([true, ['low', 'high']]);
+      if (scenario.startsWith('read failure') || scenario.endsWith('file')) {
+        const builtIn = { ...first, providerId: 'xai', modelId: 'grok-4' };
+        await catalog.writeModelImageInputOverride([builtIn], true, sync);
+        const before = active.getLocalCatalogOverridesSnapshot();
+        const file = join(folder, 'model-catalog-overrides.json');
+        const missing = scenario === 'missing file';
+        const malformed = scenario === 'malformed file';
+        const denied = vi.fn(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+        syncOnDeletion.mockImplementationOnce((...args) => {
+          if (missing || malformed) {
+            if (missing) fs.unlinkSync(file);
+            else fs.writeFileSync(file, '{"patches":');
+            service.syncLocalCatalogOverridesIntoActiveCatalog(...args);
+            return;
+          }
+          const read = fs.readFileSync;
+          const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((path: fs.PathOrFileDescriptor, opts?: unknown) =>
+            path === file ? denied() : read(path, opts as never)) as typeof fs.readFileSync);
+          try { service.syncLocalCatalogOverridesIntoActiveCatalog(...args); } finally { spy.mockRestore(); }
+        });
+        const rollback = scenario.endsWith('rollback');
+        if (rollback) raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        const deletion = harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first.providerId);
+        if (rollback) await expect(deletion).rejects.toThrow();
+        else await expect(deletion).resolves.toEqual({ ok: true });
+        const current = active.getLocalCatalogOverridesSnapshot();
+        expect(active.getActiveCatalog().providers.some(p => p.id === first.providerId)).toBe(rollback);
+        if (missing) {
+          expect(current.patches).toEqual({});
+          expect(fs.existsSync(file)).toBe(false);
+          return;
+        }
+        expect(denied).toHaveBeenCalledTimes(malformed ? 0 : 1);
+        const expected = { ...before.patches };
+        if (!rollback) delete expected['relay-first:fixture-model'];
+        expect(current.patches).toEqual(expected);
+        expect(prefs(other.providerId)).toEqual([true, ['low', 'high']]);
+        if (malformed) {
+          expect(readFileSync(file, 'utf8')).toBe('{"patches":');
+          return;
+        }
+        const disk = JSON.parse(readFileSync(file, 'utf8'));
+        expect(disk.patches['xai:grok-4']).toEqual(before.patches['xai:grok-4']);
+        expect(disk.patches['relay-first:fixture-model']).toEqual(rollback ? before.patches['relay-first:fixture-model'] : undefined);
+        const retry = vi.spyOn(fs, 'readFileSync');
+        try {
+          expect(catalog.readModelCatalogOverrides().patches).toEqual(disk.patches);
+          expect(retry.mock.calls.some(([path]) => path === file)).toBe(true);
+        } finally {
+          retry.mockRestore();
+        }
+        await sync();
+        expect(active.getLocalCatalogOverridesSnapshot().patches).toEqual(disk.patches);
+        return;
+      }
+      const remove = customProviderStore.deleteCustomProvider;
+      if (scenario.startsWith('concurrent')) {
+        vi.spyOn(customProviderStore, 'deleteCustomProvider').mockImplementationOnce(async id => {
+          await catalog.writeModelImageInputOverride([other], false, sync);
+          return remove(id);
+        });
+      }
+      if (scenario.endsWith('rollback')) {
+        raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first.providerId)).rejects.toThrow();
+        expect(catalog.readModelImageInputOverride(first)).toBe(true);
+        expect(prefs(first.providerId)).toEqual([true, ['low', 'high']]);
+      } else {
+        await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first.providerId);
+        expect(catalog.readModelImageInputOverride(first)).toBeNull();
+        await create(first.providerId);
+        expect(prefs(first.providerId)).toEqual(defaults);
+      }
+      expect(prefs(other.providerId)).toEqual([!scenario.startsWith('concurrent'), ['low', 'high']]);
+      expect(active.getLocalCatalogOverridesSnapshot()).toEqual(catalog.readModelCatalogOverrides());
+      if (scenario === 'recreate') {
+        await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, other.providerId);
+        await create(other.providerId);
+        expect(prefs(other.providerId)).toEqual(defaults);
+      }
+    },
+  );
+
   it('keeps context limits when the provider list cannot be read', async () => {
     const { harness, limits } = await modelDeletionFixture();
     await createCustomProvider({ ...validConfig, id: 'custom' });
     limits.writeModelContextLimit('codex', 'custom', 'retired', 16000);
-    vi.spyOn(customProviderStore, 'listCustomProviders').mockRejectedValueOnce(new Error('read failed'));
+    modelRefreshDiagnostics.mockClear();
+    vi.spyOn(customProviderStore, 'listCustomProviders').mockRejectedValueOnce(
+      Object.assign(new Error('private response https://private.invalid/value'), { code: 'secret-code' }),
+    );
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'custom')).resolves.toEqual({ ok: true });
     expect(await getCustomProvider('custom')).toBeNull();
     expect(limits.readModelContextLimit('codex', 'custom', 'retired')).toBe(16000);
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider', 'provider context limit cleanup skipped',
+      { stage: 'list-custom-providers', code: 'PROVIDER_LIST_UNAVAILABLE' },
+    ]]);
   });
 
   it('rolls back only the limits removed by the failed deletion', async () => {

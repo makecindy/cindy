@@ -43,7 +43,7 @@ const log = createLogger('maker-ipc:provider');
 
 export const VALID_AGENTS: readonly string[] = ['claude-code', 'codex', 'pi'];
 export type RuntimeKeys = Partial<Record<AgentKind, string>>;
-export type CatalogRefreshOptions = { migrate?: false };
+export type CatalogRefreshOptions = { migrate?: false; deletedProviderId?: string };
 const STOPPED_REFRESH: CatalogRefreshOptions = { migrate: false };
 
 export function parseRuntimeKeys(input: unknown): RuntimeKeys | null {
@@ -1185,7 +1185,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           let restoreCompactionOverrides: (() => boolean) | null = null;
           await enqueueDisableWrite(async () => {
             assertProviderMutationOwner(ownerAtIngress);
-            const customProviders = previous ? await store.listCustomProviders().catch(() => null) : null;
+            const customProviders = previous ? await store.listCustomProviders().catch(() => {
+              log.warn('provider context limit cleanup skipped', {
+                stage: 'list-custom-providers', code: 'PROVIDER_LIST_UNAVAILABLE',
+              });
+              return null;
+            }) : null;
             if (assertActionCurrent) await assertActionCurrent();
             assertProviderMutationOwner(ownerAtIngress);
             const commitDeletion = async () => {
@@ -1296,7 +1301,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
               });
               assertProviderMutationOwner(ownerAtIngress);
             }
-            await afterChange(codexHostPrepared, commitRouteMutation, stopped ? STOPPED_REFRESH : undefined);
+            await afterChange(codexHostPrepared, commitRouteMutation, {
+              ...(stopped ? STOPPED_REFRESH : {}), deletedProviderId: previous ? runtimeProviderId : undefined,
+            });
             assertProviderMutationOwner(ownerAtIngress);
             deps.broadcastPricingChanged();
             if (!stopped) await writeProviderGroup(providerId, null)

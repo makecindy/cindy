@@ -75,13 +75,20 @@ export function readModelCatalogOverrides(): ModelCatalogOverrides {
   return store.read();
 }
 
+export function readCatalogOverridesAfterProviderDeletion(deletedId: string | null, current: ModelCatalogOverrides): ModelCatalogOverrides {
+  try {
+    return store.readStrict();
+  } catch {
+    log.warn('provider deletion catalog read failed', { stage: 'read-overrides', code: 'CATALOG_OVERRIDES_UNAVAILABLE' });
+    if (deletedId === null) return current;
+    return { ...current, patches: clearProviderCapabilities(current.patches, deletedId).patches };
+  }
+}
+
 const keyOf = (target: ModelPriceOverrideTarget) =>
   `${encodeURIComponent(target.providerId)}:${target.modelId}`;
 
-export function stageProviderModelCapabilitiesClear(providerId: string): () => boolean {
-  const file = ownerScopedUserDataPath('model-catalog-overrides.json');
-  const pinned = createStore(() => file);
-  const previous = pinned.readStrict().patches;
+function clearProviderCapabilities(previous: ModelCatalogOverrides['patches'], providerId: string) {
   const patches = { ...previous };
   const prefix = `${encodeURIComponent(providerId)}:`;
   const changed: string[] = [];
@@ -103,6 +110,14 @@ export function stageProviderModelCapabilitiesClear(providerId: string): () => b
     else delete patches[key];
     changed.push(key);
   }
+  return { patches, changed };
+}
+
+export function stageProviderModelCapabilitiesClear(providerId: string): () => boolean {
+  const file = ownerScopedUserDataPath('model-catalog-overrides.json');
+  const pinned = createStore(() => file);
+  const previous = pinned.readStrict().patches;
+  const { patches, changed } = clearProviderCapabilities(previous, providerId);
   if (!changed.length) return () => true;
   pinned.writePatch({ patches });
   return () => {
