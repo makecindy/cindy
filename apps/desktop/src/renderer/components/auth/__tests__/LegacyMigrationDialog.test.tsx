@@ -13,11 +13,12 @@ type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed' | null;
 function installLegacyMigrationApi(
   phase: LegacyMigrationPhase,
   stage: 'db' | 'media' | 'dialogues' | 'browser' | null = null,
+  startsEmpty?: boolean,
 ) {
   let listener: ((state: { phase: LegacyMigrationPhase; stage?: 'db' | 'media' | 'dialogues' | 'browser' | null }) => void) | null = null;
   const api = {
     legacyMigration: {
-      getState: vi.fn().mockResolvedValue({ phase, stage }),
+      getState: vi.fn().mockResolvedValue({ phase, stage, startsEmpty }),
       onState: vi.fn((cb: typeof listener) => {
         listener = cb;
         return () => {
@@ -55,7 +56,7 @@ describe('LegacyMigrationDialog states', () => {
     expect(api.onState).toHaveBeenCalled();
   });
 
-  it('legacy-confirm:点击容器不关闭(仅 failed 态可解除)', async () => {
+  it('legacy-confirm:点击容器不关闭', async () => {
     const api = installLegacyMigrationApi('confirm');
     render(<LegacyMigrationDialog />);
 
@@ -91,58 +92,76 @@ describe('LegacyMigrationDialog states', () => {
     expect(screen.getByRole('button', { name: /legacyMigration.stage.browser/ })).toBeTruthy();
   });
 
-  it('legacy-failed:失败态显示明确继续使用按钮且仍支持点击任意处关闭并清 main 态', async () => {
-    const api = installLegacyMigrationApi('failed');
+  it.each([
+    { startsEmpty: true, description: 'legacyMigration.failedDescription' },
+    { startsEmpty: false, description: 'legacyMigration.failedFilesDescription' },
+  ])('legacy-failed:startsEmpty=$startsEmpty 时说明继续使用的后果', async ({ startsEmpty, description }) => {
+    installLegacyMigrationApi('failed', null, startsEmpty);
     render(<LegacyMigrationDialog />);
 
-    const dialog = await screen.findByRole('dialog');
-    const continueBtn = await screen.findByRole('button', { name: 'legacyMigration.continueUsing' });
-    expect((continueBtn as HTMLButtonElement).disabled).toBe(false);
+    const retry = await screen.findByRole('button', { name: 'legacyMigration.retry' });
+    expect(document.activeElement).toBe(retry);
+    expect(screen.getByRole('button', { name: 'legacyMigration.continueUsing' })).toBeTruthy();
     expect(screen.getByText('legacyMigration.failedTitle')).toBeTruthy();
-    expect(screen.getByText('legacyMigration.failedDescription')).toBeTruthy();
+    expect(screen.getByText(description)).toBeTruthy();
+  });
 
+  it('legacy-failed:重试留在弹窗内并回到运行态', async () => {
+    const api = installLegacyMigrationApi('failed');
+    render(<LegacyMigrationDialog />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'legacyMigration.retry' }));
+    expect(api.confirm.mock.calls).toEqual([['retry']]);
+    expect(
+      (screen.getByRole('button', { name: 'legacyMigration.migrating' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(screen.queryByRole('button', { name: 'legacyMigration.continueUsing' })).toBeNull();
+  });
+
+  it('legacy-failed:继续使用关闭弹窗', async () => {
+    const api = installLegacyMigrationApi('failed');
+    render(<LegacyMigrationDialog />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'legacyMigration.continueUsing' }));
+    expect(api.confirm.mock.calls).toEqual([['continue']]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('legacy-failed:点击空白处或按键不会替用户做选择', async () => {
+    const api = installLegacyMigrationApi('failed');
+    render(<LegacyMigrationDialog />);
+
+    const dialog = await screen.findByRole('dialog');
     fireEvent.click(dialog);
-    expect(api.confirm).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    for (const key of ['Escape', 'Enter', ' ']) fireEvent.keyDown(dialog, { key });
+    expect(api.confirm).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
-  it('legacy-failed:点击继续使用按钮关闭并清 main 态', async () => {
-    const api = installLegacyMigrationApi('failed');
-    render(<LegacyMigrationDialog />);
-
-    const continueBtn = await screen.findByRole('button', { name: 'legacyMigration.continueUsing' });
-    fireEvent.click(continueBtn);
-    expect(api.confirm).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
-  });
-
-  it('legacy-failed:Escape 关闭并清 main 态', async () => {
-    const api = installLegacyMigrationApi('failed');
+  it('legacy-failed:Tab 在两个按钮之间循环', async () => {
+    installLegacyMigrationApi('failed');
     render(<LegacyMigrationDialog />);
 
     const dialog = await screen.findByRole('dialog');
-    fireEvent.keyDown(dialog, { key: 'Escape' });
-    expect(api.confirm).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    const retry = screen.getByRole('button', { name: 'legacyMigration.retry' });
+    const continueUsing = screen.getByRole('button', { name: 'legacyMigration.continueUsing' });
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(document.activeElement).toBe(continueUsing);
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(retry);
   });
 
-  it('legacy-failed:Enter 关闭并清 main 态', async () => {
-    const api = installLegacyMigrationApi('failed');
+  it('legacy-failed:两个按钮都具备键盘焦点框样式', async () => {
+    installLegacyMigrationApi('failed');
     render(<LegacyMigrationDialog />);
 
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.keyDown(dialog, { key: 'Enter' });
-    expect(api.confirm).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
-  });
-
-  it('legacy-failed:Space 关闭并清 main 态', async () => {
-    const api = installLegacyMigrationApi('failed');
-    render(<LegacyMigrationDialog />);
-
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.keyDown(dialog, { key: ' ' });
-    expect(api.confirm).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('dialog')).toBeNull();
+    const retry = await screen.findByRole('button', { name: 'legacyMigration.retry' });
+    const continueUsing = screen.getByRole('button', { name: 'legacyMigration.continueUsing' });
+    for (const button of [retry, continueUsing]) {
+      expect(button.className).toContain('focus-visible:ring-2');
+      expect(button.className).toContain('focus-visible:ring-[var(--focus-ring)]');
+      expect(button.className).toContain('focus-visible:ring-offset-2');
+      expect(button.className).toContain('focus-visible:ring-offset-[var(--login-callback-card-bg)]');
+    }
   });
 });

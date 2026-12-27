@@ -11709,7 +11709,9 @@ async function initializeReadyDesktop(): Promise<void> {
         }
         return;
       }
-      await runLegacyUserDataMigrationForUser(user.id);
+      if (localDbGetCurrentUserId() !== user.id && getCurrentDbClientUserId() !== user.id) {
+        await runLegacyUserDataMigrationForUser(user.id);
+      }
       const localProfileMigrationDeps = createProductionLocalProfileDataMigrationDeps(
         app.getPath('userData'),
         BRAND_IDENTITY.dbFilePrefix,

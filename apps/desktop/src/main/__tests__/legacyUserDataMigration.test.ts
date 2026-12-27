@@ -132,9 +132,15 @@ function createMemFs() {
     mkdirp: async (dir) => {
       addDir(dir);
     },
+    readFile: async (p) => {
+      const f = files.get(norm(p));
+      if (!f) throw new Error(`ENOENT: ${p}`);
+      return f.content;
+    },
     writeFile: async (p, content) => {
       files.set(norm(p), { content, mtimeMs: 0 });
     },
+    isDatabaseEmpty: async () => false,
   };
 
   return {
@@ -168,6 +174,7 @@ function makeDeps(
       publish: (p) => phases.push(p),
       publishStage: (s) => stages.push(s),
       waitForConfirm: async () => {},
+      waitForFailureChoice: async () => 'continue',
     },
   };
   return { deps, phases, stages };
@@ -567,6 +574,7 @@ describe('runLegacyUserDataMigration', () => {
           new Promise<void>((resolve) => {
             releaseConfirm = resolve;
           }),
+        waitForFailureChoice: async () => 'continue',
       },
     });
 

@@ -6223,8 +6223,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getState: (): Promise<{
       phase: 'confirm' | 'running' | 'done' | 'failed' | null;
       stage?: 'db' | 'media' | 'dialogues' | 'browser' | null;
+      startsEmpty?: boolean;
     }> => ipcRenderer.invoke('legacy-migration:get-state'),
-    confirm: (): Promise<void> => ipcRenderer.invoke('legacy-migration:confirm'),
+    confirm: (choice?: 'retry' | 'continue'): Promise<void> =>
+      ipcRenderer.invoke('legacy-migration:confirm', choice),
   },
 
   localDb: {

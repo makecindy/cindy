@@ -11,6 +11,7 @@ import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import { createLogger } from './logger';
 import { createLegacyMigrationConfirmation } from './legacyMigrationConfirmation.js';
 import { onAppSessionInvalidated } from './appSessionState.js';
+import { isGuestAdoptionTargetDbEmpty } from './localDb/guestAdoptionSnapshot.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererWindow } from './security/trustedAppRenderer.js';
 
 const fsp = originalFs.promises;
@@ -44,6 +45,11 @@ const BROWSER_PROFILE_SKIP_FILE_PREFIXES: readonly string[] = ['Singleton'];
 
 export type LegacyMigrationPhase = 'confirm' | 'running' | 'done' | 'failed';
 export type LegacyMigrationStage = 'db' | 'media' | 'dialogues' | 'browser';
+export type LegacyMigrationFailureChoice = 'retry' | 'continue';
+
+export interface LegacyMigrationFailure {
+  startsEmpty: boolean;
+}
 
 export interface LegacyMigrationFsDeps {
   pathExists(p: string): Promise<boolean>;
@@ -57,13 +63,16 @@ export interface LegacyMigrationFsDeps {
   rename(src: string, dest: string): Promise<void>;
   removeIfExists(p: string): Promise<void>;
   mkdirp(dir: string): Promise<void>;
+  readFile(p: string): Promise<string>;
   writeFile(p: string, content: string): Promise<void>;
+  isDatabaseEmpty(p: string): Promise<boolean>;
 }
 
 export interface LegacyMigrationUiDeps {
-  publish(phase: LegacyMigrationPhase): void;
+  publish(phase: LegacyMigrationPhase, failure?: LegacyMigrationFailure): void;
   publishStage?(stage: LegacyMigrationStage): void;
   waitForConfirm(): Promise<void>;
+  waitForFailureChoice(): Promise<LegacyMigrationFailureChoice>;
 }
 
 export interface LegacyUserDataMigrationDeps {
@@ -87,16 +96,93 @@ export type LegacyUserDataMigrationResult =
       dialoguesCopied: boolean;
       browserProfileCopied: boolean;
     }
+  | { status: 'new-db-in-use' }
+  | { status: 'interrupted' }
   | { status: 'failed'; error: string };
 
 const DB_SIDECAR_SUFFIXES = ['-wal', '-shm'] as const;
 
 export const COPY_TMP_SUFFIX = '.mtoc-tmp';
 
+interface UnfinishedMigration {
+  db: 'pending' | 'committing' | 'copied';
+  sourceDb: string | null;
+  afterMarkerReadError?: boolean;
+}
+
+function unfinishedMigrationPath(deps: LegacyUserDataMigrationDeps, userId: string): string {
+  return path.join(
+    deps.userDataDir,
+    `${LEGACY_MIGRATION_MARKER_FILENAME}-unfinished-${userId}.json`,
+  );
+}
+
+async function readUnfinished(
+  deps: LegacyUserDataMigrationDeps,
+  userId: string,
+): Promise<UnfinishedMigration | null> {
+  const file = unfinishedMigrationPath(deps, userId);
+  if (!(await deps.fs.pathExists(file))) return null;
+  const raw = await deps.fs.readFile(file);
+  try {
+    const record = JSON.parse(raw) as Partial<UnfinishedMigration> | null;
+    const afterMarkerReadError = record?.afterMarkerReadError === true ? true : undefined;
+    if (record?.db === 'committing' || record?.db === 'copied') {
+      return { db: record.db, sourceDb: record.sourceDb ?? null, afterMarkerReadError };
+    }
+    if (afterMarkerReadError) {
+      return { db: 'pending', sourceDb: null, afterMarkerReadError: true };
+    }
+  } catch {
+    deps.log.warn('legacy userData migration: unfinished record is not valid JSON');
+  }
+  return { db: 'pending', sourceDb: null };
+}
+
+async function writeUnfinished(
+  deps: LegacyUserDataMigrationDeps,
+  userId: string,
+  record: UnfinishedMigration,
+): Promise<void> {
+  await deps.fs.writeFile(
+    unfinishedMigrationPath(deps, userId),
+    JSON.stringify({ schemaVersion: 1, ...record }),
+  );
+}
+
+async function inspectTargetDb(
+  fs: LegacyMigrationFsDeps,
+  targetDbPath: string,
+  unfinished: UnfinishedMigration | null,
+): Promise<'missing' | 'copied' | 'empty' | 'in-use'> {
+  if (!(await fs.pathExists(targetDbPath))) return 'missing';
+  if (unfinished?.db === 'copied') return 'copied';
+  if (
+    unfinished?.db === 'committing' &&
+    !(await fs.pathExists(`${targetDbPath}${COPY_TMP_SUFFIX}`))
+  ) {
+    return 'copied';
+  }
+  return (await fs.isDatabaseEmpty(targetDbPath)) ? 'empty' : 'in-use';
+}
+
+async function setAsideEmptyDb(
+  deps: LegacyUserDataMigrationDeps,
+  targetDbPath: string,
+): Promise<void> {
+  const backup = `${targetDbPath}.before-legacy-migration-${deps.now().getTime()}`;
+  for (const suffix of ['', ...DB_SIDECAR_SUFFIXES]) {
+    if (await deps.fs.pathExists(`${targetDbPath}${suffix}`)) {
+      await deps.fs.rename(`${targetDbPath}${suffix}`, `${backup}${suffix}`);
+    }
+  }
+}
+
 async function copyDbAtomic(
   fs: LegacyMigrationFsDeps,
   sourceDbPath: string,
   targetDbPath: string,
+  beforeCommit: () => Promise<void>,
 ): Promise<void> {
   const dbTmp = `${targetDbPath}${COPY_TMP_SUFFIX}`;
   await fs.removeIfExists(dbTmp);
@@ -111,6 +197,7 @@ async function copyDbAtomic(
     await fs.copyFile(sidecarSrc, tmp);
     sidecarRenames.push({ tmp, final });
   }
+  await beforeCommit();
   for (const suffix of DB_SIDECAR_SUFFIXES) {
     await fs.removeIfExists(`${targetDbPath}${suffix}`);
   }
@@ -127,6 +214,20 @@ async function cleanupDbTmp(fs: LegacyMigrationFsDeps, targetDbPath: string): Pr
   }
 }
 
+async function discardFailedDbCopy(
+  deps: LegacyUserDataMigrationDeps,
+  userId: string,
+  targetDbPath: string,
+): Promise<void> {
+  await writeUnfinished(deps, userId, { db: 'pending', sourceDb: null });
+  if (!(await deps.fs.pathExists(targetDbPath))) {
+    for (const suffix of DB_SIDECAR_SUFFIXES) {
+      await deps.fs.removeIfExists(`${targetDbPath}${suffix}`);
+    }
+  }
+  await cleanupDbTmp(deps.fs, targetDbPath);
+}
+
 async function mergeCopyDir(
   fs: LegacyMigrationFsDeps,
   srcDir: string,
@@ -134,6 +235,7 @@ async function mergeCopyDir(
   skip?: {
     dirNames?: ReadonlySet<string>;
     filePrefixes?: readonly string[];
+    keepExisting?: boolean;
   },
 ): Promise<void> {
   await fs.mkdirp(destDir);
@@ -149,15 +251,21 @@ async function mergeCopyDir(
     if (skip?.filePrefixes?.some((prefix) => entry.name.startsWith(prefix))) continue;
     if (entry.name.endsWith(COPY_TMP_SUFFIX)) continue;
     if (await fs.pathExists(dest)) {
+      if (skip?.keepExisting) continue;
       const srcSize = await fs.statSize(src);
       const destSize = await fs.statSize(dest);
       if (srcSize === destSize) continue;
     }
     const tmp = `${dest}${COPY_TMP_SUFFIX}`;
     await fs.removeIfExists(tmp);
-    await fs.copyFile(src, tmp);
-    await fs.removeIfExists(dest);
-    await fs.rename(tmp, dest);
+    try {
+      await fs.copyFile(src, tmp);
+      await fs.removeIfExists(dest);
+      await fs.rename(tmp, dest);
+    } catch (err) {
+      await fs.removeIfExists(tmp).catch(() => undefined);
+      throw err;
+    }
   }
 }
 
@@ -212,132 +320,242 @@ async function writeMarker(
   );
 }
 
+class MigrationInterruptedError extends Error {}
+
+function interrupted(): never {
+  throw new MigrationInterruptedError('legacy userData migration interrupted');
+}
+
+interface MigrationProgress {
+  confirmed: boolean;
+  started: boolean;
+  dbSettled: boolean;
+}
+
+async function continuingStartsEmpty(
+  deps: LegacyUserDataMigrationDeps,
+  userId: string,
+  progress: MigrationProgress,
+): Promise<boolean> {
+  if (progress.dbSettled) return false;
+  try {
+    const target = await inspectTargetDb(
+      deps.fs,
+      targetDbPathFor(deps, userId),
+      await readUnfinished(deps, userId),
+    );
+    return target === 'missing' || target === 'empty';
+  } catch {
+    return true;
+  }
+}
+
+function targetDbPathFor(deps: LegacyUserDataMigrationDeps, userId: string): string {
+  return path.join(deps.userDataDir, `${deps.currentDbPrefix}-${userId}.db`);
+}
+
+async function migrateDb(
+  legacyDir: string,
+  userId: string,
+  deps: LegacyUserDataMigrationDeps,
+  unfinished: UnfinishedMigration | null,
+): Promise<string | null> {
+  const sourceDbPath = await pickSourceDb(legacyDir, userId, deps.legacyDbPrefixes, deps.fs);
+  if (sourceDbPath == null) {
+    deps.log.info('legacy userData migration: no legacy db found, skipping db step');
+    return null;
+  }
+  const targetDbPath = targetDbPathFor(deps, userId);
+  const target = await inspectTargetDb(deps.fs, targetDbPath, unfinished);
+  if (target === 'copied' || target === 'in-use') {
+    await cleanupDbTmp(deps.fs, targetDbPath);
+    deps.log.info(
+      'legacy userData migration: target db already exists, skipping db copy (%s)',
+      path.basename(targetDbPath),
+    );
+    return target === 'copied' ? (unfinished?.sourceDb ?? null) : null;
+  }
+  const sourceDb = path.basename(sourceDbPath);
+  await writeUnfinished(deps, userId, { db: 'pending', sourceDb: null });
+  try {
+    await copyDbAtomic(deps.fs, sourceDbPath, targetDbPath, async () => {
+      await writeUnfinished(deps, userId, { db: 'committing', sourceDb });
+      if (target === 'empty') await setAsideEmptyDb(deps, targetDbPath);
+    });
+  } catch (err) {
+    await discardFailedDbCopy(deps, userId, targetDbPath).catch((cleanupError) => {
+      deps.log.warn('legacy userData migration: clean up db copy failed: %s', migrationErrorCode(cleanupError));
+    });
+    throw err;
+  }
+  await writeUnfinished(deps, userId, { db: 'copied', sourceDb });
+  deps.log.info(
+    'legacy userData migration: db copied %s -> %s',
+    sourceDb,
+    path.basename(targetDbPath),
+  );
+  return sourceDb;
+}
+
+async function attemptMigration(
+  userId: string,
+  deps: LegacyUserDataMigrationDeps,
+  progress: MigrationProgress,
+): Promise<LegacyUserDataMigrationResult> {
+  progress.dbSettled = false;
+  const markerPath = path.join(deps.userDataDir, LEGACY_MIGRATION_MARKER_FILENAME);
+  const unfinishedPath = unfinishedMigrationPath(deps, userId);
+  const markerExists = await deps.fs.pathExists(markerPath);
+  const unfinished = await readUnfinished(deps, userId);
+  if (markerExists && unfinished?.afterMarkerReadError) {
+    await deps.fs.removeIfExists(unfinishedPath);
+    return { status: 'marker-exists' };
+  }
+  if (markerExists && !unfinished) return { status: 'marker-exists' };
+  progress.started = true;
+
+  const parentDir = path.dirname(deps.userDataDir);
+  let legacyDir: string | null = null;
+  for (const name of deps.legacyDirNames) {
+    const candidate = path.join(parentDir, name);
+    if (await deps.fs.pathExists(candidate)) {
+      legacyDir = candidate;
+      break;
+    }
+  }
+  if (legacyDir == null) {
+    try {
+      await writeMarker(deps, userId, null, false, false, false);
+      await deps.fs.removeIfExists(unfinishedPath);
+      deps.log.info('legacy userData migration: no legacy dir, marker written silently');
+    } catch (err) {
+      deps.log.warn('legacy userData migration: finalize marker failed: %s', migrationErrorCode(err));
+    }
+    return { status: 'no-legacy-dir' };
+  }
+
+  if (
+    unfinished &&
+    (await inspectTargetDb(deps.fs, targetDbPathFor(deps, userId), unfinished)) === 'in-use' &&
+    (await pickSourceDb(legacyDir, userId, deps.legacyDbPrefixes, deps.fs)) != null
+  ) {
+    deps.log.warn(
+      'legacy userData migration: the new db is already in use, legacy db left unmigrated and marker not written',
+    );
+    return { status: 'new-db-in-use' };
+  }
+
+  if (!progress.confirmed) {
+    deps.ui.publish('confirm');
+    await deps.ui.waitForConfirm().catch(interrupted);
+    progress.confirmed = true;
+  }
+  deps.ui.publish('running');
+
+  deps.ui.publishStage?.('db');
+  const copiedSourceDb = await migrateDb(legacyDir, userId, deps, unfinished);
+  progress.dbSettled = true;
+
+  let mediaCopied = false;
+  const legacyMediaDir = path.join(legacyDir, CINDY_MEDIA_DIR_NAME);
+  if (await deps.fs.pathExists(legacyMediaDir)) {
+    deps.ui.publishStage?.('media');
+    await mergeCopyDir(
+      deps.fs,
+      legacyMediaDir,
+      path.join(deps.userDataDir, CINDY_MEDIA_DIR_NAME),
+    );
+    mediaCopied = true;
+  }
+
+  let dialoguesCopied = false;
+  const legacyDialoguesDir = path.join(legacyDir, DIALOGUES_DIR_NAME);
+  if (await deps.fs.pathExists(legacyDialoguesDir)) {
+    deps.ui.publishStage?.('dialogues');
+    await mergeCopyDir(
+      deps.fs,
+      legacyDialoguesDir,
+      path.join(deps.userDataDir, DIALOGUES_DIR_NAME),
+      { dirNames: DIALOGUE_SKIP_DIR_NAMES, keepExisting: true },
+    );
+    dialoguesCopied = true;
+  }
+
+  let browserProfileCopied = false;
+  const legacyProfileDir = path.join(
+    legacyDir,
+    BROWSER_RUNTIME_DIR_NAME,
+    BROWSER_PROFILES_SUBDIR,
+    LEGACY_BROWSER_PROFILE_NAME,
+  );
+  if (await deps.fs.pathExists(legacyProfileDir)) {
+    deps.ui.publishStage?.('browser');
+    await mergeCopyDir(
+      deps.fs,
+      legacyProfileDir,
+      path.join(
+        deps.userDataDir,
+        BROWSER_RUNTIME_DIR_NAME,
+        BROWSER_PROFILES_SUBDIR,
+        CURRENT_BROWSER_PROFILE_NAME,
+      ),
+      {
+        dirNames: BROWSER_PROFILE_SKIP_DIR_NAMES,
+        filePrefixes: BROWSER_PROFILE_SKIP_FILE_PREFIXES,
+        keepExisting: true,
+      },
+    );
+    browserProfileCopied = true;
+    deps.log.info('legacy userData migration: browser profile copied (XDMaker -> Cindy)');
+  }
+
+  await writeMarker(deps, userId, copiedSourceDb, mediaCopied, dialoguesCopied, browserProfileCopied);
+  await deps.fs.removeIfExists(unfinishedPath);
+  deps.ui.publish('done');
+  return {
+    status: 'migrated',
+    sourceDb: copiedSourceDb,
+    mediaCopied,
+    dialoguesCopied,
+    browserProfileCopied,
+  };
+}
+
 export async function runLegacyUserDataMigration(
   userId: string,
   deps: LegacyUserDataMigrationDeps,
 ): Promise<LegacyUserDataMigrationResult> {
-  try {
-    const markerPath = path.join(deps.userDataDir, LEGACY_MIGRATION_MARKER_FILENAME);
-    if (await deps.fs.pathExists(markerPath)) return { status: 'marker-exists' };
-
-    const parentDir = path.dirname(deps.userDataDir);
-    let legacyDir: string | null = null;
-    for (const name of deps.legacyDirNames) {
-      const candidate = path.join(parentDir, name);
-      if (await deps.fs.pathExists(candidate)) {
-        legacyDir = candidate;
-        break;
-      }
-    }
-    if (legacyDir == null) {
-      await writeMarker(deps, userId, null, false, false, false);
-      deps.log.info('legacy userData migration: no legacy dir, marker written silently');
-      return { status: 'no-legacy-dir' };
-    }
-
-    deps.ui.publish('confirm');
-    await deps.ui.waitForConfirm();
-    deps.ui.publish('running');
-
+  const progress: MigrationProgress = { confirmed: false, started: false, dbSettled: false };
+  for (;;) {
     try {
-      deps.ui.publishStage?.('db');
-      let copiedSourceDb: string | null = null;
-      const sourceDbPath = await pickSourceDb(legacyDir, userId, deps.legacyDbPrefixes, deps.fs);
-      if (sourceDbPath == null) {
-        deps.log.info('legacy userData migration: no legacy db found, skipping db step');
-      } else {
-        const targetDbPath = path.join(
-          deps.userDataDir,
-          `${deps.currentDbPrefix}-${userId}.db`,
-        );
-        if (await deps.fs.pathExists(targetDbPath)) {
-          await cleanupDbTmp(deps.fs, targetDbPath);
-          deps.log.info(
-            'legacy userData migration: target db already exists, skipping db copy (%s)',
-            path.basename(targetDbPath),
-          );
-        } else {
-          await copyDbAtomic(deps.fs, sourceDbPath, targetDbPath);
-          copiedSourceDb = path.basename(sourceDbPath);
-          deps.log.info(
-            'legacy userData migration: db copied %s -> %s',
-            copiedSourceDb,
-            path.basename(targetDbPath),
-          );
+      return await attemptMigration(userId, deps, progress);
+    } catch (err) {
+      if (err instanceof MigrationInterruptedError) return { status: 'interrupted' };
+      let failureMessage = err instanceof Error ? err.message : String(err);
+      deps.log.warn('legacy userData migration: migrate failed: %s', migrationErrorCode(err));
+      for (;;) {
+        const startsEmpty = await continuingStartsEmpty(deps, userId, progress);
+        deps.ui.publish('failed', { startsEmpty });
+        const choice = await deps.ui.waitForFailureChoice().catch(() => null);
+        if (choice === null) return { status: 'interrupted' };
+        if (choice === 'retry') break;
+        try {
+          const unfinished = await readUnfinished(deps, userId);
+          if (!unfinished || (progress.started && unfinished.afterMarkerReadError)) {
+            await writeUnfinished(deps, userId, {
+              db: unfinished?.db ?? (startsEmpty ? 'pending' : 'copied'),
+              sourceDb: null,
+              ...(progress.started ? {} : { afterMarkerReadError: true }),
+            });
+          }
+          return { status: 'failed', error: failureMessage };
+        } catch (recordErr) {
+          failureMessage = recordErr instanceof Error ? recordErr.message : String(recordErr);
+          deps.log.warn('legacy userData migration: record progress failed: %s', migrationErrorCode(recordErr));
+          if (!startsEmpty) return { status: 'failed', error: failureMessage };
         }
       }
-
-      let mediaCopied = false;
-      const legacyMediaDir = path.join(legacyDir, CINDY_MEDIA_DIR_NAME);
-      if (await deps.fs.pathExists(legacyMediaDir)) {
-        deps.ui.publishStage?.('media');
-        await mergeCopyDir(
-          deps.fs,
-          legacyMediaDir,
-          path.join(deps.userDataDir, CINDY_MEDIA_DIR_NAME),
-        );
-        mediaCopied = true;
-      }
-
-      let dialoguesCopied = false;
-      const legacyDialoguesDir = path.join(legacyDir, DIALOGUES_DIR_NAME);
-      if (await deps.fs.pathExists(legacyDialoguesDir)) {
-        deps.ui.publishStage?.('dialogues');
-        await mergeCopyDir(
-          deps.fs,
-          legacyDialoguesDir,
-          path.join(deps.userDataDir, DIALOGUES_DIR_NAME),
-          { dirNames: DIALOGUE_SKIP_DIR_NAMES },
-        );
-        dialoguesCopied = true;
-      }
-
-      let browserProfileCopied = false;
-      const legacyProfileDir = path.join(
-        legacyDir,
-        BROWSER_RUNTIME_DIR_NAME,
-        BROWSER_PROFILES_SUBDIR,
-        LEGACY_BROWSER_PROFILE_NAME,
-      );
-      if (await deps.fs.pathExists(legacyProfileDir)) {
-        deps.ui.publishStage?.('browser');
-        await mergeCopyDir(
-          deps.fs,
-          legacyProfileDir,
-          path.join(
-            deps.userDataDir,
-            BROWSER_RUNTIME_DIR_NAME,
-            BROWSER_PROFILES_SUBDIR,
-            CURRENT_BROWSER_PROFILE_NAME,
-          ),
-          {
-            dirNames: BROWSER_PROFILE_SKIP_DIR_NAMES,
-            filePrefixes: BROWSER_PROFILE_SKIP_FILE_PREFIXES,
-          },
-        );
-        browserProfileCopied = true;
-        deps.log.info('legacy userData migration: browser profile copied (XDMaker -> Cindy)');
-      }
-
-      await writeMarker(deps, userId, copiedSourceDb, mediaCopied, dialoguesCopied, browserProfileCopied);
-      deps.ui.publish('done');
-      return {
-        status: 'migrated',
-        sourceDb: copiedSourceDb,
-        mediaCopied,
-        dialoguesCopied,
-        browserProfileCopied,
-      };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      deps.log.warn('legacy userData migration failed (will retry next login): %s', message);
-      deps.ui.publish('failed');
-      return { status: 'failed', error: message };
     }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    deps.log.warn('legacy userData migration aborted: %s', message);
-    return { status: 'failed', error: message };
   }
 }
 
@@ -345,8 +563,11 @@ const log = createLogger('legacyUserDataMigration');
 
 let currentPhase: LegacyMigrationPhase | null = null;
 let currentStage: LegacyMigrationStage | null = null;
+let currentFailure: LegacyMigrationFailure | null = null;
+let dialogOpen = false;
+let sessionEnded = false;
 const confirmation = createLegacyMigrationConfirmation<Electron.WebFrameMain>();
-let confirmed: Promise<void> | null = null;
+let confirmed: Promise<LegacyMigrationFailureChoice | undefined> | null = null;
 const observed = new WeakSet<Electron.WebFrameMain>();
 
 function present(win: Electron.BrowserWindow) {
@@ -372,12 +593,27 @@ export function didMigrateLegacyDataForUser(userId: string | null): boolean {
   return userId !== null && migratedUserId === userId;
 }
 
-function broadcastPhase(phase: LegacyMigrationPhase, stage?: LegacyMigrationStage): void {
-  if (phase === 'confirm') confirmed = confirmation.begin();
-  if (phase === 'done' || phase === 'failed') confirmation.terminal();
+function clearPhase(): void {
+  currentPhase = null;
+  currentStage = null;
+  currentFailure = null;
+}
+
+function broadcastPhase(
+  phase: LegacyMigrationPhase,
+  { stage, failure }: { stage?: LegacyMigrationStage; failure?: LegacyMigrationFailure } = {},
+): void {
+  if (phase === 'confirm' || phase === 'failed') confirmed = confirmation.begin();
+  if (phase === 'done') confirmation.terminal();
   currentPhase = phase;
   currentStage = phase === 'running' ? (stage ?? currentStage) : null;
-  const payload = currentStage ? { phase, stage: currentStage } : { phase };
+  currentFailure = phase === 'failed' ? (failure ?? null) : null;
+  dialogOpen = phase !== 'done';
+  const payload = {
+    phase,
+    ...(currentStage ? { stage: currentStage } : {}),
+    ...(currentFailure ?? {}),
+  };
   for (const win of BrowserWindow.getAllWindows()) {
     if (isTrustedAppRendererWindow(win)) {
       present(win);
@@ -386,57 +622,69 @@ function broadcastPhase(phase: LegacyMigrationPhase, stage?: LegacyMigrationStag
   }
 }
 
+const migrationErrorCodes = new Set([
+  'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EBUSY', 'ENOSPC', 'EIO', 'EROFS', 'EEXIST', 'EMFILE',
+  'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CANTOPEN', 'SQLITE_CORRUPT', 'SQLITE_NOTADB', 'SQLITE_IOERR',
+]);
+
+function migrationErrorCode(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && migrationErrorCodes.has(code) ? code : 'UNKNOWN';
+}
+
+function isAbsent(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 const realFsDeps: LegacyMigrationFsDeps = {
   pathExists: async (p) => {
     try {
       await fsp.access(p);
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      if (isAbsent(err)) return false;
+      throw err;
     }
   },
   listDir: async (dir) => {
     try {
       return await fsp.readdir(dir);
-    } catch {
-      return [];
+    } catch (err) {
+      if (isAbsent(err)) return [];
+      throw err;
     }
   },
   listDirEntries: async (dir) => {
-    try {
-      const entries = await fsp.readdir(dir, { withFileTypes: true });
-      return await Promise.all(
-        entries.map(async (entry) => {
-          const reportedSymbolicLink = entry.isSymbolicLink();
-          if (reportedSymbolicLink || !entry.isDirectory()) {
-            return {
-              name: entry.name,
-              isDirectory: entry.isDirectory(),
-              isSymbolicLink: reportedSymbolicLink,
-            };
-          }
+    const entries = await fsp.readdir(dir, { withFileTypes: true }).catch((err: unknown) => {
+      if (isAbsent(err)) return [];
+      throw err;
+    });
+    return await Promise.all(
+      entries.map(async (entry) => {
+        const reportedSymbolicLink = entry.isSymbolicLink();
+        if (reportedSymbolicLink || !entry.isDirectory()) {
+          return {
+            name: entry.name,
+            isDirectory: entry.isDirectory(),
+            isSymbolicLink: reportedSymbolicLink,
+          };
+        }
 
-          const entryPath = path.join(dir, entry.name);
-          try {
-            const isSymbolicLink = (await fsp.lstat(entryPath)).isSymbolicLink();
-            return {
-              name: entry.name,
-              isDirectory: !isSymbolicLink,
-              isSymbolicLink,
-            };
-          } catch (err) {
-            log.warn(
-              'legacy userData migration: failed to lstat directory entry, skipping %s: %s',
-              entryPath,
-              err instanceof Error ? err.message : String(err),
-            );
-            return { name: entry.name, isDirectory: false, isSymbolicLink: true };
-          }
-        }),
-      );
-    } catch {
-      return [];
-    }
+        const entryPath = path.join(dir, entry.name);
+        try {
+          const isSymbolicLink = (await fsp.lstat(entryPath)).isSymbolicLink();
+          return {
+            name: entry.name,
+            isDirectory: !isSymbolicLink,
+            isSymbolicLink,
+          };
+        } catch (err) {
+          if (!isAbsent(err)) throw err;
+          return { name: entry.name, isDirectory: false, isSymbolicLink: true };
+        }
+      }),
+    );
   },
   statMtimeMs: async (p) => (await fsp.stat(p)).mtimeMs,
   statSize: async (p) => (await fsp.stat(p)).size,
@@ -446,33 +694,65 @@ const realFsDeps: LegacyMigrationFsDeps = {
   mkdirp: async (dir) => {
     await fsp.mkdir(dir, { recursive: true });
   },
-  writeFile: (p, content) => fsp.writeFile(p, content, 'utf8'),
+  readFile: (p) => fsp.readFile(p, 'utf8'),
+  writeFile: async (p, content) => {
+    const tmp = `${p}${COPY_TMP_SUFFIX}`;
+    try {
+      await fsp.writeFile(tmp, content, 'utf8');
+      await fsp.rename(tmp, p);
+    } catch (err) {
+      await fsp.rm(tmp, { force: true }).catch(() => undefined);
+      throw err;
+    }
+  },
+  isDatabaseEmpty: async (p) => {
+    try {
+      return isGuestAdoptionTargetDbEmpty(p);
+    } catch (err) {
+      log.warn('legacy userData migration: inspect db failed: %s', migrationErrorCode(err));
+      return false;
+    }
+  },
 };
 
 const electronUiDeps: LegacyMigrationUiDeps = {
-  publish: (phase) => broadcastPhase(phase),
-  publishStage: (stage) => broadcastPhase('running', stage),
-  waitForConfirm: () => confirmed ?? Promise.reject(new Error('Migration confirmation unavailable')),
+  publish: (phase, failure) => {
+    if (!sessionEnded || phase === 'done') broadcastPhase(phase, { failure });
+  },
+  publishStage: (stage) => {
+    if (!sessionEnded) broadcastPhase('running', { stage });
+  },
+  waitForConfirm: async () => {
+    await waitForAnswer();
+  },
+  waitForFailureChoice: async () => (await waitForAnswer()) ?? 'retry',
 };
+
+function waitForAnswer(): Promise<LegacyMigrationFailureChoice | undefined> {
+  return sessionEnded || !confirmed
+    ? Promise.reject(new Error('Migration confirmation unavailable'))
+    : confirmed;
+}
 
 export function registerLegacyMigrationIpc(): void {
   onAppSessionInvalidated(() => {
+    sessionEnded = true;
     confirmation.retire();
-    currentPhase = null;
-    currentStage = null;
+    clearPhase();
   });
-  ipcMain.handle('legacy-migration:confirm', event => {
+  ipcMain.handle('legacy-migration:confirm', (event, choice?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    if (event.senderFrame && confirmation.confirm(event.senderFrame) === 'dismissed') {
-      currentPhase = null;
-      currentStage = null;
+    const failureChoice = choice === 'retry' || choice === 'continue' ? choice : undefined;
+    if ((currentPhase === 'failed') !== (failureChoice !== undefined)) return;
+    if (event.senderFrame && confirmation.confirm(event.senderFrame, failureChoice) === 'dismissed') {
+      clearPhase();
     }
   });
   ipcMain.handle('legacy-migration:get-state', event => {
     assertTrustedAppRendererEvent(event);
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && currentPhase) present(win);
-    return { phase: currentPhase, stage: currentStage };
+    return { phase: currentPhase, stage: currentStage, ...currentFailure };
   });
 }
 
@@ -498,6 +778,7 @@ export async function runLegacyUserDataMigrationForUser(userId: string): Promise
     await inFlight;
     return;
   }
+  sessionEnded = false;
   inFlight = runLegacyUserDataMigration(userId, {
     userDataDir: app.getPath('userData'),
     legacyDirNames: legacyBrandUserDataDirNames(),
@@ -511,7 +792,16 @@ export async function runLegacyUserDataMigrationForUser(userId: string): Promise
   try {
     const result = await inFlight;
     if (result.status === 'migrated') migratedUserId = userId;
+    if (result.status === 'interrupted') {
+      throw new Error('legacy userData migration interrupted: account session ended');
+    }
   } finally {
+    if (dialogOpen || (currentPhase !== null && currentPhase !== 'done')) {
+      broadcastPhase('done');
+      clearPhase();
+    } else if (currentPhase === 'done') {
+      clearPhase();
+    }
     inFlight = null;
   }
 }
