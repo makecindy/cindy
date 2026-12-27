@@ -886,6 +886,42 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it.each((['ask', 'auto', 'bypassPermissions'] as const).flatMap((mode) =>
+    (['input', 'confirm'] as const).map((method) => ({ mode, method }))),
+  )('denies an unreadable permission request: $mode/$method', async ({ mode, method }) => {
+    const review = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const handle = await start(mode, review);
+    const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
+    handle.setInteractionResolver(resolver);
+    try {
+      captured.onEvent!({
+        type: 'extension_ui_request', id: 'unreadable', method, title: 'cindy:permission',
+        [method === 'input' ? 'placeholder' : 'message']: '{"toolName":"write","input":{"path":"a.txt","content":"xxx',
+      });
+      expect(await waitForResponse('unreadable')).toMatchObject(method === 'input'
+        ? { value: 'system-deny:Request unreadable; try a smaller operation.' } : { confirmed: false });
+      expect(resolver).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it.each(['ask', 'auto', 'bypassPermissions'] as const)('asks the user about a shortened command in %s mode', async (mode) => {
+    const review = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const handle = await start(mode, review);
+    const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'deny' }) as const);
+    handle.setInteractionResolver(resolver);
+    const input = { command: '[Content omitted: showing the first 4 of 900000 characters]\necho' };
+    try {
+      captured.onEvent!({
+        type: 'extension_ui_request', id: 'shortened', method: 'input', title: 'cindy:permission',
+        placeholder: JSON.stringify({ toolName: 'bash', input, inputIncomplete: true, resolvedCredentialPaths: [] }),
+      });
+      expect(await waitForResponse('shortened')).toMatchObject({ value: 'user-deny' });
+      expect(resolver).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'bash', input }));
+      expect(review).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
   it.each([false, true])('skips owner queries without a host approval (extension owned: %s)', async (extensionOwned) => {
     const scope = vi.spyOn(subagentRuns, 'piSubagentApprovalScope').mockResolvedValue('refused');
     let scansFinished = 0;

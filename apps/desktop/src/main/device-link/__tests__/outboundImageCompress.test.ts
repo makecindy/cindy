@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { deflateSync } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 
 vi.mock('../../logger', () => ({
@@ -56,6 +56,40 @@ describe('planOutboundImageCompression', () => {
 
 describe('compressOutboundImage', () => {
   const bigJpeg = Buffer.alloc(OUTBOUND_IMAGE_RECOMPRESS_MIN_BYTES + 1, 7);
+
+  it('需要缩边的双帧 APNG 保留原图，避免重编码只剩首帧', async () => {
+    const uint32 = (value: number) => {
+      const bytes = Buffer.alloc(4);
+      bytes.writeUInt32BE(value);
+      return bytes;
+    };
+    const chunk = (type: string, ...parts: Buffer[]) => {
+      const body = Buffer.concat([Buffer.from(type), ...parts]);
+      return Buffer.concat([uint32(body.length - 4), body, uint32(crc32(body))]);
+    };
+    const width = 2400;
+    const height = 1200;
+    const dimensions = Buffer.concat([uint32(width), uint32(height)]);
+    const frame = (sequence: number) => chunk(
+      'fcTL', uint32(sequence), dimensions, Buffer.alloc(8), Buffer.from([0, 1, 0, 2, 0, 0]),
+    );
+    const pixels = Buffer.alloc((width + 1) * height);
+    const black = deflateSync(pixels);
+    pixels.fill(255);
+    for (let row = 0; row < height; row++) pixels[row * (width + 1)] = 0;
+    const apng = Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      chunk('IHDR', dimensions, Buffer.from([8, 0, 0, 0, 0])),
+      chunk('acTL', uint32(2), uint32(0)),
+      frame(0), chunk('IDAT', black),
+      frame(1), chunk('fdAT', uint32(2), deflateSync(pixels)),
+      chunk('IEND'),
+    ]);
+    expect((await sharp(apng).metadata()).width).toBe(width);
+    const result = await compressOutboundImage(apng, 'image/png');
+    expect((result?.bytes ?? apng).includes('acTL')).toBe(true);
+    expect(result).toBeNull();
+  });
 
   it('直通格式不调 transform', async () => {
     const transform = vi.fn<OutboundImageTransform>();

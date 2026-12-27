@@ -1621,9 +1621,9 @@ function createChatServer(
       ...(host.removeRetiredCompanion ? { onRetiredCopy: handleRetiredCopy } : {}),
       drainActorRegistration: async () => { await groupIdentity.pending()?.catch(() => undefined); },
       onShadowChanged: signalBotProfilesChanged,
-      media: { upload: async (room, source, files, author) => {
+      media: { upload: async (room, source, files, author, assertCurrent) => {
         for (const file of files) if (file.path && (await fsp.stat(file.path)).size > MIRROR_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
-        return media.upload(room, source, files, author);
+        return media.upload(room, source, files, author, assertCurrent);
       }, download: (room, mediaId) => media.download(room, mediaId) },
       deleteDisposition: () => companionDeleteDisposition,
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
@@ -3411,9 +3411,10 @@ function createChatServer(
       };
     }
   };
-  function presentLocalStartFailures<T extends { executionFailures?: BotGroupExecutionFailureView[] }>(roomId: unknown, detail: T): T {
+  function presentLocalStartFailures<T extends { executionFailures?: BotGroupExecutionFailureView[] }>(roomId: unknown, detail: T, resolvedRoomId?: string): T {
     if (typeof roomId !== 'string' || roomOperation.getStore()?.room !== roomId || !detail.executionFailures?.length) return detail;
-    return { ...detail, executionFailures: executionCore.presentLocalStartFailures(roomId, detail.executionFailures) };
+    const target = resolvedRoomId ?? resolvedGroups.get(roomId) ?? upgradedGroups.get(roomId) ?? roomId;
+    return { ...detail, executionFailures: executionCore.presentLocalStartFailures(target, detail.executionFailures) };
   }
   const invites = createInvitePreview({
     resolveShare: shareId => resolveChatInviteShare(shareId, () => checkRoomAccess(false)),
@@ -4026,7 +4027,7 @@ function createChatServer(
           else inactiveSummaries.delete(target);
           if (!group.metadataRetryAt && !(options as BotGroupGetOptions | undefined)?.beforeSequence && (options as BotGroupGetOptions | undefined)?.afterSequence === undefined) saveDisplayHistory(target, group);
         }
-        return { ok: true as const, group: presentLocalStartFailures(roomId, group) };
+        return { ok: true as const, group: presentLocalStartFailures(roomId, group, target) };
       }
       catch (error) {
         const failure = chatGroupFailure(error);

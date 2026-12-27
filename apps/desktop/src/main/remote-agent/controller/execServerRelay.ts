@@ -285,6 +285,30 @@ function asJsonRecord(value: unknown): JsonRecord | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : null;
 }
 
+interface ForwardedMessage extends JsonRecord {
+  id?: string | number;
+  method?: string;
+}
+
+const FORWARDED_NOTIFICATIONS = new Set(['initialized']);
+
+function parseForwardedMessage(data: string): ForwardedMessage | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const message = asJsonRecord(parsed);
+  if (!message) return null;
+  const { id, method } = message;
+  if (method !== undefined && typeof method !== 'string') return null;
+  if (id === undefined) return method !== undefined && FORWARDED_NOTIFICATIONS.has(method) ? message as ForwardedMessage : null;
+  if (typeof id !== 'string' && !Number.isSafeInteger(id)) return null;
+  if (method === undefined && (message.result === undefined) === (message.error === undefined)) return null;
+  return message as ForwardedMessage;
+}
+
 function isLocalAbsolutePath(value: string): boolean {
   return process.platform === 'win32'
     ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(value)
@@ -610,17 +634,15 @@ export class ExecServerRelay {
   private forward(connId: string, data: string): void {
     const connection = this.connections.get(connId);
     if (!connection || connection.closed) return;
-    type JsonRpcMessage = { id?: unknown; method?: unknown; params?: unknown };
-    let message: JsonRpcMessage | null = null;
-    try {
-      const parsed: unknown = JSON.parse(data);
-      message = parsed && typeof parsed === 'object' ? parsed as JsonRpcMessage : null;
-    } catch {
-      message = null;
+    const message = parseForwardedMessage(data);
+    if (!message) {
+      this.deps.log?.warn('remote agent: exec-server message is not a single valid message; closing connection', { connId });
+      this.dropConnection(connId, true);
+      return;
     }
     let actions: ExecutorAction[] = [];
     let read: PendingRead | undefined;
-    if (message && typeof message.method === 'string' && message.id !== undefined) {
+    if (message.method !== undefined && message.id !== undefined) {
       this.counts.requests += 1;
       const key = JSON.stringify(message.id);
       const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
@@ -646,20 +668,17 @@ export class ExecServerRelay {
         return;
       }
       if (TRACKED_READ_METHODS.has(message.method)) read = this.trackRead(connection, message.id, message.method);
-      data = JSON.stringify(message);
       actions = execServerActions(message.method, message.params, this.deps.cwd);
       if (message.method === 'process/start') {
         const processId = (message.params as { processId?: unknown } | undefined)?.processId;
         if (typeof processId === 'string') connection.starting.set(key, processId);
       }
     }
-    const id = message?.id;
+    const id = message.id;
     const line = () => {
-      if (message && typeof message.method === 'string' && message.id !== undefined) {
-        if (read) read.phase = 'awaiting-child-reply';
-        return JSON.stringify({ ...message, params: mapExecServerFileData(message.params, this.deps.workspace, message.method) }) + '\n';
-      }
-      return data + '\n';
+      if (read) read.phase = 'awaiting-child-reply';
+      const params = mapExecServerFileData(message.params, this.deps.workspace, message.method);
+      return JSON.stringify({ ...message, params }) + '\n';
     };
     if (connection.queue) {
       this.enqueue(connection, () => this.deliver(connId, connection, id, line, actions));
