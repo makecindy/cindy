@@ -45,6 +45,7 @@ function ShareReserveRow({
   const [draft, setDraft] = useState(String(effective));
   const [editing, setEditing] = useState(false);
   const skipBlurCommit = useRef(false);
+  const dirty = useRef(false);
 
   useEffect(() => {
     if (!editing && !disabled) setDraft(String(effective));
@@ -94,7 +95,7 @@ function ShareReserveRow({
               aria-label={t('modelGroups.settings.reservePercent.decrease')}
               disabled={disabled || effective <= 0}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => { setEditing(false); commit(effective - 1); }}
+              onClick={() => { dirty.current = false; setEditing(false); commit(effective - 1); }}
               className="flex h-full w-7 items-center justify-center border-r border-[var(--border-default)] text-[var(--text-secondary)] outline-none transition-colors enabled:hover:bg-[var(--surface-chip)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Minus size={12} aria-hidden />
@@ -109,12 +110,18 @@ function ShareReserveRow({
               aria-invalid={outOfRange || undefined}
               aria-describedby={hintId}
               value={draft}
-              onFocus={() => { skipBlurCommit.current = false; setEditing(true); }}
-              onChange={(event) => setDraft(event.currentTarget.value)}
+              onFocus={() => { skipBlurCommit.current = false; dirty.current = false; setEditing(true); }}
+              onChange={(event) => { dirty.current = true; setDraft(event.currentTarget.value); }}
               onBlur={() => {
                 setEditing(false);
+                const wasDirty = dirty.current;
+                dirty.current = false;
                 if (skipBlurCommit.current) {
                   skipBlurCommit.current = false;
+                  return;
+                }
+                if (!wasDirty) {
+                  setDraft(String(effective));
                   return;
                 }
                 commitDraft();
@@ -122,12 +129,16 @@ function ShareReserveRow({
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
                   skipBlurCommit.current = true;
+                  const wasDirty = dirty.current;
+                  dirty.current = false;
                   setEditing(false);
-                  commitDraft();
+                  if (wasDirty) commitDraft();
+                  else setDraft(String(effective));
                   event.currentTarget.blur();
                 }
                 if (event.key === 'Escape') {
                   skipBlurCommit.current = true;
+                  dirty.current = false;
                   setEditing(false);
                   setDraft(String(effective));
                   event.currentTarget.blur();
@@ -141,7 +152,7 @@ function ShareReserveRow({
               aria-label={t('modelGroups.settings.reservePercent.increase')}
               disabled={disabled || effective >= MAX_SHARE_RESERVE_PERCENT}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => { setEditing(false); commit(effective + 1); }}
+              onClick={() => { dirty.current = false; setEditing(false); commit(effective + 1); }}
               className="flex h-full w-7 items-center justify-center border-l border-[var(--border-default)] text-[var(--text-secondary)] outline-none transition-colors enabled:hover:bg-[var(--surface-chip)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Plus size={12} aria-hidden />
@@ -155,7 +166,7 @@ function ShareReserveRow({
             disabled={disabled}
             aria-pressed={value === null}
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => { setEditing(false); commit(null); }}
+            onClick={() => { dirty.current = false; setEditing(false); commit(null); }}
             className={cn(
               'h-7 rounded-full border px-2.5 text-12 font-medium tabular-nums transition-colors disabled:opacity-50',
               value === null
@@ -176,7 +187,7 @@ function ShareReserveRow({
                 disabled={disabled}
                 aria-pressed={active}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => { setEditing(false); commit(preset); }}
+                onClick={() => { dirty.current = false; setEditing(false); commit(preset); }}
                 className={cn(
                   'h-7 rounded-full border px-2.5 text-12 font-medium tabular-nums transition-colors disabled:opacity-50',
                   active
