@@ -64,6 +64,7 @@ const sim = vi.hoisted(() => ({
   offset: 0,
   believed: null as number | null,
   losing: 0,
+  virtualGap: 0,
   short: Number.POSITIVE_INFINITY,
   queueing: false,
   queued: null as (() => void) | null,
@@ -174,7 +175,7 @@ vi.mock("@legendapp/list/react-native", () => ({
         const sizes = new Map<string, number>(sim.data.map((item: any) => [item.key, sim.heights.get(item.key) ?? 120]));
         const start = current.positions.findIndex((position, index) => current.top + position + (sizes.get(sim.data[index].key) ?? 0) > scroll);
         return {
-          data: sim.data, contentLength: current.contentLength, scrollLength: sim.viewport, scroll,
+          data: sim.data, contentLength: current.contentLength + sim.virtualGap, scrollLength: sim.viewport, scroll,
           start, end: sim.data.length - 1, isAtEnd: scroll >= current.maxOffset - 1, isAtStart: scroll <= 1,
           sizes,
           positionAtIndex: (index: number) => current.positions[index],
@@ -250,6 +251,8 @@ for (const [module, name] of [
 ] as const) vi.doMock(module, () => ({ [name]: () => null }));
 
 const { MessageRenderer } = await import("@/session/MessageRenderer");
+import { Platform } from "react-native";
+import { spacing } from "@/theme/tokens";
 import { ProcessDisclosureViewport } from "@/session/useProcessDisclosureViewport";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { messageReadingPosition, clearMessageReadingPositions } from "@/session/messageReadingPosition";
@@ -285,6 +288,7 @@ function open(
   sim.offset = 0;
   sim.believed = null;
   sim.losing = losing;
+  sim.virtualGap = Platform.OS === 'android' ? spacing.lg : 0;
   sim.short = Number.POSITIVE_INFINITY;
   sim.queueing = false;
   sim.queued = null;
@@ -548,6 +552,29 @@ describe('a scroll the screen never carried out while the list believes it did',
     expect(r.view()).toMatchObject({ lastVisible: key('m30'), latestClear: true, atLatest: true });
     expect(jump(r)).toBeNull();
     r.unmount();
+  });
+
+  it('takes a short unread reply at the end for reached and follows the next one on Android, where the list counts a last row gap the screen does not have', () => {
+    const os = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      const onCompanionReadThrough = vi.fn();
+      const r = open(conversation(30), { ...entry(at('m28')), onCompanionReadThrough }, {}, 2);
+      expect(sim.virtualGap).toBeGreaterThan(0);
+      expect(r.view().atLatest).toBe(true);
+      expect(jump(r)).toBeNull();
+      for (const id of ids(31, 32)) sim.heights.set(key(id), 96);
+      r.rerender({ items: buildMobileMessageRenderItems(conversation(32), {}), readingTail: { clientId: 'm32' } });
+      expect(r.view()).toMatchObject({ lastVisible: key('m32'), latestClear: true, atLatest: true });
+      expect(jump(r)).toBeNull();
+      act(() => {
+        sim.props.onViewableItemsChanged({ viewableItems: [{ item: sim.data.at(-1), key: key('m32'), index: 31, isViewable: true }], changed: [] });
+      });
+      expect(onCompanionReadThrough).toHaveBeenLastCalledWith(at('m32'));
+      r.unmount();
+    } finally {
+      Platform.OS = os;
+    }
   });
 
   it('marks a single unread reply read and follows the next one when the screen gets there after 90 frames', () => {

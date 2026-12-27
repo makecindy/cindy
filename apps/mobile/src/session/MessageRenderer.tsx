@@ -4166,16 +4166,17 @@ export function MessageRenderer(incomingProps: {
     companionUnreadSettleFrameRef.current = null;
     if (nearBottomRef.current || userScrollForOlderRef.current || isUserControllingScroll()) return;
     const state = listRef.current?.getState();
-    const endOffset = state ? state.contentLength - state.scrollLength : 0;
+    const metrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
+    const nativeEndOffset = mobileMessageListEndOffset(metrics);
     const atEnd = !!state && state.contentLength > 0
-      && scrollMetricsRef.current.offsetY >= endOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      && metrics.offsetY >= nativeEndOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE;
     const anchor = reopeningAnchorRef.current;
     if (anchor && atEnd && anchor.source === undefined) {
       const index = state.data.findIndex((item) => item.key === anchor.anchor.key);
       const target = index >= 0 && Number.isFinite(state.sizeAtIndex(index))
         ? resolveMobileMessageHistoryAnchorOffset(anchor.anchor, state, getCurrentHistoryTopOffsetAdjustment())
         : null;
-      if (target !== null && target >= endOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE) reopeningAnchorRef.current = null;
+      if (target !== null && target >= nativeEndOffset - MOBILE_ANCHOR_VERIFY_TOLERANCE) reopeningAnchorRef.current = null;
     }
     const settled = reopeningAnchorRef.current === null;
     if (settled && atEnd) {
@@ -4187,7 +4188,10 @@ export function MessageRenderer(incomingProps: {
     }
     if (settled || Date.now() > expires) return;
     companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(expires));
-  }, [getCurrentHistoryTopOffsetAdjustment, holdCompanionLatestReplyAtBottom, isUserControllingScroll, setIsAwayFromBottom]);
+  }, [
+    getCurrentHistoryTopOffsetAdjustment, holdCompanionLatestReplyAtBottom, isUserControllingScroll,
+    normalizeMessageScrollMetrics, setIsAwayFromBottom,
+  ]);
   useEffect(() => cancelCompanionUnreadSettle, [cancelCompanionUnreadSettle, historyViewportKey]);
 
   const seekCompanionFirstUnread = useCallback((): string | null => {
