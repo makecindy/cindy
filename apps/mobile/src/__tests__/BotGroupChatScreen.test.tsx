@@ -16,7 +16,7 @@ import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFi
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { consumeRenderErrorBoundary } from '@/debug/renderErrorBoundary';
 import { hasActiveNativeModal, presentNativeActionMenu } from '@/session/nativeModalPresentation';
-import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
+import { RECONCILED_WATCHDOG_INTERVAL_MS, reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { ApiError } from '@/api/client';
 
 const testThemeContext = createContext('light');
@@ -47,6 +47,7 @@ const h = vi.hoisted(() => ({
   focused: true, themeMode: 'light', accountGeneration: 1,
   nativeMenus: true,
   appState: 'active',
+  windowSceneState: 'foregroundActive',
   appStateListeners: new Set<(state: string) => void>(),
   screenReader: false,
   reduceMotion: true,
@@ -125,7 +126,7 @@ vi.mock('@/session/SelectionMenuText', () => ({
   },
 }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
-  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: h.windowSceneState }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: { cache: 'file:///test-cache' } }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('@/components/ChatReplyIcon', () => ({ ChatReplyIcon: () => null }));
@@ -687,6 +688,7 @@ beforeEach(() => {
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
   h.appState = 'active'; h.appStateListeners.clear();
+  h.windowSceneState = 'foregroundActive';
   h.screenReader = false; h.reduceMotion = true; h.screenReaderListeners.forEach(listener => listener(false));
   h.platform.OS = 'ios'; h.focused = true; h.inputFocused = false; h.keyboardVisible = false; h.keyboardAvoidingView = null; h.headerBlur = []; h.headerFade = []; h.screenOptions = [];
   h.insets = { top: 59, bottom: 34, left: 0, right: 0 };
@@ -4482,6 +4484,45 @@ it('acknowledges the measured group tail when iOS confirms foreground', async ()
   h.chat.markRead.mockClear();
   await act(async () => { h.scroll.onContentSizeChange(400, 400); });
   expect(h.chat.markRead).not.toHaveBeenCalled();
+});
+
+it('pauses tail reads and restarts mention dwell when only the reconciled iOS scene becomes inactive', async () => {
+  vi.useFakeTimers();
+  h.appState = 'background';
+  expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+  h.chat.server = true; h.chat.verified = true;
+  h.chat.markRead = vi.fn(async () => {});
+  const incoming = message('scene-mention', 1, { authorKind: 'user', isSelf: false, content: '@我' });
+  const readIds: string[] = [];
+  h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+    if (input?.readIds) readIds.push(...input.readIds);
+    const mentions = readIds.length ? [] : [{ messageId: incoming.id, sequence: '1', authorName: 'Nana', text: incoming.content }];
+    return { result: { mentions, hasMore: false } };
+  });
+  const room = 'scene-visibility';
+  await render(group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [incoming],
+    hasMoreBefore: false, plans: [], openPlan: null }), 'ready', undefined, 'mac', room);
+  const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await advance(RECONCILED_WATCHDOG_INTERVAL_MS - 400);
+  await act(async () => {
+    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    (byId('botGroup.row.scene-mention') as any).nativeLayout({ nativeEvent: { layout: { y: 150, height: 100 } } });
+    (byId('botGroup.original.scene-mention') as any).nativeLayout({ nativeEvent: { layout: { y: 10, height: 60 } } });
+  });
+  h.windowSceneState = 'foregroundInactive';
+  await advance(400);
+  h.chat.markRead.mockClear();
+  await act(async () => { h.scroll.onContentSizeChange(400, 400); });
+  await advance(800);
+  expect.soft(h.chat.markRead).not.toHaveBeenCalled();
+  expect(readIds).toEqual([]);
+  h.windowSceneState = 'foregroundActive';
+  await advance(RECONCILED_WATCHDOG_INTERVAL_MS - 800);
+  expect(h.chat.markRead).toHaveBeenLastCalledWith([incoming.id]);
+  await advance(799);
+  expect(readIds).toEqual([]);
+  await advance(1);
+  expect(readIds).toEqual([incoming.id]);
 });
 
 it.each([true, false])('acknowledges other humans at the measured visible tail (direct: %s)', async server => {
