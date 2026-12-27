@@ -13342,6 +13342,47 @@ describe('composerDraftSyncBridge', () => {
   );
 
   it.each([
+    ['attachment-only', undefined, 0],
+    ['explicit-zero', 0, 0],
+    ['positive', 2, 2],
+    ['other-device', 0, undefined],
+  ] as const)(
+    'carries the matching text baseline into direct remote pushText before resume: %s',
+    async (mode, textBaseRevision, expectedBaseRevision) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `deferred-direct-text-base-${mode}`;
+      const deviceId = 'remote-host-1';
+      expect(writePersistedRemoteComposerDraft(ownerPrefix + sessionKey, {
+        v: 1,
+        deviceId: mode === 'other-device' ? 'remote-host-2' : deviceId,
+        sessionKey,
+        text: mode === 'attachment-only' ? null : plainTextToComposerDocument('previous text'),
+        updatedAt: Date.now() - 1000,
+        revision: 5,
+        ...(textBaseRevision !== undefined ? { textBaseRevision } : {}),
+        pendingRemovedAttachmentIds: ['removed-before-restart'],
+      })).toBe(true);
+
+      let resolvedRemote: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: () => true,
+        resolveRemoteSessionDeviceId: () => resolvedRemote,
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      resolvedRemote = deviceId;
+      remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+      await bridge.pushText(sessionKey, plainTextToComposerDocument('new input'));
+
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+      const [target, channel, [mutation]] = remoteInvoke.mock.calls[0]!;
+      expect(target).toBe(deviceId);
+      expect(channel).toBe(COMPOSER_DRAFT_MUTATE_CHANNEL);
+      expect(mutation).toMatchObject({ op: 'setText', sessionKey, text: 'new input' });
+      expect(mutation.baseRevision).toBe(expectedBaseRevision);
+    },
+  );
+
+  it.each([
     ['cached-local-session', 'remote-host-1', true],
     ['awaiting-legacy-ownership', 'remote-host-1', true],
     ['other-device', 'remote-host-2', false],

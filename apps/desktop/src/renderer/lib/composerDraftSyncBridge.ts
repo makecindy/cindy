@@ -4619,10 +4619,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             pendingSnapshot?.pendingClear,
           );
           const snapshotPendingClear = matchingSnapshot?.snapshotPendingClear;
-          const matchingTextBaseRevision = matchingSnapshot
+          const baseRevisionFromSnapshot = matchingSnapshot
             ? pendingSnapshotTextBaseRevision(matchingSnapshot)
-            : 0;
-          const baseRevisionFromSnapshot = matchingTextBaseRevision > 0 ? matchingTextBaseRevision : undefined;
+            : undefined;
           const handoffClear =
             localPendingClear && (!snapshotPendingClear || localPendingClear.clearedAt >= snapshotPendingClear.clearedAt)
               ? {
