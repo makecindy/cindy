@@ -339,18 +339,24 @@ function parseRawAgentMeta(raw: string | null | undefined): AgentMeta | null {
   }
 }
 
+function parseStoredContent(role: string, rawContent: string): unknown {
+  let content: unknown;
+  try {
+    content = JSON.parse(rawContent);
+  } catch {
+    return rawContent;
+  }
+  if (role !== 'tool_result' || (typeof content === 'object' && content !== null)) return content;
+  return typeof content === 'string' && rawContent === rawContent.trim() ? content : rawContent;
+}
+
 export function projectStoredMessageContent(
   role: string,
   rawContent: string,
   clientId?: string | null,
   agentMeta?: AgentMeta | string | null,
 ): unknown {
-  let content: unknown = rawContent;
-  try {
-    content = JSON.parse(rawContent);
-  } catch {
-    content = rawContent;
-  }
+  let content = parseStoredContent(role, rawContent);
   if (role === 'assistant' && clientId?.startsWith('cloud-history:')) {
     content = importedReplyText(content);
   }
