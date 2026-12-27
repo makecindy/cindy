@@ -11654,4 +11654,208 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    ['cached-local-session', 'remote-host-1', true],
+    ['awaiting-legacy-ownership', 'remote-host-1', true],
+    ['other-device', 'remote-host-2', false],
+  ] as const)(
+    'carries matching deferred snapshot revision into direct remote pushClear before resume: %s',
+    async (mode, snapshotDeviceId, expectsBaseline) => {
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `deferred-direct-clear-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() - 1000;
+      const staleDoc = plainTextToComposerDocument('stale saved remote draft');
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: snapshotDeviceId,
+        sessionKey,
+        text: staleDoc,
+        updatedAt: savedAt,
+        revision: 3,
+      })).toBe(true);
+      if (mode === 'awaiting-legacy-ownership') {
+        expect(writePersistedComposerDraft(key, staleDoc, savedAt - 100)).toBe(true);
+      }
+
+      let resolvedRemote: string | null = null;
+      const clearMutations: Array<Extract<ComposerDraftMutation, { op: 'clear' }>> = [];
+      let hostDraft: ComposerDraftRecord | null = {
+        sessionKey,
+        text: 'newer concurrent remote edit',
+        attachments: [],
+        revision: 4,
+        updatedAt: Date.now() + 60_000,
+      };
+
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          return { sessionKey, draft: hostDraft, revision: hostDraft?.revision ?? 4 };
+        }
+        const mutation = args[0] as ComposerDraftMutation;
+        if (mutation.op === 'clear') {
+          clearMutations.push(mutation);
+          const stale = Boolean(
+            hostDraft &&
+            mutation.baseRevision !== undefined &&
+            mutation.baseRevision < hostDraft.revision &&
+            (mutation.updatedAt ?? 0) < hostDraft.updatedAt,
+          );
+          if (stale) {
+            return { applied: false, draft: hostDraft, revision: hostDraft!.revision };
+          }
+          hostDraft = null;
+          return { applied: true, draft: null, revision: 5, clearedAt: mutation.updatedAt ?? Date.now() };
+        }
+        return { applied: true, draft: hostDraft, revision: hostDraft?.revision ?? 4 };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: () => mode !== 'awaiting-legacy-ownership',
+        resolveRemoteSessionDeviceId: (sid: string) => (sid === sessionKey ? resolvedRemote : null),
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      resolvedRemote = targetDeviceId;
+      await bridge.pushClear(sessionKey, 'sent');
+
+      expect(clearMutations).toHaveLength(1);
+      if (expectsBaseline) {
+        expect(clearMutations[0]).toEqual(expect.objectContaining({
+          op: 'clear',
+          sessionKey,
+          reason: 'sent',
+          baseRevision: 3,
+        }));
+        expect(hostDraft?.text).toBe('newer concurrent remote edit');
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('newer concurrent remote edit');
+      } else {
+        expect(clearMutations[0]).toEqual(expect.objectContaining({
+          op: 'clear',
+          sessionKey,
+          reason: 'sent',
+        }));
+        expect(clearMutations[0]?.baseRevision).toBeUndefined();
+        expect(hostDraft).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    ['matching-device', 'remote-host-1', true],
+    ['other-device', 'remote-host-2', false],
+  ] as const)(
+    'preserves matching deferred snapshot pendingRemovedAttachmentIds across direct remote pushText before resume: %s',
+    async (mode, snapshotDeviceId, expectsRemoval) => {
+      const targetDeviceId = 'remote-host-1';
+      const sessionKey = `deferred-direct-text-removal-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() - 1000;
+      const removedAttachment = { ...hostImage(), id: 'removed-before-restart' };
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: snapshotDeviceId,
+        sessionKey,
+        text: plainTextToComposerDocument('before restart'),
+        updatedAt: savedAt,
+        revision: 3,
+        pendingRemovedAttachmentIds: [removedAttachment.id],
+      })).toBe(true);
+
+      let resolvedRemote: string | null = null;
+      const seenMutations: ComposerDraftMutation[] = [];
+      let hostRevision = 3;
+      let hostAttachments: ComposerDraftAttachment[] = [removedAttachment];
+      let hostText = 'before restart';
+      let failSetTextOnce = true;
+
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return {
+            sessionKey,
+            revision: hostRevision,
+            draft: {
+              sessionKey,
+              text: hostText,
+              attachments: [...hostAttachments],
+              revision: hostRevision,
+              updatedAt: Date.now(),
+            },
+          };
+        }
+        const mutation = args[0] as ComposerDraftMutation;
+        seenMutations.push(mutation);
+        if (mutation.op === 'setText') {
+          if (failSetTextOnce) {
+            failSetTextOnce = false;
+            throw new Error('[NOT_CONNECTED] offline');
+          }
+          hostRevision += 1;
+          hostText = mutation.text;
+          return {
+            applied: true,
+            revision: hostRevision,
+            draft: {
+              sessionKey,
+              text: hostText,
+              ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: hostText } : {}),
+              attachments: [...hostAttachments],
+              revision: hostRevision,
+              updatedAt: mutation.updatedAt ?? Date.now(),
+            },
+          };
+        }
+        if (mutation.op === 'removeAttachment') {
+          hostRevision += 1;
+          hostAttachments = hostAttachments.filter((att) => att.id !== mutation.attachmentId);
+          return {
+            applied: true,
+            revision: hostRevision,
+            draft: {
+              sessionKey,
+              text: hostText,
+              attachments: [...hostAttachments],
+              revision: hostRevision,
+              updatedAt: mutation.updatedAt ?? Date.now(),
+            },
+          };
+        }
+        return { applied: true, draft: null, revision: hostRevision };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: () => true,
+        resolveRemoteSessionDeviceId: (sid: string) => (sid === sessionKey ? resolvedRemote : null),
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      resolvedRemote = targetDeviceId;
+      await bridge.pushText(sessionKey, plainTextToComposerDocument('edited after restart'));
+
+      const persistedAfterPush = readPersistedRemoteComposerDrafts(ownerPrefix).find(
+        (entry) => entry.localKey === sessionKey,
+      );
+      expect(persistedAfterPush?.snapshot.pendingRemovedAttachmentIds).toEqual(
+        expectsRemoval ? [removedAttachment.id] : undefined,
+      );
+      expect(persistedAfterPush?.snapshot.revision).toBe(expectsRemoval ? 3 : 0);
+
+      await bridge.syncRemoteDraft(targetDeviceId, sessionKey);
+
+      const removeCalls = seenMutations.filter((mutation) => mutation.op === 'removeAttachment');
+      if (expectsRemoval) {
+        expect(removeCalls).toEqual([
+          expect.objectContaining({ op: 'removeAttachment', sessionKey, attachmentId: removedAttachment.id }),
+        ]);
+        expect(hostAttachments).toEqual([]);
+        expect(activeAttachments.get(sessionKey) ?? []).toEqual([]);
+      } else {
+        expect(removeCalls).toEqual([]);
+        expect(hostAttachments.map((att) => att.id)).toEqual([removedAttachment.id]);
+        expect(activeAttachments.get(sessionKey)?.map((att) => att.id)).toEqual([removedAttachment.id]);
+      }
+      expect(hostText).toBe('edited after restart');
+    },
+  );
 });
