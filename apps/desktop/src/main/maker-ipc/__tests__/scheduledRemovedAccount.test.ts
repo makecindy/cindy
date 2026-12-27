@@ -219,6 +219,7 @@ describe('returning a task to its own account', () => {
     gone = ['openai-old'];
     const unavailable = vi.fn(async () => throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'provider is unavailable'));
     await expect(scope(unavailable as never).restoreBeforeSend(TASK)).rejects.toThrow(REMOVED);
+    expect(unavailable).toHaveBeenCalledOnce();
     const previous = parseScheduledModelBaseline(row)!;
     row = JSON.stringify(accounts.releaseRemoved(previous, { ...previous, providerId: 'openai' }));
     await scope().restoreBeforeSend(TASK);

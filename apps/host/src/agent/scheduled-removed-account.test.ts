@@ -336,6 +336,8 @@ test('a task whose separately added account is gone says so instead of staying o
   assert.deepEqual(await f.runScheduled(), { ok: true, error: null });
   await f.remove(SECOND);
   await deleteCreatedSubscriptionProvider(own);
+  await f.schedule(THIRD);
+  assert.deepEqual((await f.baseline())?.priorTaskAccounts, { [own]: SECOND }, 'a later run does not take the borrowed account for its own');
 
   await refuses(f, 'back to my own account');
   assert.equal((await f.baseline())?.providerId, own);
