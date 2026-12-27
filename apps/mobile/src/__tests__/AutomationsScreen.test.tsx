@@ -1457,6 +1457,41 @@ describe('AutomationsScreen', () => {
       expect(h.alert).not.toHaveBeenCalled();
     });
 
+    const openRunTask = async () => {
+      const runRow = container.querySelector('[data-testid="automations.run.run-1"] > div') as HTMLDivElement;
+      await act(async () => runRow.click());
+      await flush();
+      expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/sessions/[sessionId]' }));
+      h.focused = false;
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+    };
+
+    it('does not interrupt the run task when the failure lands while the page is still mounted behind it', async () => {
+      await tapDelete();
+      await openRunTask();
+      await act(async () => removals[0]!.fail('RUN_DELETE_REJECTED'));
+      await flush();
+
+      expect(h.alert).not.toHaveBeenCalled();
+    });
+
+    it('still lists the run when the user returns after a failure that was not shown', async () => {
+      await tapDelete();
+      await openRunTask();
+      await act(async () => removals[0]!.fail('RUN_DELETE_REJECTED'));
+      await flush();
+      h.focused = true;
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+      expect(runDelete()).toBeNull();
+      const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
+      await act(async () => row.click());
+      await flush();
+
+      expect(runDelete()).not.toBeNull();
+    });
+
     it('does not report a failure after the user has left the page', async () => {
       await tapDelete();
       await act(async () => root.render(<div />));

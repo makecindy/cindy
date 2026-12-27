@@ -85,6 +85,8 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const focused = useIsFocused();
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -533,6 +535,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
     (runId: string) => {
       if (!activeModalItem) return;
       void deleteRun(activeModalItem.deviceId, activeModalItem.schedule.id, runId).catch((err) => {
+        if (!focusedRef.current) return;
         Alert.alert(t('automations.title'), humanizeRemoteError(err));
       });
     },
