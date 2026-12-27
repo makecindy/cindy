@@ -201,6 +201,30 @@ describe('remote MCP recovery', () => {
     expect(edits().length).toBeGreaterThan(0);
   });
 
+  it('keeps recovery available when disconnecting after the final list page', async () => {
+    const f = await prepare('unknown');
+    const page = await f.base({ operation: 'list', section: 'mcp', offset: 0 });
+    let finish!: () => void;
+    const response = new Promise<typeof page>(resolve => { finish = () => resolve(page); });
+    f.manage.mockImplementationOnce(async command => {
+      if (command.operation !== 'status') throw Error('EXPECTED_STATUS');
+      return { kind: 'operation', phase: 'unknown', operationId: command.operationId };
+    }).mockImplementationOnce(() => response);
+    await click(check());
+    expect(f.manage.mock.calls.at(-1)?.[0].operation).toBe('list');
+    await act(async () => {
+      finish();
+      await response;
+      f.view.rerender(<CloudMcpAuthorization {...props} client={f.client} online={false} />);
+    });
+    await act(async () => f.view.rerender(<CloudMcpAuthorization {...props} client={f.client} />));
+    expect(edits()).toHaveLength(0);
+    await click(check());
+    expect(edits().length).toBeGreaterThan(0);
+    expect(f.manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(1);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('keeps a newer write locked when an older read completes on the same device', async () => {
     const f = await prepare('unknown');
     let release!: () => void;

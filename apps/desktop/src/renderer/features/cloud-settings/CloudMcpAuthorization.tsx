@@ -116,8 +116,9 @@ export function CloudMcpAuthorization({
       if (!manual || !current() || !isUnknown(id)) return 'pending';
       return (await load(id)) ? 'notDone' : 'pending';
     },
+    canSettle: (verdict, id) => verdict !== 'notDone' || (current() && isUnknown(id)),
     onSettled: (verdict, id) => {
-      if (verdict !== 'notDone' || !current() || !isUnknown(id)) return;
+      if (verdict !== 'notDone') return;
       fromRow.current.delete(id);
       publish(undefined);
     },
