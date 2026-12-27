@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { sanitizeSessionRefDevices } from '../../shared/agentInputQueue.js';
+import { dropClaimedAttachmentMarks } from '../maker-ipc/queuedAttachmentEdits.js';
 
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.Latest, true);
@@ -29,6 +30,7 @@ function validatorFor(code: string, remote: boolean) {
     isDeviceLinkInvoke: () => remote,
     requireSessionRefs: () => undefined,
     sanitizeSessionRefDevices,
+    dropClaimedAttachmentMarks,
     requireTrustedReferenceContexts: () => undefined,
     throwIpcError: (_code: string, message: string) => { throw new Error(message); },
   }) as (input: unknown) => Record<string, unknown>;
@@ -51,6 +53,16 @@ describe('queued IPC host policy boundary', () => {
       expect(result.createOpts).toEqual(input.createOpts);
       expect(input.toolsDisabled).toBe(toolsDisabled);
     }
+  });
+
+  it.each([false, true])('drops a caller-supplied delivery mark on attachments with device-link=%s', (remote) => {
+    const file = { id: 'a', name: 'a.png', path: '/work/a.png', ext: '.png', size: 1, category: 'image', mimeType: 'image/png' };
+    const claimed = [{ ...file, requiredImage: true }, null];
+    const input = ordinary({ files: claimed, chatMessage: { clientId: 'ordinary', role: 'user', content: 'Hello', retryFiles: claimed } });
+    const result = validatorFor(compiled, remote)(input);
+    expect(result.files).toEqual([file, null]);
+    expect(result.chatMessage).toMatchObject({ retryFiles: [file, null] });
+    expect(input.files).toBe(claimed);
   });
 
   it.each([false, true])('keeps only a literal true voice dictation marker with device-link=%s', (remote) => {

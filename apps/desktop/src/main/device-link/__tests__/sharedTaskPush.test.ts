@@ -331,6 +331,74 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(sent.get('own-task')).toEqual(projection);
   });
 
+  describe('attachments saved on this computer', () => {
+    const root = '/srv/private-media';
+    const image = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+    const pdf = 'xdt-image://task-a/b.pdf';
+    const files = [
+      { id: 'i', name: 'a.png', url: image, path: `${root}/a.png`, ext: '.png', size: 1, category: 'image', mimeType: 'image/png',
+        pathOrigin: 'desktop-host', requiredImage: true, remoteStagedPath: `${root}/staged.png` },
+      { id: 'p', name: 'b.pdf', url: pdf, path: `${root}/b.pdf`, ext: '.pdf', size: 1, category: 'pdf', mimeType: 'application/pdf' },
+      { id: 'd', name: 'Folder', url: `${root}/folder`, path: `${root}/folder`, ext: '', size: 1, category: 'file', mimeType: 'application/x-folder' },
+      null,
+    ];
+    const references = [{ name: 'b.pdf', path: `${root}/b.pdf` }, { name: 'Folder', path: `${root}/folder` }];
+    const images = [{ url: image, mimeType: 'image/png', originalName: 'a.png' }, { url: `${root}/raw.png`, mimeType: 'image/png', originalName: 'raw.png' }];
+    const row = (clientId: string, extra: object = {}) => ({
+      clientId, text: 'Look', files, contextFiles: files,
+      persistedContent: JSON.stringify({ text: 'Look', images, files: references }),
+      chatMessage: { clientId, role: 'user', content: 'Look', images, files: references, retryFiles: files },
+      ...extra,
+    });
+    const projection = {
+      sessionId: 'task-a',
+      pendingQueue: [
+        row('own'),
+        row('worker', { origin: { kind: 'orca', senderLabel: 'Lead', senderSessionId: 'lead-task', displayText: 'Look' } }),
+        row('sender', { origin: { ...privateOrigin, displayText: 'Look' } }),
+      ],
+      recovery: { kind: 'active-turn', item: row('failed') },
+    };
+    const expectGuestView = (view: typeof projection) => {
+      const json = JSON.stringify(view);
+      expect(json).not.toContain(root);
+      expect(json).not.toMatch(/pathOrigin|requiredImage/);
+      const shared = [{ name: 'b.pdf', path: pdf }, { name: 'Folder', path: '' }];
+      for (const item of [...view.pendingQueue, view.recovery.item]) {
+        for (const list of [item.files, item.contextFiles, item.chatMessage.retryFiles]) {
+          expect(list.map(file => file && [file.id, file.name, file.url, file.path])).toEqual([
+            ['i', 'a.png', image, image], ['p', 'b.pdf', pdf, pdf], ['d', 'Folder', undefined, ''], null,
+          ]);
+        }
+        expect(item.chatMessage).toMatchObject({ images: [images[0]], files: shared });
+        expect(JSON.parse(item.persistedContent)).toEqual({ text: 'Look', images: [images[0]], files: shared });
+      }
+    };
+
+    it('pushes only shared addresses to the guest', async () => {
+      const transport = client();
+      __testing.setActiveClient(transport as never);
+      subscriptions.subscribe(guestA, ['session:task-a']);
+      subscriptions.subscribe('own-task', ['session:task-a']);
+      __testing.forwardPush('maker:input:projection', projection);
+      await vi.advanceTimersByTimeAsync(300);
+      const sent = new Map(transport.sendPush.mock.calls.map((call) => [call[0], call[2]]));
+      expectGuestView(sent.get(guestA));
+      expect(sent.get('own-task')).toEqual(projection);
+    });
+
+    it.each(['maker:input:get-projection', 'maker:input:update-content', 'maker:input:resume', 'maker:input:enqueue'])(
+      'answers %s from the guest with only shared addresses', (channel) => {
+        const transport = client();
+        __testing.setActiveClient(transport as never);
+        __testing.sendInvokeResultSafe(transport as never, guestA, 'guest', { ok: true, result: projection }, channel, ['task-a']);
+        __testing.sendInvokeResultSafe(transport as never, 'own-task', 'own', { ok: true, result: projection }, channel, ['task-a']);
+        const results = new Map(transport.sendInvokeResult.mock.calls.map((call) => [call[1], call[2]]));
+        expectGuestView(results.get('guest').result);
+        expect(results.get('own').result).toEqual(projection);
+      });
+  });
+
   it('redacts an auto-bridge batch in the guest queue projection: text drops worker_id', async () => {
     const transport = client();
     __testing.setActiveClient(transport as never);

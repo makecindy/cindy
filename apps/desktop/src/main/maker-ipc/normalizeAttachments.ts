@@ -1,5 +1,6 @@
 import { ACCEPTED_ATTACHMENT_REPLAY, acceptedAttachmentReplay } from './attachmentReplay.js';
-import { isQueuedImageFile, localizeMessageBlocks, localizeUserMessage, trustedManagedImageUrl, type SavedAttachments } from './savedAttachments.js';
+import { trustedManagedImageUrl } from '../device-link/sharedTaskAttachments.js';
+import { isQueuedImageFile, localizeMessageBlocks, localizeUserMessage, type SavedAttachments } from './savedAttachments.js';
 import { createSourceFileAccessError } from '../device-link/sourceFileError.js';
 import path from 'node:path';
 import { constants, type Stats } from 'node:fs';
@@ -900,6 +901,7 @@ async function materializeQueuedOssAttachmentsInternal(
               url: m.url,
               path: m.absPath,
               ...(isQueuedImageFile(sf) ? { pathOrigin: 'desktop-host' as const } : {}),
+              ...(isQueuedImageFile(sf) && isOssRefField(refStr) ? { requiredImage: true as const } : {}),
               base64: undefined,
             }
           : f);

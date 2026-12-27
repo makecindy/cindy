@@ -1489,6 +1489,7 @@ import {
   restoreQueuedAttachmentParts,
 } from './normalizeAttachments.desktop.js';
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
+import { dropClaimedAttachmentMarks, restoreEditedAttachments } from './queuedAttachmentEdits.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService, registerAgentIslandOrcaWorkerSource } from '../agent-island/service.js';
 import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
@@ -27770,6 +27771,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throwIpcError('INVALID_PARAMS', 'queued.createOpts.agentKind invalid');
     }
     const normalized: AgentInputQueuedMessage = { ...msg };
+    dropClaimedAttachmentMarks(normalized);
     if (normalized.origin?.kind === 'orca') {
       const origin = { ...normalized.origin };
       delete origin.autoBridge;
@@ -29003,12 +29005,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (parsed.clientId !== cid) {
         throwIpcError('INVALID_PARAMS', 'queued.clientId must match clientId');
       }
-      if (!inputCoordinator.hasPendingQueueItem(sid, cid)) {
-        return inputCoordinator.getProjection(sid);
-      }
+      const stored = inputCoordinator.getProjection(sid).pendingQueue.find(row => row.clientId === cid);
+      if (!stored) return inputCoordinator.getProjection(sid);
+      const edited = restoreEditedAttachments(stored, parsed, !!getDeviceLinkInvokeContext()?.sharedTask);
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
-        parsed,
+        edited,
         remote ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : { reportMissingSource: true },
       );
       const attachmentOwnerId = registerQueuedAttachmentOwnership(

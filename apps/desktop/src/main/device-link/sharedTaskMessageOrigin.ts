@@ -5,6 +5,7 @@ import {
 } from '@cindy/maker-shared/memory-reads';
 import { queueItemVisibleText } from '@cindy/maker-shared/queue';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
+import { redactQueuedAttachmentsForGuest } from './sharedTaskAttachments.js';
 
 const HOOK_SCHEDULE_ID_PREFIX = 'hook:';
 
@@ -144,7 +145,7 @@ function orcaGuestVisibleText(entry: Record<string, unknown>, origin: Record<str
 export function redactQueueItemForSharedGuest<T>(item: T): T {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
   const original = item as Record<string, unknown>;
-  let entry = original;
+  let entry = redactQueuedAttachmentsForGuest(original);
   if ('sourceDevice' in entry || 'sourcePlugin' in entry || 'botTaskCoordination' in entry) {
     entry = { ...entry };
     delete entry.sourceDevice;

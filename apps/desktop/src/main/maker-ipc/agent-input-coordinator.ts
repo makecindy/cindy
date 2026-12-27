@@ -149,6 +149,7 @@ import {
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
   isKeyedScriptDelivery,
+  isSameAutomaticReplay,
   queuedDeviceInputOrigin,
   replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
@@ -8113,7 +8114,7 @@ export class AgentInputCoordinator {
         }
         if (head.autoResume && isIpcError(err) && (err.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' || err.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED')
           && !this.pendingAutoResumeRecoveries.has(head.clientId)) {
-          for (const item of [head, ...latest.pendingQueue]) {
+          for (const item of [head, ...latest.pendingQueue.filter(queued => isSameAutomaticReplay(head, queued))]) {
             if (item.autoResume && !this.pendingAutoResumeRecoveries.has(item.clientId)) convertToManualReplay(item);
           }
         }

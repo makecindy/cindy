@@ -510,6 +510,7 @@ describe('inline attachment temporary files', () => {
         url: mediaUrl,
         mimeType: 'image/png',
         pathOrigin: 'desktop-host',
+        requiredImage: true,
         base64: undefined,
       }],
       persistedContent: undefined,

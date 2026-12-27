@@ -5547,7 +5547,7 @@ function sanitizeMessageInvokeResult(
     const redacted = redactSessionRowForSharedGuest(result.result);
     return redacted === result.result ? result : { ok: true, result: redacted };
   }
-  if (sharedTaskGuest && result.ok && channel === 'maker:input:get-projection') {
+  if (sharedTaskGuest && result.ok && channel?.startsWith('maker:input:')) {
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
   }

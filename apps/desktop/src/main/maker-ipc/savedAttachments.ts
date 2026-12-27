@@ -1,14 +1,8 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { trustedManagedImageUrl } from '../device-link/sharedTaskAttachments.js';
 
 export type SavedAttachment = { url: string; absPath: string };
 export type SavedAttachments = ReadonlyMap<string, SavedAttachment>;
-
-export function trustedManagedImageUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  if (value.startsWith('xdt-image://')) return value;
-  if (value.startsWith('cindy-media://blobs/')) return value;
-  return undefined;
-}
 
 export function isQueuedImageFile(file: { type?: unknown; category?: unknown; ext?: unknown }): boolean {
   if (file.type === 'image') return true;

@@ -26,6 +26,8 @@ import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/plugin
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { dropClaimedAttachmentMarks, restoreEditedAttachments } from '../queuedAttachmentEdits.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
@@ -77,6 +79,64 @@ const compiledGroupFallback = transpileModule(
   `${source.slice(groupFallbackStart, groupFallbackEnd)}\nreturn waitForUsageLimitAfterGroup;`,
   { compilerOptions: { target: ScriptTarget.ES2022 } },
 ).outputText;
+
+const segment = (start: string, end: string, after = start) => {
+  const from = source.indexOf(start);
+  const to = source.indexOf(end, source.indexOf(after, from));
+  if (from < 0 || to < from) throw new Error('Missing queue edit wiring: ' + start);
+  return source.slice(from, to);
+};
+const compiledQueueEdit = transpileModule([
+  segment('  const requireQueuedMessage = (', '  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL'),
+  segment('  function readQueuedEditorProvenance(', '\n  );', '    MAKER_INVOKE.INPUT_UPDATE_CONTENT,'),
+  '\n  );',
+].join('\n'), { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+
+export function createInputEditHarness(coordinator: AgentInputCoordinator, options: {
+  materialize: (sid: string, item: AgentInputQueuedMessage, options?: { peerDeviceId?: string; reportMissingSource?: boolean }) => Promise<{
+    item: unknown;
+    cleanupBeforeAcceptance?: () => Promise<void>;
+  }>;
+}) {
+  type EditHandler = (event: object, sid: string, clientId: string, edit: unknown) => Promise<AgentInputProjection>;
+  const handlers = new Map<string, EditHandler>();
+  const noop = () => undefined;
+  const editor = () => {
+    const context = getDeviceLinkInvokeContext();
+    return context ? { deviceId: context.controllerDeviceId, name: 'Controller', platform: 'desktop' as const } : undefined;
+  };
+  const bindings = {
+    MAKER_INVOKE,
+    ipcMain: { handle: (channel: string, fn: EditHandler) => handlers.set(channel, fn) },
+    inputCoordinator: coordinator,
+    isDeviceLinkInvoke, getDeviceLinkInvokeContext, dropClaimedAttachmentMarks, restoreEditedAttachments,
+    readDeviceLinkInvokeSourceDevice: editor,
+    isMobileControllerInvoke: () => false,
+    stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, stampMobileClientOrigin, throwIpcError,
+    requireSessionId: (id: string) => id,
+    requireClientId: (id: string) => id,
+    assertRemoteInputControlBoundary: async () => {},
+    getInputSessionRow: async () => ({ clearedAt: null }),
+    materializeQueuedOssAttachmentsDeferred: options.materialize,
+    hydrateQueuedAgentReferences: async (item: AgentInputQueuedMessage) => item,
+    stampTurnUiLanguage: (item: AgentInputQueuedMessage) => item,
+    getResolvedMainLocale: () => 'en',
+    getMainClassicalStyle: () => 'prose',
+    collectQueuedAttachmentRefs: () => new Set<string>(),
+    queuedAttachmentOwnership: { retainReferencedOwners: noop, activateCurrentOwner: noop, restoreCurrentOwner: noop },
+    ...Object.fromEntries([
+      'taskActionInputEditGuard', 'assertTrustedAppRendererEvent', 'requireSessionRefs', 'requireTrustedReferenceContexts',
+      'sanitizeSessionRefDevices', 'readRemoteInputClearBoundaryPrecondition', 'assertRemoteInputClearNotInFlight',
+      'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership', 'discardQueuedAttachmentOwnership',
+      'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
+      'readClaimedUiLanguage', 'readClaimedClassicalStyle',
+    ].map(name => [name, noop])),
+  };
+  new Function(...Object.keys(bindings), compiledQueueEdit)(...Object.values(bindings));
+  const update = handlers.get(MAKER_INVOKE.INPUT_UPDATE_CONTENT);
+  if (!update) throw new Error('INPUT_UPDATE_CONTENT handler was not registered');
+  return (sid: string, item: AgentInputQueuedMessage) => update({}, sid, item.clientId, item);
+}
 
 export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?: (id: string, atMs?: number) => void) {
   const segment = (start: string, end: string) => {

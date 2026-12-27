@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import {
   evaluateCapabilityPolicy,
@@ -22,8 +23,13 @@ export function visibleReplayClientId(item: AgentInputQueuedMessage): string {
   return isAutomaticInputReplay(item) ? item.replayOf?.visibleClientId ?? item.retrySourceClientId! : item.clientId;
 }
 
+export function isSameAutomaticReplay(head: AgentInputQueuedMessage, item: AgentInputQueuedMessage): boolean {
+  return isAutomaticInputReplay(head) && isAutomaticInputReplay(item)
+    && head.autoResumeInfo !== undefined && isDeepStrictEqual(head.autoResumeInfo, item.autoResumeInfo);
+}
+
 export function convertToManualReplay(item: AgentInputQueuedMessage): void {
-  if (isAutomaticInputReplay(item)) item.supersedesUserClientId = item.replayOf?.clientId ?? item.retrySourceClientId;
+  if (isAutomaticInputReplay(item)) item.supersedesUserClientId ??= item.replayOf?.clientId ?? item.retrySourceClientId;
   item.autoResume = undefined;
   item.autoResumeInfo = undefined;
 }
