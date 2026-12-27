@@ -1487,6 +1487,7 @@ export function createInputQueue(deps) {
           try {
             const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), guarded);
             restored = !previous;
+            if (live) await deps.checkTurnProvider?.(live);
             await guarded();
             if (!live?.capabilities.manualCompact?.supported) {
               throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
