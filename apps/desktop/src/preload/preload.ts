@@ -2956,10 +2956,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setSyncDesktopReplies: (enabled: boolean): Promise<{
       version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
     }> => ipcRenderer.invoke('wechatBot:set-sync-desktop-replies', enabled),
-    chooseWorkingDirectory: (): Promise<{
-      canceled: boolean;
-      state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
-    }> => ipcRenderer.invoke('wechatBot:choose-working-directory'),
+    chooseWorkingDirectory: (): Promise<
+      | {
+          canceled: true;
+          state?: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
+        }
+      | {
+          canceled: false;
+          state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
+        }
+    > => ipcRenderer.invoke('wechatBot:choose-working-directory'),
     resetWorkingDirectory: (): Promise<{
       version: 1;
       workingDir: string | null;
