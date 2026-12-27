@@ -11646,6 +11646,7 @@
         "retry": "重試",
         "readFailed": "無法讀取插件，請重試。",
         "unknown": "操作結果尚未確認，可查詢原操作結果。",
+        "receiptLost": "操作結果未知，請核對目前狀態。",
         "success": "目標電腦已完成操作。",
         "cancelled": "已取消。",
         "actionFailed": "操作失敗，請重新整理列表後重試。",

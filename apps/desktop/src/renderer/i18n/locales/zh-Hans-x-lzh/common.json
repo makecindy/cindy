@@ -11632,6 +11632,7 @@
         "retry": "再试",
         "readFailed": "法器无从读取，请再试。",
         "unknown": "操作之果尚未确认，可查原操作之果。",
+        "receiptLost": "操作之果未明，请核对当前之状。",
         "success": "目标之机已毕其事。",
         "cancelled": "已罢。",
         "actionFailed": "操作未成，请重整列表后再试。",

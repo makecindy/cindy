@@ -11817,6 +11817,7 @@
         "retry": "Reintentar",
         "readFailed": "No se pudieron leer los complementos.",
         "unknown": "El resultado no está confirmado. Consulta la operación original para comprobarlo.",
+        "receiptLost": "Se desconoce el resultado de la operación. Comprueba el estado actual.",
         "success": "Completado en la computadora de destino.",
         "cancelled": "Cancelado.",
         "actionFailed": "La operación falló. Actualiza la lista antes de volver a intentarlo.",

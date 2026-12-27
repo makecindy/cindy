@@ -11709,6 +11709,7 @@
         "retry": "Retry",
         "readFailed": "Could not read plugins.",
         "unknown": "The result is not confirmed. Query the original operation to check it.",
+        "receiptLost": "The operation result is unknown. Check the current state.",
         "success": "Completed on the target computer.",
         "cancelled": "Cancelled.",
         "actionFailed": "The operation failed. Refresh the list before trying again.",

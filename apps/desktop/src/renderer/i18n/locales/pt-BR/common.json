@@ -11817,6 +11817,7 @@
         "retry": "Tentar novamente",
         "readFailed": "Não foi possível ler os plugins.",
         "unknown": "O resultado não foi confirmado. Consulte a operação original para verificá-lo.",
+        "receiptLost": "O resultado da operação é desconhecido. Verifique o estado atual.",
         "success": "Concluído no computador de destino.",
         "cancelled": "Cancelado.",
         "actionFailed": "A operação falhou. Atualize a lista antes de tentar novamente.",
