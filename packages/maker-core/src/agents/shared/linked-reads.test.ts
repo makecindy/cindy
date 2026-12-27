@@ -206,6 +206,15 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     expect(performance.now() - started).toBeLessThan(3_000);
   });
 
+  it('花括号展开过多时送审，不报错也不漏掉其他参数', () => {
+    const wide = `{${Array.from({ length: 70 }, (_, index) => `a${index}`).join(',')},credential.txt}`;
+    for (const operand of [wide, '{a,b}'.repeat(10_000), '{a,'.repeat(10_000)]) {
+      expect(command(`cat ${operand}`)).toHaveLength(1);
+      expect(command(`cat ${operand} memo.txt`)).toContain(outside);
+    }
+    expect(command(`jq '{a: ${'{b: .c},'.repeat(20)}}' readme.txt`)).toEqual([]);
+  });
+
   it('有实际位置证据时逐次送审', () => {
     const linkedReads = [{ path: 'memo.txt', resolvedPath: outside }];
     expect(reviewAction({ kind: 'read', path: 'memo.txt' }, [work])).toBe('auto-approve');

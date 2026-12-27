@@ -7,6 +7,8 @@ import { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
 const MAX_LOCATION_STEPS = 256;
 const MAX_REQUEST_STEPS = 4_096;
+const MAX_BRACE_GROUPS = 16;
+const MAX_BRACE_ALTERNATIVES = 64;
 
 type PathApi = Pick<typeof nodePath, 'relative' | 'isAbsolute' | 'sep'>;
 
@@ -101,11 +103,14 @@ function hostLinkedRead(requested: string, lexical: string, actual: string | nul
   return needsReview ? { path: requested, resolvedPath: actual } : null;
 }
 
-function operandReadings(operand: string, cwd: string | undefined, platform: NodeJS.Platform, locator: Locator): string[] {
+function operandReadings(operand: string, cwd: string | undefined, platform: NodeJS.Platform, locator: Locator): string[] | undefined {
   const values = platform === 'win32'
     ? [operand.replace(/^\/([A-Za-z])(?=\/|$)/, '$1:')]
     : [operand, operand.replace(/\\(.)/gs, '$1')];
-  const readings = values.flatMap((value) => expandBraceAlternatives(value)).flatMap((value) => {
+  if (values.some((value) => value.split('{').length - 1 > MAX_BRACE_GROUPS)) return undefined;
+  const alternatives = values.map((value) => expandBraceAlternatives(value, MAX_BRACE_ALTERNATIVES + 1));
+  if (alternatives.some((expanded) => expanded.length > MAX_BRACE_ALTERNATIVES)) return undefined;
+  const readings = alternatives.flat().flatMap((value) => {
     const expanded = value
       .replace(/^~(?=[\\/]|$)/, () => homedir())
       .replace(/^\$(?:HOME\b|\{HOME\})/, () => homedir())
@@ -133,14 +138,15 @@ function commandLinkedReads(command: string, ctx: LinkedReadContext, roots: read
     platform: ctx.platform,
     fileReadRequiresConsent: ({ operand, cwd }) => {
       const key = JSON.stringify([operand, cwd]);
-      if (unresolved || inspected.has(key)) return false;
+      if (inspected.has(key) || (unresolved && locator.exhausted())) return false;
       inspected.add(key);
-      if (locator.exhausted()) unresolved = { path: operand, resolvedPath: nodePath.resolve(cwd ?? ctx.cwd, operand) };
-      for (const target of unresolved ? [] : operandReadings(operand, cwd, ctx.platform, locator)) {
+      const readings = locator.exhausted() ? undefined : operandReadings(operand, cwd, ctx.platform, locator);
+      if (!readings) unresolved ??= { resolvedPath: nodePath.resolve(cwd ?? ctx.cwd, operand) };
+      for (const target of readings ?? []) {
         const lexical = nodePath.resolve(target);
         const actual = locator.locate(target);
         if (actual === undefined) {
-          unresolved = { path: operand, resolvedPath: lexical };
+          unresolved ??= { resolvedPath: lexical };
           break;
         }
         const read = hostLinkedRead(operand, lexical, actual, roots);
@@ -156,7 +162,7 @@ function commandStatesLocation(command: string, location: string, ctx: LinkedRea
   if (command.includes(location)) return true;
   const ordinary = !isSensitiveCredentialPath(location);
   return command.split(/[\s'"();|&<>]+/).filter(Boolean).some((token) =>
-    !locator.exhausted() && operandReadings(token, ctx.cwd, ctx.platform, locator).some((target) => {
+    !locator.exhausted() && operandReadings(token, ctx.cwd, ctx.platform, locator)?.some((target) => {
       const lexical = nodePath.resolve(target);
       if (nodePath.relative(lexical, location) === '') return true;
       return ordinary && ctx.workspaceRoots.every((root) => pathInside(root, lexical, nodePath) === null)
