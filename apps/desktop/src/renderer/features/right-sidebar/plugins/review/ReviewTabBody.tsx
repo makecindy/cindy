@@ -4410,7 +4410,7 @@ export function BranchBaseDropdown({
     options: {
       current: (rows) => rows.find((row) => row.hasAttribute('data-menu-current')),
       currentAttributes: ['data-menu-current'],
-      keyboardSource: inputRef.current ?? undefined,
+      keyboardSource: () => inputRef.current,
     },
   });
   const normalizedQuery = query.trim().toLowerCase();
