@@ -91,6 +91,12 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
     scrollMargin: scrollMargin ?? 0,
     rangeExtractor,
   });
+  useLayoutEffect(() => {
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+      !following.current && item.start < (instance.scrollOffset ?? 0) &&
+      (!instance.itemSizeCache.has(item.key) || instance.scrollDirection !== 'backward');
+    return () => { virtualizer.shouldAdjustScrollPositionOnItemSizeChange = undefined; };
+  }, [following, virtualizer]);
   const visible = virtualizer.getVirtualItems();
   useEffect(() => {
     const scroller = scrollRef.current;

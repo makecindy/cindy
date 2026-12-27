@@ -63,7 +63,7 @@ it('keeps long history available while mounting only a viewport window', async (
   await vi.waitFor(() => expect(screen.getByText('reply-190')).toBeTruthy());
   expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
 });
-it('holds the process row still near the end until the reader resumes following', () => {
+function observeRowHeights() {
   const measure = new Map<Element, (height: number) => void>();
   vi.stubGlobal('ResizeObserver', class {
     constructor(private readonly callback: ResizeObserverCallback) {}
@@ -75,6 +75,32 @@ it('holds the process row still near the end until the reader resumes following'
     unobserve(target: Element) { measure.delete(target); }
     disconnect() {}
   });
+  return measure;
+}
+
+it.each([true, false])('keeps the latest or the visible reply in place when an earlier row shrinks (following: %s)', following => {
+  const measure = observeRowHeights();
+  function Topic() {
+    const scroll = useRef<HTMLDivElement>(null);
+    const follow = useRef(following);
+    return <div ref={scroll} data-viewport="true"><ThreadMessageWindow
+      items={ids.map(key => ({ key }))} scrollRef={scroll} following={follow} sharing={false}
+      onLocated={() => true} renderItem={i => <article>{ids[i]}</article>} /></div>;
+  }
+  const view = render(<Topic />);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  let height = 32_000;
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => height });
+  act(() => { scroller.scrollTop = 31_400; fireEvent.scroll(scroller); });
+  const row = screen.getByText('reply-194').closest('[data-thread-window-row]')!;
+  height += 106;
+  if (following) scroller.scrollTop = height - 600;
+  act(() => measure.get(row)!(30));
+  expect(scroller.scrollTop).toBe(following ? height - 600 : 31_270);
+});
+
+it('holds the process row still near the end until the reader resumes following', () => {
+  const measure = observeRowHeights();
   function Topic() {
     const scroll = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
