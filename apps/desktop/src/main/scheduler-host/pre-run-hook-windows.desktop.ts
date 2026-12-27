@@ -3,7 +3,7 @@ import { app } from 'electron';
 import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from './process-scope-paths.js';
 
 const readAppRoot = (): string | null => {
-  if (app.isPackaged) return process.resourcesPath;
+  if (app.isPackaged) return typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0 ? process.resourcesPath : null;
   if (typeof app.getAppPath !== 'function') return null;
   const value: unknown = app.getAppPath();
   return typeof value === 'string' && value.length > 0 ? value : null;
