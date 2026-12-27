@@ -964,6 +964,41 @@ for (const models of [['primary', 'pi-a'], ['primary', 'pi-a', 'pi-b']]) {
   });
 }
 
+for (const outcome of ['exhausted', 'failed']) {
+  test(`scheduled Host settles a Codex model rejection when fallback is ${outcome}`, async t => {
+    t = lifoCleanup(t);
+    const { AgentStartupStoppedError, AppServerResponseError } = await import('@cindy/maker-core');
+    const h = createHarness({
+      readSession: async id => ({ id, status: 'active', agentKind: 'codex',
+        model: 'primary', workingDir: os.tmpdir(), permissionMode: 'ask', planModeEnabled: false }),
+      readModelGroupAutoSwitchMode: async () => 'enabled',
+      maybeApplySessionRuntimeFallback: async () => ({ session: null, outcome }),
+    });
+    t.after(() => h.queue.dispose());
+    const message = 'unexpected status 404 Not Found: {"error":{"code":"model_not_found"}}';
+    let attempts = 0;
+    const failures = [];
+    h.maker.createSession = async () => {
+      attempts++;
+      const rpc = new AppServerResponseError('thread/start', { code: -32000, message });
+      throw new AgentStartupStoppedError(new Error(rpc.message, { cause: rpc }));
+    };
+    const bridge = h.queue.schedulerQueue();
+    const result = await bridge.enqueuePrompt(scheduledInput({
+      onAccepted: () => assert.fail('startup rejection reached acceptance'),
+      onPersistedFailure: (reason, recovering) => failures.push({ reason, recovering }),
+    }));
+    await waitFor(() => failures.length > 0 && !bridge.isPromptTracked('scheduled-task', result.clientId));
+    assert.equal(attempts, 1);
+    assert.equal(failures.length, 1);
+    assert.ok(failures[0].reason.includes(message));
+    assert.equal(failures[0].recovering, false);
+    assert.equal(bridge.isPromptTracked('scheduled-task', result.clientId), false);
+    assert.equal(h.queue.projection('scheduled-task').pendingQueue.length, 0);
+    assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
+  });
+}
+
 for (const explicitModelRoute of [false, true]) {
   test(`scheduled Host settles a terminal Codex startup rejection (fixed route: ${explicitModelRoute})`, async t => {
     t = lifoCleanup(t);
@@ -15651,6 +15686,87 @@ test('session controls dispatch one ordinary compact only under its original acc
   owner = {};
   await rejected;
   assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+});
+
+test('session controls cancelUsageLimitWait returns a projected snapshot with version, errorPersistId, and persistenceError mask', async t => {
+  const id = 'cancel-wait-projected';
+  const waitId = 'cancel-wait-armed';
+  const failedPersistId = 'cancel-wait-persist-error';
+  let failPersist = false;
+  const writer = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => writer },
+    persistQueueSnapshot: async () => { if (failPersist) throw new Error('disk full'); },
+  });
+  t.after(() => h.queue.dispose());
+  const options = name => ({ filePath: () => path.join(unitProfile, name), scopeKey: () => 'test', log: { info() {}, warn() {} } });
+  const usage = createUsageLimitRecoveryStore(options('usage-projected.json'));
+  const net = createNetworkRecoveryStore(options('network-projected.json'));
+  const dispatcher = createStartupResumeDispatcher({
+    ...startupResumeQueuePorts(h.queue),
+    usageLimitWaits: () => usage,
+    networkWaits: () => net,
+    readRow: async () => null,
+  });
+  dispatcher.bindSessionCancellation(() => {});
+
+  const coordinator = h.queue.orcaCoordinator();
+  const row = { ...startupRow, status: 'active', activeTurnStartedAt: 10 };
+  const wait = {
+    id: 'wait-projected',
+    sessionId: waitId,
+    kind: 'queue-head',
+    item: startupContinueQueuedItem(row, 'wait-item'),
+    error: 'usage limit reached',
+    route: 'local',
+    savedAt: 20,
+  };
+  const token = coordinator.restoreUsageLimitRecovery(waitId, wait, coordinator.getGeneration(waitId));
+  assert.equal(coordinator.armUsageLimitWait(waitId, token, Date.now() + 60_000), true);
+  assert.ok(h.queue.projection(waitId).usageLimitWait);
+
+  const waitEventsBefore = h.events.length;
+  const waitReturned = await h.queue.sessionControls().cancelUsageLimitWait(waitId);
+  const waitPublished = h.events
+    .slice(waitEventsBefore)
+    .findLast(event => event.type === 'input_projection' && event.sessionId === waitId)?.projection;
+  assert.ok(waitPublished?.hostProjectionVersion, 'published cancel projection is versioned');
+  assert.equal(waitReturned.usageLimitWait, null);
+  assert.ok(waitReturned.hostProjectionVersion, 'returned cancel projection must include hostProjectionVersion');
+  assert.equal(waitReturned.hostProjectionVersion.host, waitPublished.hostProjectionVersion.host);
+  assert.ok(waitReturned.hostProjectionVersion.sequence >= waitPublished.hostProjectionVersion.sequence);
+
+  const committed = Promise.withResolvers();
+  const off = h.onHubEvent(event => {
+    if (event.type === 'error_persisted' && event.sessionId === id) committed.resolve(event);
+  });
+  t.after(off);
+
+  await enqueue(h, id, { clientId: 'input', text: 'hello' });
+  const runtime = h.maker.getSession(id);
+  runtime.emit({
+    type: 'error',
+    data: { message: 'usage limit reached', isTerminal: true },
+    sessionTurnGeneration: runtime.generation,
+    sessionInstanceId: runtime.instanceId,
+  });
+  const persisted = await committed.promise;
+  const errorReturned = await h.queue.sessionControls().cancelUsageLimitWait(id);
+  assert.ok(errorReturned.hostProjectionVersion, 'returned projection must include hostProjectionVersion');
+  assert.equal(errorReturned.errorPersistId, persisted.persistId);
+
+  failPersist = true;
+  coordinator.setExecutionPaused(failedPersistId, true);
+  await assert.rejects(h.queue.enqueue(failedPersistId, { clientId: 'queued-before-fail', text: 'pending' }), /disk full/);
+  await waitFor(() => Boolean(h.queue.projection(failedPersistId).error) && h.queue.projection(failedPersistId).queuePaused === true);
+  const expectedMasked = h.queue.projection(failedPersistId);
+  const maskedReturned = await h.queue.sessionControls().cancelUsageLimitWait(failedPersistId);
+  assert.ok(maskedReturned.hostProjectionVersion);
+  assert.equal(maskedReturned.queuePaused, true);
+  assert.equal(maskedReturned.error, expectedMasked.error);
+  assert.equal(maskedReturned.errorInstanceId, undefined);
+  assert.equal(maskedReturned.errorPersistId, null);
+  failPersist = false;
 });
 
 async function revokedLibraryRestore(t, during) {

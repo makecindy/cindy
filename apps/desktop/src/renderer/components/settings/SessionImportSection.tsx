@@ -203,7 +203,7 @@ export function SessionImportSection() {
   }, [runScan]);
 
   useEffect(() => {
-    void loadImportJob().catch(() => undefined);
+    void loadImportJob({ restoreLatest: true }).catch(() => undefined);
   }, [loadImportJob]);
 
   const projectKey = useMemo(() => (projectParam ? platformKey(projectParam) : null), [projectParam]);

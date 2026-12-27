@@ -867,6 +867,7 @@ interface ActiveTurn {
   contextSelection: string;
   contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>;
   settled: boolean;
+  inheritedToolIds?: Set<string>;
   awaitingOpenTools?: boolean;
   awaitingOpenToolsStatus?: string;
   cancelTimer: ReturnType<typeof setTimeout> | null;
@@ -2273,7 +2274,7 @@ export class AcpSession {
       this.inTurnTextIdleTimer = null;
       if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
         this.emit(this.translator.flushPendingText());
-        const waitingStatus = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+        const waitingStatus = this.waitingToolStatus(turn);
         if (waitingStatus) {
           turn.awaitingOpenTools = true;
           turn.awaitingOpenToolsStatus = waitingStatus;
@@ -2290,6 +2291,12 @@ export class AcpSession {
     this.inTurnTextIdleTimer = null;
   }
 
+  private waitingToolStatus(turn: ActiveTurn): string | null {
+    return formatAcpAwaitingOpenToolsStatus(
+      this.translator.openTools().filter((tool) => !turn.inheritedToolIds?.has(tool.toolCallId)),
+    );
+  }
+
   private clearAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
     if (!turn?.awaitingOpenTools) return false;
     turn.awaitingOpenTools = false;
@@ -2299,7 +2306,7 @@ export class AcpSession {
 
   private refreshAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
     if (!turn?.awaitingOpenTools) return false;
-    const nextWaiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+    const nextWaiting = this.waitingToolStatus(turn);
     if (!nextWaiting) {
       turn.awaitingOpenTools = false;
       delete turn.awaitingOpenToolsStatus;
@@ -2566,6 +2573,7 @@ export class AcpSession {
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
+    turn.inheritedToolIds = new Set(this.translator.openTools().map((tool) => tool.toolCallId));
     this.turn = turn;
     this.resetTurnChangeCaptureState();
     this.backgroundPermission = null;
@@ -2883,7 +2891,7 @@ export class AcpSession {
 
   private currentRunningStatus(): string {
     if (this.turn?.awaitingOpenTools) {
-      const waiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+      const waiting = this.waitingToolStatus(this.turn);
       if (waiting) {
         this.turn.awaitingOpenToolsStatus = waiting;
         return waiting;

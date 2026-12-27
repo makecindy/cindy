@@ -89,7 +89,7 @@ describe('win32NativeProbe pure helpers', () => {
     ]);
 
     expect(formatted).toBe(
-      '100|1|4096|500|639000000000000000|node.exe --flag  next\n200|100|0|||worker.exe',
+      '100|1|4096|500|639000000000000000|C:\\node.exe|node.exe --flag  next\n200|100|0||||worker.exe',
     );
   });
 

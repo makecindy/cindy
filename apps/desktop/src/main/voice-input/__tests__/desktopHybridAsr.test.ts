@@ -14,6 +14,7 @@ import {
   __macOnDeviceAsrTesting,
   getCachedMacOnDeviceSpeechAvailability,
   MacOnDeviceAsrProvider,
+  warmMacOnDeviceSpeechAssets,
   type MacOnDeviceSpeechAvailability,
   type MacSpeechHelperTransport,
   type MacSpeechSessionCallbacks,
@@ -228,6 +229,38 @@ describe('desktop hybrid voice input', () => {
       expect(getCachedMacOnDeviceSpeechAvailability('fr-FR')).toBe('unsupported');
       expect(events.at(-1)).toMatchObject({ type: 'error', message: 'unsupported' });
       await provider.stop();
+    });
+
+    it('retries asset warmup after a transient availability check failure without retrying confirmed unsupported locales', async () => {
+      const transport = createFakeTransport();
+      const checkAvailability = vi.mocked(transport.checkAvailability);
+      checkAvailability
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('needsDownload');
+      __macOnDeviceAsrTesting.reset(transport);
+
+      warmMacOnDeviceSpeechAssets('zh-CN');
+      await vi.waitFor(() => expect(checkAvailability).toHaveBeenCalledTimes(1));
+      await Promise.resolve();
+      expect(getCachedMacOnDeviceSpeechAvailability('zh-CN')).toBeNull();
+      expect(transport.prepared).toEqual([]);
+
+      warmMacOnDeviceSpeechAssets('zh-CN');
+      await vi.waitFor(() => {
+        expect(checkAvailability).toHaveBeenCalledTimes(2);
+        expect(transport.prepared).toEqual(['zh-CN']);
+      });
+      expect(getCachedMacOnDeviceSpeechAvailability('zh-CN')).toBe('ready');
+
+      checkAvailability.mockResolvedValue('unsupported');
+      warmMacOnDeviceSpeechAssets('de-DE');
+      await vi.waitFor(() => expect(checkAvailability).toHaveBeenCalledTimes(3));
+      await Promise.resolve();
+      expect(getCachedMacOnDeviceSpeechAvailability('de-DE')).toBe('unsupported');
+
+      warmMacOnDeviceSpeechAssets('de-DE');
+      await Promise.resolve();
+      expect(checkAvailability).toHaveBeenCalledTimes(3);
     });
   });
 

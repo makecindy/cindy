@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { isScopedPeer, isSharedTaskPeer, readProviderShareGroupSize } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow';
@@ -325,6 +326,7 @@ import {
   replacePastedTextChipWithPlainText,
   type PastedTextChipAttrs,
 } from './PastedTextChipNode';
+import { ComposerClipboardOrigin } from './ComposerClipboardOrigin';
 import { QuickStartPillMark } from './QuickStartPillMark';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -457,7 +459,13 @@ import { useConnectedSource } from '@/hooks/useConnectedSource';
 import { useProviders } from '@/hooks/useProviders';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
-import { useDeviceProviders } from '@/hooks/useDeviceProviders';
+import { prefetchDeviceProviders, useDeviceProviders } from '@/hooks/useDeviceProviders';
+import {
+  canWaitForRemoteModels,
+  RemoteModelSendWaitNotice,
+  useRemoteModelSendWait,
+  type RemoteDraftDefaultsGate,
+} from './remoteModelSendWait';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel, remoteInvocationModels } from '@cindy/model-providers';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
@@ -501,6 +509,7 @@ import {
   setEffortForModel,
   setFastModeForModel,
 } from '@/state/newMakerDraft';
+import { getMakerMemoryEnabled, subscribeMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import type { MessageDeliveryMode, QueuedMessage } from '@/lib/makerChatStore';
 import { relocatedDraftPrefSyncOptions, writeAgentDeviceModelPrefs } from './agentDeviceModelWriteBack';
 import {
@@ -549,6 +558,7 @@ import {
   type ComposerLongPressVoiceGesture,
 } from '@/voice-input/composerLongPressGesture';
 import { COMPOSER_ATTACHMENT_MIME, composerAttachmentDropError, isComposerAttachmentDrag } from '@/lib/composerDrop';
+import { resolveOwnComposerHtml } from '@/lib/composerClipboardOrigin';
 import { COMPOSER_MENTION_MIME, decodeComposerMentionPayload } from '@/lib/composerMentionDrag';
 import { createWorkLouderCodexVoiceGesture } from '@/lib/workLouderCodexVoiceGesture';
 import { appendMentionChip } from './mentionChipInsertion';
@@ -557,7 +567,7 @@ import { readSessionProviderGroup } from '@/features/provider-group/sessionProvi
 import { providersSettingsPath } from '@/features/provider-share/providerShareNavigation';
 import { openRemoteDeviceSettings } from '@/features/cc-agent/sidebar/remoteScheduleNavigation';
 import { makerApiFor, makerApiForDevice, makerApiForSticky, subscribeRemoteCredentialSwitchOutcome } from '@/lib/makerTransport';
-import { SESSION_LINK_DROP_MIME } from '@/lib/sessionLinkDrop';
+import { readSessionLinkDrop } from '@/lib/sessionLinkDrop';
 
 const log = createLogger('ChatInput');
 const perfLog = createLogger('perf/session-switch');
@@ -648,9 +658,11 @@ interface ChatInputProps {
   allowBaselineRecovery?: boolean;
   allowManagedSourceSwitch?: boolean;
   silentSwitchTarget?: AgentKind;
+  sessionSource?: string | null;
   sessionOrcaRole?: string | null;
   readOnlySnapshot?: boolean;
   sessionOrcaRemoteWorker?: boolean;
+  workspaceKind?: 'project' | 'dialogue';
   initialWorkingDir?: string | null;
   remoteHostId?: string | null;
   sshCodexCatalogOverride?: SshCodexCatalog;
@@ -663,6 +675,7 @@ interface ChatInputProps {
   modelMemoryOverride?: ModelMemoryAccessors;
   initialModel?: string;
   draftModelPending?: boolean;
+  remoteDraftDefaults?: RemoteDraftDefaultsGate;
   modelChangeCue?: number;
   initialEffort?: Effort | null;
   baselineEffort?: Effort | null;
@@ -962,6 +975,17 @@ function resolveModelThinkingIntent(input: {
   return remembered ?? true;
 }
 
+function SharedAntigravityMemoryHint() {
+  const { t } = useTranslation();
+  const enabled = useSyncExternalStore(subscribeMakerMemoryEnabled, getMakerMemoryEnabled);
+  if (!enabled) return null;
+  return (
+    <p role="status" className="mt-1 px-2 text-12 text-[var(--text-secondary)]">
+      {t('newChat.chatInput.sharedAntigravityMemoryHint')}
+    </p>
+  );
+}
+
 export function ChatInput({
   sessionModelPickRef,
   modelPickerOnly = false,
@@ -981,9 +1005,11 @@ export function ChatInput({
   allowBaselineRecovery = false,
   allowManagedSourceSwitch = false,
   silentSwitchTarget,
+  sessionSource,
   sessionOrcaRole,
   readOnlySnapshot,
   sessionOrcaRemoteWorker,
+  workspaceKind,
   initialWorkingDir,
   remoteHostId,
   sshCodexCatalogOverride,
@@ -996,6 +1022,7 @@ export function ChatInput({
   modelMemoryOverride,
   initialModel,
   draftModelPending,
+  remoteDraftDefaults,
   modelChangeCue = 0,
   initialEffort,
   baselineEffort,
@@ -1549,6 +1576,22 @@ export function ChatInput({
       effort: pluginEngineSwitchIntent.effort ?? null,
     };
   }, [pluginEngineSwitchIntent, agentDeviceId, pluginEngines, pluginEngineChoiceLabel, t]);
+  const sharedPluginActive = sessionId
+    ? pluginEngineShareCatalogSkipped
+    : isProviderShareAgentDeviceId(pluginEngines?.active?.deviceId);
+  const sharedPluginSelection = sharedPluginActive
+    && (!sessionSource || sessionSource === 'desktop')
+    && workspaceKind === 'project' && !buddy && deviceLinkDeviceId === null && !remoteHostId
+    ? (sessionId ? pluginEnginePending ?? pluginEngineSession : pluginEngines?.active)
+    : null;
+  const sharedPluginEngine = sharedPluginSelection && (
+    'engine' in sharedPluginSelection
+      ? sharedPluginSelection.engine
+      : findPluginEngineForDisplay(pluginEngines?.engines, sharedPluginSelection)
+  );
+  const showSharedAntigravityMemoryHint = sharedPluginEngine
+    ? isAntigravityEngine(sharedPluginEngine)
+    : isAntigravityProviderId(sharedPluginSelection?.providerId);
   const composerSelection = resolveComposerModelSelection({
     current: {
       agentKind: runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey) ?? 'claude-code',
@@ -2010,9 +2053,38 @@ export function ChatInput({
   const [sendDispatchInFlight, setSendDispatchInFlight] = useState(false);
   const [waitingForFolders, setWaitingForFolders] = useState(false);
   const waitingForFoldersRef = useRef(false);
+  const remoteDefaultsBlocked = !!remoteDraftDefaults && remoteDraftDefaults.status !== 'ready';
+  const remoteSendWaitable = (!remoteModelListBlocked || (!sshCodexHostId && canWaitForRemoteModels(remoteModelListStatus, [
+    remoteProviders.unsupported ? null : remoteProviders.error,
+    ...(currentModelAgentKind
+      ? [currentModelAgentKind === 'claude-code' ? ccCaps.error : currentModelAgentKind === 'codex' ? codexCaps.error : piCaps.error]
+      : [ccCaps.error, codexCaps.error, piCaps.error]),
+  ]))) && (!remoteDefaultsBlocked || canWaitForRemoteModels(remoteDraftDefaults.status, [remoteDraftDefaults.error]));
+  const remoteSendShouldWait = (remoteModelListBlocked || remoteDefaultsBlocked) && remoteSendWaitable;
+  const remoteModelSendWait = useRemoteModelSendWait<MessageDeliveryMode>({
+    scope: `${storageKey ?? sessionId ?? ''}:${catalogDeviceId ?? ''}`,
+    blocked: remoteModelListBlocked || remoteDefaultsBlocked || !!draftModelPending,
+    waitable: remoteSendWaitable,
+    settleKey: `${currentModelAgentKind ?? ''}:${activeModel}:${activeProviderId ?? ''}`,
+    reload: async () => {
+      if (remoteDraftDefaults?.status === 'error') remoteDraftDefaults.reload();
+      if (!catalogDeviceId || !remoteModelListBlocked) return;
+      await Promise.allSettled([
+        prefetchDeviceProviders(catalogDeviceId, { revalidate: true }),
+        prefetchDeviceCapabilities(catalogDeviceId, currentModelAgentKind ? [currentModelAgentKind] : undefined),
+      ]);
+    },
+    onReady: (mode) => { void dispatchSendRef.current(mode); },
+    onGiveUp: (reason) => {
+      toast.error(t(reason === 'timeout'
+        ? 'newChat.modelSelector.remoteSendWaitTimedOut'
+        : 'newChat.modelSelector.remoteLoadFailed'));
+    },
+  });
+  const { waiting: waitingForRemoteModels, start: waitForRemoteModels } = remoteModelSendWait;
   const [allowTypeDuringSend, setAllowTypeDuringSend] = useState(false);
-  queueEditCancelAllowedRef.current = !sendDispatchInFlight && !waitingForFolders;
-  const composerEditorLocked = disabled || sendDispatchInFlight || waitingForFolders;
+  queueEditCancelAllowedRef.current = !sendDispatchInFlight && !waitingForFolders && !waitingForRemoteModels;
+  const composerEditorLocked = disabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels;
   const composerMutationLockedRef = useRef(composerEditorLocked);
   composerMutationLockedRef.current = composerEditorLocked;
   useEffect(() => storageKey && localAttachmentPickerEnabled
@@ -2083,6 +2155,7 @@ export function ChatInput({
       MentionChipNode,
       ComposerQuoteNode,
       PastedTextChipNode,
+      ComposerClipboardOrigin,
       WindowsSelectionReplacement.configure({
         enabled: window.electronAPI.platform === 'win32',
       }),
@@ -2224,7 +2297,8 @@ export function ChatInput({
         const text = event.clipboardData?.getData('text/plain');
         const html = event.clipboardData?.getData('text/html');
 
-        if (html && htmlCarriesOwnChipMarkup(html)) return false;
+        const carriesChips = !!html && htmlCarriesOwnChipMarkup(html);
+        if (carriesChips && resolveOwnComposerHtml(html) !== null) return false;
 
         if (text && isLongPasteText(text)) {
           event.preventDefault();
@@ -2301,10 +2375,10 @@ export function ChatInput({
           }
           return true;
         }
-        return text ? handleComposerTextPaste(view, text, html, slice) : false;
+        return text ? handleComposerTextPaste(view, text, html, carriesChips ? Slice.empty : slice) : false;
       },
       handleDrop(_view, event) {
-        if (event.dataTransfer?.getData(SESSION_LINK_DROP_MIME).trim()) {
+        if (readSessionLinkDrop(event.dataTransfer)) {
           event.preventDefault();
           return true;
         }
@@ -2705,7 +2779,7 @@ export function ChatInput({
   const insertSessionLinkDrop = useCallback(
     (e: ReactDragEvent<HTMLElement>): boolean => {
       if (!editor || editor.isDestroyed) return false;
-      const href = e.dataTransfer.getData(SESSION_LINK_DROP_MIME).trim();
+      const href = readSessionLinkDrop(e.dataTransfer);
       if (!href) return false;
       const at = lastComposerSelectionFromRef.current ?? editor.state.selection.from;
       appendMentionChip(editor, pastedSessionChipAttrs({ href, label: null }), { at });
@@ -3042,7 +3116,7 @@ export function ChatInput({
     };
   }, [sessionId, recordingForCompanion]);
   const typingLockedOutsideDictation =
-    disabled || waitingForFolders || (sendDispatchInFlight && !allowTypeDuringSend);
+    disabled || waitingForFolders || waitingForRemoteModels || (sendDispatchInFlight && !allowTypeDuringSend);
   const composerTypingLocked = typingLockedOutsideDictation || voiceBusyOnCurrentComposer;
   const retainVoiceInputContext =
     voiceBusyOnCurrentComposer && !typingLockedOutsideDictation && window.electronAPI?.platform === 'darwin';
@@ -4510,6 +4584,11 @@ export function ChatInput({
       }
       const remoteDeviceId =
         deviceLinkDeviceId ?? (sessionId ? getSessionDeviceId(sessionId) : undefined);
+      if (isSharedTaskPeer(remoteDeviceId)) {
+        atScanSeqRef.current += 1;
+        setAtState({ kind: 'ready', items: [], truncated: false });
+        return;
+      }
       const normalizedQuery = query?.trim() ?? '';
       if (remoteDeviceId && !workingDir?.trim() && !normalizedQuery) {
         atScanSeqRef.current += 1;
@@ -5595,6 +5674,10 @@ export function ChatInput({
         const text = formatBrowserCommentsForSend(commentsForSend, editorText);
         if (!text && attachmentsForSend.length === 0) return;
 
+        if (remoteSendShouldWait) {
+          waitForRemoteModels(deliveryMode);
+          return;
+        }
         if (remoteModelListBlocked) {
           if (remoteModelListStatus === 'error' || (sshCodexHostId && sshCodexProviders.status === 'error')) {
             toast.error(t('newChat.modelSelector.remoteLoadFailed'));
@@ -6157,6 +6240,8 @@ export function ChatInput({
       providers,
       remoteProviders.unsupported,
       remoteModelListBlocked,
+      remoteSendShouldWait,
+      waitForRemoteModels,
       sendRoutesOwnModel,
       remoteModelListStatus,
       sshCodexHostId,
@@ -8840,14 +8925,14 @@ export function ChatInput({
   const sourceGateApplies = !makeNeedsNoModel && !canAttemptBaselineRecovery && (noConnectedSource || selectedSourceDisconnected);
   const commonSendDisabled = queueEditActive
     ? Boolean(
-        disabled || sendBlocked || waitingForFolders ||
+        disabled || sendBlocked || waitingForFolders || waitingForRemoteModels ||
           sendDispatchInFlight ||
           voiceBusyOnCurrentComposer ||
           (!hasMessage && !hasPreparedOrPendingAttachments),
       )
     : Boolean(
-    disabled || sendBlocked || sessionModelLoading || waitingForFolders ||
-    remoteModelListBlocked ||
+    disabled || sendBlocked || sessionModelLoading || waitingForFolders || waitingForRemoteModels ||
+    (remoteModelListBlocked && !remoteSendWaitable) ||
     agentSwitchInFlight ||
     sendDispatchInFlight ||
     (!voiceBusyOnCurrentComposer && !canSend && !hasVoiceDraftText) ||
@@ -8909,9 +8994,9 @@ export function ChatInput({
     ? <PluginUiSlot position="composer.header" sessionId={sessionId} /> : null;
 
   const permissionControlsDisabled =
-    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || settingsLocked || sharedGuest;
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels || settingsLocked || sharedGuest;
   const planModeIndicatorDisabled =
-    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || voiceBusyOnCurrentComposer;
+    runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels || voiceBusyOnCurrentComposer;
 
   const notifyModelPickerSelectionApplied = useCallback((expectedSwitchRevision?: number) => {
     if (!modelPickerOnly || !onModelPickerSelectionApplied) return;
@@ -9482,6 +9567,7 @@ export function ChatInput({
             )}
 
             <ComposerFolderTransfers rows={folderTransfers.rows} onRemove={folderTransfers.remove} />
+            {waitingForRemoteModels && <RemoteModelSendWaitNotice onCancel={remoteModelSendWait.cancel} />}
             {(hasAttachments || Boolean(pendingImages?.length)) && (
               <ThumbnailStrip
                 attachments={attachments}
@@ -9591,6 +9677,9 @@ export function ChatInput({
                   if (storageKey) clearComposerDraft(storageKey);
                 }}
               />
+            )}
+            {!hideRuntimeControls && showSharedAntigravityMemoryHint && (
+              <SharedAntigravityMemoryHint />
             )}
             <div
               className={cn(

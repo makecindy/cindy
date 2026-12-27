@@ -823,3 +823,33 @@ describe('API-key preset reference prices and static cost precedence', () => {
     ).toMatchObject({ preset: { id: 'moonshot-kimi-code' }, miniMax: false });
   });
 });
+
+it.each([
+  ['zhipu-coding-plan-cn', 'CNY', 8, 28, 2],
+  ['zai-coding-plan-global', 'USD', 1.4, 4.4, 0.26],
+] as const)('uses dated official GLM route prices without a base model for %s', (
+  presetId, currency, inputPerMtok, outputPerMtok, cacheReadPerMtok,
+) => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
+  const provider = buildUserProvider({
+    id: 'glm-plan-account',
+    name: 'GLM Plan',
+    runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [
+      agent, { ...runtime, catalogPresetId: presetId },
+    ])),
+  });
+  const prices = getReferenceModelPricing({ providers: [provider], at: '2026-12-05' });
+  const earlier = getReferenceModelPricing({ providers: [provider], at: '2026-12-04' });
+  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+    const modelId = agent === 'claude-code' ? 'glm-5.4[1m]' : 'glm-5.4';
+    const target = { providerId: provider.id, agent, modelId };
+    const expected = {
+      providerId: provider.id, modelId, source: 'subscription-reference',
+      currency, inputPerMtok, outputPerMtok, cacheReadPerMtok,
+    };
+    expect(getModelPriceQuote(earlier, provider.id, modelId, agent)).toBeUndefined();
+    expect(getModelPriceQuote(prices, provider.id, modelId, agent)).toMatchObject(expected);
+    expect(readModelPriceOverrideView(target, BUNDLED_CATALOG.modelRegistry, provider).reference)
+      .toMatchObject(expected);
+  }
+});
