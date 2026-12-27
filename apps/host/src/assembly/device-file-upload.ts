@@ -11,7 +11,7 @@ import type { WorktreesServices } from './wiring/worktrees.js';
 export const DEVICE_FILE_UPLOAD_NOTES = {
   instance: 'Files sent to other devices have their own upload transfer. The companion picture transfer stays download-only.',
   region: 'The server is chosen per request from the account that is signed in then, because the wiring runs before sign-in and an account can belong to the other region.',
-  stream: 'Redirects are refused. Through a proxy, a request that may follow one is first read into memory whole.',
+  stream: 'Every file is sent in pieces, so a revoked guest, another account or a new encryption rule stops a small upload too. Redirects are refused. Through a proxy, a request that may follow one is first read into memory whole.',
   owner: 'Every server call of one upload, including the removal of a discarded copy, stays with the account that started it.',
 };
 
@@ -26,7 +26,7 @@ export function createDeviceFileUpload(ports: Pick<WorktreesServices, 'account' 
   };
   const fetch: MediaTransferPorts['uploadFetch'] = (url, init) => hostOutbound.outboundFetch(url, { ...init, redirect: 'error' });
   const { uploadLocalFile, removeRemote } = createMediaTransfer({
-    fetch, uploadFetch: fetch,
+    fetch, uploadFetch: fetch, streamThreshold: 0,
     deviceLinkApiFetch: api, officialDeviceLinkApiFetch: api, requireAppCapability, mediaRouteForUpload: () => route,
   });
   const owned = <Args extends unknown[], T>(call: (...args: Args) => T) =>

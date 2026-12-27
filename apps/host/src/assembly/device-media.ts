@@ -9,8 +9,9 @@ import type { WorktreesServices } from './wiring/worktrees.js';
 type Source = Pick<WorktreesServices, 'account' | 'hostWriteRefusal' | 'serverApi'>;
 const sources = new WeakMap<Source['hostWriteRefusal'], ReturnType<typeof createDeviceFileUpload>>();
 
-export function wireDeviceMediaSource(ports: Source): void {
+export function wireDeviceMediaSource(ports: Source) {
   if (typeof ports.hostWriteRefusal === 'function') sources.set(ports.hostWriteRefusal, createDeviceFileUpload(ports));
+  return {};
 }
 
 export function assembleDeviceMedia(options: Pick<DeviceMediaPorts, 'access'> & {

@@ -11,11 +11,13 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import WebSocket from 'ws';
 import { DeviceLinkClient, DL_MEDIA_FETCH_CHANNEL as channel, PROTOCOL_VERSION, sharedTaskGuestPeer } from '@cindy/device-link';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { withAgentNetMediaTarget } from '../../../desktop/src/main/device-link/agentNetMediaRouting.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createRemoteControlAccess } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { setSharedTaskDispatchHost } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
+import { adoptStagedInboundFiles, stageInboundFile } from '../../../desktop/src/main/im/shared/inboundFileStaging.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botSessionLinks, mediaBlobs, mediaRefs, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
@@ -60,10 +62,10 @@ async function setup(t: TestContext) {
   const root = fs.mkdtempSync(path.join(base, 'case-'));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
   const dirs = { repo: path.join(root, 'repo'), other: path.join(root, 'other'), companion: path.join(root, 'team', 'companion'),
-    plain: path.join(root, 'plain'), chat: path.join(profile, 'workspaces', 'chat'), ssh: path.join(home, '.ssh') };
+    plain: path.join(root, 'plain'), chat: ownerScopedPath(profile, 'A', 'dialogues', '2026-12-27', 'chat'), ssh: path.join(home, '.ssh') };
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
   for (const dir of [...Object.values(dirs), profile]) fs.writeFileSync(path.join(dir, 'note.txt'), 'note of ' + path.basename(dir));
-  configureAppDataDir(profile);
+  configureAppDataDir(root);
   const a = openAccount(t, profile, 'A', [{ id: 'task', working_dir: dirs.repo }, { id: 'second', working_dir: dirs.other },
     { id: 'chat', working_dir: dirs.chat }, { id: 'hidden', working_dir: dirs.companion, source: 'bot' },
     { id: 'remote', working_dir: '/srv/project', remote_host_id: 'ssh-1' }]);
@@ -102,10 +104,12 @@ async function setup(t: TestContext) {
 type World = Awaited<ReturnType<typeof setup>>;
 
 async function cloud(t: TestContext) {
-  const state = { bodies: new Map<string, Buffer>(), requests: [] as Record<string, unknown>[], removed: [] as string[], onPut: async () => {} };
+  const state = { bodies: new Map<string, Buffer>(), requests: [] as Record<string, unknown>[], removed: [] as string[], onPut: async () => {}, onBytes: () => {} };
   const server = http.createServer(async (request, response) => {
     const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(chunk);
+    try {
+      for await (const chunk of request) { chunks.push(chunk); state.onBytes(); }
+    } catch { return; }
     await state.onPut();
     state.bodies.set(request.url!.slice(1), Buffer.concat(chunks));
     response.writeHead(200).end();
@@ -221,6 +225,77 @@ test('a phone cannot read sign-ins, unowned caches or a hidden companion by path
   assert.equal(state.requests.length, 0);
 });
 
+test('a request limited to a folder stays inside it, and sensitive folders are refused with or without that limit', async t => {
+  const w = await setup(t);
+  const { phone, state } = await routed(t, w);
+  const limited = (file: string, folder: string) => `${byPath(file)}&baseDir=${encodeURIComponent(folder)}`;
+  const read = (url: string) => phone({ url, prepareOnly: true });
+  fs.symlinkSync(w.plain, path.join(w.repo, 'away'), 'junction');
+  fs.symlinkSync(w.ssh, path.join(w.repo, 'keys'), 'junction');
+  assert.equal(inline(await read(limited(w.attachment, w.repo))), w.pdf.toString());
+  for (const file of [path.join(w.plain, 'note.txt'), path.join(w.repo, 'away', 'note.txt')]) {
+    assert.equal(inline(await read(byPath(file))), 'note of plain');
+    await assert.rejects(read(limited(file, w.repo)), /基目录/, file);
+  }
+  for (const file of [path.join(w.ssh, 'note.txt'), path.join(w.repo, 'keys', 'note.txt')])
+    for (const url of [byPath(file), limited(file, w.repo), limited(file, home)]) await assert.rejects(read(url), /敏感目录/, url);
+  assert.equal(state.requests.length, 0);
+});
+
+test('files that arrived for a task open, but not in another account', async t => {
+  const w = await setup(t);
+  const { phone, visitor, state } = await routed(t, w);
+  const { absPath } = await stageInboundFile({ integration: 'telegram', buffer: w.pdf, fileName: 'invoice.pdf' });
+  const attachment = { kind: 'file' as const, absPath, originalName: 'invoice.pdf', mimeType: 'application/pdf' };
+  await adoptStagedInboundFiles('task', [attachment]);
+  const imported = path.join(w.profile, 'cc-agent', 'shared-media', 'task', 'spec.pdf');
+  fs.mkdirSync(path.dirname(imported), { recursive: true });
+  fs.writeFileSync(imported, w.pdf);
+  const files = [attachment.absPath, imported];
+  for (const file of files) w.say('task', `[document](${byPath(file)})`);
+  for (const ask of [phone, visitor]) for (const file of files) assert.equal(inline(await ask({ url: byPath(file), prepareOnly: true })), w.pdf.toString(), file);
+  w.b.signIn();
+  w.b.insert('sessions', { id: 'other', working_dir: w.plain, source: 'desktop', status: 'idle' });
+  for (const file of files) await assert.rejects(phone({ url: byPath(file), prepareOnly: true }), denied, file);
+  w.b.insert('sessions', { id: 'task', working_dir: w.plain, source: 'desktop', status: 'idle' });
+  await assert.rejects(phone({ url: byPath(attachment.absPath), prepareOnly: true }), denied);
+  assert.equal(state.requests.length, 0);
+});
+
+test('no Cindy profile on this computer opens because a task was started in or above it', async t => {
+  const w = await setup(t);
+  const { phone, visitor, guest } = await routed(t, w);
+  const put = (...parts: string[]) => {
+    const file = path.join(...parts);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'private');
+    return file;
+  };
+  const hosts = path.dirname(w.profile);
+  const files = [path.join(hosts, 'cn'), path.join(hosts, 'global'), path.join(w.root, 'Cindy'), path.join(w.root, 'CindyGlobal')]
+    .flatMap(profile => [put(profile, 'cindy-A.db'), put(profile, 'codex-home', 'auth.json'), put(ownerScopedPath(profile, 'B', 'dialogues', '2026-12-27', 'theirs'), 'plan.txt')]);
+  files.push(put(ownerScopedPath(w.profile, 'A', 'bots', 'one'), 'environment.json'));
+  w.a.insert('sessions', { id: 'wide', working_dir: w.root, source: 'desktop', status: 'idle' });
+  for (const file of files) for (let dir = path.dirname(file); dir !== w.root; dir = path.dirname(dir))
+    w.a.insert('sessions', { id: dir, working_dir: normalizeWorkingDirForStorage(dir), source: 'desktop', status: 'idle' });
+  guest.sessionId = 'wide';
+  for (const ask of [phone, visitor]) for (const file of files) await assert.rejects(ask({ url: byPath(file), prepareOnly: true }), denied, file);
+  const kept = put(ownerScopedPath(path.join(w.root, 'Cindy'), 'A', 'bots', 'one', 'workspace'), 'result.txt');
+  w.a.insert('sessions', { id: 'companion', working_dir: normalizeWorkingDirForStorage(path.dirname(kept)), source: 'desktop', status: 'idle' });
+  for (const ask of [phone, visitor]) assert.equal(inline(await ask({ url: byPath(kept), prepareOnly: true })), 'private');
+});
+
+test('a hidden companion stays hidden from a guest whose task is outside of it', async t => {
+  const w = await setup(t);
+  const { visitor, guest } = await routed(t, w);
+  const note = byPath(path.join(w.companion, 'note.txt'));
+  w.a.insert('sessions', { id: 'team', working_dir: path.dirname(w.companion), source: 'desktop', status: 'idle' });
+  guest.sessionId = 'team';
+  await assert.rejects(visitor({ url: note, prepareOnly: true }), denied);
+  guest.sessionId = 'hidden';
+  assert.equal(inline(await visitor({ url: note, prepareOnly: true })), 'note of companion');
+});
+
 test('a guest gets what the shared task shows and nothing else', async t => {
   const w = await setup(t);
   const { visitor, guest, state } = await routed(t, w);
@@ -284,6 +359,14 @@ test('nothing is uploaded unencrypted while encryption is required, and a runnin
   state.onPut = async () => { settings.value = { agentNetEnabled: true, agentNetOnlyEncrypted: true }; };
   await assert.rejects(phone({ url: byPath(w.large) }), /encrypted-only-required/);
   assert.deepEqual(state.removed, ['object-1']);
+  settings.value = {};
+  state.onPut = async () => {};
+  state.onBytes = () => { settings.value = { agentNetEnabled: true, agentNetOnlyEncrypted: true }; };
+  const movie = path.join(w.repo, 'movie.zip');
+  fs.writeFileSync(movie, Buffer.alloc(32 << 20));
+  await assert.rejects(phone({ url: byPath(movie) }), /encrypted-only-required/);
+  assert.deepEqual(state.removed, ['object-1', 'object-2']);
+  assert.equal(state.bodies.has('object-2'), false, 'the rest of the file was still sent');
 });
 
 test('a real phone link and a shared-task guest read media through the Host dispatcher', async t => {

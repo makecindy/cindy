@@ -2,8 +2,10 @@ import { realpath } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
-import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { legacyBrandUserDataDirNames } from '@cindy/maker-shared/brand-identity';
+import { activeOwnerScopeKey, dataOwnerStorageKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { getBlobInfo } from '../../../desktop/src/main/cindy-media/ledger.js';
+import { resolveOfficialUserDataDirs } from '../../../desktop/src/main/devCliFlags.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createMediaFetch, type MediaFetchPorts } from '../../../desktop/src/main/device-link/mediaFetch.js';
 import { assertSharedTaskMedia, messagesShowMedia } from '../../../desktop/src/main/device-link/sharedTaskMediaAccess.js';
@@ -12,15 +14,16 @@ import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
 import { createReservedMediaResolver, RESERVED_VIDEO_MIME_BY_EXT, reservedVideoHosts } from '../../../desktop/src/main/reservedMediaUrlCore.js';
-import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { hostBlobStore } from '../media-store.js';
 
 export const DEVICE_MEDIA_NOTES = {
   origin: 'The split into a shared core and the account checks for stored media follow the approach of PR 14043.',
   owner: 'All accounts of one profile share the media folders. A stored picture or attachment is served only when the ledger or the sessions of the signed-in account know it, also when it is asked for by its path. Old videos and imported pictures have no ledger, so a message of this account must show them.',
-  paths: 'The Cindy profile holds sign-ins and databases. Inside it only owned media and folders that sessions use can be read. Folders of hidden companions stay hidden from the other devices of the account. A shared-task guest is held to the task by the shared check before these.',
+  paths: 'A Cindy profile holds sign-ins and databases, and Desktop and the Hosts of both regions each have one next to the other. Inside any of them only owned media, files that arrived for a session of this account, and the folders where Cindy keeps workspaces can be read. A task that was started in another folder of a profile does not open that folder. Folders of hidden companions stay hidden, also from a guest whose task is outside of them. A shared-task guest is held to the task by the shared check before these.',
   replies: 'Failures reach the other device as text, so a failure that names a path on this computer is replaced.',
   uploads: 'Uploads from Host are not end-to-end encrypted. They are refused, and a running one stops, while the user requires encryption or uses a private relay. Small files are still sent inside the reply.',
   ssh: 'Files of an SSH task are not served yet and answer REMOTE_UNSUPPORTED.',
@@ -35,6 +38,8 @@ const resolveVideo = createReservedMediaResolver('xdt-video', reservedVideoHosts
 const LOCAL_PATH = /(?:^|[^\w/])(?:\/(?!\/)|[A-Za-z]:[\\/](?!\/)|\\\\)/;
 const OTHER_NAMES = process.platform === 'darwin' ? ['/System/Volumes', '/.nofollow', '/.resolve', '/.vol'] : [];
 const OWN_SHARE = process.platform === 'win32' ? new RegExp(`^\\\\\\\\(localhost|127\\.[\\d.]+|${hostname()}(\\.[^\\\\]+)?|[^\\\\]+\\.ipv6-literal\\.net)\\\\`, 'i') : null;
+
+const WORKSPACES = new Map([['dialogues', 3], ['bots', 3], ['im-working-dir', 2], ['chat-workspaces', 2]]);
 
 function refuse(): never {
   throw new Error('[PERMISSION_DENIED] Media is not available in this account');
@@ -110,9 +115,40 @@ async function sessionFolders(names: string[]) {
   };
 }
 
+function profileFolders() {
+  const apps = getAppDataDir();
+  return [getUserDataDir(), ...resolveOfficialUserDataDirs(apps),
+    ...[...legacyBrandUserDataDirNames(), path.join('CindyHost', 'cn'), path.join('CindyHost', 'global')].map(name => path.join(apps, name))];
+}
+
+function placeInProfile(profile: string, file: string) {
+  const [first = '', ...rest] = below(profile, file) ?? [];
+  if (first !== 'owners') return { shared: true, parts: [first, ...rest] };
+  return { shared: false, parts: rest[0] === dataOwnerStorageKey(getActiveAppSession().dataOwnerId ?? '') ? rest.slice(1) : [] };
+}
+
+function arrivedFor(profile: string, file: string) {
+  const { shared, parts: [first, second, third, fourth, name] } = placeInProfile(profile, file);
+  if (shared) return first === 'cc-agent' && second === 'shared-media' && fourth ? third : undefined;
+  return first === 'im-attachments' && third === 'sessions' && name ? fourth : undefined;
+}
+
+function isWorkspace(profile: string, dir: string) {
+  const { parts } = placeInProfile(profile, dir);
+  return parts.length >= (WORKSPACES.get(parts[0]) ?? Infinity) && (parts[0] !== 'bots' || parts[2] === 'workspace');
+}
+
+async function hiddenFrom(hidden: string[]) {
+  const guest = getDeviceLinkInvokeContext()?.sharedTask;
+  const folder = guest && (await getSessionFsSnapshot(guest.author.sessionId))?.workingDir;
+  if (!folder) return hidden;
+  const root = await real(folder);
+  return hidden.filter(dir => !inside(dir, root));
+}
+
 async function assertLocalMediaPath(file: string, requested: string) {
   if (OWN_SHARE?.test(file) || !isPathAllowedAgainst(file, OTHER_NAMES)) refuse();
-  const [profile, blobs, cache] = await Promise.all([getUserDataDir(), hostBlobStore.getBlobsRoot(), images.getCacheRoot()].map(real));
+  const [blobs, cache, ...profiles] = await Promise.all([hostBlobStore.getBlobsRoot(), images.getCacheRoot(), ...profileFolders()].map(real));
   if (below(blobs, file)) {
     const { absPath } = await resolveBlob(`cindy-media://blobs/${path.basename(file)}`);
     if (await real(absPath) !== file) refuse();
@@ -120,11 +156,13 @@ async function assertLocalMediaPath(file: string, requested: string) {
   }
   const cached = below(cache, file);
   if (cached) return assertOwnSession(cached[0]);
+  const holding = profiles.filter(profile => inside(profile, file));
+  const task = holding.map(profile => arrivedFor(profile, file)).find(Boolean);
+  if (task) return assertOwnSession(task);
   const folders = await sessionFolders([requested, file]);
   const own = folders.above.filter(({ dir }) => inside(dir, file));
-  if (inside(profile, file) && !own.some(({ dir }) => below(profile, dir))) refuse();
-  if (!getDeviceLinkInvokeContext()?.sharedTask &&
-    folders.hidden.some(dir => inside(dir, file) && !own.some(folder => folder.visible && inside(dir, folder.dir)))) refuse();
+  if (!holding.every(profile => own.some(({ dir }) => isWorkspace(profile, dir)))) refuse();
+  if ((await hiddenFrom(folders.hidden)).some(dir => inside(dir, file) && !own.some(folder => folder.visible && inside(dir, folder.dir)))) refuse();
 }
 
 export function createDeviceMedia(ports: DeviceMediaPorts) {
