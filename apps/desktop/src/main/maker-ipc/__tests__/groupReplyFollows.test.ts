@@ -515,7 +515,7 @@ describe('group reply follow-ups', () => {
     expect(h.deliveries.map(d => d.messageId)).toEqual(['answer', 'answer', 'later']);
   });
 
-  it.each(['read', 'delivery', 'persistent'] as const)('preserves one merged signal after a %s failure', async failure => {
+  it.each(['read', 'timeout', 'delivery', 'persistent'] as const)('preserves one merged signal after a %s failure', async failure => {
     let attempts = 0;
     const h = harness({ deliver: () => failure === 'delivery' && !attempts++ ? 'retry' : 'delivered' });
     const gate = Promise.withResolvers<void>();
@@ -532,9 +532,9 @@ describe('group reply follow-ups', () => {
     await vi.advanceTimersByTimeAsync(1_500);
     let failures = 0;
     h.reads.mockImplementation(async input => {
-      if (input.threadRootId === QUESTION && (failure === 'persistent' || (failure === 'read' && failures === 0))) {
+      if (input.threadRootId === QUESTION && (failure === 'persistent' || ((failure === 'read' || failure === 'timeout') && failures === 0))) {
         failures++;
-        return { ok: false, errorCode: 'SERVICE_ERROR', message: '' };
+        return { ok: false, errorCode: failure === 'timeout' ? 'REQUEST_TIMEOUT' : 'SERVICE_ERROR', message: '' };
       }
       return read(input);
     });
