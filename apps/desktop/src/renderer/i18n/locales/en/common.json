@@ -17127,7 +17127,9 @@
           "formDone": "Done",
           "formSubmit": "Send answer",
           "thinking": "Thinking…",
-          "uploadedImageAlt": "Image"
+          "uploadedImageAlt": "Image",
+          "imagesUndelivered_one": "⚠️ {{count}} image wasn't sent (over the per-message limit, unreadable, or failed to upload/send).",
+          "imagesUndelivered_other": "⚠️ {{count}} images weren't sent (over the per-message limit, unreadable, or failed to upload/send)."
         },
         "common": {
           "cardExpired": "This card has expired",

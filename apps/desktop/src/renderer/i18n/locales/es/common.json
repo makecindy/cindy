@@ -17286,7 +17286,10 @@
           "formDone": "Listo",
           "formSubmit": "Enviar respuesta",
           "thinking": "Pensando…",
-          "uploadedImageAlt": "Imagen"
+          "uploadedImageAlt": "Imagen",
+          "imagesUndelivered_one": "⚠️ No se envió {{count}} imagen (supera el límite por mensaje, no se pudo leer o falló al subir/enviar).",
+          "imagesUndelivered_other": "⚠️ No se enviaron {{count}} imágenes (superan el límite por mensaje, no se pudieron leer o fallaron al subir/enviar).",
+          "imagesUndelivered_many": "⚠️ No se enviaron {{count}} imágenes (superan el límite por mensaje, no se pudieron leer o fallaron al subir/enviar)."
         },
         "common": {
           "cardExpired": "Esta tarjeta ha caducado",

@@ -17106,7 +17106,9 @@
           "formDone": "Selesai",
           "formSubmit": "Kirim jawaban",
           "thinking": "Sedang berpikir…",
-          "uploadedImageAlt": "Gambar"
+          "uploadedImageAlt": "Gambar",
+          "imagesUndelivered_one": "⚠️ {{count}} gambar tidak dikirim (melebihi batas per pesan, tidak bisa dibaca, atau gagal diunggah/dikirim).",
+          "imagesUndelivered_other": "⚠️ {{count}} gambar tidak terkirim (melebihi batas per pesan, tidak bisa dibaca, atau gagal diunggah/dikirim)."
         },
         "common": {
           "cardExpired": "Kartu ini sudah kedaluwarsa",
