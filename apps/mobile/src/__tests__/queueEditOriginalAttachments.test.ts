@@ -63,6 +63,7 @@ function editPage() {
   const other = row('other', [image('other-original')]);
   const store = { pendingQueue: [original, other] };
   const deleted: string[] = [];
+  const released: string[] = [];
   const draft = textComposerDocument('');
   const composerDocumentRef = { current: draft };
   const attachmentsRef = { current: [image('draft')] };
@@ -82,7 +83,7 @@ function editPage() {
     serializeComposerDocument, createQueueEditTextState, resolveQueueEditTextSubmission, buildQueuedMessageForEngine,
     queuedMessageReplyQuote, queuedMessageHasEncodedQuotes, queueEditMessageFileIds, acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter,
     makeQueueEditLockCallback: () => noop, queueAvailabilityReason: null, queueBusy: false, pendingUploads: [],
-    auth: { getAccessToken: async () => 'token' }, releaseUploadedSources: noop, discardAllPendingUploads: noop,
+    auth: { getAccessToken: async () => 'token' }, releaseUploadedSources: (ids: string[]) => { released.push(...ids); }, discardAllPendingUploads: noop,
     discardMobileUploadedAttachment: (attachment: RemoteSerializedAttachment) => { deleted.push(attachment.id); },
     remoteSessionStore: {
       getInputProjection: () => store, captureInputProjectionAuthorityEpoch: () => 1, getSessions: () => [session],
@@ -104,7 +105,7 @@ function editPage() {
   };
   const begin = (item: QueuedRemoteMessage) => (bindings.beginQueueEdit as (value: QueuedRemoteMessage) => void)(item);
   return {
-    original, other, store, deleted, begin,
+    original, other, store, deleted, released, begin,
     addImage: (id: string) => { attachmentsRef.current = [...attachmentsRef.current, image(id)]; },
     cancel: () => (bindings.cancelQueueEdit as () => void)(),
     leavePage: () => { callback('leaveComposer')(); callback('leaveQueueEdit')()(); },
@@ -149,6 +150,8 @@ it.each((['cancel', 'switch', 'leave'] as const).flatMap(exit => (
   else edit.leavePage();
   expect(edit.deleted).not.toContain('original');
   expect(edit.deleted).toContain('new-upload');
+  expect(edit.released).toContain('new-upload');
+  expect(edit.released.includes('original')).toBe(exit === 'leave' || state !== 'queued');
 });
 
 it.each(['finish', 'leave'] as const)('keeps a new image that the computer accepted before the message left (%s)', async (exit) => {
@@ -161,7 +164,10 @@ it.each(['finish', 'leave'] as const)('keeps a new image that the computer accep
     if (exit === 'leave') edit.leavePage();
     return accepted;
   });
-  await vi.waitFor(() => expect(edit.deleted).toEqual(exit === 'leave' ? ['draft'] : []));
+  await vi.waitFor(() => {
+    expect(edit.deleted).toEqual(exit === 'leave' ? ['draft'] : []);
+    expect(edit.released).toEqual(expect.arrayContaining(['original', 'new-upload']));
+  });
 });
 
 it('removes a new upload when the message left before the computer applied the edit', async () => {

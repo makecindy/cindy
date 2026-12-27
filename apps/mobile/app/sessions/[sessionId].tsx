@@ -9732,15 +9732,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     attachmentsAtExit: readonly RemoteSerializedAttachment[],
   ) => {
     const stashedIds = new Set(editing.stashedAttachments.map((item) => item.id));
-    const messageFileIds = queueEditMessageFileIds(editing, remoteSessionStore.getInputProjection(sessionId));
-    const discardedIds = new Set<string>();
+    const queuedFileIds = new Set(
+      (remoteSessionStore.getInputProjection(sessionId).pendingQueue
+        .find((item) => item.clientId === editing.clientId)?.files ?? [])
+        .map((item) => item.id),
+    );
+    const releasedIds = new Set<string>();
     for (const attachment of attachmentsAtExit) {
-      if (stashedIds.has(attachment.id) || messageFileIds.has(attachment.id)) continue;
-      discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
-      discardedIds.add(attachment.id);
+      if (stashedIds.has(attachment.id) || queuedFileIds.has(attachment.id)) continue;
+      if (!editing.messageFileIds.has(attachment.id)) {
+        discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
+      }
+      releasedIds.add(attachment.id);
     }
-    releaseUploadedSources([...discardedIds]);
-    return discardedIds;
+    releaseUploadedSources([...releasedIds]);
+    return releasedIds;
   }, [auth, sessionId, releaseUploadedSources]);
 
   const discardQueueEditTransientAttachments = useCallback((
@@ -9748,13 +9754,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     attachmentsAtExit: readonly RemoteSerializedAttachment[] = attachmentsRef.current,
   ) => {
     discardAllPendingUploads();
-    const discardedIds = discardQueueEditTransientAttachmentResources(editing, attachmentsAtExit);
-    if (discardedIds.size > 0) {
+    const releasedIds = discardQueueEditTransientAttachmentResources(editing, attachmentsAtExit);
+    if (releasedIds.size > 0) {
       setAttachmentPreviews((current) => Object.fromEntries(
-        Object.entries(current).filter(([attachmentId]) => !discardedIds.has(attachmentId)),
+        Object.entries(current).filter(([attachmentId]) => !releasedIds.has(attachmentId)),
       ));
       setMediaAssetAttachments((current) => Object.fromEntries(
-        Object.entries(current).filter(([, attachmentId]) => !discardedIds.has(attachmentId)),
+        Object.entries(current).filter(([, attachmentId]) => !releasedIds.has(attachmentId)),
       ));
     }
   }, [discardAllPendingUploads, discardQueueEditTransientAttachmentResources]);
