@@ -135,6 +135,7 @@ function makeSummary(sessions: RemoteSession[]): MobileTeammateTasksSummary {
     working: [],
     snoozed: [],
     archived: [],
+    channelTasks: [],
     inboxCount: items.length,
     workingCount: 0,
     snoozedCount: 0,

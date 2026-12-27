@@ -17,6 +17,7 @@ import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@
 import { matchesHostModelProviderAllowlist, stripXaiSubscriptionModelPrefix } from '../../shared/pluginEngines.js';
 import { getActiveCatalog, getBaseOfficialCatalog, getPublishedProviderPresets } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
+import { lunaChatToolPayload } from './pi-provider-transport.js';
 import {
   getProviderRouteCredentialRevision,
   isProviderRouteMutationInProgress,
@@ -549,8 +550,11 @@ export async function openPluginHarnessModelProxy(
         } });
         return;
       }
-      const outboundBody = { ...forwarded, model: route.upstreamModelId };
-      if (isGemini) Reflect.deleteProperty(outboundBody, 'model');
+      const pinnedBody = { ...forwarded, model: route.upstreamModelId };
+      if (isGemini) Reflect.deleteProperty(pinnedBody, 'model');
+      const outboundBody = route.protocol === 'openai-chat'
+        ? lunaChatToolPayload(pinnedBody, { api: 'openai-completions', id: route.upstreamModelId })
+        : pinnedBody;
       const upstreamRes = await ports.outboundFetch(upstreamUrl, {
         method: 'POST',
         headers: forwardHeaders,

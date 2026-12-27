@@ -155,7 +155,8 @@ const workPattern = new RegExp(
   `^cpu=${duration}/${duration}\\|bg=${duration}\\|svc=(?:none|chat|work|upload|multiple|unknown)` +
   `\\|link=(?:stopped|connecting|online|unknown)\\|win=${duration}\\|q=${count}/${count}` +
   `\\|rc=${count}\\|retry=${count}\\|io=${duration}\\|to=${count}` +
-  `(?:\\|thr=(?:idle|js|modules|ui|render|gc|net|webview|media|binder|other|u)\\|js=${duration}\\|by=(?:js|native))?$`,
+  `(?:\\|thr=(?:idle|js|modules|ui|render|gc|net|webview|media|binder|other|inherit|tap|pool|kotlin|expo|image|art|cindy|u)` +
+  `\\|js=${duration}\\|by=(?:js|native)(?:\\|top=(?:(?:0|25|50|75)/(?:0|25|50|75)|u/u))?)?$`,
 );
 const resourcePattern = /^(?:main|webview|other|unknown)\|(?:cpu=\d{1,3}%\|win=\d{1,9}s\|bg=\d{1,9}s\|limit=\d{1,3}%|cpu|binder|other|none)$/;
 const processClassPattern = /^(?:main|webview|other|unknown)$/;

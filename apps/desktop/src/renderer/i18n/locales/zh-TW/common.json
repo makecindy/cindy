@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "無法確認設定檔目錄或背景服務的身分。請保留原始檔案、確認設定檔位置，並將下方代碼提供給支援團隊。",
     "HOST_OFFLINE": "無法連線至 Cindy 背景服務。請先啟動本機的 Cindy 背景服務，再開啟 Cindy。",
     "HOST_BUSY": "Cindy 背景服務正在啟動或忙碌中。請稍後再試，若仍無回應，請將下方代碼提供給支援團隊。",
-    "HANDOVER_PENDING": "設定檔切換尚未完成。請啟動相同或更新版本的 Cindy 背景服務以繼續切換。請勿降版或手動刪除檔案。"
+    "HANDOVER_PENDING": "設定檔切換尚未完成。請啟動相同或更新版本的 Cindy 背景服務以繼續切換。請勿降版或手動刪除檔案。",
+    "ROUTINES_WAITING": "部分夥伴的舊版例行任務尚未轉成自動化，Cindy 暫未切換到背景服務，任務與資料都保留在原處。請重新開啟 Cindy 再試一次。若仍看到這則提示，請將下方的夥伴名單傳給支援團隊。"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",
@@ -3400,7 +3401,9 @@
         "downloadingTooltip": "新版本正在背景下載，完成後可在主畫面重新啟動更新",
         "downloadingTooltipVersion": "新版本 {{version}} 正在背景下載，完成後可在主畫面重新啟動更新",
         "readyTooltip": "新版本已就緒，可在主畫面重新啟動以套用更新",
-        "readyTooltipVersion": "新版本 {{version}} 已就緒，可在主畫面重新啟動以套用更新"
+        "readyTooltipVersion": "新版本 {{version}} 已就緒，可在主畫面重新啟動以套用更新",
+        "downloadingProgressLabel": "更新下載進度",
+        "downloadingProgressLabelVersion": "正在下載新版本 {{version}}"
       },
       "hostVersionLabel": "背景服務的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 背景服務更新，此版本暫不支援從視窗更新。",
@@ -3611,6 +3614,7 @@
         "legacyImagesClearConfirmButton": "清理圖片快取",
         "legacyImagesCleared": "圖片快取已清理",
         "legacyImagesClearFailed": "無法清理圖片快取，請重試",
+        "legacyImagesClearUnavailable": "清理圖片快取暫時無法使用",
         "chatAttachmentsLabel": "訊息附件快取目錄",
         "chatAttachmentsDescription": "傳送的部分附件會儲存在這裡。Cindy 不會自動掃描或清理此目錄；刪除檔案後，歷史訊息中的附件可能無法開啟。",
         "chatAttachmentsOpenButton": "開啟目錄",
@@ -6589,7 +6593,7 @@
     },
     "auxiliaryModels": {
       "title": "輔助模型",
-      "description": "用於任務自動命名和 AI 重新命名、輸入框推薦指令、Help、置頂任務摘要、IM / 飛書標題與群組上下文判斷、定時任務指令碼、插件快問快答的「跟隨預設」，以及自備金鑰的語音潤色。",
+      "description": "用於任務自動命名和 AI 重新命名、輸入框推薦指令、Help、置頂任務摘要、上次進展回顧、IM / 飛書標題與群組上下文判斷、定時任務指令碼、插件快問快答的「跟隨預設」，以及自備金鑰的語音潤色。",
       "automatic": "自動推薦",
       "customize": "自訂",
       "preferred": {
@@ -6936,6 +6940,13 @@
         "description": "在對話正文左側顯示一列提問刻度：懸停預覽提問和回答開頭，點選跳回那一輪。僅在提問較多且視窗足夠寬時出現。"
       },
       "toggleAria": "切換提問導覽列"
+    },
+    "sessionRecap": {
+      "cell": {
+        "label": "顯示上次進展回顧",
+        "description": "回到安靜了一段時間的任務時，自動用一小段話說明做到哪了、下一步是什麼。由輔助模型產生，不會寫入對話，也不會傳送給 Agent。"
+      },
+      "toggleAria": "切換上次進展回顧"
     },
     "worktreeModelNaming": {
       "cell": {
@@ -13306,6 +13317,10 @@
     "completeSignIn": "完成登入",
     "preparing": "正在連線登入服務",
     "preparingSubtitle": "將為你載入當前區域可用的登入方式",
+    "localBlocked": "本機資料暫時無法使用",
+    "stalledInstance": "另一個 Cindy 正在使用本機資料，可能已停止回應。請先結束它，再繼續啟動。",
+    "quitOtherInstance": "請結束正在使用本機資料的另一個 Cindy，再重試。",
+    "localRetry": "暫時無法存取本機資料，請稍後重試。",
     "recoveringTitle": "正在恢復登入狀態",
     "recoveringSubtitle": "已保留你的登入狀態，連線恢復後會自動進入",
     "signInAnotherWay": "使用其他帳號登入",
@@ -14771,7 +14786,13 @@
       "confirmAria": "重啟並套用更新；符合條件的對話任務會在重啟後自動繼續，背景工作會被中止",
       "cancelAria": "取消更新",
       "dismiss": "稍後再說",
-      "dismissAria": "關閉更新提示，稍後再決定"
+      "dismissAria": "關閉更新提示，稍後再決定",
+      "downloadingTitle": "正在下載新版本 {{version}}",
+      "downloadingTitleNoVersion": "正在下載新版本",
+      "downloadingSubtitle": "下載完成後可重新啟動更新",
+      "downloadingLabel": "下載進度",
+      "downloadingTooltip": "正在下載更新",
+      "downloadingTooltipVersion": "正在下載更新 {{version}}"
     },
     "notice": {
       "title": "更新公告",
@@ -14912,6 +14933,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "檢視版本日誌",
       "reopenUpdateBanner": "有更新待重啟，點選檢視",
+      "reopenDownloadingBanner": "正在下載更新，點選檢視",
       "downloadMobile": "下載 Cindy 行動版"
     },
     "accountSwitcher": {
@@ -15009,6 +15031,7 @@
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
       "silentTasks": "靜默任務",
+      "channelSessions": "訊息平台任務",
       "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
       "outputs": "輸出內容",
@@ -15893,6 +15916,8 @@
         "threadRecent": "話題裡最近的訊息",
         "threadNew": "話題裡的新訊息",
         "replyingTo": "回覆「{{name}}」：{{text}}",
+        "skippedEmptyFile": "已略過空白檔案",
+        "skippedOversizedFile": "已略過超出大小限制的檔案",
         "filesUnavailable": "部分連結指向資料夾、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
         "modelFallback": "預設模型未確定或無法使用，已改用執行電腦上的 {{model}}。",
@@ -16782,6 +16807,7 @@
       "switchDescription": "從現在起 {{name}} 在「{{device}}」上執行，對話紀錄一起帶過去。工作目錄、連線和本機檔案留在原來的電腦上。",
       "switchAction": "換到「{{device}}」",
       "switched": "{{name}} 已換到「{{device}}」執行",
+      "taskListAfterSwitch": "更換主力電腦不會移動側邊欄裡的任務。要重新整理原電腦的任務清單，仍需連線到那台電腦。",
       "operationResultUnknown": "夥伴操作的結果尚未確認。請先更新狀態，再決定是否重試。",
       "switchConflict": "{{name}} 的主力電腦已經變了，這次沒有更換",
       "switchOffline": "連線不上，{{name}} 的主力電腦沒有變",
@@ -16920,6 +16946,8 @@
       "feishuReply": {
         "reactions": "表情回應",
         "reactionsHint": "收到訊息時，自動以表情符號回應。",
+        "directTopics": "私聊話題",
+        "directTopicsHint": "每則新的私聊訊息會開啟獨立話題。在話題內回覆可延續原對話。",
         "progressCard": "工作進度卡",
         "progressCardHint": "關閉後不顯示工作進度。通常等任務完成後以新訊息傳送回覆。在提問或要求確認前，仍可能先傳出部分回覆文字。",
         "saveFailed": "沒有儲存成功，請重試。"
@@ -17681,7 +17709,8 @@
           "formDone": "已處理",
           "formSubmit": "送出",
           "thinking": "思考中…",
-          "uploadedImageAlt": "圖片"
+          "uploadedImageAlt": "圖片",
+          "imagesUndelivered_other": "⚠️ 有 {{count}} 張圖片未傳送（超出單次上限、圖片無法讀取，或上傳/傳送失敗）。"
         },
         "common": {
           "cardExpired": "卡片已過期",
@@ -19555,6 +19584,8 @@
       "mcpCancel": "取消",
       "alwaysAllowScoped": "本任務都允許 {{scope}}",
       "alwaysAllowScopedHint": "作用於整個任務，且只限這裡列出的範圍。",
+      "scopeEditFolder": "修改「{{path}}」中的檔案",
+      "scopeAccessFolder": "存取「{{path}}」中的檔案（修改依目前權限）",
       "alwaysAllowSessionHint": "作用於整個任務，不只是這一次請求。",
       "alwaysAllowForgePlugin": "始終允許",
       "alwaysAllowForgePluginHint": "後續從同一目錄更新此本機開發的插件時不再彈窗確認。",
@@ -20078,6 +20109,11 @@
     "verificationFailed": "暫時無法確認 ChatGPT 登入是否已恢復，請重新檢測。"
   },
   "chat": {
+    "sessionRecap": {
+      "title": "上次進展",
+      "autoGenerated": "自動產生",
+      "dismiss": "關閉回顧"
+    },
     "routeRecovery": {
       "retrying": "正在自動重試",
       "retryCurrentSource": "正在重試目前的來源",
@@ -25162,6 +25198,28 @@
       "importSuccess": "{{name}} 已匯入{{suffix}}",
       "importFailed": "匯入技能失敗"
     },
+    "idle": {
+      "notice_one": "有 {{count}} 個技能很久沒用",
+      "notice_other": "有 {{count}} 個技能很久沒用",
+      "noticeDescription": "這台電腦上近 {{days}} 天沒有它們的使用記錄。",
+      "review": "檢視",
+      "dismiss": "不再提醒這些技能",
+      "title": "很久沒用的技能",
+      "description": "這台電腦上近 {{days}} 天沒有使用記錄，更早的使用可能未被記錄。停用不會刪除技能，可隨時在技能詳情裡重新啟用。",
+      "lastUsed": "上次使用：{{date}}",
+      "noRecord": "近 {{days}} 天無記錄",
+      "selectAll": "全選",
+      "disable": "停用",
+      "disableSelected_one": "停用 {{count}} 個技能",
+      "disableSelected_other": "停用 {{count}} 個技能",
+      "disabled_one": "已停用 {{count}} 個技能，開啟或重新啟動 Agent 後生效",
+      "disabled_other": "已停用 {{count}} 個技能，開啟或重新啟動 Agent 後生效",
+      "undo": "復原",
+      "disableFailed_one": "有 {{count}} 個技能未能停用，請重試",
+      "disableFailed_other": "有 {{count}} 個技能未能停用，請重試",
+      "enableFailed_one": "有 {{count}} 個技能未能重新啟用，請重試",
+      "enableFailed_other": "有 {{count}} 個技能未能重新啟用，請重試"
+    },
     "builtIn": {
       "official": "官方",
       "officialDetail": "由 Cindy 隨應用程式提供並維護。",
@@ -26020,6 +26078,8 @@
       "createTogether": "傳送第一句話時，任務和團隊一起建立",
       "recheckTeam": "任務所在電腦已更換，請先核對團隊成員的設定。",
       "recheckMember": "請在任務所在電腦上核對這位成員的設定。",
+      "recheckLeadProject": "任務專案已更換，請先核對團隊成員的 worktree 設定。",
+      "recheckLeadProjectMember": "Lead 專案已更換，請核對這位成員的 worktree 設定。",
       "teamCount_other": "團隊 · {{count}} 人",
       "members": "已設定成員：{{names}}",
       "sendAndEnable": "傳送並開啟協同",
@@ -29370,6 +29430,10 @@
       "title": "Cindy 上次的介面處理程序崩潰了",
       "description": "主視窗的介面處理程序崩潰，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
     },
+    "rendererOom": {
+      "title": "Cindy 上次的介面處理程序記憶體不足",
+      "description": "介面處理程序因記憶體不足結束，導致 Cindy 關閉。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
     "diagnose": "診斷問題",
     "later": "暫不處理",
     "logExcerpt": "相關日誌（節錄，可能不完整）",
@@ -29694,6 +29758,7 @@
       "deleteMergedRouteConfirmDescription": "已經開始的任務不受影響。",
       "delete": "刪除",
       "cancel": "取消",
+      "saveConflict": "智慧路由已在其他地方變更，這次未儲存。請確認最新設定後重試。",
       "saveFailed": "沒有儲存成功，請重試。",
       "exceptions": {
         "title": "例外",
@@ -30501,8 +30566,7 @@
     "pickUiUnsupported": "遠端插件呼叫暫不支援在本機選擇檔案或目錄，請到插件安裝裝置操作",
     "localControlDisabled": "本機已關閉對目標電腦的遠端控制，請在目前裝置的 Cindy 設定中重新開啟。",
     "localRevoked": "本機已撤銷與目標電腦的遠端存取授權，請在目前裝置的 Cindy 設定中重新授權。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "關閉",
     "message": "視窗因記憶體不足已自動復原，正在執行的工作已保留。",

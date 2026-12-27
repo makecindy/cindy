@@ -174,6 +174,7 @@ export interface PiTranslateContext {
   finalAssistantStopReason: string | null;
   replyPhase: 'delivered' | 'agent-ended' | 'threshold-compaction' | null;
   pendingAssistantError: PiPendingAssistantError | null;
+  requestWindowExceeded?: boolean;
   terminalAssistantErrorEmitted: boolean;
   turnWallClockStartedAt: number;
   tokenSpeed: CalibratedTokenSpeedMeter;
@@ -1252,6 +1253,7 @@ function translatePiEventInternal(
       return;
     }
     case 'agent_start': {
+      ctx.requestWindowExceeded = false;
       ctx.pendingModelRequest = undefined;
       ctx.replyPhase = null;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
@@ -1672,7 +1674,12 @@ function translatePiEventInternal(
           ? Math.round(calibratedElapsedMs)
           : ctx.generationDurationMs;
       const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx);
-      const pendingAssistantError = hostAbortRequested ? null : ctx.pendingAssistantError;
+      const pendingAssistantError = hostAbortRequested ? null : ctx.requestWindowExceeded ? {
+        message: 'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.',
+        sdkError: 'Pi estimated context overflow before sending the request',
+        reason: CONTEXT_OVERFLOW_REASON,
+      } : ctx.pendingAssistantError;
+      ctx.requestWindowExceeded = false;
       const outputLimited = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
         && ctx.finalAssistantStopReason === 'length';

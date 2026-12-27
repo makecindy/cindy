@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { randomUUID } from 'node:crypto';
 import { transferableAbortController } from 'node:util';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -251,6 +252,15 @@ function renderSessionView(sessionId: string) {
   </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
 }
 
+function findReplyAfterComposerFocus(content: string) {
+  return waitFor(() => {
+    const composer = document.querySelector('[contenteditable="true"]');
+    expect(composer).not.toBeNull();
+    expect(document.activeElement).toBe(composer);
+    return screen.getByText(content);
+  }, { timeout: 4_000 });
+}
+
 it('carries the current Pi SDK error from the stream to live details and diagnosis before reload', async () => {
   const row: Session = { ...session('Live failure'), id: 'live-pi-error', source: 'desktop', agentKind: 'pi' };
   const message = { id: 'stored', sessionId: row.id, clientId: 'input', role: 'user', content: 'Check image', createdAt: row.createdAt };
@@ -344,7 +354,6 @@ it.each([
     sessionsStore.reset();
   }
 });
-
 it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
   const { invoke } = installSessionViewApi();
   formerCopyFirst();
@@ -367,7 +376,7 @@ it('keeps the real session composer writable and sends to the new home with an o
 
 it.each(['selection', '/side'])('opens a companion follow-up via %s while the main turn runs', async entry => {
   const row: Session = {
-    ...session('Companion chat'), id: entry === 'selection' ? 'companion-selection' : 'companion-command',
+    ...session('Companion chat'), id: `companion-${randomUUID()}`,
     providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
   };
   const message = {
@@ -388,7 +397,7 @@ it.each(['selection', '/side'])('opens a companion follow-up via %s while the ma
       <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
     </MemoryRouter></FeatureSidebarSlotProvider>
   </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
-  const reply = await screen.findByText(message.content);
+  const reply = await findReplyAfterComposerFocus(message.content);
   const user = userEvent.setup();
   if (entry === 'selection') {
     const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue(
@@ -439,7 +448,7 @@ it.each(['selection', '/side'])('opens a companion follow-up via %s while the ma
 it.each(['selection', '/side'])('does not offer a side chat from a hidden companion main chat via %s', async entry => {
   h.botProfiles = [{ id: 'companion', name: 'Companion', enabled: true, status: 'active', hiddenAt: 123 } as BotProfile];
   const row: Session = {
-    ...session('Hidden companion chat'), id: entry === 'selection' ? 'hidden-companion-selection' : 'hidden-companion-command',
+    ...session('Hidden companion chat'), id: `hidden-companion-${randomUUID()}`,
     providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
   };
   const message = {
@@ -462,7 +471,7 @@ it.each(['selection', '/side'])('does not offer a side chat from a hidden compan
         <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
       </MemoryRouter></FeatureSidebarSlotProvider>
     </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
-    const reply = await screen.findByText(message.content);
+    const reply = await findReplyAfterComposerFocus(message.content);
     const user = userEvent.setup();
     if (entry === 'selection') {
       const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue(
