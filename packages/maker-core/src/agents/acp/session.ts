@@ -1124,6 +1124,8 @@ export class AcpSession {
   private readonly compactTimeoutMs: number;
   private readonly commandListGraceMs: number;
   private sendChain: Promise<void> = Promise.resolve();
+  private pendingSends = 0;
+  private hostOperationsInFlight = 0;
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
   private waitingForInteractionAnswer = 0;
@@ -1374,7 +1376,22 @@ export class AcpSession {
   }
 
   isTurnRunning(): boolean {
-    return this.turn !== null;
+    if (this.ended) return false;
+    return this.turn !== null || this.pendingPrompts.length > 0 || this.pendingSends > 0;
+  }
+
+  hasPendingHostOperation(): boolean {
+    if (this.ended) return false;
+    return this.hostOperationsInFlight > 0 || this.connection.hasPendingRequests;
+  }
+
+  private async withHostOperation<T>(operation: () => Promise<T>): Promise<T> {
+    this.hostOperationsInFlight += 1;
+    try {
+      return await operation();
+    } finally {
+      this.hostOperationsInFlight -= 1;
+    }
   }
 
   async hasLiveBackgroundWork(): Promise<boolean> {
@@ -1391,71 +1408,73 @@ export class AcpSession {
   }
 
   async syncMcpServers(opts?: { signal?: AbortSignal }): Promise<AgentMcpSyncResult> {
-    if (this.ended || this.reviewMode || this.hostToolsOnly || !this.resolveMcpServers) {
-      return { status: 'unsupported' };
-    }
-    const preview = await this.resolveMcpServers(true);
-    if (!preview) return { status: 'unsupported' };
-    let previewDiff: ReturnType<typeof diffMcpFingerprints>;
-    try {
-      const { accepted } = filterMcpServers(preview.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
-      const nextFingerprints = buildAcpMcpFingerprints(accepted, preview.providerFingerprints);
-      previewDiff = diffMcpFingerprints(this.mountedMcpFingerprints, nextFingerprints);
-    } finally {
-      preview.discard();
-    }
-    if (opts?.signal?.aborted || this.ended) return { status: 'unchanged' };
-    if (!previewDiff.changed) return { status: 'unchanged' };
-    if (!this.initializeResult.mcpHotReload) {
-      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
-    }
-    const live = await this.resolveMcpServers(false);
-    if (!live) {
-      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
-    }
-    let committed = false;
-    try {
-      const { accepted } = filterMcpServers(live.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
-      const missingRequired = this.requiredMcpServers.filter((name) => !accepted.some((server) => server.name === name));
-      if (this.ended || opts?.signal?.aborted) {
-        return { status: 'unchanged' };
+    return this.withHostOperation(async () => {
+      if (this.ended || this.reviewMode || this.hostToolsOnly || !this.resolveMcpServers) {
+        return { status: 'unsupported' };
       }
-      if (missingRequired.length > 0) {
-        return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
-      }
-      const liveFingerprints = buildAcpMcpFingerprints(accepted, live.providerFingerprints);
-      const liveDiff = diffMcpFingerprints(this.mountedMcpFingerprints, liveFingerprints);
-      if (!liveDiff.changed) {
-        return { status: 'unchanged' };
-      }
+      const preview = await this.resolveMcpServers(true);
+      if (!preview) return { status: 'unsupported' };
+      let previewDiff: ReturnType<typeof diffMcpFingerprints>;
       try {
-        await this.connection.request(ACP_SET_MCP_SERVERS_METHOD, {
-          sessionId: this.id,
-          mcpServers: accepted,
-        });
-      } catch (error) {
-        this.logger?.warn('acp: native MCP hot-reload failed; falling back to recycle if resumable', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        const { accepted } = filterMcpServers(preview.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
+        const nextFingerprints = buildAcpMcpFingerprints(accepted, preview.providerFingerprints);
+        previewDiff = diffMcpFingerprints(this.mountedMcpFingerprints, nextFingerprints);
+      } finally {
+        preview.discard();
+      }
+      if (opts?.signal?.aborted || this.ended) return { status: 'unchanged' };
+      if (!previewDiff.changed) return { status: 'unchanged' };
+      if (!this.initializeResult.mcpHotReload) {
         return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
       }
-      if (this.ended) {
-        return { status: 'unchanged' };
+      const live = await this.resolveMcpServers(false);
+      if (!live) {
+        return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
       }
-      live.commit();
-      committed = true;
-      this.acceptedMcpServers = accepted.map((server) => server.name);
-      this.mountedMcpFingerprints = liveFingerprints;
-      this.onVendorOptionsChange?.({ cindyRuntimeMcpServerNames: [...this.acceptedMcpServers] });
-      return {
-        status: 'synced',
-        added: liveDiff.added,
-        removed: liveDiff.removed,
-        updated: liveDiff.updated,
-      };
-    } finally {
-      if (!committed) live.discard();
-    }
+      let committed = false;
+      try {
+        const { accepted } = filterMcpServers(live.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
+        const missingRequired = this.requiredMcpServers.filter((name) => !accepted.some((server) => server.name === name));
+        if (this.ended || opts?.signal?.aborted) {
+          return { status: 'unchanged' };
+        }
+        if (missingRequired.length > 0) {
+          return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+        }
+        const liveFingerprints = buildAcpMcpFingerprints(accepted, live.providerFingerprints);
+        const liveDiff = diffMcpFingerprints(this.mountedMcpFingerprints, liveFingerprints);
+        if (!liveDiff.changed) {
+          return { status: 'unchanged' };
+        }
+        try {
+          await this.connection.request(ACP_SET_MCP_SERVERS_METHOD, {
+            sessionId: this.id,
+            mcpServers: accepted,
+          });
+        } catch (error) {
+          this.logger?.warn('acp: native MCP hot-reload failed; falling back to recycle if resumable', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+        }
+        if (this.ended) {
+          return { status: 'unchanged' };
+        }
+        live.commit();
+        committed = true;
+        this.acceptedMcpServers = accepted.map((server) => server.name);
+        this.mountedMcpFingerprints = liveFingerprints;
+        this.onVendorOptionsChange?.({ cindyRuntimeMcpServerNames: [...this.acceptedMcpServers] });
+        return {
+          status: 'synced',
+          added: liveDiff.added,
+          removed: liveDiff.removed,
+          updated: liveDiff.updated,
+        };
+      } finally {
+        if (!committed) live.discard();
+      }
+    });
   }
 
   private hasBackgroundWork(): boolean {
@@ -1502,6 +1521,7 @@ export class AcpSession {
     this.assertOrcaTools();
     const gate = this.turnGate(opts);
     const generation = this.stopGeneration;
+    this.pendingSends += 1;
     const accepted = this.sendChain.then(async () => {
       if (this.reviewMode) {
         await assertReviewMessageContentPaths(message.content, this.cwd, this.reviewReadGrants);
@@ -1529,6 +1549,8 @@ export class AcpSession {
       }
       this.pendingPrompts.push(queued);
       this.pump();
+    }).finally(() => {
+      this.pendingSends -= 1;
     });
     this.sendChain = accepted.catch(() => {});
     return accepted;
@@ -1663,18 +1685,20 @@ export class AcpSession {
   }
 
   async setModel(model: string, opts?: { effort?: Effort }): Promise<void> {
-    if (model === this.byokRouteModel && opts?.effort) {
-      await this.setEffort(opts.effort);
-      return;
-    }
-    await this.selectModel(model);
-    if (opts?.effort) {
-      try {
+    return this.withHostOperation(async () => {
+      if (model === this.byokRouteModel && opts?.effort) {
         await this.setEffort(opts.effort);
-      } catch (error) {
-        this.logger?.debug('acp: effort not applied after model switch', { error: String(error) });
+        return;
       }
-    }
+      await this.selectModel(model);
+      if (opts?.effort) {
+        try {
+          await this.setEffort(opts.effort);
+        } catch (error) {
+          this.logger?.debug('acp: effort not applied after model switch', { error: String(error) });
+        }
+      }
+    });
   }
 
   private async selectModel(model: string): Promise<void> {
@@ -1701,32 +1725,36 @@ export class AcpSession {
   }
 
   async setEffort(effort: Effort): Promise<void> {
-    if (this.byokModelEffort) {
-      if (!this.byokModelEffort.set(effort)) {
-        throw new RangeError('The selected effort is not offered by this enterprise model.');
+    return this.withHostOperation(async () => {
+      if (this.byokModelEffort) {
+        if (!this.byokModelEffort.set(effort)) {
+          throw new RangeError('The selected effort is not offered by this enterprise model.');
+        }
+        return;
       }
-      return;
-    }
-    const option = findEffortOption(this.configOptions);
-    const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
-    if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
-    if (option.currentValue !== mapped.value) {
-      this.effortOverridden = true;
-      await this.setConfigValue(option.id, mapped.value);
-    }
+      const option = findEffortOption(this.configOptions);
+      const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
+      if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
+      if (option.currentValue !== mapped.value) {
+        this.effortOverridden = true;
+        await this.setConfigValue(option.id, mapped.value);
+      }
+    });
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
-    if (this.reviewMode) return;
-    if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
-      throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
-    }
-    const previousEffective = this.permissionMode;
-    this.applyPermissionMode(mode);
-    if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
-      this.directoryGrantsDirty = true;
-    }
-    await this.applyAgentMode(mode);
+    return this.withHostOperation(async () => {
+      if (this.reviewMode) return;
+      if (mode === 'auto' && !this.capabilities.permissionModes.some((entry) => entry.id === 'auto')) {
+        throw new NotSupportedError("permissionMode='auto'", { supported: false, reason: 'sdk-missing' });
+      }
+      const previousEffective = this.permissionMode;
+      this.applyPermissionMode(mode);
+      if (!this.initialDirectoryBriefingPending && previousEffective !== this.permissionMode) {
+        this.directoryGrantsDirty = true;
+      }
+      await this.applyAgentMode(mode);
+    });
   }
 
   getPlanMode(): boolean | null {
@@ -1737,32 +1765,34 @@ export class AcpSession {
   }
 
   async setPlanMode(enabled: boolean): Promise<void> {
-    if (this.reviewMode) return;
-    const option = findModeOption(this.configOptions);
-    const mapped = mapModeValues(option);
-    const planEntry = mapped.find((entry) => entry.mode === 'plan');
-    if (!option || !planEntry) {
-      throw new NotSupportedError('planMode', { supported: false, reason: 'sdk-missing' });
-    }
-    if (enabled) {
-      this.rememberNonPlanMode();
-      if (option.currentValue !== planEntry.value) {
-        await this.setConfigValue(option.id, planEntry.value);
+    return this.withHostOperation(async () => {
+      if (this.reviewMode) return;
+      const option = findModeOption(this.configOptions);
+      const mapped = mapModeValues(option);
+      const planEntry = mapped.find((entry) => entry.mode === 'plan');
+      if (!option || !planEntry) {
+        throw new NotSupportedError('planMode', { supported: false, reason: 'sdk-missing' });
+      }
+      if (enabled) {
+        this.rememberNonPlanMode();
+        if (option.currentValue !== planEntry.value) {
+          await this.setConfigValue(option.id, planEntry.value);
+          this.invalidateReviewContext();
+        }
+        return;
+      }
+      if (option.currentValue !== planEntry.value) return;
+      const targetValue =
+        (this.lastNonPlanModeValue && option.options.some((entry) => entry.value === this.lastNonPlanModeValue)
+          ? this.lastNonPlanModeValue
+          : undefined)
+        ?? mapped.find((entry) => entry.mode === 'default')?.value
+        ?? mapped.find((entry) => entry.mode !== 'plan')?.value;
+      if (targetValue && targetValue !== option.currentValue) {
+        await this.setConfigValue(option.id, targetValue);
         this.invalidateReviewContext();
       }
-      return;
-    }
-    if (option.currentValue !== planEntry.value) return;
-    const targetValue =
-      (this.lastNonPlanModeValue && option.options.some((entry) => entry.value === this.lastNonPlanModeValue)
-        ? this.lastNonPlanModeValue
-        : undefined)
-      ?? mapped.find((entry) => entry.mode === 'default')?.value
-      ?? mapped.find((entry) => entry.mode !== 'plan')?.value;
-    if (targetValue && targetValue !== option.currentValue) {
-      await this.setConfigValue(option.id, targetValue);
-      this.invalidateReviewContext();
-    }
+    });
   }
 
   async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
@@ -1874,30 +1904,32 @@ export class AcpSession {
   }
 
   async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }): Promise<ManualCompactResult> {
-    this.assertOpenForCompaction();
-    await this.awaitAgentCommands();
-    this.assertOpenForCompaction();
-    if (!this.agentCommands.has(ACP_COMPACT_COMMAND)) {
-      throw new NotSupportedError('manualCompact', {
-        supported: false,
-        reason: 'sdk-missing',
-        message: 'This plugin engine does not offer its own /compact command.',
-      });
-    }
-    if (instructions?.trim()) {
-      throw Object.assign(
-        new Error('This plugin engine compacts with its own /compact command, which takes no focus instructions.'),
-        { code: 'UNSUPPORTED_CAPABILITY' },
-      );
-    }
-    this.assertIdleForCompaction();
-    if (this.resumeOutcome === 'new' && this.turnSeq === 0) return { noop: true };
-    await beforeDispatch?.();
-    this.assertOpenForCompaction();
-    this.assertIdleForCompaction();
-    const assertCurrent = beforeDispatch?.assertCurrent;
-    assertCurrent?.();
-    return this.runCompaction(assertCurrent);
+    return this.withHostOperation(async () => {
+      this.assertOpenForCompaction();
+      await this.awaitAgentCommands();
+      this.assertOpenForCompaction();
+      if (!this.agentCommands.has(ACP_COMPACT_COMMAND)) {
+        throw new NotSupportedError('manualCompact', {
+          supported: false,
+          reason: 'sdk-missing',
+          message: 'This plugin engine does not offer its own /compact command.',
+        });
+      }
+      if (instructions?.trim()) {
+        throw Object.assign(
+          new Error('This plugin engine compacts with its own /compact command, which takes no focus instructions.'),
+          { code: 'UNSUPPORTED_CAPABILITY' },
+        );
+      }
+      this.assertIdleForCompaction();
+      if (this.resumeOutcome === 'new' && this.turnSeq === 0) return { noop: true };
+      await beforeDispatch?.();
+      this.assertOpenForCompaction();
+      this.assertIdleForCompaction();
+      const assertCurrent = beforeDispatch?.assertCurrent;
+      assertCurrent?.();
+      return this.runCompaction(assertCurrent);
+    });
   }
 
   private assertOpenForCompaction(): void {
@@ -1905,7 +1937,7 @@ export class AcpSession {
   }
 
   private assertIdleForCompaction(): void {
-    if (this.turn || this.pendingPrompts.length > 0 || this.hasBackgroundWork()) {
+    if (this.isTurnRunning() || this.hasBackgroundWork()) {
       throw Object.assign(new Error('Cannot compact while the plugin engine is working'), { code: 'SESSION_RUNNING' });
     }
   }

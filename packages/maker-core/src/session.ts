@@ -1757,7 +1757,8 @@ export class Session {
       return false;
     }
     try {
-      if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) {
+      if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0
+        || this.handle.hasActiveBackgroundWork?.() === true) {
         return false;
       }
     } catch {

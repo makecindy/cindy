@@ -228,7 +228,7 @@ describe('Session close lifecycle', () => {
     expect(handle.close).toHaveBeenCalledOnce();
   });
 
-  it.each(['task', 'continuation', 'unavailable'] as const)(
+  it.each(['task', 'continuation', 'unavailable', 'activeBackground', 'activeBackgroundUnavailable'] as const)(
     'keeps an idle runtime alive while background %s remains', async (kind) => {
       const { session, handle } = liveTurn(false);
       let busy = true;
@@ -238,6 +238,10 @@ describe('Session close lifecycle', () => {
         return busy && kind === 'task' ? [{ taskId: 'bash', taskType: 'local_bash' }] : [];
       };
       handle.countPendingWakeContinuations = () => busy && kind === 'continuation' ? 1 : 0;
+      handle.hasActiveBackgroundWork = () => {
+        if (busy && kind === 'activeBackgroundUnavailable') throw new Error('background work unavailable');
+        return busy && kind === 'activeBackground';
+      };
       try {
         expect(session.hasRecyclableProjectResourceDrift()).toBe(false);
         await expect(session.closeIfIdle()).resolves.toBe(false);

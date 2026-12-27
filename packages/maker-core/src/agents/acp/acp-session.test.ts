@@ -3349,6 +3349,174 @@ describe('AcpSession model and effort', () => {
     await expect(session.setModel('gpt-x')).rejects.toThrow('does not offer');
   });
 
+  it('keeps the runtime open across in-flight ACP model and effort config requests', async () => {
+    const modelChoice = deferred<AcpRecord>();
+    const effortChoice = deferred<AcpRecord>();
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      configOptions,
+      handlers: {
+        'session/set_config_option': (params) =>
+          params.configId === 'model' ? modelChoice.promise : effortChoice.promise,
+      },
+    });
+    const handle = await openAcpSession({ transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' } });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    const changing = session.setModel('v4-pro', { effort: 'low' });
+    try {
+      expect(agent.methods().at(-1)).toBe('session/set_config_option');
+      expect(session.hasPendingHostOperation()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      modelChoice.resolve({});
+      expect(session.hasPendingHostOperation()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(2));
+      expect(session.hasPendingHostOperation()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      effortChoice.resolve({});
+      await changing;
+      expect(session.hasPendingHostOperation()).toBe(false);
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally {
+      modelChoice.resolve({});
+      effortChoice.resolve({});
+      await changing.catch(() => {});
+      await session.close();
+    }
+  });
+
+  it('keeps the runtime open while compactSession awaits pre-dispatch work before sending /compact', async () => {
+    const beforeDispatch = deferred<void>();
+    const agent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    agent.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact' }] }, 'old-1');
+    const compact = session.compactSession(undefined, () => beforeDispatch.promise);
+    try {
+      await vi.waitFor(() => expect(session.hasPendingHostOperation()).toBe(true));
+      expect(agent.prompts).toHaveLength(0);
+      expect(await session.closeIfIdle()).toBe(false);
+      beforeDispatch.resolve();
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(await session.closeIfIdle()).toBe(false);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({});
+      expect(session.hasPendingHostOperation()).toBe(false);
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally {
+      beforeDispatch.resolve();
+      agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+      await compact.catch(() => {});
+      await session.close();
+    }
+  });
+
+  it('treats queued prompts and async prompt preparation as running before a turn starts', async () => {
+    const image = deferred<Uint8Array>();
+    const refresh = deferred<string>();
+    const agent = createFakeAgent({
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      readFile: () => image.promise,
+      refreshDurableBriefing: () => refresh.promise,
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    const preparing = handle.send({
+      type: 'user',
+      content: [{ type: 'image', path: '/w/pic.png' }],
+    });
+    try {
+      expect(handle.isTurnRunning()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      image.resolve(new Uint8Array([1, 2, 3]));
+      await preparing;
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await handle.send({ type: 'user', content: 'follow-up after compaction' });
+      agent.update({ sessionUpdate: 'usage_update', size: 1000, used: 100, _meta: { cindy: { compacted: true } } });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(agent.prompts).toHaveLength(1);
+      expect(handle.isTurnRunning()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+      refresh.resolve('refreshed briefing');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(handle.isTurnRunning()).toBe(false));
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally {
+      image.resolve(new Uint8Array([1, 2, 3]));
+      refresh.resolve('refreshed briefing');
+      await preparing.catch(() => {});
+      for (const prompt of agent.prompts) prompt.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    }
+  });
+
+  it('keeps the runtime open while an incoming background permission request or background tool is active', async () => {
+    let now = 1_000;
+    const permission = deferred<InteractionDecision>();
+    const agent = createFakeAgent({ agentCapabilities: { loadSession: true } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, now: () => now,
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    session.setInteractionListener(() => permission.promise);
+    let reply: Promise<AcpRecord> | undefined;
+    try {
+      await session.send('run background tool');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'git push', status: 'in_progress' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+      expect(handle.hasActiveBackgroundWork()).toBe(true);
+      expect(await session.closeIfIdle()).toBe(false);
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-1', status: 'completed' });
+      now += 30_001;
+      expect(handle.hasActiveBackgroundWork()).toBe(false);
+
+      reply = agent.requestPermission({
+        toolCall: { toolCallId: 'bg-perm', title: 'write file', kind: 'edit' },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      await vi.waitFor(() => expect(session.hasPendingHostOperation()).toBe(true));
+      expect(await session.closeIfIdle()).toBe(false);
+
+      permission.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(reply).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      await vi.waitFor(() => expect(session.hasPendingHostOperation()).toBe(false));
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-perm', status: 'completed' });
+      now += 30_001;
+      expect(handle.hasActiveBackgroundWork()).toBe(false);
+      expect(await session.closeIfIdle()).toBe(true);
+    } finally {
+      permission.resolve({ kind: 'permission', behavior: 'deny' });
+      await reply?.catch(() => {});
+      for (const prompt of agent.prompts) prompt.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    }
+  });
+
   it('reports ACP context for the confirmed selection and explicit image support', async () => {
     const choice = deferred<AcpRecord>();
     const next = configOptions.map(option =>

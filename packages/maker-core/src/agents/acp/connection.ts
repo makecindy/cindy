@@ -90,6 +90,10 @@ export class AcpConnection {
     return this.closedInfo;
   }
 
+  get hasPendingRequests(): boolean {
+    return this.pending.size > 0 || this.incoming.size > 0;
+  }
+
   nextRequestBytes(method: string, params: AcpRecord): number {
     return Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: this.nextId, method, params }));
   }
