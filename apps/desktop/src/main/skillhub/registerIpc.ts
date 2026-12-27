@@ -60,6 +60,7 @@ import {
   writeSkillFile,
 } from './scanner';
 import { computeSnapshotDiff, snapshotExists } from './snapshot';
+import { findIdleSkills } from './idleSkillsCore';
 import {
   getLocalSkillUsageDiagnosisContext,
   getLocalSkillUsageSummary,
@@ -358,9 +359,10 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       throw new Error('localDb not ready: app session switched during Skill usage query');
     }
   };
-  const scheduleUsageAnalyticsRefresh = (snapshot: CurrentDbClientSnapshot) => {
+  const scheduleUsageAnalyticsRefresh = (snapshot: CurrentDbClientSnapshot): boolean => {
     const promise = requestLocalSkillUsageAnalyticsRefresh(snapshot.client);
-    if (!promise || usageRefreshBroadcastPromise === promise) return;
+    if (!promise) return false;
+    if (usageRefreshBroadcastPromise === promise) return true;
     usageRefreshBroadcastPromise = promise;
     void promise
       .catch((err) => {
@@ -378,6 +380,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
         }
         if (usageRefreshBroadcastPromise === promise) usageRefreshBroadcastPromise = null;
       });
+    return true;
   };
 
   ipcMain.handle(
@@ -838,6 +841,21 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       return { success: true, exists: snapshotExists(name, getCurrentDataOwnerId()) };
     },
   );
+
+  ipcMain.handle('skillhub:get-idle-skills', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const records = localSkillsBySender.get(event.sender.id);
+    if (!records || scannedSkillRootsBySender.get(event.sender.id)?.ownerId !== getCurrentDataOwnerId()) {
+      throwIpcError('PRECONDITION_FAILED', 'Refresh the Skill list and retry');
+    }
+    const snapshot = captureUsageDbSnapshot();
+    const check = () => assertUsageDbSnapshotCurrent(snapshot);
+    const result = await findIdleSkills({
+      client: snapshot.client, records, refreshing: scheduleUsageAnalyticsRefresh(snapshot), check,
+    });
+    check();
+    return result;
+  });
 
   ipcMain.handle(
     'skillhub:get-usage-summary',

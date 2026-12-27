@@ -81,7 +81,6 @@ import {
   accountDirectory,
   accountOwnerPrefix,
   defaultPool,
-  deleteAccountBindings,
   readPool,
   readLegacyCodexAccountId,
   readLegacyCodexProviderId,
@@ -2029,7 +2028,9 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
         ...(accountKey ? { accountKey } : {}),
         paused: account.paused,
         running: state.running.get(keyOf(found.kind, account.id))?.size ?? 0,
-        usable: !account.paused && !disconnected && (!cached || (cached.auth.authenticated && !cached.unavailable)),
+        usable: !account.paused && !disconnected
+          && (account.id !== 'default' || defaultAccountBound(found.kind))
+          && (!cached || (cached.auth.authenticated && !cached.unavailable)),
         ...(supportedModelIds ? { supportedModelIds } : {}),
       };
     });
@@ -2106,6 +2107,7 @@ export function validateRoutedSubscriptionAccount(providerId: string, accountId:
     : !native ? 'not-in-target-pool'
       : cached?.unavailable ? 'account-read-failed'
         : native.paused || disconnectedFor(pool, ref.kind, accountId) || cached?.auth.authenticated === false
+          || (accountId === 'default' && !defaultAccountBound(ref.kind))
           ? 'unavailable' : null;
   if (status) log.warn('subscription route account could not be selected', { reason: status });
   return status === null;
@@ -2135,17 +2137,6 @@ export async function resetRoutedTaskSubscriptionAccount(
     await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));
     throw error;
   }
-}
-
-export async function clearSessionSubscriptionAccount(
-  sessionId: string,
-  providerId: string,
-): Promise<boolean> {
-  const ref = resolveSubscriptionPoolProvider(providerId);
-  if (!ref) return false;
-  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
-  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
-  return true;
 }
 
 export function subscriptionProviderAccountKeys(providerId: string): string[] | undefined {

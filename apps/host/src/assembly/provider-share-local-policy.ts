@@ -6,14 +6,14 @@ import {
   type ProviderShareLocalPolicySources,
 } from '../agent/wave4/providerShareLocalPolicyCore.js';
 
-type PluginEngineEntry = { providerId: string; name: string; models: ReadonlyArray<{ id: string; displayName?: string }> };
+import type { SharePolicyInputs } from '../agent/wave4/providerSharePolicyInputsCore.js';
 
 export interface HostProviderShareLocalPolicyDeps {
   remoteModelAccess: Pick<ReturnType<typeof createRemoteModelAccessStore>, 'read' | 'set' | 'setTokenLimit'>
     & Partial<Pick<ReturnType<typeof createRemoteModelAccessStore>, 'setOwnerTokenLimit'>>;
   owner?: ProviderShareLocalPolicySources['owner'];
   capturePolicy?: ProviderShareLocalPolicySources['capturePolicy'];
-  pluginEngines(): readonly PluginEngineEntry[];
+  pluginEngines: SharePolicyInputs['pluginEngines'];
   captureOwner(): () => void;
   assertCurrent(): void;
   usage?: ProviderShareLocalPolicySources['usage'];
@@ -44,7 +44,7 @@ export function createHostProviderShareLocalPolicy(deps: HostProviderShareLocalP
     ...(deps.listProviders ? { listProviders: deps.listProviders } : {}),
     ...(deps.shareLabel ? { shareLabel: deps.shareLabel } : {}),
     ...(deps.afterSaved ? { afterSaved: deps.afterSaved } : {}),
-    pluginEngine: providerId => deps.pluginEngines().find(entry => entry.providerId === providerId),
+    pluginEngine: async providerId => (await deps.pluginEngines(providerId)).find(entry => entry.providerId === providerId),
     captureOwner: () => deps.captureOwner(),
     assertCurrent: () => deps.assertCurrent(),
   });

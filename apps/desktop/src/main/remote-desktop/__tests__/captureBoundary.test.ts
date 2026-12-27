@@ -1607,7 +1607,7 @@ it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-
     'attempt',
   );
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const command = h.owner.send.mock.calls[0][1];
   expect(command).toMatchObject({
     op: 'offer',
@@ -1676,6 +1676,38 @@ it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), lockedCommand.id, 'answer');
   await locked;
 });
+
+it.each(['unknown', 'active'] as const)(
+  'starts a new locked Windows lease on native capture when Electron reports %s and still lists the display',
+  async (idleState) => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
+    const settings = { fps: 30, quality: 'auto', audio: false } as const;
+    const start = async () => {
+      const caps = await h.deps.capabilities();
+      const pending = h.deps.offer(
+        { lease: h.lease, display: { id: '1' } }, 'sdp', settings, caps.cursorOverlay, h.lease,
+      );
+      h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+      await waitForHostOffer();
+      const command = h.owner.send.mock.lastCall[1];
+      h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+      await expect(pending).resolves.toBe('answer');
+      return command;
+    };
+
+    expect(await start()).toMatchObject({ sourceId: 'screen:1', gpuCapture: true });
+    h.deps.stopVideo();
+    h.powerHandlers.get('lock-screen')!();
+    h.idleState = idleState;
+    h.lockState.mockResolvedValue('locked');
+    h.lease = 'locked-lease';
+    const locked = await start();
+    expect(locked.nativeCapture).toBe(true);
+    expect(locked.sourceId).toBeUndefined();
+    expect(locked.gpuCapture).toBeUndefined();
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, true)).resolves.toBe('frame');
+  },
+);
 
 it('holds native video across a display change and resumes it on the new display', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin' });

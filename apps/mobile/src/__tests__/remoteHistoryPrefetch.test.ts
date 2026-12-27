@@ -201,6 +201,21 @@ describe('history read ahead after a list refresh', () => {
     expect(bigCached!.nextCursor).toBe(bigCached!.items[0].key);
     expect(findRemoteHistoryView(DEVICE, 'big')?.getSnapshot().items).toHaveLength(100);
   });
+  it('keeps history already read on the phone when a completed task ran too far ahead', async () => {
+    setMobileAuthOwner('user-1');
+    const rows: RemoteMessage[] = Array.from({ length: 9 }, (_, index) => ({ ...row(String(index + 1), index + 1), role: 'user' }));
+    const authority = historyDiskAuthority(DEVICE, 's');
+    await writeHistoryDisk(authority, snapshotOf(rows.slice(0, 2)));
+    remoteSessionStore.setDeviceSessions(DEVICE, 'Mac', [session('s', rows[8].createdAt)]);
+    const reader = { readHistoryView: vi.fn(async (_id: string, before?: string) => {
+      const end = before ? Number(before) - 1 : rows.length;
+      return { ...page(rows.slice(end - 1, end)), hasMore: true, nextCursor: String(end) };
+    }) };
+    await prefetchRemoteHistories(DEVICE, reader, () => true);
+    const cached = await readHistoryDisk(authority);
+    expect(cached?.items).toEqual(page(rows.slice(4)).items);
+    expect(cached?.earlier?.windows.map(window => window.items)).toEqual([page(rows.slice(0, 2)).items]);
+  });
   it.each([false, true])('retains completion targets alongside a queued reconnect (recent first=%s)', async (recentFirst) => {
     setMobileAuthOwner('user-1');
     const running = Array.from({ length: 5 }, (_, i) => session(`running-${i}`, '2026-10-11T00:00:09Z', { activeTurnStartedAt: 100 }));
