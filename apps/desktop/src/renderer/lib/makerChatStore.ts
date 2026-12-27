@@ -452,7 +452,7 @@ export function remoteErrorI18nKey(msg: string): string | undefined {
   const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
   if (remoteTargetKey) return remoteTargetKey;
   const parsed = parseAgentErrorCode(msg);
-  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null) : undefined;
+  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null, msg) : undefined;
 }
 
 export function decodeRemoteErrorMessage(msg: string): string {
@@ -470,7 +470,7 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (remoteTargetKey) return i18n.t(remoteTargetKey);
   const parsed = parseAgentErrorCode(msg);
   return parsed
-    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null)!, { defaultValue: parsed.fallback })
+    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null, msg)!, { defaultValue: parsed.fallback })
     : msg;
 }
 

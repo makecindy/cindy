@@ -1,6 +1,7 @@
 import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 
 import {
+  CODEX_MODEL_ACCESS_DENIED_MESSAGE,
   UPSTREAM_SERVER_ERROR_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
   extractNonSecretErrorSignals,
@@ -703,8 +704,7 @@ export const CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON = 'codex_compaction_model
 export const CODEX_MODEL_UNAVAILABLE_REASON = 'model_unavailable';
 export const CODEX_MODEL_UNAVAILABLE_MESSAGE =
   '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
-export const CODEX_MODEL_ACCESS_DENIED_MESSAGE =
-  '[MODEL_SELECTION_UNAVAILABLE] Access denied: this connection cannot access the selected model. Choose another available model and retry.';
+export { CODEX_MODEL_ACCESS_DENIED_MESSAGE };
 
 export const CODEX_ACCOUNT_ACCESS_DENIED_REASON = 'account_access_denied';
 

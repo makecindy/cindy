@@ -322,6 +322,12 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.text')).toBeNull();
   });
 
+  it('preserves explicit Codex model access denial in failed run history', () => {
+    renderRun({ id: 'run-denial', scheduleId: 'schedule-1', firedAt: 1, status: 'failed',
+      errorMsg: '[MODEL_SELECTION_UNAVAILABLE] Access denied: this connection cannot access the selected model. Choose another available model and retry.' });
+    expect(screen.getByText('chat.errorBanner.modelAccessDenied')).toBeTruthy();
+  });
+
   it.each(['', 'scheduled task auto-resume failed: '])('shows switch guidance with expandable diagnostics in failed run history (%s)', (prefix) => {
     renderRun({ id: 'run-selection', scheduleId: 'schedule-1', firedAt: 1,
       finishedAt: 2, status: 'failed', readAt: 2,

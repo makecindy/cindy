@@ -22,7 +22,7 @@ import {
   scheduleFailureMessageParams,
   scheduleRunMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
-import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
 import { readScheduleSleepCatchUpNote } from '@cindy/maker-scheduler/sleep-catch-up-note';
 import type { SessionReference } from '../../../../shared/sessionReference';
@@ -204,6 +204,7 @@ export function RunHistoryCard({
     ? 'chat.unreadFailedScheduleBanner.modelRebuildRetry'
     : isScheduleActionExpired(run.errorMsg)
     ? `chat.unreadFailedScheduleBanner.${run.failureRecovered ? 'actionRecovered' : 'actionExpired'}`
+    : errorDetail && isCodexModelAccessDeniedMessage(errorDetail) ? 'chat.errorBanner.modelAccessDenied'
     : errorCode ? `chat.remoteError.${errorCode}`
     : run.status === 'failed' && isScheduleModelOverloaded(run.errorMsg)
     ? 'chat.unreadFailedScheduleBanner.modelOverloaded'

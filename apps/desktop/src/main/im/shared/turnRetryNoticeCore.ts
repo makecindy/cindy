@@ -13,6 +13,7 @@ import {
   isAcpAccountVerificationRequiredError,
   isAcpSignInRequiredStartupError,
   isAcpTransientExecutorStepErrorMessage,
+  isCodexModelAccessDeniedMessage,
   localizeUnavailableModelGroup,
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
@@ -397,7 +398,8 @@ export function createTurnRetryNotices(
       code === 'MODEL_SELECTION_UNAVAILABLE'
         ? localizeUnavailableModelGroup(message, (key, vars) => imText(key, vars))
         : null;
-    const headline = unavailableGroup
+    const headline = (isCodexModelAccessDeniedMessage(message) ? imText('chat.errorBanner.modelAccessDenied') : null)
+      ?? unavailableGroup
       ?? (code === 'REMOTE_AGENT_OFFLINE' && device
         ? imText('imBot.text.shared.remoteAgent.offlineNamed', { device })
         : code === 'REMOTE_AGENT_ACCESS_DENIED' && device

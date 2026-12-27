@@ -846,6 +846,18 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
     || code === 'REMOTE_AGENT_RESUME_UNAVAILABLE';
 }
 
+const CODEX_MODEL_ACCESS_DENIED_DETAIL =
+  'Access denied: this connection cannot access the selected model. Choose another available model and retry.';
+export const CODEX_MODEL_ACCESS_DENIED_MESSAGE = `[MODEL_SELECTION_UNAVAILABLE] ${CODEX_MODEL_ACCESS_DENIED_DETAIL}`;
+
+export function isCodexModelAccessDeniedMessage(message: string): boolean {
+  if (!message.includes(CODEX_MODEL_ACCESS_DENIED_DETAIL)) return false;
+  const parsed = parseAgentErrorCode(message);
+  // Live errors can include the HTTP status appended by the chat store.
+  return parsed?.code === 'MODEL_SELECTION_UNAVAILABLE'
+    && parsed.fallback.replace(/ \(HTTP (?:400|403|404)\)$/, '') === CODEX_MODEL_ACCESS_DENIED_DETAIL;
+}
+
 const UNAVAILABLE_MODEL_GROUP_PREFIX = 'Route unavailable: ';
 const MODEL_GROUP_SKIP_REASONS = new Set(['off', 'unavailable', 'limited', 'belowReserve', 'tight', 'noVision']);
 

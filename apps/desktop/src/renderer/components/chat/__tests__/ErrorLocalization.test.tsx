@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, act } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
+import { classifyCodexError } from '../../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
@@ -46,6 +47,29 @@ const raw = JSON.stringify({ error: {
   type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls',
 } });
 afterEach(cleanup);
+
+it.each(['live', 'tail', 'history'] as const)('preserves explicit Codex model access denial in the %s translation', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { data, message, reason } = classifyCodexError({
+    message: 'unexpected status 403 Forbidden: {"error":{"code":"user_model_access_denied"}}',
+  });
+  const state = handleStreamEvent({ ...EMPTY_SESSION_STATE, isStreaming: true }, {
+    sessionId: 'codex-denial', source: 'codex', type: 'error', data: { ...data, isTerminal: true },
+  } as Parameters<typeof handleStreamEvent>[1]);
+  expect(state.error).toContain('HTTP 403');
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={state.error!} errorReason={state.errorReason} agentKind="codex" onRetry={vi.fn()} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.modelAccessDenied)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.remoteError.MODEL_SELECTION_UNAVAILABLE)).toBeNull();
+  if (surface === 'live') {
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(/HTTP 403/)).toBeTruthy();
+  }
+});
 
 it.each(['live', 'queued', 'tail', 'history'])('explains the owner token limit without replay on %s', async surface => {
   const i18n = createInstance();
