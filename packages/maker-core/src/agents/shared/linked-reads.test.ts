@@ -9,6 +9,18 @@ import { reviewAction, type ReviewableAction } from './auto-review.js';
 import { describeLinkedReads, getAutoReviewActionTextLength } from './auto-review-decision.js';
 import { findLinkedReads } from './linked-reads.js';
 
+const canLink = (() => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cindy-linked-reads-probe-'));
+  try {
+    symlinkSync('target.txt', path.join(dir, 'link.txt'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 describe('findLinkedReads — SSH 等无法在本机解析的任务', () => {
   const find = (action: ReviewableAction, blockedPath?: string) => findLinkedReads(action, {
     cwd: '/srv/app', workspaceRoots: ['/srv/app', '/srv/ref'], platform: 'linux', resolution: 'unavailable', blockedPath,
@@ -56,7 +68,7 @@ describe('describeLinkedReads', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('findLinkedReads — 本机解析', () => {
+describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
   let home: string;
   let work: string;
   let outside: string;
@@ -74,7 +86,7 @@ describe.skipIf(process.platform === 'win32')('findLinkedReads — 本机解析'
   };
 
   beforeAll(() => {
-    home = mkdtempSync(path.join(realpathSync(tmpdir()), 'cindy-linked-reads-'));
+    home = mkdtempSync(path.join(realpathSync.native(tmpdir()), 'cindy-linked-reads-'));
     work = path.join(home, 'repo/app');
     credential = write(home, 'keys/service.pem');
     outside = write(home, 'documents/diary.txt');
@@ -133,40 +145,50 @@ describe.skipIf(process.platform === 'win32')('findLinkedReads — 本机解析'
     expect(read('readme.txt', { root: linkedRoot })).toEqual([]);
     expect(read(path.join(work, 'readme.txt'), { root: linkedRoot })).toEqual([]);
     expect(read(path.join(linkedRoot, 'inside.txt'))).toEqual([]);
-    expect(command(`cat ${work}/readme.txt`, { root: linkedRoot })).toEqual([]);
     expect(read('memo.txt', { root: linkedRoot })).toEqual([outside]);
   });
 
-  it.each([
-    'cat credential.txt', 'head -n 1 chain.txt', 'cat < credential.txt', 'cat readme.txt credential.txt',
-    'cat {readme,credential}.txt', 'cat $PWD/credential.txt', 'cat ./cred\\ential.txt', "sed -n 1p 'credential.txt'",
-    'cd src && cat ../credential.txt', 'grep fixture credential.txt | head -1',
-  ])('读文件的命令同样按实际位置判断：%s', (text) => {
-    expect(command(text)).toEqual([credential]);
+  describe.skipIf(process.platform === 'win32')('POSIX shell 命令', () => {
+    it.each([
+      'cat credential.txt', 'head -n 1 chain.txt', 'cat < credential.txt', 'cat readme.txt credential.txt',
+      'cat {readme,credential}.txt', 'cat $PWD/credential.txt', 'cat ./cred\\ential.txt', "sed -n 1p 'credential.txt'",
+      'cd src && cat ../credential.txt', 'grep fixture credential.txt | head -1',
+    ])('读文件的命令同样按实际位置判断：%s', (text) => {
+      expect(command(text)).toEqual([credential]);
+    });
+
+    it('命令里的链接目录、带空格的名字和通配符前缀', () => {
+      expect(command('cat docs/diary.txt')).toEqual([outside]);
+      expect(command('cat "my docs/diary.txt"')).toEqual([outside]);
+      expect(command('cat my\\ docs/diary.txt')).toEqual([outside]);
+      expect(command('cat docs/*')).toEqual([path.join(home, 'documents')]);
+      expect(command('cd docs && cat diary.txt')).toEqual([outside]);
+      expect(command('cat docs/../keys/service.pem')).toEqual([credential]);
+      expect(command('cat memo.txt credential.txt')).toEqual([outside, credential]);
+    });
+
+    it('命令已写明的项目外位置沿用原有规则', () => {
+      expect(command(`cat ${outside}`, { blockedPath: outside })).toEqual([]);
+      expect(command('cat ../../documents/diary.txt', { blockedPath: outside })).toEqual([]);
+      expect(command('cd src && cat ../readme.txt', { blockedPath: path.join(home, 'repo/readme.txt') })).toEqual([]);
+      expect(command('cat node_modules/@x/dep/index.js', {
+        blockedPath: path.join(home, 'repo/node_modules/.pnpm/dep@1/node_modules/dep/index.js'),
+      })).toEqual([]);
+    });
+
+    it('命令没写明、只有 Claude Code 给出的位置也送审', () => {
+      expect(command('cat a-link.txt', { blockedPath: outside })).toEqual([outside]);
+      expect(command('ls keys', { blockedPath: credential })).toEqual([credential]);
+    });
+
+    it('项目目录本身经过链接时，命令里的绝对路径算项目内', () => {
+      expect(command(`cat ${work}/readme.txt`, { root: path.join(home, 'repo-link') })).toEqual([]);
+    });
   });
 
-  it('命令里的链接目录、带空格的名字和通配符前缀', () => {
+  it('简单的读取命令按实际位置判断', () => {
+    expect(command('cat credential.txt')).toEqual([credential]);
     expect(command('cat docs/diary.txt')).toEqual([outside]);
-    expect(command('cat "my docs/diary.txt"')).toEqual([outside]);
-    expect(command('cat my\\ docs/diary.txt')).toEqual([outside]);
-    expect(command('cat docs/*')).toEqual([path.join(home, 'documents')]);
-    expect(command('cd docs && cat diary.txt')).toEqual([outside]);
-    expect(command('cat docs/../keys/service.pem')).toEqual([credential]);
-    expect(command('cat memo.txt credential.txt')).toEqual([outside, credential]);
-  });
-
-  it('命令已写明的项目外位置沿用原有规则', () => {
-    expect(command(`cat ${outside}`, { blockedPath: outside })).toEqual([]);
-    expect(command('cat ../../documents/diary.txt', { blockedPath: outside })).toEqual([]);
-    expect(command('cd src && cat ../readme.txt', { blockedPath: path.join(home, 'repo/readme.txt') })).toEqual([]);
-    expect(command('cat node_modules/@x/dep/index.js', {
-      blockedPath: path.join(home, 'repo/node_modules/.pnpm/dep@1/node_modules/dep/index.js'),
-    })).toEqual([]);
-  });
-
-  it('命令没写明、只有 Claude Code 给出的位置也送审', () => {
-    expect(command('cat a-link.txt', { blockedPath: outside })).toEqual([outside]);
-    expect(command('ls keys', { blockedPath: credential })).toEqual([credential]);
   });
 
   it('大量互相嵌套的链接不会拖慢判断', () => {

@@ -801,7 +801,19 @@ describe('Auto-review wiring: safe builtin tools auto-approve silently', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('Auto-review wiring: reads are judged by their actual location', () => {
+const canLink = await (async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-read-link-probe-'));
+  try {
+    await fs.symlink('target.txt', path.join(dir, 'link.txt'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+})();
+
+describe.skipIf(!canLink)('Auto-review wiring: reads are judged by their actual location', () => {
   async function linkedWorkspace(options: Parameters<typeof startSession>[1] = {}, mode: PermissionMode = 'auto') {
     const outsideFile = path.join(await fs.realpath(await makeTempDir()), 'outside.txt');
     await fs.writeFile(outsideFile, 'outside');
