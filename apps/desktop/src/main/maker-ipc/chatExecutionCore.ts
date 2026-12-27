@@ -1499,10 +1499,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           }
         }
       }
+      const seen = new Map(previous?.seen);
       const additions = previous ? textHistory.filter(m => {
-        const ownReply = m.authorId === execution.bot_id && m.content.some(block =>
+        const ownReply = !m.deleted && m.authorId === execution.bot_id && m.content.some(block =>
           readBotGroupProcessCard(block)?.executionId === previous.executionId) && (!m.revision || m.revision === 1);
-        return !ownReply && m.id !== source?.id && m.id !== quotedMessage?.id
+        if (ownReply) {
+          if (inTimeline(m)) seen.set(m.id, messageVersion(m));
+          return false;
+        }
+        return m.id !== source?.id && m.id !== quotedMessage?.id
           && (BigInt(m.seq) > BigInt(previous.after) || previous.seen.has(m.id) && previous.seen.get(m.id) !== messageVersion(m));
       }) : textHistory;
       const readMessages = [...focusMessages, ...history, ...textHistory];
@@ -1559,7 +1564,6 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         messages: chronological(additions.filter(m => !m.threadRootId)).map(mainMessage),
       } : fullConversation;
       if (!digest && (!run.plan || run.plan.kind === 'talk')) {
-        const seen = new Map(previous?.seen);
         const byId = new Map(textHistory.map(m => [m.id, m]));
         const shown = 'messages' in conversation ? conversation.messages : conversation.thread.replies;
         for (const view of shown) {

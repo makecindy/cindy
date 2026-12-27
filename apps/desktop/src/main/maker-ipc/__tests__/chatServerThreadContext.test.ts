@@ -447,6 +447,36 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     }));
   }
 
+  it.each([
+    [false, false], [true, false], [false, true], [true, true],
+  ] as const)('tracks deletion of its own retained answer exactly once (Thread=%s, off page=%s)', async (inThread, offPage) => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const location = inThread ? { threadRootId: post('话题').id } : {};
+    const ask = async () => {
+      trigger(post('@Nova 继续', { mentions: [bots[0].id], ...location }));
+      await vi.advanceTimersByTimeAsync(2000);
+      const data = payload(inputs('nova').at(-1)!.message);
+      return inThread ? data.thread.replies : data.messages;
+    };
+    await ask();
+    await settle('nova', '最初的答复');
+    const answer = messages.at(-1)!;
+    expect(answer.authorId).toBe(bots[0].id);
+    expect(await ask()).not.toContainEqual(expect.objectContaining({ id: answer.id }));
+    await settle('nova', '第二次答复');
+    if (offPage) for (let i = 0; i < 150; i++) post(String(i), location);
+    answer.deleted = true;
+    answer.content = [];
+    if (offPage) notify(answer);
+    const changes = await ask();
+    expect(changes.filter((m: { id: string }) => m.id === answer.id))
+      .toEqual([expect.objectContaining({ text: '（消息已删除）' })]);
+    expect(inputs('nova').at(-1)!.message).not.toContain('最初的答复');
+    await settle('nova', '收到');
+    notify(answer);
+    expect(await ask()).not.toContainEqual(expect.objectContaining({ id: answer.id }));
+  });
+
   it.each([false, true])('refreshes only previously shown edits and deletions outside the latest page (Thread=%s)', async inThread => {
     deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
     const location = inThread ? { threadRootId: post('话题').id } : {};
