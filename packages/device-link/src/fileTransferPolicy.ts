@@ -35,7 +35,8 @@ export function createFileStreamReadWindow(path: FileTransferPath | null, rttMs:
   const measured = path === "direct" || path === "relay";
   const far = rttMs !== null && Number.isFinite(rttMs) && rttMs >= FAR_DIRECT_RTT_MS;
   let budget = path === "direct" && !far
-    ? FILE_PEER_STREAM_READS_DIRECT * FILE_PEER_WRITE_BATCH_BYTES : STREAM_MIN_WINDOW_BYTES;
+    ? FILE_PEER_STREAM_READS_DIRECT * FILE_PEER_WRITE_BATCH_BYTES
+    : path === "direct" ? FILE_PEER_STREAM_READS_RELAY * NARROW_LINE_BLOCK_BYTES : STREAM_MIN_WINDOW_BYTES;
   const blockBytes = () => budget >= STREAM_MIN_WINDOW_BYTES ? FILE_PEER_WRITE_BATCH_BYTES : NARROW_LINE_BLOCK_BYTES;
   return {
     path,

@@ -938,7 +938,7 @@ describe('authorized file peer source', () => {
       if (rtt === 320) {
         const reads = invoke.mock.calls.map(call => call[2][0] as { action: string; offset: number; maxBytes: number })
           .filter(request => request.action === 'stream-read');
-        expect(reads.slice(0, 2)).toMatchObject([{ offset: 0, maxBytes: 262144 }, { offset: 262144, maxBytes: 262144 }]);
+        expect(reads.slice(0, 2)).toMatchObject([{ offset: 0, maxBytes: 65536 }, { offset: 65536, maxBytes: 65536 }]);
         expect(reads.at(-1)).toMatchObject({ offset: big.length, maxBytes: 1 });
       }
     } finally {
@@ -950,8 +950,7 @@ describe('authorized file peer source', () => {
   });
   it.each(['resume', 'replaced', 'changed', 'revoked', 'offline', 'twice', 'cancelled'] as const)(
     'continues only the verified tail of an interrupted stream once (%s)', async mode => {
-      const block = 256 * 1024;
-      const source = Buffer.alloc(2 * block);
+      const source = Buffer.alloc(256 * 1024);
       for (let i = 0; i < source.length; i++) source[i] = i % 251;
       await writeFile(file, source);
       mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/octet-stream', maxBytes: 1024 * 1024 });
@@ -967,8 +966,8 @@ describe('authorized file peer source', () => {
         const req = args[0] as { action: string; offset: number; payload: string };
         if (req.action === 'stream-open') opens++;
         if (req.action === 'stream-rpc') ranges.push(JSON.parse(req.payload).args[0].range);
-        const interrupts = req.action === 'stream-read' && !disconnected && req.offset >= block;
-        if (interrupts) await vi.waitFor(() => expect(progress.at(-1)).toBe(block));
+        const interrupts = req.action === 'stream-read' && !disconnected && req.offset === 65536;
+        if (interrupts) await vi.waitFor(() => expect(progress.at(-1)).toBe(65536));
         if (interrupts || (req.action === 'stream-read' && disconnected && mode === 'twice')) {
           if (!disconnected && mode === 'changed') await writeFile(file, Buffer.alloc(source.length, 7));
           disconnected = true;
@@ -997,7 +996,7 @@ describe('authorized file peer source', () => {
           expect(ranges).toEqual([]);
           expect(opens).toBe(1);
         } else {
-          expect(ranges).toEqual([{ start: block, end: source.length - 1, version: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+          expect(ranges).toEqual([{ start: 65536, end: source.length - 1, version: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
           expect(opens).toBe(2);
         }
       } finally {

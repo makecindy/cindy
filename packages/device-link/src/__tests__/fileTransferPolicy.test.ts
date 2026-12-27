@@ -20,11 +20,11 @@ const budget = (window: ReturnType<typeof createFileStreamReadWindow>) => [windo
 const deliver = (window: ReturnType<typeof createFileStreamReadWindow>, ms: number) =>
   window.observe(window.bytes, ms, window.limit);
 
-it("starts far direct routes with two blocks and sizes the window from the measured rate", () => {
+it("starts far direct routes with two small blocks so a slow line still completes one before the stall deadline", () => {
   const window = createFileStreamReadWindow("direct", 320);
-  expect(budget(window)).toEqual([2, 256]);
-  deliver(window, 1900);
-  expect(budget(window)).toEqual([4, 256]);
+  expect(budget(window)).toEqual([2, 64]);
+  deliver(window, 400);
+  expect(budget(window)).toEqual([5, 256]);
   deliver(window, 1100);
   expect(budget(window)).toEqual([FILE_PEER_STREAM_READS_MAX, 256]);
   deliver(window, 5000);
@@ -32,8 +32,8 @@ it("starts far direct routes with two blocks and sizes the window from the measu
 });
 
 it("switches to small blocks only on lines too narrow for two full blocks, then recovers", () => {
-  for (const path of ["direct", "relay"] as const) {
-    const window = createFileStreamReadWindow(path, 320);
+  for (const [path, rtt] of [["direct", 10], ["relay", 320]] as const) {
+    const window = createFileStreamReadWindow(path, rtt);
     deliver(window, 7900);
     expect(budget(window)).toEqual([2, 256]);
     deliver(window, 12_000);
@@ -55,10 +55,11 @@ it("ignores partial blocks, end markers and invalid timings", () => {
   }
 });
 
-it("starts near direct routes with four blocks and every other route with two", () => {
+it("starts near direct routes with four blocks, far direct with two small blocks and every other route with two", () => {
   for (const rtt of [null, 0, 179, NaN, Infinity])
     expect(budget(createFileStreamReadWindow("direct", rtt))).toEqual([4, 256]);
-  for (const path of ["direct", "relay", "unknown", null] as const)
+  expect(budget(createFileStreamReadWindow("direct", 500))).toEqual([2, 64]);
+  for (const path of ["relay", "unknown", null] as const)
     expect(budget(createFileStreamReadWindow(path, 500))).toEqual([2, 256]);
 });
 

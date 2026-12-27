@@ -770,8 +770,7 @@ it.each(["alone", "queued", "pending read"])("finishes a slow playback range whi
 
 it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
   const delayed = mode === "near-end" || mode === "slow";
-  const block = 256 * 1024;
-  const size = mode === "slow" ? 4 * block + 1 : delayed ? 3 * block : 2 * block;
+  const size = delayed ? (64 + 64 + 64 + 256) * 1024 + Number(mode === "slow") : 256 * 1024;
   const version = "a".repeat(64), abort = new AbortController();
   const ranges: unknown[] = [], progress: number[] = [];
   let disconnected = false, opens = 0;
@@ -787,18 +786,16 @@ it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice",
         mimeType: "video/mp4", version: mode === "changed" ? "f".repeat(64) : version } });
     }
     if (request.action === "stream-read") {
-      if ((!disconnected && request.offset === block) || (disconnected && mode === "twice")) {
+      if ((!disconnected && request.offset === 65536) || (disconnected && mode === "twice")) {
         disconnected = true;
         if (mode === "cancelled") abort.abort();
         throw Object.assign(new Error("interrupted"), { code: mode === "revoked" ? "ACCESS_REVOKED" : "DEVICE_OFFLINE" });
       }
       if (delayed && request.ticket === "b".repeat(36)) {
-        const wait = request.offset === 0 ? 14500
-          : request.offset === block ? (mode === "slow" ? 29500 : 15500)
-          : mode === "slow" && request.offset > block ? 40000 : 0;
-        if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+        if (request.offset === 65536) await new Promise(resolve => setTimeout(resolve, 14500));
+        if (request.offset >= 131072) await new Promise(resolve => setTimeout(resolve, 15500));
       }
-      const remaining = size - (request.ticket === "b".repeat(36) ? block : 0) - request.offset;
+      const remaining = size - (request.ticket === "b".repeat(36) ? 65536 : 0) - request.offset;
       return Buffer.alloc(Math.min(request.maxBytes, remaining), 7).toString("base64");
     }
     return { ok: true };
@@ -810,7 +807,7 @@ it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice",
       expect(opens).toBe(1);
       return;
     }
-    if (delayed) await vi.advanceTimersByTimeAsync(mode === "slow" ? 31000 : 16000);
+    if (delayed) await vi.advanceTimersByTimeAsync(16000);
     const result = await job;
     if (mode === "slow")
       expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
@@ -823,7 +820,7 @@ it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice",
       expect(ranges).toEqual([]);
       expect(opens).toBe(1);
     } else {
-      expect(ranges).toEqual([{ start: block, end: size - 1, version }]);
+      expect(ranges).toEqual([{ start: 65536, end: size - 1, version }]);
       expect(opens).toBe(2);
     }
   } finally { off(); }
@@ -912,7 +909,7 @@ it.each([
     expect(result).toMatchObject({ size, mimeType: "video/mp4" });
     expect(maxInFlight).toBe(rtt === 320 ? 6 : expectedMaxInFlight);
     if (rtt === 320) {
-      expect(state.written.slice(0, 3)).toEqual([262144, 262144, 262144]);
+      expect(state.written.slice(0, 3)).toEqual([65536, 65536, 262144]);
       expect(state.written.reduce((sum, bytes) => sum + bytes, 0)).toBe(size);
       const reads = state.rpc.mock.calls.filter(([, , [r]]) => r.action === "stream-read");
       expect(reads.at(-1)?.[2][0]).toMatchObject({ offset: size, maxBytes: 1 });
