@@ -2770,7 +2770,7 @@ describe('BotGroupChatView', () => {
       select(from, to);
       const formats = new Map<string, string>();
       fireEvent.copy(input, {
-        clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+        clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) },
       });
       return formats.get('text/plain');
     }
@@ -2824,14 +2824,14 @@ describe('BotGroupChatView', () => {
       });
       const partial = new Map<string, string>();
       fireEvent.copy(input, {
-        clipboardData: { clearData: () => partial.clear(), setData: (type: string, text: string) => partial.set(type, text) },
+        clipboardData: { clearData: () => partial.clear(), getData: (type: string) => partial.get(type) ?? '', setData: (type: string, text: string) => partial.set(type, text) },
       });
       expect(partial.get('text/plain')).toBe('irst\n\nsec');
     }
     act(() => { editor.commands.selectAll(); });
     const formats = new Map<string, string>();
     fireEvent.copy(input, {
-      clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+      clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) },
     });
     expect(formats.get('text/plain')).toBe(draft);
     paste(formats.get('text/plain')!);
@@ -12461,7 +12461,7 @@ it('keeps the pasted ordered list start when the document has content outside th
   const secondTo = secondFrom + 'second item'.length;
   act(() => { input.focus(); editor.commands.setTextSelection({ from: secondFrom, to: secondTo }); });
   const formats = new Map<string, string>();
-  fireEvent.copy(input, { clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) } });
+  fireEvent.copy(input, { clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) } });
   expect(formats.get('text/plain')).toBe('8. second item');
   act(() => { input.focus(); editor.commands.setTextSelection({ from: firstFrom, to: secondTo }); });
   fireEvent.paste(input, { clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? formats.get('text/plain')! : '' } });

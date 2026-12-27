@@ -130,7 +130,6 @@ vi.mock('@/auth/mobileAccountVault', async (original) => ({
 vi.mock('@/api/client', async (original) => ({
   ...(await original<typeof import('@/api/client')>()),
   apiFetchRaw: native.resourceRequest,
-  registerAccountUnavailableHandler: () => () => {},
 }));
 vi.mock('@/auth/nativeSocial', () => ({}));
 vi.mock('@/auth/ssoOrgHistory', () => ({ rememberSsoOrgIdentifier: async () => {} }));
@@ -174,6 +173,7 @@ import { AuthApiError, accountVaultKey } from '@cindy/auth-client';
 import { ApiError } from '@/api/client';
 import { MOBILE_ACCOUNT_VAULT_KEY } from '../mobileAccountVault';
 import { AuthProvider, useAuth } from '../AuthContext';
+import * as authOwner from '../authOwnerGeneration';
 import {
   clearQrAddAccountSession,
   getQrAddAccountSessionId,
@@ -1599,6 +1599,107 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
     expect(auth.loginState).toBe(before);
     await act(async () => { await auth.dispatchLoginAction({ type: 'reset' }); });
     expect(auth.loginState?.step).toBe('identifier');
+  });
+
+  it('remembers which account each access token belongs to across an account switch', async () => {
+    const signIn = async (id: string) => {
+      native.verifyCode.mockResolvedValueOnce({
+        status: 'ok', accessToken: `access-${id}`, refreshToken: `refresh-${id}`, expiresIn: 3600,
+        membership: { ...membership, id },
+      });
+      const login = { kind: 'email', identifier: `${id}@example.invalid` } as const;
+      await act(async () => { await auth.dispatchLoginAction({ type: 'request-code', ...login }); });
+      await act(async () => { await auth.dispatchLoginAction({ type: 'verify-code', ...login, code: '123456' }); });
+      expect(auth.user?.id).toBe(id);
+    };
+    await signIn('a');
+    expect(authOwner.isMobileAccessTokenAccountCurrent('access-a')).toBe(true);
+    await act(async () => { await auth.beginAddAccount(); });
+    await signIn('b');
+    expect(authOwner.isMobileAccessTokenAccountCurrent('access-a')).toBe(false);
+    expect(authOwner.isMobileAccessTokenAccountCurrent('access-b')).toBe(true);
+  });
+
+  it.each(['control', 'raw', 'wrapped'])('keeps the pending login when a request starts during the switch: %s', async mode => {
+    const signIn = async (id: string) => {
+      native.verifyCode.mockResolvedValueOnce({
+        status: 'ok', accessToken: 'access-' + id, refreshToken: 'refresh-' + id, expiresIn: 3600,
+        membership: { ...membership, id },
+      });
+      const login = { kind: 'email', identifier: id + '@example.invalid' } as const;
+      await auth.dispatchLoginAction({ type: 'request-code', ...login });
+      await auth.dispatchLoginAction({ type: 'verify-code', ...login, code: '123456' });
+    };
+    await act(async () => { await signIn('a'); });
+    expect(auth.user?.id).toBe('a');
+    await act(async () => { await auth.beginAddAccount(); });
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    native.unregisterPush.mockImplementationOnce(() => { entered.resolve(); return finish.promise; });
+    const { apiFetchRaw } = await vi.importActual<typeof import('@/api/client')>('@/api/client');
+    native.resourceRequest.mockImplementation(apiFetchRaw);
+    const network = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 }));
+    vi.stubGlobal('fetch', network);
+    let next!: Promise<unknown>;
+    let request: Promise<unknown> = Promise.resolve();
+    try {
+      await act(async () => {
+        next = signIn('b').catch(error => error);
+        await entered.promise;
+      });
+      expect(authOwner.getMobileAuthOwner().switching).toBe(true);
+      expect(authOwner.isMobileAccessTokenAccountCurrent('access-a')).toBe(false);
+      expect(auth.user?.id).toBe('a');
+      if (mode !== 'control') {
+        await act(async () => {
+          const opts = { baseUrl: 'https://resource.example.invalid' };
+          request = (mode === 'raw' ? apiFetchRaw('/x', { ...opts, token: 'access-a' }) : auth.apiFetch('/x', opts)).catch(error => error);
+          await vi.waitFor(() => expect(network).toHaveBeenCalledOnce());
+        });
+        expect(new Headers(network.mock.calls[0][1]?.headers).get('Authorization')).toBe('Bearer access-a');
+      }
+    } finally {
+      await act(async () => { finish.resolve(); await next; await request; });
+      vi.unstubAllGlobals();
+    }
+    if (mode !== 'control') expect(await request).toMatchObject({ code: 'ACCOUNT_UNAVAILABLE', status: 401 });
+    expect(auth.user?.id).toBe('b');
+  });
+
+  it('rejects an unavailable retry without signing out while the owner is still switching', async () => {
+    seedSession(membership.id);
+    native.refresh.mockResolvedValueOnce({ membership, accessToken: 'before-retry', refreshToken: 'rotated' });
+    await restartProvider();
+    expect(auth.user?.id).toBe(membership.id);
+    authOwner.invalidateMobileAuthOwnerForSwitch();
+    const switching = authOwner.getMobileAuthOwner();
+    expect(switching.switching).toBe(true);
+    const deferRefreshOwnerPublication = vi.spyOn(authOwner, 'setMobileAuthOwner').mockImplementationOnce(() => {});
+    native.refresh.mockResolvedValueOnce({ membership, accessToken: 'after-retry', refreshToken: 'rotated-again' });
+    const { apiFetchRaw } = await vi.importActual<typeof import('@/api/client')>('@/api/client');
+    native.resourceRequest.mockImplementation(apiFetchRaw);
+    const network = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'TOKEN_EXPIRED' } }), { status: 401 }))
+      .mockImplementationOnce(async () => {
+        expect(authOwner.getMobileAuthOwner()).toBe(switching);
+        return new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 });
+      });
+    vi.stubGlobal('fetch', network);
+    try {
+      await act(async () => {
+        await expect(auth.apiFetch('/x', { baseUrl: 'https://resource.example.invalid' }))
+          .rejects.toMatchObject({ code: 'ACCOUNT_UNAVAILABLE', status: 401 });
+      });
+      expect(network.mock.calls.map(([, opts]) => new Headers(opts?.headers).get('Authorization')))
+        .toEqual(['Bearer before-retry', 'Bearer after-retry']);
+      expect(auth.user?.id).toBe(membership.id);
+      expect(authOwner.getMobileAuthOwner()).toBe(switching);
+    } finally {
+      vi.unstubAllGlobals();
+      deferRefreshOwnerPublication.mockRestore();
+      authOwner.setMobileAuthOwner(membership.id, 'cn');
+    }
   });
 
   it('asks before creating an account and signs up only after confirmation', async () => {

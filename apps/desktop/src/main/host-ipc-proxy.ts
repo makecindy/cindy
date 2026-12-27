@@ -16,6 +16,7 @@ import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryP
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
+import { invokeMarketSourcePickWindow } from './host-window-adapters/marketSourcePickWindowCore.js';
 import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
@@ -357,6 +358,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     nativeObservations.set(key, opening);
     signal.addEventListener('abort', () => { if (nativeObservations.get(key) === opening) nativeObservations.delete(key); }, { once: true });
   }
+  const relayDocuments = new Map<string, string>();
   const connectedLeases = new Map<string, DocumentLease>();
   const pendingCaptureRetires = new Map<string, PendingCaptureRetire>();
   const captureWireOpened = new WeakSet<AbortSignal>();
@@ -983,6 +985,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (isCurrent && !isCurrent(instance)) return;
       let binding: DocumentLease['binding'];
       let lifetime: { documentTicket: string; writableSelections?: ReturnType<typeof takeClientDirectorySelections> } | undefined;
+      let leaseId: string | undefined;
       let wireCaller = caller;
       let expectedWireId: string | undefined;
       if (scope !== null) {
@@ -990,7 +993,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (connected && (!stream || stream.signal.aborted || stream.instance !== instance ||
             deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(stream.owner, owner)))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
-        const document = await openDocument(caller.id, caller.signal, instance, owner, stream);
+        leaseId = caller.id;
+        const confirmation = entry.channel === 'local-agent:confirmation:answer' || entry.channel === 'local-agent:confirmation:answer:v2';
+        if (deps.windows && stream && (entry.channel === 'self-hosted-relay:command' || entry.channel === 'self-hosted-relay:handover')) {
+          const relayId = relayDocuments.get(caller.id);
+          if (relayId && connectedLeases.get(relayId)?.stream === stream) {
+            leaseId = relayId;
+          } else if (!deps.windows.documentSignal(caller.id)) {
+            leaseId = newUuidV7();
+            relayDocuments.set(caller.id, leaseId);
+          }
+        }
+        const document = await openDocument(leaseId, caller.signal, instance, owner, stream, false, confirmation && deps.windows !== undefined);
         if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
         caller.signal.throwIfAborted();
@@ -1040,7 +1054,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         focusHeader,
         uiLocale: caller?.paging?.locale ?? (usesHostUiLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
       }).finally(download?.unsubscribe);
-      const lease = stream && caller?.id ? connectedLeases.get(caller.id) : undefined;
+      const lease = stream && leaseId ? connectedLeases.get(leaseId) : undefined;
       if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream || instance !== instanceId ||
           !lease || lease.stream !== stream || lease.wireId !== expectedWireId || lease.ticket !== lifetime?.documentTicket ||
           Date.now() >= (lease.validUntil ?? 0) ||
@@ -1240,6 +1254,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       return link;
     },
     retireDocument(id) {
+      const relayId = relayDocuments.get(id);
+      if (relayId) {
+        relayDocuments.delete(id);
+        finishDocument(relayId, 'retire', connectedLeases);
+      }
       finishDocument(id, 'retire');
       finishDocument(id, 'retire', connectedLeases);
     },
@@ -1648,6 +1667,9 @@ export function registerHostIpcProxies(input: {
       }
       if (entry.channel === 'ghosts:card:action') {
         return invokeCardActionWithMailPicker(event, document, args, body => input.proxy.invoke(entry, [body], document));
+      }
+      if (entry.channel === 'plugin-market:pick-local-source') {
+        return invokeMarketSourcePickWindow(event, document, args, selection => input.proxy.invoke(entry, [selection], document));
       }
       if (isSessionShareWindowChannel(entry.channel)) {
         return invokeSessionShareImport(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
