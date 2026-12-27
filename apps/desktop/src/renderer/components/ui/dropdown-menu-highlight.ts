@@ -143,6 +143,10 @@ export function attachMenuHighlight(
   const nearest = (x: number, y: number): HTMLElement | null => {
     const p = panel.getBoundingClientRect();
     if (x < p.left || x > p.right || y < p.top || y > p.bottom) return null;
+    // Hit testing can round fractional row edges differently from layout rectangles.
+    // Only use distance for gaps and separators when no row was hit.
+    const hit = panel.ownerDocument.elementFromPoint?.(x, y)?.closest<HTMLElement>(`[${MENU_ROW_ATTR}]`);
+    if (hit && rows().includes(hit)) return hit;
     let best: HTMLElement | null = null;
     let dist = Infinity;
     for (const row of rows()) {
