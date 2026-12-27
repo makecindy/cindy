@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
-import { and, eq, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-paths';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
@@ -272,7 +272,7 @@ async function hasVisibleLocalProjectSession(context: LocalProjectContext, direc
       eq(sessions.workspaceKind, 'project'),
       isNull(sessions.remoteHostId),
       isNull(sessions.hiddenAt),
-      eq(sessions.status, 'active'),
+      inArray(sessions.status, ['active', 'archived']),
       or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
       isNull(sessions.orcaRemoteLead),
       or(
