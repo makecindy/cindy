@@ -26,6 +26,7 @@ import { holdSystemLockShortcut } from './systemLockShortcut';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import {
   importAwayGuardCustomImage,
+  readAwayGuardCustomImageDataUrl,
   removeAwayGuardCustomImage,
   resolveAwayGuardCover,
 } from '../awayGuardImage';
@@ -697,6 +698,7 @@ export function registerAwayGuardIpc(settings: {
   writeAppearance(appearance: AwayGuardAppearance): void;
   writeCustomImage(customImage: string | null, appearance: AwayGuardAppearance): void;
 }): void {
+  let appearanceRevision = 0;
   ipcMain.handle(AWAY_GUARD_GET_STATE_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
     return readAwayGuardState(settings.read());
@@ -735,6 +737,16 @@ export function registerAwayGuardIpc(settings: {
     assertTrustedAppRendererEvent(event);
     if (!isAwayGuardAppearance(appearance))
       throwIpcError('INVALID_PARAMS', 'appearance must be one of the offered choices');
+    const revision = ++appearanceRevision;
+    if (appearance === 'custom') {
+      const current = settings.read();
+      const customImage = current.customImage ?? null;
+      const dataUrl = await readAwayGuardCustomImageDataUrl(customImage);
+      const latest = settings.read();
+      if (revision !== appearanceRevision || !dataUrl || (latest.customImage ?? null) !== customImage) {
+        return readAwayGuardState(latest);
+      }
+    }
     settings.writeAppearance(appearance);
     return readAwayGuardState(settings.read());
   });
@@ -759,11 +771,13 @@ export function registerAwayGuardIpc(settings: {
       if (isIpcError(error)) throw error;
       throwIpcError('INTERNAL', 'Could not save the privacy screen image');
     }
+    ++appearanceRevision;
     settings.writeCustomImage(AWAY_GUARD_CUSTOM_IMAGE_FILE, 'custom');
     return readAwayGuardState(settings.read());
   });
   ipcMain.handle(AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL, async (event) => {
     assertTrustedAppRendererEvent(event);
+    ++appearanceRevision;
     settings.writeCustomImage(null, 'default');
     try {
       removeAwayGuardCustomImage();
