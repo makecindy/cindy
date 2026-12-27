@@ -95,17 +95,56 @@ function parseStored(raw: string): StoredComposerDraft | null {
   }
 }
 
+function isStoredDraftReplacementAllowed(
+  previous: StoredComposerDraft | null,
+  nextUpdatedAt: number,
+  futureReplacementGuard?: {
+    wallNow: number;
+    expected: ReadonlyArray<{ text: JSONContent; updatedAt: number }>;
+  },
+): boolean {
+  if (!previous) return true;
+  if (previous.updatedAt > nextUpdatedAt) return false;
+  if (futureReplacementGuard && previous.updatedAt > futureReplacementGuard.wallNow) {
+    const previousTextKey = JSON.stringify(previous.text);
+    return futureReplacementGuard.expected.some(
+      (entry) => entry.updatedAt === previous.updatedAt && JSON.stringify(entry.text) === previousTextKey,
+    );
+  }
+  return true;
+}
+
 export function writePersistedComposerDraft(
   ownerScopedKey: string,
   text: JSONContent,
   now = Date.now(),
   preserveExistingOnFailure = false,
+  replacementGuard?: {
+    wallNow?: number;
+    expected?: ReadonlyArray<{ text: JSONContent; updatedAt: number }>;
+    onBlocked?: () => void;
+  },
 ): boolean {
   const store = storage();
   if (!store) return false;
   const key = storageKeyFor(ownerScopedKey);
+  let replacementAllowed = !replacementGuard;
   try {
     const value = JSON.stringify({ v: 1, text, updatedAt: now } satisfies StoredComposerDraft);
+    if (replacementGuard) {
+      const previousRaw = store.getItem(key);
+      if (previousRaw === value) return true;
+      const previous = previousRaw ? parseStored(previousRaw) : null;
+      const futureGuard =
+        replacementGuard.wallNow !== undefined
+          ? { wallNow: replacementGuard.wallNow, expected: replacementGuard.expected ?? [] }
+          : undefined;
+      if (!isStoredDraftReplacementAllowed(previous, now, futureGuard)) {
+        replacementGuard.onBlocked?.();
+        return false;
+      }
+      replacementAllowed = true;
+    }
     if (value.length * 2 <= COMPOSER_DRAFT_MAX_BYTES) {
       store.setItem(key, value);
       return true;
@@ -113,7 +152,7 @@ export function writePersistedComposerDraft(
   } catch {
   }
   try {
-    if (!preserveExistingOnFailure) store.removeItem(key);
+    if (!preserveExistingOnFailure && replacementAllowed) store.removeItem(key);
   } catch {
   }
   return false;
@@ -244,15 +283,8 @@ export function writePersistedLocalComposerDraftReplay(
     const previousRaw = store.getItem(currentKey);
     if (previousRaw === raw) return true;
     const previous = previousRaw ? parseStored(previousRaw) : null;
-    if (previous) {
-      if (previous.updatedAt > replay.updatedAt) return false;
-      if (futureReplacementGuard && previous.updatedAt > futureReplacementGuard.wallNow) {
-        const previousTextKey = JSON.stringify(previous.text);
-        const matchesExpected = futureReplacementGuard.expected.some(
-          (entry) => entry.updatedAt === previous.updatedAt && JSON.stringify(entry.text) === previousTextKey,
-        );
-        if (!matchesExpected) return false;
-      }
+    if (!isStoredDraftReplacementAllowed(previous, replay.updatedAt, futureReplacementGuard)) {
+      return false;
     }
     store.setItem(currentKey, raw);
     return true;

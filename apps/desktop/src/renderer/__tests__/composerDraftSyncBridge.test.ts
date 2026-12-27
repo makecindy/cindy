@@ -4663,15 +4663,13 @@ describe('composerDraftSyncBridge', () => {
       expect(writePersistedComposerDraft(key, plainTextToComposerDocument('original'), futureAt)).toBe(true);
       const options = { isKnownLocalSession: () => false };
       const first = createBridge(options);
-      const second = createBridge(options);
       await first.hydrateOwner(ownerId, ownerPrefix);
-      await second.hydrateOwner(ownerId, ownerPrefix);
       if (mode !== 'original') first.stageLocalTextEdit(sessionKey, plainTextToComposerDocument('first'));
       if (mode === 'intermediate') first.stageLocalTextEdit(sessionKey, plainTextToComposerDocument('again'));
       const replacement = plainTextToComposerDocument('second');
       const replaced = mode === 'replaced' || mode === 'intermediate';
       if (replaced) {
-        second.stageLocalTextEdit(sessionKey, replacement);
+        expect(writePersistedComposerDraft(key, replacement, futureAt + 1)).toBe(true);
         expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([{ sessionId: sessionKey, text: replacement, updatedAt: futureAt + 1 }]);
       }
       await first.pushClear(sessionKey);
@@ -5332,11 +5330,12 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(mode === 'newer' ? newer : undefined);
   });
 
-  it.each(['clear', 'empty', 'already empty', 'failed'])('retires a known local legacy draft after %s', async mode => {
+  it.each(['clear', 'empty', 'already empty', 'failed', 'failed non-empty'])('retires a known local legacy draft after %s', async mode => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
     const sessionKey = 'local-known';
     const text = plainTextToComposerDocument('old text');
+    const edited = plainTextToComposerDocument('edited text');
     expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text)).toBe(true);
     localList.mockRejectedValue(new Error('No handler registered'));
     localMutate.mockRejectedValue(new Error('No handler registered'));
@@ -5344,18 +5343,24 @@ describe('composerDraftSyncBridge', () => {
     await bridge.hydrateOwner(ownerId, ownerPrefix);
     expect(activeText.get(sessionKey)).toEqual(text);
     if (mode === 'clear') await bridge.pushClear(sessionKey);
-    else {
+    else if (mode === 'failed non-empty') {
+      activeText.set(sessionKey, edited);
+      bridge.stageLocalTextEdit(sessionKey, edited);
+      localMutate.mockRejectedValueOnce(new Error('transient error'));
+      await bridge.pushText(sessionKey, edited);
+      expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({ op: 'setText', text: 'edited text' });
+    } else {
       activeText.set(sessionKey, null);
       bridge.stageLocalTextEdit(sessionKey, null);
       if (mode !== 'failed') localMutate.mockResolvedValueOnce({ applied: mode === 'empty', draft: null, revision: 2 });
       await bridge.pushText(sessionKey, null);
       expect(localMutate.mock.calls.at(-1)?.[0]).toMatchObject({ op: 'setText', text: '' });
     }
-    expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(mode === 'failed' ? 1 : 0);
+    expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(mode === 'failed non-empty' ? 1 : 0);
     bridge.resetForTest();
     activeText.clear();
     await createBridge({ isKnownLocalSession: () => true }).hydrateOwner(ownerId, ownerPrefix);
-    expect(activeText.get(sessionKey)).toEqual(mode === 'failed' ? text : undefined);
+    expect(activeText.get(sessionKey)).toEqual(mode === 'failed non-empty' ? text : undefined);
   });
 
   it.each(['side-chat', 'outside-page', 'unsupported', 'no handler', 'denied', 'missing', 'deleted', 'failed', 'cleared', 'remote', 'owner-change'] as const)(
@@ -14071,6 +14076,192 @@ describe('composerDraftSyncBridge', () => {
         } else {
           expect(hostDraft).toEqual(existingDraft);
           expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(existingDraft.text);
+        }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    'empty-paragraph-then-working-host',
+    'empty-paragraph-preserves-newer-other-window-legacy',
+    'non-empty-edit-keeps-failed-legacy',
+  ] as const)(
+    'retires captured failed legacy backup when empty staging succeeds: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const sessionKey = `failed-legacy-empty-staging-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() - 1_000;
+      const originalDoc = plainTextToComposerDocument('failed legacy draft body');
+      const otherWindowDoc = plainTextToComposerDocument('other window newer legacy draft');
+      const editedDoc = plainTextToComposerDocument('edited body while host missing');
+      const emptyParagraphDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
+
+      expect(writePersistedComposerDraft(key, originalDoc, savedAt, true)).toBe(true);
+
+      const listMissingErr = new Error("No handler registered for 'composer-draft:list'");
+      const mutateMissingErr = new Error("No handler registered for 'composer-draft:mutate'");
+      const options = {
+        isKnownLocalSession: (sid: string) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      };
+
+      localMutate.mockRejectedValueOnce(mutateMissingErr);
+      localList.mockRejectedValueOnce(listMissingErr);
+      const bridge = createBridge(options);
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey)).toEqual(originalDoc);
+
+      if (mode === 'empty-paragraph-preserves-newer-other-window-legacy') {
+        expect(writePersistedComposerDraft(key, otherWindowDoc, savedAt + 5_000, true)).toBe(true);
+      }
+
+      const nextDoc = mode === 'non-empty-edit-keeps-failed-legacy' ? editedDoc : emptyParagraphDoc;
+      activeText.set(sessionKey, nextDoc);
+      bridge.stageLocalTextEdit(sessionKey, nextDoc);
+
+      localMutate.mockRejectedValueOnce(mutateMissingErr);
+      await bridge.pushText(sessionKey, nextDoc);
+
+      const remainingLegacy = readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey);
+      if (mode === 'empty-paragraph-then-working-host') {
+        expect(remainingLegacy).toEqual([]);
+      } else if (mode === 'empty-paragraph-preserves-newer-other-window-legacy') {
+        expect(remainingLegacy).toEqual([{ sessionId: sessionKey, text: otherWindowDoc, updatedAt: savedAt + 5_000 }]);
+      } else {
+        expect(remainingLegacy).toEqual([{ sessionId: sessionKey, text: originalDoc, updatedAt: savedAt }]);
+      }
+
+      bridge.resetForTest();
+      activeText.clear();
+      const importedDrafts: ComposerDraftRecord[] = [];
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          for (const entry of mutation.entries) {
+            importedDrafts.push({
+              sessionKey: entry.sessionKey,
+              text: entry.text,
+              richDoc: entry.richDoc,
+              attachments: [],
+              updatedAt: entry.updatedAt,
+              revision: 1,
+            });
+          }
+          return { applied: true, revision: 1 };
+        }
+        return { applied: true, revision: 2 };
+      });
+      localList.mockImplementation(async () => ({ drafts: [...importedDrafts] }));
+
+      await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+
+      if (mode === 'empty-paragraph-then-working-host') {
+        expect(importedDrafts).toEqual([]);
+        expect(activeText.get(sessionKey)).toBeUndefined();
+      } else if (mode === 'empty-paragraph-preserves-newer-other-window-legacy') {
+        expect(importedDrafts.map((draft) => draft.text)).toEqual(['other window newer legacy draft']);
+        expect(activeText.get(sessionKey)).toEqual(otherWindowDoc);
+      } else {
+        expect(activeText.get(sessionKey)).toEqual(editedDoc);
+      }
+    },
+  );
+
+  it.each([
+    'two-edits-then-window1-delete',
+    'one-edit-same-future-ts-then-window1-delete',
+    'one-edit-without-replay-then-window1-delete',
+    'window1-own-consecutive-edits-succeed',
+  ] as const)(
+    'guards pending legacy writes against newer window versions after clock rollback: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const sessionKey = `pending-legacy-future-guard-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() + 60_000;
+      const rolledBackNow = savedAt - 120_000;
+      const originalDoc = plainTextToComposerDocument('future legacy draft A');
+      const window2Edit1Doc = plainTextToComposerDocument('window 2 edit 1');
+      const window2Edit2Doc = plainTextToComposerDocument('window 2 edit B');
+      const window1Edit1Doc = plainTextToComposerDocument('window 1 edit 1');
+      const window1Edit2Doc = plainTextToComposerDocument('window 1 edit 2');
+      const emptyDoc: JSONContent = { type: 'doc', content: [] };
+
+      expect(writePersistedComposerDraft(key, originalDoc, savedAt, true)).toBe(true);
+
+      const listMissingErr = new Error("No handler registered for 'composer-draft:list'");
+      const mutateMissingErr = new Error("No handler registered for 'composer-draft:mutate'");
+      const options = {
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: () => null,
+      };
+
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(rolledBackNow);
+      try {
+        localList.mockRejectedValueOnce(listMissingErr);
+        const window1 = createBridge(options);
+        await window1.hydrateOwner(ownerId, ownerPrefix);
+
+        if (mode === 'two-edits-then-window1-delete' || mode === 'one-edit-same-future-ts-then-window1-delete') {
+          localList.mockRejectedValueOnce(listMissingErr);
+          const window2 = createBridge(options);
+          await window2.hydrateOwner(ownerId, ownerPrefix);
+
+          window2.stageLocalTextEdit(
+            sessionKey,
+            mode === 'two-edits-then-window1-delete' ? window2Edit1Doc : window2Edit2Doc,
+          );
+          if (mode === 'two-edits-then-window1-delete') {
+            window2.stageLocalTextEdit(sessionKey, window2Edit2Doc);
+          }
+
+          window1.stageLocalTextEdit(sessionKey, emptyDoc);
+          localMutate.mockRejectedValueOnce(mutateMissingErr);
+          await window1.pushText(sessionKey, emptyDoc);
+
+          const expectedUpdatedAt = mode === 'two-edits-then-window1-delete' ? savedAt + 2 : savedAt + 1;
+          expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([
+            { sessionId: sessionKey, text: window2Edit2Doc, updatedAt: expectedUpdatedAt },
+          ]);
+          expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+
+          window2.resetForTest();
+        } else if (mode === 'one-edit-without-replay-then-window1-delete') {
+          expect(writePersistedComposerDraft(key, window2Edit2Doc, savedAt + 1, true)).toBe(true);
+
+          window1.stageLocalTextEdit(sessionKey, emptyDoc);
+          localMutate.mockRejectedValueOnce(mutateMissingErr);
+          await window1.pushText(sessionKey, emptyDoc);
+
+          expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([
+            { sessionId: sessionKey, text: window2Edit2Doc, updatedAt: savedAt + 1 },
+          ]);
+          expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+        } else {
+          window1.stageLocalTextEdit(sessionKey, window1Edit1Doc);
+          window1.stageLocalTextEdit(sessionKey, window1Edit2Doc);
+          expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([
+            { sessionId: sessionKey, text: window1Edit2Doc, updatedAt: savedAt + 2 },
+          ]);
+        }
+
+        window1.resetForTest();
+        activeText.clear();
+        localMutate.mockRejectedValueOnce(mutateMissingErr);
+        localList.mockRejectedValueOnce(listMissingErr);
+        await createBridge({
+          isKnownLocalSession: (sid: string) => sid === sessionKey,
+          resolveRemoteSessionDeviceId: () => null,
+        }).hydrateOwner(ownerId, ownerPrefix);
+
+        if (mode === 'window1-own-consecutive-edits-succeed') {
+          expect(activeText.get(sessionKey)).toEqual(window1Edit2Doc);
+        } else {
+          expect(activeText.get(sessionKey)).toEqual(window2Edit2Doc);
         }
       } finally {
         nowSpy.mockRestore();

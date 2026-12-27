@@ -939,14 +939,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (pendingClear) pendingSnapshot.pendingClear = pendingClear;
     }
     let legacyWritten = true;
+    let legacyBlockedByNewer = false;
     if (pendingLegacy) {
       pendingLegacy.updatedAt = updatedAt;
       pendingLegacy.text = doc;
       pendingLegacy.textUpdatedAt = updatedAt;
       if (pendingClear) pendingLegacy.pendingClear = pendingClear;
-      legacyWritten = writePersistedComposerDraft(key, doc, updatedAt, hasText);
+      const legacyExpected = pendingLegacy.persistedLegacy ? [pendingLegacy.persistedLegacy] : [];
+      legacyWritten = writePersistedComposerDraft(key, doc, updatedAt, hasText, {
+        ...(updatedAt > now ? { wallNow: now, expected: legacyExpected } : {}),
+        onBlocked: () => {
+          legacyBlockedByNewer = true;
+        },
+      });
       if (legacyWritten) pendingLegacy.persistedLegacy = { sessionId: localKey, text: doc, updatedAt };
     }
+    if (legacyBlockedByNewer) return;
     const missingHostHandler = Boolean(
       pendingSnapshot ||
       pendingClear ||
@@ -996,6 +1004,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         initialReplayByKey.set(key, persistedReplay);
       } else {
         initialReplayByKey.delete(key);
+      }
+      if (!hasText && failedImport && !pendingLegacySessions.has(localKey)) {
+        retireFailedLocalImport(key, localKey, failedImport);
       }
       return;
     }
