@@ -2100,7 +2100,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (inside(target, shadowDir)) placements.set(file.path, target);
       }
     }
-    const rewriteImports = (text: string, source: string): string => {
+    const projectWithImports = (text: string, source: string): string => {
       const moved = relocated.has(source);
       const from = moved ? placements.get(source)! : path.resolve(shadowDir, ...source.split('/'));
       const sourceDir = foreignPath.resolve(realWorkspace, path.posix.dirname(source));
@@ -2119,13 +2119,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           break;
         }
       }
-      return replaceImportTokens(text, replacements);
+      return replaceImportTokens(text, replacements, projectText);
     };
     const projectBytes = (data: Buffer, source?: string): Buffer => {
       if (!payload.virtualWorkspace || data.includes(0)) return data;
       const text = data.toString('utf8');
       if (!Buffer.from(text, 'utf8').equals(data)) return data;
-      const projected = projectText(source && relocated.size && /\.md$/i.test(source) ? rewriteImports(text, source) : text);
+      const projected = source && relocated.size && /\.md$/i.test(source) ? projectWithImports(text, source) : projectText(text);
       return projected === text ? data : Buffer.from(projected, 'utf8');
     };
     const writeNew = async (target: string, data: Buffer) => {
