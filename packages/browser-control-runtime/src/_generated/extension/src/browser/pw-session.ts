@@ -162,6 +162,7 @@ type PageState = {
   nextObservedDialogId: number;
   pendingDialogs: PendingObservedDialog[];
   recentDialogs: BrowserObservedDialogRecord[];
+  userClosedDialog?: BrowserObservedDialogRecord;
   armedDialogResponse?: ArmedDialogResponse;
   dialogAbortControllers: Set<AbortController>;
   /**
@@ -318,6 +319,7 @@ function abortActionsBlockedByDialog(state: PageState): void {
   if (state.dialogAbortControllers.size === 0) {
     return;
   }
+  state.userClosedDialog = undefined;
   const err = new BrowserObservedDialogBlockedError(serializeObservedBrowserState(state));
   for (const controller of state.dialogAbortControllers) {
     if (!controller.signal.aborted) {
@@ -683,6 +685,18 @@ export function ensurePageState(page: Page): PageState {
     page.on("dialog", (dialog: Dialog) => {
       observeDialog(state, dialog);
     });
+    page.on("dialogclosed", (dialog: Dialog) => {
+      const index = state.pendingDialogs.findIndex((pending) => pending.dialog === dialog);
+      if (index < 0) return;
+      const [pending] = state.pendingDialogs.splice(index, 1);
+      const record: BrowserObservedDialogRecord = {
+        ...serializePendingDialog(pending),
+        closedAt: new Date().toISOString(),
+        closedBy: "remote",
+      };
+      appendRecentDialog(state, record);
+      state.userClosedDialog = record;
+    });
     page.on(
       "download",
       (download: {
@@ -775,6 +789,15 @@ export async function respondToObservedDialogOnPage(opts: {
   closedBy?: "agent" | "armed";
 }): Promise<BrowserObservedDialogRecord> {
   const state = ensurePageState(opts.page);
+  const userClosed = state.userClosedDialog;
+  const dialogId = normalizeOptionalString(opts.dialogId);
+  if (userClosed && (dialogId ? dialogId === userClosed.id : state.pendingDialogs.length === 0)) {
+    state.userClosedDialog = undefined;
+    return userClosed;
+  }
+  if (userClosed && !dialogId) {
+    throw new Error("The previous dialog was closed by the user and another is pending; pass dialogId.");
+  }
   const pending = resolvePendingDialogForResponse({
     state,
     ...(opts.dialogId !== undefined ? { dialogId: opts.dialogId } : {}),
@@ -870,6 +893,7 @@ export function createObservedDialogAbortSignalForPage(opts: {
     }
   };
 
+  state.userClosedDialog = undefined;
   if (state.pendingDialogs.length > 0) {
     abortForCurrentDialog();
   } else {

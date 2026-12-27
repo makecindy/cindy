@@ -1507,6 +1507,63 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
   ],
   'extension/src/browser/pw-session.ts': [
     {
+      desc: 'retire a user-closed dialog without applying a late response to another dialog',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          '  recentDialogs: BrowserObservedDialogRecord[];',
+          `  recentDialogs: BrowserObservedDialogRecord[];
+  userClosedDialog?: BrowserObservedDialogRecord;`,
+        ],
+        [
+          `  if (state.dialogAbortControllers.size === 0) {
+    return;
+  }`,
+          `  if (state.dialogAbortControllers.size === 0) {
+    return;
+  }
+  state.userClosedDialog = undefined;`,
+        ],
+        [
+          `    page.on("dialog", (dialog: Dialog) => {
+      observeDialog(state, dialog);
+    });`,
+          `    page.on("dialog", (dialog: Dialog) => {
+      observeDialog(state, dialog);
+    });
+    page.on("dialogclosed", (dialog: Dialog) => {
+      const index = state.pendingDialogs.findIndex((pending) => pending.dialog === dialog);
+      if (index < 0) return;
+      const [pending] = state.pendingDialogs.splice(index, 1);
+      const record: BrowserObservedDialogRecord = {
+        ...serializePendingDialog(pending),
+        closedAt: new Date().toISOString(),
+        closedBy: "remote",
+      };
+      appendRecentDialog(state, record);
+      state.userClosedDialog = record;
+    });`,
+        ],
+        [
+          '  const pending = resolvePendingDialogForResponse({',
+          `  const userClosed = state.userClosedDialog;
+  const dialogId = normalizeOptionalString(opts.dialogId);
+  if (userClosed && (dialogId ? dialogId === userClosed.id : state.pendingDialogs.length === 0)) {
+    state.userClosedDialog = undefined;
+    return userClosed;
+  }
+  if (userClosed && !dialogId) {
+    throw new Error("The previous dialog was closed by the user and another is pending; pass dialogId.");
+  }
+  const pending = resolvePendingDialogForResponse({`,
+        ],
+        [
+          '  if (state.pendingDialogs.length > 0) {',
+          `  state.userClosedDialog = undefined;
+  if (state.pendingDialogs.length > 0) {`,
+        ],
+      ]),
+    },
+    {
       desc: 'use Playwright local-path uploads only for a live browser managed by this runtime',
       transform: (source) => applyExactReplacements(source, [
         [

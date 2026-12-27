@@ -120,6 +120,10 @@
     },
     {
       "file": "extension/src/browser/pw-session.ts",
+      "desc": "retire a user-closed dialog without applying a late response to another dialog"
+    },
+    {
+      "file": "extension/src/browser/pw-session.ts",
       "desc": "use Playwright local-path uploads only for a live browser managed by this runtime"
     },
     {
@@ -212,7 +216,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "3e1b49b6345a8dffc34af4e6ec5057c2c4c8262e183f3b932f1f42f95efeef16",
+  "contentHash": "67aebc492b5e976c381f648f62e47e9cc62777c090418da41196f5afce2bb7e1",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"
