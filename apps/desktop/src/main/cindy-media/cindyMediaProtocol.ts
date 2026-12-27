@@ -1,8 +1,10 @@
 import { protocol, type CustomScheme } from 'electron';
+import { planUploadImageResize } from '@cindy/maker-shared/upload-image-resize';
+import { USER_IMAGE_TILE_HEIGHTS, USER_IMAGE_TILE_MIN_RATIO } from '@cindy/maker-shared/user-image-strip';
 
-import { composerImagePreviewSource } from '../../shared/composerImagePreview';
+import { composerImagePreviewSource, LONG_IMAGE_RATIO } from '../../shared/composerImagePreview';
 import { probeImageSize } from '../cindy-brain/imageProbe';
-import { createImagePreviewCache, THUMB_INPUT_MAX_BYTES, type ChatThumbnailRenderer } from '../device-link/chatThumbnail';
+import { createImagePreviewCache, THUMB_INPUT_MAX_BYTES, THUMB_MAX_EDGE, type ChatThumbnailRenderer } from '../device-link/chatThumbnail';
 import { createComposerPreviewRenderer } from './composerPreviewClient';
 import { readPngHdrChunks } from '../hdrAvatarToSdr';
 import * as blobStore from './blobStore.desktop';
@@ -14,7 +16,6 @@ import { createLogger } from '../logger';
 const log = createLogger('cindyMediaProtocol');
 
 const SCHEME = 'cindy-media';
-const COMPOSER_PREVIEW_EDGE = 448;
 const MAX_ACTIVE_PREVIEWS = 2;
 
 async function readComposerPreview(
@@ -35,10 +36,22 @@ async function readComposerPreview(
   const { buffer, mimeType } = original;
   if (buffer.length > THUMB_INPUT_MAX_BYTES) return original;
   const size = probeImageSize(buffer);
-  if (!size || Math.max(size.width, size.height) <= COMPOSER_PREVIEW_EDGE) return original;
+  if (!size) return original;
+  const target = planUploadImageResize(size.width, size.height, {
+    maxLongEdge: THUMB_MAX_EDGE,
+    minShortEdge: USER_IMAGE_TILE_HEIGHTS.one * 2,
+    maxPixels: 1024 * 1024,
+    hardMaxLongEdge: 8192,
+  });
+  if (!target) return original;
   if (mimeType === 'image/png' && readPngHdrChunks(buffer).animated) return original;
+  const ratio = Math.min(size.width, size.height) / Math.max(size.width, size.height);
+  const previewRatio = Math.min(target.width, target.height) / target.longEdge;
+  const losesCrop = ratio < USER_IMAGE_TILE_MIN_RATIO && previewRatio >= USER_IMAGE_TILE_MIN_RATIO;
+  const losesHint = ratio < 1 / LONG_IMAGE_RATIO && previewRatio >= 1 / LONG_IMAGE_RATIO;
+  const maxEdge = losesCrop || losesHint ? target.longEdge + 1 : target.longEdge;
   try {
-    const preview = await render(buffer, { maxEdge: COMPOSER_PREVIEW_EDGE, mimeType });
+    const preview = await render(buffer, { maxEdge, mimeType });
     if (stale()) return null;
     if (preview) {
       cache.set(cacheKey, preview);
