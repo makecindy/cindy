@@ -1566,6 +1566,7 @@ import {
   createOrcaRemoteWorkerHost,
   createOrcaRemoteWorkerSessionOpener,
   registerOrcaRemoteWorkerHandlers,
+  resolveRemoteDeviceWorkerSelection,
 } from './orcaRemoteWorkerHost.js';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from './orcaRemoteWorkerWorktreeReceiverCore.js';
 import { createScopedDesktopRecycler } from '../worktree/managedRecycle.js';
@@ -13561,25 +13562,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             throwIpcError('PRECONDITION_FAILED', error instanceof Error ? error.message : 'Plugin engine unavailable');
           }
         }
-        const views = await readDeviceProviderViews(remoteBackgroundInvoke, request.agentDeviceId!);
-        const routing = deviceWorkerRoutingContext(views, request.agentKind);
-        const models = routing.remoteCodexModels ?? [];
-        const providers = routing.availability[request.agentKind];
-        const model = request.model ?? (request.providerId
-          ? providers.find(provider => provider.id === request.providerId)?.models[0]
-          : models[0]?.id);
-        try {
-          const selected = resolveSessionExecutionSelection({
-            selection: { agentKind: request.agentKind, model, providerId: request.providerId,
-              effort: request.effort, fastMode: request.fastMode },
-            availableAgents: [request.agentKind], availableModels: models, providerRouting: routing,
-            hasCindyAiApiKey: true,
-          });
-          return { ...request, model: selected.model, providerId: selected.providerId ?? undefined,
-            effort: selected.effort, fastMode: selected.fastMode };
-        } catch (error) {
-          throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : 'Worker model is unavailable');
-        }
+        const selected = await resolveRemoteDeviceWorkerSelection(
+          request,
+          (deviceId, opts) => readDeviceProviderViews(remoteBackgroundInvoke, deviceId, opts),
+        );
+        return { ...request, model: selected.model, providerId: selected.providerId ?? undefined,
+          effort: selected.effort, fastMode: selected.fastMode };
       },
       insertSession: async (row) => {
         await getDbClient().drizzle.insert(sessions).values(row).run();
