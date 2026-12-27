@@ -80,6 +80,29 @@ export class MemoryFts {
     return this.searchLike(parsed.terms, opts);
   }
 
+  filterUnchanged(hits: SearchHit[], records: readonly MemoryRecord[]): SearchHit[] {
+    if (!hits.length || !records.length) return [];
+    const current = new Map(records.map((record) => [record.filename, record]));
+    const unchanged = new Set<string>();
+    try {
+      const rows = this.db.prepare(
+        `SELECT filename, type, title, description, body FROM ${TABLE} WHERE filename IN (${hits.map(() => '?').join(', ')})`,
+      ).all(...hits.map((hit) => hit.filename)) as Array<{
+        filename: string; type: string; title: string; description: string; body: string;
+      }>;
+      for (const row of rows) {
+        const record = current.get(row.filename);
+        if (record && row.type === record.frontmatter.type && row.title === record.frontmatter.title &&
+            row.description === record.frontmatter.description && row.body === record.body) {
+          unchanged.add(row.filename);
+        }
+      }
+    } catch (e) {
+      throw new MemoryError('io-error', `fts verification failed: ${(e as Error).message}`);
+    }
+    return hits.filter((hit) => unchanged.has(hit.filename));
+  }
+
   private searchMatch(escapedQuery: string, opts: SearchOptions, limit: number): SearchHit[] {
     let sql = `SELECT filename, type, title,
                       snippet(${TABLE}, -1, '<mark>', '</mark>', '…', ${SNIPPET_TOKEN_RADIUS}) AS snippet,
