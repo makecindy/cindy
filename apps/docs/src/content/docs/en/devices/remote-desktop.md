@@ -77,6 +77,8 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 
 ## Choose whether to enable lock screen control on Windows
 
+If the viewer says it can’t control the Windows PC right now, try reconnecting first. This message can also appear when Cindy can’t tell whether the PC is locked. If the PC is locked, unlock it locally or check the lock screen control permission.
+
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
 Approval lasts only while Cindy is running. The service may remain registered in Windows. If it stops, its version differs, or it refuses the connection, select **Authorize** again or select **Remove service** directly and approve the administrator prompt. If the status is unclear, select **Check again**.
