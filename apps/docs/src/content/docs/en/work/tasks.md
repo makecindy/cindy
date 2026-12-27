@@ -189,6 +189,13 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 3. Choose **Preview changes** and check which tasks will gain permissions. Choose **Apply changes**. Granting full access requires a second confirmation.
 
 Check the result for each task. For running tasks, wait until they finish and select them again. If an agent switch is **Pending**, the batch leaves permissions unchanged. Change permissions separately after the switch takes effect on the next message. If the model changed but the permission update was not confirmed, check the task’s current permissions before retrying.
+
+## Continue after a Codex compaction request exceeds the proxy limit
+
+For local tasks on desktop, Cindy can try summary compaction or rebuild the context from saved history when a Codex remote compaction request exceeds the local proxy limit. If recovery fails, the notice shows the request size and the limit. A `>` before a number means the actual size exceeded that value.
+
+Click **Continue session** or send a message in the same task describing what remains to check. You can still read the original conversation. The rebuilt context may omit media and long tool results.
+
 ## Compact a plugin engine’s context
 
 For an idle plugin-engine (ACP) task that uses a shared model or an engine running on another computer, click the context ring or type `/compact` on desktop. The engine compacts the original session when it supports the command. Leave out any extra instructions.

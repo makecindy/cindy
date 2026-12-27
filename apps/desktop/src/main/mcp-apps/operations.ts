@@ -47,7 +47,7 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('open-link'), viewId: id, url: z.string().max(8192) }),
 ]);
 interface LocalViewDeps {
-  supply(document: McpAppDocument, caller: string, hostContext: Record<string, unknown>): void;
+  supply?(document: McpAppDocument, caller: string, hostContext: Record<string, unknown>): void;
   resource?(source: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open-resource' }>['source'], openId?: string, deviceId?: string): Promise<McpAppResourceBinding>;
 }
 export async function handleMcpAppFrameOperation(
@@ -95,6 +95,7 @@ export async function handleMcpAppOperation(
   const parsed = mcpAppOperationSchema.safeParse(raw);
   if (!parsed.success) throw new Error('MCP_APP_INVALID_REQUEST');
   const input = parsed.data;
+  const framed = !!local?.supply;
   switch (input.op) {
     case 'open-session':
     case 'open': {
@@ -118,7 +119,7 @@ export async function handleMcpAppOperation(
         : await host.open(caller, sessionId, input.clientId, context, input.openId, resolveSdkRef, acceptsViewPackage, acceptsFiles, ...htmlRefArgs);
       if (parseCindyLink && (local || cindyLinks === true))
         host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
-      if (!local) return document;
+      if (!local?.supply) return document;
       local.supply(document, caller, context);
       return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder,
         ...(document.readyWhen ? { readyWhen: document.readyWhen } : {}) } satisfies McpAppSandboxView;
@@ -129,7 +130,7 @@ export async function handleMcpAppOperation(
       return host.viewPackageOperation(caller, sessionId, input.viewId, input.ticket,
         input.op === 'package-read' ? input.offset : undefined);
     case 'file-read':
-      assertMcpAppOwnerCapability(!local && sameAccountRemote && sessionId !== null);
+      assertMcpAppOwnerCapability(local ? !framed : sameAccountRemote && sessionId !== null);
       return host.readRemoteFile(caller, sessionId, input.viewId, input.token, input.offset);
     case 'open-resource': {
       if (!local?.resource) throw new Error('MCP_APP_OWNER_ONLY');
@@ -139,6 +140,7 @@ export async function handleMcpAppOperation(
         : await local.resource(input.source, undefined, input.deviceId);
       const document = await host.openResource(caller, sessionId, binding, input.context, input.openId);
       if (parseCindyLink) host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
+      if (!local.supply) return document;
       local.supply(document, caller, input.context as Record<string, unknown>);
       return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder } satisfies McpAppSandboxView;
     }
@@ -146,11 +148,11 @@ export async function handleMcpAppOperation(
       await host.cancelOpen(caller, sessionId, input.openId);
       return {};
     case 'message':
-      if (local) throw new Error('MCP_APP_FRAME_REQUIRED');
+      if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       await host.dispatch(caller, sessionId, input.viewId, input.message);
       return {};
     case 'poll':
-      if (local) throw new Error('MCP_APP_FRAME_REQUIRED');
+      if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       return await host.poll(caller, sessionId, input.viewId, input.after);
     case 'context':
       host.context(caller, sessionId, input.viewId, input.context);
@@ -174,10 +176,10 @@ export async function handleMcpAppOperation(
       host.displayMode(caller, sessionId, input.viewId, input.mode);
       return {};
     case 'authorize-link':
-      if (local) throw new Error('MCP_APP_FRAME_REQUIRED');
+      if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       return await host.authorizeLink(caller, sessionId, input.viewId, input.linkId);
     case 'link-result':
-      if (local) throw new Error('MCP_APP_FRAME_REQUIRED');
+      if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       host.linkResult(caller, sessionId, input.viewId, input.linkId, input.success);
       return {};
     case 'mount-remote':

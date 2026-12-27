@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { ErrorBanner, type ErrorRecoverySwitchOffer, type PendingModelSwitch } from './ErrorBanner';
 import { errorReasonI18nKey, isInputLimitGuidance } from './errorReasonI18n';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
@@ -88,6 +89,7 @@ export function ErrorTailErrorBanner({
   agentDeviceId,
   deviceLinkDeviceId,
   modelId,
+  pendingModelId,
   providerId,
   onSwitchToClaudeSubscription,
   onViewBalance,
@@ -129,6 +131,7 @@ export function ErrorTailErrorBanner({
   remoteHostId?: string;
   deviceLinkDeviceId?: string | null;
   modelId?: string;
+  pendingModelId?: string;
   providerId?: string | null;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
@@ -189,7 +192,8 @@ export function ErrorTailErrorBanner({
       outputLimit={outputLimit}
       actionRequired={actionRequired}
       retryText={isInputLimitGuidance(errorKey) ? undefined : ERROR_TAIL_RETRY_TOKEN}
-      onContinueAfterError={errorKey === 'chat.errorBanner.acpInlineMediaLimit' ? async () => onContinue() : undefined}
+      onContinueAfterError={errorKey === 'chat.errorBanner.acpInlineMediaLimit' || (agentKind === 'codex' && codexCompactProxyLimit(errorText))
+        ? async () => onContinue() : undefined}
       onRetry={() => void onContinue()}
       onCompactAndRecover={onCompactAndRecover}
       onCancel={onDismiss}
@@ -201,6 +205,7 @@ export function ErrorTailErrorBanner({
       remoteHostId={remoteHostId}
       deviceLinkDeviceId={deviceLinkDeviceId}
       modelId={modelId}
+      pendingModelId={pendingModelId}
       providerId={providerId}
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}

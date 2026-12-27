@@ -207,9 +207,10 @@ export function createChatWorkPolling<E>(deps: {
       schedule(Date.now() + 250);
     },
     reset(connectionChanged = false) {
-      if (connectionChanged) transport = { failures: 0, retryAt: 0 };
+      if (connectionChanged) transport = { failures: transport.failures, retryAt: 0 };
       for (const value of states.values()) {
-        value.revision++; value.misses = 0; value.available = false;
+        value.revision++; value.available = false;
+        if (!connectionChanged) value.misses = 0;
         value.next = deps.canProbe() ? 0 : Date.now() + 250;
       }
       if (deps.canProbe()) schedule();

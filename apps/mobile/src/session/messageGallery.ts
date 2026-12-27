@@ -146,6 +146,7 @@ export function collectMobileMessageGalleryImages(
       case 'agent_task':
         break;
       case 'fork_origin':
+      case 'history_gap':
         break;
       case 'bot_started_tasks':
         break;
