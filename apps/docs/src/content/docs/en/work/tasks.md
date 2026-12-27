@@ -4,6 +4,9 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/bots/ChatThreadPanel.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupThreadReplies.ts"
+  - "apps/desktop/src/main/maker-ipc/groupThreadWritesCore.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
@@ -78,8 +81,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-26
-verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
+verified: 2026-12-27
+verifiedRevision: 0e8a74102e44be2eb7c763c53ddfe4ed058b5d92
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -232,6 +235,12 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 Focus the message field in a new or existing task. Press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows, Linux X11, or a phone or tablet with an external keyboard. Hold for at least 450 ms while speaking, then release any key in the combination to finish. To record hands-free, tap once to start and again to finish. Review the transcript in the message field before sending.
 
 On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
+
+## Retry a group thread reply after a restart
+
+If the desktop app closes while you’re sending a reply, reopen the thread with the same account. If you can still reply and have no newer draft, Cindy restores the last unconfirmed reply and waits for you to send it.
+
+Check whether the reply already appears in the thread. If it’s missing, send the restored reply unchanged to reuse the original send request. Editing the text and sending it creates a new message.
 
 ## Start a thread from a message
 
