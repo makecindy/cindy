@@ -2884,6 +2884,30 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
+  it('forwards the task computer saved current reading with a native ACP compact request', async () => {
+    const received: unknown[] = [];
+    const { host } = createPluginEngineHost({ hostToolsOnly: true, decorate: handle => ({
+      ...handle,
+      async compactSession(_instructions, beforeDispatch, reading) {
+        await beforeDispatch?.();
+        received.push(reading);
+        return { tokensBefore: 120_000, estimatedTokensAfter: 30_000 };
+      },
+    }) });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start(host);
+      await expect(handle.compactSession!(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 }))
+        .resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      expect(received).toEqual([{ contextTokens: 120_000, contextWindow: 1_000_000 }]);
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      expect(received).toEqual([{ contextTokens: 120_000, contextWindow: 1_000_000 }, undefined]);
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
+
   it('checks the current offering and budget before a remote ACP compact', async () => {
     let offered = true;
     let budgetError: Error | undefined;

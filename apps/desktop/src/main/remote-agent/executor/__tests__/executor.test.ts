@@ -434,7 +434,14 @@ describe('permission ceiling', () => {
         command: `powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${virtualParent}"'`,
       });
       expect(blockedPs.isError).toBe(true);
-      expect(text(blockedPs)).toContain(parentDir.replace(/\\/g, '/'));
+      const protectedPath = text(blockedPs).match(/protected path "([^"]+)"/)?.[1];
+      expect(protectedPath).toBeDefined();
+      if (process.platform === 'darwin') {
+        expect(path.isAbsolute(protectedPath!)).toBe(true);
+        expect(fs.realpathSync(protectedPath!)).toBe(parentDir);
+      } else {
+        expect(protectedPath).toBe(parentDir.replace(/\\/g, '/'));
+      }
     } finally {
       await mappedExecutor.close();
     }
