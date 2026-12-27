@@ -31,7 +31,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it.each(['other-succeeds-first', 'other-succeeds-last'] as const)(
   'retries a failed read once on its own when an unrelated read succeeds (%s)', async (order) => {
-    const { cache, reads } = setup();
+    const { cache, reads, onReadRecovered } = setup();
     cache.sync(wanted('x'));
     cache.sync(wanted('x', 'y'));
     expect(reads.map((read) => read.ids)).toEqual([['x'], ['y']]);
@@ -42,6 +42,7 @@ it.each(['other-succeeds-first', 'other-succeeds-last'] as const)(
     if (order === 'other-succeeds-last') { settleOther(); await settle(); }
     cache.sync(wanted('x', 'y'));
     expect(reads).toHaveLength(2);
+    expect(onReadRecovered).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(500);
     expect(reads.map((read) => read.ids)).toEqual([['x'], ['y'], ['x']]);
@@ -75,6 +76,9 @@ it('reports a refusal streak once a minute and its end once', async () => {
   }
   expect(onReadFailed).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(10_000);
+  reads.at(-1)!.reject(new Error('refused'));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(onReadFailed).toHaveBeenCalledTimes(2);
   reads.at(-1)!.resolve(new Map([['x', active]]));
   await settle();
   expect(onReadRecovered).toHaveBeenCalledTimes(1);
