@@ -229,6 +229,30 @@ it('keeps near-limit fallback cookies within the browser budget and never combin
   for (const part of cleared) expect(part).toContain('Max-Age=0');
 });
 
+it('accepts the extra request bytes of several split fallback cookies before restoring them', async () => {
+  isolated = false;
+  const preferences = ['grid', 'tabs', 'menu', 'view'].map((name, index) =>
+    `${name}=${'p'.repeat(4096 - name.length - (index === 3 ? 256 : 0))}`);
+  const original = preferences.join('; ');
+  handler = (req, res) => {
+    if (req.url === '/first') res.setHeader('Set-Cookie', preferences.slice(0, 2));
+    if (req.url === '/second') res.setHeader('Set-Cookie', preferences.slice(2));
+    res.end(req.headers.cookie === original ? 'restored' : 'other');
+  };
+  const { origin, cookie } = await openPage();
+  const stored = [cookie];
+  for (const path of ['/first', '/second']) {
+    const reply = await request(origin + path, { headers: { Cookie: stored.join('; ') } });
+    stored.push(...reply.headers['set-cookie']!.map((header) => header.split(';')[0]!));
+  }
+  const encoded = stored.join('; ');
+  expect(Buffer.byteLength(original)).toBeLessThan(http.maxHeaderSize);
+  expect(Buffer.byteLength(encoded)).toBeGreaterThan(http.maxHeaderSize);
+  const reply = await request(origin + '/settings', { headers: { Cookie: encoded } });
+  expect(reply.status).toBe(200);
+  expect(reply.body).toBe('restored');
+});
+
 it('follows redirects on the same server and stops those to another local port', async () => {
   handler = (req, res) => {
     const to = new URL(req.url!, siteUrl).searchParams.get('to')!;
