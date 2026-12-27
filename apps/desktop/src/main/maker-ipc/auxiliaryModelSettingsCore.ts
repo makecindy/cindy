@@ -275,10 +275,11 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     persistedPins: ReadonlySet<string> = new Set(),
     deps?: Parameters<typeof testAuxiliaryModelSettings>[3],
     guard?: AppSettingsWriteGuard,
+    reservedRevision?: number,
   ): Promise<AuxiliaryModelSettingsTestResult> {
     const owner = ports.ownerScopeKey();
     const patch = parseAuxiliaryModelSettingsPatch(rawPatch, allowedPins, persistedPins);
-    const revision = ++latestSave;
+    const revision = reservedRevision ?? ++latestSave;
     const models = patch.models ?? [];
     const routesCurrent = ports.captureRoutes(models);
     if (models.length > 0) {
@@ -347,17 +348,19 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     );
   }
 
-  async function loadRequestedRemotePins(rawPatch: unknown): Promise<void> {
+  function requestsUnknownRemotePin(rawPatch: unknown): boolean {
     const models = (rawPatch as { models?: unknown } | null | undefined)?.models;
-    if (!ports.remote || !Array.isArray(models)) return;
+    if (!ports.remote || !Array.isArray(models)) return false;
     const known = new Set(ports.remote.options().map((option) => option.id));
-    const isUnknownRemote = (ref: unknown) => {
+    return models.some((ref: unknown) => {
       const route = typeof ref === 'string' && !known.has(ref) ? decodeCatalogModelPin(ref) : null;
       return !!route && isRemoteUtilityRoute(route);
-    };
-    if (!models.some(isUnknownRemote)) return;
+    });
+  }
+
+  async function loadRemotePins(): Promise<void> {
     const owner = ports.ownerScopeKey();
-    await ports.remote.refresh();
+    await ports.remote?.refresh();
     if (ports.isSessionBoundaryPending() || ports.ownerScopeKey() !== owner) throwIpcError('INVALID_PARAMS', 'Session changed');
   }
 
@@ -375,10 +378,14 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
 
   async function updateAuxiliarySettings(rawPatch: unknown, guard?: AppSettingsWriteGuard) {
     try {
-      await loadRequestedRemotePins(rawPatch);
+      const reservedRevision = requestsUnknownRemotePin(rawPatch) ? ++latestSave : undefined;
+      if (reservedRevision !== undefined) {
+        await loadRemotePins();
+        if (reservedRevision !== latestSave) throwIpcError('INVALID_PARAMS', 'A newer auxiliary model configuration was requested');
+      }
       const allowed = allowedPins();
       const persistedPins = new Set(ports.readSettings().models);
-      const result = await saveAuxiliaryModelSettings(rawPatch, allowed, persistedPins, undefined, guard);
+      const result = await saveAuxiliaryModelSettings(rawPatch, allowed, persistedPins, undefined, guard, reservedRevision);
       if (!result.ok) return result;
       ports.refreshHealth();
       return settingsWire();
@@ -425,7 +432,7 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
 
   async function testAuxiliarySettings(rawPatch: unknown): Promise<AuxiliaryModelSettingsTestResult> {
     try {
-      await loadRequestedRemotePins(rawPatch);
+      if (requestsUnknownRemotePin(rawPatch)) await loadRemotePins();
       const allowed = allowedPins();
       return await testAuxiliaryModelSettings(
         rawPatch,

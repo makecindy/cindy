@@ -256,6 +256,21 @@ describe('auxiliary model settings IPC helpers', () => {
       expect(writeSettings).toHaveBeenCalledWith({ models: [pin] }, expect.any(Function));
     });
 
+    it('keeps a later reset when an earlier save was still looking up its remote model', async () => {
+      requestText.mockResolvedValue({ ok: true, text: 'New title', providerId: 'openrouter', model: 'openai/gpt-5-mini', transport: 'codex-responses' });
+      let found!: () => void;
+      remote.refresh.mockReturnValueOnce(new Promise(resolve => {
+        found = () => { remote.options.mockReturnValue([option]); resolve(true); };
+      }));
+      const older = invoke(MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET, { models: [pin] });
+      const rejected = expect(older).rejects.toThrow('A newer auxiliary model configuration was requested');
+      await expect(invoke(MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET, { models: [] })).resolves.toBeDefined();
+      found();
+      await rejected;
+      expect(requestText).not.toHaveBeenCalled();
+      expect(writeSettings.mock.calls.map(([patch]) => patch)).toEqual([{ models: [] }]);
+    });
+
     it('does not save when the other computer cannot answer', async () => {
       remote.options.mockReturnValue([option]);
       requestText.mockResolvedValue({ ok: false, reason: 'no_candidate', attempts: [{
