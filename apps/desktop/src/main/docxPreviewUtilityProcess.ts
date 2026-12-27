@@ -25,6 +25,7 @@ const MAX_DOCX_TEXT_LENGTH = 500_000;
 const MAX_DOCX_BLOCKS = 5_000;
 const MAX_DOCX_TABLE_ROWS = 500;
 const MAX_DOCX_TABLE_COLUMNS = 50;
+const MAX_DOCX_TABLE_CELLS = MAX_DOCX_TABLE_ROWS * MAX_DOCX_TABLE_COLUMNS;
 const MAX_HEADING_LEVEL = 6;
 const MAX_LIST_MARKER_LENGTH = 64;
 const MAX_NUMBERING_VALUE = 1_000_000;
@@ -59,6 +60,7 @@ interface ParseContext {
   truncated: boolean;
   textEntries: number;
   textLength: number;
+  tableCells: number;
 }
 
 interface ElementRange {
@@ -766,6 +768,15 @@ function resolveListMarker(
     ctx.numberingIncomplete = true;
     return { ordered: true };
   }
+  const counters = ctx.numberingCounters.get(numId) ?? new Map<number, number>();
+  for (const deeper of counters.keys()) {
+    if (deeper <= level) continue;
+    const restartAfter =
+      getEffectiveNumberingLevel(instance, abstractDef, deeper)?.lvlRestart ?? deeper;
+    if (restartAfter > 0 && level < restartAfter) {
+      counters.delete(deeper);
+    }
+  }
   if (levelDef.numFmt === 'bullet') {
     return { ordered: false };
   }
@@ -784,25 +795,10 @@ function resolveListMarker(
     ctx.numberingIncomplete = true;
     return { ordered: true };
   }
-  let counters = ctx.numberingCounters.get(numId);
-  if (!counters) {
-    counters = new Map<number, number>();
-    ctx.numberingCounters.set(numId, counters);
-  }
+  ctx.numberingCounters.set(numId, counters);
   const prev = counters.get(level);
   const current = prev === undefined ? start : prev + 1;
   counters.set(level, current);
-  for (const deeper of [...counters.keys()]) {
-    if (deeper <= level) continue;
-    const deeperDef = getEffectiveNumberingLevel(instance, abstractDef, deeper);
-    const restartAfter =
-      deeperDef?.lvlRestart === null || deeperDef?.lvlRestart === undefined
-        ? deeper
-        : deeperDef.lvlRestart;
-    if (restartAfter > 0 && level < restartAfter) {
-      counters.delete(deeper);
-    }
-  }
   if (levelDef.lvlText === null) {
     ctx.numberingIncomplete = true;
     return { ordered: true };
@@ -820,12 +816,12 @@ function resolveListMarker(
       return '';
     }
     const refValue =
-      counters!.get(refLevel) ?? getEffectiveStart(instance, abstractDef, refLevel);
+      counters.get(refLevel) ?? getEffectiveStart(instance, abstractDef, refLevel);
     if (refValue === null) {
       failed = true;
       return '';
     }
-    const fmt = levelDef.isLgl && refLevel < level ? 'decimal' : refDef.numFmt;
+    const fmt = levelDef.isLgl ? 'decimal' : refDef.numFmt;
     const part = formatNumberValue(refValue, fmt);
     if (part === null) {
       failed = true;
@@ -977,7 +973,7 @@ function parseTable(tblContent: string, ctx: ParseContext): string[][] {
     let cellMatch: RegExpExecArray | null;
     while ((cellMatch = cellPattern.exec(rowXml))) {
       if (cellMatch.index < cellCursor) continue;
-      if (cells.length >= MAX_DOCX_TABLE_COLUMNS) {
+      if (cells.length >= MAX_DOCX_TABLE_COLUMNS || ctx.tableCells >= MAX_DOCX_TABLE_CELLS) {
         ctx.truncated = true;
         break;
       }
@@ -987,8 +983,10 @@ function parseTable(tblContent: string, ctx: ParseContext): string[][] {
       cellPattern.lastIndex = cellRange.end;
       const cellXml = rowXml.slice(cellRange.contentStart, cellRange.contentEnd);
       cells.push(extractCellText(cellXml, ctx));
+      ctx.tableCells++;
+      if (ctx.truncated) break;
     }
-    rows.push(cells);
+    if (cells.length > 0) rows.push(cells);
     if (ctx.truncated) break;
   }
   return rows;
@@ -1078,6 +1076,7 @@ export async function parseDocxBuffer(
       truncated: false,
       textEntries: 0,
       textLength: 0,
+      tableCells: 0,
     };
     const blocks = extractBody(documentXml, ctx);
     return {

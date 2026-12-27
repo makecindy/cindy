@@ -308,7 +308,30 @@ describe('readDocxPreview', () => {
       { kind: 'listItem', ordered: true, level: 0, text: '乙段', marker: 'II.' },
       { kind: 'listItem', ordered: true, level: 1, text: '不重启二', marker: '02.' },
       { kind: 'listItem', ordered: true, level: 0, text: '罗马章', marker: 'I.' },
-      { kind: 'listItem', ordered: true, level: 1, text: '法定编号子项', marker: '1.a' },
+      { kind: 'listItem', ordered: true, level: 1, text: '法定编号子项', marker: '1.1' },
+    ]);
+  });
+
+  it.each(['bullet', 'none'])('restarts decimal children under a new %s parent unless disabled', async (format) => {
+    const numberingXml = `<w:numbering>
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:numFmt w:val="${format}"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/></w:lvl>
+        <w:lvl w:ilvl="2"><w:numFmt w:val="decimal"/><w:lvlRestart w:val="0"/><w:lvlText w:val="%3)"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    </w:numbering>`;
+    const body = [0, 1, 1, 2, 0, 1, 2].map((level) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`,
+    ).join('');
+    const data = await parseDocxBuffer(await buildZip({
+      'word/document.xml': `<w:document><w:body>${body}</w:body></w:document>`,
+      'word/numbering.xml': numberingXml,
+    }));
+    const parent = format === 'bullet' ? undefined : '';
+    expect(data.numberingIncomplete).toBeUndefined();
+    expect(data.blocks.map((block) => block.kind === 'listItem' && block.marker)).toEqual([
+      parent, '1.', '2.', '1)', parent, '1.', '2)',
     ]);
   });
 
@@ -808,6 +831,18 @@ describe('readDocxPreview', () => {
     expect(data.truncated).toBe(true);
     const expected = tag === 'noBreakHyphen' ? `A${'\u2011'.repeat(49_999)}` : 'A';
     expect(data.blocks).toEqual([{ kind: 'paragraph', text: expected }]);
+  });
+
+  it('bounds empty cells across tables and only truncates when another cell is encountered', async () => {
+    const cell = '<w:tc><w:p/></w:tc>';
+    const row = `<w:tr>${cell.repeat(50)}</w:tr>`;
+    const first = `<w:tbl>${row.repeat(499)}</w:tbl>`;
+    const full = `${first}<w:tbl>${row}</w:tbl>`;
+    expect((await previewBody(full)).truncated).toBe(false);
+    const data = await previewBody(`${full}<w:tbl><w:tr>${cell}</w:tr></w:tbl>`);
+    expect(data.truncated).toBe(true);
+    expect(data.blocks).toHaveLength(2);
+    expect(data.blocks[1]).toEqual({ kind: 'table', rows: [Array(50).fill('')] });
   });
 
   it('counts inline controls and cell paragraph separators toward the character limit', async () => {
