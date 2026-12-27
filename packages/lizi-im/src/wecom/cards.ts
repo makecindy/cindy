@@ -3,8 +3,9 @@ import type {
   TemplateCardButton,
 } from '@wecom/aibot-node-sdk';
 
-import type { InteractiveCardButton, InteractiveCardSpec, InteractiveCardVerbatim } from '../types.js';
+import type { InteractiveCardButton, InteractiveCardSpec } from '../types.js';
 import { tt } from '../transportText.js';
+import { FENCE, splitVerbatim } from '../verbatim.js';
 import { WECOM_MAX_MESSAGE_BYTES } from './codec.js';
 
 export const WECOM_CARD_MAX_BUTTONS = 6;
@@ -16,7 +17,6 @@ const MAX_SUBTITLE_CHARS = 112;
 const MAX_QUOTE_CHARS = 480;
 const MAX_BUTTON_LABEL_CHARS = 12;
 const LONG_BODY_COMPANION_THRESHOLD = 360;
-const FENCE = '```';
 const CODE_BLOCK = /^[ \t]*(`{3,})[^`\n]*\n(?:([\s\S]*?)\n)??[ \t]*\1`*[ \t]*$/gm;
 
 export const WECOM_BUTTON_KEY_PREFIX = 'btn:';
@@ -28,12 +28,6 @@ export interface BuiltWecomCard {
   totalPages: number;
   longBodyMarkdown?: string;
   verbatimFileText?: string;
-}
-
-interface VerbatimSplit {
-  before: string;
-  text: string;
-  after: string;
 }
 
 export function parseWecomButtonKey(
@@ -82,19 +76,6 @@ export function stripMarkdownForWecomCard(source: string): string {
   return stripAroundCodeBlocks(normalizeNewlines(source)).trim();
 }
 
-function splitVerbatim(body: string, verbatim?: InteractiveCardVerbatim): VerbatimSplit | null {
-  if (!verbatim) return null;
-  const text = normalizeNewlines(verbatim.text);
-  const block = `\n${text}\n${FENCE}`;
-  const start = body.lastIndexOf(block);
-  if (start < 0) return null;
-  return {
-    before: body.slice(0, start).replace(/(^|\n)```[^`\n]*$/, '$1'),
-    text,
-    after: body.slice(start + block.length),
-  };
-}
-
 function verbatimCompanion(
   before: string,
   full: string,
@@ -139,7 +120,7 @@ export function buildWecomTemplateCard(
 ): BuiltWecomCard {
   const plainTitle = stripMarkdownForWecomCard(spec.title ?? '');
   const body = normalizeNewlines(spec.body ?? '');
-  const verbatim = splitVerbatim(body, spec.verbatim);
+  const verbatim = splitVerbatim(body, spec.verbatim && normalizeNewlines(spec.verbatim.text));
   const plainBody = verbatim
     ? `${stripAroundCodeBlocks(verbatim.before)}${verbatim.text}${stripAroundCodeBlocks(verbatim.after)}`.trim()
     : stripMarkdownForWecomCard(body);

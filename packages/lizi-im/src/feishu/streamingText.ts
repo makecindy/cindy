@@ -13,7 +13,12 @@ import {
   type ReplyPin,
 } from './outbound.js';
 import { decodeLaneUserId } from './codec.js';
-import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
+import {
+  buildMarkdownCardV2,
+  buildReplyCardV2,
+  cardRequestBytes,
+  FEISHU_CARD_REQUEST_MAX_BYTES,
+} from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
   countMarkdownTables,
@@ -40,13 +45,9 @@ import {
 } from '../xdtRefs.js';
 import { hasTrailingSharedBotSignature } from '../sharedBotAttribution.js';
 
+export { FEISHU_CARD_REQUEST_MAX_BYTES };
+
 const PATCH_THROTTLE_MS = 1500;
-export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
-
-function cardRequestBytes(card: unknown): number {
-  return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
-}
-
 const EXTRA_IMAGES_PER_CARD = 50;
 
 function fitsOneCard(card: unknown, markdown: string): boolean {

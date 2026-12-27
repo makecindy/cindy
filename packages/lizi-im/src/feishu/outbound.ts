@@ -14,7 +14,13 @@ import { getFeishuSdk } from './sdk.js';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
-import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
+import {
+  buildInteractiveCardV1,
+  buildMarkdownCardV2,
+  cardRequestBytes,
+  FEISHU_CARD_REQUEST_MAX_BYTES,
+} from './cards.js';
+import { COMPLETE_COMMAND_FILENAME, completeCommandSpec } from '../verbatim.js';
 import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
 import { audioVideoMimeOf } from '../inboundKind.js';
@@ -1345,6 +1351,29 @@ export function routesOwnerDmCard(userId: string): boolean {
   return Boolean(ownerGuard.firstAllowed() && decodeLaneUserId(userId));
 }
 
+async function sendCardWithCompleteCommand(
+  target: SendTarget,
+  spec: InteractiveCardSpec,
+): Promise<{ messageId: string }> {
+  if (spec.verbatim && spec.verbatim.full !== spec.verbatim.text) {
+    await sendCompleteCommand(target, spec, spec.verbatim.full);
+  }
+  return createMessage(target, 'interactive', JSON.stringify(buildInteractiveCardV1(spec)));
+}
+
+async function sendCompleteCommand(target: SendTarget, spec: InteractiveCardSpec, full: string): Promise<void> {
+  const card = buildInteractiveCardV1(completeCommandSpec(spec, full));
+  if (cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
+    await createMessage(target, 'interactive', JSON.stringify(card));
+    return;
+  }
+  const bytes = Buffer.from(full, 'utf8');
+  const sent = await sendFileSourceToTarget(ensureClient(), target, {
+    absPath: COMPLETE_COMMAND_FILENAME, size: bytes.length, createReadStream: () => bytes,
+  }, undefined, undefined, true);
+  if (!sent.ok) throw new Error(`[feishu/outbound] complete command not sent: ${sent.reason}`);
+}
+
 export async function sendInteractive(
   userId: string,
   spec: InteractiveCardSpec,
@@ -1355,15 +1384,10 @@ export async function sendInteractive(
     const dmSpec: InteractiveCardSpec = opts.ownerDmNote
       ? { ...spec, body: `${opts.ownerDmNote}\n\n${spec.body}` }
       : spec;
-    const card = buildInteractiveCardV1(dmSpec);
-    return createMessage({ kind: 'open_id', id: owner }, 'interactive', JSON.stringify(card));
+    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+      sendCardWithCompleteCommand({ kind: 'open_id', id: owner }, dmSpec));
   }
-  const card = buildInteractiveCardV1(spec);
-  const result = await withSendTarget(userId, opts, (target) => createMessage(
-    target,
-    'interactive',
-    JSON.stringify(card),
-  ));
+  const result = await withSendTarget(userId, opts, (target) => sendCardWithCompleteCommand(target, spec));
   registerCardLane(userId, result.messageId);
   return result;
 }

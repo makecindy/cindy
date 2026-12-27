@@ -1537,6 +1537,82 @@ describe("DingTalkIM rich output", () => {
     } finally { await im.dispose(); }
   });
 
+  describe("授权卡片完整、原样显示命令", () => {
+    const cardSpec = (full: string): InteractiveCardSpec => {
+      const text = full.length > 800 ? `${full.slice(0, 800)}…` : full;
+      return { ...QUESTION_SPEC, body: `**Params**\n\`\`\`\n${text}\n\`\`\``, verbatim: { text, full } };
+    };
+    const setup = async (api: ReturnType<typeof richApi>, question?: null) => {
+      const im = new DingTalkIM(ownerHost().host, {
+        clientFactory: () => new FakeClient(), fetcher: api.fetcher,
+        ...(question === null ? { cardTemplates: { question } } : {}),
+      });
+      await im.init();
+      return im;
+    };
+
+    it.each([
+      ["g/cid-1", { deliverToOwnerDm: true, ownerDmNote: "From group A" }, { userIds: ["owner-1"] }, "IM_ROBOT.owner-1"],
+      ["g/cid-1", undefined, { openConversationId: "cid-1" }, "IM_GROUP.cid-1"],
+    ])("先把完整命令发给卡片的收件人 %#", async (lane, opts, recipient, space) => {
+      const api = richApi();
+      const im = await setup(api);
+      try {
+        const full = `cat <<E\n\`\`\`\n**a** \`b\` ${"x".repeat(1500)}\nE`;
+        await im.sendInteractiveCard(lane, cardSpec(full), opts);
+        expect(api.sent()).toEqual([expect.objectContaining({
+          ...recipient, msgKey: "sampleText", msgParam: { content: `Run command?\n\n${full}` },
+        })]);
+        expect(api.cards("instances/createAndDeliver")).toEqual([
+          expect.objectContaining({ openSpaceId: `dtv1.card//${space}` }),
+        ]);
+        const urls = api.calls.map((call) => call.url);
+        expect(urls.findIndex((url) => /batchSend|groupMessages/.test(url)))
+          .toBeLessThan(urls.indexOf(`${CARD_URL}instances/createAndDeliver`));
+      } finally { await im.dispose(); }
+    });
+
+    it("一条消息放不下时发文件", async () => {
+      const api = richApi();
+      const im = await setup(api);
+      try {
+        const full = "长".repeat(5000);
+        await im.sendInteractiveCard("g/cid-1", cardSpec(full), { deliverToOwnerDm: true });
+        const form = api.fetcher.mock.calls.map(([, init]) => init?.body).find((body) => body instanceof FormData) as FormData;
+        expect(await (form.get("media") as File).text()).toBe(full);
+        expect(api.sent()).toEqual([expect.objectContaining({
+          userIds: ["owner-1"], msgKey: "sampleFile", msgParam: expect.objectContaining({ mediaId: "@media-1", fileType: "txt" }),
+        })]);
+        expect(api.cards("instances/createAndDeliver")).toHaveLength(1);
+      } finally { await im.dispose(); }
+    });
+
+    it.each([
+      [1500, undefined], [5000, undefined], [1500, null],
+    ])("完整命令没发出去时既不发卡片也不发文字选项 %#", async (length, question) => {
+      const api = richApi({ send: () => new Response("{}", { status: 500 }) });
+      const im = await setup(api, question as null | undefined);
+      try {
+        await expect(im.sendInteractiveCard("owner-1", cardSpec("x".repeat(length)))).rejects.toThrow();
+        expect(api.cards("instances/createAndDeliver")).toEqual([]);
+        expect(api.sent().every((body) => !JSON.stringify(body).includes("Allow"))).toBe(true);
+      } finally { await im.dispose(); }
+    });
+
+    it.each(["rm -rf **/dist/** `date`", "cat <<E\n```\n**a** `b`\n```\nE"])("卡片和处理后的卡片都原样显示命令 %#", async (command) => {
+      const api = richApi();
+      const im = await setup(api);
+      try {
+        const spec = cardSpec(command);
+        const { messageId } = await im.sendInteractiveCard("owner-1", spec);
+        expect(paramMap(api.cards("instances/createAndDeliver")[0]).question_desc).toBe(spec.body);
+        await im.updateInteractiveCard(messageId, { ...spec, body: `${spec.body}\n\nAllowed`, buttons: [] });
+        expect(paramMap(api.cards("instances").at(-1)).question_desc).toBe(`${spec.body}\n\nAllowed`);
+        expect(api.sent()).toEqual([]);
+      } finally { await im.dispose(); }
+    });
+  });
+
   it("expires a question card when the question closes without an answer", async () => {
     const { host } = ownerHost();
     const api = richApi();

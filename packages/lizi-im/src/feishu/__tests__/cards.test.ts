@@ -92,3 +92,28 @@ describe('buildReplyCardV2 empty body', () => {
     ] } });
   });
 });
+
+describe('授权卡片完整、原样显示命令', () => {
+  type Div = { tag: string; text?: { tag: string; content: string } };
+  const texts = (body: string, command: string) =>
+    (buildInteractiveCardV1({ body, buttons: [], verbatim: { text: command, full: command } }) as { elements: Div[] })
+      .elements.map((el) => [el.text?.tag, el.text?.content]);
+
+  it.each([
+    'cat <<E\n```\n**a** `b` <at id=all></at>\n```\nE',
+    'x\n```\necho `a` `b`',
+    "printf '```x```' && echo **y** `z`",
+  ])('含代码块标记的命令用纯文本显示, 处理后的卡片也一样 %#', (command) => {
+    const body = `**Params** \`p\`\n\`\`\`\n${command}\n\`\`\``;
+    expect(texts(body, command)).toEqual([['lark_md', '**Params** p'], ['plain_text', command]]);
+    expect(texts(`${body}\n\n**Allowed**`, command)).toEqual([
+      ['lark_md', '**Params** p'], ['plain_text', command], ['lark_md', '**Allowed**'],
+    ]);
+  });
+
+  it('其他命令仍显示在代码块里', () => {
+    const command = 'echo `date` **/dist/** __main__';
+    const body = `**Params**\n\`\`\`\n${command}\n\`\`\``;
+    expect(texts(body, command)).toEqual([['lark_md', body]]);
+  });
+});

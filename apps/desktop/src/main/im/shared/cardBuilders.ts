@@ -12,6 +12,7 @@ import type { InteractiveCardSpec, InteractiveCardVerbatim } from '@cindy/im';
 
 import { describePermissionAction, permissionPreviewText, type PermissionPreviewSource } from '@cindy/maker-shared/interaction';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from './autoReviewUnavailablePrompt';
+import type { PermissionCardContent } from './pendingInteractions';
 import { permissionPreviewLocalizer } from './permissionPreviewLocalizer';
 import type { ImUiTextPack } from './types';
 import {
@@ -120,7 +121,7 @@ export interface ImCardBuilders {
     sessionTitle: string;
   }): InteractiveCardSpec;
   buildResolvedPermissionCard(
-    original: { title: string; body: string },
+    original: PermissionCardContent,
     label: string,
   ): InteractiveCardSpec;
 }
@@ -594,11 +595,12 @@ export function createCardBuilders(
     },
 
     buildResolvedPermissionCard(
-      original: { title: string; body: string },
+      original: PermissionCardContent,
       label: string,
     ): InteractiveCardSpec {
       return {
         title: original.title,
+        verbatim: original.verbatim,
         body: `${original.body}\n\n${label}`,
         buttons: [],
       };

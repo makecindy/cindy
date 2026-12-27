@@ -66,7 +66,11 @@ const larkMocks = vi.hoisted(() => {
       return Promise.resolve({ data: { items: [] } });
     },
   );
-  return { request, list, create, reply, deleteMessage, getMessage, patch, replyOwners, getOwners, deleteOwners };
+  const createFile = vi.fn(async (payload: { data: { file: Buffer; file_name: string } }): Promise<{ file_key?: string } | null> => {
+    void payload;
+    return { file_key: 'file_full' };
+  });
+  return { createFile, request, list, create, reply, deleteMessage, getMessage, patch, replyOwners, getOwners, deleteOwners };
 });
 
 vi.mock('@larksuiteoapi/node-sdk', () => ({
@@ -85,7 +89,7 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
         messageReaction: { create: vi.fn(), delete: vi.fn() },
         image: { create: vi.fn() },
       },
-      file: { create: vi.fn() },
+      file: { create: larkMocks.createFile },
     };
   },
   Domain: { Feishu: 'feishu-domain', Lark: 'lark-domain' },
@@ -546,6 +550,68 @@ describe('feishu outbound lane routing', () => {
       '来自群聊的授权请求',
     );
     expect(larkMocks.reply).not.toHaveBeenCalled();
+  });
+
+  describe('授权卡片完整、原样显示命令', () => {
+    const cardSpec = (full: string) => {
+      const text = `${full.slice(0, 800)}…`;
+      return {
+        title: 'Approve',
+        body: `**Params**\n\`\`\`\n${text}\n\`\`\``,
+        buttons: [{ id: 'allow', label: 'Allow' }],
+        verbatim: { text, full },
+      };
+    };
+    const messageOf = (call: unknown[]) => (call[0] as { data: { msg_type: string; content: string; receive_id?: string } }).data;
+
+    it.each([
+      `echo ${'x'.repeat(1500)} **end**`,
+      `cat <<E\n\`\`\`\n${'x'.repeat(1500)} **end** \`date\`\nE`,
+    ])('先把完整命令发到机器人所属用户的私聊 %#', async (full) => {
+      outbound.pushReplyAnchor('g/oc_g', 'om_t');
+      await outbound.sendInteractive('g/oc_g', cardSpec(full), { deliverToOwnerDm: true, ownerDmNote: 'From group' });
+      const sent = larkMocks.create.mock.calls.map(messageOf);
+      expect(sent.map((m) => m.receive_id)).toEqual(['ou_owner', 'ou_owner']);
+      const complete = JSON.parse(sent[0]!.content) as { elements: Array<{ tag: string; text?: { content: string } }> };
+      expect(complete.elements.some((el) => el.text?.content.includes(full))).toBe(true);
+      expect(complete.elements.some((el) => el.tag === 'action')).toBe(false);
+      expect(sent[1]!.content).toContain('"action"');
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+    });
+
+    it('话题里的卡片, 完整命令发到同一个话题', async () => {
+      outbound.pushReplyAnchor('g/oc_g/omt_t1', 'om_t');
+      await outbound.sendInteractive('g/oc_g/omt_t1', cardSpec('x'.repeat(1500)));
+      expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+      for (const [payload] of larkMocks.reply.mock.calls) expect(payload.path).toEqual({ message_id: 'om_t' });
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    });
+
+    it('一张卡片放不下时发文件', async () => {
+      const full = '长'.repeat(20_000);
+      await outbound.sendInteractive('g/oc_g', cardSpec(full), { deliverToOwnerDm: true });
+      expect(larkMocks.createFile.mock.calls[0]![0].data.file.toString('utf8')).toBe(full);
+      expect(larkMocks.create.mock.calls.map(messageOf).map((m) => [m.receive_id, m.msg_type])).toEqual([
+        ['ou_owner', 'file'], ['ou_owner', 'interactive'],
+      ]);
+    });
+
+    it('完整命令没发出去时不发卡片', async () => {
+      larkMocks.create.mockRejectedValueOnce(new Error('send failed'));
+      await expect(outbound.sendInteractive('ou_owner', cardSpec('x'.repeat(1500)))).rejects.toThrow('send failed');
+      expect(larkMocks.create).toHaveBeenCalledTimes(1);
+      larkMocks.create.mockClear();
+      larkMocks.createFile.mockResolvedValueOnce(null);
+      await expect(outbound.sendInteractive('ou_owner', cardSpec('x'.repeat(40_000)))).rejects.toThrow();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    });
+
+    it('命令能完整显示时只发卡片', async () => {
+      await outbound.sendInteractive('ou_owner', {
+        ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+      });
+      expect(larkMocks.create).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('ignores deliverToOwnerDm for non-lane userIds', async () => {

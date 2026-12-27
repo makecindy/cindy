@@ -17,6 +17,7 @@ import { sendTextChunks } from "../sendTextChunks.js";
 import { splitMarkdownForCards } from "../feishu/cardSplit.js";
 import type { ImFinalOutput, RichChannelIM } from "../channelIM.js";
 import { tt } from "../transportText.js";
+import { COMPLETE_COMMAND_FILENAME } from "../verbatim.js";
 import type {
   IMAttachment,
   IMCardActionEvent,
@@ -453,6 +454,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       spec: visible,
       closed: false,
     };
+    await this.sendCompleteCommand(api, record.target, visible);
     const options = cardChoiceOptions(visible);
     let bodySent = false;
     if (visible.buttons.length > 0 && options && this.templates.question && !this.cardsUnavailable) {
@@ -824,6 +826,26 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       return;
     }
     await sendTextChunks(chunkText(text), (chunk) => api.sendText(target, chunk));
+  }
+
+  private async sendCompleteCommand(
+    api: DingTalkApiClient,
+    target: DingTalkOutboundTarget,
+    { title, verbatim }: InteractiveCardSpec,
+  ): Promise<void> {
+    if (!verbatim || verbatim.full === verbatim.text) return;
+    const assertDelivery = () => {
+      if (this.api !== api) throw new Error("DINGTALK_NOT_CONNECTED");
+    };
+    const text = [title?.trim(), verbatim.full].filter(Boolean).join("\n\n");
+    if (text.length <= OUTBOUND_CHUNK_SIZE) {
+      await api.sendText(target, text, assertDelivery);
+    } else {
+      const bytes = Buffer.from(verbatim.full, "utf8");
+      const mediaId = withMediaPrefix(await api.uploadMedia("file", bytes, COMPLETE_COMMAND_FILENAME, "text/plain"));
+      await api.sendMessage(target, "sampleFile", { mediaId, fileName: COMPLETE_COMMAND_FILENAME, fileType: "txt" }, assertDelivery);
+    }
+    assertDelivery();
   }
 
   private rememberCard(messageId: string, record: CardRecord): void {
