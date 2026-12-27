@@ -146,6 +146,8 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 
 On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
 
+When you archive a remote Worker, it keeps its team slot until Cindy can confirm that the run has stopped on the computer providing the model under the same account. If the computer running the Worker has turned off control, open **Settings → Remote Connection → My devices** there. Find the provider computer named in the message and check **I can → Control it**. If access was denied, check remote control permissions on the provider computer. If the account changed, check that both computers use the same account. Retry archiving once access is restored.
+
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
 ## Request changes from Review

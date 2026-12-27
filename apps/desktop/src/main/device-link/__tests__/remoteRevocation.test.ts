@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { NativePluginUiState } from '../../mcp-apps/nativeState';
+import { createOrcaRemoteWorkerHost } from '../../maker-ipc/orcaRemoteWorkerHost';
+import { remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import * as deviceLink from '@cindy/device-link';
@@ -96,6 +98,50 @@ it.each(['subscribe', 'invoke'])('retires remote status when daemon %s loses the
 });
 
 const denied = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } } as const;
+
+it.each(['prepare', 'confirm', 'previous'])('explains locally disabled provider control during Worker archive (%s)', async phase => {
+  const h = setup(false);
+  const sessionId = 'worker-1';
+  const previous = phase === 'previous';
+  const closeRuntime = vi.fn();
+  const writeRemoteLead = vi.fn();
+  const providerArchive = async (device: string, id: string, runId?: string) =>
+    remoteAgentInvoker(device, h.api.remoteBackgroundInvoke)([{ op: 'worker-archive', sessionId: id, runId, acceptsArchiveReasons: true }]);
+  const host = createOrcaRemoteWorkerHost({
+    getCaller: () => ({ controllerDeviceId: 'lead' }),
+    readSession: async () => ({
+      status: 'active', workingDir: null, agentKind: 'codex', model: 'test', agentDeviceId: previous ? null : 'host',
+      orcaRemoteLead: {
+        leadDeviceId: 'lead', leadDeviceName: 'Lead', leadSessionId: 'lead-1', leadTitle: 'Team', workerLabel: 'Worker',
+        previousProviderDevices: previous ? ['host'] : [],
+      },
+    }),
+    localRuntimeInstanceId: () => null,
+    deviceDisplayName: () => 'Provider PC',
+    providerArchive, previousProviderReceipt: providerArchive,
+    closeRuntime, writeRemoteLead, openSession: vi.fn(), withSessionLock: (_id, task) => task(), now: Date.now,
+  });
+  const prepare = { sessionId, prepare: true };
+  h.invoke.mockResolvedValue({ ok: true, result: { sessionId, runId: 'run-1', runtimeClosed: true } });
+  const request = phase === 'prepare' ? prepare : await host.archive(prepare);
+  h.invoke.mockClear();
+  h.settings.disabledControlDeviceIds.push('host');
+  const label = previous ? '先前的供应电脑' : '供应电脑';
+  await expect(host.archive(request)).rejects.toThrow(
+    `[UNSUPPORTED_CAPABILITY] Worker 所在电脑已关闭对${label}（Provider PC）的控制，Worker 已保留。请在 Worker 所在电脑的「设置 → 远程连接」中重新开启控制后重试归档。`,
+  );
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(closeRuntime).not.toHaveBeenCalled();
+  expect(writeRemoteLead).not.toHaveBeenCalled();
+
+  h.settings.disabledControlDeviceIds.length = 0;
+  h.revoke();
+  await expect(host.archive(request)).rejects.toThrow(`未获准访问${label}（Provider PC）`);
+  await h.api.openRemoteLink('host', { explicit: true });
+  const fresh = await host.archive(prepare);
+  await expect(host.archive(fresh)).resolves.toEqual({ runtimeClosed: true });
+  expect(writeRemoteLead).toHaveBeenCalledOnce();
+});
 
 it.each([false, true])('stops new automatic work after remote revocation, retaining explicit and reverse access (daemon=%s)', async daemon => {
   const h = setup(daemon);
