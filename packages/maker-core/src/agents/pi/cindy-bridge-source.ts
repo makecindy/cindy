@@ -3522,6 +3522,7 @@ class CindyMcpGateway {
     { kind: 'listing'; tools: Array<Record<string, unknown>> } | { kind: 'schemaless' }
   >();
   private readonly unavailableServers = new Map<string, string>();
+  private readonly lastReconnectFailure = new Map<string, string>();
   private readonly clients = new Map<string, McpHttpClient>();
   private readonly reconnectors = new Map<string, () => Promise<{ client: McpHttpClient; tools: any[] }>>();
   private readonly reconnecting = new Map<string, Promise<void>>();
@@ -3635,6 +3636,7 @@ class CindyMcpGateway {
     this.clients.set(serverName, client);
     if (previous && previous !== client) void previous.close();
     this.unavailableServers.delete(serverName);
+    this.lastReconnectFailure.delete(serverName);
     for (const rawTool of tools) {
       if (!rawTool || typeof rawTool !== 'object' || typeof rawTool.name !== 'string' || !rawTool.name) {
         continue;
@@ -3684,6 +3686,7 @@ class CindyMcpGateway {
     this.reconnectors.delete(serverName);
     this.reconnecting.delete(serverName);
     this.unavailableServers.delete(serverName);
+    this.lastReconnectFailure.delete(serverName);
     this.innerListingCache.delete(serverName);
     this.serverDisplayNames.delete(serverName);
   }
@@ -3698,6 +3701,7 @@ class CindyMcpGateway {
     this.reconnectors.clear();
     this.reconnecting.clear();
     this.unavailableServers.clear();
+    this.lastReconnectFailure.clear();
     this.innerListingCache.clear();
     this.serverDisplayNames.clear();
   }
@@ -3713,10 +3717,23 @@ class CindyMcpGateway {
     let pending = this.reconnecting.get(serverName);
     if (!pending) {
       pending = this.reconnectors.get(serverName)!().then(({ client, tools, displayName }) => {
+        const hadFailure = !this.disposed && this.lastReconnectFailure.has(serverName);
         this.add(serverName, client, tools, displayName);
+        if (hadFailure) {
+          console.warn('[cindy-bridge] reconnect ' + serverName + ' recovered (' + tools.length + ' tools)');
+        }
       }).catch((error) => {
-        this.markUnavailable(serverName, safeMcpFailure(error));
-        throw new McpBridgeError('reconnect failed: ' + safeMcpFailure(error));
+        const reason = safeMcpFailure(error);
+        if (!this.disposed) {
+          this.markUnavailable(serverName, reason);
+          const isCancelled = (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError')
+            || (error instanceof McpBridgeError && error.message === 'request cancelled');
+          if (!isCancelled && this.lastReconnectFailure.get(serverName) !== reason) {
+            this.lastReconnectFailure.set(serverName, reason);
+            console.warn('[cindy-bridge] reconnect ' + serverName + ' failed: ' + reason);
+          }
+        }
+        throw new McpBridgeError('reconnect failed: ' + reason);
       }).finally(() => { this.reconnecting.delete(serverName); });
       this.reconnecting.set(serverName, pending);
     }

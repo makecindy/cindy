@@ -15,9 +15,10 @@ const compiled = ts.transpileModule(
 ).outputText;
 
 function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serverName = 'cindy') {
+  const warn = vi.fn();
   const context: Record<string, any> = {
     fetch: fetchImpl, URL, Headers, AbortController, TextDecoder, process: { env: {} },
-    Date, setTimeout, clearTimeout, createHash,
+    Date, setTimeout, clearTimeout, createHash, console: { warn, error: vi.fn() },
     guestToolGate: null, toolsDisabledForTurn: () => false,
     currentPermissionState: () => ({ mode: permissionMode }),
     FILE_WRITE_BUILTINS: new Set(), READONLY_BUILTINS: new Set(),
@@ -50,7 +51,7 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serve
     { toolName: 'cindy_mcp_call_tool', toolCallId, input },
     { ui: { input: async (_title: string, body: string) => { approvals.push(JSON.parse(body)); return 'allow'; } } },
   );
-  return { call, gateway, client,
+  return { call, gateway, client, warn,
     approvals, approveInput,
     invoke: (input: unknown, toolCallId = 'call') => registered.find(t => t.name === 'cindy_mcp_call_tool').execute(toolCallId, input),
     approve: () => approvalHook({ toolName: 'cindy_mcp_call_tool', toolCallId: 'call',
@@ -642,6 +643,82 @@ describe('Pi MCP request lifecycle', () => {
     await expect(h.call()).rejects.toThrow(/HTTP 404.*not replayed/);
 
     expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  it('logs throttled sanitized reconnect diagnostics on expired-session recovery failure and recovery', async () => {
+    let callStatus = 200;
+    let initStatus = 200;
+    let toolsListError = false;
+    const h = gatewayWithFetch(vi.fn(async (_url, options) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.method === 'initialize') {
+        return Response.json({ result: {} }, {
+          status: initStatus,
+          headers: initStatus === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
+        });
+      }
+      if (body.method === 'tools/list') {
+        if (toolsListError) {
+          return Response.json({ jsonrpc: '2.0', id: body.id, error: { code: -32000, message: 'secret-token-leak' } });
+        }
+        return Response.json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [{
+              name: 'ghost_call',
+              inputSchema: { type: 'object', properties: { ghost_id: { type: 'string' } }, required: ['ghost_id'] },
+            }],
+          },
+        });
+      }
+      return Response.json({ result: {} }, {
+        status: callStatus,
+        headers: callStatus === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
+      });
+    }));
+    h.gateway.registerReconnect('cindy', () => h.connect());
+    await h.client.initialize();
+    callStatus = 404;
+    initStatus = 401;
+
+    await expect(h.call()).rejects.toThrow(/HTTP 404.*not replayed/);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect cindy failed: HTTP 401');
+
+    await h.list({ server: 'cindy' });
+    expect(h.warn).toHaveBeenCalledTimes(1);
+
+    initStatus = 200;
+    toolsListError = true;
+    await h.list({ server: 'cindy' });
+    expect(h.warn).toHaveBeenCalledTimes(2);
+    expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect cindy failed: MCP tools/list returned an error');
+    expect(h.warn.mock.calls.flat().join('\n')).not.toContain('secret-token-leak');
+
+    toolsListError = false;
+    await h.list({ server: 'cindy' });
+    expect(h.warn).toHaveBeenCalledTimes(3);
+    expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect cindy recovered (1 tools)');
+  });
+
+  it('does not log reconnect failure diagnostics for cancelled recovery', async () => {
+    const h = gatewayWithFetch(vi.fn());
+    const abortError = new Error('aborted');
+    abortError.name = 'AbortError';
+    const reconnect = vi.fn(async () => { throw abortError; });
+    h.gateway.registerReconnect('cindy', reconnect);
+    h.gateway.markUnavailable('cindy', 'HTTP 503');
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(h.list({ server: 'cindy' }, controller.signal)).rejects.toThrow('request cancelled');
+    expect(reconnect).not.toHaveBeenCalled();
+
+    await h.list({ server: 'cindy' });
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(h.warn).not.toHaveBeenCalled();
   });
 
   it('bounds broad discovery, pages all tools, and inspects the full searchable description', async () => {
