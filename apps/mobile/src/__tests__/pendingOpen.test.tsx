@@ -495,6 +495,17 @@ describe('a tap that leads nowhere', () => {
     expect(go).toHaveBeenCalledTimes(sent ? 1 : 0);
   });
 
+  it.each([[false, 0], [true, 1]])('drops an unsent tap from a list that outlives its page when that page goes away (sent=%s)', (sent, opened) => {
+    const enter = vi.fn();
+    const Shown = ({ focused }: { focused: boolean }) => { usePendingOpenArrival({ groupId: 'team' }, focused); return null; };
+    act(() => root.render(<Shown focused />));
+    act(() => { beginPendingOpen({ kind: 'group', id: 'other', deviceId: 'mac' })!.go(enter); });
+    if (sent) settle();
+    act(() => root.render(<Shown focused={false} />));
+    settle();
+    expect(enter).toHaveBeenCalledTimes(opened);
+  });
+
   it('does nothing on a list that already lost the screen', () => {
     wide = false;
     render();
