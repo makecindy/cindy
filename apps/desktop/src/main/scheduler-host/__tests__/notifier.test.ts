@@ -184,7 +184,7 @@ describe('DesktopNotifier desktop status mapping', () => {
   it('localizes Codex model access denial in desktop, mobile and external notifications', async () => {
     const { notifier, publishMarkdown, sendMarkdownText } = createNotifier();
     await notifier.notify({ ...schedule, notify: { desktop: true, feishu: true, wecomGroup: true } }, {
-      ...run('failed'), failureKind: 'execution', errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)',
+      ...run('failed'), errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)',
     });
     const message = t('chat.errorBanner.modelAccessDenied', getResolvedMainLocale());
     expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ body: message }));
