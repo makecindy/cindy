@@ -4,6 +4,8 @@ description: "Search an error code, check the model or device and gather diagnos
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs.tsx"
+  - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -45,6 +47,12 @@ When you ask a buddy to post in a group and mention another buddy, a successful 
 If your buddy fails to reply to a group mention, open the failure notice beside your message on the computer running the buddy. If the model doesn’t support the selected reasoning effort, choose a model or reasoning effort in **buddy settings**. If you chose a model specifically for this group, use **Group runtime settings** instead. Save the change and mention the buddy again in the same topic.
 
 If a teammate you mentioned hits a remote task limit, open the failure notice beside your group message to see which limit was reached. Ask the teammate’s owner to archive unused remote tasks, then mention the teammate again.
+
+## Cindy exited unexpectedly on Windows
+
+Open **Windows Logs → Application** in Event Viewer. Check the time when Cindy froze or disappeared. A matching Application Hang or AppHangB1 record for Cindy means the app stopped responding. The last heartbeat alone cannot tell you why.
+
+Select **Diagnose problem** in the startup dialog to review the exit details and redacted logs. You can add the time of the freeze and what you were doing before deciding whether to send the draft.
 
 ## Report a problem
 

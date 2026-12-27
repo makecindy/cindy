@@ -4,6 +4,8 @@ description: "复制错误代码，检查模型或设备，再收集诊断信息
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs.tsx"
+  - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -45,6 +47,12 @@ verifiedRevision: cb7d9ef6e063877622193eb53555601b9301fb4f
 在群里 @ 自己的伙伴后，如果它没能回复，请在运行该伙伴的电脑上点开原消息旁的失败提示。若提示模型不支持所选推理强度，在**伙伴设置**中重新选择模型或推理强度。如果为这个群单独选过模型，请改在**本群运行设置**中调整。保存后，在原话题再次 @ 这位伙伴。
 
 群里点名的伙伴如果达到远程任务上限，点开原消息旁该伙伴的失败提示即可查看原因。请伙伴的所属成员归档暂时不用的远程任务，腾出名额后再点名。
+
+## Windows 提示上次意外退出
+
+打开 Windows 事件查看器，查看「Windows 日志 → 应用程序」。用 Cindy 卡住或消失的时间核对记录。如果同一次退出有 Cindy 的 Application Hang 或 AppHangB1 记录，说明应用当时无响应。单凭上次退出前的最后一次心跳无法确定原因。
+
+在启动提示中点 **诊断问题**，检查草稿中的退出信息和脱敏日志。可以补充卡住的时间和当时的操作，再决定是否发送。
 
 ## 反馈问题
 

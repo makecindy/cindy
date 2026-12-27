@@ -657,10 +657,10 @@ export function formatAbnormalExitDiagnosis(
   const beatIntervalSec = marker.heartbeatIntervalMs > 0 ? Math.round(marker.heartbeatIntervalMs / 1000) : null;
   const evidenceHint =
     platform === 'win32'
-      ? 'Check Windows WER (AppHang) records and the crash dumps listed below'
+      ? 'A matching Windows WER (AppHang) report confirms the app stopped responding'
       : 'Check the crash dumps listed below and OS crash/system logs';
   const memoryHint = platform === 'win32'
-    ? 'Also check Event Viewer -> Windows Logs -> System for Microsoft-Windows-Resource-Exhaustion-Detector Event 2004 ' +
+    ? 'Check the crash dumps listed below and Event Viewer -> Windows Logs -> System for Microsoft-Windows-Resource-Exhaustion-Detector Event 2004 ' +
       '(system commit/virtual memory exhaustion and top memory consumers). '
     : '';
   return (

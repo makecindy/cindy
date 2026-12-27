@@ -1208,6 +1208,7 @@ describe('abnormal exit diagnosis guidance (issue #14800)', () => {
         expect(section).toContain('alive at least 90084s, heartbeat interval 30s');
         if (platform === 'win32') {
           expect(section).toContain('Windows WER (AppHang)');
+          expect(section).toContain('A matching Windows WER (AppHang) report confirms the app stopped responding');
           expect(section).toContain('align timestamps against lastHeartbeatAt');
           expect(section).toContain('rather than the restart time');
           expect(abnormalLine).toContain('Windows WER (AppHang)');
