@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { SHARE_FILE_EXTS } from '../shared/fileTypes';
 import { parseProviderShareInvitationIntent, parseSharedTaskInvitationIntent } from '@cindy/device-link';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
+import { getDataOwnerLifetime } from './appSessionState';
 import { createLogger } from './logger';
 import { parseGroupThreadLink } from '../shared/groupThreadLink';
 import { buildSessionDeepLink } from './sessionDeepLink';
@@ -299,10 +300,12 @@ export function buildFocusDeepLink(source: string): string {
 
 let pendingDeepLink: DeepLinkPayload | null = null;
 let pendingDeepLinkOwner: DataOwnerBroadcastScope | undefined;
+let mainLayoutOwnerLifetime = -1;
 const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' | 'public-group' }>> = [];
 let mainWindowRef: BrowserWindow | null = null;
 
 export function setDeepLinkMainWindow(win: BrowserWindow | null): void {
+  if (win !== mainWindowRef) mainLayoutOwnerLifetime = -1;
   mainWindowRef = win;
 }
 
@@ -488,6 +491,11 @@ function safeDeepLinkLog(payload: DeepLinkPayload) {
   return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
 }
 
+function waitsForMainLayout(payload: DeepLinkPayload, owner?: DataOwnerBroadcastScope): boolean {
+  if (owner || (payload.type !== 'session' && payload.type !== 'project' && payload.type !== 'settings')) return false;
+  return getDataOwnerLifetime() !== mainLayoutOwnerLifetime;
+}
+
 function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: DataOwnerBroadcastScope): void {
   if (payload.type === 'focus') {
     if (shouldFocus) focusMainWindow();
@@ -495,7 +503,8 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
   }
   const win = mainWindowRef;
   const windowReady = win && !win.isDestroyed() && win.webContents
-    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading());
+    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading())
+    && !waitsForMainLayout(payload, owner);
   if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
       && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
@@ -534,6 +543,7 @@ export function takePendingDeepLinkFromRenderer(
   if (!mainWindowRef || mainWindowRef.isDestroyed()
     || event.sender !== mainWindowRef.webContents
     || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null;
+  mainLayoutOwnerLifetime = getDataOwnerLifetime();
   return takePendingDeepLink();
 }
 
