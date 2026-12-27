@@ -215,6 +215,16 @@ describe('repoAccountResolver', () => {
     expect(repoAccess).toHaveBeenCalledTimes(2);
   });
 
+  it('按仓库暴露未过期的已选凭证', async () => {
+    const resolver = createRepoAccountResolver(deps());
+
+    expect(resolver.peekToken(PR)).toBeUndefined();
+    expect(await resolver.recover(PR)).toEqual({ ok: true, token: 'work-token' });
+    expect(resolver.peekToken(PR)).toBe('work-token');
+    resolver.reset();
+    expect(resolver.peekToken(PR)).toBeUndefined();
+  });
+
   it('账号列表没查成时仍探测已知的活跃回退凭证', async () => {
     const listLogins = vi.fn(async () => null);
     const repoAccess = vi.fn(async (token: string) => token === 'app-token');

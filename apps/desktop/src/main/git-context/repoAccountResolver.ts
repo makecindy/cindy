@@ -26,6 +26,7 @@ const UNKNOWN_RECOVERY = { ok: false, reason: 'unknown' } as const;
 
 export interface RepoAccountResolver {
   tokenFor(pr: PrIdentity): Promise<GhCliTokenReadResult>;
+  peekToken(pr: PrIdentity): string | undefined;
   recover(pr: PrIdentity, failedToken?: string, signal?: AbortSignal): Promise<RepoAccountRecovery>;
   reset(): void;
 }
@@ -34,7 +35,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
   const ttl = deps.ttlMs ?? DEFAULT_TTL_MS;
   const missTtl = deps.missTtlMs ?? DEFAULT_MISS_TTL_MS;
   const now = deps.now ?? Date.now;
-  const chosen = new Map<string, { login: string; until: number }>();
+  const chosen = new Map<string, { login: string; token: string; until: number }>();
   const missing = new Map<string, number>();
   const pending = new Map<string, {
     promise: Promise<RepoAccountRecovery>;
@@ -60,7 +61,10 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     const gen = generation;
     const token = await deps.readTokenForLogin(hit.login).catch(() => null);
     if (gen !== generation || chosen.get(k) !== hit) return null;
-    if (token) return { ok: true, token };
+    if (token) {
+      hit.token = token;
+      return { ok: true, token };
+    }
     chosen.delete(k);
     return null;
   }
@@ -104,7 +108,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       }
       if (!access) continue;
       if (gen !== generation) return UNKNOWN_RECOVERY;
-      remember(chosen, k, { login, until: now() + ttl });
+      remember(chosen, k, { login, token, until: now() + ttl });
       missing.delete(k);
       return { ok: true, token };
     }
@@ -162,6 +166,10 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
   }
 
   return {
+    peekToken(pr: PrIdentity): string | undefined {
+      const hit = chosen.get(key(pr));
+      return hit && hit.until > now() ? hit.token : undefined;
+    },
     async tokenFor(pr: PrIdentity): Promise<GhCliTokenReadResult> {
       const gen = generation;
       const known = await saved(pr);

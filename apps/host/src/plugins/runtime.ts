@@ -1131,7 +1131,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             isCurrent: input.isCurrent, fetch: hostOutbound.outboundFetch }),
           vault: { saved: secret.ghostSecretSaved, tail: secret.readGhostSecretTail,
             store: (id, key, value) => { const saved = secret.storeGhostSecret(id, key, value); if (saved) { authorization.changed(id, 'secret', key); if (key === 'github_pat') invalidateHostGithubStatuses(); } return saved; },
-            remove: (id, key) => { secret.removeGhostSecret(id, key, { strict: true }); authorization.changed(id, 'secret', key); } }, log });
+            remove: (id, key) => { secret.removeGhostSecret(id, key, { strict: true }); authorization.changed(id, 'secret', key); if (key === 'github_pat') invalidateHostGithubStatuses(); } }, log });
       },
       ghostOauthHandler: input => {
         const ghost = getGhost(input.ghostId); if (!ghost) return Promise.resolve({ status: 404 });
