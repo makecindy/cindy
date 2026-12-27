@@ -337,10 +337,11 @@ it('lets resolved audio/webm MIME refine WebM file previews in modals and attach
   expect(host.querySelector('[data-testid="nativeVideoPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/clip.webm');
   expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')).toBeNull();
 
-  const pages = messageAttachmentPages([buildFilePayload('语音留言', audioWebmUrl)], [], resolveMedia, vi.fn());
-  expect(pages[0]?.renderDocument).toBeTypeOf('function');
+  const [page] = messageAttachmentPages([buildFilePayload('语音留言', audioWebmUrl)], [], resolveMedia, vi.fn());
+  if (!page || !('renderDocument' in page)) throw new Error('Expected a WebM document page');
+  expect(page.renderDocument).toBeTypeOf('function');
   resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/page-voice.webm', ossKey: '', mimeType: 'audio/webm', size: 10, expiresAt: '', previewable: true });
-  await act(async () => root!.render(pages[0]!.renderDocument!()));
+  await act(async () => root!.render(page.renderDocument()));
   expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/page-voice.webm');
   expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
 });
