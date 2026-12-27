@@ -232,6 +232,41 @@ describe('group reply follow-ups', () => {
     expect(retry.deliveries).toHaveLength(1);
   });
 
+  it('does not commit a late continuation to a replacement follow', async () => {
+    const h = harness();
+    h.start();
+    for (let i = 0; i < 500; i++) h.groupMessages.push(message(String(i), 11 + i, { thread_root_id: null }));
+    h.groupMessages.push(message('answer', 511, { thread_root_id: null, quote: { message_id: QUESTION } }));
+    await h.follows.flush();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.reads.mock.calls.at(-1)?.[0].afterSeq).toBe('510');
+    h.follows.follow({
+      sessionId: 'replacement', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: QUESTION, askerActorId: ASKER, seq: '510',
+    });
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.deliveries).toHaveLength(0);
+    await h.follows.flush();
+    expect(h.deliveries).toMatchObject([{ sessionId: 'replacement', messageId: 'answer' }]);
+  });
+
+  it('keeps a new follow when the previous pending delivery returns gone', async () => {
+    const gate = Promise.withResolvers<GroupReplyFollowDeliveryResult>();
+    const h = harness({ deliver: vi.fn().mockReturnValueOnce(gate.promise).mockReturnValue('delivered') });
+    h.start();
+    h.groupMessages.push(message('first', 11));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.deliveries).toHaveLength(1);
+    h.advance(1);
+    h.start();
+    gate.resolve('gone');
+    await h.follows.flush();
+    expect(h.records()).toMatchObject([{ deliveries: 1, threadSeq: '11' }]);
+  });
+
   it('continues past unrelated pages to a quoted answer without another signal', async () => {
     const h = harness();
     h.start();

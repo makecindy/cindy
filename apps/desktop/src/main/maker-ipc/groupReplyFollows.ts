@@ -215,13 +215,19 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     deps.save([...records.values()].filter(live).slice(-GROUP_REPLY_FOLLOW_MAX_RECORDS));
   }
 
-  function patch(key: string, change: (record: GroupReplyFollowRecord) => GroupReplyFollowRecord | null) {
+  function patch(expected: GroupReplyFollowRecord, change: (record: GroupReplyFollowRecord) => GroupReplyFollowRecord | null) {
+    let applied = false;
     write(records => {
+      const key = keyOf(expected);
       const record = records.get(key);
-      if (!record) return;
+      if (!record || record.sessionId !== expected.sessionId || record.createdAt !== expected.createdAt
+        || record.threadSeq !== expected.threadSeq || record.mainSeq !== expected.mainSeq
+        || record.pending?.clientId !== expected.pending?.clientId) return;
       const next = change(record);
+      applied = true;
       if (next) records.set(key, next); else records.delete(key);
     });
+    return applied;
   }
 
   function isAnswer(record: GroupReplyFollowRecord, reply: ProjectedReply, thread: boolean): boolean {
@@ -268,12 +274,11 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     });
     if (disposed || !deps.current() || result === 'retry') return;
     if (result === 'gone') {
-      patch(key, () => null);
+      patch(record, () => null);
       return;
     }
     let resume = false;
-    patch(key, latest => {
-      if (latest.pending?.clientId !== pending.clientId) return latest;
+    patch(record, latest => {
       const next = {
         ...latest,
         threadSeq: laterSeq(latest.threadSeq, pending.threadSeq),
@@ -304,8 +309,8 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       .sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0));
     if (!replies.length) {
       if (thread.seq === record.threadSeq && main.seq === record.mainSeq) return;
-      patch(key, latest => ({ ...latest, threadSeq: laterSeq(latest.threadSeq, thread.seq), mainSeq: laterSeq(latest.mainSeq, main.seq) }));
-      schedule(key, continuation);
+      const advanced = patch(record, latest => ({ ...latest, threadSeq: laterSeq(latest.threadSeq, thread.seq), mainSeq: laterSeq(latest.mainSeq, main.seq) }));
+      if (advanced) schedule(key, continuation);
       return;
     }
     const lastReply = replies.at(-1)!;
@@ -321,9 +326,9 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       threadSeq: thread.seq,
       mainSeq: main.seq,
     };
-    patch(key, latest => (latest.pending ? latest : { ...latest, pending }));
-    const saved = readAll().find(candidate => keyOf(candidate) === key)?.pending;
-    if (saved) await deliverPending(key, record, saved, continuation);
+    if (!patch(record, latest => ({ ...latest, pending }))) return;
+    const saved = readAll().find(candidate => keyOf(candidate) === key);
+    if (saved?.pending?.clientId === pending.clientId) await deliverPending(key, saved, saved.pending, continuation);
   }
 
   function enqueueScan(key: string, scope: ScanScope) {
