@@ -6,6 +6,7 @@ export {
 } from './logging.js';
 
 export {
+  assertInsideWorkdir,
   listDir,
   listRoot,
   readFile,

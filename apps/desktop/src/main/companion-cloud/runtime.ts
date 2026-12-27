@@ -48,7 +48,7 @@ import {
 import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { isCindyCompanion, readProfileSnapshot } from './merge.js';
 import { CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS, importCloudHistoryDetailed, removedCloudHistoryIds } from './materialize.js';
-import type { CompanionCloudState } from './state.js';
+import type { CompanionBotState, CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, withCompanionRequestGuard, type CompanionApi, type CompanionLog } from './types.js';
 import { buildCompanionProfileConfigSnapshot } from './profileConfigSnapshot.js';
 import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreValue, readCompanionRowsWithVersions, readPreference, type CompanionCloudKeyVersion, type CompanionRow, type CompanionStoreTransfer } from './store.js';
@@ -135,7 +135,7 @@ export interface CompanionCloudRuntime {
   localPrunedBefore: (botId: string) => number | undefined;
   dismissArrivalNotices: (botId: string) => void;
   attachment: (botId: string, mediaId: string, assertWritable?: () => void) => Promise<CompanionHistoryAttachment>;
-  retire: (botId: string, options?: CompanionDeleteOptions) => Promise<void>;
+  retire: (botId: string, options?: CompanionDeleteOptions & { expectedActorId?: string }) => Promise<void>;
   retireHere: (botId: string, expectedActorId: string, options?: CompanionDeleteOptions) => Promise<boolean>;
   isShadowed: (botId: string) => boolean;
   installConfirmed: (botId: string, actorId?: string) => boolean;
@@ -1098,6 +1098,13 @@ export function startCompanionCloud(input: {
     }).finally(() => { autoPending.delete(botId); });
   }
 
+  function clearPendingRetire(entry: CompanionBotState) {
+    delete entry.retirePending;
+    delete entry.retireDisposition;
+    delete entry.retireUnassigned;
+    delete entry.retireMarkerPending;
+  }
+
   async function retireOwned(
     actor: CompanionRuntimeActor,
     mode: 'foreground' | 'background',
@@ -1107,10 +1114,34 @@ export function startCompanionCloud(input: {
     let owner = installOwner(actor.externalId);
     if (owner !== 'mine' && owner !== 'other') owner = await claimInstall(actor, 'handed', api);
     if (owner !== 'mine') {
-      state.update(actor.externalId, actor.id, entry => { delete entry.retirePending; delete entry.retireDisposition; });
+      state.update(actor.externalId, actor.id, clearPendingRetire);
       return;
     }
     await retireActor(actor, mode, false, disposition);
+  }
+
+  async function retireUnassigned(
+    actor: CompanionRuntimeActor,
+    mode: 'foreground' | 'background',
+    disposition: CompanionDeletionDisposition | null,
+  ) {
+    const api = mode === 'background' ? backgroundIdentityApi : input.api;
+    if (installId) {
+      try {
+        const { owner } = await readInstallOwner(actor, api);
+        if (owner === 'other' || owner === 'invalid') {
+          state.update(actor.externalId, actor.id, clearPendingRetire);
+          return;
+        }
+      } catch (error) {
+        if (chatRejection(error, 409, 'HOME_DEVICE_CONFLICT')) {
+          state.update(actor.externalId, actor.id, clearPendingRetire);
+          return;
+        }
+        throw error;
+      }
+    }
+    await retireActor(actor, mode, false, disposition, null);
   }
 
   async function patchDisableActor(
@@ -1118,7 +1149,7 @@ export function startCompanionCloud(input: {
     actorId: string,
     disposition: CompanionDeletionDisposition | null,
     expectedHomeDeviceId?: string | null,
-  ) {
+  ): Promise<boolean> {
     const base = {
       disabled: true,
       homeDeviceId: null,
@@ -1126,13 +1157,15 @@ export function startCompanionCloud(input: {
     };
     if (disposition === null || input.deleteDisposition?.() !== true) {
       await api(`/actors/${actorId}`, 'PATCH', base);
-      return;
+      return false;
     }
     try {
       await api(`/actors/${actorId}`, 'PATCH', { ...base, deleteDisposition: disposition });
+      return true;
     } catch (error) {
       if (!chatRejection(error, 400, 'INVALID_INPUT')) throw error;
       await api(`/actors/${actorId}`, 'PATCH', base);
+      return false;
     }
   }
 
@@ -1141,28 +1174,54 @@ export function startCompanionCloud(input: {
     mode: 'foreground' | 'background',
     demoteLocal: boolean,
     disposition: CompanionDeletionDisposition | null,
+    expectedHomeDeviceId: string | null | undefined = input.selfDeviceId,
   ) {
     const api = mode === 'background' ? backgroundIdentityApi : input.api;
-    if (disposition !== null) await writeCompanionDeletionMarker(api, actor.id, disposition);
+    const deferMarkerUntilDisabled = expectedHomeDeviceId === null;
+    if (!deferMarkerUntilDisabled && disposition !== null) {
+      await writeCompanionDeletionMarker(api, actor.id, disposition);
+    }
     fence.assertCurrent();
+    let dispositionSavedOnActor = false;
     try {
-      await patchDisableActor(api, actor.id, disposition, input.selfDeviceId);
+      dispositionSavedOnActor = await patchDisableActor(api, actor.id, disposition, expectedHomeDeviceId);
     } catch (error) {
       const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
       if (!conflict) throw error;
       actor.homeDeviceId = typeof conflict.homeDeviceId === 'string' ? conflict.homeDeviceId : null;
-      state.update(actor.externalId, actor.id, entry => { delete entry.retirePending; delete entry.retireDisposition; });
+      state.update(actor.externalId, actor.id, clearPendingRetire);
       void (mode === 'background' ? input.refresh : refreshForeground)?.().catch(() => undefined);
       publish();
       return false;
     }
     actor.disabled = true;
     actor.homeDeviceId = null;
-    actor.deleteDisposition = disposition;
+    actor.deleteDisposition = deferMarkerUntilDisabled && !dispositionSavedOnActor ? null : disposition;
     uploader.invalidate(actor.externalId);
+    if (deferMarkerUntilDisabled && disposition !== null) {
+      state.update(actor.externalId, actor.id, entry => {
+        delete entry.retirePending;
+        delete entry.retireUnassigned;
+        entry.retireMarkerPending = true;
+        entry.retireDisposition = disposition;
+        if (demoteLocal) entry.demoted = true;
+      });
+      publish();
+      fence.assertCurrent();
+      await writeCompanionDeletionMarker(api, actor.id, disposition);
+      actor.deleteDisposition = disposition;
+      const currentEntry = state.bot(actor.externalId);
+      if (currentEntry?.actorId === actor.id && currentEntry.retireMarkerPending && currentEntry.retireDisposition === disposition) {
+        state.update(actor.externalId, actor.id, entry => {
+          clearPendingRetire(entry);
+          if (demoteLocal) entry.demoted = true;
+        });
+      }
+      publish();
+      return true;
+    }
     state.update(actor.externalId, actor.id, entry => {
-      delete entry.retirePending;
-      delete entry.retireDisposition;
+      clearPendingRetire(entry);
       if (demoteLocal) entry.demoted = true;
     });
     publish();
@@ -1741,6 +1800,52 @@ export function startCompanionCloud(input: {
           autoRetryAt.delete(botId);
         }
         let entry = state.bot(botId);
+        if (actor.disabled && entry?.actorId === actor.id) {
+          if (entry.retirePending) {
+            const promoteMarker = entry.retireUnassigned === true
+              && entry.retireDisposition != null
+              && !actor.deleteDisposition
+              && (actor.homeDeviceId ?? null) === null;
+            entry = state.update(botId, actor.id, next => {
+              delete next.retirePending;
+              delete next.retireUnassigned;
+              if (promoteMarker) {
+                next.retireMarkerPending = true;
+              } else if (!next.retireMarkerPending) {
+                delete next.retireDisposition;
+              }
+            });
+          }
+          if (entry.retireMarkerPending && entry.retireDisposition) {
+            if (Date.now() >= (autoRetryAt.get(`retire-marker:${botId}`) ?? 0)) {
+              autoRetryAt.set(`retire-marker:${botId}`, Date.now() + AUTO_RETRY_MS);
+              const pendingDisposition = entry.retireDisposition;
+              void writeCompanionDeletionMarker(backgroundIdentityApi, actor.id, pendingDisposition)
+                .then(() => {
+                  if (!live()) return;
+                  actor.deleteDisposition = pendingDisposition;
+                  const currentEntry = state.bot(botId);
+                  if (currentEntry?.actorId === actor.id && currentEntry.retireMarkerPending && currentEntry.retireDisposition === pendingDisposition) {
+                    state.update(botId, actor.id, clearPendingRetire);
+                  }
+                })
+                .catch(error => {
+                  if (chatRejection(error, 409, 'REVISION_CONFLICT')) {
+                    if (!live()) return;
+                    const currentEntry = state.bot(botId);
+                    if (currentEntry?.actorId === actor.id && currentEntry.retireMarkerPending && currentEntry.retireDisposition === pendingDisposition) {
+                      state.update(botId, actor.id, clearPendingRetire);
+                    }
+                    return;
+                  }
+                  input.log?.warn('Companion deletion marker will retry', {
+                    actorId: actor.id,
+                    code: structuredErrorCode(error) ?? 'RETRY_PENDING',
+                  });
+                });
+            }
+          }
+        }
         const matchingActors = (input.actors?.() ?? []).filter(candidate => candidate.kind === 'bot' && candidate.externalId === botId);
         const matchesThisActor = entry ? entry.actorId === actor.id : matchingActors.length === 1 && matchingActors[0]?.id === actor.id;
         if (actor.disabled && input.onRetiredCopy && (!matchesThisActor || actorOf(botId)
@@ -1751,7 +1856,6 @@ export function startCompanionCloud(input: {
         }
         if (actor.disabled) {
           identityConflicts.delete(botId);
-          if (entry?.retirePending) state.update(botId, actor.id, next => { delete next.retirePending; delete next.retireDisposition; });
           if (local && local.status !== 'deleting' && !entry?.demoted) {
             uploader.invalidate(botId);
             state.update(botId, actor.id, next => { next.demoted = true; });
@@ -1774,14 +1878,25 @@ export function startCompanionCloud(input: {
           if (actor.homeDeviceId === null && local && local.status !== 'deleting') input.onRetiredCopy?.(actor);
           continue;
         }
-        if (entry?.retirePending && actor.homeDeviceId !== self) {
-          state.update(botId, actor.id, next => { delete next.retirePending; delete next.retireDisposition; });
-        } else if (entry?.retirePending) {
-          if (Date.now() >= (autoRetryAt.get(`retire:${botId}`) ?? 0)) {
-            autoRetryAt.set(`retire:${botId}`, Date.now() + AUTO_RETRY_MS);
-            void retireOwned(actor, 'background', entry.retireDisposition ?? null).catch(error => input.log?.warn('Companion retire will retry', { actorId: actor.id, code: errorCode(error) }));
+        if (entry?.retirePending) {
+          const actorHome = actor.homeDeviceId ?? null;
+          const expectedHome = entry.retireUnassigned ? null : self;
+          if (actorHome !== expectedHome) {
+            entry = state.update(botId, actor.id, clearPendingRetire);
+          } else {
+            if (Date.now() >= (autoRetryAt.get(`retire:${botId}`) ?? 0)) {
+              autoRetryAt.set(`retire:${botId}`, Date.now() + AUTO_RETRY_MS);
+              const isUnassigned = entry.retireUnassigned === true;
+              const retry = isUnassigned
+                ? retireUnassigned(actor, 'background', entry.retireDisposition ?? null)
+                : retireOwned(actor, 'background', entry.retireDisposition ?? null);
+              void retry.catch(error => input.log?.warn('Companion retire will retry', {
+                actorId: actor.id,
+                code: isUnassigned ? (structuredErrorCode(error) ?? 'RETRY_PENDING') : errorCode(error),
+              }));
+            }
+            continue;
           }
-          continue;
         }
         if (actor.homeDeviceId === self && local && !profileFailures.has(botId)) checkInstall(actor);
         if (actor.homeDeviceId && actor.homeDeviceId !== self) {
@@ -2312,8 +2427,7 @@ export function startCompanionCloud(input: {
       }
       if (state.bot(actor.externalId)?.actorId === actor.id) {
         state.update(actor.externalId, actor.id, entry => {
-          delete entry.retirePending;
-          delete entry.retireDisposition;
+          clearPendingRetire(entry);
           entry.demoted = true;
         });
       }
@@ -2329,19 +2443,41 @@ export function startCompanionCloud(input: {
       const current = cloudActor(botId);
       if (current && clearFor(current)) return;
       const disposition: CompanionDeletionDisposition = options.keepLocalProject ? 'keep_project' : 'purge';
-      const actor = actorOf(botId);
-      if (!actor) {
+      const expectedActorId = options.expectedActorId;
+      const allActiveForBot = (input.actors?.() ?? []).filter(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
+      const matchingActors = expectedActorId
+        ? allActiveForBot.filter(a => a.id === expectedActorId)
+        : allActiveForBot;
+      if (matchingActors.length === 0) {
+        if (expectedActorId && allActiveForBot.length > 0) return;
         const entry = state.bot(botId);
-        if (entry) state.update(botId, entry.actorId, next => {
+        if (entry && (!expectedActorId || entry.actorId === expectedActorId)) state.update(botId, entry.actorId, next => {
           next.retirePending = true;
           next.retireDisposition = disposition;
         });
         return;
       }
-      if (actor.homeDeviceId !== self) return;
+      const actor = matchingActors.length === 1
+        ? matchingActors[0]
+        : matchingActors.find(a => a.homeDeviceId === self);
+      if (!actor) return;
+      const home = actor.homeDeviceId ?? null;
+      if (home !== self && home !== null) return;
+      if (home === null) {
+        state.update(botId, actor.id, entry => {
+          entry.retirePending = true;
+          entry.retireDisposition = disposition;
+          entry.retireUnassigned = true;
+          delete entry.retireMarkerPending;
+        });
+        await retireUnassigned(actor, 'foreground', disposition);
+        return;
+      }
       state.update(botId, actor.id, entry => {
         entry.retirePending = true;
         entry.retireDisposition = disposition;
+        delete entry.retireUnassigned;
+        delete entry.retireMarkerPending;
       });
       await retireOwned(actor, 'foreground', disposition);
     },

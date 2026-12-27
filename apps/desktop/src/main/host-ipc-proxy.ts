@@ -138,6 +138,7 @@ export interface HostIpcProxy {
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
+  refreshOwner?(): Promise<boolean>;
   invalidate(): void;
 }
 
@@ -164,7 +165,9 @@ const unsupported = (entry: HostIpcEntry) => createIpcError(
 );
 
 const PLUGIN_APPROVAL_PATHS = new Set([
+  hostIpcPath('ghosts:github-release'),
   hostIpcPath('ghosts:install'),
+  hostIpcPath('ghosts:install-github-release'),
   hostIpcPath('ghosts:update'),
   hostIpcPath('ghosts:request-task-approval'),
   hostIpcPath('ghosts:request-ui-approval'),
@@ -229,7 +232,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
   let attaching: Promise<string | null> | null = null;
   let reattaching: Promise<string | null> | null = null;
-  let refreshing: Promise<void> | null = null;
+  let refreshing: { generation: number; instance: string | null; promise: Promise<boolean> } | null = null;
   const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
@@ -663,16 +666,31 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     return load;
   }
 
-  function refreshOwner(targetInstance: string | null = instanceId): Promise<void> {
-    refreshing ??= (async () => {
+  function refreshOwner(targetInstance: string | null = instanceId): Promise<boolean> {
+    if (refreshing) return refreshing.promise;
+    const generation = connectionGeneration;
+    const entry = {
+      generation,
+      instance: targetInstance,
+      promise: Promise.resolve(false),
+    };
+    entry.promise = (async () => {
       try {
         const reply = await post('/api/auth/state', null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance: targetInstance });
-        if (reply.status === 200 && reply.body && typeof reply.body === 'object') deps.applyAuthState(reply.body);
+        if (reply.status === 200 && reply.body && typeof reply.body === 'object') {
+          deps.applyAuthState(reply.body);
+          return generation === connectionGeneration && targetInstance === instanceId;
+        }
+        return false;
       } catch (error) {
         deps.log?.('Host auth state refresh failed', { reason: error instanceof Error ? error.message : 'unknown' });
+        return false;
       }
-    })().finally(() => { refreshing = null; });
-    return refreshing;
+    })().finally(() => {
+      if (refreshing === entry) refreshing = null;
+    });
+    refreshing = entry;
+    return entry.promise;
   }
 
   function reattach(): Promise<string | null> {
@@ -1425,6 +1443,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       };
     },
+    async refreshOwner() {
+      const generation = connectionGeneration;
+      const targetInstance = instanceId;
+      while (refreshing && (refreshing.generation !== generation || refreshing.instance !== targetInstance)) {
+        await refreshing.promise;
+        if (connectionGeneration !== generation || instanceId !== targetInstance) return false;
+      }
+      return refreshOwner(targetInstance);
+    },
     invalidate() {
       advanceConnection();
       manifest = null;
@@ -1459,6 +1486,7 @@ export function registerHostIpcProxies(input: {
   readonly trackCaptureDocument?: (track: (event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => CallerDocument) => void;
   readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
   readonly aliases?: readonly HostIpcChannelAlias[];
+  readonly openGithubSignIn?: () => boolean;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
@@ -1585,6 +1613,9 @@ export function registerHostIpcProxies(input: {
       admit(event);
       if (entry.channel === 'maker:schedule:feishu-delivery' && (args[1] !== undefined || args.length > 2)) {
         throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
+      }
+      if ((entry.channel === 'ghosts:install-github-release' || entry.channel === 'ghosts:github-release') && args[0] === 'sign-in') {
+        return input.openGithubSignIn ? input.openGithubSignIn() : false;
       }
       const current = currentDocument(event.sender);
       input.proxy.captureWindow?.(event, current, entry.channel === 'setup-migration:first-run-guide');

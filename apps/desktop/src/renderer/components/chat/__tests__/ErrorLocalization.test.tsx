@@ -1567,3 +1567,16 @@ it.each(['live', 'history'] as const)('shows certificate guidance in %s', async 
     : <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} />}</I18nextProvider>);
   expect(screen.getByText(zhCN.providerError.CERT_ERROR)).toBeTruthy();
 });
+
+it.each([
+  ['Git 无法读取检出所需的对象，请先补全本地仓库再重试。如果使用了部分克隆，请确认目标分支的文件内容已下载到本地',
+    'Git 无法读取检出所需的对象，请先补全本地仓库再重试'],
+  ['操作失败。请检查本地 Git 仓库后重试', zhCN.ipcError.PRECONDITION_FAILED],
+])('shows the appropriate initial banner for checkout refusal %s', async (detail, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = `[PRECONDITION_FAILED] 工作区检出未完成，已停止本轮任务。${detail}`;
+  render(<I18nextProvider i18n={i18n}><ErrorBanner agentKind="pi" error={error} onRetry={vi.fn()} /></I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(detail, { exact: false })).toBeNull();
+});

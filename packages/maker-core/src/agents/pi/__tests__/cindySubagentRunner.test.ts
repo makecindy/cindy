@@ -170,6 +170,7 @@ async function makeFixture(options: {
   approvalIds?: string[];
   approvalMethod?: 'confirm' | 'input';
   modelError?: boolean;
+  windowOverflow?: boolean;
   retryThenSucceed?: boolean;
   retryThenHang?: boolean;
   outputThenHang?: boolean;
@@ -292,6 +293,11 @@ setTimeout(() => process.exit(0), 60000).unref();
     ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: ${fixtureOutput} }], usage: { input: 3, output: 2, cost: { total: 0.01 } } } }) + '\\n');`
     : options.hang
       ? ''
+    : options.windowOverflow
+      ? `process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:request-window', statusText: 'overflow' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted', content: [{ type: 'text', text: 'partial' }] } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');`
     : options.modelError
       ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'socket closed before response', usage: { input: 0, output: 0 } } }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
@@ -794,6 +800,19 @@ describe('Cindy durable PI Subagent runner', () => {
     });
     expect(failed.tasks[0]?.output).toBe('');
     await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('reports preflight overflow as a failed child after an aborted message and clean exit', async () => {
+    const fixture = await makeFixture({ windowOverflow: true });
+    await waitForClose(fixture.child, fixture.stderr);
+    const [run] = await listPiSubagentRuns(fixture.root);
+    expect(run?.state).toBe('failed');
+    expect(run?.tasks[0]).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('context window'),
+      resultReady: false,
+      output: '',
+    });
   });
 
   it('waits through agent_end and completes after a successful automatic retry', async () => {

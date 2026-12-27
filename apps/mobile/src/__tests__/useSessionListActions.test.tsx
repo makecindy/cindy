@@ -2671,6 +2671,32 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
     unregisterViewed();
   });
+
+  it('hides mark-as-unread and rejects manual unread apply when a session has pending interactions without liveActivity', async () => {
+    mount('host');
+    const waitingSession = {
+      ...task,
+      id: 'unread-pending-interaction',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Waiting for answer',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [waitingSession]);
+    remoteSessionStore.setPendingInteractions('unread-pending-interaction', [{
+      request: { kind: 'ask_user_question', requestId: 'ask-1' },
+    }], { deviceId: 'host' });
+
+    act(() => {
+      actions.showSessionOptions(waitingSession);
+    });
+    expect(actions.allowMenuMarkUnread).toBe(false);
+
+    mocks.invoke.mockResolvedValueOnce({ marked: true, completionToken: 'manual:pending-1' });
+    await expect(actions.markSessionUnread(waitingSession)).resolves.toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('unread-pending-interaction', 'host')).toBeNull();
+  });
 });
 
 it('does not keep earlier renders of the list alive through the actions it returns', async () => {
